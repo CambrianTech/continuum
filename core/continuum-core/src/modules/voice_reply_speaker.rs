@@ -174,7 +174,10 @@ mod tests {
     fn a_stale_line_is_dropped_at_speak_time_and_skew_never_underflows() {
         assert!(fresh_enough(1_000, 1_000 + MAX_LINE_AGE_MS));
         assert!(!fresh_enough(1_000, 1_000 + MAX_LINE_AGE_MS + 1));
-        assert!(fresh_enough(5_000, 4_000), "posted 'after' now (skew) is fresh, not underflowed");
+        assert!(
+            fresh_enough(5_000, 4_000),
+            "posted 'after' now (skew) is fresh, not underflowed"
+        );
     }
 
     #[test]

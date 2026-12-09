@@ -1,7 +1,6 @@
 use super::*;
 
 impl CallManager {
-
     /// `live.stt.audio_dropped` once per second per (call, speaker, reason) WHILE
     /// dropping — the earlier once-ever dedupe reported a pre-join drop forever
     /// and hid the recovery (2026-09-05 15:2xZ: the row read as an ongoing drop
@@ -9,13 +8,16 @@ impl CallManager {
     pub(super) fn note_remote_audio_dropped(call_id: &str, user_id: &str, reason: &'static str) {
         use std::collections::HashMap;
         use std::sync::{Mutex, OnceLock};
-        static TALLY: OnceLock<Mutex<HashMap<(String, String, &'static str), super::super::pump_tally::PumpTally>>> =
-            OnceLock::new();
+        static TALLY: OnceLock<
+            Mutex<HashMap<(String, String, &'static str), super::super::pump_tally::PumpTally>>,
+        > = OnceLock::new();
         let tally = TALLY.get_or_init(|| Mutex::new(HashMap::new()));
         let mut map = tally.lock().unwrap_or_else(|e| e.into_inner()); // unwrap_or_else: a poisoned tally map still tallies; the probe must keep speaking
         let t = map
             .entry((call_id.to_string(), user_id.to_string(), reason))
-            .or_insert_with(|| super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1)));
+            .or_insert_with(|| {
+                super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1))
+            });
         if let Some(sum) = t.record(1, 0) {
             continuum_base::probe!(
                 class = "live.stt.audio_dropped",
@@ -38,13 +40,19 @@ impl CallManager {
     pub(crate) fn note_human_audio_level(source: &'static str, user_id: &str, samples: &[i16]) {
         use std::collections::HashMap;
         use std::sync::{Mutex, OnceLock};
-        static TALLY: OnceLock<Mutex<HashMap<(&'static str, String), super::super::pump_tally::PumpTally>>> = OnceLock::new();
-        let peak = samples.iter().map(|s| (*s as i32).unsigned_abs()).max().unwrap_or(0) as u64; // unwrap_or: an empty chunk has no peak; 0 is the honest reading
+        static TALLY: OnceLock<
+            Mutex<HashMap<(&'static str, String), super::super::pump_tally::PumpTally>>,
+        > = OnceLock::new();
+        let peak = samples
+            .iter()
+            .map(|s| (*s as i32).unsigned_abs())
+            .max()
+            .unwrap_or(0) as u64; // unwrap_or: an empty chunk has no peak; 0 is the honest reading
         let tally = TALLY.get_or_init(|| Mutex::new(HashMap::new()));
         let mut map = tally.lock().unwrap_or_else(|e| e.into_inner()); // unwrap_or_else: same policy — keep speaking through a poisoned map
-        let t = map
-            .entry((source, user_id.to_string()))
-            .or_insert_with(|| super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1)));
+        let t = map.entry((source, user_id.to_string())).or_insert_with(|| {
+            super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1))
+        });
         if let Some(sum) = t.record(samples.len() as u64, peak) {
             continuum_base::probe!(
                 class = "live.stt.level",
@@ -193,12 +201,10 @@ impl CallManager {
         // so voice and face express ONE state from one source — never two
         // analyzers drifting apart. Tag injection is Orpheus-only: other
         // engines would read the tag aloud as text.
-        let spoken_text =
-            crate::live::audio::emotion_tags::decorate_for_adapter(text, adapter);
-        let synthesis =
-            tts_service::synthesize_speech_async(&spoken_text, voice, adapter, None)
-                .await
-                .map_err(|e| format!("TTS failed: {e}"))?;
+        let spoken_text = crate::live::audio::emotion_tags::decorate_for_adapter(text, adapter);
+        let synthesis = tts_service::synthesize_speech_async(&spoken_text, voice, adapter, None)
+            .await
+            .map_err(|e| format!("TTS failed: {e}"))?;
 
         let num_samples = synthesis.samples.len();
         let duration_ms = synthesis.duration_ms;
@@ -336,7 +342,10 @@ impl CallManager {
     ///
     /// Accepts the Call Arc directly to avoid deadlocks when called from
     /// get_or_create_call() which already holds the calls write lock.
-    pub(super) fn start_test_video_source_for(call: &Arc<RwLock<Call>>, call_id: &str) -> Option<mpsc::Sender<()>> {
+    pub(super) fn start_test_video_source_for(
+        call: &Arc<RwLock<Call>>,
+        call_id: &str,
+    ) -> Option<mpsc::Sender<()>> {
         let video_tx = match call.try_read() {
             Ok(call_guard) => call_guard.video_tx.clone(),
             Err(_) => {
@@ -372,7 +381,6 @@ impl CallManager {
         }
         None
     }
-
 }
 
 impl Default for CallManager {

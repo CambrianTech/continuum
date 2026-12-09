@@ -139,7 +139,10 @@ pub fn ensure_projected_disk_capacity_bps(
     }
 
     if !super::disk_capacity::projected_fits(
-        used_bytes, capacity_bytes, projected_bytes, max_pressure_basis_points,
+        used_bytes,
+        capacity_bytes,
+        projected_bytes,
+        max_pressure_basis_points,
     ) {
         return Err(ResourceError::DiskCapacity {
             tier,
@@ -484,7 +487,9 @@ where
     pub fn get(&self, key: &K) -> Option<V> {
         let entries = self.inner.entries.read();
         if let Some(entry) = entries.get(key) {
-            entry.last_access_at.store(EpochMs::now().millis(), Ordering::Release);
+            entry
+                .last_access_at
+                .store(EpochMs::now().millis(), Ordering::Release);
             entry.access_count.fetch_add(1, Ordering::AcqRel);
             self.inner.hits.fetch_add(1, Ordering::Relaxed);
             return Some(entry.value.clone());
@@ -565,7 +570,9 @@ where
         let entries = self.inner.entries.read();
         let entry = entries.get(key)?;
         entry.pin_count.fetch_add(1, Ordering::AcqRel);
-        entry.last_access_at.store(EpochMs::now().millis(), Ordering::Release);
+        entry
+            .last_access_at
+            .store(EpochMs::now().millis(), Ordering::Release);
         Some(PinHandle {
             key: key.clone(),
             pool: self.inner.clone(),

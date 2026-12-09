@@ -24,7 +24,11 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
     }
     #[cfg(target_os = "macos")]
     {
-        if let (true, Some(plan), Some(sha)) = (options.elevated, options.plan.as_deref(), options.plan_sha.as_deref()) {
+        if let (true, Some(plan), Some(sha)) = (
+            options.elevated,
+            options.plan.as_deref(),
+            options.plan_sha.as_deref(),
+        ) {
             for line in launchd::live::register_elevated(plan, sha)? {
                 println!("{line}");
             }
@@ -41,7 +45,10 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
             }
         };
         if options.runs(Arm::Supervisor) {
-            take(Arm::Supervisor, install_supervisor_macos(check, options.user).await);
+            take(
+                Arm::Supervisor,
+                install_supervisor_macos(check, options.user).await,
+            );
         }
         if options.runs(Arm::Core) {
             take(Arm::Core, install_core(check).await);
@@ -61,11 +68,18 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
     }
     #[cfg(windows)]
     {
-        if let (true, Some(plan), Some(sha)) = (options.elevated, options.plan.as_deref(), options.plan_sha.as_deref()) {
+        if let (true, Some(plan), Some(sha)) = (
+            options.elevated,
+            options.plan.as_deref(),
+            options.plan_sha.as_deref(),
+        ) {
             return supervisor_install::install_supervisor_elevated(plan, sha);
         }
         if options.user {
-            return Err("install --user is the macOS agent choice; Windows registers the S4U task".to_string());
+            return Err(
+                "install --user is the macOS agent choice; Windows registers the S4U task"
+                    .to_string(),
+            );
         }
         let check = options.check;
         // Every arm runs, whatever the one before it did: an arm that cannot do its
@@ -84,7 +98,10 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
         };
         // 1. The supervisor: a core can only be handed to a prepared one.
         if options.runs(Arm::Supervisor) {
-            take(Arm::Supervisor, supervisor_install::install_supervisor(check, installed_cli_from_descriptor).await);
+            take(
+                Arm::Supervisor,
+                supervisor_install::install_supervisor(check, installed_cli_from_descriptor).await,
+            );
         }
         // 2. The core: the running build is the tracked checkout's HEAD, or it is built,
         //    staged into the slot and handed to the supervisor — `reboot --service`, the
@@ -124,7 +141,11 @@ pub(super) fn finish_install(
             format!(
                 " ({} arm(s) could not run: {})",
                 failed.len(),
-                failed.iter().map(|(a, _)| a.name()).collect::<Vec<_>>().join(", ")
+                failed
+                    .iter()
+                    .map(|(a, _)| a.name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
         };
         return Err(if check {
@@ -135,7 +156,11 @@ pub(super) fn finish_install(
     }
     println!(
         "✓ install: {ran} arm(s) converged{}",
-        if found == 0 { " — nothing changed" } else { "" }
+        if found == 0 {
+            " — nothing changed"
+        } else {
+            ""
+        }
     );
     Ok(())
 }
@@ -158,22 +183,30 @@ pub(super) fn installed_cli_from_descriptor(description: &str) -> Result<String,
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmReport, String> {
     use supervisor_install::ArmReport;
-    let repo = tracked_repo_dir().map_err(|e| format!("{e} — `uu install` converges the tracked checkout, from any directory"))?;
+    let repo = tracked_repo_dir().map_err(|e| {
+        format!("{e} — `uu install` converges the tracked checkout, from any directory")
+    })?;
     let head = git_in(&repo, &["rev-parse", "--short", "HEAD"])?;
     println!("  core: checkout {} at {head}", repo.display());
     // RECORD the checkout as the fact every owner reads (card 790c6bcb): the running core
     // built from this install must track this clone, not the dir it was compiled in. Read
     // mode records nothing; a converged write records the same value it already reads.
     if !check {
-        let recorded = continuum_base::config_env::read(continuum_core::runtime::tracked_checkout::TRACK_REPO_DIR_KEY);
+        let recorded = continuum_base::config_env::read(
+            continuum_core::runtime::tracked_checkout::TRACK_REPO_DIR_KEY,
+        );
         if recorded.as_deref() != Some(&*repo.to_string_lossy()) {
             continuum_core::runtime::tracked_checkout::record(&repo)?;
-            println!("  core: recorded {} as the tracked checkout (config.env)", repo.display());
+            println!(
+                "  core: recorded {} as the tracked checkout (config.env)",
+                repo.display()
+            );
         }
     }
     // The handoff path (`reboot --service`) locates its script and registers the
     // checkout from the working directory, as the consumer does before it.
-    std::env::set_current_dir(&repo).map_err(|e| format!("install: cannot enter {}: {e}", repo.display()))?;
+    std::env::set_current_dir(&repo)
+        .map_err(|e| format!("install: cannot enter {}: {e}", repo.display()))?;
     let running = running_build_sha().await;
     #[cfg(windows)]
     let engine_drift = PreparedCoreService::engine_drift(&repo).await?;
@@ -192,7 +225,8 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
     match running.as_deref() {
         Some(r)
             if continuum_cli_lifecycle::deploy_tracker::same_commit(r, &head)
-                && engine_drift.is_empty() && browser_drift.is_empty() =>
+                && engine_drift.is_empty()
+                && browser_drift.is_empty() =>
         {
             println!("✓ core: converged — running build {r} is HEAD");
             return Ok(ArmReport::converged());
@@ -231,7 +265,9 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
         // that is older, or cannot say what it is, is not a reason to stop: it is drift the
         // build path below converges (it rebuilds the CLI and stages the pair together).
         match binary_build_sha(Path::new(&release.cli)).await {
-            Ok(cli_sha) if continuum_cli_lifecycle::deploy_tracker::same_commit(&cli_sha, &head) => {
+            Ok(cli_sha)
+                if continuum_cli_lifecycle::deploy_tracker::same_commit(&cli_sha, &head) =>
+            {
                 Some(PathBuf::from(release.artifact))
             }
             Ok(cli_sha) => {
@@ -239,7 +275,9 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
                 None
             }
             Err(e) => {
-                println!("  core: the slot's CLI cannot state its build ({e}) — rebuilding the pair");
+                println!(
+                    "  core: the slot's CLI cannot state its build ({e}) — rebuilding the pair"
+                );
                 None
             }
         }
@@ -272,7 +310,10 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
     match now.as_deref() {
         Some(r) if continuum_cli_lifecycle::deploy_tracker::same_commit(r, &head) => {
             println!("✓ core: converged — running build {r} is HEAD");
-            Ok(ArmReport { drift_before: 1, drift_after: 0 })
+            Ok(ArmReport {
+                drift_before: 1,
+                drift_after: 0,
+            })
         }
         other => Err(format!(
             "install: the handoff ran but the running core reports {} against HEAD {head}",
@@ -284,23 +325,34 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
 /// An install retry can reuse the verified pair in the configured Cargo release directory. Never
 /// discover an arbitrary installed binary or silently replace uncommitted work.
 #[cfg(windows)]
-pub(super) async fn prepared_install_core(repo: &Path, head: &str) -> Result<Option<PathBuf>, String> {
+pub(super) async fn prepared_install_core(
+    repo: &Path,
+    head: &str,
+) -> Result<Option<PathBuf>, String> {
     if !git_in(repo, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
         return Ok(None);
     }
     let target = continuum_core::paths::cargo::target_dir(repo)?;
     let cli = target.join("release/continuum.exe");
-    let Ok(cli_sha) = binary_build_sha(&cli).await else { return Ok(None) };
+    let Ok(cli_sha) = binary_build_sha(&cli).await else {
+        return Ok(None);
+    };
     if !continuum_cli_lifecycle::deploy_tracker::same_commit(&cli_sha, head) {
         return Ok(None);
     }
-    let Some(dir) = cli.parent() else { return Ok(None) };
+    let Some(dir) = cli.parent() else {
+        return Ok(None);
+    };
     let artifact = dir.join("continuum-core-server.exe");
     // A missing/stale candidate falls back to the normal build. The existing
     // reboot path revalidates the selected artifact and owns claim/staging/drain.
     match PrebuiltCore::prepare(&artifact).await {
         Ok(candidate) => {
-            println!("  core: reusing prepared build {} beside {}", candidate.build_sha, cli.display());
+            println!(
+                "  core: reusing prepared build {} beside {}",
+                candidate.build_sha,
+                cli.display()
+            );
             Ok(Some(candidate.path))
         }
         Err(_) => Ok(None),
@@ -328,7 +380,11 @@ pub(super) async fn install_cli(check: bool) -> Result<supervisor_install::ArmRe
     .await?;
     let drift = install_cli::cli_drift(&slot_cli, &dir, &user_path)?;
     if drift.is_empty() {
-        println!("✓ cli: converged — {} and uu on PATH are the slot's CLI ({})", dir.join("continuum.exe").display(), slot_cli.display());
+        println!(
+            "✓ cli: converged — {} and uu on PATH are the slot's CLI ({})",
+            dir.join("continuum.exe").display(),
+            slot_cli.display()
+        );
         return Ok(ArmReport::converged());
     }
     for d in &drift {
@@ -338,13 +394,18 @@ pub(super) async fn install_cli(check: bool) -> Result<supervisor_install::ArmRe
         println!("✗ cli: drifted; `continuum install` refreshes the copies and the user PATH");
         return Ok(ArmReport::read_only(drift.len()));
     }
-    std::fs::create_dir_all(&dir).map_err(|e| format!("install: cannot create {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("install: cannot create {}: {e}", dir.display()))?;
     for d in &drift {
         match d {
             CliDrift::Missing(name) | CliDrift::Stale(name) => {
                 let to = dir.join(install_cli::cli_file_name(name));
                 if name == "uu" {
-                    install_cli::hard_link_with_retry(&dir.join(install_cli::cli_file_name("continuum")), &to, Duration::from_secs(10))?;
+                    install_cli::hard_link_with_retry(
+                        &dir.join(install_cli::cli_file_name("continuum")),
+                        &to,
+                        Duration::from_secs(10),
+                    )?;
                 } else {
                     install_cli::copy_with_retry(&slot_cli, &to, Duration::from_secs(10))?;
                 }
@@ -352,7 +413,11 @@ pub(super) async fn install_cli(check: bool) -> Result<supervisor_install::ArmRe
             }
             CliDrift::DuplicateAlias => {
                 let to = dir.join(install_cli::cli_file_name("uu"));
-                install_cli::hard_link_with_retry(&dir.join(install_cli::cli_file_name("continuum")), &to, Duration::from_secs(10))?;
+                install_cli::hard_link_with_retry(
+                    &dir.join(install_cli::cli_file_name("continuum")),
+                    &to,
+                    Duration::from_secs(10),
+                )?;
                 println!("  cli: linked {} to continuum.exe", to.display());
             }
             CliDrift::NotOnPath(dir) => {
@@ -361,20 +426,32 @@ pub(super) async fn install_cli(check: bool) -> Result<supervisor_install::ArmRe
                     dir.display().to_string().replace('\'', "''")
                 );
                 supervisor_install::powershell(&script, Duration::from_secs(30)).await?;
-                println!("  cli: added {} to the user PATH (new terminals see it)", dir.display());
+                println!(
+                    "  cli: added {} to the user PATH (new terminals see it)",
+                    dir.display()
+                );
             }
         }
     }
     let after = install_cli::cli_drift(
         &slot_cli,
         &dir,
-        &supervisor_install::powershell("[Environment]::GetEnvironmentVariable('PATH','User')", Duration::from_secs(30)).await?,
+        &supervisor_install::powershell(
+            "[Environment]::GetEnvironmentVariable('PATH','User')",
+            Duration::from_secs(30),
+        )
+        .await?,
     )?;
     if !after.is_empty() {
-        return Err(format!("install: the CLI still drifts after the refresh: {after:?}"));
+        return Err(format!(
+            "install: the CLI still drifts after the refresh: {after:?}"
+        ));
     }
     println!("✓ cli: converged — continuum and uu on PATH are the slot's CLI");
-    Ok(ArmReport { drift_before: drift.len(), drift_after: 0 })
+    Ok(ArmReport {
+        drift_before: drift.len(),
+        drift_after: 0,
+    })
 }
 
 /// `continuum supervisor-status [--crash-test]` — the supervision receipt as a verb
@@ -400,7 +477,12 @@ pub(super) async fn supervisor_status(crash_test: bool) -> Result<(), String> {
         let job = live::job()?;
         let job_pid = job.as_ref().and_then(|j| live::job_pid(&j.domain));
         let on_demand = live::domain_on_demand_only_recently(Duration::from_secs(15 * 60));
-        let verdict: launchd::SupervisionVerdict = supervision_verdict(job.as_ref().map(|j| j.domain.clone()), job_pid, core_pid(), on_demand);
+        let verdict: launchd::SupervisionVerdict = supervision_verdict(
+            job.as_ref().map(|j| j.domain.clone()),
+            job_pid,
+            core_pid(),
+            on_demand,
+        );
         eprintln!("{}", verdict.line());
         println!(
             "{}",
@@ -415,7 +497,11 @@ pub(super) async fn supervisor_status(crash_test: bool) -> Result<(), String> {
             })
         );
         if !crash_test {
-            return if verdict.is_healthy() { Ok(()) } else { Err(verdict.line()) };
+            return if verdict.is_healthy() {
+                Ok(())
+            } else {
+                Err(verdict.line())
+            };
         }
         let Some(job) = job else {
             return Err("--crash-test refused: no launchd job is registered — killing an unsupervised core is an outage, not a test".to_string());
@@ -428,20 +514,40 @@ pub(super) async fn supervisor_status(crash_test: bool) -> Result<(), String> {
                 "--crash-test refused: launchd's pid {job_pid:?} is not the core {victim}; the core is an orphan and would not come back"
             ));
         }
-        eprintln!("▶ crash test: kill -9 {victim}; waiting for {} to relaunch it", job.domain.target());
+        eprintln!(
+            "▶ crash test: kill -9 {victim}; waiting for {} to relaunch it",
+            job.domain.target()
+        );
         let runs_before = live::spawn_runs(&job.domain);
         // SAFETY: a plain signal to a pid this process just read as the supervised core.
         let rc = unsafe { libc::kill(victim as i32, libc::SIGKILL) };
         if rc != 0 {
-            return Err(format!("kill -9 {victim} failed: {}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "kill -9 {victim} failed: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         let t0 = std::time::Instant::now();
         let fresh = move || core_pid().filter(|p| *p != victim);
-        match live::wait_owned(&job, runs_before, fresh, core_is_up, Duration::from_secs(120)).await {
+        match live::wait_owned(
+            &job,
+            runs_before,
+            fresh,
+            core_is_up,
+            Duration::from_secs(120),
+        )
+        .await
+        {
             Ok(pid) => {
                 let secs = t0.elapsed().as_secs();
-                eprintln!("✅ healed: {} relaunched the core (pid {pid}) in {secs}s", job.domain.target());
-                println!("{}", serde_json::json!({ "crash_test": "healed", "seconds": secs, "pid": pid }));
+                eprintln!(
+                    "✅ healed: {} relaunched the core (pid {pid}) in {secs}s",
+                    job.domain.target()
+                );
+                println!(
+                    "{}",
+                    serde_json::json!({ "crash_test": "healed", "seconds": secs, "pid": pid })
+                );
                 if secs > 60 {
                     return Err(format!("healed, but in {secs}s — the receipt is 60 s"));
                 }
@@ -452,7 +558,11 @@ pub(super) async fn supervisor_status(crash_test: bool) -> Result<(), String> {
                 Err(format!(
                     "NOT HEALED after {}s: {why}{}",
                     t0.elapsed().as_secs(),
-                    if again { " — launchd: \"pending spawn, domain in on-demand-only mode\"; install the system LaunchDaemon" } else { "" }
+                    if again {
+                        " — launchd: \"pending spawn, domain in on-demand-only mode\"; install the system LaunchDaemon"
+                    } else {
+                        ""
+                    }
                 ))
             }
         }
@@ -469,7 +579,9 @@ pub(super) async fn install_airc(check: bool) -> Result<supervisor_install::ArmR
     use supervisor_install::{airc_drift, AircDrift, ArmReport};
     let read = || {
         let airc = airc_on_path();
-        let supervisor = airc.as_deref().and_then(|a| airc_registrar(a, RegistrarMode::Check).err());
+        let supervisor = airc
+            .as_deref()
+            .and_then(|a| airc_registrar(a, RegistrarMode::Check).err());
         let runs = airc.is_some();
         (airc, airc_drift(runs, supervisor))
     };
@@ -492,16 +604,26 @@ pub(super) async fn install_airc(check: bool) -> Result<supervisor_install::ArmR
             .map_err(|e| format!("airc install: {e}"))?;
         airc = airc_on_path();
     }
-    let airc = airc.ok_or("airc installed but is still not runnable on PATH; open a new shell or check ~/.local/bin")?;
+    let airc = airc.ok_or(
+        "airc installed but is still not runnable on PATH; open a new shell or check ~/.local/bin",
+    )?;
     if airc_registrar(&airc, RegistrarMode::Check).is_err() {
         airc_registrar(&airc, RegistrarMode::Repair)?;
     }
     let (_, after) = read();
     if !after.is_empty() {
-        return Err(format!("airc still drifted after its registrar ran: {after:?}"));
+        return Err(format!(
+            "airc still drifted after its registrar ran: {after:?}"
+        ));
     }
-    println!("✓ airc: installed; its registrar reports the login supervisor converged ({})", airc.display());
-    Ok(ArmReport { drift_before: drift.len(), drift_after: 0 })
+    println!(
+        "✓ airc: installed; its registrar reports the login supervisor converged ({})",
+        airc.display()
+    );
+    Ok(ArmReport {
+        drift_before: drift.len(),
+        drift_after: 0,
+    })
 }
 
 /// The `airc` a login shell would run, if it runs at all (`--version` answers).
@@ -510,7 +632,10 @@ pub(super) fn airc_on_path() -> Option<PathBuf> {
     use supervisor_install::quiet_command;
     let finder = if cfg!(windows) { "where" } else { "which" };
     let out = quiet_command(finder).arg("airc").output().ok()?;
-    let found = String::from_utf8_lossy(&out.stdout).lines().next().map(|l| PathBuf::from(l.trim()))?;
+    let found = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .map(|l| PathBuf::from(l.trim()))?;
     let runs = out.status.success()
         && quiet_command(&found)
             .arg("--version")
@@ -537,14 +662,21 @@ pub(super) fn airc_registrar(airc: &Path, mode: RegistrarMode) -> Result<(), Str
     use supervisor_install::quiet_command;
     let home = PathBuf::from(home_dir()?);
     let marker = home.join(".airc").join("install-source");
-    let source = std::fs::read_to_string(&marker)
-        .map_err(|e| format!("cannot read {} to find airc's checkout: {e}; run `airc update`", marker.display()))?;
+    let source = std::fs::read_to_string(&marker).map_err(|e| {
+        format!(
+            "cannot read {} to find airc's checkout: {e}; run `airc update`",
+            marker.display()
+        )
+    })?;
     let source = PathBuf::from(source.trim());
     #[cfg(target_os = "macos")]
     let mut command = {
         let registrar = source.join("unix").join("register-autostart.sh");
         if !registrar.is_file() {
-            return Err(format!("this airc predates its supervisor registrar ({} is missing); run `airc update`", registrar.display()));
+            return Err(format!(
+                "this airc predates its supervisor registrar ({} is missing); run `airc update`",
+                registrar.display()
+            ));
         }
         let mut command = quiet_command("bash");
         command.arg(&registrar).arg(airc);
@@ -557,13 +689,22 @@ pub(super) fn airc_registrar(airc: &Path, mode: RegistrarMode) -> Result<(), Str
     let mut command = {
         let registrar = source.join("windows").join("register-autostart.ps1");
         if !registrar.is_file() {
-            return Err(format!("this airc predates its supervisor registrar ({} is missing); run `airc update`", registrar.display()));
+            return Err(format!(
+                "this airc predates its supervisor registrar ({} is missing); run `airc update`",
+                registrar.display()
+            ));
         }
         let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is unset")?;
         let shell = PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
         let mut command = quiet_command(shell);
         command
-            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File"])
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "RemoteSigned",
+                "-File",
+            ])
             .arg(&registrar)
             .arg("-AircPath")
             .arg(airc)
@@ -585,7 +726,11 @@ pub(super) fn airc_registrar(airc: &Path, mode: RegistrarMode) -> Result<(), Str
         return Ok(());
     }
     let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    Err(if said.is_empty() { format!("airc's registrar exited {}", out.status) } else { said })
+    Err(if said.is_empty() {
+        format!("airc's registrar exited {}", out.status)
+    } else {
+        said
+    })
 }
 
 /// The macOS supervisor arm of `continuum install` (card a1bd8b58): READ the registered
@@ -595,7 +740,10 @@ pub(super) fn airc_registrar(airc: &Path, mode: RegistrarMode) -> Result<(), Str
 /// bound to the consent by its digest; `--user` = the agent), hand it the launch, and
 /// refuse a core launchd does not own. Then read again: the report is what remains.
 #[cfg(target_os = "macos")]
-pub(super) async fn install_supervisor_macos(check: bool, user: bool) -> Result<supervisor_install::ArmReport, String> {
+pub(super) async fn install_supervisor_macos(
+    check: bool,
+    user: bool,
+) -> Result<supervisor_install::ArmReport, String> {
     use launchd::{live, mac_drift, Domain, MacDrift};
     use supervisor_install::ArmReport;
     let socket = socket_path();
@@ -611,14 +759,19 @@ pub(super) async fn install_supervisor_macos(check: bool, user: bool) -> Result<
         let plist = match &job {
             Some(j) => {
                 let path = j.domain.plist_path(Path::new(&home));
-                Some(std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?)
+                Some(
+                    std::fs::read_to_string(&path)
+                        .map_err(|e| format!("cannot read {}: {e}", path.display()))?,
+                )
             }
             None => None,
         };
         let job_pid = job.as_ref().and_then(|j| live::job_pid(&j.domain));
         let on_demand = live::domain_on_demand_only_recently(Duration::from_secs(15 * 60));
         Ok(mac_drift(
-            job.as_ref().zip(plist.as_deref()).map(|(j, p)| (&j.domain, p)),
+            job.as_ref()
+                .zip(plist.as_deref())
+                .map(|(j, p)| (&j.domain, p)),
             &want,
             job_pid,
             live::serving_core_pid(&socket),
@@ -634,7 +787,10 @@ pub(super) async fn install_supervisor_macos(check: bool, user: bool) -> Result<
         println!("  supervisor: {d:?}");
     }
     if check {
-        println!("✗ supervisor: drifted; `continuum install` registers {} and hands it the launch", want.target());
+        println!(
+            "✗ supervisor: drifted; `continuum install` registers {} and hands it the launch",
+            want.target()
+        );
         return Ok(ArmReport::read_only(before.len()));
     }
 
@@ -678,7 +834,11 @@ pub(super) async fn install_supervisor_macos(check: bool, user: bool) -> Result<
     } else {
         println!("  artifact: staged {} into the slot", artifact.display());
     }
-    println!("✓ registered {} → {} {socket}", job.domain.target(), job.slot.display());
+    println!(
+        "✓ registered {} → {} {socket}",
+        job.domain.target(),
+        job.slot.display()
+    );
     // The system daemon was started by its bootstrap (RunAtLoad) inside the elevated half
     // — a kickstart there needs root and is not owed. The agent is kickstarted: on a gui
     // domain in on-demand-only mode bootstrap does NOT start it (measured).
@@ -707,7 +867,10 @@ pub(super) async fn install_supervisor_macos(check: bool, user: bool) -> Result<
     for d in &after {
         println!("  supervisor: still {d:?}");
     }
-    Ok(ArmReport { drift_before: before.len(), drift_after: after.len() })
+    Ok(ArmReport {
+        drift_before: before.len(),
+        drift_after: after.len(),
+    })
 }
 
 /// `continuum uninstall`: unregister the job from launchd (both domains). The staged

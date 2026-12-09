@@ -29,7 +29,12 @@ impl<'a> CallForm<'a> {
 
 impl fmt::Display for CallForm<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let shown: Map<String, Value> = self.args.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let shown: Map<String, Value> = self
+            .args
+            .iter()
+            .filter(|(_, v)| !v.is_null())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         // A map of JSON values always serializes; an error is a formatter error.
         let args = serde_json::to_string(&shown).map_err(|_| fmt::Error)?; // boundary: her tool-call wire, the arguments she reads and sends back as written
         f.write_str(self.offered)?;
@@ -57,7 +62,10 @@ pub fn read_call(text: &str) -> Result<(String, Map<String, Value>), CallFormMis
         .lines()
         .find_map(|line| {
             let (name, rest) = line.trim().split_once("({")?;
-            let named = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-/.".contains(c));
+            let named = !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_-/.".contains(c));
             Some((name, rest.strip_suffix(')')?)).filter(|_| named)
         })
         .ok_or(CallFormMiss::NoCall)?;
@@ -78,9 +86,16 @@ mod tests {
         let mut with_absent = args.clone();
         with_absent.insert("depth".to_owned(), Value::Null);
         let shown = CallForm::new("list_files", &with_absent).to_string();
-        assert_eq!(shown, r#"list_files({"path":"."})"#, "an absent (null) argument is not shown");
-        let (name, read) = read_call(&format!("Call it like this:\n{shown}\n\nArguments:")).expect("reads back");
+        assert_eq!(
+            shown, r#"list_files({"path":"."})"#,
+            "an absent (null) argument is not shown"
+        );
+        let (name, read) =
+            read_call(&format!("Call it like this:\n{shown}\n\nArguments:")).expect("reads back");
         assert_eq!((name.as_str(), read), ("list_files", args));
-        assert!(matches!(read_call("no call here"), Err(CallFormMiss::NoCall)));
+        assert!(matches!(
+            read_call("no call here"),
+            Err(CallFormMiss::NoCall)
+        ));
     }
 }

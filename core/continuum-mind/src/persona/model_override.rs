@@ -237,9 +237,12 @@ mod tests {
     fn a_remote_assignment_keeps_the_responders_window_across_the_round_trip() {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = PersonaHome::from_root(dir.path().to_path_buf());
-        let over = PersonaModelOverride::new_remote("m", None, 1, "peer").with_context_window(24_832);
+        let over =
+            PersonaModelOverride::new_remote("m", None, 1, "peer").with_context_window(24_832);
         over.write(&home).expect("write");
-        let back = PersonaModelOverride::load(&home).expect("load").expect("present");
+        let back = PersonaModelOverride::load(&home)
+            .expect("load")
+            .expect("present");
         assert_eq!(back.remote_context_window, Some(24_832));
         let local = PersonaModelOverride::new("m", None, 1);
         assert_eq!(local.remote_context_window, None);

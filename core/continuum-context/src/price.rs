@@ -84,7 +84,8 @@ impl Moments {
             intercept: self.mean_y - slope * self.mean_x,
             slope,
             slope_se: (residual / self.sxx).sqrt(),
-            intercept_se: (residual * (1.0 / self.weight + self.mean_x * self.mean_x / self.sxx)).sqrt(),
+            intercept_se: (residual * (1.0 / self.weight + self.mean_x * self.mean_x / self.sxx))
+                .sqrt(),
             acts: self.acts,
             context: (self.min_x as u32, self.max_x as u32),
         })
@@ -108,7 +109,14 @@ pub struct Line {
 impl Line {
     /// Fresh tokens per act when every held token is fresh: a cold act, over `context`.
     pub fn cold(context: (u32, u32)) -> Self {
-        Line { intercept: 0.0, slope: 1.0, slope_se: 0.0, intercept_se: 0.0, acts: 0, context }
+        Line {
+            intercept: 0.0,
+            slope: 1.0,
+            slope_se: 0.0,
+            intercept_se: 0.0,
+            acts: 0,
+            context,
+        }
     }
 
     pub fn at(&self, context: f64) -> f64 {
@@ -147,15 +155,24 @@ impl ActTimeFit {
         // (the M5, 2026-11-25: Aris held at 19k of 66k, a turnover every act or two).
         if act.cached > 0 {
             self.fresh.observe(input, f64::from(act.fresh), 1.0);
-            self.observed.observe(input, (act.decode_ms + act.prefill_ms) / 1_000.0, 1.0);
+            self.observed
+                .observe(input, (act.decode_ms + act.prefill_ms) / 1_000.0, 1.0);
         }
         if act.output > 0 {
             let over = input + f64::from(act.output) / 2.0;
-            self.decode.observe(over, act.decode_ms / 1_000.0 / f64::from(act.output), f64::from(act.output));
+            self.decode.observe(
+                over,
+                act.decode_ms / 1_000.0 / f64::from(act.output),
+                f64::from(act.output),
+            );
         }
         if act.fresh > 0 {
             let over = f64::from(act.cached) + f64::from(act.fresh) / 2.0;
-            self.prefill.observe(over, act.prefill_ms / 1_000.0 / f64::from(act.fresh), f64::from(act.fresh));
+            self.prefill.observe(
+                over,
+                act.prefill_ms / 1_000.0 / f64::from(act.fresh),
+                f64::from(act.fresh),
+            );
         }
     }
 
@@ -168,7 +185,11 @@ impl ActTimeFit {
     /// marginal seconds at her mean context are within one standard error of none (a few acts'
     /// noise is never a price: it would collapse her on a slope nobody measured).
     pub fn price(&self) -> ContextPrice {
-        let (Some(decode), Some(prefill), Some(observed)) = (self.decode.line(), self.prefill.line(), self.observed.line()) else {
+        let (Some(decode), Some(prefill), Some(observed)) = (
+            self.decode.line(),
+            self.prefill.line(),
+            self.observed.line(),
+        ) else {
             return ContextPrice::Unmeasured;
         };
         // Her fresh tokens per act when that line is measured and significant, else every held
@@ -184,12 +205,34 @@ impl ActTimeFit {
         let fitted = self.fresh.line().map(|line| (line, self.fresh.mean_x));
         let measured_cost = decode.slope > decode.slope_se && prefill.slope > prefill.slope_se;
         let cold = measured_cost.then(|| (Line::cold(observed.context), self.observed.mean_x));
-        let composed = fitted.into_iter().chain(cold).map(|(fresh, typical)| (ActTime { decode, prefill, fresh, observed, output, curve: Curve::Composed }, typical));
+        let composed = fitted.into_iter().chain(cold).map(|(fresh, typical)| {
+            (
+                ActTime {
+                    decode,
+                    prefill,
+                    fresh,
+                    observed,
+                    output,
+                    curve: Curve::Composed,
+                },
+                typical,
+            )
+        });
         // When the parts are noise but her whole act's seconds rise with context measurably, that
         // curve prices her: contention hides the per-token trend, never the act's (Aris on the M5,
         // 2026-11-11: decode and prefill slopes inside their errors over 1,340 acts, the whole act
         // 1.26 s per 1k tokens held, +/- 0.21).
-        let whole = (ActTime { decode, prefill, fresh: Line::cold(observed.context), observed, output, curve: Curve::Whole }, self.observed.mean_x);
+        let whole = (
+            ActTime {
+                decode,
+                prefill,
+                fresh: Line::cold(observed.context),
+                observed,
+                output,
+                curve: Curve::Whole,
+            },
+            self.observed.mean_x,
+        );
         for (time, typical) in composed.chain([whole]) {
             if time.seconds_per_token(typical) > time.seconds_per_token_se(typical) {
                 return ContextPrice::Measured(time);
@@ -249,7 +292,8 @@ impl ActTime {
     /// Seconds one act spends holding `context` tokens when `fresh` of them are prefilled: the
     /// allocation dyno's epoch knows each act's fresh tokens (its tail, or a turnover's re-prefill).
     pub fn seconds_prefilling(&self, context: f64, fresh: f64) -> f64 {
-        self.output * self.decode.at(context + self.output / 2.0) + fresh * self.prefill.at(context - fresh / 2.0)
+        self.output * self.decode.at(context + self.output / 2.0)
+            + fresh * self.prefill.at(context - fresh / 2.0)
     }
 
     /// The marginal seconds one more held token costs one act at `context`: d(seconds per act) /

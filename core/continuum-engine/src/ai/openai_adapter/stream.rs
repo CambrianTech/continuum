@@ -62,7 +62,10 @@ impl OpenAICompatibleAdapter {
 
         // Build the base request body — `inference::request_body` (the head of assembly).
         let audio_native = crate::model_registry::try_global()
-            .and_then(|reg| reg.model(raw_model).map(|row| row.has(Capability::AudioInput)))
+            .and_then(|reg| {
+                reg.model(raw_model)
+                    .map(|row| row.has(Capability::AudioInput))
+            })
             .unwrap_or_else(|| self.config.capabilities.contains(&Capability::AudioInput)); // no registry row: the adapter's set, itself projected from the registry (#65)
         let mut body = crate::inference::request_body::build_base_body(
             &self.config,
@@ -197,20 +200,29 @@ impl OpenAICompatibleAdapter {
             // cannot name its ids passes `None` and stays unpinned. Non-page traffic takes
             // the permit only and lands on the scratch slot below.
             let parse = |id: Option<&str>| id.and_then(|id| uuid::Uuid::parse_str(id).ok());
-            let turn_key = class.page_key(parse(request.persona_id.as_deref()), parse(request.room_id.as_deref()));
+            let turn_key = class.page_key(
+                parse(request.persona_id.as_deref()),
+                parse(request.room_id.as_deref()),
+            );
             let root = endpoints.root();
             // Discovery: install this server's slot pool on first use (probes /props).
             // Non-Turn traffic also needs the pool on a single-slot server: it
             // must save the activity resident before borrowing the only slot.
-            let pool = crate::inference::slots::directory().discover_pool(&self.client, root).await.map_err(|miss| {
-                miss.probe(root);
-                crate::ai::inference_error::InferenceError::Unavailable(format!(
-                    "slot discovery refused generation at {root}: {} ({miss:?})",
-                    miss.as_str(),
-                ))
-            })?;
+            let pool = crate::inference::slots::directory()
+                .discover_pool(&self.client, root)
+                .await
+                .map_err(|miss| {
+                    miss.probe(root);
+                    crate::ai::inference_error::InferenceError::Unavailable(format!(
+                        "slot discovery refused generation at {root}: {} ({miss:?})",
+                        miss.as_str(),
+                    ))
+                })?;
             // The endpoint's own permits, shared by every adapter and the learner (card 23069702).
-            let endpoint_permits = crate::inference::slots::directory().endpoint(root).concurrency().bound();
+            let endpoint_permits = crate::inference::slots::directory()
+                .endpoint(root)
+                .concurrency()
+                .bound();
             let adm = crate::inference::turn_admission::admit_turn(
                 endpoint_permits,
                 class,
@@ -249,8 +261,14 @@ impl OpenAICompatibleAdapter {
             let placement = decided.slot;
             _admission = Some(adm);
             // The draft only while this turn decodes alone (`inference::speculation`).
-            let others = crate::inference::slots::directory().endpoint(root).concurrency().decoding_others();
-            if let (Some(limit), Some(obj)) = (crate::inference::speculation::draft_limit(others), body.as_object_mut()) {
+            let others = crate::inference::slots::directory()
+                .endpoint(root)
+                .concurrency()
+                .decoding_others();
+            if let (Some(limit), Some(obj)) = (
+                crate::inference::speculation::draft_limit(others),
+                body.as_object_mut(),
+            ) {
                 obj.insert("speculative.n_max".to_string(), json!(limit));
             }
             // GLASS BOX (KV-reuse 0% hunt 2026-08-26): the whole cache-reuse win
@@ -275,9 +293,14 @@ impl OpenAICompatibleAdapter {
                 }
                 if let (true, Some(persona)) = (
                     keyed_turn,
-                    request.persona_id.as_deref().and_then(|p| uuid::Uuid::parse_str(p).ok()),
+                    request
+                        .persona_id
+                        .as_deref()
+                        .and_then(|p| uuid::Uuid::parse_str(p).ok()),
                 ) {
-                    _in_flight = Some(crate::inference::llama_server::InFlightSlotGuard::register(persona, root, slot));
+                    _in_flight = Some(crate::inference::llama_server::InFlightSlotGuard::register(
+                        persona, root, slot,
+                    ));
                 }
             }
             if let Some(persona) = request.persona_id.as_deref() {
@@ -288,7 +311,9 @@ impl OpenAICompatibleAdapter {
                 // into a diagnosis. Chars/4 is a deliberately conservative
                 // token estimate — an alarm that only fires when the overshoot
                 // is unambiguous.
-                if let Some(served) = crate::inference::slots::served_ctx_by_root().get(endpoints.root()) {
+                if let Some(served) =
+                    crate::inference::slots::served_ctx_by_root().get(endpoints.root())
+                {
                     let approx_tokens = prompt_tokens;
                     if approx_tokens > *served as usize {
                         // #3847: the total was measured but never ATTRIBUTED, so
@@ -376,7 +401,14 @@ impl OpenAICompatibleAdapter {
         // ONE snapshot decides both where this request goes and whether it may carry its tail;
         // a tail the destination cannot take is refused, never dropped (Codex on #5491).
         let route = self.route_now(model, &endpoints);
-        crate::inference::request_body::finish_body(&self.config, &request, model, route.tail_tools, terms.think, &mut body)?;
+        crate::inference::request_body::finish_body(
+            &self.config,
+            &request,
+            model,
+            route.tail_tools,
+            terms.think,
+            &mut body,
+        )?;
 
         // Make request — the endpoint base for THIS request's model. Normally the
         // runtime/config base; for the local serving gateway, a request for the
@@ -403,22 +435,31 @@ impl OpenAICompatibleAdapter {
         // stall happened (oversized prompt, wrong model, etc.). Kept at
         // info! because this is the one log line every failing-persona
         // investigation needs to see.
-        let body_bytes = serde_json::to_vec(&body).map_err(|error| { // boundary: the OpenAI-compatible HTTP request body sent to the provider
+        let body_bytes = serde_json::to_vec(&body).map_err(|error| {
+            // boundary: the OpenAI-compatible HTTP request body sent to the provider
             crate::ai::inference_error::InferenceError::Protocol(format!(
                 "could not encode generation request: {error}"
             ))
         })?;
         // Glass-box the FINAL provider payload, not the pre-projection request.
         // Hash encoded URLs without logging pixels, prompts, or remote URLs.
-        let wire_image_hashes: Vec<String> = body.get("messages")
-            .and_then(|v| v.as_array()).into_iter().flatten()
+        let wire_image_hashes: Vec<String> = body
+            .get("messages")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
             .filter_map(|m| m.get("content").and_then(|v| v.as_array()))
             .flatten()
-            .filter_map(|p| p.get("image_url").and_then(|v| v.get("url")).and_then(|v| v.as_str()))
+            .filter_map(|p| {
+                p.get("image_url")
+                    .and_then(|v| v.get("url"))
+                    .and_then(|v| v.as_str())
+            })
             .map(|url| {
                 use sha2::Digest;
                 format!("{:x}", sha2::Sha256::digest(url.as_bytes()))
-            }).collect();
+            })
+            .collect();
         if !wire_image_hashes.is_empty() {
             continuum_base::probe!(
                 class = "inference.prompt.media_wire",
@@ -466,17 +507,30 @@ impl OpenAICompatibleAdapter {
 
         let exact_prompt_quote = self.exact_prompt_admission();
         // A request priced behind the engine's exact count is never sent without that count.
-        let priced_below_estimate = terms.admission.is_some_and(|a| a.priced == crate::ai::types::PromptAdmission::EngineCounted);
+        let priced_below_estimate = terms
+            .admission
+            .is_some_and(|a| a.priced == crate::ai::types::PromptAdmission::EngineCounted);
         if priced_below_estimate && !exact_prompt_quote {
-            return Err(crate::ai::inference_error::InferenceError::AdmissionUncounted { model: model.to_owned() });
+            return Err(
+                crate::ai::inference_error::InferenceError::AdmissionUncounted {
+                    model: model.to_owned(),
+                },
+            );
         }
         // Whose grant the request was rendered against: re-checked at dispatch, after the lane wait.
-        let dispatch_admission = match (terms.admission, request.persona_id.as_deref().map(uuid::Uuid::parse_str)) {
-            (Some(admission), Some(Ok(persona))) => Some(crate::inference::lane_send::DispatchAdmission {
-                persona,
-                admission,
-                engine: _admission.as_ref().and_then(|admitted| admitted.engine_incarnation()),
-            }),
+        let dispatch_admission = match (
+            terms.admission,
+            request.persona_id.as_deref().map(uuid::Uuid::parse_str),
+        ) {
+            (Some(admission), Some(Ok(persona))) => {
+                Some(crate::inference::lane_send::DispatchAdmission {
+                    persona,
+                    admission,
+                    engine: _admission
+                        .as_ref()
+                        .and_then(|admitted| admitted.engine_incarnation()),
+                })
+            }
             (Some(_), _) => {
                 return Err(crate::ai::inference_error::InferenceError::Protocol(
                     "a request carrying a grant admission must name its persona by id".into(),
@@ -491,7 +545,11 @@ impl OpenAICompatibleAdapter {
             &self.config,
             self.dedicated_lane,
             model,
-            crate::inference::serving_guard::PromptCount::Estimated(if exact_prompt_quote { 0 } else { prompt_tokens }),
+            crate::inference::serving_guard::PromptCount::Estimated(if exact_prompt_quote {
+                0
+            } else {
+                prompt_tokens
+            }),
             request.persona_id.as_deref().unwrap_or("non-persona"), // unwrap_or: no persona = a non-persona caller in the refusal text
         )
         .await?;
@@ -510,14 +568,15 @@ impl OpenAICompatibleAdapter {
             crate::inference::lane_send::FillReceipt {
                 model,
                 prompt_tokens,
-                prompt_quote: exact_prompt_quote
-                    .then_some(crate::inference::lane_send::PromptQuote {
+                prompt_quote: exact_prompt_quote.then_some(
+                    crate::inference::lane_send::PromptQuote {
                         client: &self.client,
                         dedicated_lane: self.dedicated_lane,
                         caller: request.persona_id.as_deref().unwrap_or("non-persona"), // no persona: label the non-persona caller in a refusal; not a budget default
                         reply: request.max_tokens.unwrap_or(0), // absent max_tokens reserves no explicit output allowance
                         request_id: &request_id,
-                    }),
+                    },
+                ),
                 admission: dispatch_admission,
             },
             &mut grant_reservation,
@@ -646,8 +705,10 @@ impl OpenAICompatibleAdapter {
         // Assemble native tool calls from the streamed fragments.
         // Glass-boxed from Asha's capture (#334): Devstral emitted `write_file` whose `file_path` ran
         // away into a repeating token block; the call's fate is decided in the one shared assembler.
-        let mut tool_calls: Option<Vec<ToolCall>> =
-            crate::inference::native_tool_calls::assemble(acc_tools, finish_reason.generation_end());
+        let mut tool_calls: Option<Vec<ToolCall>> = crate::inference::native_tool_calls::assemble(
+            acc_tools,
+            finish_reason.generation_end(),
+        );
 
         // UNIVERSAL text-format tool-call fallback. When no NATIVE tool_calls came
         // back, scan the model's TEXT for `{"tool_call": {...}}` envelopes and lift
@@ -666,7 +727,8 @@ impl OpenAICompatibleAdapter {
             }
         }
 
-        let content_blocks = crate::inference::native_tool_calls::content_blocks(&text, tool_calls.as_deref());
+        let content_blocks =
+            crate::inference::native_tool_calls::content_blocks(&text, tool_calls.as_deref());
 
         // Every request asks for `stream_options.include_usage`; a finished stream without
         // its usage frame broke that contract, and zero tokens would be a count the budget trusts.
@@ -674,7 +736,9 @@ impl OpenAICompatibleAdapter {
             .map(|u| UsageMetrics {
                 input_tokens: u.prompt_tokens,
                 output_tokens: u.completion_tokens,
-                total_tokens: u.total_tokens.unwrap_or(u.prompt_tokens + u.completion_tokens), // omitted total is the sum by definition
+                total_tokens: u
+                    .total_tokens
+                    .unwrap_or(u.prompt_tokens + u.completion_tokens), // omitted total is the sum by definition
                 estimated_cost: None,
             })
             .ok_or_else(|| {

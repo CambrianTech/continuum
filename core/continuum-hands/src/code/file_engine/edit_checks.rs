@@ -22,22 +22,36 @@ pub(super) fn construct_span(content: &str, line: u32) -> Option<std::ops::Range
     let Some(own) = (at..=total).find_map(indent) else {
         return Some(at..=at);
     };
-    let opens = ((at + 1)..=total).find_map(indent).is_some_and(|next| next > own);
+    let opens = ((at + 1)..=total)
+        .find_map(indent)
+        .is_some_and(|next| next > own);
     let opener = if opens {
         Some((at, own))
     } else {
-        (1..at).rev().find_map(|n| indent(n).filter(|i| *i < own).map(|i| (n, i)))
+        (1..at)
+            .rev()
+            .find_map(|n| indent(n).filter(|i| *i < own).map(|i| (n, i)))
     };
     let Some((start, level)) = opener else {
-        let first = (1..at).rev().take_while(|n| indent(*n).is_some()).last().unwrap_or(at); // unwrap_or: no non-blank line above means the run starts at the line itself
-        let last = ((at + 1)..=total).take_while(|n| indent(*n).is_some()).last().unwrap_or(at); // unwrap_or: no non-blank line below means the run ends at the line itself
+        let first = (1..at)
+            .rev()
+            .take_while(|n| indent(*n).is_some())
+            .last()
+            .unwrap_or(at); // unwrap_or: no non-blank line above means the run starts at the line itself
+        let last = ((at + 1)..=total)
+            .take_while(|n| indent(*n).is_some())
+            .last()
+            .unwrap_or(at); // unwrap_or: no non-blank line below means the run ends at the line itself
         return Some(first..=last);
     };
     let mut end = start;
     for n in (start + 1)..=total {
         match indent(n) {
             Some(i) if i <= level => {
-                if lines[(n - 1) as usize].trim_start().starts_with(['}', ')', ']']) {
+                if lines[(n - 1) as usize]
+                    .trim_start()
+                    .starts_with(['}', ')', ']'])
+                {
                     end = n;
                 }
                 break;
@@ -209,13 +223,19 @@ pub(super) fn indent_tolerant_replace(
                 })
                 .min_by_key(String::len)
                 .unwrap_or_default(); // unwrap_or_default: an all-blank replacement shares no indent, and an empty baseline strips nothing
-            // A baseline only counts if every non-empty line actually starts with it
-            // (mixed tab/space prefixes can produce a "shortest prefix" nothing shares).
-            // An EMPTY baseline is fine: stripping it is a no-op and each line's own
-            // indent IS its relative indent.
+                                      // A baseline only counts if every non-empty line actually starts with it
+                                      // (mixed tab/space prefixes can produce a "shortest prefix" nothing shares).
+                                      // An EMPTY baseline is fine: stripping it is a no-op and each line's own
+                                      // indent IS its relative indent.
             let relative: Option<Vec<&str>> = replace_lines
                 .iter()
-                .map(|l| if l.trim().is_empty() { Some("") } else { l.strip_prefix(baseline.as_str()) })
+                .map(|l| {
+                    if l.trim().is_empty() {
+                        Some("")
+                    } else {
+                        l.strip_prefix(baseline.as_str())
+                    }
+                })
                 .collect();
 
             let mut result = String::new();
@@ -247,10 +267,7 @@ pub(super) fn indent_tolerant_replace(
             Ok(Some(result))
         }
         n => {
-            let sites: Vec<String> = matches
-                .iter()
-                .map(|s| (s + 1).to_string())
-                .collect();
+            let sites: Vec<String> = matches.iter().map(|s| (s + 1).to_string()).collect();
             Err(FileEngineError::EditFailed(format!(
                 "SEARCH TEXT NOT FOUND verbatim, and it matches {n} locations once leading \
                  whitespace is ignored (starting at lines {}). Applying to one of them would \
@@ -297,8 +314,13 @@ pub(super) fn nearest_line(content: &str, needle: &str) -> Option<(usize, String
 /// This is not a heuristic steering her cognition — nothing is guessed. Each candidate is
 /// APPLIED and PARSED; the first that parses is reported as fact, and if none do she gets the
 /// general guidance instead of a confident wrong answer.
-pub(super) fn repair_hint(abs_path: &std::path::Path, old_content: &str, edit_mode: &EditMode) -> String {
-    pub(super) const GENERAL: &str = "The most common cause is a line range that ends INSIDE a construct \
+pub(super) fn repair_hint(
+    abs_path: &std::path::Path,
+    old_content: &str,
+    edit_mode: &EditMode,
+) -> String {
+    pub(super) const GENERAL: &str =
+        "The most common cause is a line range that ends INSIDE a construct \
          it does not close — a triple-quoted string, an open paren, a bracket. Widen the range \
          to cover the whole construct, or anchor on the text itself with a search_replace edit \
          instead of counting lines. Re-read the region first: `code/read` numbers lines by \
@@ -310,7 +332,8 @@ pub(super) fn repair_hint(abs_path: &std::path::Path, old_content: &str, edit_mo
         new_content,
     } = edit_mode
     else {
-        return fault_in_her_content(abs_path, old_content, edit_mode).unwrap_or_else(|| GENERAL.to_string()); // unwrap_or_else: a fault outside what she sent gets the general guidance
+        return fault_in_her_content(abs_path, old_content, edit_mode)
+            .unwrap_or_else(|| GENERAL.to_string()); // unwrap_or_else: a fault outside what she sent gets the general guidance
     };
 
     // The tail her range cut into lies inside the construct her END line sits in (a string's
@@ -318,7 +341,8 @@ pub(super) fn repair_hint(abs_path: &std::path::Path, old_content: &str, edit_mo
     // so that measured span bounds the search: never past it into unrelated code.
     let old_lines: Vec<&str> = old_content.lines().collect();
     let Some(span) = construct_span(old_content, *end_line) else {
-        return fault_in_her_content(abs_path, old_content, edit_mode).unwrap_or_else(|| GENERAL.to_string()); // unwrap_or_else: a fault outside what she sent gets the general guidance
+        return fault_in_her_content(abs_path, old_content, edit_mode)
+            .unwrap_or_else(|| GENERAL.to_string()); // unwrap_or_else: a fault outside what she sent gets the general guidance
     };
     for candidate in (end_line + 1)..=*span.end() {
         let widened = EditMode::LineRange {
@@ -335,7 +359,11 @@ pub(super) fn repair_hint(abs_path: &std::path::Path, old_content: &str, edit_mo
             // wider range also removes, verbatim, and she decides. On the M5, 2026-11-11, a hint
             // that parsed would have deleted a `for` loop's header (Aiko, not_speech.rs 259-260).
             let removed: Vec<String> = ((end_line + 1)..=candidate)
-                .filter_map(|n| old_lines.get((n - 1) as usize).map(|l| format!("{n:>6} | {l}")))
+                .filter_map(|n| {
+                    old_lines
+                        .get((n - 1) as usize)
+                        .map(|l| format!("{n:>6} | {l}"))
+                })
                 .collect();
             return format!(
                 "THE FIX: use end_line={candidate} instead of {end_line}. Your range stopped \
@@ -348,7 +376,8 @@ pub(super) fn repair_hint(abs_path: &std::path::Path, old_content: &str, edit_mo
             );
         }
     }
-    fault_in_her_content(abs_path, old_content, edit_mode).unwrap_or_else(|| GENERAL.to_string()) // unwrap_or_else: a fault outside what she sent gets the general guidance
+    fault_in_her_content(abs_path, old_content, edit_mode).unwrap_or_else(|| GENERAL.to_string())
+    // unwrap_or_else: a fault outside what she sent gets the general guidance
 }
 
 /// When the parser stops on a line her edit put there, quote that line of what she sent as where it
@@ -362,28 +391,56 @@ pub(super) fn repair_hint(abs_path: &std::path::Path, old_content: &str, edit_mo
 /// Nothing is guessed: the stop line comes from the parser, the lines her content occupies come from
 /// where this edit applied to the file as it stands, and the claim is made only when her whole content
 /// is found at that position, so a line that is not hers is never quoted as hers.
-fn fault_in_her_content(abs_path: &std::path::Path, old_content: &str, edit_mode: &EditMode) -> Option<String> {
+fn fault_in_her_content(
+    abs_path: &std::path::Path,
+    old_content: &str,
+    edit_mode: &EditMode,
+) -> Option<String> {
     let new_text = apply_edit(old_content, edit_mode).ok()?;
-    let fault_line = validator_for(abs_path)?.parse_check(&new_text).err()?.line?;
+    let fault_line = validator_for(abs_path)?
+        .parse_check(&new_text)
+        .err()?
+        .line?;
     let (first, sent) = match edit_mode {
-        EditMode::LineRange { start_line, new_content, .. } => (*start_line as usize, new_content.as_str()),
-        EditMode::InsertAt { line, content } => ((*line as usize).min(old_content.lines().count() + 1), content.as_str()),
+        EditMode::LineRange {
+            start_line,
+            new_content,
+            ..
+        } => (*start_line as usize, new_content.as_str()),
+        EditMode::InsertAt { line, content } => (
+            (*line as usize).min(old_content.lines().count() + 1),
+            content.as_str(),
+        ),
         EditMode::Append { content } => (old_content.lines().count() + 1, content.as_str()),
         // Where THIS edit applied: its search text is unique in the file as it stood (apply_edit
         // refuses a second verbatim match), so its offset there is the line the replacement starts on.
         // Never the first place the replacement's text appears, which can be an older identical block.
         // Every site (`all`) and an indent-tolerant match have no single position to name.
         EditMode::SearchReplace { all: true, .. } => return None,
-        EditMode::SearchReplace { search, replace, .. } => (old_content[..old_content.find(search.as_str())?].matches('\n').count() + 1, replace.as_str()),
+        EditMode::SearchReplace {
+            search, replace, ..
+        } => (
+            old_content[..old_content.find(search.as_str())?]
+                .matches('\n')
+                .count()
+                + 1,
+            replace.as_str(),
+        ),
         // A batch's lines move under each later edit: no single position to name.
         EditMode::Batch { .. } => return None,
     };
     let sent_lines: Vec<&str> = sent.lines().collect();
-    let placed: Vec<&str> = new_text.lines().skip(first.checked_sub(1)?).take(sent_lines.len()).collect();
+    let placed: Vec<&str> = new_text
+        .lines()
+        .skip(first.checked_sub(1)?)
+        .take(sent_lines.len())
+        .collect();
     if placed != sent_lines {
         return None;
     }
-    let index = fault_line.checked_sub(first).filter(|index| *index < sent_lines.len())?;
+    let index = fault_line
+        .checked_sub(first)
+        .filter(|index| *index < sent_lines.len())?;
     Some(format!(
         "THE PARSER STOPS INSIDE WHAT YOU SENT: at line {fault_line}, which is line {} of your content:\n{fault_line:>6} | {}\nCheck that line first. This is where the parser stopped, which is usually the line at fault but can be the first place an unclosed construct earlier in the file shows.",
         index + 1,
@@ -629,7 +686,9 @@ pub fn gutter_line_number(rendered: &str) -> Option<u32> {
     }
     // An empty source line renders as `     5 | ` and may arrive with its trailing space trimmed.
     let rest = &t[digits..];
-    (rest.starts_with(" | ") || rest == " |").then(|| t[..digits].parse().ok()).flatten()
+    (rest.starts_with(" | ") || rest == " |")
+        .then(|| t[..digits].parse().ok())
+        .flatten()
 }
 
 /// A [`numbered_line`] split into its line number and its code: the parser the context
@@ -738,7 +797,8 @@ pub(super) fn edit_anchor_line(edit_mode: &EditMode, new_content: &str) -> Optio
         // first is the honest representative, and the caller asked for a sweep so the
         // count is not the surprise — placement is.
         EditMode::SearchReplace { replace, .. } => {
-            line_of_first_occurrence(new_content, replace.lines().next().unwrap_or(replace)) // unwrap_or: an empty replacement has no lines, and its first line is itself
+            line_of_first_occurrence(new_content, replace.lines().next().unwrap_or(replace))
+            // unwrap_or: an empty replacement has no lines, and its first line is itself
         }
         // An append always lands at the end; showing the tail proves it joined the file
         // cleanly rather than fusing onto a last line that had no trailing newline.
@@ -747,7 +807,9 @@ pub(super) fn edit_anchor_line(edit_mode: &EditMode, new_content: &str) -> Optio
             (total > 0).then_some(total)
         }
         // A batch lands where its first edit does.
-        EditMode::Batch { edits } => edits.first().and_then(|first| edit_anchor_line(first, new_content)),
+        EditMode::Batch { edits } => edits
+            .first()
+            .and_then(|first| edit_anchor_line(first, new_content)),
     }
 }
 

@@ -1,4 +1,7 @@
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 // jemalloc: returns memory to OS aggressively instead of hoarding pages.
 // macOS system allocator fragments badly under Bevy's 15fps readback churn
@@ -142,7 +145,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         {
             println!(
                 "{}",
-                serde_json::to_string( // Child stdout protocol to the parent prebuilt validator.
+                serde_json::to_string(
+                    // Child stdout protocol to the parent prebuilt validator.
                     &continuum_cli_lifecycle::prebuilt_validation::Capabilities {
                         build_sha: env!("CONTINUUM_BUILD_GIT_SHA").to_string(),
                         embedding_probe: 1,
@@ -249,13 +253,13 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
                 .map(|s| s.to_string())
                 .or_else(|| info.payload().downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "<non-string panic payload>".to_string()); // panic hook display path; payload downcast miss keeps the hook alive
-            // WHERE and WHAT first, the backtrace last (card 90642123). Windows 6133 hung its IPC
-            // thread before the bind three times (2026-10-27) and left no panic line anywhere:
-            // this hook used to capture and FORMAT a backtrace before writing a byte, and dbghelp
-            // symbolizing a large binary can sit for minutes, while the boot deadline ends in
-            // `_exit(1)`, which never flushes the async tracing appender. So the default hook's
-            // raw stderr line goes first (it prints the thread, location and payload, and a
-            // backtrace only when RUST_BACKTRACE asks), then the probe line, then the backtrace.
+                                                                              // WHERE and WHAT first, the backtrace last (card 90642123). Windows 6133 hung its IPC
+                                                                              // thread before the bind three times (2026-10-27) and left no panic line anywhere:
+                                                                              // this hook used to capture and FORMAT a backtrace before writing a byte, and dbghelp
+                                                                              // symbolizing a large binary can sit for minutes, while the boot deadline ends in
+                                                                              // `_exit(1)`, which never flushes the async tracing appender. So the default hook's
+                                                                              // raw stderr line goes first (it prints the thread, location and payload, and a
+                                                                              // backtrace only when RUST_BACKTRACE asks), then the probe line, then the backtrace.
             default_hook(info);
             tracing::error!(
                 probe_class = "panic.caught",
@@ -481,13 +485,18 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
     // SAME TrackedDir instances to build eviction pools over (one
     // measurement per cache class, shared by reporter + pool).
     let tracked_dirs = continuum_core::system_resources::install_tracked_dirs(tracked_dirs).await?;
-    let configured_root = std::env::current_dir().map_err(|error| error.to_string())
-        .and_then(|cwd| continuum_core::paths::cargo::target_dir(&cwd))
-        ;
+    let configured_root = std::env::current_dir()
+        .map_err(|error| error.to_string())
+        .and_then(|cwd| continuum_core::paths::cargo::target_dir(&cwd));
     match configured_root {
-        Ok(target) => if let Err(error) = continuum_core::system_resources::disk_reporters::register_cargo_target(&target).await {
-            eprintln!("Configured Cargo root could not be registered: {error}");
-        },
+        Ok(target) => {
+            if let Err(error) =
+                continuum_core::system_resources::disk_reporters::register_cargo_target(&target)
+                    .await
+            {
+                eprintln!("Configured Cargo root could not be registered: {error}");
+            }
+        }
         Err(error) => eprintln!("Configured Cargo root could not be registered: {error}"),
     }
     // Build trees agents named for themselves under the cache (`CARGO_TARGET_DIR` per session):
@@ -496,7 +505,11 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
     // The listing reads the filesystem: off the async runtime (Cormac on #5439).
     let cache = home.join("cache");
     // A panicked or cancelled listing discovers nothing; the named classes stand.
-    let discovered = match tokio::task::spawn_blocking(move || continuum_core::system_resources::cargo_discovery::cargo_targets_under(&cache)).await {
+    let discovered = match tokio::task::spawn_blocking(move || {
+        continuum_core::system_resources::cargo_discovery::cargo_targets_under(&cache)
+    })
+    .await
+    {
         Ok(found) => found,
         Err(error) => {
             eprintln!("Cargo build-tree discovery did not finish: {error}");
@@ -504,8 +517,13 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
         }
     };
     for target in discovered {
-        if let Err(error) = continuum_core::system_resources::disk_reporters::register_cargo_target(&target).await {
-            eprintln!("Discovered Cargo root {} could not be registered: {error}", target.display());
+        if let Err(error) =
+            continuum_core::system_resources::disk_reporters::register_cargo_target(&target).await
+        {
+            eprintln!(
+                "Discovered Cargo root {} could not be registered: {error}",
+                target.display()
+            );
         }
     }
     let _disk_usage_scanner =
@@ -518,7 +536,10 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
     );
     // The node's parts: started here at boot, held for the core's life, stopped when it exits
     // (SAGE.md: a component's lifetime is owned by its node, never started by its first caller).
-    let mut node_parts = continuum_sage::component::Owner::of_node(continuum_flow::dataflow::OwnerId(uuid::Uuid::nil()), 0);
+    let mut node_parts = continuum_sage::component::Owner::of_node(
+        continuum_flow::dataflow::OwnerId(uuid::Uuid::nil()),
+        0,
+    );
     continuum_core::system_resources::disk_relief::start_on(&mut node_parts);
 
     // Start IPC server in background thread FIRST (creates socket immediately).
@@ -545,7 +566,11 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
         // Pre-bind boot steps are marked one by one (card d97d3681): Windows hung here for 300 s
         // with nothing after `main_to_ipc_thread` and no stack sampler on that host, so each step
         // says it finished and a stall names the step that did not.
-        continuum_base::probe!(class = "boot.step", step = "ipc_thread_started", "the IPC thread runs; start_server begins");
+        continuum_base::probe!(
+            class = "boot.step",
+            step = "ipc_thread_started",
+            "the IPC thread runs; start_server begins"
+        );
         if let Err(e) = start_server(
             &socket_path,
             ipc_livekit_manager,
@@ -633,13 +658,21 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
     // The cleaner first, its line drawn at this process's start: no shadow a seat of this process wrote
     // reads as from before boot (Codex on #6240).
     if let Some(train_dir) = continuum_core::inference::llama_server::engine_train_dir() {
-        node_parts.start(continuum_core::modules::training_trigger::cleaner::Cleaner::of(train_dir, learners_from));
+        node_parts.start(
+            continuum_core::modules::training_trigger::cleaner::Cleaner::of(
+                train_dir,
+                learners_from,
+            ),
+        );
     }
     match trainer_rx.await {
         Ok(trainer) => {
             node_parts.start(trainer);
         }
-        Err(_) => continuum_base::probe!(class = "boot.trainer_absent", "no trainer was built this boot: nothing learns in place"),
+        Err(_) => continuum_base::probe!(
+            class = "boot.trainer_absent",
+            "no trainer was built this boot: nothing learns in place"
+        ),
     }
 
     // Delayed reporter registration: subscribe to the Bevy renderer's

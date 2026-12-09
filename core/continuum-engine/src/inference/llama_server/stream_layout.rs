@@ -46,10 +46,22 @@ mod tests {
     fn the_core_holds_the_whole_pool_in_one_stream_up_to_the_trained_context() {
         let layout = StreamLayout::PersonaScheduler;
         for roster in [1, 5] {
-            assert_eq!(layout.sequences(roster), 1, "the roster never divides the Core");
+            assert_eq!(
+                layout.sequences(roster),
+                1,
+                "the roster never divides the Core"
+            );
             assert_eq!(layout.window(511, roster, 98_304), 256);
-            assert_eq!(layout.window(121_600, roster, 262_144), 121_600 - 121_600 % 256, "the whole pool");
-            assert_eq!(layout.window(121_600, roster, 98_304), 98_304, "the trained context bounds it");
+            assert_eq!(
+                layout.window(121_600, roster, 262_144),
+                121_600 - 121_600 % 256,
+                "the whole pool"
+            );
+            assert_eq!(
+                layout.window(121_600, roster, 98_304),
+                98_304,
+                "the trained context bounds it"
+            );
             assert_eq!(layout.window(121_600, roster, 32_767), 32_512);
         }
     }

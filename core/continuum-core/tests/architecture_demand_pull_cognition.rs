@@ -64,14 +64,19 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use continuum_core::cognition::conversation::channel_items::ChatQueueItem;
-use continuum_core::persona::channel_registry::{ChannelRegistry, DEFAULT_BURST_WINDOW_MS};
 use continuum_core::cognition::conversation::channel_types::QueueItemBehavior;
-use continuum_core::persona::channel_view::CoherentInput;
 use continuum_core::cognition::conversation::persona_identity::PersonaIdentity;
 use continuum_core::cognition::conversation::types::{PersonaState, SenderType};
+use continuum_core::persona::channel_registry::{ChannelRegistry, DEFAULT_BURST_WINDOW_MS};
+use continuum_core::persona::channel_view::CoherentInput;
 
 fn make_chat(room: Uuid, sender: &str, content: &str) -> Arc<dyn QueueItemBehavior> {
-    make_chat_at(room, sender, content, continuum_base::time::EpochMs::now().millis())
+    make_chat_at(
+        room,
+        sender,
+        content,
+        continuum_base::time::EpochMs::now().millis(),
+    )
 }
 
 fn make_chat_at(

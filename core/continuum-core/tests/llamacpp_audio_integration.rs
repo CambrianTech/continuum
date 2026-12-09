@@ -216,11 +216,16 @@ fn qwen2_audio_describes_clip_via_rust_pipeline() {
     sampling.top_p = 1.0;
     sampling.repeat_penalty = 1.0;
     let continuum_core::inference::backends::llamacpp::Answer { text, facts } = backend
-        .generate_with_audio(GenerationAllocation::new(std::num::NonZeroU32::new(32768).expect("explicit test allocation")),
+        .generate_with_audio(
+            GenerationAllocation::new(
+                std::num::NonZeroU32::new(32768).expect("explicit test allocation"),
+            ),
             &prompt,
             &audio,
             120, // max_tokens — keep test cheap
-            backend.turn_sampler(None, &sampling, None).expect("plain sampler"),
+            backend
+                .turn_sampler(None, &sampling, None)
+                .expect("plain sampler"),
             &[], // no extra stops; rely on EOS
         )
         .expect("generate_with_audio runs against the loaded backend");

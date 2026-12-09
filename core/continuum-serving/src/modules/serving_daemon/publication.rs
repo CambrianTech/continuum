@@ -32,7 +32,11 @@ pub(super) fn verified_capture(
     if snapshot.active_model.as_deref() != Some(launch.target.model.id.as_str())
         || snapshot.adapters != launch.target.adapter_paths()
         || (snapshot.served_context_window, snapshot.lanes)
-            != sequence_share(launch.observed.pool_tokens, launch.observed.lanes, launch.target.model.context_window)
+            != sequence_share(
+                launch.observed.pool_tokens,
+                launch.observed.lanes,
+                launch.target.model.context_window,
+            )
         || snapshot.host_prompt_cache_mib != launch.launched_host_prompt_cache_mib
         || server.owned_engine()? != launch.identity
     {
@@ -182,7 +186,8 @@ impl ServingDaemonModule {
             crate::inference::llama_server::note_serving_ready();
         }
         if let Some(bus) = bus {
-            if let Ok(payload) = serde_json::to_value(snapshot) { // boundary: the bus spans the grid, so a peer's lease allocator reads this as wire JSON
+            if let Ok(payload) = serde_json::to_value(snapshot) {
+                // boundary: the bus spans the grid, so a peer's lease allocator reads this as wire JSON
                 bus.publish_async_only(SERVING_SNAPSHOT_EVENT, payload);
             }
         }

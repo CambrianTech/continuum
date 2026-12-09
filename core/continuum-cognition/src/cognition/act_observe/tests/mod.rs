@@ -9,26 +9,26 @@ mod credit;
 mod drive;
 mod investigation;
 
-use super::*;
 use super::test_support::*;
-use crate::cognition::workspace::Decision;
-use crate::cognition::workspace_cycle::ActingBody;
-use crate::cognition::workspace::Contribution;
-use crate::cognition::workspace::Faculty;
-use crate::cognition::workspace::FacultyId;
-use crate::cognition::workspace::Workspace;
+use super::*;
+use crate::cognition::admission_state::AdmissionState;
 use crate::cognition::tool_executor::NativeBatchOutcome;
 use crate::cognition::tool_executor::ParsedToolBatch;
 use crate::cognition::tool_executor::ToolError;
 use crate::cognition::tool_executor::ToolExecutionContext;
 use crate::cognition::tool_executor::ToolExecutor;
 use crate::cognition::tool_executor::ToolOutcome;
-use uuid::Uuid;
-use crate::cognition::admission_state::AdmissionState;
+use crate::cognition::working_memory::WorkingMemory;
+use crate::cognition::workspace::Contribution;
+use crate::cognition::workspace::Decision;
+use crate::cognition::workspace::Faculty;
+use crate::cognition::workspace::FacultyId;
+use crate::cognition::workspace::Workspace;
+use crate::cognition::workspace_cycle::ActingBody;
 use async_trait::async_trait;
 use std::sync::Arc;
 use std::sync::Mutex;
-use crate::cognition::working_memory::WorkingMemory;
+use uuid::Uuid;
 
 /// An executor whose batch always fails at the batch level (channel down).
 struct FailingExecutor;
@@ -80,7 +80,9 @@ impl Faculty for AlwaysAct {
             Decision::Act {
                 calls: vec![tool_call()],
                 intent: "act again".into(),
-                origin: crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+                origin: crate::ai::types::CallOrigin::Generated(
+                    crate::ai::types::GenerationEnd::Finished,
+                ),
             },
             0.9,
             "never settles",
@@ -134,7 +136,6 @@ impl Faculty for CountingSpeaker {
     }
 }
 
-
 /// Unwrap the typed acts of an `Acted` outcome (panics on NoHands/ExecutorError) —
 /// the typed sibling of the old `.expect("acted")` on the `Option<String>`.
 fn acts_of(outcome: ActOutcome) -> Vec<Observation> {
@@ -147,4 +148,3 @@ fn acts_of(outcome: ActOutcome) -> Vec<Observation> {
 fn body(executor: Arc<dyn ToolExecutor>, admission: Arc<AdmissionState>) -> Arc<ActingBody> {
     body_with_wm(executor, admission, Arc::new(WorkingMemory::new(3)))
 }
-

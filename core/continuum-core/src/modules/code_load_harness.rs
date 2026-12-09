@@ -20,14 +20,14 @@
 //!   modules::code_load_harness -- --nocapture --test-threads=1`
 #![cfg(test)]
 
+use crate::ai::types::ToolCall as NativeToolCall;
 use crate::cognition::tool_executor::types::{PersonaMediaConfigLite, ToolExecutionContext};
 use crate::cognition::tool_executor::{CommandToolExecutor, ToolExecutor};
-use crate::ai::types::ToolCall as NativeToolCall;
 use crate::logging::timing::PerformanceStats;
-use continuum_hands::modules::code::{CodeModule, CodeState};
 use crate::routing::CallerIdentity;
 use crate::runtime::{CommandExecutor, InProcessTransport, ModuleRegistry};
 use continuum_client::Connection;
+use continuum_hands::modules::code::{CodeModule, CodeState};
 use dashmap::DashMap;
 use futures::future::join_all;
 use serde_json::json;
@@ -53,14 +53,24 @@ async fn make_project(executor: &Arc<CommandExecutor>) -> TempDir {
                      pub fn func_{f}_{l}(x: usize) -> usize {{ x * {l} + {f} + 42 }}\n\n"
                 ));
             }
-            tool(&format!("seed-{f}"), "code/write", json!({ "file_path": format!("mod_{f}.rs"), "content": content }))
+            tool(
+                &format!("seed-{f}"),
+                "code/write",
+                json!({ "file_path": format!("mod_{f}.rs"), "content": content }),
+            )
         })
         .collect();
     let out = seeder
-        .execute_native_batch(&crate::ai::types::CallBatch::classify(writes, crate::ai::types::CallOrigin::Substrate), &ctx(id))
+        .execute_native_batch(
+            &crate::ai::types::CallBatch::classify(writes, crate::ai::types::CallOrigin::Substrate),
+            &ctx(id),
+        )
         .await
         .expect("seed batch");
-    assert!(out.results.iter().all(|r| r.is_error.is_none()), "seeding the project failed");
+    assert!(
+        out.results.iter().all(|r| r.is_error.is_none()),
+        "seeding the project failed"
+    );
     dir
 }
 
@@ -130,7 +140,15 @@ async fn team(executor: &Arc<CommandExecutor>, root: &str) -> Vec<(Uuid, Command
             json!({ "workspace_root": root }),
         )];
         let out = client
-            .execute_native_batch(&crate::ai::types::CallBatch::classify(calls.iter().cloned(), crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished)), &ctx(id))
+            .execute_native_batch(
+                &crate::ai::types::CallBatch::classify(
+                    calls.iter().cloned(),
+                    crate::ai::types::CallOrigin::Generated(
+                        crate::ai::types::GenerationEnd::Finished,
+                    ),
+                ),
+                &ctx(id),
+            )
             .await
             .expect("workspace batch");
         assert!(
@@ -171,7 +189,15 @@ async fn profile_op<F>(
                     let calls = vec![tool("op", command, mk(id, r))];
                     let t0 = Instant::now();
                     let out = client
-                        .execute_native_batch(&crate::ai::types::CallBatch::classify(calls.iter().cloned(), crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished)), &c)
+                        .execute_native_batch(
+                            &crate::ai::types::CallBatch::classify(
+                                calls.iter().cloned(),
+                                crate::ai::types::CallOrigin::Generated(
+                                    crate::ai::types::GenerationEnd::Finished,
+                                ),
+                            ),
+                            &c,
+                        )
                         .await
                         .unwrap();
                     stats.record(t0.elapsed().as_micros() as u64);
@@ -212,7 +238,11 @@ async fn team_of(
         client
             .execute_native_batch(
                 &crate::ai::types::CallBatch::classify(
-                    [tool("ws", "code/create-workspace", json!({ "workspace_root": root }))],
+                    [tool(
+                        "ws",
+                        "code/create-workspace",
+                        json!({ "workspace_root": root }),
+                    )],
                     crate::ai::types::CallOrigin::Substrate,
                 ),
                 &ctx(id),

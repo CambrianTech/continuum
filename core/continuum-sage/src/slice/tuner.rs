@@ -41,7 +41,10 @@ impl Moves {
             return None;
         }
         let least = floor / slice;
-        Some(Self { least, most: 0.5_f64.max(least) })
+        Some(Self {
+            least,
+            most: 0.5_f64.max(least),
+        })
     }
 }
 
@@ -80,7 +83,13 @@ pub struct Tuner {
 
 impl Default for Tuner {
     fn default() -> Self {
-        Self { slice: 0.0, gain: GAIN_START, direction: 1.0, last: None, window: Window::default() }
+        Self {
+            slice: 0.0,
+            gain: GAIN_START,
+            direction: 1.0,
+            last: None,
+            window: Window::default(),
+        }
     }
 }
 
@@ -148,12 +157,19 @@ mod tests {
 
     /// Runs the loop on a throughput curve: each window, the slice it chose earns `rate(slice)`.
     fn settle(tuner: &mut Tuner, run: Run, rate: impl Fn(f64) -> f64) -> Vec<f64> {
-        let Run { windows, floor, wall } = run;
+        let Run {
+            windows,
+            floor,
+            wall,
+        } = run;
         let mut slices = Vec::new();
         for _ in 0..windows {
             let slice = tuner.slice().max(floor);
             let steps = 100.0;
-            tuner.window = Window { steps: steps as u64, engine: steps / rate(slice) };
+            tuner.window = Window {
+                steps: steps as u64,
+                engine: steps / rate(slice),
+            };
             tuner.close(false, floor, wall);
             slices.push(tuner.slice());
         }
@@ -168,15 +184,35 @@ mod tests {
         let switch = 0.026;
         let rate = |slice: f64| (slice / (slice + switch)) / (1.0 + slice / 2.0) * 50.0;
         // The peak of that curve, by search: where the loop must end up.
-        let peak = (1..10_000).map(|i| i as f64 * 0.001).max_by(|a, b| rate(*a).total_cmp(&rate(*b))).unwrap_or(0.0);
+        let peak = (1..10_000)
+            .map(|i| i as f64 * 0.001)
+            .max_by(|a, b| rate(*a).total_cmp(&rate(*b)))
+            .unwrap_or(0.0);
         for start in [0.02, 5.0] {
-            let mut tuner = Tuner { slice: start, ..Tuner::default() };
-            let slices = settle(&mut tuner, Run { windows: 200, floor: 0.02, wall: 10.0 }, rate);
+            let mut tuner = Tuner {
+                slice: start,
+                ..Tuner::default()
+            };
+            let slices = settle(
+                &mut tuner,
+                Run {
+                    windows: 200,
+                    floor: 0.02,
+                    wall: 10.0,
+                },
+                rate,
+            );
             let tail = &slices[150..];
             let mean = tail.iter().sum::<f64>() / tail.len() as f64;
-            assert!((mean / peak - 1.0).abs() < 0.15, "from {start}: settled at {mean:.3}, peak {peak:.3}");
+            assert!(
+                (mean / peak - 1.0).abs() < 0.15,
+                "from {start}: settled at {mean:.3}, peak {peak:.3}"
+            );
             assert!(tail.windows(2).any(|w| w[0] != w[1]), "it keeps probing");
-            assert!(rate(mean) > 0.97 * rate(peak), "within 3% of the best throughput");
+            assert!(
+                rate(mean) > 0.97 * rate(peak),
+                "within 3% of the best throughput"
+            );
         }
     }
 
@@ -187,9 +223,21 @@ mod tests {
     fn the_wall_holds_and_a_crossing_backs_off() {
         let rate = |slice: f64| slice / (slice + 0.026) * 50.0;
         let mut tuner = Tuner::default();
-        let slices = settle(&mut tuner, Run { windows: 100, floor: 0.02, wall: 0.4 }, rate);
+        let slices = settle(
+            &mut tuner,
+            Run {
+                windows: 100,
+                floor: 0.02,
+                wall: 0.4,
+            },
+            rate,
+        );
         assert!(slices.iter().all(|s| *s <= 0.4), "never past the wall");
-        assert!(slices[99] > 0.3, "it climbed toward the wall: {:.3}", slices[99]);
+        assert!(
+            slices[99] > 0.3,
+            "it climbed toward the wall: {:.3}",
+            slices[99]
+        );
         let before = tuner.slice();
         tuner.close(true, 0.02, 0.4);
         assert!(tuner.slice() < before, "a crossing turns it back");

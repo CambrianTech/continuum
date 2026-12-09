@@ -32,7 +32,12 @@ pub enum Handoff {
 /// this process's. This process's copy of the pipe is closed once the reader holds it, so the
 /// reader sees the end exactly when every writer has closed it. A spawn that fails (for one, a
 /// group whose leader has already exited) returns the error, and the pipe is closed with it.
-pub fn spawn_reader<I, S>(program: &Path, args: I, stderr: tokio::process::ChildStderr, group: u32) -> io::Result<Handoff>
+pub fn spawn_reader<I, S>(
+    program: &Path,
+    args: I,
+    stderr: tokio::process::ChildStderr,
+    group: u32,
+) -> io::Result<Handoff>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,

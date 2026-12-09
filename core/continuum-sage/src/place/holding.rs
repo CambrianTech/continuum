@@ -70,7 +70,15 @@ pub struct Holding<P, Q, R> {
 impl<P: Copy + PartialEq, Q: Copy + PartialEq, R: Resident<P, Q>> Holding<P, Q, R> {
     /// The parent around `leaf`, its first report read.
     pub fn new(leaf: R) -> Self {
-        let mut holding = Self { leaf, report: Report::default(), revision: 0, fresh: Report::default(), next: 0, pending: Vec::new(), receipts: Vec::new() };
+        let mut holding = Self {
+            leaf,
+            report: Report::default(),
+            revision: 0,
+            fresh: Report::default(),
+            next: 0,
+            pending: Vec::new(),
+            receipts: Vec::new(),
+        };
         holding.refresh();
         holding
     }
@@ -116,12 +124,21 @@ impl<P: Copy + PartialEq, Q: Copy + PartialEq, R: Resident<P, Q>> Holding<P, Q, 
     /// The fence of `ticket` has landed: `amount` moved by `way` in `took`. Settles that ask once, with a Done
     /// receipt; any other ticket changes nothing.
     pub fn landed(&mut self, ticket: Ticket, way: Way, amount: Q, took: Duration) -> Landing {
-        let Some(at) = self.pending.iter().position(|(pending, _)| *pending == ticket) else {
+        let Some(at) = self
+            .pending
+            .iter()
+            .position(|(pending, _)| *pending == ticket)
+        else {
             return Landing::Unknown;
         };
         let (_, asked) = self.pending.swap_remove(at);
         self.refresh();
-        self.receipts.push(Receipt { ticket, asked, given: Given::Done { way, amount, took }, revision: self.revision });
+        self.receipts.push(Receipt {
+            ticket,
+            asked,
+            given: Given::Done { way, amount, took },
+            revision: self.revision,
+        });
         Landing::Settled
     }
 
@@ -143,7 +160,12 @@ impl<P: Copy + PartialEq, Q: Copy + PartialEq, R: Resident<P, Q>> Holding<P, Q, 
             self.pending.push((ticket, asked));
         }
         self.refresh();
-        self.receipts.push(Receipt { ticket, asked, given, revision: self.revision });
+        self.receipts.push(Receipt {
+            ticket,
+            asked,
+            given,
+            revision: self.revision,
+        });
         Answered { ticket, given }
     }
 }

@@ -148,15 +148,25 @@ pub async fn off_creation_anchor(checkout: &Path) -> bool {
     let Some(anchor) = creation_anchor(checkout).await else {
         return true;
     };
-    crate::code::git_bridge::run_git(checkout, &["merge-base", "--is-ancestor", &anchor, "HEAD"]).await.is_err()
+    crate::code::git_bridge::run_git(checkout, &["merge-base", "--is-ancestor", &anchor, "HEAD"])
+        .await
+        .is_err()
 }
 
 /// The checkout's creation anchor, when airc recorded one.
 async fn creation_anchor(checkout: &Path) -> Option<String> {
-    crate::code::git_bridge::run_git(checkout, &["rev-parse", "--verify", "-q", airc_lib::work_worktree::CREATION_BASE_REF])
-        .await
-        .ok()
-        .map(|anchor| anchor.trim().to_string())
+    crate::code::git_bridge::run_git(
+        checkout,
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            airc_lib::work_worktree::CREATION_BASE_REF,
+        ],
+    )
+    .await
+    .ok()
+    .map(|anchor| anchor.trim().to_string())
 }
 
 /// The gym artifact root, shared by claim staging, hands binding and grading.
@@ -174,24 +184,69 @@ mod tests {
     // re-allocation; and the opposite slip (#5873 CI): a checkout with its anchor but no full
     // allocation record (made before airc wrote one, possibly holding her work) sent to the stager.
     #[tokio::test]
-    async fn only_a_checkout_off_its_creation_anchor_goes_to_the_stager() -> Result<(), Box<dyn std::error::Error>> {
+    async fn only_a_checkout_off_its_creation_anchor_goes_to_the_stager(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let git = |args: &[&str]| -> Result<String, Box<dyn std::error::Error>> {
-            let output = airc_core::process::background("git").current_dir(root.path()).args(args).output()?;
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            let output = airc_core::process::background("git")
+                .current_dir(root.path())
+                .args(args)
+                .output()?;
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
             Ok(String::from_utf8(output.stdout)?.trim().to_string())
         };
         git(&["init", "--quiet"])?;
-        git(&["-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "--quiet", "--allow-empty", "-m", "base"])?;
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t.invalid",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "base",
+        ])?;
         let base = git(&["rev-parse", "HEAD"])?;
-        assert!(off_creation_anchor(root.path()).await, "a clone made before the anchor existed");
-        git(&["update-ref", airc_lib::work_worktree::CREATION_BASE_REF, &base])?;
-        assert!(!off_creation_anchor(root.path()).await, "an anchor without the allocation record is still anchored");
+        assert!(
+            off_creation_anchor(root.path()).await,
+            "a clone made before the anchor existed"
+        );
+        git(&[
+            "update-ref",
+            airc_lib::work_worktree::CREATION_BASE_REF,
+            &base,
+        ])?;
+        assert!(
+            !off_creation_anchor(root.path()).await,
+            "an anchor without the allocation record is still anchored"
+        );
         // HEAD moved onto a line that does not contain the anchor (an adopted stale branch).
         git(&["checkout", "--quiet", "--orphan", "stale"])?;
-        git(&["-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "--quiet", "--allow-empty", "-m", "stale"])?;
-        assert!(off_creation_anchor(root.path()).await, "HEAD no longer descends from its anchor");
-        git(&["update-ref", "-d", airc_lib::work_worktree::CREATION_BASE_REF])?;
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t.invalid",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "stale",
+        ])?;
+        assert!(
+            off_creation_anchor(root.path()).await,
+            "HEAD no longer descends from its anchor"
+        );
+        git(&[
+            "update-ref",
+            "-d",
+            airc_lib::work_worktree::CREATION_BASE_REF,
+        ])?;
         assert!(off_creation_anchor(root.path()).await, "the anchor gone");
         Ok(())
     }

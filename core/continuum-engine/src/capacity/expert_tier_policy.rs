@@ -115,8 +115,7 @@ pub struct ExpertAssignment {
     pub prefetch: bool,
 }
 
-impl ExpertAssignment {
-}
+impl ExpertAssignment {}
 
 /// The full plan for one tick. `planned_bytes[i]` is what the plan puts into
 /// `inputs.residency[i]` — the number the governor lease reconciles against

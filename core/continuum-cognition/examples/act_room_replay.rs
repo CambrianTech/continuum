@@ -30,7 +30,9 @@ use std::path::{Path, PathBuf};
 
 use continuum_capture::prompt_capture::{detail, page, CallHeader};
 use continuum_cognition::ai::types::TextGenerationResponse;
-use continuum_cognition::cognition::working_set::{ActRoom, EmissionStop, ResponseEmission, WorkingSetRegistry};
+use continuum_cognition::cognition::working_set::{
+    ActRoom, EmissionStop, ResponseEmission, WorkingSetRegistry,
+};
 use uuid::Uuid;
 
 /// Which room a turn is sent with.
@@ -54,9 +56,12 @@ fn generations(dir: &Path, persona: Uuid) -> Result<Vec<Generation>, String> {
     let mut headers: HashMap<String, CallHeader> = HashMap::new();
     let mut position: Option<String> = None;
     loop {
-        let page = page(dir, persona, position.as_deref(), false, usize::MAX).map_err(|e| format!("{persona}: {e}"))?;
+        let page = page(dir, persona, position.as_deref(), false, usize::MAX)
+            .map_err(|e| format!("{persona}: {e}"))?;
         for header in page.entries {
-            let newer = headers.get(&header.request_id).is_some_and(|seen| seen.captured_at_ms >= header.captured_at_ms);
+            let newer = headers
+                .get(&header.request_id)
+                .is_some_and(|seen| seen.captured_at_ms >= header.captured_at_ms);
             if !newer {
                 headers.insert(header.request_id.clone(), header);
             }
@@ -68,10 +73,17 @@ fn generations(dir: &Path, persona: Uuid) -> Result<Vec<Generation>, String> {
     }
     let mut out = Vec::new();
     for header in headers.into_values().filter(|h| h.terminal.is_some()) {
-        let call = detail(dir, persona, &header.cursor).map_err(|e| format!("{persona} {}: {e}", header.request_id))?;
-        let (Some(submitted), Some(terminal)) = (call.submitted, call.terminal) else { continue };
+        let call = detail(dir, persona, &header.cursor)
+            .map_err(|e| format!("{persona} {}: {e}", header.request_id))?;
+        let (Some(submitted), Some(terminal)) = (call.submitted, call.terminal) else {
+            continue;
+        };
         let request = &submitted["request"];
-        let Ok(response) = serde_json::from_value::<TextGenerationResponse>(terminal["response"].clone()) else { continue }; // BOUNDARY: a captured terminal row; one without a response (a failure) measured nothing
+        let Ok(response) =
+            serde_json::from_value::<TextGenerationResponse>(terminal["response"].clone())
+        else {
+            continue;
+        }; // BOUNDARY: a captured terminal row; one without a response (a failure) measured nothing
         let kind = match request["purpose"].as_str() {
             Some("cognition/act") => Some(Kind::Act),
             Some("cognition/deliberation") => Some(Kind::Pass),
@@ -111,8 +123,17 @@ fn replay(persona: Uuid, gens: &[Generation], window: usize) -> HashMap<Kind, Ro
     let reg = WorkingSetRegistry::new();
     let mut counted: HashSet<usize> = HashSet::new();
     for kind in [Kind::Act, Kind::Pass] {
-        let of_kind: Vec<usize> = gens.iter().enumerate().filter(|(_, g)| g.kind == Some(kind)).map(|(i, _)| i).collect();
-        counted.extend(of_kind[of_kind.len().saturating_sub(window)..].iter().copied());
+        let of_kind: Vec<usize> = gens
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.kind == Some(kind))
+            .map(|(i, _)| i)
+            .collect();
+        counted.extend(
+            of_kind[of_kind.len().saturating_sub(window)..]
+                .iter()
+                .copied(),
+        );
     }
     let mut rows: HashMap<Kind, Row> = HashMap::new();
     for (i, g) in gens.iter().enumerate() {
@@ -130,7 +151,10 @@ fn replay(persona: Uuid, gens: &[Generation], window: usize) -> HashMap<Kind, Ro
                 let think_budget = ActRoom::of(need).think_within(room).unwrap_or(room); // unwrap_or: a measured room always has a think share
                 let think_used = think.min(think_budget);
                 let wrote = think_used.saturating_add(out - think);
-                let cut_live = matches!(live.stop, EmissionStop::CutMidAnswer | EmissionStop::CutMidThought);
+                let cut_live = matches!(
+                    live.stop,
+                    EmissionStop::CutMidAnswer | EmissionStop::CutMidThought
+                );
                 let tally = counted.contains(&i);
                 let row = rows.entry(kind).or_default();
                 if tally {
@@ -145,7 +169,11 @@ fn replay(persona: Uuid, gens: &[Generation], window: usize) -> HashMap<Kind, Ro
                         eprintln!("cut {persona} {kind:?} room={room} answer_room={} think_live={think} answer_live={} wrote={wrote} live_stop={:?}", room - think_budget, out - think, live.stop);
                     }
                     let think_at_cut = think_used.min(room);
-                    (room, think_at_cut, EmissionStop::classify(true, room > think_at_cut))
+                    (
+                        room,
+                        think_at_cut,
+                        EmissionStop::classify(true, room > think_at_cut),
+                    )
                 } else if cut_live {
                     row.unknown += usize::from(tally);
                     (out, think, live.stop)
@@ -164,14 +192,25 @@ fn replay(persona: Uuid, gens: &[Generation], window: usize) -> HashMap<Kind, Ro
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let dir = PathBuf::from(args.next().ok_or("usage: act_room_replay <prompt-capture dir> [turns]")?);
+    let dir = PathBuf::from(
+        args.next()
+            .ok_or("usage: act_room_replay <prompt-capture dir> [turns]")?,
+    );
     let window = match args.next() {
         Some(n) => n.parse::<usize>().map_err(|e| format!("turns: {e}"))?,
         None => 200,
     };
     let mut personas: Vec<Uuid> = std::fs::read_dir(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.strip_suffix(".pidx")?.parse::<Uuid>().ok())
+        .filter_map(|entry| {
+            entry
+                .ok()?
+                .file_name()
+                .to_str()?
+                .strip_suffix(".pidx")?
+                .parse::<Uuid>()
+                .ok()
+        })
         .collect();
     personas.sort();
     println!("| resident | kind | turns | live cuts | would-be cuts | unknown | median room | p90 room | median maxTokens sent |");
@@ -180,8 +219,13 @@ fn main() -> Result<(), String> {
         let gens = generations(&dir, persona)?;
         let mut rows = replay(persona, &gens, window);
         for kind in [Kind::Act, Kind::Pass] {
-            let Some(row) = rows.get_mut(&kind) else { continue };
-            let (median, p90) = (quantile(&mut row.rooms, 1, 2), quantile(&mut row.rooms, 9, 10));
+            let Some(row) = rows.get_mut(&kind) else {
+                continue;
+            };
+            let (median, p90) = (
+                quantile(&mut row.rooms, 1, 2),
+                quantile(&mut row.rooms, 9, 10),
+            );
             println!(
                 "| {persona} | {kind:?} | {} | {} | {} | {} | {median} | {p90} | {} |",
                 row.turns,

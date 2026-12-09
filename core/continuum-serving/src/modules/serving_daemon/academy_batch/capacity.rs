@@ -64,7 +64,11 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<Option<T>, CommandError>>,
 {
-    let CapacitySignals { board, mut memory, cancellation } = signals;
+    let CapacitySignals {
+        board,
+        mut memory,
+        cancellation,
+    } = signals;
     let mut memory_read_after_exit = memory.is_none();
     loop {
         if *cancellation.borrow() {
@@ -114,7 +118,10 @@ mod tests {
     use std::sync::Arc;
 
     /// A `prepare` that refuses until `fits` is set, counting its calls.
-    fn lane(fits: &Arc<AtomicBool>, calls: &Arc<AtomicUsize>) -> impl FnMut() -> std::future::Ready<Result<Option<u8>, CommandError>> {
+    fn lane(
+        fits: &Arc<AtomicBool>,
+        calls: &Arc<AtomicUsize>,
+    ) -> impl FnMut() -> std::future::Ready<Result<Option<u8>, CommandError>> {
         let fits = Arc::clone(fits);
         let calls = Arc::clone(calls);
         move || {
@@ -127,16 +134,34 @@ mod tests {
     // publication that frees room wakes the waiter and admits; nothing before it resolves.
     #[tokio::test]
     async fn a_board_publication_wakes_the_waiter_and_admits() {
-        let (fits, calls) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let (fits, calls) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+        );
         let (board_tx, mut board) = watch::channel(());
         let (memory_tx, memory) = watch::channel(());
         let (_cancel_tx, mut cancel) = watch::channel(false);
-        let mut wait = Box::pin(await_capacity(lane(&fits, &calls), CapacitySignals { board: &mut board, memory: Some(memory), cancellation: &mut cancel }, || true));
-        assert!((&mut wait).now_or_never().is_none(), "refused before any publication: still waiting");
+        let mut wait = Box::pin(await_capacity(
+            lane(&fits, &calls),
+            CapacitySignals {
+                board: &mut board,
+                memory: Some(memory),
+                cancellation: &mut cancel,
+            },
+            || true,
+        ));
+        assert!(
+            (&mut wait).now_or_never().is_none(),
+            "refused before any publication: still waiting"
+        );
         fits.store(true, Ordering::SeqCst);
         board_tx.send_replace(());
         assert!(matches!(wait.await, Ok(Capacity::Granted(7))));
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "one check per publication, no polling");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "one check per publication, no polling"
+        );
         drop(memory_tx);
     }
 
@@ -144,11 +169,22 @@ mod tests {
     // the exit still refuses, the outcome is Refused and the incumbent can be restored.
     #[tokio::test]
     async fn a_refusal_after_the_post_exit_memory_reading_is_terminal() {
-        let (fits, calls) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let (fits, calls) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+        );
         let (_board_tx, mut board) = watch::channel(());
         let (memory_tx, memory) = watch::channel(());
         let (_cancel_tx, mut cancel) = watch::channel(false);
-        let mut wait = Box::pin(await_capacity(lane(&fits, &calls), CapacitySignals { board: &mut board, memory: Some(memory), cancellation: &mut cancel }, || true));
+        let mut wait = Box::pin(await_capacity(
+            lane(&fits, &calls),
+            CapacitySignals {
+                board: &mut board,
+                memory: Some(memory),
+                cancellation: &mut cancel,
+            },
+            || true,
+        ));
         assert!((&mut wait).now_or_never().is_none());
         memory_tx.send_replace(());
         assert!(matches!(wait.await, Ok(Capacity::Refused)));
@@ -158,18 +194,37 @@ mod tests {
     // board is the typed AuthorityGone, and a cancel is the typed Cancelled.
     #[tokio::test]
     async fn a_dead_producer_and_a_caller_cancel_are_typed_outcomes() {
-        let (fits, calls) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let (fits, calls) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+        );
         let (board_tx, mut board) = watch::channel(());
         let (_memory_tx, memory) = watch::channel(());
         let (_cancel_tx, mut cancel) = watch::channel(false);
-        let mut wait = Box::pin(await_capacity(lane(&fits, &calls), CapacitySignals { board: &mut board, memory: Some(memory.clone()), cancellation: &mut cancel }, || true));
+        let mut wait = Box::pin(await_capacity(
+            lane(&fits, &calls),
+            CapacitySignals {
+                board: &mut board,
+                memory: Some(memory.clone()),
+                cancellation: &mut cancel,
+            },
+            || true,
+        ));
         assert!((&mut wait).now_or_never().is_none());
         drop(board_tx);
         assert!(matches!(wait.await, Ok(Capacity::AuthorityGone)));
 
         let (_board_tx, mut board) = watch::channel(());
         let (cancel_tx, mut cancel) = watch::channel(false);
-        let mut wait = Box::pin(await_capacity(lane(&fits, &calls), CapacitySignals { board: &mut board, memory: Some(memory), cancellation: &mut cancel }, || true));
+        let mut wait = Box::pin(await_capacity(
+            lane(&fits, &calls),
+            CapacitySignals {
+                board: &mut board,
+                memory: Some(memory),
+                cancellation: &mut cancel,
+            },
+            || true,
+        ));
         assert!((&mut wait).now_or_never().is_none());
         cancel_tx.send_replace(true);
         assert!(matches!(wait.await, Ok(Capacity::Cancelled)));
@@ -179,12 +234,33 @@ mod tests {
     // board already carries the exit, so a refusal is immediate, and changed intent wins first.
     #[tokio::test]
     async fn without_a_monitor_the_board_alone_decides() {
-        let (fits, calls) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let (fits, calls) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+        );
         let (_board_tx, mut board) = watch::channel(());
         let (_cancel_tx, mut cancel) = watch::channel(false);
-        let outcome = await_capacity(lane(&fits, &calls), CapacitySignals { board: &mut board, memory: None::<watch::Receiver<()>>, cancellation: &mut cancel }, || true).now_or_never();
+        let outcome = await_capacity(
+            lane(&fits, &calls),
+            CapacitySignals {
+                board: &mut board,
+                memory: None::<watch::Receiver<()>>,
+                cancellation: &mut cancel,
+            },
+            || true,
+        )
+        .now_or_never();
         assert!(matches!(outcome, Some(Ok(Capacity::Refused))));
-        let outcome = await_capacity(lane(&fits, &calls), CapacitySignals { board: &mut board, memory: None::<watch::Receiver<()>>, cancellation: &mut cancel }, || false).now_or_never();
+        let outcome = await_capacity(
+            lane(&fits, &calls),
+            CapacitySignals {
+                board: &mut board,
+                memory: None::<watch::Receiver<()>>,
+                cancellation: &mut cancel,
+            },
+            || false,
+        )
+        .now_or_never();
         assert!(matches!(outcome, Some(Ok(Capacity::Superseded))));
     }
 }

@@ -62,7 +62,9 @@ impl Initiative {
     pub(crate) fn on_beat(passed_at_ms: Option<u64>, perception_moved_at_ms: Option<u64>) -> Self {
         match passed_at_ms {
             None => Self::Offered,
-            Some(passed) if perception_moved_at_ms.is_some_and(|moved| moved > passed) => Self::Offered,
+            Some(passed) if perception_moved_at_ms.is_some_and(|moved| moved > passed) => {
+                Self::Offered
+            }
             Some(_) => Self::NotOffered,
         }
     }
@@ -96,7 +98,9 @@ pub(crate) async fn drive_initiative_turn(
     // Her own heartbeat caused it, so the cause is Ambient (a lived turn), never Synthetic.
     let burst = crate::cognition::workspace::Burst::from_turns_at(
         room,
-        vec![crate::cognition::workspace::BurstTurn::opaque(INITIATIVE_MOMENT)],
+        vec![crate::cognition::workspace::BurstTurn::opaque(
+            INITIATIVE_MOMENT,
+        )],
         Some(continuum_base::time::EpochMs::now().millis()),
         crate::cognition::workspace::Cause::Ambient,
     );
@@ -130,12 +134,9 @@ pub(crate) async fn drive_initiative_turn(
             // A raw tool-call envelope is an un-acted call, never a contribution (the
             // self-tick's guard, same reason).
             if crate::ai::json_in_prompt_tools::parse_tool_call(&text).is_none() {
-                if let Err(e) = crate::persona::service_loop::publish_own_speech(
-                    conversation,
-                    turn_room,
-                    &text,
-                )
-                .await
+                if let Err(e) =
+                    crate::persona::service_loop::publish_own_speech(conversation, turn_room, &text)
+                        .await
                 {
                     tracing::warn!(error = %e, "initiative turn: her report failed to send");
                 }
@@ -188,16 +189,39 @@ mod tests {
         let own_time = crate::cognition::deliberation_prompt::OWN_TIME_BLOCK;
         for (name, text) in [("opening", INITIATIVE_MOMENT), ("own time", own_time)] {
             let lower = text.to_lowercase();
-            assert!(lower.contains("nothing is assigned"), "{name}: says nothing is assigned: {text}");
-            assert!(lower.contains("your choice"), "{name}: says the choice is hers: {text}");
-            for steer in ["card", "must", "should", "you need", "graded", "score", "your task"] {
-                assert!(!lower.contains(steer), "{name} steers her with {steer:?}: {text}");
+            assert!(
+                lower.contains("nothing is assigned"),
+                "{name}: says nothing is assigned: {text}"
+            );
+            assert!(
+                lower.contains("your choice"),
+                "{name}: says the choice is hers: {text}"
+            );
+            for steer in [
+                "card",
+                "must",
+                "should",
+                "you need",
+                "graded",
+                "score",
+                "your task",
+            ] {
+                assert!(
+                    !lower.contains(steer),
+                    "{name} steers her with {steer:?}: {text}"
+                );
             }
         }
         // Her means are named, as options, in the framing (once), not in the opening.
         for means in ["code", "pull request", "room", "boards"] {
-            assert!(own_time.contains(means), "own time names {means:?} among her means");
-            assert!(!INITIATIVE_MOMENT.contains(means), "the opening line is not a menu: {means:?}");
+            assert!(
+                own_time.contains(means),
+                "own time names {means:?} among her means"
+            );
+            assert!(
+                !INITIATIVE_MOMENT.contains(means),
+                "the opening line is not a menu: {means:?}"
+            );
         }
     }
 
@@ -205,10 +229,26 @@ mod tests {
     // (card d0cf9473), and the opposite failure, never asking again once her world moves.
     #[test]
     fn after_a_pass_only_a_moved_perception_offers_her_initiative_again() {
-        assert_eq!(Initiative::on_beat(None, None), Initiative::Offered, "never passed: offered");
-        assert_eq!(Initiative::on_beat(Some(1_000), None), Initiative::NotOffered, "nothing ever moved");
-        assert_eq!(Initiative::on_beat(Some(1_000), Some(1_000)), Initiative::NotOffered, "moved before the pass");
-        assert_eq!(Initiative::on_beat(Some(1_000), Some(1_001)), Initiative::Offered, "moved since the pass");
+        assert_eq!(
+            Initiative::on_beat(None, None),
+            Initiative::Offered,
+            "never passed: offered"
+        );
+        assert_eq!(
+            Initiative::on_beat(Some(1_000), None),
+            Initiative::NotOffered,
+            "nothing ever moved"
+        );
+        assert_eq!(
+            Initiative::on_beat(Some(1_000), Some(1_000)),
+            Initiative::NotOffered,
+            "moved before the pass"
+        );
+        assert_eq!(
+            Initiative::on_beat(Some(1_000), Some(1_001)),
+            Initiative::Offered,
+            "moved since the pass"
+        );
     }
 
     // what this catches: the initiative framing losing its act shape or gaining a

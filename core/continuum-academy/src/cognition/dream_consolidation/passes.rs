@@ -125,7 +125,9 @@ pub(super) async fn dream_pass(
             };
             let rotating = reflector.admission.semantic_beliefs_oldest_excluding(
                 &already,
-                continuum_base::time::EpochMs::now().millis().saturating_sub(REVIEW_MIN_AGE_MS),
+                continuum_base::time::EpochMs::now()
+                    .millis()
+                    .saturating_sub(REVIEW_MIN_AGE_MS),
                 ROTATING_REVIEW_PER_PASS,
             );
             let mut seen = reviewed.lock().unwrap(); // JUSTIFIED: std Mutex poisons only after a panic in another dream task; fail loud rather than read a half-updated ledger.
@@ -246,7 +248,9 @@ pub(super) async fn dream_pass(
         .unwrap_or_default(); // JUSTIFIED: no entry for this persona yet means nothing reviewed; the empty set is the true value, not a guess.
     let backlog = reflector.admission.semantic_beliefs_oldest_excluding(
         &already,
-        continuum_base::time::EpochMs::now().millis().saturating_sub(REVIEW_MIN_AGE_MS),
+        continuum_base::time::EpochMs::now()
+            .millis()
+            .saturating_sub(REVIEW_MIN_AGE_MS),
         REVIEW_ONLY_BATCH,
     );
     if !backlog.is_empty() {

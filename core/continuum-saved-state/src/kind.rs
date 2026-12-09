@@ -92,7 +92,11 @@ pub enum Retention {
     PerKey { bound: &'static str },
     /// One file per key, and a value older than `max_age()` loads as `Stale`. `max_age` answers
     /// from a measurement (a resident's return gap, a rotation window); `source` names it.
-    Aged { bound: &'static str, max_age: fn() -> Duration, source: &'static str },
+    Aged {
+        bound: &'static str,
+        max_age: fn() -> Duration,
+        source: &'static str,
+    },
 }
 
 impl Retention {

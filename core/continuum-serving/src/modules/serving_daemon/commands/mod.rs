@@ -46,10 +46,10 @@ pub mod status;
 pub mod unload;
 pub mod unpin;
 
+use cache_probe::ServingCacheProbe;
 use load::ServingLoad;
 use pin::ServingPin;
 use plan::ServingPlanQuery;
-use cache_probe::ServingCacheProbe;
 use status::ServingStatus;
 use unload::ServingUnload;
 use unpin::ServingUnpin;
@@ -103,7 +103,9 @@ pub fn command_objects(
             intent,
             store: pin_store,
         }),
-        Arc::new(ServingCacheProbe { serving: serving.clone() }),
+        Arc::new(ServingCacheProbe {
+            serving: serving.clone(),
+        }),
         Arc::new(ServingStatus { serving }),
         Arc::new(ServingPlanQuery { plan }),
     ]

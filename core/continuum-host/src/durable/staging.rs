@@ -22,7 +22,8 @@ const STAGING_SUFFIX: &str = ".staging";
 /// Whether `name` is a staging file's: a save in flight, or one a crashed writer left. A reaper of
 /// a directory a publisher writes into asks this, never the name's spelling.
 pub fn is_staging_name(name: &std::ffi::OsStr) -> bool {
-    name.to_str().is_some_and(|name| name.starts_with('.') && name.ends_with(STAGING_SUFFIX))
+    name.to_str()
+        .is_some_and(|name| name.starts_with('.') && name.ends_with(STAGING_SUFFIX))
 }
 
 /// The sequence number the next staging file tries first (tests plant a crash's leftovers there).
@@ -47,7 +48,11 @@ impl Staging {
     pub fn new(dir: &Dir) -> io::Result<Self> {
         let dir = dir.try_clone()?;
         loop {
-            let name = format!(".{}-{}{STAGING_SUFFIX}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
+            let name = format!(
+                ".{}-{}{STAGING_SUFFIX}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            );
             match dir.open_with(&name, OpenOptions::new().write(true).create_new(true)) {
                 Ok(file) => return Ok(Staging { dir, name, file }),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -102,7 +107,8 @@ impl Drop for Staging {
 /// have synced yet, so a reader never trusts an unfenced name.
 pub fn fence_existing(dir: &Dir, name: &Path) -> io::Result<()> {
     injected_fence_failure()?;
-    dir.open_with(name, OpenOptions::new().read(true).write(true))?.sync_all()?;
+    dir.open_with(name, OpenOptions::new().read(true).write(true))?
+        .sync_all()?;
     super::os::sync_placed(dir, name)
 }
 
@@ -126,9 +132,19 @@ pub struct Lock {
 /// Lock `name` in `dir` exclusively, waiting for a holder when `wait`, else refusing with
 /// `WouldBlock`.
 pub fn lock(dir: &Dir, name: &Path, wait: bool) -> io::Result<Lock> {
-    let file = dir.open_with(name, OpenOptions::new().read(true).write(true).create(true).truncate(false))?;
+    let file = dir.open_with(
+        name,
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false),
+    )?;
     if !file.metadata()?.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("lock {} is not a regular file", name.display())));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("lock {} is not a regular file", name.display()),
+        ));
     }
     let file = file.into_std();
     if wait {
@@ -136,7 +152,9 @@ pub fn lock(dir: &Dir, name: &Path, wait: bool) -> io::Result<Lock> {
     } else {
         match file.try_lock() {
             Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(io::Error::from(io::ErrorKind::WouldBlock)),
+            Err(TryLockError::WouldBlock) => {
+                return Err(io::Error::from(io::ErrorKind::WouldBlock))
+            }
             Err(TryLockError::Error(error)) => return Err(error),
         }
     }
@@ -148,9 +166,20 @@ pub fn lock(dir: &Dir, name: &Path, wait: bool) -> io::Result<Lock> {
 /// with access denied), so a caller reclaiming another holder's lock never resurrects one a racing
 /// reclaimer just removed. `WouldBlock` when a live holder has it.
 pub fn lock_existing(path: &Path) -> io::Result<Option<Lock>> {
-    let file = match std::fs::OpenOptions::new().read(true).write(true).open(path) {
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+    {
         Ok(file) => file,
-        Err(gone) if matches!(gone.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => return Ok(None),
+        Err(gone)
+            if matches!(
+                gone.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Ok(None)
+        }
         Err(other) => return Err(other),
     };
     match file.try_lock() {
@@ -163,12 +192,26 @@ pub fn lock_existing(path: &Path) -> io::Result<Option<Lock>> {
 /// Lock the file at `path` (its directory opened and held).
 pub fn lock_path(path: &Path, wait: bool) -> io::Result<Lock> {
     let (dir, name) = split(path)?;
-    lock(&Dir::open_ambient_dir(dir, cap_std::ambient_authority())?, Path::new(name), wait)
+    lock(
+        &Dir::open_ambient_dir(dir, cap_std::ambient_authority())?,
+        Path::new(name),
+        wait,
+    )
 }
 
 pub(super) fn split(path: &Path) -> io::Result<(&Path, &std::ffi::OsStr)> {
     match (path.parent(), path.file_name()) {
-        (Some(dir), Some(name)) => Ok((if dir.as_os_str().is_empty() { Path::new(".") } else { dir }, name)),
-        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} names no file in a directory", path.display()))),
+        (Some(dir), Some(name)) => Ok((
+            if dir.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                dir
+            },
+            name,
+        )),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} names no file in a directory", path.display()),
+        )),
     }
 }

@@ -1,12 +1,13 @@
 use super::*;
 
 impl CognitionEval {
-
     /// The eval body — deliberately ctx-free (reaches the persona's live cognition through
     /// the global workspace registry, owns its params), so it runs inline from `run` OR is
     /// spawned detached for fire-and-poll (#86). One code path, two launch modes: the test
     /// and prod paths stay identical [[validate-via-pure-rust-not-npm-jtag]].
-    pub(super) async fn run_eval(p: CognitionEvalParams) -> Result<CognitionEvalResult, CommandError> {
+    pub(super) async fn run_eval(
+        p: CognitionEvalParams,
+    ) -> Result<CognitionEvalResult, CommandError> {
         // Eval-preemption lease: suspend the WHOLE live fleet's autonomic self-tick
         // for the duration of this measurement, so it runs on an uncontended GPU. The
         // personas stay online and still answer THIS eval's directed cognition turns —
@@ -44,7 +45,9 @@ impl CognitionEval {
         let _run_scope = RunIdScope::enter(
             p.run_id.clone(),
             p.persona_id.as_str().to_string(),
-            p.eval_set.clone().unwrap_or_else(|| DEFAULT_EVAL_SET.to_string()), // same default the task-source block resolves below — one identity
+            p.eval_set
+                .clone()
+                .unwrap_or_else(|| DEFAULT_EVAL_SET.to_string()), // same default the task-source block resolves below — one identity
         );
 
         // Resolve the persona reference at ONE formal boundary (#396): a full UUID,
@@ -57,7 +60,11 @@ impl CognitionEval {
         // reference to a doomed eval).
         let persona_uuid = crate::cognition::persona_workspace::global()
             .resolve_persona(&p.persona_id)
-            .map_err(|e| CommandError::Invalid(format!("{e} Or list the personas online now and pass one of their ids.")))?
+            .map_err(|e| {
+                CommandError::Invalid(format!(
+                    "{e} Or list the personas online now and pass one of their ids."
+                ))
+            })?
             // The workspace fork machinery below is keyed by bare `Uuid`; unwrap the
             // resolved identity ONCE, here, rather than threading two types through it.
             .as_uuid();
@@ -67,8 +74,11 @@ impl CognitionEval {
         // from training by their Cause::Synthetic capture marker, never by room.
         let room = match p.room_id.as_deref() {
             Some(s) => {
-                let parsed = Uuid::parse_str(s)
-                    .map_err(|_| CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::not_an_id("room_id", s, "room")))?;
+                let parsed = Uuid::parse_str(s).map_err(|_| {
+                    CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::not_an_id(
+                        "room_id", s, "room",
+                    ))
+                })?;
                 crate::identity::ActivityRoom::from_uuid(parsed).map_err(|_| {
                     CommandError::Invalid("room_id must be a real (non-nil) room".into())
                 })?
@@ -108,7 +118,8 @@ impl CognitionEval {
         // load paths converge, so an inline task from a command payload obeys the same rule as a
         // committed gym line. There is no loader path to a mouth-graded code task.
         for t in tasks.iter_mut() {
-            if p.help.unwrap_or(false) { // omitted = solo arm; the condition text only appears when declared
+            if p.help.unwrap_or(false) {
+                // omitted = solo arm; the condition text only appears when declared
                 // The arm's condition is DECLARED to the examinee — help is a rule
                 // of this exam, not a secret channel. [[exams-are-taken-with-full-
                 // grid-backed-capacity-disclosed]]
@@ -166,10 +177,11 @@ impl CognitionEval {
         } else {
             None
         };
-        let eval_workspace_root: Option<String> = p
-            .workspace_root
-            .clone()
-            .or_else(|| ephemeral_root.as_ref().map(|r| r.path.display().to_string()));
+        let eval_workspace_root: Option<String> = p.workspace_root.clone().or_else(|| {
+            ephemeral_root
+                .as_ref()
+                .map(|r| r.path.display().to_string())
+        });
 
         // #207: suppress the fork's drifting episodic recall for a reproducible ABSOLUTE
         // baseline. Opt-in; default false = memories intact (the natural persona).
@@ -213,7 +225,9 @@ impl CognitionEval {
         // GPU-first placement evidence for the gene's measurement lane — surfaced on
         // the result so the harness shows which device the A/B was scored on. None in
         // single-pass mode (that forks onto her LIVE lane, which is already GPU).
-        let mut placement_evidence: Option<crate::inference::single_purpose_lane::PlacementEvidence> = None;
+        let mut placement_evidence: Option<
+            crate::inference::single_purpose_lane::PlacementEvidence,
+        > = None;
         let cycle = match (&p.gene, p.base_model_id.as_deref()) {
             // A gene names its own forged base → ephemeral lane + the gene as `--lora`.
             (Some(gene), _) => {
@@ -563,8 +577,13 @@ impl CognitionEval {
                 p.note.as_deref(),
                 &eval_set_label,
                 _fleet_lease.as_ref().map(|_| true),
-                _eval_lane.as_ref().and_then(|lane| lane.measured_gene.as_ref()),
-                ExamPolicy { budget: max_acts, max_retries },
+                _eval_lane
+                    .as_ref()
+                    .and_then(|lane| lane.measured_gene.as_ref()),
+                ExamPolicy {
+                    budget: max_acts,
+                    max_retries,
+                },
             );
             world.finish().await;
             return Ok(result);
@@ -606,8 +625,7 @@ impl CognitionEval {
         // baseline run is reproducible and leaves her memory untouched. TEAM mode
         // (reviewers>=1, live single-pass only) forks a second copy of the same persona
         // as a reviewer and grades the reviewed answer — same model, +1 teammate.
-        let want_team =
-            p.reviewers.unwrap_or(0) >= 1 // JUSTIFIED: omitted reviewers = a solo exam, the documented default
+        let want_team = p.reviewers.unwrap_or(0) >= 1 // JUSTIFIED: omitted reviewers = a solo exam, the documented default
             && p.gene.is_none() && p.base_model_id.is_none();
         let outcome = if want_team {
             let reviewer = crate::cognition::persona_workspace::global()
@@ -618,9 +636,16 @@ impl CognitionEval {
             // The reviewer is a fork with ITS OWN hands (HER-HANDS): rooted where the writer's
             // are, or it would have no workspace at all (an acting context never gets hers).
             if let Some(root) = eval_workspace_root.as_deref() {
-                world.hold(crate::cognition::persona_workspace::ActingHands::of(&reviewer));
-                crate::cognition::persona_workspace::root_acting_workspace(&reviewer, root, &[], true)
-                    .await?;
+                world.hold(crate::cognition::persona_workspace::ActingHands::of(
+                    &reviewer,
+                ));
+                crate::cognition::persona_workspace::root_acting_workspace(
+                    &reviewer,
+                    root,
+                    &[],
+                    true,
+                )
+                .await?;
             }
             let reviewer_iso = reviewer.isolate_for_eval();
             let out = run_pass_team(
@@ -643,8 +668,11 @@ impl CognitionEval {
             // outside); her own posts are skipped. Guard aborts with the pass.
             // Every exam has a REAL activity room now (#425), so the old nil guard is
             // gone — the help arm is purely the flag.
-            let _help_guard = if p.help.unwrap_or(false) { // omitted arm flag = solo, the default
-                let wm = cycle.acting().map(|b| std::sync::Arc::clone(&b.working_memory));
+            let _help_guard = if p.help.unwrap_or(false) {
+                // omitted arm flag = solo, the default
+                let wm = cycle
+                    .acting()
+                    .map(|b| std::sync::Arc::clone(&b.working_memory));
                 wm.map(|wm| super::help_arm::listen(room.as_uuid(), persona_uuid, wm))
             } else {
                 None
@@ -747,10 +775,12 @@ impl CognitionEval {
             &eval_set_label,
             _fleet_lease.as_ref().map(|_| true),
             None,
-            ExamPolicy { budget: max_acts, max_retries },
+            ExamPolicy {
+                budget: max_acts,
+                max_retries,
+            },
         );
         world.finish().await;
         Ok(result)
     }
-
 }

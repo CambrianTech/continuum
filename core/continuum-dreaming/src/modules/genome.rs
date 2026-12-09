@@ -71,7 +71,9 @@ impl ServiceModule for GenomeModule {
 
     fn commands(&self) -> Vec<Arc<dyn DynCommand>> {
         vec![
-            Arc::new(crate::commands::genome_recall::GenomeRecall { decisions: Arc::clone(&self.decisions) }),
+            Arc::new(crate::commands::genome_recall::GenomeRecall {
+                decisions: Arc::clone(&self.decisions),
+            }),
             Arc::new(crate::commands::genome_recall::GenomeRecallReplay {
                 decisions: Arc::clone(&self.decisions),
                 executor: Arc::clone(&self.executor),
@@ -114,7 +116,10 @@ mod tests {
     fn exposes_teach_and_recall_only() {
         let mut names: Vec<&str> = module().commands().iter().map(|c| c.name()).collect();
         names.sort();
-        assert_eq!(names, ["genome/recall", "genome/recall/replay", "genome/teach"]);
+        assert_eq!(
+            names,
+            ["genome/recall", "genome/recall/replay", "genome/teach"]
+        );
     }
 
     // what this catches: the legacy string-dispatch path is dead — any call into it

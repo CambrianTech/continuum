@@ -36,14 +36,17 @@
 //!   - Members extraction uses the literal `"unknown members"` string
 //!     when the prompt does not declare room members.
 
+use crate::ai::adapter::global_registry;
 use crate::ai::adapter::InferenceDevice;
 use crate::ai::types::{DispatchTerms, ResponseFormat, Think, ThinkBudget};
 use crate::ai::{ChatMessage, MessageContent, TextGenerationRequest, TextGenerationResponse};
-use crate::resources::throughput_class::{ResourceClass, TargetSilicon};
-use crate::inference::resource_admission::{ResourceAdmissionError, ResourceAdmissionGate, ResourceAdmissionGuard, ResourceAdmissionPolicy, ResourceAdmissionRequest};
 use crate::cognition::should_respond::AIDecisionContext;
+use crate::inference::resource_admission::{
+    ResourceAdmissionError, ResourceAdmissionGate, ResourceAdmissionGuard, ResourceAdmissionPolicy,
+    ResourceAdmissionRequest,
+};
+use crate::resources::throughput_class::{ResourceClass, TargetSilicon};
 use crate::resources::throughput_lease::ThroughputLeaseRevocationPolicy;
-use crate::ai::adapter::global_registry;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
@@ -82,7 +85,6 @@ const DEFAULT_GENERATE_TEMPERATURE: f32 = 0.7;
 /// Default timeout. Qwen local can be slow under load; this is the hard
 /// ceiling before `tokio::time::timeout` returns Err.
 const DEFAULT_GENERATE_TIMEOUT_MS: u64 = 180_000;
-
 
 static GENERATE_RESPONSE_ADMISSION: LazyLock<ResourceAdmissionGate> =
     LazyLock::new(ResourceAdmissionGate::new);
@@ -313,7 +315,10 @@ pub async fn evaluate_response(
     let response: TextGenerationResponse = match tokio::time::timeout(
         Duration::from_millis(timeout_ms),
         // No think: today's behaviour (its Text format closed the think), now stated by the one owner.
-        adapter.generate_under(inference_request, DispatchTerms::thinking(Think::Budget(ThinkBudget(0)))),
+        adapter.generate_under(
+            inference_request,
+            DispatchTerms::thinking(Think::Budget(ThinkBudget(0))),
+        ),
     )
     .await
     {

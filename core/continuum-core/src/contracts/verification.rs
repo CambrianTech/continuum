@@ -11,13 +11,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::airc::AircRealtimeReplayResult;
-use crate::routing::airc_realtime::{AircPeerManifest, AircRealtimeEnvelope, AircRealtimePayload, AircRealtimeSchema};
 use crate::contracts::{
     ContractAcceptedPayload, ContractBidPayload, ContractDeliveredPayload, ContractDisputedPayload,
     ContractExecutingPayload, ContractPaidPayload, ContractProposedPayload,
     ContractVerifiedPayload, SignedContractEvent, EVENT_CONTRACT_ACCEPTED, EVENT_CONTRACT_BID,
     EVENT_CONTRACT_DELIVERED, EVENT_CONTRACT_DISPUTED, EVENT_CONTRACT_EXECUTING,
     EVENT_CONTRACT_PAID, EVENT_CONTRACT_PROPOSED, EVENT_CONTRACT_VERIFIED,
+};
+use crate::routing::airc_realtime::{
+    AircPeerManifest, AircRealtimeEnvelope, AircRealtimePayload, AircRealtimeSchema,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -277,7 +279,8 @@ fn verify_manifest_binding(
 
     // The signed payload carries its signer as text (its own retype is a separate card); compare as
     // ids at this boundary.
-    if uuid::Uuid::parse_str(&contract.signer_peer_id).ok() != Some(envelope.source_id.as_uuid()) { // wire boundary: the signed contract's signer id is text
+    if uuid::Uuid::parse_str(&contract.signer_peer_id).ok() != Some(envelope.source_id.as_uuid()) {
+        // wire boundary: the signed contract's signer id is text
         return Err(ContractVerificationError::SourcePeerMismatch {
             event_id: envelope.event_id,
             event_name: contract.event_name.clone(),
@@ -292,8 +295,10 @@ fn verify_manifest_binding(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::routing::airc_realtime::{AircPeerCapability, AircRealtimeDelivery, AircRealtimePayloadRef, AircReplayCursor};
     use crate::contracts::{ContractSigningKey, EVENT_CONTRACT_PROPOSED};
+    use crate::routing::airc_realtime::{
+        AircPeerCapability, AircRealtimeDelivery, AircRealtimePayloadRef, AircReplayCursor,
+    };
     use airc_core::PeerId;
 
     fn room() -> uuid::Uuid {

@@ -17,7 +17,12 @@ pub(crate) struct Clock<E> {
 
 impl<E> Clock<E> {
     pub(crate) fn new() -> Self {
-        Self { virtual_ms: 0, next_seq: 0, due: BinaryHeap::new(), events: BTreeMap::new() }
+        Self {
+            virtual_ms: 0,
+            next_seq: 0,
+            due: BinaryHeap::new(),
+            events: BTreeMap::new(),
+        }
     }
 
     pub(crate) fn virtual_ms(&self) -> u64 {
@@ -73,7 +78,11 @@ pub(crate) fn shrink<S: Clone>(failing: Vec<S>, fails: impl Fn(&[S]) -> bool) ->
         let mut start = 0;
         while start < current.len() {
             let end = (start + chunk).min(current.len());
-            let candidate: Vec<S> = current[..start].iter().chain(&current[end..]).cloned().collect();
+            let candidate: Vec<S> = current[..start]
+                .iter()
+                .chain(&current[end..])
+                .cloned()
+                .collect();
             if fails(&candidate) {
                 current = candidate;
                 removed = true;
@@ -108,7 +117,11 @@ mod tests {
         assert_eq!(clock.next(), Some("turn ends"));
         clock.at(1, "late");
         assert_eq!(clock.next(), Some("late"));
-        assert_eq!(clock.virtual_ms(), 5_000, "a past event runs now; time never moves back");
+        assert_eq!(
+            clock.virtual_ms(),
+            5_000,
+            "a past event runs now; time never moves back"
+        );
         assert_eq!(clock.next(), Some("turn ends again"));
         assert_eq!(clock.virtual_ms(), 42_857);
         assert_eq!(clock.next(), None);
@@ -118,12 +131,20 @@ mod tests {
     // needs a 3 then a 7 somewhere after it; every other step is noise and is deleted.
     #[test]
     fn shrink_keeps_only_the_steps_the_failure_needs() {
-        let fails = |s: &[u32]| s.iter().position(|&x| x == 3).is_some_and(|i| s[i..].contains(&7));
+        let fails = |s: &[u32]| {
+            s.iter()
+                .position(|&x| x == 3)
+                .is_some_and(|i| s[i..].contains(&7))
+        };
         let failing = vec![1, 3, 4, 4, 9, 2, 7, 3, 1];
         assert!(fails(&failing));
         assert_eq!(shrink(failing, fails), vec![3, 7]);
         let mut a = Draws::new(11);
         let mut b = Draws::new(11);
-        assert_eq!((0..8).map(|_| a.below(100)).collect::<Vec<_>>(), (0..8).map(|_| b.below(100)).collect::<Vec<_>>(), "a seed is a schedule");
+        assert_eq!(
+            (0..8).map(|_| a.below(100)).collect::<Vec<_>>(),
+            (0..8).map(|_| b.below(100)).collect::<Vec<_>>(),
+            "a seed is a schedule"
+        );
     }
 }

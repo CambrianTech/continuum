@@ -61,7 +61,12 @@ fn generate_once(model: &Model, prompt: &str, max_tokens: usize) -> (usize, u128
         let chunk_end = (chunk_start + n_batch).min(total);
         batch.clear();
         for i in chunk_start..chunk_end {
-            batch.push(prompt_tokens[i], Pos::try_from(i).expect("a prompt a sequence can address"), &[0], i == last_idx);
+            batch.push(
+                prompt_tokens[i],
+                Pos::try_from(i).expect("a prompt a sequence can address"),
+                &[0],
+                i == last_idx,
+            );
         }
         ctx.decode(&batch).expect("prefill");
         chunk_start = chunk_end;
@@ -79,7 +84,9 @@ fn generate_once(model: &Model, prompt: &str, max_tokens: usize) -> (usize, u128
         batch.clear();
         batch.push(token, n_cur, &[0], true);
         ctx.decode(&batch).expect("gen");
-        n_cur = n_cur.advanced(1).expect("a generation a sequence can address");
+        n_cur = n_cur
+            .advanced(1)
+            .expect("a generation a sequence can address");
         n_decoded += 1;
     }
     (n_decoded, start.elapsed().as_millis())

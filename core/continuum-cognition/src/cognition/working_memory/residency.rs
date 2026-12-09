@@ -50,11 +50,24 @@ pub(crate) struct ShedCandidate {
 
 /// The bodies of `records` (oldest first) a shed may move: resident, saved, and not the newest
 /// resident one, which is what she just read.
-fn shed_candidates<'a, R: Resident + 'a>(records: impl DoubleEndedIterator<Item = &'a R> + Clone + 'a) -> impl Iterator<Item = ShedCandidate> + 'a {
-    let newest = records.clone().rev().find(|record| record.body().is_some()).map(Resident::id);
-    records.filter(move |record| record.body().is_some() && Some(record.id()) != newest).filter_map(|record| {
-        Some(ShedCandidate { received_ms: record.received_ms(), id: record.id(), handle: record.handle()?.to_owned(), bytes: record.body_bytes() })
-    })
+fn shed_candidates<'a, R: Resident + 'a>(
+    records: impl DoubleEndedIterator<Item = &'a R> + Clone + 'a,
+) -> impl Iterator<Item = ShedCandidate> + 'a {
+    let newest = records
+        .clone()
+        .rev()
+        .find(|record| record.body().is_some())
+        .map(Resident::id);
+    records
+        .filter(move |record| record.body().is_some() && Some(record.id()) != newest)
+        .filter_map(|record| {
+            Some(ShedCandidate {
+                received_ms: record.received_ms(),
+                id: record.id(),
+                handle: record.handle()?.to_owned(),
+                bytes: record.body_bytes(),
+            })
+        })
 }
 
 /// One mind's resident bodies, read under her locks with no filesystem access.
@@ -79,17 +92,31 @@ impl WorkingMemory {
     pub(crate) fn resident_results(&self) -> ResidentResults {
         let actions = self.actions.lock();
         let thoughts = self.thoughts.lock();
-        let candidates = shed_candidates(actions.records()).chain(shed_candidates(thoughts.records())).collect();
-        ResidentResults { resident_bytes: actions.resident_bytes() + thoughts.resident_bytes(), candidates }
+        let candidates = shed_candidates(actions.records())
+            .chain(shed_candidates(thoughts.records()))
+            .collect();
+        ResidentResults {
+            resident_bytes: actions.resident_bytes() + thoughts.resident_bytes(),
+            candidates,
+        }
     }
 
     /// A copy of one resident body, if its record still names `handle`: what the memory owner
     /// proves its saved copy against, outside the lock (the lock is held only for the copy).
     pub(crate) fn resident_body(&self, id: RecordId, handle: &str) -> Option<String> {
-        let copy = |record: &dyn Resident| (record.handle() == Some(handle)).then(|| record.body().map(str::to_owned)).flatten();
+        let copy = |record: &dyn Resident| {
+            (record.handle() == Some(handle))
+                .then(|| record.body().map(str::to_owned))
+                .flatten()
+        };
         match id {
             RecordId::Act(seq) => self.actions.lock().get(seq).and_then(|record| copy(record)),
-            RecordId::Thought(occurrence) => self.thoughts.lock().records().find(|record| record.occurrence == occurrence).and_then(|record| copy(record)),
+            RecordId::Thought(occurrence) => self
+                .thoughts
+                .lock()
+                .records()
+                .find(|record| record.occurrence == occurrence)
+                .and_then(|record| copy(record)),
         }
     }
 
@@ -104,8 +131,14 @@ impl WorkingMemory {
             return;
         }
         let pin = crate::cognition::result_store::LivePin::new();
-        let saved: Vec<(u64, String)> =
-            unsaved.into_iter().filter_map(|(occurrence, text)| pin.retain(persona_id, &text).handle().map(|handle| (occurrence, handle.to_owned()))).collect();
+        let saved: Vec<(u64, String)> = unsaved
+            .into_iter()
+            .filter_map(|(occurrence, text)| {
+                pin.retain(persona_id, &text)
+                    .handle()
+                    .map(|handle| (occurrence, handle.to_owned()))
+            })
+            .collect();
         {
             let mut thoughts = self.thoughts.lock();
             for (occurrence, handle) in saved {
@@ -130,13 +163,21 @@ impl WorkingMemory {
     pub(crate) fn save_unsaved_bodies(&self, persona_id: Uuid) {
         let unnamed: Vec<(u64, Option<String>, String)> = {
             let actions = self.actions.lock();
-            let newest = actions.records().rev().find(|record| record.result.is_some()).map(|record| record.seq);
+            let newest = actions
+                .records()
+                .rev()
+                .find(|record| record.result.is_some())
+                .map(|record| record.seq);
             actions
                 .records()
                 // A receipt whose save failed at the act (`Unsaved`) stays whole, as it always has:
                 // only a SAVED act's body is named here.
-                .filter(|record| record.body.is_none() && record.handle.is_some() && Some(record.seq) != newest)
-                .filter_map(|record| Some((record.seq, record.handle.clone(), record.result.clone()?)))
+                .filter(|record| {
+                    record.body.is_none() && record.handle.is_some() && Some(record.seq) != newest
+                })
+                .filter_map(|record| {
+                    Some((record.seq, record.handle.clone(), record.result.clone()?))
+                })
                 .collect()
         };
         if unnamed.is_empty() {
@@ -150,13 +191,18 @@ impl WorkingMemory {
                 if handle.as_deref() == Some(address.as_str()) {
                     return Some((seq, address));
                 }
-                pin.retain(persona_id, &body).handle().map(|saved| (seq, saved.to_owned()))
+                pin.retain(persona_id, &body)
+                    .handle()
+                    .map(|saved| (seq, saved.to_owned()))
             })
             .collect();
         {
             let mut actions = self.actions.lock();
             for (seq, body) in named {
-                if let Some(record) = actions.get_mut(seq).filter(|record| record.body.is_none() && record.result.is_some()) {
+                if let Some(record) = actions
+                    .get_mut(seq)
+                    .filter(|record| record.body.is_none() && record.result.is_some())
+                {
                     record.body = Some(body);
                 }
             }
@@ -172,7 +218,11 @@ impl WorkingMemory {
     /// so a record that changed since (a different handle, or gone) is not moved. No filesystem
     /// access happens under the lock. Each kind's newest stays, and past the budget after that the
     /// overrun is reported, never forced.
-    pub(crate) fn evict_resident_results_over(&self, budget: u64, saved: &dyn Fn(RecordId, &str) -> bool) {
+    pub(crate) fn evict_resident_results_over(
+        &self,
+        budget: u64,
+        saved: &dyn Fn(RecordId, &str) -> bool,
+    ) {
         let total = {
             let mut actions = self.actions.lock();
             let mut thoughts = self.thoughts.lock();
@@ -189,8 +239,12 @@ impl WorkingMemory {
                         break;
                     }
                     let record: Option<&mut dyn Resident> = match candidate.id {
-                        RecordId::Act(seq) => actions.get_mut(seq).map(|record| record as &mut dyn Resident),
-                        RecordId::Thought(occurrence) => thoughts.get_mut(occurrence).map(|record| record as &mut dyn Resident),
+                        RecordId::Act(seq) => actions
+                            .get_mut(seq)
+                            .map(|record| record as &mut dyn Resident),
+                        RecordId::Thought(occurrence) => thoughts
+                            .get_mut(occurrence)
+                            .map(|record| record as &mut dyn Resident),
                     };
                     if let Some(record) = record {
                         let bytes = record.body_bytes();

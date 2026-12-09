@@ -14,15 +14,15 @@ use airc_ipc::{codec::read_frame, AttachRequest, AttachStart, DaemonClient, IpcC
 use airc_lib::decode_wire_event;
 use tracing::warn;
 
-use crate::routing::airc_realtime::AircRealtimeEnvelope;
 use crate::cognition::conversation::room_event::chat_transcript_message;
-use crate::routing::airc_realtime_wire::{bus_event_from_envelope, envelope_from_event};
 use crate::ipc::positron_kanban_source::KANBAN_CHANGED;
 use crate::ipc::positron_source::CHAT_POSTED;
+use crate::ipc::positron_wall_source::WALL_CHANGED;
+use crate::routing::airc_realtime::AircRealtimeEnvelope;
+use crate::routing::airc_realtime_wire::{bus_event_from_envelope, envelope_from_event};
+use crate::runtime::MessageBus;
 use continuum_mind::chat::import_watermark::ImportWatermark;
 use continuum_mind::chat::line_store::{LineImporter, PostedLine};
-use crate::ipc::positron_wall_source::WALL_CHANGED;
-use crate::runtime::MessageBus;
 
 /// One attach stream per ROOM, spawned at most once — the registry the room
 /// ADOPTION path (positron_presence's refresher, #2606) calls so every room
@@ -137,10 +137,17 @@ pub fn spawn_daemon_attach(
 /// perception (glass-boxed three times on 2026-07-30). It lives in the chat store beside the lines
 /// it vouches for (`chat::import_watermark`, Slice P), written through the ORM; every line up to
 /// it has already been imported, because the seam awaits each import before the next frame.
-async fn load_cursor(lines: &dyn LineImporter, channel: &RoomId) -> Result<Option<IpcCursor>, String> {
+async fn load_cursor(
+    lines: &dyn LineImporter,
+    channel: &RoomId,
+) -> Result<Option<IpcCursor>, String> {
     if let Some(imported) = lines.watermark(*channel).await? {
         let mark = imported.position;
-        return Ok(Some(IpcCursor { epoch: mark.epoch, counter: mark.counter, event_id: airc_core::EventId::from_uuid(mark.event_id) }));
+        return Ok(Some(IpcCursor {
+            epoch: mark.epoch,
+            counter: mark.counter,
+            event_id: airc_core::EventId::from_uuid(mark.event_id),
+        }));
     }
     migrate_legacy_cursor(lines, channel).await
 }
@@ -151,23 +158,39 @@ async fn load_cursor(lines: &dyn LineImporter, channel: &RoomId) -> Result<Optio
 /// independently of the old lossy writer, so it does NOT vouch that the lines before it were
 /// stored: the store records it as unvouched through that position (`ImportHistory`), and a reader
 /// of that history perceives a gap (Codex on #5694). A missing or corrupt file is a first attach.
-async fn migrate_legacy_cursor(lines: &dyn LineImporter, channel: &RoomId) -> Result<Option<IpcCursor>, String> {
+async fn migrate_legacy_cursor(
+    lines: &dyn LineImporter,
+    channel: &RoomId,
+) -> Result<Option<IpcCursor>, String> {
     let Ok(home) = crate::paths::continuum_home() else {
         return Ok(None);
     };
-    let path = home.join("state").join(format!("airc-attach-cursor-{}.json", channel.as_uuid()));
-    let Some(cursor) = std::fs::read_to_string(&path).ok().and_then(|raw| serde_json::from_str::<IpcCursor>(&raw).ok()) else { // storage boundary: the legacy cursor file's JSON
+    let path = home
+        .join("state")
+        .join(format!("airc-attach-cursor-{}.json", channel.as_uuid()));
+    let Some(cursor) = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<IpcCursor>(&raw).ok())
+    else {
+        // storage boundary: the legacy cursor file's JSON
         return Ok(None);
     };
     lines.migrate_watermark(*channel, mark_of(&cursor)).await?;
     if let Err(error) = std::fs::remove_file(&path) {
-        warn!("migrated the airc attach cursor into the store but could not remove {}: {error}", path.display());
+        warn!(
+            "migrated the airc attach cursor into the store but could not remove {}: {error}",
+            path.display()
+        );
     }
     Ok(Some(cursor))
 }
 
 fn mark_of(cursor: &IpcCursor) -> ImportWatermark {
-    ImportWatermark { epoch: cursor.epoch, counter: cursor.counter, event_id: cursor.event_id.as_uuid() }
+    ImportWatermark {
+        epoch: cursor.epoch,
+        counter: cursor.counter,
+        event_id: cursor.event_id.as_uuid(),
+    }
 }
 
 /// Record the daemon's advance (always an already-delivered, already-imported event). A failure
@@ -479,8 +502,11 @@ pub async fn publish_transcript_event(
         // transport identity — the payload declares no identity to spoof). Our own
         // echoed offer lands here too: that IS the one-node-grid loopback proof.
         let now_ms = EpochMs::now().millis();
-        let is_new =
-            crate::capacity::gossip::global_ledger().hear(event.peer_id.as_uuid(), offer.clone(), now_ms);
+        let is_new = crate::capacity::gossip::global_ledger().hear(
+            event.peer_id.as_uuid(),
+            offer.clone(),
+            now_ms,
+        );
         if is_new {
             continuum_base::probe!(
                 class = "grid.capacity.heard",
@@ -531,7 +557,10 @@ fn posted_from_envelope(
     envelope: &AircRealtimeEnvelope,
     event: &airc_core::TranscriptEvent,
 ) -> Option<PostedLine> {
-    let (sender_id, content) = chat_transcript_message(envelope, crate::routing::airc_realtime_wire::logical_sender(event))?;
+    let (sender_id, content) = chat_transcript_message(
+        envelope,
+        crate::routing::airc_realtime_wire::logical_sender(event),
+    )?;
     let message_id = match &envelope.payload {
         crate::routing::airc_realtime::AircRealtimePayload::ExistingSchema { payload } => payload
             .inline
@@ -557,10 +586,15 @@ enum Gate {
 /// Attribute a line before it is consumed: no claim (or a claim naming its transport author) passes
 /// as the author's own; a claim to speak for someone else passes only on an exact publication
 /// obligation (`chat::publication::attribute`), read through the injected store.
-async fn attribution_gate(event: &airc_core::TranscriptEvent, lines: &dyn LineImporter) -> Result<Gate, String> {
-    use crate::routing::airc_realtime_wire::{claimed_message, claimed_sender, envelope_from_event};
-    use continuum_mind::chat::publication::{attribute, publication_digest, Attribution};
+async fn attribution_gate(
+    event: &airc_core::TranscriptEvent,
+    lines: &dyn LineImporter,
+) -> Result<Gate, String> {
     use crate::routing::airc_realtime_wire::SenderClaim;
+    use crate::routing::airc_realtime_wire::{
+        claimed_message, claimed_sender, envelope_from_event,
+    };
+    use continuum_mind::chat::publication::{attribute, publication_digest, Attribution};
     let claim = claimed_sender(event);
     if claim == SenderClaim::Absent || claim == SenderClaim::Named(event.peer_id) {
         return Ok(Gate::Pass { delegated: false });
@@ -573,12 +607,21 @@ async fn attribution_gate(event: &airc_core::TranscriptEvent, lines: &dyn LineIm
     // media); a line that does not decode matches no publication.
     let received = match (claimed_message(event), claim, envelope_from_event(event)) {
         (Some(message), SenderClaim::Named(sender), Ok(Some(envelope))) => {
-            crate::cognition::conversation::room_event::chat_transcript_content(&envelope, sender.as_uuid())
-                .map(|turn| publication_digest(message, event.room_id, sender, &turn.text, &turn.media))
+            crate::cognition::conversation::room_event::chat_transcript_content(
+                &envelope,
+                sender.as_uuid(),
+            )
+            .map(|turn| publication_digest(message, event.room_id, sender, &turn.text, &turn.media))
         }
         _ => None,
     };
-    match attribute(event.peer_id, claim, event.room_id, obligation.as_ref(), received) {
+    match attribute(
+        event.peer_id,
+        claim,
+        event.room_id,
+        obligation.as_ref(),
+        received,
+    ) {
         Attribution::Author(_) => Ok(Gate::Pass { delegated: false }),
         Attribution::Delegated { .. } => Ok(Gate::Pass { delegated: true }),
         Attribution::Refused { claimed, reason } => {
@@ -629,7 +672,8 @@ fn chat_posted_payload(line: &PostedLine) -> serde_json::Value {
 fn capacity_offer_from_envelope(
     envelope: &AircRealtimeEnvelope,
 ) -> Option<crate::capacity::gossip::CapacityOffer> {
-    let crate::routing::airc_realtime::AircRealtimePayload::ExistingSchema { payload } = &envelope.payload
+    let crate::routing::airc_realtime::AircRealtimePayload::ExistingSchema { payload } =
+        &envelope.payload
     else {
         return None;
     };

@@ -19,13 +19,13 @@ use std::sync::Arc;
 
 use tokio::sync::RwLock;
 
+use crate::ai::adapter::select_failure_message;
 use crate::ai::adapter::InferenceDevice;
 use crate::ai::{
     AdapterRegistry, ContentPart, RoutingInfo, TextGenerationRequest, TextGenerationResponse,
     ToolCall, UsageMetrics,
 };
 use crate::logging::TimingGuard;
-use crate::ai::adapter::select_failure_message;
 
 /// The params of `ai/generate`: the inference request itself, plus the stream a caller
 /// registered a sink under (`stream_sinks::register`), which the airc responder stamps so
@@ -33,7 +33,10 @@ use crate::ai::adapter::select_failure_message;
 /// the request's; a plain call has none and gets the assembled response.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/ai/GenerateParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/ai/GenerateParams.ts"
+)]
 pub struct GenerateParams {
     #[serde(flatten)]
     pub request: TextGenerationRequest,

@@ -10,9 +10,7 @@
 //! Port 7117 is the default Grid service port.
 
 use crate::grid::frame::GridFrame;
-use crate::grid::node::{
-    DiscoveredNode, NodeCapability, TransportAddress, DEFAULT_GRID_PORT,
-};
+use crate::grid::node::{DiscoveredNode, NodeCapability, TransportAddress, DEFAULT_GRID_PORT};
 use crate::grid::transport::{GridConnection, GridTransport, TransportError};
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -143,13 +141,17 @@ impl TailscaleTransport {
     pub async fn start_with_ip(&self, ip: &str) -> Result<(), TransportError> {
         *self.local_ip.lock().await = Some(ip.to_string());
 
-        let bind_addr = format!("0.0.0.0:{}", self.port.load(std::sync::atomic::Ordering::Relaxed));
+        let bind_addr = format!(
+            "0.0.0.0:{}",
+            self.port.load(std::sync::atomic::Ordering::Relaxed)
+        );
         let listener = TcpListener::bind(&bind_addr).await.map_err(|e| {
             TransportError::ConnectionFailed(format!("Failed to bind {bind_addr}: {e}"))
         })?;
         if let Ok(addr) = listener.local_addr() {
             // Adopt the OS-assigned port so every later report speaks the truth.
-            self.port.store(addr.port(), std::sync::atomic::Ordering::Relaxed);
+            self.port
+                .store(addr.port(), std::sync::atomic::Ordering::Relaxed);
         }
 
         *self.listener.lock().await = Some(Arc::new(listener));
@@ -192,13 +194,17 @@ impl GridTransport for TailscaleTransport {
         *self.local_ip.lock().await = Some(self_ip.clone());
 
         // Bind TCP listener on all interfaces (Tailscale handles routing)
-        let bind_addr = format!("0.0.0.0:{}", self.port.load(std::sync::atomic::Ordering::Relaxed));
+        let bind_addr = format!(
+            "0.0.0.0:{}",
+            self.port.load(std::sync::atomic::Ordering::Relaxed)
+        );
         let listener = TcpListener::bind(&bind_addr).await.map_err(|e| {
             TransportError::ConnectionFailed(format!("Failed to bind {bind_addr}: {e}"))
         })?;
         if let Ok(addr) = listener.local_addr() {
             // Adopt the OS-assigned port so every later report speaks the truth.
-            self.port.store(addr.port(), std::sync::atomic::Ordering::Relaxed);
+            self.port
+                .store(addr.port(), std::sync::atomic::Ordering::Relaxed);
         }
 
         *self.listener.lock().await = Some(Arc::new(listener));
@@ -389,7 +395,11 @@ async fn query_tailscale_file() -> Result<TailscaleStatus, TransportError> {
     // /root/.continuum): never a relative path or a hard-coded tree ahead of the configured
     // home (Codex on #5421).
     let paths = [crate::paths::continuum_home()
-        .map_err(|e| TransportError::NotReady(format!("no continuum home for the tailscale status file: {e}")))?
+        .map_err(|e| {
+            TransportError::NotReady(format!(
+                "no continuum home for the tailscale status file: {e}"
+            ))
+        })?
         .join("grid/tailscale-status.json")];
 
     for path in &paths {

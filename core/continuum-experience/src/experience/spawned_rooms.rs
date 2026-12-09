@@ -21,7 +21,8 @@ use std::sync::{LazyLock, Mutex};
 
 use uuid::Uuid;
 
-static SPAWNED: LazyLock<Mutex<BTreeMap<Uuid, String>>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
+static SPAWNED: LazyLock<Mutex<BTreeMap<Uuid, String>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
 /// Record a room minted by `activity/spawn` (idempotent; the newest name wins).
 pub fn record(room: Uuid, name: &str) {
@@ -54,9 +55,14 @@ mod tests {
     fn a_spawned_room_is_listed_until_the_process_ends_and_nameless_rooms_are_refused() {
         let id = Uuid::new_v4();
         record(id, "widgets");
-        assert!(spawned_rooms().iter().any(|(r, n)| *r == id && n == "widgets"));
+        assert!(spawned_rooms()
+            .iter()
+            .any(|(r, n)| *r == id && n == "widgets"));
         let anon = Uuid::new_v4();
         record(anon, "   ");
-        assert!(!spawned_rooms().iter().any(|(r, _)| *r == anon), "a nameless room cannot be adopted by name");
+        assert!(
+            !spawned_rooms().iter().any(|(r, _)| *r == anon),
+            "a nameless room cannot be adopted by name"
+        );
     }
 }

@@ -202,7 +202,10 @@ mod tests {
     }
 
     fn serving(model: Option<&str>) -> ServingSnapshot {
-        ServingSnapshot { active_model: model.map(str::to_string), ..ServingSnapshot::empty() }
+        ServingSnapshot {
+            active_model: model.map(str::to_string),
+            ..ServingSnapshot::empty()
+        }
     }
 
     fn suppressing(models: &[&str]) -> ServingIntentSnapshot {
@@ -221,7 +224,10 @@ mod tests {
         let (serving_tx, serving_rx) = watch::channel(serving(Some("m")));
         let (_intent_tx, intent_rx) = watch::channel(suppressing(&["m"]));
         let mut wait = Box::pin(lane_release(&serving_rx, intent_rx, "m"));
-        assert!((&mut wait).now_or_never().is_none(), "still served: no outcome yet");
+        assert!(
+            (&mut wait).now_or_never().is_none(),
+            "still served: no outcome yet"
+        );
         serving_tx.send_replace(serving(Some("next")));
         assert_eq!(wait.await, LaneRelease::Freed);
     }

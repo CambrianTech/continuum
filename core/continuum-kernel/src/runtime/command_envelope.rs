@@ -251,8 +251,14 @@ pub fn is_envelope_field(key: &str) -> bool {
 /// requestId (#4178), `handle` on the staging path (#3924 — why `dbPath` exists), and
 /// `jobHandle` (#4326), where a command whose input was named `handle` could not be
 /// called through the envelope at all.
-pub const ENVELOPE_FIELDS: &[&str] =
-    &["handle", "sessionId", "userId", "actorKind", "contextId", "requestId"];
+pub const ENVELOPE_FIELDS: &[&str] = &[
+    "handle",
+    "sessionId",
+    "userId",
+    "actorKind",
+    "contextId",
+    "requestId",
+];
 
 impl<P> CommandRequest<P>
 where
@@ -269,7 +275,9 @@ where
     /// (her executor, through the command's descriptor) and the dispatch both decode with.
     pub fn decode(value: &Value) -> Result<Self, ArgumentsRefusal> {
         if !value.is_object() {
-            return Err(ArgumentsRefusal::NotAnObject { sent: JsonKind::of(value) });
+            return Err(ArgumentsRefusal::NotAnObject {
+                sent: JsonKind::of(value),
+            });
         }
         let params: P = decode(value, |key| !is_envelope_field(key))?;
         let envelope: CommandRequest<serde::de::IgnoredAny> = decode(value, is_envelope_field)?;

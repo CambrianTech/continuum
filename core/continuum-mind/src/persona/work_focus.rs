@@ -17,7 +17,10 @@ pub fn focus_card<'a>(held: impl IntoIterator<Item = &'a WorkCard>) -> Option<&'
 /// Work eligible to execute, from the already ownership/lease-filtered claim set.
 /// Review retains a claim but is not a new implementation turn.
 pub fn actionable(card: &WorkCard) -> bool {
-    matches!(card.state, airc_work::CardState::Claimed | airc_work::CardState::InProgress)
+    matches!(
+        card.state,
+        airc_work::CardState::Claimed | airc_work::CardState::InProgress
+    )
 }
 
 /// Selection for scheduling new implementation work.
@@ -70,7 +73,8 @@ pub(crate) async fn focus_room(
     match room {
         Some(room) if subscribed.contains(&room) => Ok(Some(room)),
         _ => Err(airc_lib::AircError::NotSubscribed(format!(
-            "selected work card {} has no readable subscribed board", card.card_id
+            "selected work card {} has no readable subscribed board",
+            card.card_id
         ))),
     }
 }
@@ -154,9 +158,15 @@ mod tests {
             .with_claims(vec![benchmark.clone(), project.clone()])
             .with_board(bench_room, vec![benchmark])
             .with_board(project_room, vec![project]);
-        assert_eq!(focus_room(&citizen).await.expect("board readable"), Some(project_room));
+        assert_eq!(
+            focus_room(&citizen).await.expect("board readable"),
+            Some(project_room)
+        );
         let citizen = citizen.with_rooms(vec![bench_room]);
-        assert!(matches!(focus_room(&citizen).await, Err(airc_lib::AircError::NotSubscribed(_))));
+        assert!(matches!(
+            focus_room(&citizen).await,
+            Err(airc_lib::AircError::NotSubscribed(_))
+        ));
         let citizen = citizen.with_claims(vec![]);
         assert_eq!(focus_room(&citizen).await.expect("idle"), None);
     }
@@ -175,7 +185,10 @@ mod tests {
             .with_rooms(vec![project_room])
             .with_claims(vec![review.clone()])
             .with_board(project_room, vec![review]);
-        assert_eq!(focus_room(&citizen).await.expect("board readable"), Some(project_room));
+        assert_eq!(
+            focus_room(&citizen).await.expect("board readable"),
+            Some(project_room)
+        );
     }
 
     // what this catches: the focus drifting to the OLDER card (e.g. by board
@@ -221,14 +234,22 @@ mod tests {
         // A newer retained review claim must not move tools away from the
         // implementation card selected by the follow-on work gate.
         held[1].state = airc_work::CardState::Review;
-        assert_eq!(focus_actionable_card(held.iter()).map(|c| c.card_id), Some(held[0].card_id));
-        assert_eq!(focus_workspace_card(held.iter()).map(|c| c.card_id), Some(held[0].card_id));
+        assert_eq!(
+            focus_actionable_card(held.iter()).map(|c| c.card_id),
+            Some(held[0].card_id)
+        );
+        assert_eq!(
+            focus_workspace_card(held.iter()).map(|c| c.card_id),
+            Some(held[0].card_id)
+        );
         held[0].state = airc_work::CardState::Closed;
         assert!(focus_actionable_card(held.iter()).is_none());
         // Review must retain native hands on restart without becoming scheduled work.
-        assert_eq!(focus_workspace_card(held.iter()).map(|c| c.card_id), Some(held[1].card_id));
+        assert_eq!(
+            focus_workspace_card(held.iter()).map(|c| c.card_id),
+            Some(held[1].card_id)
+        );
         held[1].state = airc_work::CardState::Closed;
         assert!(focus_workspace_card(held.iter()).is_none());
-
     }
 }

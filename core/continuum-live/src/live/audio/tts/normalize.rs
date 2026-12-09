@@ -5,8 +5,8 @@
 //! operations it composes are `live::audio::pcm`'s.
 
 use super::{SynthesisResult, TTSError};
-use continuum_base::audio_constants::AUDIO_SAMPLE_RATE;
 use crate::live::audio::pcm;
+use continuum_base::audio_constants::AUDIO_SAMPLE_RATE;
 
 /// Normalize f32 audio from any native sample rate to standard SynthesisResult.
 ///
@@ -23,7 +23,8 @@ pub fn normalize_audio(samples: &[f32], native_rate: u32) -> Result<SynthesisRes
         ));
     }
 
-    let resampled = pcm::resample(samples, native_rate, AUDIO_SAMPLE_RATE).map_err(TTSError::SynthesisFailed)?;
+    let resampled = pcm::resample(samples, native_rate, AUDIO_SAMPLE_RATE)
+        .map_err(TTSError::SynthesisFailed)?;
     let i16_samples = pcm::f32_to_i16(&resampled);
     let dur = pcm::duration_ms(i16_samples.len(), AUDIO_SAMPLE_RATE);
 

@@ -51,7 +51,10 @@ pub const DEFAULT_FULL_ACCESS_MIN_RANK: u8 = 30;
 
 /// One recorded access decision for one citizen: who decided, what level, and why.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/access/AccessDecision.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/access/AccessDecision.ts"
+)]
 pub struct AccessDecision {
     /// The citizen (peer id) the decision is about.
     #[ts(type = "string")]
@@ -70,7 +73,10 @@ pub struct AccessDecision {
 
 /// The node's access policy: the capability threshold and the recorded decisions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/access/AccessPolicy.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/access/AccessPolicy.ts"
+)]
 pub struct AccessPolicy {
     /// Capability rank at or above which a citizen gets the full working surface.
     pub full_access_min_rank: u8,
@@ -85,7 +91,11 @@ pub struct AccessPolicy {
 
 impl Default for AccessPolicy {
     fn default() -> Self {
-        Self { full_access_min_rank: DEFAULT_FULL_ACCESS_MIN_RANK, decisions: Vec::new(), unreadable: false }
+        Self {
+            full_access_min_rank: DEFAULT_FULL_ACCESS_MIN_RANK,
+            decisions: Vec::new(),
+            unreadable: false,
+        }
     }
 }
 
@@ -108,7 +118,13 @@ impl AccessPolicy {
     /// 5. otherwise by cognitive level: below the threshold `Provisional`, at or above it or
     ///    unmeasured `Trusted`, CAPPED by her registered trust when she has one (a peer
     ///    registered `Provisional` stays `Provisional`; Cormac on #4532).
-    pub fn citizen_trust(&self, peer: Uuid, known: bool, rank: Option<u8>, registered: Option<TrustLevel>) -> TrustLevel {
+    pub fn citizen_trust(
+        &self,
+        peer: Uuid,
+        known: bool,
+        rank: Option<u8>,
+        registered: Option<TrustLevel>,
+    ) -> TrustLevel {
         if self.unreadable {
             return TrustLevel::Provisional;
         }
@@ -130,7 +146,9 @@ impl AccessPolicy {
 }
 
 fn policy_path() -> Option<PathBuf> {
-    crate::paths::continuum_home().ok().map(|h| h.join("state").join("access-policy.json"))
+    crate::paths::continuum_home()
+        .ok()
+        .map(|h| h.join("state").join("access-policy.json"))
 }
 
 /// The policy as last read or set; loaded on first use. A missing file is the default. A file
@@ -151,12 +169,16 @@ pub fn policy() -> AccessPolicy {
             error = %error,
             "the access policy file cannot be read: every citizen is restricted until access/set rewrites it"
         );
-        AccessPolicy { unreadable: true, ..AccessPolicy::default() }
+        AccessPolicy {
+            unreadable: true,
+            ..AccessPolicy::default()
+        }
     };
     let loaded = match policy_path() {
         None => AccessPolicy::default(),
         Some(path) => match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice::<AccessPolicy>(&bytes).unwrap_or_else(|e| unreadable(&path, e.to_string())),
+            Ok(bytes) => serde_json::from_slice::<AccessPolicy>(&bytes)
+                .unwrap_or_else(|e| unreadable(&path, e.to_string())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => AccessPolicy::default(),
             Err(e) => unreadable(&path, e.to_string()),
         },
@@ -211,18 +233,49 @@ mod tests {
     fn access_follows_cognitive_level_and_a_recorded_decision_wins() {
         let peer = Uuid::from_u128(7);
         let mut policy = AccessPolicy::default();
-        assert_eq!(policy.citizen_trust(peer, true, Some(42), None), TrustLevel::Trusted, "the 27B coder");
-        assert_eq!(policy.citizen_trust(peer, true, None, None), TrustLevel::Trusted, "an unmeasured known citizen gets more, not less");
-        assert_eq!(policy.citizen_trust(peer, true, Some(12), None), TrustLevel::Provisional, "a weak model is restricted");
-        assert_eq!(policy.citizen_trust(peer, true, Some(42), Some(TrustLevel::Blocked)), TrustLevel::Blocked);
+        assert_eq!(
+            policy.citizen_trust(peer, true, Some(42), None),
+            TrustLevel::Trusted,
+            "the 27B coder"
+        );
+        assert_eq!(
+            policy.citizen_trust(peer, true, None, None),
+            TrustLevel::Trusted,
+            "an unmeasured known citizen gets more, not less"
+        );
+        assert_eq!(
+            policy.citizen_trust(peer, true, Some(12), None),
+            TrustLevel::Provisional,
+            "a weak model is restricted"
+        );
+        assert_eq!(
+            policy.citizen_trust(peer, true, Some(42), Some(TrustLevel::Blocked)),
+            TrustLevel::Blocked
+        );
         // Cormac on #4532: an unknown IDENTITY is not an unknown capability; enrolling in a
         // room never grants a shell
-        assert_eq!(policy.citizen_trust(peer, false, None, None), TrustLevel::Provisional, "a stranger is restricted");
+        assert_eq!(
+            policy.citizen_trust(peer, false, None, None),
+            TrustLevel::Provisional,
+            "a stranger is restricted"
+        );
         // and registered trust caps what capability grants
-        assert_eq!(policy.citizen_trust(peer, true, None, Some(TrustLevel::Provisional)), TrustLevel::Provisional, "registered Provisional stays Provisional");
-        assert_eq!(policy.citizen_trust(peer, true, Some(42), Some(TrustLevel::Owner)), TrustLevel::Trusted, "a registered Owner peer still gets Trusted, never Owner, by capability");
+        assert_eq!(
+            policy.citizen_trust(peer, true, None, Some(TrustLevel::Provisional)),
+            TrustLevel::Provisional,
+            "registered Provisional stays Provisional"
+        );
+        assert_eq!(
+            policy.citizen_trust(peer, true, Some(42), Some(TrustLevel::Owner)),
+            TrustLevel::Trusted,
+            "a registered Owner peer still gets Trusted, never Owner, by capability"
+        );
         policy.full_access_min_rank = 45;
-        assert_eq!(policy.citizen_trust(peer, true, Some(42), None), TrustLevel::Provisional, "the threshold is data");
+        assert_eq!(
+            policy.citizen_trust(peer, true, Some(42), None),
+            TrustLevel::Provisional,
+            "the threshold is data"
+        );
         policy.decisions.push(AccessDecision {
             peer,
             level: TrustLevel::Trusted,
@@ -230,25 +283,53 @@ mod tests {
             decided_by: None,
             decided_ms: 1,
         });
-        assert_eq!(policy.citizen_trust(peer, false, Some(12), None), TrustLevel::Trusted, "a decision wins, even for a stranger");
+        assert_eq!(
+            policy.citizen_trust(peer, false, Some(12), None),
+            TrustLevel::Trusted,
+            "a decision wins, even for a stranger"
+        );
         // The fleet projection explains the same pure decision without reading live state.
-        for level in [TrustLevel::Blocked, TrustLevel::Provisional, TrustLevel::Trusted, TrustLevel::Owner] {
+        for level in [
+            TrustLevel::Blocked,
+            TrustLevel::Provisional,
+            TrustLevel::Trusted,
+            TrustLevel::Owner,
+        ] {
             policy.decisions[0].level = level;
-            assert_eq!(policy.local_inbound_airc_authorization(Some(peer)),
+            assert_eq!(
+                policy.local_inbound_airc_authorization(Some(peer)),
                 LocalInboundAircAuthorization::Recorded {
                     effective_level: policy.citizen_trust(peer, false, None, None),
                     decision: policy.decisions[0].clone(),
-                });
+                }
+            );
         }
         policy.decisions.clear();
-        assert_eq!(policy.local_inbound_airc_authorization(Some(peer)),
-            LocalInboundAircAuthorization::Unrecorded { effective_level: policy.citizen_trust(peer, false, None, None) });
-        assert_eq!(policy.local_inbound_airc_authorization(None), LocalInboundAircAuthorization::Uncorrelated);
+        assert_eq!(
+            policy.local_inbound_airc_authorization(Some(peer)),
+            LocalInboundAircAuthorization::Unrecorded {
+                effective_level: policy.citizen_trust(peer, false, None, None)
+            }
+        );
+        assert_eq!(
+            policy.local_inbound_airc_authorization(None),
+            LocalInboundAircAuthorization::Uncorrelated
+        );
         // an unreadable policy restricts everyone and never silently drops a recorded block
-        let broken = AccessPolicy { unreadable: true, ..policy };
-        assert_eq!(broken.citizen_trust(peer, true, Some(42), None), TrustLevel::Provisional);
-        assert_eq!(broken.local_inbound_airc_authorization(Some(peer)),
-            LocalInboundAircAuthorization::PolicyUnreadable { effective_level: broken.citizen_trust(peer, false, None, None) });
+        let broken = AccessPolicy {
+            unreadable: true,
+            ..policy
+        };
+        assert_eq!(
+            broken.citizen_trust(peer, true, Some(42), None),
+            TrustLevel::Provisional
+        );
+        assert_eq!(
+            broken.local_inbound_airc_authorization(Some(peer)),
+            LocalInboundAircAuthorization::PolicyUnreadable {
+                effective_level: broken.citizen_trust(peer, false, None, None)
+            }
+        );
     }
 
     // what this catches: card 429a3883. A resident on a weak model is not crippled: she
@@ -259,7 +340,11 @@ mod tests {
         let peer = Uuid::new_v4();
         let mut policy = AccessPolicy::default();
         policy.full_access_min_rank = 45;
-        assert_eq!(policy.resident_trust(peer), TrustLevel::Trusted, "whatever her model");
+        assert_eq!(
+            policy.resident_trust(peer),
+            TrustLevel::Trusted,
+            "whatever her model"
+        );
         policy.decisions.push(AccessDecision {
             peer,
             level: TrustLevel::Provisional,
@@ -267,6 +352,10 @@ mod tests {
             decided_by: None,
             decided_ms: 1,
         });
-        assert_eq!(policy.resident_trust(peer), TrustLevel::Provisional, "restrict later");
+        assert_eq!(
+            policy.resident_trust(peer),
+            TrustLevel::Provisional,
+            "restrict later"
+        );
     }
 }

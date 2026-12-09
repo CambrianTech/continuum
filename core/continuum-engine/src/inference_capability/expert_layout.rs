@@ -25,7 +25,8 @@ use crate::inference_capability::gguf_keys;
 /// Stable namespace for `(gguf_id, layer)` → expert-set `ArtifactId` derivation.
 /// A fixed constant so the same GGUF layer always yields the same artifact id on
 /// any machine (deterministic, content-addressed at model+layer granularity).
-const EXPERT_SET_NAMESPACE: uuid::Uuid = uuid::Uuid::from_u128(0x6b33_e17e_5ea1_4c0d_9a11_e59e0f7ac001);
+const EXPERT_SET_NAMESPACE: uuid::Uuid =
+    uuid::Uuid::from_u128(0x6b33_e17e_5ea1_4c0d_9a11_e59e0f7ac001);
 
 /// The deterministic artifact id for one layer's expert set of a given GGUF.
 /// `gguf_id` is the model's own content identity (registry id / blob hash) —
@@ -33,7 +34,10 @@ const EXPERT_SET_NAMESPACE: uuid::Uuid = uuid::Uuid::from_u128(0x6b33_e17e_5ea1_
 /// agree on the id without coordination.
 pub fn expert_set_artifact_id(gguf_id: &str, layer: u32) -> crate::inference::page_ref::ArtifactId {
     let key = format!("{gguf_id}:{layer}");
-    crate::inference::page_ref::ArtifactId::new(uuid::Uuid::new_v5(&EXPERT_SET_NAMESPACE, key.as_bytes()))
+    crate::inference::page_ref::ArtifactId::new(uuid::Uuid::new_v5(
+        &EXPERT_SET_NAMESPACE,
+        key.as_bytes(),
+    ))
 }
 
 /// The stacked expert-projection tensor suffixes, in canonical order. A layer
@@ -151,7 +155,11 @@ pub mod fixtures {
         }
     }
 
-    pub fn content(md: Vec<(&str, Value)>, tensors: Vec<(&str, TensorInfo)>, data_off: u64) -> Content {
+    pub fn content(
+        md: Vec<(&str, Value)>,
+        tensors: Vec<(&str, TensorInfo)>,
+        data_off: u64,
+    ) -> Content {
         Content {
             magic: VersionedMagic::GgufV3,
             metadata: md.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
@@ -179,13 +187,12 @@ pub mod fixtures {
         ];
         content(md, tensors, 1000)
     }
-
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::*;
     use super::fixtures::*;
+    use super::*;
     use candle_core::quantized::gguf_file::Value;
 
     // what this catches: per-layer projection extraction — the (base, total_len)

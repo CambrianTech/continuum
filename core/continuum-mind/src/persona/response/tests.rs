@@ -4,7 +4,6 @@
 #![cfg(test)]
 use super::*;
 
-
 // ─── Native multimodal helper tests ─────────────────────────────
 //
 // build_messages_with_media is the convergence point for sensory
@@ -14,9 +13,9 @@ use super::*;
 // text path (the bridge is upstream's job, not ours).
 
 use crate::ai::types::{ContentPart, MessageContent};
+use crate::cognition::prompt_assembly::PromptMessage;
 use crate::cognition::tool_executor::types::MediaItemLite;
 use crate::model_registry::Capability;
-use crate::cognition::prompt_assembly::PromptMessage;
 use std::collections::HashSet;
 
 fn pm(role: &str, text: &str) -> PromptMessage {

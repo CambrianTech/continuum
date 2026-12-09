@@ -12,7 +12,10 @@ pub struct StaticSet {
 
 impl StaticSet {
     pub fn new(label: impl Into<String>, head: HeadSet) -> Self {
-        Self { label: label.into(), head }
+        Self {
+            label: label.into(),
+            head,
+        }
     }
 }
 

@@ -35,10 +35,25 @@ struct TurnSampling {
 }
 
 extern "C" {
-    fn continuum_turn_sampler_from_render(model: *const sys::llama_model, render: *const c_void, turn: *const TurnSampling, reply: *mut Reply) -> c_int;
-    fn continuum_turn_sampler_plain(model: *const sys::llama_model, knobs: *const SamplingKnobs, grammar: *const c_char, reply: *mut Reply) -> c_int;
+    fn continuum_turn_sampler_from_render(
+        model: *const sys::llama_model,
+        render: *const c_void,
+        turn: *const TurnSampling,
+        reply: *mut Reply,
+    ) -> c_int;
+    fn continuum_turn_sampler_plain(
+        model: *const sys::llama_model,
+        knobs: *const SamplingKnobs,
+        grammar: *const c_char,
+        reply: *mut Reply,
+    ) -> c_int;
     /// Her next token, or `LLAMA_TOKEN_NULL` (negative) when a stage refused, with why in `reply`.
-    fn continuum_turn_sampler_sample(turn: *mut c_void, ctx: *mut sys::llama_context, idx: i32, reply: *mut Reply) -> i32;
+    fn continuum_turn_sampler_sample(
+        turn: *mut c_void,
+        ctx: *mut sys::llama_context,
+        idx: i32,
+        reply: *mut Reply,
+    ) -> i32;
     fn continuum_turn_sampler_free(turn: *mut c_void);
 }
 
@@ -54,20 +69,31 @@ unsafe impl Send for TurnSampler {}
 impl TurnSampler {
     /// A sampler for a turn with no chat render: `knobs`, and `grammar` when the request demands a
     /// shape.
-    pub fn plain(model: &Model, knobs: SamplingKnobs, grammar: Option<&str>) -> Result<Self, ChatRefusal> {
+    pub fn plain(
+        model: &Model,
+        knobs: SamplingKnobs,
+        grammar: Option<&str>,
+    ) -> Result<Self, ChatRefusal> {
         const STEP: &str = "plain sampler";
         let grammar = grammar.map(|text| c_text(STEP, text)).transpose()?;
-        let grammar = grammar.as_ref().map_or(std::ptr::null(), |text| text.as_ptr());
+        let grammar = grammar
+            .as_ref()
+            .map_or(std::ptr::null(), |text| text.as_ptr());
         let mut reply = Reply::new();
-        let status = unsafe { continuum_turn_sampler_plain(model.as_ptr(), &knobs, grammar, &mut reply) };
-        Ok(Self { ptr: reply.taken(STEP, status)? })
+        let status =
+            unsafe { continuum_turn_sampler_plain(model.as_ptr(), &knobs, grammar, &mut reply) };
+        Ok(Self {
+            ptr: reply.taken(STEP, status)?,
+        })
     }
 
     /// Her next token from output `idx` of the last decode on `ctx`, accepted into every stage that
     /// tracks what she wrote. A token the grammar cannot accept refuses the step by name.
     pub fn sample(&mut self, ctx: &Context<'_>, idx: i32) -> Result<i32, ChatRefusal> {
         let mut reply = Reply::new();
-        let token = unsafe { continuum_turn_sampler_sample(self.ptr.as_ptr(), ctx.ptr.as_ptr(), idx, &mut reply) };
+        let token = unsafe {
+            continuum_turn_sampler_sample(self.ptr.as_ptr(), ctx.ptr.as_ptr(), idx, &mut reply)
+        };
         if token < 0 {
             return Err(reply.refusal("sample"));
         }
@@ -86,15 +112,30 @@ impl ChatRender {
     /// chat params: the tool-call grammar and its lazy triggers, the generation prompt, and a
     /// reasoning budget of `think_budget` tokens bounded by the template's thinking tags (`None`: the
     /// model's default, unbounded).
-    pub fn sampler(&self, model: &Model, knobs: SamplingKnobs, think_budget: Option<u32>) -> Result<TurnSampler, ChatRefusal> {
+    pub fn sampler(
+        &self,
+        model: &Model,
+        knobs: SamplingKnobs,
+        think_budget: Option<u32>,
+    ) -> Result<TurnSampler, ChatRefusal> {
         const STEP: &str = "render sampler";
         let think_budget = match think_budget {
             None => -1,
-            Some(tokens) => i32::try_from(tokens).map_err(|_| ChatRefusal { step: STEP, message: format!("think budget {tokens} exceeds i32") })?,
+            Some(tokens) => i32::try_from(tokens).map_err(|_| ChatRefusal {
+                step: STEP,
+                message: format!("think budget {tokens} exceeds i32"),
+            })?,
         };
-        let turn = TurnSampling { knobs, think_budget };
+        let turn = TurnSampling {
+            knobs,
+            think_budget,
+        };
         let mut reply = Reply::new();
-        let status = unsafe { continuum_turn_sampler_from_render(model.as_ptr(), self.ptr.as_ptr(), &turn, &mut reply) };
-        Ok(TurnSampler { ptr: reply.taken(STEP, status)? })
+        let status = unsafe {
+            continuum_turn_sampler_from_render(model.as_ptr(), self.ptr.as_ptr(), &turn, &mut reply)
+        };
+        Ok(TurnSampler {
+            ptr: reply.taken(STEP, status)?,
+        })
     }
 }

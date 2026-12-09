@@ -34,7 +34,12 @@ fn slots(group: &mut [ChatMessage]) -> Vec<(Option<String>, &mut String)> {
             MessageContent::Text(text) => out.push((None, text)),
             MessageContent::Parts(parts) => {
                 for part in parts {
-                    if let ContentPart::ToolResult { tool_use_id, content, .. } = part {
+                    if let ContentPart::ToolResult {
+                        tool_use_id,
+                        content,
+                        ..
+                    } = part
+                    {
                         out.push((Some(tool_use_id.clone()), content));
                     }
                 }
@@ -70,7 +75,9 @@ struct Saved<'a> {
 /// whole is shown), so nothing stopped it. Owned by the mind's faculty, one entry (the output she
 /// is reading), so it never grows; a different output, or the end of this one, starts at line 1.
 #[derive(Default)]
-pub(in crate::cognition::llm_deliberation_faculty) struct Reading(parking_lot::Mutex<Option<ReadPage>>);
+pub(in crate::cognition::llm_deliberation_faculty) struct Reading(
+    parking_lot::Mutex<Option<ReadPage>>,
+);
 
 /// The output she is reading, the act it was last paged for, where that page began, and the line
 /// after its end.
@@ -96,7 +103,12 @@ impl Reading {
 
     /// Act `act` was shown `handle` from line `began` through line `last`.
     fn record(&self, handle: &str, act: u64, began: usize, last: usize) {
-        *self.0.lock() = Some(ReadPage { handle: handle.to_owned(), act, began, next: last + 1 });
+        *self.0.lock() = Some(ReadPage {
+            handle: handle.to_owned(),
+            act,
+            began,
+            next: last + 1,
+        });
     }
 }
 
@@ -114,7 +126,6 @@ fn byte_of(text: &str, line: usize) -> Option<usize> {
 }
 
 impl Saved<'_> {
-
     /// What she reads before the page: how much there is, what the page is, and the call that
     /// reads on, written as she makes it.
     fn note(&self, chars: usize, tokens: usize, cut: Cut) -> String {
@@ -135,7 +146,14 @@ impl Saved<'_> {
                 Reopen::Bytes { output: self.handle, offset: (self.first_byte + bytes) as u64 }.to_string(),
             ),
         };
-        let which = if first == 1 { "its first page".to_owned() } else { format!("its next page (you were shown lines 1-{} of it before)", first - 1) };
+        let which = if first == 1 {
+            "its first page".to_owned()
+        } else {
+            format!(
+                "its next page (you were shown lines 1-{} of it before)",
+                first - 1
+            )
+        };
         format!(
             "[{}: {chars} chars, about {tokens} tokens, more than your window holds beside the rest, \
              so this is {which}: {shown}. Nothing is lost: read on with {next}]",
@@ -158,7 +176,13 @@ impl Saved<'_> {
         let first_line = text.find('\n').map_or(text.len(), |end| end + 1); // map_or: a one-line text is its first line
         if upto >= first_line {
             let end = text[..upto].rfind('\n').map_or(first_line, |at| at + 1); // map_or: no line end before upto keeps the first line
-            return (end, Cut::Lines { shown: text[..end].lines().count(), total: text.lines().count() });
+            return (
+                end,
+                Cut::Lines {
+                    shown: text[..end].lines().count(),
+                    total: text.lines().count(),
+                },
+            );
         }
         (upto, Cut::Bytes { bytes: upto })
     }
@@ -170,7 +194,20 @@ impl Saved<'_> {
         // its note, so a page is never a bare handle).
         // As much content as its note at its longest (either form, with this text's own counts).
         let total = text.lines().count();
-        let note = self.note(chars, tokens, Cut::Lines { shown: total, total }).len().max(self.note(chars, tokens, Cut::Bytes { bytes: text.len() }).len());
+        let note = self
+            .note(
+                chars,
+                tokens,
+                Cut::Lines {
+                    shown: total,
+                    total,
+                },
+            )
+            .len()
+            .max(
+                self.note(chars, tokens, Cut::Bytes { bytes: text.len() })
+                    .len(),
+            );
         let least = note.min(text.len());
         let (mut fits, mut over) = (least, text.len());
         while over - fits > 1 {
@@ -198,28 +235,49 @@ impl LlmDeliberationFaculty {
         if !self.page_newest(prompt.pricing, &mut least, 0, false) {
             return Newest::Whole(whole as u32);
         }
-        Newest::Pageable { whole: whole as u32, least: prompt.pricing.estimate_all(&least) as u32 }
+        Newest::Pageable {
+            whole: whole as u32,
+            least: prompt.pricing.estimate_all(&least) as u32,
+        }
     }
 
     /// Show her newest result as the allocation granted it: its first page within `room` (this
     /// prompt's estimate), carried as her tail's result item's summary and judged at `Level::Page`
     /// (`judge_tail`), so the page is what is sent and what joins her view. Answers whether it was
     /// shown short of whole (`DeliberationPromptView::newest_result_reduced`).
-    pub(in super::super) fn fit_newest_result(&self, prompt: &mut PromptMessages, room: usize) -> bool {
+    pub(in super::super) fn fit_newest_result(
+        &self,
+        prompt: &mut PromptMessages,
+        room: usize,
+    ) -> bool {
         // Only a result her view sends whole is paged: a repeat block is its whole, and a result she
         // already holds is not sent.
         let tail = &prompt.streams.tail;
-        let whole = tail.judged.iter().any(|item| Some(item.element()) == tail.result() && item.level() == continuum_context::level::Level::Full);
+        let whole = tail.judged.iter().any(|item| {
+            Some(item.element()) == tail.result()
+                && item.level() == continuum_context::level::Level::Full
+        });
         if !whole {
             return false;
         }
         // Cut from her result as her tail renders it whole; its attachments ride beside the page.
         let mut group = tail.result_group();
-        let attached = prompt.pricing.estimate_all(&prompt.latest_result).saturating_sub(prompt.pricing.estimate_all(&group));
-        if !self.page_newest(prompt.pricing, &mut group, room.saturating_sub(attached), true) {
+        let attached = prompt
+            .pricing
+            .estimate_all(&prompt.latest_result)
+            .saturating_sub(prompt.pricing.estimate_all(&group));
+        if !self.page_newest(
+            prompt.pricing,
+            &mut group,
+            room.saturating_sub(attached),
+            true,
+        ) {
             return false;
         }
-        let Some(Ok(page)) = group.last().map(crate::cognition::context_streams::ContextMessage::from_chat) else {
+        let Some(Ok(page)) = group
+            .last()
+            .map(crate::cognition::context_streams::ContextMessage::from_chat)
+        else {
             return false; // her result renders as text or protocol, so its page does too
         };
         prompt.streams.tail.page_result(page);
@@ -231,7 +289,13 @@ impl LlmDeliberationFaculty {
     /// first page, until it fits or every saved slot is at its least page. A slot with no saved
     /// whole stays whole. Each rewrite is in place: the native call/result pairing and its ids are
     /// untouched. Whether any slot was paged.
-    fn page_newest(&self, pricing: PromptCalibration, group: &mut [ChatMessage], room: usize, report: bool) -> bool {
+    fn page_newest(
+        &self,
+        pricing: PromptCalibration,
+        group: &mut [ChatMessage],
+        room: usize,
+        report: bool,
+    ) -> bool {
         let whole_tokens = pricing.estimate_all(group);
         if whole_tokens <= room {
             return false;
@@ -242,8 +306,13 @@ impl LlmDeliberationFaculty {
         // 2026-11-11: Iris and Eitan, 38 and 37 refusals, a 29,618-token result restored with no
         // active action, so this returned before any probe). Joel: "These refusals are supposed
         // to be impossible."
-        let active = self.working_memory.as_ref().and_then(|memory| memory.active_action_full().map(|(seq, _)| (memory, seq)));
-        let observations = active.map(|(memory, seq)| memory.active_action_observations(seq)).unwrap_or_default(); // unwrap_or_default: no active action has no observations; its slots are saved below
+        let active = self
+            .working_memory
+            .as_ref()
+            .and_then(|memory| memory.active_action_full().map(|(seq, _)| (memory, seq)));
+        let observations = active
+            .map(|(memory, seq)| memory.active_action_observations(seq))
+            .unwrap_or_default(); // unwrap_or_default: no active action has no observations; its slots are saved below
         let act_handle = active.and_then(|(memory, seq)| memory.saved_handle(seq).ok());
         let label = active.map_or_else(|| "result".to_owned(), |(_, seq)| format!("result #{seq}")); // map_or_else: a result with no active action is labelled by what it is
         let handle_of = |id: &Option<String>| -> Option<String> {
@@ -261,7 +330,10 @@ impl LlmDeliberationFaculty {
             .into_iter()
             .map(|(id, text)| {
                 let handle = handle_of(&id).or_else(|| {
-                    let handle = pin.retain(self.persona_id, text).handle().map(str::to_owned);
+                    let handle = pin
+                        .retain(self.persona_id, text)
+                        .handle()
+                        .map(str::to_owned);
                     saved_now += usize::from(handle.is_some());
                     handle
                 });
@@ -286,7 +358,9 @@ impl LlmDeliberationFaculty {
             if over == 0 {
                 break;
             }
-            let Some(handle) = handle.as_deref() else { continue };
+            let Some(handle) = handle.as_deref() else {
+                continue;
+            };
             let tokens = estimate_guard_tokens(text);
             let chars = text.chars().count();
             // A LATER act reopening the same output continues where her last page of it ended; the
@@ -296,13 +370,31 @@ impl LlmDeliberationFaculty {
                 (true, Some(act)) => self.reading.first_line(handle, act),
                 _ => 1,
             };
-            let (first_line, first_byte) = byte_of(text, wanted).map_or((1, 0), |byte| (wanted, byte)); // map_or: past the end she has read it all; she starts again at line 1
-            let saved = Saved { label: &label, handle, first_line, first_byte };
-            let (page, cut) = saved.page(&text[first_byte..], tokens.saturating_sub(over), chars, tokens);
+            let (first_line, first_byte) =
+                byte_of(text, wanted).map_or((1, 0), |byte| (wanted, byte)); // map_or: past the end she has read it all; she starts again at line 1
+            let saved = Saved {
+                label: &label,
+                handle,
+                first_line,
+                first_byte,
+            };
+            let (page, cut) = saved.page(
+                &text[first_byte..],
+                tokens.saturating_sub(over),
+                chars,
+                tokens,
+            );
             if let (true, Some(act), Cut::Lines { shown, .. }) = (report, act, cut) {
-                self.reading.record(handle, act, first_line, first_line + shown.saturating_sub(1));
+                self.reading.record(
+                    handle,
+                    act,
+                    first_line,
+                    first_line + shown.saturating_sub(1),
+                );
             }
-            cost = cost.saturating_sub(tokens).saturating_add(estimate_guard_tokens(&page));
+            cost = cost
+                .saturating_sub(tokens)
+                .saturating_add(estimate_guard_tokens(&page));
             **text = page;
         }
         if report {
@@ -327,11 +419,26 @@ mod tests {
     // what this catches: the 09:37:24 Windows Sahar abort when a multiline page cut split U+FFFD.
     #[test]
     fn multiline_page_cut_inside_replacement_character_preserves_first_line() {
-        let text = format!("ok tool/output(outputId=f68053e3b2bad9c9)\n{}\u{fffd}tail", "x".repeat(1456));
-        let Some(at) = text.find('\u{fffd}') else { panic!("fixture must contain the replacement character") };
-        let saved = Saved { label: "result", handle: "f68053e3b2bad9c9", first_line: 1, first_byte: 0 };
+        let text = format!(
+            "ok tool/output(outputId=f68053e3b2bad9c9)\n{}\u{fffd}tail",
+            "x".repeat(1456)
+        );
+        let Some(at) = text.find('\u{fffd}') else {
+            panic!("fixture must contain the replacement character")
+        };
+        let saved = Saved {
+            label: "result",
+            handle: "f68053e3b2bad9c9",
+            first_line: 1,
+            first_byte: 0,
+        };
         for split in [at + 1, at + 2] {
-            let page = saved.page_at(&text, split, text.chars().count(), estimate_guard_tokens(&text));
+            let page = saved.page_at(
+                &text,
+                split,
+                text.chars().count(),
+                estimate_guard_tokens(&text),
+            );
             assert!(page.ends_with("ok tool/output(outputId=f68053e3b2bad9c9)\n"));
             assert!(page.contains("lines 1-1 of 2"));
         }
@@ -339,11 +446,29 @@ mod tests {
     // what this catches: the same Sahar abort across every UTF-8 byte split and page-search budget.
     #[test]
     fn every_byte_cut_keeps_a_prefix_and_exact_continuation() {
-        let saved = Saved { label: "result", handle: "f68053e3b2bad9c9", first_line: 1, first_byte: 0 };
-        for text in ["", "ASCII", "é中😀tail", "header\né中😀tail", "é\n中\n😀tail"] {
+        let saved = Saved {
+            label: "result",
+            handle: "f68053e3b2bad9c9",
+            first_line: 1,
+            first_byte: 0,
+        };
+        for text in [
+            "",
+            "ASCII",
+            "é中😀tail",
+            "header\né中😀tail",
+            "é\n中\n😀tail",
+        ] {
             for upto in 0..=text.len() + 2 {
-                let page = saved.page_at(text, upto, text.chars().count(), estimate_guard_tokens(text));
-                let Some((_, content)) = page.split_once('\n') else { panic!("page must separate note and content") };
+                let page = saved.page_at(
+                    text,
+                    upto,
+                    text.chars().count(),
+                    estimate_guard_tokens(text),
+                );
+                let Some((_, content)) = page.split_once('\n') else {
+                    panic!("page must separate note and content")
+                };
                 assert!(text.starts_with(content));
                 let boundary = text.floor_char_boundary(upto.min(text.len()));
                 let first_line = text.find('\n').map_or(text.len(), |at| at + 1);
@@ -356,8 +481,15 @@ mod tests {
                 }
             }
             for target in 0..=estimate_guard_tokens(text) + 5 {
-                let (page, _) = saved.page(text, target, text.chars().count(), estimate_guard_tokens(text));
-                let Some((_, content)) = page.split_once('\n') else { panic!("page must separate note and content") };
+                let (page, _) = saved.page(
+                    text,
+                    target,
+                    text.chars().count(),
+                    estimate_guard_tokens(text),
+                );
+                let Some((_, content)) = page.split_once('\n') else {
+                    panic!("page must separate note and content")
+                };
                 assert!(text.starts_with(content));
             }
         }
@@ -373,18 +505,55 @@ mod tests {
         let text: String = (1..=30).map(|n| format!("line {n}\n")).collect();
         assert_eq!(reading.first_line("h", 7), 1, "nothing read yet");
         reading.record("h", 7, 1, 10);
-        assert_eq!(reading.first_line("h", 7), 1, "the same act re-rendered keeps its page");
-        assert_eq!(reading.first_line("h", 8), 11, "a later act continues after line 10");
-        assert_eq!(reading.first_line("other", 8), 1, "another output starts at line 1");
+        assert_eq!(
+            reading.first_line("h", 7),
+            1,
+            "the same act re-rendered keeps its page"
+        );
+        assert_eq!(
+            reading.first_line("h", 8),
+            11,
+            "a later act continues after line 10"
+        );
+        assert_eq!(
+            reading.first_line("other", 8),
+            1,
+            "another output starts at line 1"
+        );
         let byte = byte_of(&text, 11).expect("line 11 exists");
-        let saved = Saved { label: "result", handle: "h", first_line: 11, first_byte: byte };
+        let saved = Saved {
+            label: "result",
+            handle: "h",
+            first_line: 11,
+            first_byte: byte,
+        };
         let whole_tokens = estimate_guard_tokens(&text);
-        let (page, cut) = saved.page(&text[byte..], whole_tokens / 3, text.chars().count(), whole_tokens);
-        let Some((note, content)) = page.split_once('\n') else { panic!("a note, then the page") };
-        assert!(content.starts_with("line 11\n"), "the page starts at line 11: {content}");
-        assert!(note.contains("its next page (you were shown lines 1-10 of it before)") && note.contains("of 30"), "{note}");
-        let Cut::Lines { shown, .. } = cut else { panic!("whole lines fit") };
+        let (page, cut) = saved.page(
+            &text[byte..],
+            whole_tokens / 3,
+            text.chars().count(),
+            whole_tokens,
+        );
+        let Some((note, content)) = page.split_once('\n') else {
+            panic!("a note, then the page")
+        };
+        assert!(
+            content.starts_with("line 11\n"),
+            "the page starts at line 11: {content}"
+        );
+        assert!(
+            note.contains("its next page (you were shown lines 1-10 of it before)")
+                && note.contains("of 30"),
+            "{note}"
+        );
+        let Cut::Lines { shown, .. } = cut else {
+            panic!("whole lines fit")
+        };
         assert!(note.contains(&format!("lines 11-{}", 10 + shown)), "{note}");
-        assert_eq!(byte_of(&text, 31), None, "past the end: she has read it all");
+        assert_eq!(
+            byte_of(&text, 31),
+            None,
+            "past the end: she has read it all"
+        );
     }
 }

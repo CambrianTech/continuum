@@ -128,9 +128,23 @@ async fn qwen35_4b_metal_throughput_via_bundled_llamacpp() {
     let warm_start = Instant::now();
     let warm_result = backend
         .submit_for_persona(
-            GenerationAllocation::new(std::num::NonZeroU32::new(32768).expect("explicit test allocation")),
+            GenerationAllocation::new(
+                std::num::NonZeroU32::new(32768).expect("explicit test allocation"),
+            ),
             None,
-            TurnPrompt { text: "Reply OK.", stable_prefix: None, urgency: Default::default(), request: None }, 10, backend.turn_sampler(None, &SamplingConfig::chat(), None).expect("plain sampler"), &[], &[])
+            TurnPrompt {
+                text: "Reply OK.",
+                stable_prefix: None,
+                urgency: Default::default(),
+                request: None,
+            },
+            10,
+            backend
+                .turn_sampler(None, &SamplingConfig::chat(), None)
+                .expect("plain sampler"),
+            &[],
+            &[],
+        )
         .expect("submit test turn")
         .collect()
         .await
@@ -148,11 +162,20 @@ async fn qwen35_4b_metal_throughput_via_bundled_llamacpp() {
     let gen_start = Instant::now();
     let continuum_core::inference::backends::llamacpp::Answer { text, facts } = backend
         .submit_for_persona(
-            GenerationAllocation::new(std::num::NonZeroU32::new(32768).expect("explicit test allocation")),
+            GenerationAllocation::new(
+                std::num::NonZeroU32::new(32768).expect("explicit test allocation"),
+            ),
             None,
-            TurnPrompt { text: "Count from 1 to 50, separated by commas.", stable_prefix: None, urgency: Default::default(), request: None },
+            TurnPrompt {
+                text: "Count from 1 to 50, separated by commas.",
+                stable_prefix: None,
+                urgency: Default::default(),
+                request: None,
+            },
             100,
-            backend.turn_sampler(None, &SamplingConfig::chat(), None).expect("plain sampler"),
+            backend
+                .turn_sampler(None, &SamplingConfig::chat(), None)
+                .expect("plain sampler"),
             &[],
             &[],
         )
@@ -293,7 +316,12 @@ fn qwen35_4b_spec_dec_throughput() {
         let mut batch = Batch::allocated(prompt_len, 1);
         for (i, &tok) in prompt_tokens.iter().enumerate() {
             let want = i == prompt_tokens.len() - 1;
-            batch.push(tok, Pos::try_from(i).expect("a position a sequence can address"), &[0], want);
+            batch.push(
+                tok,
+                Pos::try_from(i).expect("a position a sequence can address"),
+                &[0],
+                want,
+            );
         }
         target_ctx.decode(&batch).expect("target prompt decode");
     }
@@ -302,7 +330,12 @@ fn qwen35_4b_spec_dec_throughput() {
         let mut batch = Batch::allocated(prompt_len, 1);
         for (i, &tok) in prompt_tokens.iter().enumerate() {
             let want = i == prompt_tokens.len() - 1;
-            batch.push(tok, Pos::try_from(i).expect("a position a sequence can address"), &[0], want);
+            batch.push(
+                tok,
+                Pos::try_from(i).expect("a position a sequence can address"),
+                &[0],
+                want,
+            );
         }
         draft_ctx.decode(&batch).expect("draft prompt decode");
     }
@@ -346,7 +379,12 @@ fn qwen35_4b_spec_dec_throughput() {
             drafts.push(next);
             // feed next into draft so it can produce draft[k+1]
             let mut batch = Batch::allocated(1, 1);
-            batch.push(next, pos.advanced(k).expect("a position a sequence can address"), &[0], true);
+            batch.push(
+                next,
+                pos.advanced(k).expect("a position a sequence can address"),
+                &[0],
+                true,
+            );
             if draft_ctx.decode(&batch).is_err() {
                 break;
             }
@@ -363,7 +401,12 @@ fn qwen35_4b_spec_dec_throughput() {
         // --- (b) Target validates all K drafts in ONE decode ---
         let mut tgt_batch = Batch::allocated(k_drafted as i32, 1);
         for (i, &tok) in drafts.iter().enumerate() {
-            tgt_batch.push(tok, pos.advanced(i).expect("a position a sequence can address"), &[0], true);
+            tgt_batch.push(
+                tok,
+                pos.advanced(i).expect("a position a sequence can address"),
+                &[0],
+                true,
+            );
         }
         target_ctx
             .decode(&tgt_batch)
@@ -415,7 +458,9 @@ fn qwen35_4b_spec_dec_throughput() {
                 // later cached there and none of that is valid anymore.
                 output_tokens.push(c);
                 last_token = c;
-                let cut_pos = pos.advanced(accepted).expect("a position a sequence can address");
+                let cut_pos = pos
+                    .advanced(accepted)
+                    .expect("a position a sequence can address");
                 let _ = target_ctx.memory_seq_truncate(0, cut_pos);
                 let _ = draft_ctx.memory_seq_truncate(0, cut_pos);
                 // Push c at cut_pos into BOTH contexts so their KV extends with the
@@ -427,7 +472,9 @@ fn qwen35_4b_spec_dec_throughput() {
                 let mut dbatch = Batch::allocated(1, 1);
                 dbatch.push(c, cut_pos, &[0], true);
                 draft_ctx.decode(&dbatch).expect("draft sync decode");
-                pos = cut_pos.advanced(1).expect("a position a sequence can address");
+                pos = cut_pos
+                    .advanced(1)
+                    .expect("a position a sequence can address");
             }
             None => {
                 // All K accepted. Take target's sample at position K-1 as bonus.
@@ -436,7 +483,9 @@ fn qwen35_4b_spec_dec_throughput() {
                 let bonus = target_sampler.sample(&target_ctx, (k_drafted - 1) as i32);
                 output_tokens.push(bonus);
                 last_token = bonus;
-                let bonus_pos = pos.advanced(k_drafted).expect("a position a sequence can address");
+                let bonus_pos = pos
+                    .advanced(k_drafted)
+                    .expect("a position a sequence can address");
                 // No rewind needed — every position up to pos+k_drafted-1 is valid
                 // in both KVs. We just append bonus_pos onto both.
                 let mut tbatch = Batch::allocated(1, 1);
@@ -445,7 +494,9 @@ fn qwen35_4b_spec_dec_throughput() {
                 let mut dbatch = Batch::allocated(1, 1);
                 dbatch.push(bonus, bonus_pos, &[0], true);
                 draft_ctx.decode(&dbatch).expect("draft bonus-sync decode");
-                pos = bonus_pos.advanced(1).expect("a position a sequence can address");
+                pos = bonus_pos
+                    .advanced(1)
+                    .expect("a position a sequence can address");
             }
         }
     }

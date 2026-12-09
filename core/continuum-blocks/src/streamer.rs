@@ -16,9 +16,9 @@ use std::hash::Hash;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use continuum_sage::component::{Component, Ctx, Key, Wiring};
 use continuum_flow::dataflow::{Publisher, Snapshot, TopicName};
 use continuum_flow::Qos;
+use continuum_sage::component::{Component, Ctx, Key, Wiring};
 
 use crate::link::{Link, Transfer};
 use crate::{Block, Placement};
@@ -94,7 +94,17 @@ pub struct Streamer<K, L> {
 
 impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Streamer<K, L> {
     pub fn new(links: L, use_at: Placement, says: Publisher<Placements<K>>) -> Self {
-        Self { moving: None, links, use_at, demand: Arc::new(Demand { soonest: Vec::new() }), blocks: HashMap::new(), last: HashMap::new(), says }
+        Self {
+            moving: None,
+            links,
+            use_at,
+            demand: Arc::new(Demand {
+                soonest: Vec::new(),
+            }),
+            blocks: HashMap::new(),
+            last: HashMap::new(),
+            says,
+        }
     }
 
     /// Hold `block`. One held for a key whose move is in flight waits beside it: the moving block stays leased to its
@@ -106,9 +116,20 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Streamer<
     /// Land the move in flight if its fence fired. Its block returns to the map unless a newer one was held for its
     /// key meanwhile; then the landed one is let go, now that the device is done with both its regions.
     fn land(&mut self, key: K, now: Instant) {
-        let Some(InFlight { transfer, key: moving, mut block }) = self.moving.take() else { return };
+        let Some(InFlight {
+            transfer,
+            key: moving,
+            mut block,
+        }) = self.moving.take()
+        else {
+            return;
+        };
         if moving != key {
-            self.moving = Some(InFlight { transfer, key: moving, block });
+            self.moving = Some(InFlight {
+                transfer,
+                key: moving,
+                block,
+            });
             return;
         }
         match transfer.land(&mut block, now) {
@@ -123,7 +144,13 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Streamer<
                     }
                 }
             }
-            Err(unlanded) => self.moving = Some(InFlight { transfer: unlanded, key, block }), // told early: still in flight
+            Err(unlanded) => {
+                self.moving = Some(InFlight {
+                    transfer: unlanded,
+                    key,
+                    block,
+                })
+            } // told early: still in flight
         }
     }
 
@@ -135,7 +162,9 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Streamer<
         let use_at = self.use_at;
         let demand = Arc::clone(&self.demand);
         for &key in &demand.soonest {
-            let Some(block) = self.blocks.get_mut(&key) else { continue };
+            let Some(block) = self.blocks.get_mut(&key) else {
+                continue;
+            };
             let from = block.placement();
             if from == use_at {
                 continue;
@@ -148,8 +177,14 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Streamer<
                 Ok(transfer) => {
                     let name = link.name();
                     continuum_base::probe!(class = "blocks.stream.started", key = ?key, link = name, bytes = transfer.bytes, "a demanded block's move started");
-                    let Some(block) = self.blocks.remove(&key) else { continue }; // looked up above: it is there
-                    self.moving = Some(InFlight { transfer, key, block });
+                    let Some(block) = self.blocks.remove(&key) else {
+                        continue;
+                    }; // looked up above: it is there
+                    self.moving = Some(InFlight {
+                        transfer,
+                        key,
+                        block,
+                    });
                     self.land(key, now); // a link that moved when it started (paging, a retag) lands at once
                     if self.moving.is_some() {
                         return;
@@ -167,18 +202,37 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Streamer<
         // an undemanded block (no rank) sorts after every demanded one
         let rank = |key: &K| self.demand.soonest.iter().position(|k| k == key);
         let last = |key: &K| self.last.get(key).copied();
-        let mut rows: Vec<Row<K>> = self.blocks.iter().map(|(key, block)| Row { key: *key, placement: block.placement(), moving: false, last: last(key) }).collect();
+        let mut rows: Vec<Row<K>> = self
+            .blocks
+            .iter()
+            .map(|(key, block)| Row {
+                key: *key,
+                placement: block.placement(),
+                moving: false,
+                last: last(key),
+            })
+            .collect();
         if let Some(InFlight { key, block, .. }) = &self.moving {
             if !self.blocks.contains_key(key) {
-                rows.push(Row { key: *key, placement: block.placement(), moving: true, last: last(key) });
+                rows.push(Row {
+                    key: *key,
+                    placement: block.placement(),
+                    moving: true,
+                    last: last(key),
+                });
             }
         }
-        rows.sort_by_key(|row| { let at = rank(&row.key); (at.is_none(), at) });
+        rows.sort_by_key(|row| {
+            let at = rank(&row.key);
+            (at.is_none(), at)
+        });
         Placements(rows)
     }
 }
 
-impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Component for Streamer<K, L> {
+impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Component
+    for Streamer<K, L>
+{
     type Input = Stream<K>;
     const NAME: &'static str = "blocks-streamer";
     const QOS: Qos = Qos::Interactive;
@@ -205,8 +259,10 @@ mod tests {
     use super::*;
     use crate::link::{Completion, LinkRefusal};
     use crate::{Region, TierKind};
+    use continuum_flow::dataflow::{
+        OwnerId, Provenance, Publisher, Reader, RunId, StageId, StageIncarnation,
+    };
     use continuum_sage::component::{start, Bus, Running};
-    use continuum_flow::dataflow::{OwnerId, Provenance, Publisher, Reader, RunId, StageId, StageIncarnation};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
 
@@ -235,10 +291,19 @@ mod tests {
             "dma"
         }
         fn start(&self, block: &mut Block<char>, to: Placement) -> Result<Transfer, LinkRefusal> {
-            let into = Region::host(TierKind::Vram, block.region().len(), 64).expect("test: the destination"); // expect: the test's own allocation
+            let into = Region::host(TierKind::Vram, block.region().len(), 64)
+                .expect("test: the destination"); // expect: the test's own allocation
             let fence = Arc::new(AtomicBool::new(false));
-            self.fences.lock().expect("test: the record").push((*block.key(), Arc::clone(&fence))); // expect: the test's own lock
-            Ok(Transfer::into_region(Instant::now(), to, Box::new(Fence(fence)), into))
+            self.fences
+                .lock()
+                .expect("test: the record")
+                .push((*block.key(), Arc::clone(&fence))); // expect: the test's own lock
+            Ok(Transfer::into_region(
+                Instant::now(),
+                to,
+                Box::new(Fence(fence)),
+                into,
+            ))
         }
     }
 
@@ -262,11 +327,31 @@ mod tests {
 
     fn card(bus: &'static Bus) -> Rig {
         let fences: Fences = Arc::new(Mutex::new(Vec::new()));
-        let says = bus.publisher(PLACEMENTS, Key::ONE).expect("test: the topic is free"); // expect: the test's own precondition
-        let streamer = start(Streamer::new(Card(Dma { fences: Arc::clone(&fences) }), VRAM, says), bus, OwnerId(uuid::Uuid::from_u128(9)), 1);
+        let says = bus
+            .publisher(PLACEMENTS, Key::ONE)
+            .expect("test: the topic is free"); // expect: the test's own precondition
+        let streamer = start(
+            Streamer::new(
+                Card(Dma {
+                    fences: Arc::clone(&fences),
+                }),
+                VRAM,
+                says,
+            ),
+            bus,
+            OwnerId(uuid::Uuid::from_u128(9)),
+            1,
+        );
         let placements = bus.reader::<Placements<char>>(PLACEMENTS, Key::ONE);
-        let demand = bus.publisher::<Demand<char>>(DEMAND, Key::ONE).expect("test: the topic is free"); // expect: the test's own precondition
-        Rig { streamer, placements, demand, fences }
+        let demand = bus
+            .publisher::<Demand<char>>(DEMAND, Key::ONE)
+            .expect("test: the topic is free"); // expect: the test's own precondition
+        Rig {
+            streamer,
+            placements,
+            demand,
+            fences,
+        }
     }
 
     fn fence(fences: &Fences, i: usize) -> (char, Arc<AtomicBool>) {
@@ -275,7 +360,17 @@ mod tests {
     }
 
     fn by() -> Provenance {
-        Provenance { by: RunId { incarnation: StageIncarnation { stage: StageId::named("lane"), owner: OwnerId(uuid::Uuid::from_u128(9)), epoch: 1 }, seq: 1 }, from: Vec::new() }
+        Provenance {
+            by: RunId {
+                incarnation: StageIncarnation {
+                    stage: StageId::named("lane"),
+                    owner: OwnerId(uuid::Uuid::from_u128(9)),
+                    epoch: 1,
+                },
+                seq: 1,
+            },
+            from: Vec::new(),
+        }
     }
 
     fn parked(key: char, byte: u8) -> Block<char> {
@@ -288,10 +383,19 @@ mod tests {
 
     async fn until(placements: &mut Reader<Placements<char>>, want: &[(char, Placement, bool)]) {
         loop {
-            if placements.latest().is_some_and(|now| now.value.0.iter().map(|r| (r.key, r.placement, r.moving)).eq(want.iter().copied())) {
+            if placements.latest().is_some_and(|now| {
+                now.value
+                    .0
+                    .iter()
+                    .map(|r| (r.key, r.placement, r.moving))
+                    .eq(want.iter().copied())
+            }) {
                 return;
             }
-            assert!(placements.changed().await.is_ok(), "the Streamer keeps saying placements");
+            assert!(
+                placements.changed().await.is_ok(),
+                "the Streamer keeps saying placements"
+            );
         }
     }
 
@@ -302,21 +406,48 @@ mod tests {
     #[tokio::test]
     async fn the_streamer_moves_demanded_blocks_soonest_first_one_dma_at_a_time() {
         let bus: &'static Bus = Box::leak(Box::new(Bus::new()));
-        let Rig { streamer, mut placements, mut demand, fences } = card(bus);
+        let Rig {
+            streamer,
+            mut placements,
+            mut demand,
+            fences,
+        } = card(bus);
         assert!(streamer.tell(Stream::Hold(parked('b', 0xb))).await);
         assert!(streamer.tell(Stream::Hold(parked('c', 0xc))).await);
-        demand.publish(Demand { soonest: vec!['c', 'b'] }, by());
-        until(&mut placements, &[('c', PINNED, true), ('b', PINNED, false)]).await;
-        assert_eq!(fences.lock().expect("test: the record").len(), 1, "one move per link, the soonest first"); // expect: the test's own lock
+        demand.publish(
+            Demand {
+                soonest: vec!['c', 'b'],
+            },
+            by(),
+        );
+        until(
+            &mut placements,
+            &[('c', PINNED, true), ('b', PINNED, false)],
+        )
+        .await;
+        assert_eq!(
+            fences.lock().expect("test: the record").len(),
+            1,
+            "one move per link, the soonest first"
+        ); // expect: the test's own lock
         assert!(streamer.tell(Stream::Landed('c')).await);
-        until(&mut placements, &[('c', PINNED, true), ('b', PINNED, false)]).await; // told before its fence fired: still moving, still at its source
+        until(
+            &mut placements,
+            &[('c', PINNED, true), ('b', PINNED, false)],
+        )
+        .await; // told before its fence fired: still moving, still at its source
         let (first, landed) = fence(&fences, 0);
         assert_eq!(first, 'c');
         landed.store(true, Ordering::Release);
         assert!(streamer.tell(Stream::Landed('c')).await);
         until(&mut placements, &[('c', VRAM, false), ('b', PINNED, true)]).await;
-        let row = placements.latest().and_then(|now| now.value.0.first().copied());
-        assert!(row.and_then(|r| r.last).is_some(), "her measured move is said with her, for the lane's slice floor");
+        let row = placements
+            .latest()
+            .and_then(|now| now.value.0.first().copied());
+        assert!(
+            row.and_then(|r| r.last).is_some(),
+            "her measured move is said with her, for the lane's slice floor"
+        );
     }
 
     // what this catches (Codex, 2026-11-26, review of 15fcba918c): a block held again for a key whose DMA is in
@@ -326,7 +457,12 @@ mod tests {
     #[tokio::test]
     async fn a_block_held_again_mid_move_never_takes_the_old_moves_landing() {
         let bus: &'static Bus = Box::leak(Box::new(Bus::new()));
-        let Rig { streamer, mut placements, mut demand, fences } = card(bus);
+        let Rig {
+            streamer,
+            mut placements,
+            mut demand,
+            fences,
+        } = card(bus);
         assert!(streamer.tell(Stream::Hold(parked('c', 0xa))).await);
         demand.publish(Demand { soonest: vec!['c'] }, by());
         until(&mut placements, &[('c', PINNED, true)]).await;
@@ -336,7 +472,11 @@ mod tests {
         old.store(true, Ordering::Release);
         assert!(streamer.tell(Stream::Landed('c')).await);
         until(&mut placements, &[('c', PINNED, true)]).await; // the newer block starts its own move: it never took the old landing
-        assert_eq!(fences.lock().expect("test: the record").len(), 2, "the newer block moves by its own DMA"); // expect: the test's own lock
+        assert_eq!(
+            fences.lock().expect("test: the record").len(),
+            2,
+            "the newer block moves by its own DMA"
+        ); // expect: the test's own lock
         fence(&fences, 1).1.store(true, Ordering::Release);
         assert!(streamer.tell(Stream::Landed('c')).await);
         until(&mut placements, &[('c', VRAM, false)]).await;

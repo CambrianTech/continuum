@@ -154,7 +154,10 @@ impl ToolCallFormat for NarratedScriptFormat {
 /// call inside a fence). Recover the actual call via the precise formats + the
 /// `code/write("json")` prose call-form. Returns `None` for ordinary code/text — so
 /// a fence of real source is never mistaken for a call.
-pub(super) fn recover_call_from_fence_body(body: &str, resolve_name: ResolveName) -> Option<ToolCall> {
+pub(super) fn recover_call_from_fence_body(
+    body: &str,
+    resolve_name: ResolveName,
+) -> Option<ToolCall> {
     // Precise object formats first (envelope / tagged / bare) — the machine-readable
     // shapes; ordinary code lacks the `{"tool_call"…}` / `{"name","arguments"}` shape.
     if let Some(c) = EnvelopeFormat

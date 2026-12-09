@@ -135,7 +135,11 @@ mod tests {
         let mut unwatched = WireTap::open(Some(&id));
         unwatched.push("data: {}");
         drop(unwatched);
-        assert_eq!(take(&id), None, "nothing is kept for a request no capture armed");
+        assert_eq!(
+            take(&id),
+            None,
+            "nothing is kept for a request no capture armed"
+        );
 
         arm(&id);
         let mut interrupted = WireTap::open(Some(&id));
@@ -146,8 +150,15 @@ mod tests {
         retry.push("data: [DONE]");
         drop(retry);
         let wire = take(&id).expect("the armed stream was kept");
-        assert_eq!(wire.attempts.len(), 2, "one entry per attempt, never merged");
-        assert_eq!(wire.attempts[1], vec!["data: {\"whole\":1}", "data: [DONE]"]);
+        assert_eq!(
+            wire.attempts.len(),
+            2,
+            "one entry per attempt, never merged"
+        );
+        assert_eq!(
+            wire.attempts[1],
+            vec!["data: {\"whole\":1}", "data: [DONE]"]
+        );
         assert!(!wire.open_at_end);
         assert_eq!(take(&id), None, "taken once");
 
@@ -157,10 +168,19 @@ mod tests {
         let mut streaming = WireTap::open(Some(&id));
         streaming.push("data: {\"mid\":1}");
         let wire = take(&id).expect("armed");
-        assert!(wire.open_at_end && wire.attempts.is_empty(), "the open attempt is said, not hidden");
-        assert!(WireTap::open(Some(&id)).request_id.is_none(), "a closed watch takes no new attempt");
+        assert!(
+            wire.open_at_end && wire.attempts.is_empty(),
+            "the open attempt is said, not hidden"
+        );
+        assert!(
+            WireTap::open(Some(&id)).request_id.is_none(),
+            "a closed watch takes no new attempt"
+        );
         drop(streaming);
-        assert!(!TAPS.lock().contains_key(&id), "the entry goes when its last attempt closes");
+        assert!(
+            !TAPS.lock().contains_key(&id),
+            "the entry goes when its last attempt closes"
+        );
         assert_eq!(WireTap::open(None).request_id, None);
     }
 }

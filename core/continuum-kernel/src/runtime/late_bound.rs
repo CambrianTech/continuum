@@ -180,9 +180,16 @@ mod tests {
         let waiting = slot.ready();
         tokio::pin!(waiting);
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        assert!(waiting.as_mut().poll(&mut cx).is_pending(), "before the install, ready() waits");
+        assert!(
+            waiting.as_mut().poll(&mut cx).is_pending(),
+            "before the install, ready() waits"
+        );
         slot.install(Arc::new(7));
-        assert_eq!(*waiting.await, 7, "the install wakes the waiter registered before it");
+        assert_eq!(
+            *waiting.await,
+            7,
+            "the install wakes the waiter registered before it"
+        );
     }
 
     #[tokio::test]

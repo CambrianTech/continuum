@@ -219,7 +219,10 @@ impl AircRealtimeStore for InMemoryAircRealtimeStore {
 
         // A page is what the caller asks for, bounded by what this store retains (it can return no
         // more); with no ask, the whole retained window. No second number chosen here.
-        let limit = params.limit.unwrap_or(self.max_events_per_room).clamp(1, self.max_events_per_room);
+        let limit = params
+            .limit
+            .unwrap_or(self.max_events_per_room)
+            .clamp(1, self.max_events_per_room);
         let mut state = self.inner.lock();
         if let Some(now_ms) = params.now_ms {
             state.prune_expired_presence(now_ms);

@@ -33,7 +33,9 @@ impl Listener {
     /// Serve the endpoint named by `path`. A live owner is refused (`AddrInUse`); what a server
     /// that is gone left behind is reclaimed.
     pub async fn bind(path: &Path) -> io::Result<(Self, Owned)> {
-        os::bind(path).await.map(|(listener, owned)| (Self(listener), Owned(owned)))
+        os::bind(path)
+            .await
+            .map(|(listener, owned)| (Self(listener), Owned(owned)))
     }
 
     /// The next connection.
@@ -83,11 +85,19 @@ mod tests {
         // child cannot hold a copy of it through its clone->exec window and answer the binders'
         // liveness probe (Linux CI, 2026-11-23: all eight read a live owner, none bound).
         let left = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args(["--exact", "local_stream::tests::a_stale_endpoint_left_by_its_process", "--ignored", "--nocapture"])
+            .args([
+                "--exact",
+                "local_stream::tests::a_stale_endpoint_left_by_its_process",
+                "--ignored",
+                "--nocapture",
+            ])
             .env(STALE_ENDPOINT, &path)
             .status()
             .expect("the endpoint's process ran");
-        assert!(left.success() && path.exists(), "its process bound the endpoint and exited");
+        assert!(
+            left.success() && path.exists(),
+            "its process bound the endpoint and exited"
+        );
         let binders: Vec<_> = (0..8)
             .map(|_| {
                 let path = path.clone();
@@ -104,7 +114,11 @@ mod tests {
                 }
             }
         }
-        assert_eq!(winners.len(), 1, "exactly one binder owns the endpoint; the others said: {refused:?}");
+        assert_eq!(
+            winners.len(),
+            1,
+            "exactly one binder owns the endpoint; the others said: {refused:?}"
+        );
         assert!(connect(&path).await.is_ok(), "the winner still serves");
     }
 
@@ -118,7 +132,9 @@ mod tests {
     #[ignore = "run by concurrent_binders_of_a_stale_endpoint_leave_exactly_one_owner in its own process"]
     async fn a_stale_endpoint_left_by_its_process() {
         // only the binders' test names an endpoint; run any other way (`-- --ignored`) it has nothing to do
-        let Some(path) = std::env::var_os(STALE_ENDPOINT).map(std::path::PathBuf::from) else { return };
+        let Some(path) = std::env::var_os(STALE_ENDPOINT).map(std::path::PathBuf::from) else {
+            return;
+        };
         let (_listener, _owned) = Listener::bind(&path).await.expect("bind");
         // exits without removing it: the endpoint stays, served by no one
         std::process::exit(0);
@@ -135,13 +151,22 @@ mod tests {
         let (gone, _gone_owned) = Listener::bind(&path).await.expect("bind");
         drop(gone);
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
-        let probe = std::os::unix::net::UnixStream::connect(&path).err().map(|e| e.kind());
+        let probe = std::os::unix::net::UnixStream::connect(&path)
+            .err()
+            .map(|e| e.kind());
         if probe != Some(io::ErrorKind::PermissionDenied) {
             return; // a superuser connects anyway: this host cannot produce the answer under test
         }
         let refused = Listener::bind(&path).await.err().map(|e| e.kind());
-        assert_eq!(refused, Some(io::ErrorKind::PermissionDenied), "an unproven owner is not reclaimed");
-        assert!(std::fs::symlink_metadata(&path).is_ok(), "the endpoint is left as it was");
+        assert_eq!(
+            refused,
+            Some(io::ErrorKind::PermissionDenied),
+            "an unproven owner is not reclaimed"
+        );
+        assert!(
+            std::fs::symlink_metadata(&path).is_ok(),
+            "the endpoint is left as it was"
+        );
     }
 
     // what this catches (Codex on #5533): a bind that removed a live incumbent's endpoint, and a
@@ -154,11 +179,20 @@ mod tests {
         let path = dir.path().join("endpoint.sock");
         let (first, first_owned) = Listener::bind(&path).await.expect("bind");
         let refused = Listener::bind(&path).await.err().map(|e| e.kind());
-        assert_eq!(refused, Some(io::ErrorKind::AddrInUse), "a live owner keeps its endpoint");
+        assert_eq!(
+            refused,
+            Some(io::ErrorKind::AddrInUse),
+            "a live owner keeps its endpoint"
+        );
         drop(first); // the server is gone; its file stays behind
-        let (successor, _successor_owned) = Listener::bind(&path).await.expect("a stale endpoint is reclaimed");
+        let (successor, _successor_owned) = Listener::bind(&path)
+            .await
+            .expect("a stale endpoint is reclaimed");
         first_owned.remove();
-        assert!(path.exists(), "the predecessor's cleanup spares its successor");
+        assert!(
+            path.exists(),
+            "the predecessor's cleanup spares its successor"
+        );
         assert!(connect(&path).await.is_ok(), "the successor still serves");
         drop(successor);
     }
@@ -183,7 +217,10 @@ mod tests {
                 std::os::unix::fs::symlink(&target, &path).expect("link the replacement");
             }
             owned.remove();
-            assert!(std::fs::symlink_metadata(&path).is_ok(), "{replacement} at the path survives the old cleanup");
+            assert!(
+                std::fs::symlink_metadata(&path).is_ok(),
+                "{replacement} at the path survives the old cleanup"
+            );
             std::fs::remove_file(&path).expect("tidy");
         }
     }

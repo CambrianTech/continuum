@@ -38,7 +38,10 @@ pub fn command_objects(
     runs: Arc<LateBound<RecipeRuns>>,
 ) -> Vec<Arc<dyn DynCommand>> {
     vec![
-        Arc::new(RecipeRun { executor_slot, runs: runs.clone() }),
+        Arc::new(RecipeRun {
+            executor_slot,
+            runs: runs.clone(),
+        }),
         Arc::new(RecipeStatus { runs: runs.clone() }),
         Arc::new(RecipeList { runs: runs.clone() }),
         Arc::new(RecipeCancel { runs }),
@@ -49,14 +52,21 @@ pub fn command_objects(
 /// substrate's own code (`None`), and the node's local operator and agent
 /// identities. Nobody else.
 fn may_access(ctx: &Ctx, run: &RecipeRunRecord) -> bool {
-    let Some(caller) = &ctx.caller else { return true };
+    let Some(caller) = &ctx.caller else {
+        return true;
+    };
     let peer = caller.peer_id.as_uuid();
-    crate::persona::operator_peer::is_local_identity(peer) || run.caller.as_ref().is_some_and(|c| c.peer_id == peer)
+    crate::persona::operator_peer::is_local_identity(peer)
+        || run.caller.as_ref().is_some_and(|c| c.peer_id == peer)
 }
 
 /// The run `run_id` names, if this caller may see it. A run she may not see is
 /// "not found", exactly like one that never existed.
-async fn visible_run(runs: &RecipeRuns, ctx: &Ctx, run_id: Uuid) -> Result<RecipeRunRecord, CommandError> {
+async fn visible_run(
+    runs: &RecipeRuns,
+    ctx: &Ctx,
+    run_id: Uuid,
+) -> Result<RecipeRunRecord, CommandError> {
     runs.get(run_id)
         .await
         .map_err(CommandError::Internal)?
@@ -65,11 +75,15 @@ async fn visible_run(runs: &RecipeRuns, ctx: &Ctx, run_id: Uuid) -> Result<Recip
 }
 
 fn runs_of(slot: &LateBound<RecipeRuns>) -> Result<&Arc<RecipeRuns>, CommandError> {
-    slot.require().map_err(|e| CommandError::Internal(format!("recipe: the run store is not open yet ({e})")))
+    slot.require()
+        .map_err(|e| CommandError::Internal(format!("recipe: the run store is not open yet ({e})")))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/recipe/RecipeRunParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/recipe/RecipeRunParams.ts"
+)]
 #[serde(rename_all = "camelCase")]
 pub struct RecipeRunParams {
     /// The recipe's PURPOSE (`activity/recipes` lists them) — the same string
@@ -85,7 +99,10 @@ pub struct RecipeRunParams {
 
 /// Every `recipe/*` answer about one run: its id, where it is, and what it did.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/recipe/RecipeRunResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/recipe/RecipeRunResult.ts"
+)]
 #[serde(rename_all = "camelCase")]
 pub struct RecipeRunResult {
     #[ts(type = "string")]
@@ -148,10 +165,9 @@ impl ActionCommand for RecipeRun {
     type Output = RecipeRunResult;
 
     async fn run(&self, ctx: &Ctx, p: RecipeRunParams) -> Result<RecipeRunResult, CommandError> {
-        let executor = self
-            .executor_slot
-            .get()
-            .ok_or_else(|| CommandError::Internal("recipe/run: substrate executor not yet bound".into()))?;
+        let executor = self.executor_slot.get().ok_or_else(|| {
+            CommandError::Internal("recipe/run: substrate executor not yet bound".into())
+        })?;
         let runs = runs_of(&self.runs)?.clone();
 
         // One registry for what a room IS and what an activity DOES (S2). Absence
@@ -187,15 +203,25 @@ async fn run_recipe(
     let receipt = PipelineExecutor::new(executor)
         .with_ledger(runs)
         .with_caller(ctx.caller.clone())
-        .with_origin(RunOrigin { recipe: Some((recipe.id.0, recipe.version)), room: None })
-        .run(&recipe.purpose, &recipe.pipeline, p.args.unwrap_or(serde_json::Value::Null)) // unwrap_or: no args = null, steps referencing $args.* then fail loud by name
+        .with_origin(RunOrigin {
+            recipe: Some((recipe.id.0, recipe.version)),
+            room: None,
+        })
+        .run(
+            &recipe.purpose,
+            &recipe.pipeline,
+            p.args.unwrap_or(serde_json::Value::Null),
+        ) // unwrap_or: no args = null, steps referencing $args.* then fail loud by name
         .await
         .map_err(CommandError::Internal)?;
     Ok(RecipeRunResult::of_receipt(receipt))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/recipe/RecipeRunRef.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/recipe/RecipeRunRef.ts"
+)]
 #[serde(rename_all = "camelCase")]
 pub struct RecipeRunRef {
     /// The `runId` a `recipe/run` (or an activity birth) answered with.
@@ -211,7 +237,8 @@ pub struct RecipeStatus {
 impl ActionCommand for RecipeStatus {
     const NAME: &'static str = "recipe/status";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
-    const DESCRIPTION: &'static str = "Read one recipe run by `runId`: its phase, trace and bindings.";
+    const DESCRIPTION: &'static str =
+        "Read one recipe run by `runId`: its phase, trace and bindings.";
     type Params = RecipeRunRef;
     type Output = RecipeRunResult;
 
@@ -223,12 +250,18 @@ impl ActionCommand for RecipeStatus {
 
 /// `recipe/list` takes no input.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/recipe/RecipeListParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/recipe/RecipeListParams.ts"
+)]
 #[serde(rename_all = "camelCase")]
 pub struct RecipeListParams {}
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/recipe/RecipeListResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/recipe/RecipeListResult.ts"
+)]
 #[serde(rename_all = "camelCase")]
 pub struct RecipeListResult {
     /// Every run that is not over: running, held, interrupted, or waiting on recovery.
@@ -249,7 +282,10 @@ impl ActionCommand for RecipeList {
     type Output = RecipeListResult;
 
     async fn run(&self, ctx: &Ctx, _p: RecipeListParams) -> Result<RecipeListResult, CommandError> {
-        let active = runs_of(&self.runs)?.active().await.map_err(CommandError::Internal)?;
+        let active = runs_of(&self.runs)?
+            .active()
+            .await
+            .map_err(CommandError::Internal)?;
         Ok(RecipeListResult {
             active: active
                 .iter()
@@ -279,9 +315,14 @@ impl ActionCommand for RecipeCancel {
         let runs = runs_of(&self.runs)?;
         let run = visible_run(runs, ctx, p.run_id).await?;
         if run.phase.is_terminal() {
-            return Err(CommandError::Invalid(format!("recipe run {} is already over ({:?})", p.run_id, run.phase)));
+            return Err(CommandError::Invalid(format!(
+                "recipe run {} is already over ({:?})",
+                p.run_id, run.phase
+            )));
         }
-        runs.request_cancel(p.run_id).await.map_err(CommandError::Internal)?;
+        runs.request_cancel(p.run_id)
+            .await
+            .map_err(CommandError::Internal)?;
         let run = runs
             .settle_cancel_if_idle(p.run_id)
             .await
@@ -313,7 +354,9 @@ mod tests {
         let record = seen.clone();
         let policy = ClosurePolicy::new("record-and-refuse", move |_decision, caller| {
             record.lock().unwrap().push(caller.cloned()); // JUSTIFIED: a test's own mutex
-            Verdict::Forbidden { reason: ForbiddenReason::UnknownPeer }
+            Verdict::Forbidden {
+                reason: ForbiddenReason::UnknownPeer,
+            }
         });
         let executor = Arc::new(
             CommandExecutor::new(Arc::new(crate::runtime::registry::ModuleRegistry::new()))
@@ -335,14 +378,23 @@ mod tests {
 
         for caller in [Some(persona), None] {
             seen.lock().unwrap().clear(); // JUSTIFIED: a test's own mutex
-            let ctx = Ctx { caller: caller.clone(), ..Ctx::default() };
+            let ctx = Ctx {
+                caller: caller.clone(),
+                ..Ctx::default()
+            };
             let refused = run_recipe(&source, executor.clone(), runs.clone(), &ctx, params())
                 .await
                 .expect_err("the policy refuses every step"); // JUSTIFIED: the invariant under test
-            assert!(matches!(&refused, CommandError::Internal(e) if e.contains("forbidden")), "{refused:?}");
+            assert!(
+                matches!(&refused, CommandError::Internal(e) if e.contains("forbidden")),
+                "{refused:?}"
+            );
             let seen = seen.lock().unwrap(); // JUSTIFIED: a test's own mutex
             assert!(!seen.is_empty(), "a step reached the gate");
-            assert!(seen.iter().all(|c| c == &caller), "every gate saw {caller:?}, got {seen:?}");
+            assert!(
+                seen.iter().all(|c| c == &caller),
+                "every gate saw {caller:?}, got {seen:?}"
+            );
         }
     }
 
@@ -355,8 +407,11 @@ mod tests {
         use crate::recipe::run_record::{CallerRecord, RecipeRunRecord, RunLedger, RunPhase};
         let (adapter, _db) = crate::orm::store::fresh_adapter().await;
         let slot = Arc::new(LateBound::new("test::runs"));
-        slot.install(Arc::new(RecipeRuns::open(adapter).await.expect("open recipe_runs"))); // JUSTIFIED: a fresh temp db
-        let persona = |n: u128| CallerIdentity::local_persona(crate::identity::PeerId::from_u128(n));
+        slot.install(Arc::new(
+            RecipeRuns::open(adapter).await.expect("open recipe_runs"),
+        )); // JUSTIFIED: a fresh temp db
+        let persona =
+            |n: u128| CallerIdentity::local_persona(crate::identity::PeerId::from_u128(n));
         let (alice, bob) = (persona(41), persona(42));
         let mut run = RecipeRunRecord::begin(
             Default::default(),
@@ -367,24 +422,52 @@ mod tests {
             Some(CallerRecord::of(&alice)),
         );
         run.phase = RunPhase::Held { step: 0 };
-        run.bindings.insert("secret".into(), serde_json::json!("alice's"));
+        run.bindings
+            .insert("secret".into(), serde_json::json!("alice's"));
         slot.require().unwrap().write(&run).await.unwrap();
         let id = run.run_id().unwrap();
-        let as_ = |who: &CallerIdentity| Ctx { caller: Some(who.clone()), ..Ctx::default() };
+        let as_ = |who: &CallerIdentity| Ctx {
+            caller: Some(who.clone()),
+            ..Ctx::default()
+        };
         let (status, list, cancel) = (
             RecipeStatus { runs: slot.clone() },
             RecipeList { runs: slot.clone() },
             RecipeCancel { runs: slot.clone() },
         );
 
-        assert!(matches!(status.run(&as_(&bob), RecipeRunRef { run_id: id }).await, Err(CommandError::NotFound(_))));
-        assert!(matches!(cancel.run(&as_(&bob), RecipeRunRef { run_id: id }).await, Err(CommandError::NotFound(_))));
-        assert!(list.run(&as_(&bob), RecipeListParams {}).await.unwrap().active.is_empty());
+        assert!(matches!(
+            status.run(&as_(&bob), RecipeRunRef { run_id: id }).await,
+            Err(CommandError::NotFound(_))
+        ));
+        assert!(matches!(
+            cancel.run(&as_(&bob), RecipeRunRef { run_id: id }).await,
+            Err(CommandError::NotFound(_))
+        ));
+        assert!(list
+            .run(&as_(&bob), RecipeListParams {})
+            .await
+            .unwrap()
+            .active
+            .is_empty());
 
-        let seen = status.run(&as_(&alice), RecipeRunRef { run_id: id }).await.expect("her own run");
+        let seen = status
+            .run(&as_(&alice), RecipeRunRef { run_id: id })
+            .await
+            .expect("her own run");
         assert_eq!(seen.bindings["secret"], "alice's");
-        assert_eq!(list.run(&as_(&alice), RecipeListParams {}).await.unwrap().active.len(), 1);
-        let cancelled = cancel.run(&as_(&alice), RecipeRunRef { run_id: id }).await.expect("she cancels her own held run");
+        assert_eq!(
+            list.run(&as_(&alice), RecipeListParams {})
+                .await
+                .unwrap()
+                .active
+                .len(),
+            1
+        );
+        let cancelled = cancel
+            .run(&as_(&alice), RecipeRunRef { run_id: id })
+            .await
+            .expect("she cancels her own held run");
         assert_eq!(cancelled.phase, RunPhase::Cancelled);
     }
 }

@@ -9,11 +9,31 @@ use super::*;
 // absolute token constant to drift.
 #[test]
 fn wedge_patience_scales_with_inflight_investment() {
-    assert_eq!(wedge_miss_threshold(2, None, 65_024), 2, "no in-flight = base");
-    assert_eq!(wedge_miss_threshold(2, Some(1_000), 65_024), 2, "small investment = base");
-    assert_eq!(wedge_miss_threshold(2, Some(16_256), 65_024), 4, "quarter-window doubles");
-    assert_eq!(wedge_miss_threshold(2, Some(82_668), 163_072), 4, "the live case doubles");
-    assert_eq!(wedge_miss_threshold(2, Some(82_668), 0), 2, "unknown window = base, never a guess");
+    assert_eq!(
+        wedge_miss_threshold(2, None, 65_024),
+        2,
+        "no in-flight = base"
+    );
+    assert_eq!(
+        wedge_miss_threshold(2, Some(1_000), 65_024),
+        2,
+        "small investment = base"
+    );
+    assert_eq!(
+        wedge_miss_threshold(2, Some(16_256), 65_024),
+        4,
+        "quarter-window doubles"
+    );
+    assert_eq!(
+        wedge_miss_threshold(2, Some(82_668), 163_072),
+        4,
+        "the live case doubles"
+    );
+    assert_eq!(
+        wedge_miss_threshold(2, Some(82_668), 0),
+        2,
+        "unknown window = base, never a guess"
+    );
 }
 
 // what this catches (2026-08-15, round-killer #2 of the day): a never-started
@@ -69,7 +89,10 @@ fn smoke_miss_on_an_advancing_lane_is_contention_not_wedge_evidence() {
         SmokeMissVerdict::AliveViaSlotProgress
     );
     // Frozen fingerprint: the wedge signature — count it.
-    assert_eq!(judge_smoke_miss(Some(7), Some(7)), SmokeMissVerdict::CountMiss);
+    assert_eq!(
+        judge_smoke_miss(Some(7), Some(7)),
+        SmokeMissVerdict::CountMiss
+    );
     // First miss: nothing to compare — count it (threshold ≥ 2 keeps the
     // detection latency identical to pre-L11).
     assert_eq!(judge_smoke_miss(None, Some(7)), SmokeMissVerdict::CountMiss);
@@ -190,12 +213,21 @@ fn smoke_verdict_separates_thinking_from_wedged_from_garbage() {
     );
     // Thinking model whose template thinks although asked not to: it ran to the
     // answer's cap, all of it private, visible empty — retry, never "dead lane".
-    assert_eq!(smoke_verdict(quick, 19, "", 300), SmokeVerdict::ThinkStarved);
-    assert_eq!(smoke_verdict(quick, 19, "   ", 300), SmokeVerdict::ThinkStarved);
+    assert_eq!(
+        smoke_verdict(quick, 19, "", 300),
+        SmokeVerdict::ThinkStarved
+    );
+    assert_eq!(
+        smoke_verdict(quick, 19, "   ", 300),
+        SmokeVerdict::ThinkStarved
+    );
     // Wedged lane: ~2 tokens then stop, short of its cap. Dead at either cap.
     assert_eq!(smoke_verdict(quick, 2, "", 0), SmokeVerdict::Dead);
     assert_eq!(smoke_verdict(quick, 2, "", 50), SmokeVerdict::Dead);
-    assert_eq!(smoke_verdict(SmokeCap::EngineBound, 2, "", 50), SmokeVerdict::Dead);
+    assert_eq!(
+        smoke_verdict(SmokeCap::EngineBound, 2, "", 50),
+        SmokeVerdict::Dead
+    );
     // Embedding model bound to the port: garbage in the VISIBLE channel, no
     // reasoning channel at all (the BigMama incident) — Dead, never a retry.
     assert_eq!(
@@ -217,12 +249,24 @@ fn smoke_probe_is_sized_by_its_own_answer() {
     use crate::inference::llama_server::smoke::{
         counts_upward, smoke_answer, smoke_body, smoke_prompt, token_count_of, SmokeCap,
     };
-    assert!(counts_upward(&smoke_answer()), "the expected answer must pass the content check");
-    assert!(smoke_prompt().contains("1 through 10"), "the prompt asks for the answer it is capped at");
+    assert!(
+        counts_upward(&smoke_answer()),
+        "the expected answer must pass the content check"
+    );
+    assert!(
+        smoke_prompt().contains("1 through 10"),
+        "the prompt asks for the answer it is capped at"
+    );
 
-    assert_eq!(token_count_of(&serde_json::json!({ "tokens": [16, 220, 17] })), Some(3));
+    assert_eq!(
+        token_count_of(&serde_json::json!({ "tokens": [16, 220, 17] })),
+        Some(3)
+    );
     assert_eq!(token_count_of(&serde_json::json!({ "tokens": [] })), None);
-    assert_eq!(token_count_of(&serde_json::json!({ "error": "no model" })), None);
+    assert_eq!(
+        token_count_of(&serde_json::json!({ "error": "no model" })),
+        None
+    );
 
     let capped = smoke_body(SmokeCap::Answer(19), Some(4));
     assert_eq!(capped["max_tokens"], 19);
@@ -231,7 +275,10 @@ fn smoke_probe_is_sized_by_its_own_answer() {
     assert_eq!(capped["reasoning_budget_tokens"], 0);
 
     let bound = smoke_body(SmokeCap::EngineBound, None);
-    assert!(bound.get("max_tokens").is_none(), "the engine-bound retry names no cap");
+    assert!(
+        bound.get("max_tokens").is_none(),
+        "the engine-bound retry names no cap"
+    );
     assert!(bound.get("id_slot").is_none(), "no scratch slot, no pin");
     assert_eq!(bound["chat_template_kwargs"]["enable_thinking"], false);
 }
@@ -287,7 +334,13 @@ fn only_an_empty_that_stopped_is_the_lanes_failure() {
         FinishReason::ToolUse,
         FinishReason::Error,
     ] {
-        assert_eq!(classify_real_decode(false, false, fr), RealDecodeOutcome::NotOurLane);
-        assert_eq!(classify_real_decode(false, true, fr), RealDecodeOutcome::NotOurLane);
+        assert_eq!(
+            classify_real_decode(false, false, fr),
+            RealDecodeOutcome::NotOurLane
+        );
+        assert_eq!(
+            classify_real_decode(false, true, fr),
+            RealDecodeOutcome::NotOurLane
+        );
     }
 }

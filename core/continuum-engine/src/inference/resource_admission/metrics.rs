@@ -1,14 +1,18 @@
 //! Admission metrics: in-flight gauges, wait/hold rings and ambient-yield counters.
 
 use super::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::inference::served_window_store::ServedGeometry;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Requested capacity drives growth; only an owned, completed engine call
 /// establishes observed service. A refusal cannot be interpreted as a success.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptSample {
-    Served { endpoint: String, tokens: u32, geometry: ServedGeometry },
+    Served {
+        endpoint: String,
+        tokens: u32,
+        geometry: ServedGeometry,
+    },
     Requested(u32),
 }
 
@@ -22,18 +26,35 @@ impl PromptSample {
 
     pub fn served(&self, endpoint: &str, model: Option<&str>) -> Option<u32> {
         match self {
-            Self::Served { endpoint: sampled_endpoint, geometry, tokens }
-                if *tokens > 0 && sampled_endpoint == endpoint && model == Some(geometry.model_id.as_str()) => Some(*tokens),
+            Self::Served {
+                endpoint: sampled_endpoint,
+                geometry,
+                tokens,
+            } if *tokens > 0
+                && sampled_endpoint == endpoint
+                && model == Some(geometry.model_id.as_str()) =>
+            {
+                Some(*tokens)
+            }
             _ => None,
         }
     }
 
     /// Exact generation cohort: a later binding never certifies an older sample.
-    pub fn geometry_median(samples: &[Self], endpoint: &str, geometry: &ServedGeometry) -> Option<u32> {
-        let mut observed: Vec<u32> = samples.iter().filter_map(|sample| match sample {
-            Self::Served { geometry: g, .. } if g == geometry => sample.served(endpoint, Some(&geometry.model_id)),
-            _ => None,
-        }).collect();
+    pub fn geometry_median(
+        samples: &[Self],
+        endpoint: &str,
+        geometry: &ServedGeometry,
+    ) -> Option<u32> {
+        let mut observed: Vec<u32> = samples
+            .iter()
+            .filter_map(|sample| match sample {
+                Self::Served { geometry: g, .. } if g == geometry => {
+                    sample.served(endpoint, Some(&geometry.model_id))
+                }
+                _ => None,
+            })
+            .collect();
         observed.sort_unstable();
         observed.get(observed.len() / 2).copied()
     }
@@ -386,10 +407,7 @@ pub fn lane_wait_bound(
     let ms = rounds
         .saturating_mul(hold_p50_ms)
         .saturating_mul(LANE_WAIT_SLACK as u64);
-    Some(
-        std::time::Duration::from_millis(ms)
-            .clamp(LANE_WAIT_FLOOR, LANE_WAIT_CEILING),
-    )
+    Some(std::time::Duration::from_millis(ms).clamp(LANE_WAIT_FLOOR, LANE_WAIT_CEILING))
 }
 /// PURE: may a WORK call be lent the lane reserved for directed calls? Whenever no directed
 /// line is pending here. A directed arrival then takes the next lane any call releases.

@@ -105,7 +105,10 @@ impl ContextBudget {
     /// Unattended one, rewriting its collapsed-pointer block each swing and re-prefilling
     /// everything after it (M5 2026-10-17: affordable 17-19k vs ~6k tokens alternating; the
     /// pointer block was the first divergence on 40 of 62 turns, ~9k fresh tokens each).
-    pub fn from_window_for(context_window: u32, audience: continuum_engine::inference::prefill_rate::Audience) -> Self {
+    pub fn from_window_for(
+        context_window: u32,
+        audience: continuum_engine::inference::prefill_rate::Audience,
+    ) -> Self {
         let affordable = Self::prefill_affordable_window_for(context_window, audience);
         Self {
             total_chars: (affordable > 0)
@@ -118,8 +121,12 @@ impl ContextBudget {
     /// The served window only — the KV-capacity reading, for seams that must not be
     /// prefill-bounded (a test fixture, a capacity report).
     pub fn from_window_unbounded(context_window: u32) -> Self {
-        let chars = (context_window > 0).then(|| (context_window as usize).saturating_mul(GUARD_CHARS_PER_TOKEN));
-        Self { total_chars: chars, served_chars: chars }
+        let chars = (context_window > 0)
+            .then(|| (context_window as usize).saturating_mul(GUARD_CHARS_PER_TOKEN));
+        Self {
+            total_chars: chars,
+            served_chars: chars,
+        }
     }
 
     /// Bounds from the window the local lane is serving RIGHT NOW — for seams that have no
@@ -160,130 +167,146 @@ impl ContextBudget {
     /// The honest "I don't know the window" budget: nothing is folded. See the module doc's
     /// unknown-window contract — the deliberation guard is the real backstop.
     pub fn unknown() -> Self {
-        Self { total_chars: None, served_chars: None }
+        Self {
+            total_chars: None,
+            served_chars: None,
+        }
     }
 
-/// PURE: the prompt a turn may cost at `rate`, for a lane serving `served` tokens.
-///
-/// Split out from [`Self::prefill_affordable_window_for`] so the DECISION is pinned by a test
-/// rather than by a probe nobody reads until it fires — the caller is all process globals
-/// (the serving snapshot, the audience seam, the rates map) and cannot be exercised
-/// without them.
-///
-/// Every rung that carries a number goes through the same
-/// [`continuum_engine::inference::prefill_rate::affordable_prompt_tokens`] as before; only the
-/// rung-less case is new, and it lands on the bootstrap working set, not the window.
-fn affordable_for_rate(
-    rate: continuum_engine::inference::prefill_rate::MeasuredRate,
-    served: u32,
-    audience: continuum_engine::inference::prefill_rate::Audience,
-    cache_fraction: Option<f64>,
-) -> u32 {
-    let affordable = match rate.tps.filter(|t| t.is_finite() && *t > 0.0) {
-        Some(tps) => continuum_engine::inference::prefill_rate::affordable_prompt_tokens(
-            tps,
-            continuum_engine::inference::planning::MIN_SERVE_CTX,
-            served,
-            audience,
-        ),
-        // No rung at all — nothing measured on this box, ever. The substrate's own
-        // bootstrap working set is what it already assumes an unmeasured mind needs
-        // (`UNMEASURED_FILL_FLOOR_TOKENS`), never the window, never a second constant.
-        None => u32::try_from(continuum_engine::inference::prefill_rate::UNMEASURED_FILL_FLOOR_TOKENS)
+    /// PURE: the prompt a turn may cost at `rate`, for a lane serving `served` tokens.
+    ///
+    /// Split out from [`Self::prefill_affordable_window_for`] so the DECISION is pinned by a test
+    /// rather than by a probe nobody reads until it fires — the caller is all process globals
+    /// (the serving snapshot, the audience seam, the rates map) and cannot be exercised
+    /// without them.
+    ///
+    /// Every rung that carries a number goes through the same
+    /// [`continuum_engine::inference::prefill_rate::affordable_prompt_tokens`] as before; only the
+    /// rung-less case is new, and it lands on the bootstrap working set, not the window.
+    fn affordable_for_rate(
+        rate: continuum_engine::inference::prefill_rate::MeasuredRate,
+        served: u32,
+        audience: continuum_engine::inference::prefill_rate::Audience,
+        cache_fraction: Option<f64>,
+    ) -> u32 {
+        let affordable = match rate.tps.filter(|t| t.is_finite() && *t > 0.0) {
+            Some(tps) => continuum_engine::inference::prefill_rate::affordable_prompt_tokens(
+                tps,
+                continuum_engine::inference::planning::MIN_SERVE_CTX,
+                served,
+                audience,
+            ),
+            // No rung at all — nothing measured on this box, ever. The substrate's own
+            // bootstrap working set is what it already assumes an unmeasured mind needs
+            // (`UNMEASURED_FILL_FLOOR_TOKENS`), never the window, never a second constant.
+            None => u32::try_from(
+                continuum_engine::inference::prefill_rate::UNMEASURED_FILL_FLOOR_TOKENS,
+            )
             .unwrap_or(served) // unwrap_or: a floor that cannot be a u32 is not a floor; the window is the only other truth
             .min(served),
-    };
-    // THE TIME BUDGET IS SPENT ON FRESH TOKENS. The rate above prices every token of the
-    // prompt as if the lane had to read it; a warm lane serves most of it from its KV
-    // cache. Measured on the M5 2026-10-17: prefix reuse 55-75%, a ~18k-token bound on a
-    // 34,560-token lane, so a resident's results ring (a quarter of the bound) could not
-    // hold one 320-line read and she re-read the same file every turn. The measured cached
-    // fraction scales the bound up, as measured: no ceiling on the credit (a 0.75 cap sat
-    // below the M5's live 78% reuse on 2026-11-02). The served window still bounds it, and a
-    // turn whose cache missed pays its real cold prefill, which the rate measures next turn.
-    let credited = cache_fraction.filter(|f| f.is_finite() && *f > 0.0).unwrap_or(0.0); // unwrap_or: no measured fraction credits nothing
-    let affordable = ((affordable as f64) / (1.0 - credited)).min(u32::MAX as f64) as u32;
-    // The planning helper may raise a proposed lane to MIN_SERVE_CTX. This
-    // owner budgets an already-resolved window: a serving floor cannot enlarge
-    // its capacity, including small explicit evaluation windows.
-    affordable.min(served)
-}
+        };
+        // THE TIME BUDGET IS SPENT ON FRESH TOKENS. The rate above prices every token of the
+        // prompt as if the lane had to read it; a warm lane serves most of it from its KV
+        // cache. Measured on the M5 2026-10-17: prefix reuse 55-75%, a ~18k-token bound on a
+        // 34,560-token lane, so a resident's results ring (a quarter of the bound) could not
+        // hold one 320-line read and she re-read the same file every turn. The measured cached
+        // fraction scales the bound up, as measured: no ceiling on the credit (a 0.75 cap sat
+        // below the M5's live 78% reuse on 2026-11-02). The served window still bounds it, and a
+        // turn whose cache missed pays its real cold prefill, which the rate measures next turn.
+        let credited = cache_fraction
+            .filter(|f| f.is_finite() && *f > 0.0)
+            .unwrap_or(0.0); // unwrap_or: no measured fraction credits nothing
+        let affordable = ((affordable as f64) / (1.0 - credited)).min(u32::MAX as f64) as u32;
+        // The planning helper may raise a proposed lane to MIN_SERVE_CTX. This
+        // owner budgets an already-resolved window: a serving floor cannot enlarge
+        // its capacity, including small explicit evaluation windows.
+        affordable.min(served)
+    }
 
-/// The served window clamped to what the served lane can prefill inside the turn's
-/// time-to-first-token budget.
-///
-/// The rate comes off the ladder ([`continuum_engine::inference::prefill_rate::measured_rate_for`]):
-/// fresh, else stale, else the slowest curve this box holds. With no rung at all the
-/// bootstrap working set governs — never the served window, which is the one answer that
-/// cannot be right when nothing is known (card a2578811). `served` is still returned when
-/// there is no served MODEL to have a rate for: an absent subject, not an absent
-/// measurement. One row when the clamp binds, lifts, or changes rung; never per call.
-fn prefill_affordable_window_for(served: u32, audience: continuum_engine::inference::prefill_rate::Audience) -> u32 {
-    if served == 0 {
-        return 0;
-    }
-    let Some(model) = continuum_engine::inference::llama_server::current_serving().active_model else {
-        return served;
-    };
-    // AN UNKNOWN RATE IS NOT PERMISSION FOR THE WHOLE WINDOW (card a2578811). This read
-    // was `rate_for` — fresh-only — and its `None` fell through to `served`: the LARGEST
-    // prompt the box can be asked for, handed out in exactly the state where nothing is
-    // known about how fast it prefills.
-    //
-    // On a box slow enough to be cancelled at the client floor, that closes a loop. A
-    // cancelled generation returns no timings, so `prefill_rate::observe` (one caller, in
-    // the adapter, behind `if let Some(t) = &timing`) never fires; the point goes stale
-    // past `FRESH_MS`; `rate_for` starts answering `None`; the bound lifts to the whole
-    // window; the next prompt is that window and is cancelled again. The correction path
-    // needs the very thing it corrects, so it never fires. IntelMac, 2026-09-21: ~12.5
-    // prefill t/s against ~26k-token prompts, 945 cancelled slots, 8 residents, 0 acts.
-    //
-    // The ladder already exists and is the fix: `measured_rate_for` reads fresh → stale →
-    // the slowest curve this box holds → nothing, and its own doc says to prefer it over
-    // `rate_for` "wherever an absence would otherwise become a constant". Last hour's
-    // measured rate is still evidence about this box; the served window never was.
-    //
-    // THIS NARROWS THE LOOP, IT DOES NOT CLOSE IT, and the difference is measured rather
-    // than assumed (Cormac on #4321). A stale rung is LAST hour's rate, and on a box that
-    // has since gone into contention it is optimistic by multiples: the IntelMac's
-    // persisted rung is 63.6 t/s from 02:46Z against the ~12.5 t/s its engine prints under
-    // five concurrent prefills, so 63.6 × UNATTENDED_TTFT still buys 11,448 tokens, still
-    // 916 s of prefill, still cancelled at the 300 s floor, still never re-measured. The
-    // no-rung arm is worse (16,384 tokens), and a freshly installed slow box never leaves
-    // it, because leaving it needs a completed generation.
-    //
-    // What actually closes it: a cancel at the floor IS a measurement — the box
-    // demonstrably did NOT prefill `prompt_tokens` inside the bound, so
-    // `rate <= prompt_tokens / bound_s` — fed back as a rung that can only LOWER the EMA,
-    // so each cancel shrinks the next prompt until one completes and re-measures for real.
-    // The failure becomes the evidence. Card a2578811; not in this change.
-    let rate = continuum_engine::inference::prefill_rate::measured_rate_for(&model);
-    let affordable = Self::affordable_for_rate(rate, served, audience, continuum_engine::inference::prefill_knee::cache_fraction());
-    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
-    let shape = ((served as u64) << 32)
-        | (affordable as u64) << 3
-        | (rate.source as u64) << 1
-        | (audience == continuum_engine::inference::prefill_rate::Audience::Unattended) as u64;
-    if LAST.swap(shape, std::sync::atomic::Ordering::Relaxed) != shape {
-        continuum_base::probe!(
-            class = "cognition.budget.prefill_bound",
-            model = %model,
-            served_window = served as u64,
-            affordable_tokens = affordable as u64,
-            // The RUNG that governed, not just the number: "stale" is the row that says
-            // the box is coasting on last hour's evidence, "none" that it is on the
-            // bootstrap floor. Both used to be indistinguishable from a fresh
-            // measurement, because both used to be the served window.
-            prefill_tps = rate.tps.unwrap_or(0.0), // unwrap_or: 0.0 renders the absence; `rate_source` is what says it IS one
-            rate_source = rate.source.label(),
-            audience = audience.as_str(),
-            ttft_s = audience.ttft().as_secs(),
-            bound = affordable < served,
-            "the render budget against the measured prefill rate — a turn costs what the lane can prefill in the TTFT budget"
+    /// The served window clamped to what the served lane can prefill inside the turn's
+    /// time-to-first-token budget.
+    ///
+    /// The rate comes off the ladder ([`continuum_engine::inference::prefill_rate::measured_rate_for`]):
+    /// fresh, else stale, else the slowest curve this box holds. With no rung at all the
+    /// bootstrap working set governs — never the served window, which is the one answer that
+    /// cannot be right when nothing is known (card a2578811). `served` is still returned when
+    /// there is no served MODEL to have a rate for: an absent subject, not an absent
+    /// measurement. One row when the clamp binds, lifts, or changes rung; never per call.
+    fn prefill_affordable_window_for(
+        served: u32,
+        audience: continuum_engine::inference::prefill_rate::Audience,
+    ) -> u32 {
+        if served == 0 {
+            return 0;
+        }
+        let Some(model) = continuum_engine::inference::llama_server::current_serving().active_model
+        else {
+            return served;
+        };
+        // AN UNKNOWN RATE IS NOT PERMISSION FOR THE WHOLE WINDOW (card a2578811). This read
+        // was `rate_for` — fresh-only — and its `None` fell through to `served`: the LARGEST
+        // prompt the box can be asked for, handed out in exactly the state where nothing is
+        // known about how fast it prefills.
+        //
+        // On a box slow enough to be cancelled at the client floor, that closes a loop. A
+        // cancelled generation returns no timings, so `prefill_rate::observe` (one caller, in
+        // the adapter, behind `if let Some(t) = &timing`) never fires; the point goes stale
+        // past `FRESH_MS`; `rate_for` starts answering `None`; the bound lifts to the whole
+        // window; the next prompt is that window and is cancelled again. The correction path
+        // needs the very thing it corrects, so it never fires. IntelMac, 2026-09-21: ~12.5
+        // prefill t/s against ~26k-token prompts, 945 cancelled slots, 8 residents, 0 acts.
+        //
+        // The ladder already exists and is the fix: `measured_rate_for` reads fresh → stale →
+        // the slowest curve this box holds → nothing, and its own doc says to prefer it over
+        // `rate_for` "wherever an absence would otherwise become a constant". Last hour's
+        // measured rate is still evidence about this box; the served window never was.
+        //
+        // THIS NARROWS THE LOOP, IT DOES NOT CLOSE IT, and the difference is measured rather
+        // than assumed (Cormac on #4321). A stale rung is LAST hour's rate, and on a box that
+        // has since gone into contention it is optimistic by multiples: the IntelMac's
+        // persisted rung is 63.6 t/s from 02:46Z against the ~12.5 t/s its engine prints under
+        // five concurrent prefills, so 63.6 × UNATTENDED_TTFT still buys 11,448 tokens, still
+        // 916 s of prefill, still cancelled at the 300 s floor, still never re-measured. The
+        // no-rung arm is worse (16,384 tokens), and a freshly installed slow box never leaves
+        // it, because leaving it needs a completed generation.
+        //
+        // What actually closes it: a cancel at the floor IS a measurement — the box
+        // demonstrably did NOT prefill `prompt_tokens` inside the bound, so
+        // `rate <= prompt_tokens / bound_s` — fed back as a rung that can only LOWER the EMA,
+        // so each cancel shrinks the next prompt until one completes and re-measures for real.
+        // The failure becomes the evidence. Card a2578811; not in this change.
+        let rate = continuum_engine::inference::prefill_rate::measured_rate_for(&model);
+        let affordable = Self::affordable_for_rate(
+            rate,
+            served,
+            audience,
+            continuum_engine::inference::prefill_knee::cache_fraction(),
         );
+        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+        let shape = ((served as u64) << 32)
+            | (affordable as u64) << 3
+            | (rate.source as u64) << 1
+            | (audience == continuum_engine::inference::prefill_rate::Audience::Unattended) as u64;
+        if LAST.swap(shape, std::sync::atomic::Ordering::Relaxed) != shape {
+            continuum_base::probe!(
+                class = "cognition.budget.prefill_bound",
+                model = %model,
+                served_window = served as u64,
+                affordable_tokens = affordable as u64,
+                // The RUNG that governed, not just the number: "stale" is the row that says
+                // the box is coasting on last hour's evidence, "none" that it is on the
+                // bootstrap floor. Both used to be indistinguishable from a fresh
+                // measurement, because both used to be the served window.
+                prefill_tps = rate.tps.unwrap_or(0.0), // unwrap_or: 0.0 renders the absence; `rate_source` is what says it IS one
+                rate_source = rate.source.label(),
+                audience = audience.as_str(),
+                ttft_s = audience.ttft().as_secs(),
+                bound = affordable < served,
+                "the render budget against the measured prefill rate — a turn costs what the lane can prefill in the TTFT budget"
+            );
+        }
+        affordable
     }
-    affordable
-}
 
     /// Whether a window is known: every bound below is a real number, not "no bound".
     pub fn is_known(&self) -> bool {
@@ -340,7 +363,11 @@ fn prefill_affordable_window_for(served: u32, audience: continuum_engine::infere
     /// [[never-hardcode-a-context-window-4k-defaults-destroy-the-moe-thesis]]
     /// Window-independent by construction, so it needs no budget instance: a resident's
     /// memory is built before (and outlives) any one served window.
-    pub const WORKING_MEMORY_STEPS: usize = if TRAIL_HEAD_DENOM / TRAIL_TOTAL_DENOM > 1 { TRAIL_HEAD_DENOM / TRAIL_TOTAL_DENOM } else { 1 };
+    pub const WORKING_MEMORY_STEPS: usize = if TRAIL_HEAD_DENOM / TRAIL_TOTAL_DENOM > 1 {
+        TRAIL_HEAD_DENOM / TRAIL_TOTAL_DENOM
+    } else {
+        1
+    };
 
     /// The result of her most recent act: WHOLE, up to the window she is served. It used to be
     /// a quarter of a prefill-bounded total (later floored at an eighth of the window), so her
@@ -365,7 +392,6 @@ fn prefill_affordable_window_for(served: u32, audience: continuum_engine::infere
     pub fn render_slice_chars(&self) -> usize {
         self.fraction(4)
     }
-
 
     /// Total char share of the PROPRIOCEPTION RECEIPT ARCHIVE — the receipts-ONLY ring in
     /// [`WorkingMemory`](super::working_memory::WorkingMemory) that makes act history
@@ -403,7 +429,9 @@ fn prefill_affordable_window_for(served: u32, audience: continuum_engine::infere
         // for her). The prompt's own fit drops the oldest history when a turn does not fit.
         match self.served_chars.or(self.total_chars) {
             Some(chars) => chars,
-            None => Self::from_window(continuum_engine::inference::planning::MIN_SERVE_CTX).served_chars.unwrap_or(0),
+            None => Self::from_window(continuum_engine::inference::planning::MIN_SERVE_CTX)
+                .served_chars
+                .unwrap_or(0),
         }
     }
 }
@@ -428,13 +456,29 @@ mod tests {
     #[test]
     fn the_prefill_bound_credits_the_measured_cache() {
         use continuum_engine::inference::prefill_rate::{Audience, MeasuredRate, RateSource};
-        let rate = MeasuredRate { tps: Some(100.0), source: RateSource::Fresh };
+        let rate = MeasuredRate {
+            tps: Some(100.0),
+            source: RateSource::Fresh,
+        };
         let cold = ContextBudget::affordable_for_rate(rate, 34_560, Audience::Unattended, None);
-        let half = ContextBudget::affordable_for_rate(rate, 200_000, Audience::Unattended, Some(0.5));
-        assert_eq!(half, cold * 2, "half the prompt cached: twice the prompt fits the same fresh-token budget");
-        let all = ContextBudget::affordable_for_rate(rate, 200_000, Audience::Unattended, Some(0.99));
-        assert_eq!(all, 200_000, "the measured fraction is credited whole; the served window is the bound");
-        assert_eq!(ContextBudget::affordable_for_rate(rate, 34_560, Audience::Unattended, Some(0.9)), 34_560, "never past the served window");
+        let half =
+            ContextBudget::affordable_for_rate(rate, 200_000, Audience::Unattended, Some(0.5));
+        assert_eq!(
+            half,
+            cold * 2,
+            "half the prompt cached: twice the prompt fits the same fresh-token budget"
+        );
+        let all =
+            ContextBudget::affordable_for_rate(rate, 200_000, Audience::Unattended, Some(0.99));
+        assert_eq!(
+            all, 200_000,
+            "the measured fraction is credited whole; the served window is the bound"
+        );
+        assert_eq!(
+            ContextBudget::affordable_for_rate(rate, 34_560, Audience::Unattended, Some(0.9)),
+            34_560,
+            "never past the served window"
+        );
     }
 
     #[test]
@@ -452,13 +496,19 @@ mod tests {
         // vs ~12.5 actual). So this arm narrows the prompt; it does not on its own
         // guarantee a completed generation. See a2578811 for the cancel-as-measurement
         // piece that does.
-        let got = afford(MeasuredRate { tps: Some(12.5), source: RateSource::Stale });
+        let got = afford(MeasuredRate {
+            tps: Some(12.5),
+            source: RateSource::Stale,
+        });
         assert_eq!(
             got,
             continuum_engine::inference::planning::MIN_SERVE_CTX,
             "last hour's rate is still evidence about this box — it must bound the prompt, not be discarded"
         );
-        assert!(got < served, "the whole window is what the cancel loop was made of");
+        assert!(
+            got < served,
+            "the whole window is what the cancel loop was made of"
+        );
 
         // No rung at all: the bootstrap working set, never the window.
         let got = afford(MeasuredRate::UNKNOWN);
@@ -467,12 +517,18 @@ mod tests {
             continuum_engine::inference::prefill_rate::UNMEASURED_FILL_FLOOR_TOKENS as u32,
             "nothing measured on this box ever — the substrate's own bootstrap working set governs"
         );
-        assert!(got < served, "an absence must never resolve to the largest prompt available");
+        assert!(
+            got < served,
+            "an absence must never resolve to the largest prompt available"
+        );
 
         // A fast lane is untouched: 500 t/s x 60 s = 30,000 exceeds the window, so the
         // window still rules and nothing about the M5 changes.
         assert_eq!(
-            afford(MeasuredRate { tps: Some(500.0), source: RateSource::Fresh }),
+            afford(MeasuredRate {
+                tps: Some(500.0),
+                source: RateSource::Fresh
+            }),
             served,
             "a lane that prefills the window inside the budget keeps the whole window"
         );
@@ -480,20 +536,46 @@ mod tests {
         // A window SMALLER than the unmeasured floor clamps to the window: the floor is a
         // floor on the prompt, never a licence to exceed the lane.
         assert_eq!(
-            ContextBudget::affordable_for_rate(MeasuredRate::UNKNOWN, 1_024, Audience::Interactive, None),
+            ContextBudget::affordable_for_rate(
+                MeasuredRate::UNKNOWN,
+                1_024,
+                Audience::Interactive,
+                None
+            ),
             1_024
         );
 
         // Every rung, known or unknown, stays within the lane at the current geometry and a
         // smaller-than-serve-floor window (deterministic policy inputs, not hardware receipts).
         for (window, rate) in [
-            (51_712, MeasuredRate { tps: Some(1_000.0), source: RateSource::Fresh }),
+            (
+                51_712,
+                MeasuredRate {
+                    tps: Some(1_000.0),
+                    source: RateSource::Fresh,
+                },
+            ),
             (51_712, MeasuredRate::UNKNOWN),
             (256, MeasuredRate::UNKNOWN),
-            (256, MeasuredRate { tps: Some(12.5), source: RateSource::Stale }),
-            (0, MeasuredRate { tps: Some(1_000.0), source: RateSource::Fresh }),
+            (
+                256,
+                MeasuredRate {
+                    tps: Some(12.5),
+                    source: RateSource::Stale,
+                },
+            ),
+            (
+                0,
+                MeasuredRate {
+                    tps: Some(1_000.0),
+                    source: RateSource::Fresh,
+                },
+            ),
         ] {
-            assert!(ContextBudget::affordable_for_rate(rate, window, Audience::Interactive, None) <= window);
+            assert!(
+                ContextBudget::affordable_for_rate(rate, window, Audience::Interactive, None)
+                    <= window
+            );
         }
     }
 
@@ -512,8 +594,8 @@ mod tests {
             );
         };
         near(b.trail_head_chars(), 800); // WM_ACTION_HEAD_CHARS
-        // Her own act's result is no longer a tuned share: it is the whole served window
-        // (Joel 2026-10-17), so it is pinned to the window, not to the old 12,000.
+                                         // Her own act's result is no longer a tuned share: it is the whole served window
+                                         // (Joel 2026-10-17), so it is pinned to the window, not to the old 12,000.
         assert_eq!(b.latest_action_chars(), 16_384 * GUARD_CHARS_PER_TOKEN);
         near(b.dispatch_result_chars(), 4_000); // DISPATCH_RESULT_MAX_CHARS
         near(b.render_slice_chars(), 12_000); // RENDER_BUDGET_CHARS
@@ -548,7 +630,10 @@ mod tests {
     // without the other, this test says so.
     #[test]
     fn working_memory_depth_is_derived_from_the_budget_not_a_constant() {
-        assert_eq!(ContextBudget::WORKING_MEMORY_STEPS, TRAIL_HEAD_DENOM / TRAIL_TOTAL_DENOM);
+        assert_eq!(
+            ContextBudget::WORKING_MEMORY_STEPS,
+            TRAIL_HEAD_DENOM / TRAIL_TOTAL_DENOM
+        );
         assert!(
             ContextBudget::WORKING_MEMORY_STEPS > 3,
             "must be deeper than the 3-step scratchpad that lost 19 of 21 steps"

@@ -37,9 +37,11 @@ pub async fn materialize_adapters(
         // ENFILE. A seat that will be refused must build nothing first.
         let persisted_admission = {
             let home = crate::cognition::home::PersonaHome::from_root(identity.home.clone());
-            let recall_meta =
-                std::sync::Arc::new(crate::cognition::recall_metadata::RecallMetadataRegistry::new());
-            match crate::cognition::admission_state::AdmissionState::for_persona(&home, recall_meta).await
+            let recall_meta = std::sync::Arc::new(
+                crate::cognition::recall_metadata::RecallMetadataRegistry::new(),
+            );
+            match crate::cognition::admission_state::AdmissionState::for_persona(&home, recall_meta)
+                .await
             {
                 Ok(persisted) => persisted,
                 Err(source) => {
@@ -203,8 +205,12 @@ pub async fn materialize_adapters(
         );
         // One airc source: it delivers her rooms to cognition and takes the read receipt
         // of every sent prompt (her cursor moves through what she was shown, never at delivery).
-        let airc = Arc::new(crate::persona::airc_source::AircRagSource::new(identity.peer_id.as_uuid(), runtime.clone()));
-        cognition.set_airc_source(Arc::clone(&airc) as Arc<dyn crate::cognition::rag_budget::RagSource>);
+        let airc = Arc::new(crate::persona::airc_source::AircRagSource::new(
+            identity.peer_id.as_uuid(),
+            runtime.clone(),
+        ));
+        cognition
+            .set_airc_source(Arc::clone(&airc) as Arc<dyn crate::cognition::rag_budget::RagSource>);
 
         // WHO IS PRESENT, read from the SAME `RosterViewState` the browser renders
         // (#408 + the RenderTarget pattern). Her room's OWN store, so a citizen in
@@ -229,9 +235,10 @@ pub async fn materialize_adapters(
         let roster_source: Arc<dyn crate::cognition::rag_budget::RagSource> =
             Arc::new(crate::persona::viewstate_rag::ViewStateRagSource::<
                 continuum_positron::RosterViewState,
-            >::per_room(crate::cognition::room_substrates::global_room_substrates()));
+            >::per_room(
+                crate::cognition::room_substrates::global_room_substrates(),
+            ));
         cognition.set_roster_source(roster_source.clone());
-
 
         // Her awareness across ALL her activities (EVENT-MIND §6, the strip): a line per
         // activity, loudest first, with her continuation and her dial, read from her
@@ -352,10 +359,12 @@ pub async fn materialize_adapters(
                     crate::cognition::cached_source::CachedRagSource::new(raw_wall);
                 // The invalidator owns a subscription to every room; it lives and dies with
                 // the runtime (aborted in the runtime's Drop), never as an orphan task.
-                runtime.own_task(crate::cognition::grounding_invalidation::spawn_publish_invalidator(
-                    stream,
-                    vec![doctrine_dirty.downgrade(), wall_dirty.downgrade()],
-                ));
+                runtime.own_task(
+                    crate::cognition::grounding_invalidation::spawn_publish_invalidator(
+                        stream,
+                        vec![doctrine_dirty.downgrade(), wall_dirty.downgrade()],
+                    ),
+                );
                 (doctrine_cached, wall_cached)
             }
             Err(e) => {
@@ -464,9 +473,7 @@ pub async fn materialize_adapters(
             // — decided once here (process-stable; query + stored vectors
             // must share one embedding space). Already cached by the
             // resolver (embed-once-per-content, shared across personas).
-            embedder: Some(
-                crate::ai::embedding::resolve_recall_embedder(adapter.clone()).await,
-            ),
+            embedder: Some(crate::ai::embedding::resolve_recall_embedder(adapter.clone()).await),
             // Roster + doctrine bridged into the brain as STANDING-FRAMING
             // grounding faculties (high salience floor). Without these the
             // gating cutover routes decisions through the Workspace and the
@@ -491,19 +498,22 @@ pub async fn materialize_adapters(
                         identity.peer_id.as_uuid(),
                         profile.persona_name.clone(),
                     ),
-                )).into(),
+                ))
+                .into(),
                 // Doctrine — WHAT the room is for: the PARTICIPATION GATE. This
                 // one stays SYNCHRONOUS: a cold-start `None`
                 // would let the persona speak in a room it shouldn't on turn one,
                 // which is wrong, not merely unenriched. The lone exception to
                 // "defer almost everything."
-                crate::cognition::persona_workspace::GroundingSource::framing(doctrine_source).into(),
+                crate::cognition::persona_workspace::GroundingSource::framing(doctrine_source)
+                    .into(),
                 // Where else she is needed while she works here: it changes every turn.
                 // (Her own held work is not a grounding source: the cycle reads it once per
                 // tick, `persona::held_work`, and her view renders it as keyed items.)
                 crate::cognition::persona_workspace::GroundingSource::framing(awareness_source)
                     .defer_tolerant()
-                    .volatile_content().into(),
+                    .volatile_content()
+                    .into(),
                 // WHERE code lives — the real workspace layout as framing, so a
                 // reasoner can avoid blind globs like `src/**/*.rs` from the
                 // prompt alone. Synchronous (NOT deferred):
@@ -522,7 +532,8 @@ pub async fn materialize_adapters(
                     // Her OWN writes mutate the map — every productive act. It sat
                     // in the stable tier breaking the KV prefix at ~8k chars of a
                     // 40k prompt (measured 2026-08-23, turn-over-turn capture diff).
-                    .volatile_content().into(),
+                    .volatile_content()
+                    .into(),
                 // The room's pinned shared documents (airc wall) as
                 // enriching framing — the plan/instructions/recipe that
                 // shape HOW the persona works here, read from the exact
@@ -530,7 +541,8 @@ pub async fn materialize_adapters(
                 // first-tick miss costs one under-grounded turn, not a
                 // wrong one.
                 crate::cognition::persona_workspace::GroundingSource::framing(wall_source)
-                    .defer_tolerant().into(),
+                    .defer_tolerant()
+                    .into(),
                 // The room's WHOLE work board (airc kanban) as enriching
                 // framing — every card/column/owner, so the persona can
                 // coordinate against the shared plan, not just its own
@@ -539,7 +551,8 @@ pub async fn materialize_adapters(
                 crate::cognition::persona_workspace::GroundingSource::framing(room_board_source)
                     .defer_tolerant()
                     // Card/column states churn with the round — same conviction.
-                    .volatile_content().into(),
+                    .volatile_content()
+                    .into(),
                 // Live-call perception (#187/#192): WHO is visible on the call +
                 // what they show, as enriching framing. Defer-tolerant: a
                 // first-tick miss costs one under-grounded turn, not a wrong one —
@@ -551,7 +564,8 @@ pub async fn materialize_adapters(
                 crate::cognition::persona_workspace::GroundingSource::framing(
                     media_perception_source,
                 )
-                .defer_tolerant().into(),
+                .defer_tolerant()
+                .into(),
             ],
             // The persona's HANDS — built by the caller for THIS persona's
             // identity (None → speak-only). What turns "talks" into "acts".
@@ -577,7 +591,8 @@ pub async fn materialize_adapters(
             // benchmark-reproducibility knob, never a life-path setting (#207).
             suppress_recall: false,
             forked: false,
-            read_receipt: Some(Arc::clone(&airc) as Arc<dyn crate::cognition::llm_deliberation_faculty::ReadReceipt>),
+            read_receipt: Some(Arc::clone(&airc)
+                as Arc<dyn crate::cognition::llm_deliberation_faculty::ReadReceipt>),
         };
         // A checkpoint can be locked by offline adoption. Waiting and reading
         // belong off the async runtime workers; registration publishes nothing

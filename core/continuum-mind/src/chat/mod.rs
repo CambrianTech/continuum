@@ -47,7 +47,9 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::runtime::{command_executor::CommandExecutor, CommandResult, ModuleConfig, ModulePriority, ServiceModule};
+use crate::runtime::{
+    command_executor::CommandExecutor, CommandResult, ModuleConfig, ModulePriority, ServiceModule,
+};
 use crate::sdk_codegen::DynCommand;
 
 pub mod types;
@@ -57,22 +59,25 @@ pub mod types;
 /// import it, so one string names the event (compression principle).
 pub const CHAT_POSTED: &str = "chat:posted";
 
-use types::{ChatPollParams, ChatPollResult, ChatSendParams, ChatSendResult, CHAT_MESSAGES_COLLECTION, DEFAULT_POLL_LIMIT};
+use types::{
+    ChatPollParams, ChatPollResult, ChatSendParams, ChatSendResult, CHAT_MESSAGES_COLLECTION,
+    DEFAULT_POLL_LIMIT,
+};
 
 pub mod arrival;
-pub mod line_store;
-pub mod drain;
-pub mod publication;
-pub mod import_watermark;
-pub mod orm_entities;
-pub mod message_entity;
 mod chat_data_handle;
+pub mod drain;
+pub mod import_watermark;
+pub mod line_store;
+pub mod message_entity;
+pub mod orm_entities;
+pub mod publication;
 pub use chat_data_handle::*;
 mod chat_module;
 mod store;
 pub use store::ChatSlot;
-mod keyset_page;
 pub mod commands;
+mod keyset_page;
 use keyset_page::{chronological, PageDirection};
 
 #[cfg(test)]

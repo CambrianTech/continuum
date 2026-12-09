@@ -21,7 +21,9 @@
 
 use super::GenerationChunk;
 use crate::ai::inference_error::InferenceError;
-use crate::ai::types::{DispatchTerms, PromptAdmission, TextGenerationRequest, TextGenerationResponse, Think};
+use crate::ai::types::{
+    DispatchTerms, PromptAdmission, TextGenerationRequest, TextGenerationResponse, Think,
+};
 
 /// The witness that a generation was dispatched under stated [`DispatchTerms`]. Its field is
 /// private and its one constructor is the engine's, so a caller outside the engine reaches a
@@ -62,16 +64,31 @@ pub trait DispatchTermsPolicy: Send + Sync {
 
     /// [`Self::generate_admitted`] for a caller that wants only the whole answer: the stream is
     /// drained (`stream_sinks::drain_generation`) and the assembled response returned.
-    async fn generate_under(&self, request: TextGenerationRequest, terms: DispatchTerms) -> Result<TextGenerationResponse, InferenceError> {
-        crate::ai::stream_sinks::drain_generation(|sink| self.generate_admitted(request, terms, sink)).await
+    async fn generate_under(
+        &self,
+        request: TextGenerationRequest,
+        terms: DispatchTerms,
+    ) -> Result<TextGenerationResponse, InferenceError> {
+        crate::ai::stream_sinks::drain_generation(|sink| {
+            self.generate_admitted(request, terms, sink)
+        })
+        .await
     }
 }
 
 /// The refusal of an admission this adapter cannot enforce (no exact prompt count, no grant to
 /// reserve), when the terms carry one; `Ok` when they do not.
-pub fn refuse_unenforceable_admission(request: &TextGenerationRequest, terms: &DispatchTerms) -> Result<(), InferenceError> {
-    match terms.admission.is_some_and(|a| a.lease.is_some() || a.priced == PromptAdmission::EngineCounted) {
-        true => Err(InferenceError::AdmissionUncounted { model: model_of(request) }),
+pub fn refuse_unenforceable_admission(
+    request: &TextGenerationRequest,
+    terms: &DispatchTerms,
+) -> Result<(), InferenceError> {
+    match terms
+        .admission
+        .is_some_and(|a| a.lease.is_some() || a.priced == PromptAdmission::EngineCounted)
+    {
+        true => Err(InferenceError::AdmissionUncounted {
+            model: model_of(request),
+        }),
         false => Ok(()),
     }
 }
@@ -90,17 +107,22 @@ pub async fn generate_without_thinking<A: super::AIProviderAdapter + ?Sized>(
     sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
 ) -> Result<TextGenerationResponse, InferenceError> {
     refuse_unenforceable_admission(&request, &terms)?;
-    adapter.generate_stream_checked(request, sink, Dispatched::under(&terms)).await
+    adapter
+        .generate_stream_checked(request, sink, Dispatched::under(&terms))
+        .await
 }
 
 /// The refusal of a JSON schema an adapter cannot enforce, when the request asks for one.
 pub fn refuse_schema(request: &TextGenerationRequest) -> Result<(), InferenceError> {
     match request.response_format {
-        Some(crate::ai::types::ResponseFormat::JsonSchema { .. }) => Err(InferenceError::FormatUnenforceable { model: model_of(request) }),
+        Some(crate::ai::types::ResponseFormat::JsonSchema { .. }) => {
+            Err(InferenceError::FormatUnenforceable {
+                model: model_of(request),
+            })
+        }
         _ => Ok(()),
     }
 }
-
 
 /// Implement [`DispatchTermsPolicy`] for an adapter whose requests never open a think (a test
 /// fixture, a canned adapter): the one generic contract, [`generate_without_thinking`].
@@ -114,7 +136,10 @@ macro_rules! dispatch_without_thinking {
                 request: $crate::ai::types::TextGenerationRequest,
                 terms: $crate::ai::types::DispatchTerms,
                 sink: tokio::sync::mpsc::UnboundedSender<$crate::ai::adapter::GenerationChunk>,
-            ) -> Result<$crate::ai::types::TextGenerationResponse, $crate::ai::inference_error::InferenceError> {
+            ) -> Result<
+                $crate::ai::types::TextGenerationResponse,
+                $crate::ai::inference_error::InferenceError,
+            > {
                 $crate::ai::adapter::generate_without_thinking(self, request, terms, sink).await
             }
         }
@@ -155,7 +180,13 @@ impl DispatchTermsPolicy for crate::inference::llamacpp_adapter::LlamaCppAdapter
         // A JSON schema is enforced, not refused: her render hands it to the template, which makes
         // it the turn's grammar (`chat_turn::chat_request`).
         refuse_unenforceable_admission(&request, &terms)?;
-        super::AIProviderAdapter::generate_stream_checked(self, request, sink, Dispatched::under(&terms)).await
+        super::AIProviderAdapter::generate_stream_checked(
+            self,
+            request,
+            sink,
+            Dispatched::under(&terms),
+        )
+        .await
     }
 }
 
@@ -165,7 +196,10 @@ mod tests {
     use crate::ai::types::{RequestAdmission, ThinkBudget};
 
     fn request() -> TextGenerationRequest {
-        TextGenerationRequest { model: Some("m".into()), ..Default::default() }
+        TextGenerationRequest {
+            model: Some("m".into()),
+            ..Default::default()
+        }
     }
 
     // what this catches: the generic contract once. An adapter that never thinks keeps any think
@@ -176,10 +210,16 @@ mod tests {
         let think = DispatchTerms::thinking(Think::Budget(ThinkBudget(0)));
         assert_eq!(refuse_unenforceable_admission(&request(), &think), Ok(()));
         let counted = DispatchTerms {
-            admission: Some(RequestAdmission { window: 4_096, lease: None, priced: PromptAdmission::EngineCounted }),
+            admission: Some(RequestAdmission {
+                window: 4_096,
+                lease: None,
+                priced: PromptAdmission::EngineCounted,
+            }),
             ..think
         };
-        assert_eq!(refuse_unenforceable_admission(&request(), &counted), Err(InferenceError::AdmissionUncounted { model: "m".into() }));
+        assert_eq!(
+            refuse_unenforceable_admission(&request(), &counted),
+            Err(InferenceError::AdmissionUncounted { model: "m".into() })
+        );
     }
-
 }

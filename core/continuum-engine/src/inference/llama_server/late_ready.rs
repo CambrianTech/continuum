@@ -74,15 +74,21 @@ fn recovery_refusal(
     owned: Option<&OwnedNow>,
     requested: &LaunchContract,
 ) -> Option<Refusal> {
-    let Some(owned) = owned else { return Some(Refusal::EngineGone("no owned engine remains")) };
+    let Some(owned) = owned else {
+        return Some(Refusal::EngineGone("no owned engine remains"));
+    };
     if !owned.generation.same_engine(kept_generation) {
-        return Some(Refusal::EngineGone("the owned engine is another generation"));
+        return Some(Refusal::EngineGone(
+            "the owned engine is another generation",
+        ));
     }
     if owned.exited {
         return Some(Refusal::EngineGone("the kept engine has exited"));
     }
     if kept_pid.is_none() || owned.pid != kept_pid {
-        return Some(Refusal::EngineGone("the owned engine's pid is not the kept engine's"));
+        return Some(Refusal::EngineGone(
+            "the owned engine's pid is not the kept engine's",
+        ));
     }
     if requested != kept {
         return Some(Refusal::OtherLaunch);
@@ -101,7 +107,10 @@ struct Kept<'a> {
 
 impl<'a> Kept<'a> {
     fn new(process: &'a LlamaServerProcess, tail: ReadyTail) -> Self {
-        Self { process, tail: Some(tail) }
+        Self {
+            process,
+            tail: Some(tail),
+        }
     }
 
     /// The launch, borrowed for publishing; the keeper stays armed meanwhile.
@@ -121,7 +130,10 @@ impl<'a> Kept<'a> {
     fn settle(mut self, error: &LlamaServerError) {
         if let Some(tail) = self.tail.take() {
             if matches!(error, LlamaServerError::NotReady(..)) {
-                self.process.keep_loading_if_alive(tail, "the readiness wait ended while the engine still loads");
+                self.process.keep_loading_if_alive(
+                    tail,
+                    "the readiness wait ended while the engine still loads",
+                );
             }
         }
     }
@@ -130,7 +142,8 @@ impl<'a> Kept<'a> {
 impl Drop for Kept<'_> {
     fn drop(&mut self) {
         if let Some(tail) = self.tail.take() {
-            self.process.keep_loading_if_alive(tail, "the launch was cancelled while its engine loads");
+            self.process
+                .keep_loading_if_alive(tail, "the launch was cancelled while its engine loads");
         }
     }
 }
@@ -149,7 +162,9 @@ impl LlamaServerProcess {
             return Err(error);
         }
         let Some(launch) = kept.launch() else {
-            return Err(LlamaServerError::Spawn("the launch to publish was already spent".into()));
+            return Err(LlamaServerError::Spawn(
+                "the launch to publish was already spent".into(),
+            ));
         };
         // Armed through publication: a publish that fails, or is cancelled at any await before
         // the ledger commits, puts the launch back while its engine lives.
@@ -161,7 +176,10 @@ impl LlamaServerProcess {
             Err(error) => {
                 if let LlamaServerError::ReadinessRefused(reason) = &error {
                     if let Some(tail) = kept.tail.take() {
-                        *self.loading.lock() = Some(LoadingLaunch { tail, terminal: Some(reason.clone()) });
+                        *self.loading.lock() = Some(LoadingLaunch {
+                            tail,
+                            terminal: Some(reason.clone()),
+                        });
                     }
                 }
                 Err(error)
@@ -181,18 +199,38 @@ impl LlamaServerProcess {
             why = why,
             "kept, so the next launch finishes this engine instead of replacing it"
         );
-        *self.loading.lock() = Some(LoadingLaunch { tail, terminal: None });
+        *self.loading.lock() = Some(LoadingLaunch {
+            tail,
+            terminal: None,
+        });
     }
 
     /// A readiness timeout can outlive the plan that initiated startup. Publish the observed
     /// engine under its own contract before reconciliation evaluates the next plan.
-    pub(super) async fn publish_retained_engine(&self, current: &ServingLifecycleCheck<'_>) -> Result<(), LlamaServerError> {
-        let prepared = self.loading.lock().as_ref().map(|kept| Arc::clone(&kept.tail.prepared));
-        let Some(prepared) = prepared else { return Ok(()) };
+    pub(super) async fn publish_retained_engine(
+        &self,
+        current: &ServingLifecycleCheck<'_>,
+    ) -> Result<(), LlamaServerError> {
+        let prepared = self
+            .loading
+            .lock()
+            .as_ref()
+            .map(|kept| Arc::clone(&kept.tail.prepared));
+        let Some(prepared) = prepared else {
+            return Ok(());
+        };
         let endpoint = crate::inference::slots::directory().endpoint(&self.root);
-        let transition = endpoint.transition_if(&|| current() && self.loading.lock().as_ref()
-            .is_some_and(|kept| Arc::ptr_eq(&prepared, &kept.tail.prepared)))
-            .await.map_err(|()| LlamaServerError::Superseded)?;
+        let transition = endpoint
+            .transition_if(&|| {
+                current()
+                    && self
+                        .loading
+                        .lock()
+                        .as_ref()
+                        .is_some_and(|kept| Arc::ptr_eq(&prepared, &kept.tail.prepared))
+            })
+            .await
+            .map_err(|()| LlamaServerError::Superseded)?;
         if let Some(tail) = self.recoverable_loading(&prepared)? {
             self.wait_and_publish(&transition, tail).await?;
         }
@@ -202,7 +240,10 @@ impl LlamaServerProcess {
     /// The kept launch the request may finish, or `None`. A kept launch whose engine is gone is
     /// dropped; one kept for a different launch stays kept, so the launch it was started for can
     /// still finish it.
-    pub(super) fn recoverable_loading(&self, requested: &PreparedLocalLaunch) -> Result<Option<ReadyTail>, LlamaServerError> {
+    pub(super) fn recoverable_loading(
+        &self,
+        requested: &PreparedLocalLaunch,
+    ) -> Result<Option<ReadyTail>, LlamaServerError> {
         let owned = {
             let child = self.child.lock().unwrap(); // JUSTIFIED: poison means a prior panic mutating the owned child.
             child.as_ref().map(|owned| OwnedNow {
@@ -214,7 +255,9 @@ impl LlamaServerProcess {
         // The owned engine is read first, its lock released, before the kept launch's: the two
         // locks are never held together.
         let mut slot = self.loading.lock();
-        let Some(kept) = slot.as_ref() else { return Ok(None) };
+        let Some(kept) = slot.as_ref() else {
+            return Ok(None);
+        };
         let refusal = recovery_refusal(
             &LaunchContract::of(&kept.tail.prepared),
             &kept.tail.generation,
@@ -271,7 +314,10 @@ mod tests {
             gguf: PathBuf::from(format!("/models/{model}.gguf")),
             model_id: model.into(),
             adapters: vec![],
-            invocation: crate::inference::lane_args::LaneInvocation { args: vec!["-c".into(), ctx.into()], ..Default::default() },
+            invocation: crate::inference::lane_args::LaneInvocation {
+                args: vec!["-c".into(), ctx.into()],
+                ..Default::default()
+            },
         }
     }
 
@@ -283,7 +329,10 @@ mod tests {
     fn only_the_same_live_engine_for_the_same_launch_is_finished() {
         // Two endpoints, one generation each: a transition starts one generation until its
         // predecessor's exit is observed.
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
         let generation_on = |root: &'static str| {
             rt.block_on(async {
                 let endpoint = crate::inference::slots::directory().endpoint(root);
@@ -294,27 +343,101 @@ mod tests {
         let kept_generation = generation_on("http://127.0.0.1:1/late-ready-kept");
         let other_generation = generation_on("http://127.0.0.1:1/late-ready-other");
         let kept = contract("qwen", "16384");
-        let now = |generation: &crate::inference::slots::EngineGeneration, exited: bool, pid: Option<u32>| OwnedNow {
+        let now = |generation: &crate::inference::slots::EngineGeneration,
+                   exited: bool,
+                   pid: Option<u32>| OwnedNow {
             generation: generation.clone(),
             exited,
             pid,
         };
         let same = now(&kept_generation, false, Some(3548));
         let gone = |r: Option<Refusal>| matches!(r, Some(Refusal::EngineGone(_)));
-        assert_eq!(recovery_refusal(&kept, &kept_generation, Some(3548), Some(&same), &kept), None, "the same live engine, the same launch");
-        assert!(gone(recovery_refusal(&kept, &kept_generation, Some(3548), None, &kept)), "no engine");
-        assert!(gone(recovery_refusal(&kept, &kept_generation, Some(3548), Some(&now(&other_generation, false, Some(3548))), &kept)), "another generation");
-        assert!(gone(recovery_refusal(&kept, &kept_generation, Some(3548), Some(&now(&kept_generation, true, Some(3548))), &kept)), "exited");
-        assert!(gone(recovery_refusal(&kept, &kept_generation, Some(3548), Some(&now(&kept_generation, false, Some(4000))), &kept)), "another pid");
-        assert!(gone(recovery_refusal(&kept, &kept_generation, None, Some(&same), &kept)), "an unknown kept pid proves nothing");
+        assert_eq!(
+            recovery_refusal(&kept, &kept_generation, Some(3548), Some(&same), &kept),
+            None,
+            "the same live engine, the same launch"
+        );
+        assert!(
+            gone(recovery_refusal(
+                &kept,
+                &kept_generation,
+                Some(3548),
+                None,
+                &kept
+            )),
+            "no engine"
+        );
+        assert!(
+            gone(recovery_refusal(
+                &kept,
+                &kept_generation,
+                Some(3548),
+                Some(&now(&other_generation, false, Some(3548))),
+                &kept
+            )),
+            "another generation"
+        );
+        assert!(
+            gone(recovery_refusal(
+                &kept,
+                &kept_generation,
+                Some(3548),
+                Some(&now(&kept_generation, true, Some(3548))),
+                &kept
+            )),
+            "exited"
+        );
+        assert!(
+            gone(recovery_refusal(
+                &kept,
+                &kept_generation,
+                Some(3548),
+                Some(&now(&kept_generation, false, Some(4000))),
+                &kept
+            )),
+            "another pid"
+        );
+        assert!(
+            gone(recovery_refusal(
+                &kept,
+                &kept_generation,
+                None,
+                Some(&same),
+                &kept
+            )),
+            "an unknown kept pid proves nothing"
+        );
         // Another launch for the SAME live engine is refused but never destroys the kept launch.
-        assert_eq!(recovery_refusal(&kept, &kept_generation, Some(3548), Some(&same), &contract("qwen", "32768")), Some(Refusal::OtherLaunch), "another window");
-        assert_eq!(recovery_refusal(&kept, &kept_generation, Some(3548), Some(&same), &contract("llama", "16384")), Some(Refusal::OtherLaunch), "another model");
+        assert_eq!(
+            recovery_refusal(
+                &kept,
+                &kept_generation,
+                Some(3548),
+                Some(&same),
+                &contract("qwen", "32768")
+            ),
+            Some(Refusal::OtherLaunch),
+            "another window"
+        );
+        assert_eq!(
+            recovery_refusal(
+                &kept,
+                &kept_generation,
+                Some(3548),
+                Some(&same),
+                &contract("llama", "16384")
+            ),
+            Some(Refusal::OtherLaunch),
+            "another model"
+        );
     }
 
     /// A fake engine whose `/health` answers 503 "loading" until `ready` is set, then 200; with
     /// an empty `/slots`, a decode that counts, `/props` with its window and slots, and its model.
-    async fn fake_engine(ready: Arc<std::sync::atomic::AtomicBool>, props_open: Arc<std::sync::atomic::AtomicBool>) -> String {
+    async fn fake_engine(
+        ready: Arc<std::sync::atomic::AtomicBool>,
+        props_open: Arc<std::sync::atomic::AtomicBool>,
+    ) -> String {
         let app = axum::Router::new()
             .route("/health", axum::routing::get(move || {
                 let ready = Arc::clone(&ready);
@@ -358,7 +481,9 @@ mod tests {
                     "choices": [{ "message": { "content": "1, 2, 3, 4, 5, 6, 7, 8, 9, 10" } }]
                 }))
             }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind the fake engine");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind the fake engine");
         let addr = listener.local_addr().expect("its address");
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -377,7 +502,10 @@ mod tests {
             target,
             engine_program: "llama-server".into(),
             endpoint: root.to_string(),
-            invocation: crate::inference::lane_args::LaneInvocation { args: vec!["-c".into(), ctx.into()], ..Default::default() },
+            invocation: crate::inference::lane_args::LaneInvocation {
+                args: vec!["-c".into(), ctx.into()],
+                ..Default::default()
+            },
             engine_install: None,
             gguf: dir.join("late.gguf"),
             slot_save_dir: dir.join("pages"),
@@ -408,9 +536,13 @@ mod tests {
 
     /// A live stand-in engine process, kept alive by its open stdin.
     fn stand_in_engine(test: &str) -> (tokio::process::Child, tokio::process::ChildStdin) {
-        let mut command = tokio::process::Command::new(std::env::current_exe().expect("the test binary"));
+        let mut command =
+            tokio::process::Command::new(std::env::current_exe().expect("the test binary"));
         command
-            .args(["--exact", &format!("inference::llama_server::late_ready::tests::{test}")])
+            .args([
+                "--exact",
+                &format!("inference::llama_server::late_ready::tests::{test}"),
+            ])
             .env(STAND_IN, "1")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
@@ -430,14 +562,21 @@ mod tests {
         kept: Arc<PreparedLocalLaunch>,
         test: &str,
         evidence: Option<&'static ServedEvidence>,
-    ) -> (LlamaServerProcess, crate::inference::slots::EngineGeneration, Option<u32>, tokio::process::ChildStdin) {
+    ) -> (
+        LlamaServerProcess,
+        crate::inference::slots::EngineGeneration,
+        Option<u32>,
+        tokio::process::ChildStdin,
+    ) {
         let mut process = LlamaServerProcess::with_root(root.to_string());
         process.served_evidence = evidence;
         let (child, held) = stand_in_engine(test);
         let pid = child.id();
         let endpoint = crate::inference::slots::directory().endpoint(root);
         let transition = endpoint.transition().await;
-        let generation = transition.start_generation().expect("the engine's generation");
+        let generation = transition
+            .start_generation()
+            .expect("the engine's generation");
         process.install_child(child, generation.clone(), None, None);
         let evidence = process.publish_launched_evidence(&kept.engine_program, pid);
         drop(transition);
@@ -450,7 +589,10 @@ mod tests {
             restoring: false,
             evidence,
         };
-        Kept::new(&process, tail).settle(&LlamaServerError::NotReady(Duration::from_secs(90), "load progress quiet".into()));
+        Kept::new(&process, tail).settle(&LlamaServerError::NotReady(
+            Duration::from_secs(90),
+            "load progress quiet".into(),
+        ));
         (process, generation, pid, held)
     }
 
@@ -466,11 +608,24 @@ mod tests {
     }
 
     fn owned_pid(process: &LlamaServerProcess) -> Option<u32> {
-        process.child.lock().unwrap().as_ref().and_then(|owned| owned.child.id()) // JUSTIFIED: test fixture; poison is a prior test panic
+        process
+            .child
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|owned| owned.child.id()) // JUSTIFIED: test fixture; poison is a prior test panic
     }
 
-    async fn ledger_published(root: &str, generation: &crate::inference::slots::EngineGeneration) -> bool {
-        crate::inference::slots::directory().endpoint(root).transition().await.capture_suspension(generation).is_ok()
+    async fn ledger_published(
+        root: &str,
+        generation: &crate::inference::slots::EngineGeneration,
+    ) -> bool {
+        crate::inference::slots::directory()
+            .endpoint(root)
+            .transition()
+            .await
+            .capture_suspension(generation)
+            .is_ok()
     }
 
     // what this catches (card ea6c9aff; Windows engine 3548, 2026-10-27; Codex on #5545): a
@@ -482,23 +637,41 @@ mod tests {
     // generation's ledger published).
     #[tokio::test]
     async fn a_changed_request_leaves_the_late_engine_for_the_launch_that_started_it() {
-        const TEST: &str = "a_changed_request_leaves_the_late_engine_for_the_launch_that_started_it";
+        const TEST: &str =
+            "a_changed_request_leaves_the_late_engine_for_the_launch_that_started_it";
         if serve_as_stand_in() {
             return;
         }
         let dir = tempfile::tempdir().expect("tempdir");
         let root = fake_engine(ready(true), ready(true)).await;
-        let (process, generation, pid, _held) = timed_out_launch(&root, prepared(&root, dir.path(), "16384"), TEST, None).await;
-        assert!(!ledger_published(&root, &generation).await, "before: the generation has no ledger (the Windows refusal)");
+        let (process, generation, pid, _held) =
+            timed_out_launch(&root, prepared(&root, dir.path(), "16384"), TEST, None).await;
+        assert!(
+            !ledger_published(&root, &generation).await,
+            "before: the generation has no ledger (the Windows refusal)"
+        );
 
-        let changed = process.launch_prepared(prepared(&root, dir.path(), "32768"), &|| true, None, None).await;
+        let changed = process
+            .launch_prepared(prepared(&root, dir.path(), "32768"), &|| true, None, None)
+            .await;
         assert!(changed.is_err(), "a different launch is not a finish");
-        assert!(!ledger_published(&root, &generation).await, "not published for a changed request");
-        assert!(process.loading.lock().is_some(), "and the launch stays kept for the one it was started for");
+        assert!(
+            !ledger_published(&root, &generation).await,
+            "not published for a changed request"
+        );
+        assert!(
+            process.loading.lock().is_some(),
+            "and the launch stays kept for the one it was started for"
+        );
         assert_eq!(owned_pid(&process), pid, "the engine is not killed either");
 
-        process.finish_pending_readiness(&|| true).await.expect("reconciliation publishes the retained engine independently of the changed request");
-        assert!(ledger_published(&root, &generation).await, "after: the SAME generation's ledger is published");
+        process.finish_pending_readiness(&|| true).await.expect(
+            "reconciliation publishes the retained engine independently of the changed request",
+        );
+        assert!(
+            ledger_published(&root, &generation).await,
+            "after: the SAME generation's ledger is published"
+        );
         assert_eq!(owned_pid(&process), pid, "finished, not replaced");
         release(process).await;
     }
@@ -516,7 +689,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let engine_ready = ready(false);
         let root = fake_engine(Arc::clone(&engine_ready), ready(true)).await;
-        let (process, generation, pid, _held) = timed_out_launch(&root, prepared(&root, dir.path(), "16384"), TEST, None).await;
+        let (process, generation, pid, _held) =
+            timed_out_launch(&root, prepared(&root, dir.path(), "16384"), TEST, None).await;
         let process = Arc::new(process);
 
         let waiting = tokio::spawn({
@@ -524,14 +698,26 @@ mod tests {
             async move { process.launch_prepared(launch, &|| true, None, None).await }
         });
         tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(process.loading.lock().is_none(), "the recovering launch holds the kept launch while it waits");
+        assert!(
+            process.loading.lock().is_none(),
+            "the recovering launch holds the kept launch while it waits"
+        );
         waiting.abort();
         assert!(waiting.await.is_err_and(|e| e.is_cancelled()));
-        assert!(process.loading.lock().is_some(), "the cancelled wait put the launch back");
+        assert!(
+            process.loading.lock().is_some(),
+            "the cancelled wait put the launch back"
+        );
 
         engine_ready.store(true, std::sync::atomic::Ordering::SeqCst);
-        process.launch_prepared(prepared(&root, dir.path(), "16384"), &|| true, None, None).await.expect("the next launch finishes the same engine");
-        assert!(ledger_published(&root, &generation).await, "the same generation's ledger is published");
+        process
+            .launch_prepared(prepared(&root, dir.path(), "16384"), &|| true, None, None)
+            .await
+            .expect("the next launch finishes the same engine");
+        assert!(
+            ledger_published(&root, &generation).await,
+            "the same generation's ledger is published"
+        );
         assert_eq!(owned_pid(&process), pid);
         if let Ok(process) = Arc::try_unwrap(process) {
             release(process).await;
@@ -550,8 +736,20 @@ mod tests {
         target.placement = LanePlacement::Cpu;
         let gate = crate::inference::serving_lifecycle::LifecycleGate::unowned(true);
         let operation = gate.try_operation().expect("test: a fresh gate is free");
-        let outcome = ensure_model_serving_if_current(&fresh, &target, false, crate::inference::llama_server::Reconciling { current: &|| true, operation: &operation }).await;
-        assert!(matches!(outcome, EnsureOutcome::AlreadyServing), "a healthy engine is adopted, not replaced: {outcome:?}");
+        let outcome = ensure_model_serving_if_current(
+            &fresh,
+            &target,
+            false,
+            crate::inference::llama_server::Reconciling {
+                current: &|| true,
+                operation: &operation,
+            },
+        )
+        .await;
+        assert!(
+            matches!(outcome, EnsureOutcome::AlreadyServing),
+            "a healthy engine is adopted, not replaced: {outcome:?}"
+        );
         assert!(!fresh.owns_child(), "the restarted core spawned nothing");
     }
 
@@ -568,7 +766,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let props_open = ready(false);
         let root = fake_engine(ready(true), Arc::clone(&props_open)).await;
-        let (process, generation, pid, _held) = timed_out_launch(&root, prepared(&root, dir.path(), "16384"), TEST, None).await;
+        let (process, generation, pid, _held) =
+            timed_out_launch(&root, prepared(&root, dir.path(), "16384"), TEST, None).await;
         let process = Arc::new(process);
 
         let publishing = tokio::spawn({
@@ -576,15 +775,30 @@ mod tests {
             async move { process.launch_prepared(launch, &|| true, None, None).await }
         });
         tokio::time::sleep(Duration::from_millis(800)).await;
-        assert!(!publishing.is_finished(), "publication is held at the /props read");
+        assert!(
+            !publishing.is_finished(),
+            "publication is held at the /props read"
+        );
         publishing.abort();
         assert!(publishing.await.is_err_and(|e| e.is_cancelled()));
-        assert!(process.loading.lock().is_some(), "the cancelled publication put the launch back");
-        assert!(!ledger_published(&root, &generation).await, "nothing was committed");
+        assert!(
+            process.loading.lock().is_some(),
+            "the cancelled publication put the launch back"
+        );
+        assert!(
+            !ledger_published(&root, &generation).await,
+            "nothing was committed"
+        );
 
         props_open.store(true, std::sync::atomic::Ordering::SeqCst);
-        process.launch_prepared(prepared(&root, dir.path(), "16384"), &|| true, None, None).await.expect("the original retry finishes the same engine");
-        assert!(ledger_published(&root, &generation).await, "the same generation's ledger is published");
+        process
+            .launch_prepared(prepared(&root, dir.path(), "16384"), &|| true, None, None)
+            .await
+            .expect("the original retry finishes the same engine");
+        assert!(
+            ledger_published(&root, &generation).await,
+            "the same generation's ledger is published"
+        );
         assert_eq!(owned_pid(&process), pid);
         if let Ok(process) = Arc::try_unwrap(process) {
             release(process).await;
@@ -596,9 +810,17 @@ mod tests {
     /// owned slot), so its evidence takes none: the two capabilities differ.
     fn incumbent_evidence() -> &'static ServedEvidence {
         let cell: &'static ServedEvidence = Box::leak(Box::new(ServedEvidence::default()));
-        let incumbent = crate::inference::engine_residency::EngineIncarnation { pid: 100, started_s: 1_700_000_000, port: 1 };
-        cell.lock().observe(Some(incumbent), Ok(Some(&pinned_build())));
-        assert!(evidence_takes_tail_tools(cell), "the incumbent takes tail_tools");
+        let incumbent = crate::inference::engine_residency::EngineIncarnation {
+            pid: 100,
+            started_s: 1_700_000_000,
+            port: 1,
+        };
+        cell.lock()
+            .observe(Some(incumbent), Ok(Some(&pinned_build())));
+        assert!(
+            evidence_takes_tail_tools(cell),
+            "the incumbent takes tail_tools"
+        );
         cell
     }
 
@@ -606,21 +828,43 @@ mod tests {
     async fn a_refused_engine_keeps_its_identity_and_diagnostic_without_another_wait() {
         use crate::inference::child_log::LineWatch;
         use crate::inference::debug_build_watch::DebugBuildWatch;
-        const TEST: &str = "a_refused_engine_keeps_its_identity_and_diagnostic_without_another_wait";
+        const TEST: &str =
+            "a_refused_engine_keeps_its_identity_and_diagnostic_without_another_wait";
         if serve_as_stand_in() {
             return;
         }
         let dir = tempfile::tempdir().expect("tempdir");
         let health = ready(true);
         let root = fake_engine(Arc::clone(&health), ready(true)).await;
-        let (process, generation, pid, _held) = timed_out_launch(&root, prepared(&root, dir.path(), "16384"), TEST, None).await;
-        let flag = process.loading.lock().as_ref().expect("retained launch").tail.debug_flag.clone();
+        let (process, generation, pid, _held) =
+            timed_out_launch(&root, prepared(&root, dir.path(), "16384"), TEST, None).await;
+        let flag = process
+            .loading
+            .lock()
+            .as_ref()
+            .expect("retained launch")
+            .tail
+            .debug_flag
+            .clone();
         DebugBuildWatch::new(flag).observe("warning: DEBUG BUILD (asserts enabled)");
-        let err = process.finish_pending_readiness(&|| true).await.expect_err("debug build refused");
-        assert!(matches!(err, LlamaServerError::ReadinessRefused(super::super::control::ReadinessRefusal::DebugBuild { .. })));
+        let err = process
+            .finish_pending_readiness(&|| true)
+            .await
+            .expect_err("debug build refused");
+        assert!(matches!(
+            err,
+            LlamaServerError::ReadinessRefused(
+                super::super::control::ReadinessRefusal::DebugBuild { .. }
+            )
+        ));
         health.store(false, std::sync::atomic::Ordering::SeqCst);
-        let repeated = tokio::time::timeout(Duration::from_secs(2), process.finish_pending_readiness(&|| true))
-            .await.expect("a terminal refusal does not wait for health").expect_err("still refused");
+        let repeated = tokio::time::timeout(
+            Duration::from_secs(2),
+            process.finish_pending_readiness(&|| true),
+        )
+        .await
+        .expect("a terminal refusal does not wait for health")
+        .expect_err("still refused");
         assert_eq!(repeated.to_string(), err.to_string());
         assert_eq!(owned_pid(&process), pid);
         assert!(!ledger_published(&root, &generation).await);
@@ -638,9 +882,17 @@ mod tests {
         let mut process = LlamaServerProcess::with_root(root.to_string());
         process.served_evidence = Some(cell);
 
-        let refused = process.launch_prepared(prepared(root, dir.path(), "16384"), &|| false, None, None).await;
-        assert!(matches!(refused, Err(LlamaServerError::Superseded)), "the admission refuses: {refused:?}");
-        assert!(evidence_takes_tail_tools(cell), "the incumbent's evidence stands, not the candidate's");
+        let refused = process
+            .launch_prepared(prepared(root, dir.path(), "16384"), &|| false, None, None)
+            .await;
+        assert!(
+            matches!(refused, Err(LlamaServerError::Superseded)),
+            "the admission refuses: {refused:?}"
+        );
+        assert!(
+            evidence_takes_tail_tools(cell),
+            "the incumbent's evidence stands, not the candidate's"
+        );
         assert!(!process.owns_child(), "nothing was spawned");
     }
 
@@ -656,13 +908,28 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = fake_engine(ready(true), ready(true)).await;
         let cell = incumbent_evidence();
-        let (process, generation, pid, _held) = timed_out_launch(&root, prepared(&root, dir.path(), "16384"), TEST, Some(cell)).await;
-        assert!(!evidence_takes_tail_tools(cell), "the spawned candidate's evidence is published while it loads");
+        let (process, generation, pid, _held) = timed_out_launch(
+            &root,
+            prepared(&root, dir.path(), "16384"),
+            TEST,
+            Some(cell),
+        )
+        .await;
+        assert!(
+            !evidence_takes_tail_tools(cell),
+            "the spawned candidate's evidence is published while it loads"
+        );
 
-        process.launch_prepared(prepared(&root, dir.path(), "16384"), &|| true, None, None).await.expect("the launch publishes the engine");
+        process
+            .launch_prepared(prepared(&root, dir.path(), "16384"), &|| true, None, None)
+            .await
+            .expect("the launch publishes the engine");
         assert!(ledger_published(&root, &generation).await, "published");
         assert_eq!(owned_pid(&process), pid);
-        assert!(!evidence_takes_tail_tools(cell), "the published candidate's evidence stands");
+        assert!(
+            !evidence_takes_tail_tools(cell),
+            "the published candidate's evidence stands"
+        );
         release(process).await;
     }
 
@@ -679,16 +946,42 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = fake_engine(ready(false), ready(true)).await;
         let cell = incumbent_evidence();
-        let (process, _generation, _pid, _held) = timed_out_launch(&root, prepared(&root, dir.path(), "16384"), TEST, Some(cell)).await;
-        assert!(!evidence_takes_tail_tools(cell), "the spawned candidate's evidence is published");
+        let (process, _generation, _pid, _held) = timed_out_launch(
+            &root,
+            prepared(&root, dir.path(), "16384"),
+            TEST,
+            Some(cell),
+        )
+        .await;
+        assert!(
+            !evidence_takes_tail_tools(cell),
+            "the spawned candidate's evidence is published"
+        );
 
-        let tail = process.loading.lock().take().map(|kept| kept.tail).expect("the kept launch");
-        Kept::new(&process, tail).settle(&LlamaServerError::Spawn("the engine exited while loading".into()));
-        assert!(process.loading.lock().is_none(), "a launch that did not end slow is discarded");
+        let tail = process
+            .loading
+            .lock()
+            .take()
+            .map(|kept| kept.tail)
+            .expect("the kept launch");
+        Kept::new(&process, tail).settle(&LlamaServerError::Spawn(
+            "the engine exited while loading".into(),
+        ));
+        assert!(
+            process.loading.lock().is_none(),
+            "a launch that did not end slow is discarded"
+        );
         // The transition retired the incumbent before publication: a discarded candidate leaves no
         // evidence, never the dead incumbent's capability (Codex on 2b37cbfab).
-        assert_eq!(*cell.lock(), ServedEngine::default(), "a discarded candidate leaves no evidence");
-        assert!(!evidence_takes_tail_tools(cell), "and no retired engine's capability");
+        assert_eq!(
+            *cell.lock(),
+            ServedEngine::default(),
+            "a discarded candidate leaves no evidence"
+        );
+        assert!(
+            !evidence_takes_tail_tools(cell),
+            "and no retired engine's capability"
+        );
         release(process).await;
     }
 }

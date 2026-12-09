@@ -8,7 +8,10 @@ fn all_full(claims: &[Claim]) -> Vec<usize> {
 }
 
 fn rendered(view: &View<String>) -> String {
-    view.render().map(String::as_str).collect::<Vec<_>>().join("\n")
+    view.render()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 // what this catches: the M5 on 10-21, where only 4-8% of each request matched the one
@@ -21,13 +24,21 @@ fn every_act_of_an_epoch_only_appends() -> Result<(), GrantMismatch> {
     board.push("card", "card 1b232595 claimed");
     let mut actions = Fake::new("actions", 5);
     let mut notices = Fake::new("notices", 2);
-    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&board, &actions, &notices], all_full)?;
+    let (mut view, _) = View::start(
+        &crate::cost::Chars,
+        vec!["identity".into()],
+        &[&board, &actions, &notices],
+        all_full,
+    )?;
     for act in 1..=6 {
         let before = rendered(&view);
         actions.push(&format!("#{act}"), &format!("code/read result {act}"));
         notices.push(&format!("n{act}"), &format!("notice {act}"));
         view.advance(&[&board, &actions, &notices]);
-        assert!(rendered(&view).starts_with(&before), "act {act} rewrote the prefix");
+        assert!(
+            rendered(&view).starts_with(&before),
+            "act {act} rewrote the prefix"
+        );
     }
     Ok(())
 }
@@ -43,15 +54,29 @@ fn a_live_claim_holds_what_its_epoch_already_renders() -> Result<(), GrantMismat
     let mut views = Fake::new("open-views", 4);
     views.push("a.rs", &"a".repeat(5_000));
     let (mut view, _) = View::start(&crate::cost::Chars, vec![], &[&views], all_full)?;
-    assert_eq!(view.claims(&crate::cost::Chars, &[&views])[0].held, 0, "an epoch the engine has not received holds nothing");
+    assert_eq!(
+        view.claims(&crate::cost::Chars, &[&views])[0].held,
+        0,
+        "an epoch the engine has not received holds nothing"
+    );
     views.push("a.rs", "a.rs lines 1-40");
     view.advance(&[&views]);
     view.sent();
     let rendered: usize = view.render().map(|block| block.chars()).sum();
     let live = view.claims(&crate::cost::Chars, &[&views]);
-    assert_eq!(live[0].held, rendered, "the epoch's whole rendering of the source, both versions");
-    assert!(live[0].held > live[0].full, "held counts the superseded version no want counts");
-    assert_eq!(claims(&crate::cost::Chars, &[&views])[0].held, 0, "a start recomputes: it holds nothing");
+    assert_eq!(
+        live[0].held, rendered,
+        "the epoch's whole rendering of the source, both versions"
+    );
+    assert!(
+        live[0].held > live[0].full,
+        "held counts the superseded version no want counts"
+    );
+    assert_eq!(
+        claims(&crate::cost::Chars, &[&views])[0].held,
+        0,
+        "a start recomputes: it holds nothing"
+    );
     Ok(())
 }
 
@@ -65,8 +90,19 @@ fn an_act_appends_only_the_items_that_changed() -> Result<(), GrantMismatch> {
     let (mut view, _) = View::start(&crate::cost::Chars, vec![], &[&views], all_full)?;
     views.push("b.rs", "b.rs lines 1-40");
     let advance = view.advance(&[&views]);
-    assert_eq!(advance, Advance { items: 1, chars: "b.rs lines 1-40".len(), repeats: 0 });
-    assert_eq!(view.advance(&[&views]), Advance::default(), "nothing changed, nothing appended");
+    assert_eq!(
+        advance,
+        Advance {
+            items: 1,
+            chars: "b.rs lines 1-40".len(),
+            repeats: 0
+        }
+    );
+    assert_eq!(
+        view.advance(&[&views]),
+        Advance::default(),
+        "nothing changed, nothing appended"
+    );
     Ok(())
 }
 
@@ -85,11 +121,18 @@ fn an_advance_names_each_source_that_appended() -> Result<(), GrantMismatch> {
     view.advance(&[&views, &actions]);
     assert_eq!(
         view.last_advance_by_source(),
-        &[SourceAdvance { source: "actions".into(), items: 2, chars: "second".len() + "third".len() }],
+        &[SourceAdvance {
+            source: "actions".into(),
+            items: 2,
+            chars: "second".len() + "third".len()
+        }],
         "only the source that appended, with its own counts"
     );
     view.advance(&[&views, &actions]);
-    assert!(view.last_advance_by_source().is_empty(), "nothing appended, nothing named");
+    assert!(
+        view.last_advance_by_source().is_empty(),
+        "nothing appended, nothing named"
+    );
     Ok(())
 }
 
@@ -100,13 +143,26 @@ fn an_advance_names_each_source_that_appended() -> Result<(), GrantMismatch> {
 fn a_collapsed_item_stays_collapsed_and_a_new_one_arrives_in_full() -> Result<(), GrantMismatch> {
     let mut actions = Fake::new("actions", 1);
     actions.push("#1", &"x".repeat(9_000));
-    let (mut view, start) = View::start(&crate::cost::Chars, vec![], &[&actions], |claims| vec![0; claims.len()])?;
+    let (mut view, start) = View::start(&crate::cost::Chars, vec![], &[&actions], |claims| {
+        vec![0; claims.len()]
+    })?;
     assert_eq!(start.collapsed, 1);
     let at_start = view.chars();
     actions.push("#2", "short");
     let advance = view.advance(&[&actions]);
-    assert_eq!(advance, Advance { items: 1, chars: "short".len(), repeats: 0 }, "only the new result, in full");
-    assert!(view.chars() - at_start < 100, "the old result did not come back in full");
+    assert_eq!(
+        advance,
+        Advance {
+            items: 1,
+            chars: "short".len(),
+            repeats: 0
+        },
+        "only the new result, in full"
+    );
+    assert!(
+        view.chars() - at_start < 100,
+        "the old result did not come back in full"
+    );
     Ok(())
 }
 
@@ -126,9 +182,17 @@ fn a_collapsed_view_says_what_it_holds_at_full_detail() -> Result<(), GrantMisma
     let (view, start) = View::start(&crate::cost::Chars, vec![], &[&actions], |_| vec![grant])?;
     assert_eq!(start.collapsed, 1);
     let whole: usize = actions.items().iter().map(|item| item.full.len()).sum();
-    assert_eq!(view.chars() + view.collapsed_growth(&crate::cost::Chars, &[&actions]), whole, "the render plus its collapses is every item whole");
+    assert_eq!(
+        view.chars() + view.collapsed_growth(&crate::cost::Chars, &[&actions]),
+        whole,
+        "the render plus its collapses is every item whole"
+    );
     let (roomy, _) = View::start(&crate::cost::Chars, vec![], &[&actions], all_full)?;
-    assert_eq!(roomy.collapsed_growth(&crate::cost::Chars, &[&actions]), 0, "nothing collapsed adds nothing");
+    assert_eq!(
+        roomy.collapsed_growth(&crate::cost::Chars, &[&actions]),
+        0,
+        "nothing collapsed adds nothing"
+    );
     Ok(())
 }
 
@@ -145,7 +209,10 @@ fn a_grant_keeps_the_newest_items_in_full() -> Result<(), GrantMismatch> {
     let grant = floor + 2 * (1_000 - pointer(&actions.items()[0]));
     let (view, start) = View::start(&crate::cost::Chars, vec![], &[&actions], |_| vec![grant])?;
     assert_eq!(start.collapsed, 1);
-    assert!(rendered(&view).starts_with("[#1:"), "the oldest collapsed, the newest two whole");
+    assert!(
+        rendered(&view).starts_with("[#1:"),
+        "the oldest collapsed, the newest two whole"
+    );
     assert!(view.chars() <= grant);
     Ok(())
 }
@@ -157,7 +224,13 @@ fn a_grant_for_the_wrong_number_of_sources_is_refused() {
     let a = Fake::new("a", 1);
     let b = Fake::new("b", 1);
     let refused = View::start(&crate::cost::Chars, vec![], &[&a, &b], |_| vec![usize::MAX]).err();
-    assert_eq!(refused, Some(GrantMismatch { claims: 2, grants: 1 }));
+    assert_eq!(
+        refused,
+        Some(GrantMismatch {
+            claims: 2,
+            grants: 1
+        })
+    );
 }
 
 // what this catches: a turnover that keeps an item the source no longer offers, or one
@@ -166,14 +239,27 @@ fn a_grant_for_the_wrong_number_of_sources_is_refused() {
 fn turnover_renders_only_what_the_sources_offer_now() -> Result<(), GrantMismatch> {
     let mut views = Fake::new("open-views", 4);
     views.push("a.rs", "a.rs contents");
-    let (mut view, _) = View::start(&crate::cost::Chars, vec!["head".into()], &[&views], all_full)?;
+    let (mut view, _) = View::start(
+        &crate::cost::Chars,
+        vec!["head".into()],
+        &[&views],
+        all_full,
+    )?;
     views.items.clear();
     views.retired.push(("a.rs".into(), "[closed a.rs]".into()));
     view.advance(&[&views]);
-    assert!(rendered(&view).ends_with("[closed a.rs]"), "the close is appended, not a rewrite");
+    assert!(
+        rendered(&view).ends_with("[closed a.rs]"),
+        "the close is appended, not a rewrite"
+    );
     views.retired.clear();
     views.push("b.rs", "b.rs contents");
-    let start = view.turn_over(&crate::cost::Chars, vec!["head".into()], &[&views], all_full)?;
+    let start = view.turn_over(
+        &crate::cost::Chars,
+        vec!["head".into()],
+        &[&views],
+        all_full,
+    )?;
     assert_eq!(start.epoch, 2);
     assert_eq!(rendered(&view), "head\nb.rs contents");
     assert_eq!(view.superseded_chars(), 0);
@@ -209,7 +295,10 @@ fn an_item_without_a_pointer_leaves_the_view_when_collapsed() -> Result<(), Gran
             1
         }
         fn items(&self) -> Vec<Item<String>> {
-            self.0.iter().map(|t| item(*t, (*t).to_owned(), None, None)).collect()
+            self.0
+                .iter()
+                .map(|t| item(*t, (*t).to_owned(), None, None))
+                .collect()
         }
 
         fn fold(&self, _folded: &[Item<String>]) -> Option<String> {
@@ -217,11 +306,17 @@ fn an_item_without_a_pointer_leaves_the_view_when_collapsed() -> Result<(), Gran
         }
     }
     let mut turns = Turns(vec!["one", "two", "three"]);
-    let (mut view, start) = View::start(&crate::cost::Chars, vec![], &[&turns], |_| vec!["three".len()])?;
+    let (mut view, start) = View::start(&crate::cost::Chars, vec![], &[&turns], |_| {
+        vec!["three".len()]
+    })?;
     assert_eq!((start.collapsed, rendered(&view)), (2, "three".to_owned()));
     turns.0.push("four");
     view.advance(&[&turns]);
-    assert_eq!(rendered(&view), "three\nfour", "a new turn arrives whole; the collapsed stay gone");
+    assert_eq!(
+        rendered(&view),
+        "three\nfour",
+        "a new turn arrives whole; the collapsed stay gone"
+    );
     Ok(())
 }
 
@@ -229,11 +324,17 @@ fn an_item_without_a_pointer_leaves_the_view_when_collapsed() -> Result<(), Gran
 // the same bytes (the engine's saved page for it still matches) and keep its epoch's choices:
 // a collapsed item stays collapsed, and the next act only appends.
 #[test]
-fn a_restored_view_renders_the_same_bytes_and_keeps_appending() -> Result<(), Box<dyn std::error::Error>> {
+fn a_restored_view_renders_the_same_bytes_and_keeps_appending(
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut actions = Fake::new("actions", 1);
     actions.push("#1", &"x".repeat(9_000));
     actions.push("#2", "short");
-    let (mut view, _) = View::start(&crate::cost::Chars, vec!["head".into()], &[&actions], |claims| vec![claims[0].floor + 10])?;
+    let (mut view, _) = View::start(
+        &crate::cost::Chars,
+        vec!["head".into()],
+        &[&actions],
+        |claims| vec![claims[0].floor + 10],
+    )?;
     view.advance(&[&actions]);
     let saved = serde_json::to_string(&view)?; // boundary: disk format, the checkpoint a restored view reads back
     let mut restored: View<String> = serde_json::from_str(&saved)?; // boundary: disk format, the checkpoint read back
@@ -241,8 +342,14 @@ fn a_restored_view_renders_the_same_bytes_and_keeps_appending() -> Result<(), Bo
     let before = rendered(&restored);
     actions.push("#3", "next");
     restored.advance(&[&actions]);
-    assert!(rendered(&restored).starts_with(&before), "the next act only appends");
-    assert!(!rendered(&restored).contains(&"x".repeat(9_000)), "a collapsed item stays collapsed");
+    assert!(
+        rendered(&restored).starts_with(&before),
+        "the next act only appends"
+    );
+    assert!(
+        !rendered(&restored).contains(&"x".repeat(9_000)),
+        "a collapsed item stays collapsed"
+    );
     Ok(())
 }
 
@@ -250,19 +357,36 @@ fn a_restored_view_renders_the_same_bytes_and_keeps_appending() -> Result<(), Bo
 // and restarted the epoch (Aiko, the M5, 2026-10-25: 11 turnovers in 43 acts); admitted as its
 // pointer, the prompt before it is unchanged.
 #[test]
-fn an_oversized_arrival_is_admitted_as_its_pointer_and_the_prefix_holds() -> Result<(), GrantMismatch> {
+fn an_oversized_arrival_is_admitted_as_its_pointer_and_the_prefix_holds(
+) -> Result<(), GrantMismatch> {
     let mut results = Fake::new("results", 1);
     results.push("r1", "small result");
-    let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&results as &dyn Source<String>], |c| c.iter().map(|c| c.full).collect())?;
+    let (mut view, _) = View::start(
+        &crate::cost::Chars,
+        Vec::new(),
+        &[&results as &dyn Source<String>],
+        |c| c.iter().map(|c| c.full).collect(),
+    )?;
     let before: Vec<String> = view.render().cloned().collect();
     results.push("r2", &"x".repeat(51_827));
     view.advance(&[&results]);
     let limit = before.iter().map(String::len).sum::<usize>() + 200;
-    assert!(view.readmit(&crate::cost::Chars, &[&results], limit, limit / 2).is_some(), "the unsent act is held");
+    assert!(
+        view.readmit(&crate::cost::Chars, &[&results], limit, limit / 2)
+            .is_some(),
+        "the unsent act is held"
+    );
     let after: Vec<String> = view.render().cloned().collect();
     assert!(after.starts_with(&before), "admission rewrote the prefix");
-    assert!(view.chars() <= limit, "the view exceeds what the act granted: {}", view.chars());
-    assert_eq!(after.last().map(String::as_str), Some("[r2: 51827 chars, reopen by key]"));
+    assert!(
+        view.chars() <= limit,
+        "the view exceeds what the act granted: {}",
+        view.chars()
+    );
+    assert_eq!(
+        after.last().map(String::as_str),
+        Some("[r2: 51827 chars, reopen by key]")
+    );
     Ok(())
 }
 
@@ -279,7 +403,14 @@ impl Source<String> for Leveled {
     fn items(&self) -> Vec<Item<String>> {
         self.0
             .iter()
-            .map(|(key, full, summary)| item(*key, full.clone(), summary.clone(), Some(format!("[{key}]"))))
+            .map(|(key, full, summary)| {
+                item(
+                    *key,
+                    full.clone(),
+                    summary.clone(),
+                    Some(format!("[{key}]")),
+                )
+            })
             .collect()
     }
 
@@ -294,13 +425,31 @@ impl Source<String> for Leveled {
 // 27,696 chars, the median act 83-111 s -> 140 s). The file keeps its outline; nothing older is
 // more detailed than it.
 #[test]
-fn an_item_too_large_to_keep_whole_takes_its_summary_and_caps_the_older_ones() -> Result<(), GrantMismatch> {
+fn an_item_too_large_to_keep_whole_takes_its_summary_and_caps_the_older_ones(
+) -> Result<(), GrantMismatch> {
     let reads = Leveled(vec![
-        ("older", "an older result".to_owned(), Some("older".to_owned())),
-        ("small", "a small result".to_owned(), Some("small".to_owned())),
-        ("file", "x".repeat(51_827), Some("outline of the file".to_owned())),
+        (
+            "older",
+            "an older result".to_owned(),
+            Some("older".to_owned()),
+        ),
+        (
+            "small",
+            "a small result".to_owned(),
+            Some("small".to_owned()),
+        ),
+        (
+            "file",
+            "x".repeat(51_827),
+            Some("outline of the file".to_owned()),
+        ),
     ]);
-    let (view, start) = View::start(&crate::cost::Chars, Vec::new(), &[&reads as &dyn Source<String>], |_| vec![200])?;
+    let (view, start) = View::start(
+        &crate::cost::Chars,
+        Vec::new(),
+        &[&reads as &dyn Source<String>],
+        |_| vec![200],
+    )?;
     let rendered: Vec<String> = view.render().cloned().collect();
     assert_eq!(rendered, ["older", "small", "outline of the file"]);
     assert_eq!((start.collapsed, start.summarized), (0, 3));
@@ -314,18 +463,42 @@ fn an_item_too_large_to_keep_whole_takes_its_summary_and_caps_the_older_ones() -
 fn only_an_oversized_arrival_is_reduced_and_a_small_one_stays_whole() -> Result<(), GrantMismatch> {
     let mut results = Fake::new("results", 1);
     results.push("old", &"o".repeat(900));
-    let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&results as &dyn Source<String>], |c| c.iter().map(|c| c.full).collect())?;
+    let (mut view, _) = View::start(
+        &crate::cost::Chars,
+        Vec::new(),
+        &[&results as &dyn Source<String>],
+        |c| c.iter().map(|c| c.full).collect(),
+    )?;
     results.push("small", &"s".repeat(300));
     view.advance(&[&results]);
     let limit = 1_000;
-    assert!(view.readmit(&crate::cost::Chars, &[&results], limit, limit / 2).is_some());
-    assert_eq!(view.render().last().map(String::len), Some(300), "the small newest read stays whole");
-    assert!(view.chars() > limit, "still over: the caller turns over, shrinking the oldest");
-    let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&results as &dyn Source<String>], |c| c.iter().map(|c| c.full).collect())?;
+    assert!(view
+        .readmit(&crate::cost::Chars, &[&results], limit, limit / 2)
+        .is_some());
+    assert_eq!(
+        view.render().last().map(String::len),
+        Some(300),
+        "the small newest read stays whole"
+    );
+    assert!(
+        view.chars() > limit,
+        "still over: the caller turns over, shrinking the oldest"
+    );
+    let (mut view, _) = View::start(
+        &crate::cost::Chars,
+        Vec::new(),
+        &[&results as &dyn Source<String>],
+        |c| c.iter().map(|c| c.full).collect(),
+    )?;
     results.push("big", &"b".repeat(5_000));
     view.advance(&[&results]);
-    assert!(view.readmit(&crate::cost::Chars, &[&results], 2_000, 1_000).is_some());
-    assert_eq!(view.render().last().map(String::as_str), Some("[big: 5000 chars, reopen by key]"));
+    assert!(view
+        .readmit(&crate::cost::Chars, &[&results], 2_000, 1_000)
+        .is_some());
+    assert_eq!(
+        view.render().last().map(String::as_str),
+        Some("[big: 5000 chars, reopen by key]")
+    );
     Ok(())
 }
 
@@ -335,11 +508,18 @@ fn only_an_oversized_arrival_is_reduced_and_a_small_one_stays_whole() -> Result<
 fn a_sent_act_cannot_be_readmitted() -> Result<(), GrantMismatch> {
     let mut results = Fake::new("results", 1);
     results.push("r1", "one");
-    let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&results as &dyn Source<String>], |c| c.iter().map(|c| c.full).collect())?;
+    let (mut view, _) = View::start(
+        &crate::cost::Chars,
+        Vec::new(),
+        &[&results as &dyn Source<String>],
+        |c| c.iter().map(|c| c.full).collect(),
+    )?;
     results.push("r2", "two");
     view.advance(&[&results]);
     view.sent();
-    assert!(view.readmit(&crate::cost::Chars, &[&results], 0, 0).is_none());
+    assert!(view
+        .readmit(&crate::cost::Chars, &[&results], 0, 0)
+        .is_none());
     Ok(())
 }
 
@@ -347,16 +527,38 @@ fn a_sent_act_cannot_be_readmitted() -> Result<(), GrantMismatch> {
 // under a big read's summary ceiling and collapsing every older item with it, the original
 // re-read loop (Cormac on #5426). Production-shaped: most items carry no summary.
 #[test]
-fn a_short_item_without_a_summary_stays_whole_under_a_summary_ceiling() -> Result<(), GrantMismatch> {
+fn a_short_item_without_a_summary_stays_whole_under_a_summary_ceiling() -> Result<(), GrantMismatch>
+{
     let reads = Leveled(vec![
         ("oldest", "a short old result".to_owned(), None),
-        ("big", "y".repeat(5_000), Some("outline of the big result".to_owned())),
+        (
+            "big",
+            "y".repeat(5_000),
+            Some("outline of the big result".to_owned()),
+        ),
         ("short", "a short result".to_owned(), None),
-        ("file", "x".repeat(51_827), Some("outline of the file".to_owned())),
+        (
+            "file",
+            "x".repeat(51_827),
+            Some("outline of the file".to_owned()),
+        ),
     ]);
-    let (view, start) = View::start(&crate::cost::Chars, Vec::new(), &[&reads as &dyn Source<String>], |_| vec![300])?;
+    let (view, start) = View::start(
+        &crate::cost::Chars,
+        Vec::new(),
+        &[&reads as &dyn Source<String>],
+        |_| vec![300],
+    )?;
     let rendered: Vec<String> = view.render().cloned().collect();
-    assert_eq!(rendered, ["a short old result", "outline of the big result", "a short result", "outline of the file"]);
+    assert_eq!(
+        rendered,
+        [
+            "a short old result",
+            "outline of the big result",
+            "a short result",
+            "outline of the file"
+        ]
+    );
     assert_eq!((start.collapsed, start.summarized), (0, 2));
     Ok(())
 }
@@ -371,14 +573,18 @@ fn renders_is_true_only_for_what_her_view_shows() -> Result<(), GrantMismatch> {
     actions.push("#2", "short");
     let pointer = |item: &Item<String>| item.pointer.as_ref().map_or(0, String::len);
     let floor: usize = actions.items().iter().map(pointer).sum();
-    let (view, _) = View::start(&crate::cost::Chars, vec![], &[&actions], |_| vec![floor + 10])?;
-    assert!(!view.renders("actions", "#1"), "collapsed to its pointer: not read");
+    let (view, _) = View::start(&crate::cost::Chars, vec![], &[&actions], |_| {
+        vec![floor + 10]
+    })?;
+    assert!(
+        !view.renders("actions", "#1"),
+        "collapsed to its pointer: not read"
+    );
     assert!(view.renders("actions", "#2"), "whole: read");
     assert!(!view.renders("actions", "#3"), "never held");
     assert!(!view.renders("conversation", "#2"), "another source's key");
     Ok(())
 }
-
 
 // what this catches: a squeezed start keeping her collapsed for the rest of the epoch. The view
 // only appends, so items a tight start collapsed stayed handles while the window had room (Aiko,
@@ -394,12 +600,27 @@ fn a_start_with_room_restores_what_a_squeezed_start_collapsed() -> Result<(), Gr
     let floor: usize = actions.items().iter().map(pointer).sum();
     let squeezed = floor + 10;
     let (view, _) = View::start(&crate::cost::Chars, vec![], &[&actions], |_| vec![squeezed])?;
-    assert!(!view.renders("actions", "#1"), "the squeezed start collapsed the big item");
-    assert!(view.start_would_restore(&crate::cost::Chars, &[&actions], all_full)?, "room for it: a start gives it back");
-    assert!(!view.start_would_restore(&crate::cost::Chars, &[&actions], |_| vec![squeezed])?, "the same grants: nothing to restore");
+    assert!(
+        !view.renders("actions", "#1"),
+        "the squeezed start collapsed the big item"
+    );
+    assert!(
+        view.start_would_restore(&crate::cost::Chars, &[&actions], all_full)?,
+        "room for it: a start gives it back"
+    );
+    assert!(
+        !view.start_would_restore(&crate::cost::Chars, &[&actions], |_| vec![squeezed])?,
+        "the same grants: nothing to restore"
+    );
     // what this catches: an allocator answering for the wrong number of sources read as "nothing
     // to restore" (Codex on #5564). It is the start's own typed refusal.
-    assert_eq!(view.start_would_restore(&crate::cost::Chars, &[&actions], |_| vec![]), Err(GrantMismatch { claims: 1, grants: 0 }));
+    assert_eq!(
+        view.start_would_restore(&crate::cost::Chars, &[&actions], |_| vec![]),
+        Err(GrantMismatch {
+            claims: 1,
+            grants: 0
+        })
+    );
     Ok(())
 }
 
@@ -419,10 +640,19 @@ impl Source<String> for Spilled {
     fn items(&self) -> Vec<Item<String>> {
         let pointer = "[result #3341: saved, reopen by its handle]".to_owned();
         vec![
-            item("3340", "an older result".to_owned(), None, Some("[result #3340]".to_owned())),
+            item(
+                "3340",
+                "an older result".to_owned(),
+                None,
+                Some("[result #3340]".to_owned()),
+            ),
             {
                 let mut stored = item("3341", pointer.clone(), None, Some(pointer));
-                stored.stored = Some(crate::source::StoredWhole { chars: self.body.chars(), handle: "spill/3341".to_owned(), content: Content::Absent });
+                stored.stored = Some(crate::source::StoredWhole {
+                    chars: self.body.chars(),
+                    handle: "spill/3341".to_owned(),
+                    content: Content::Absent,
+                });
                 stored.content = Content::Absent;
                 stored
             },
@@ -447,12 +677,30 @@ fn an_evicted_body_is_priced_whole_and_rendered_whole_when_granted() -> Result<(
     let body = "line of her newest result\n".repeat(200);
     let spilled = Spilled { body: body.clone() };
     let claims = claims(&crate::cost::Chars, &[&spilled]);
-    assert_eq!(claims[0].newest, body.chars(), "the newest end is her whole result");
-    assert_eq!(claims[0].full, body.chars() + "an older result".to_owned().chars());
+    assert_eq!(
+        claims[0].newest,
+        body.chars(),
+        "the newest end is her whole result"
+    );
+    assert_eq!(
+        claims[0].full,
+        body.chars() + "an older result".to_owned().chars()
+    );
     let (view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&spilled], all_full)?;
-    assert!(rendered(&view).contains(&body), "granted whole, it renders the loaded body");
-    let (tight, _) = View::start(&crate::cost::Chars, Vec::new(), &[&spilled], |claims: &[Claim]| claims.iter().map(|c| c.floor).collect())?;
-    assert!(!rendered(&tight).contains(&body) && rendered(&tight).contains("reopen by its handle"), "granted only its floor, it is its pointer");
+    assert!(
+        rendered(&view).contains(&body),
+        "granted whole, it renders the loaded body"
+    );
+    let (tight, _) = View::start(
+        &crate::cost::Chars,
+        Vec::new(),
+        &[&spilled],
+        |claims: &[Claim]| claims.iter().map(|c| c.floor).collect(),
+    )?;
+    assert!(
+        !rendered(&tight).contains(&body) && rendered(&tight).contains("reopen by its handle"),
+        "granted only its floor, it is its pointer"
+    );
     Ok(())
 }
 
@@ -464,14 +712,21 @@ struct Folding {
 
 impl Folding {
     fn new(count: u64, size: usize) -> Self {
-        Self { items: (1..=count).map(|seq| (seq, "r".repeat(size), None)).collect() }
+        Self {
+            items: (1..=count)
+                .map(|seq| (seq, "r".repeat(size), None))
+                .collect(),
+        }
     }
     fn push(&mut self, size: usize) {
         let seq = self.items.len() as u64 + 1;
         self.items.push((seq, "r".repeat(size), None));
     }
     fn pointers(&self) -> usize {
-        self.items().iter().map(|item| item.pointer.as_ref().map_or(0, String::len)).sum()
+        self.items()
+            .iter()
+            .map(|item| item.pointer.as_ref().map_or(0, String::len))
+            .sum()
     }
 }
 
@@ -491,12 +746,19 @@ impl Source<String> for Folding {
     fn fold(&self, folded: &[Item<String>]) -> Option<String> {
         let first = folded.first()?;
         let last = folded.last()?;
-        Some(format!("[actions #{}-#{}: {} earlier acts folded; reopen one by #n]", first.key, last.key, folded.len()))
+        Some(format!(
+            "[actions #{}-#{}: {} earlier acts folded; reopen one by #n]",
+            first.key,
+            last.key,
+            folded.len()
+        ))
     }
 }
 
 fn fold_blocks(view: &View<String>) -> usize {
-    view.render().filter(|text| text.starts_with("[actions #")).count()
+    view.render()
+        .filter(|text| text.starts_with("[actions #"))
+        .count()
 }
 
 // what this catches: a floor that is the sum of every pointer she ever held (Aris, the M5,
@@ -504,18 +766,36 @@ fn fold_blocks(view: &View<String>) -> usize {
 // A grant far below that sum still shows her newest items whole, and the oldest run is ONE block,
 // rendered where its oldest item stood; the claim's floor is that block, its want every whole.
 #[test]
-fn a_hundred_results_under_a_tight_grant_fold_into_one_block_and_the_newest_stay_whole() -> Result<(), GrantMismatch> {
+fn a_hundred_results_under_a_tight_grant_fold_into_one_block_and_the_newest_stay_whole(
+) -> Result<(), GrantMismatch> {
     let actions = Folding::new(100, 1_000);
     let claim = &claims(&crate::cost::Chars, &[&actions])[0];
-    assert!(claim.floor < 100, "the floor is one block, not {} chars of pointers", actions.pointers());
-    assert_eq!(claim.full, 100 * 1_000, "a folded item still wants its whole");
+    assert!(
+        claim.floor < 100,
+        "the floor is one block, not {} chars of pointers",
+        actions.pointers()
+    );
+    assert_eq!(
+        claim.full,
+        100 * 1_000,
+        "a folded item still wants its whole"
+    );
     let grant = claim.floor + 3 * 1_000;
     assert!(grant < actions.pointers());
-    let (view, start) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![grant])?;
+    let (view, start) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| {
+        vec![grant]
+    })?;
     let shown: Vec<String> = view.render().cloned().collect();
     assert_eq!(fold_blocks(&view), 1);
-    assert!(shown[0].starts_with("[actions #1-#97: 97 earlier acts"), "{}", shown[0]);
-    assert_eq!(&shown[1..], ["r".repeat(1_000), "r".repeat(1_000), "r".repeat(1_000)]);
+    assert!(
+        shown[0].starts_with("[actions #1-#97: 97 earlier acts"),
+        "{}",
+        shown[0]
+    );
+    assert_eq!(
+        &shown[1..],
+        ["r".repeat(1_000), "r".repeat(1_000), "r".repeat(1_000)]
+    );
     assert_eq!((start.folded, start.collapsed), (97, 0));
     assert!(view.chars() <= grant);
     assert!(!view.renders("actions", "1"), "a folded item is not read");
@@ -528,21 +808,51 @@ fn a_hundred_results_under_a_tight_grant_fold_into_one_block_and_the_newest_stay
 // owner lets the run up to it leave, and `release` forgets their ids while the fold block's bytes,
 // and so the prefix, stay where they were.
 #[test]
-fn a_start_names_its_fold_edge_and_a_released_run_leaves_the_view_unmoved() -> Result<(), GrantMismatch> {
+fn a_start_names_its_fold_edge_and_a_released_run_leaves_the_view_unmoved(
+) -> Result<(), GrantMismatch> {
     let mut actions = Folding::new(100, 1_000);
     let grant = claims(&crate::cost::Chars, &[&actions])[0].floor + 3 * 1_000;
-    let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![grant])?;
-    assert_eq!(view.fold_edge("actions"), Some("97"), "the newest folded act is the start's measured edge");
-    assert_eq!(view.fold_edge("thoughts"), None, "a source that folded nothing names no edge");
+    let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| {
+        vec![grant]
+    })?;
+    assert_eq!(
+        view.fold_edge("actions"),
+        Some("97"),
+        "the newest folded act is the start's measured edge"
+    );
+    assert_eq!(
+        view.fold_edge("thoughts"),
+        None,
+        "a source that folded nothing names no edge"
+    );
     let before: Vec<String> = view.render().cloned().collect();
     actions.items.retain(|(seq, _, _)| *seq > 97);
-    view.release("actions", |key| key.parse::<u64>().is_ok_and(|seq| seq <= 97));
+    view.release("actions", |key| {
+        key.parse::<u64>().is_ok_and(|seq| seq <= 97)
+    });
     assert!(view.folded.is_empty(), "no id is held for an act that left");
-    assert!(view.log.iter().all(|entry| entry.covers.is_empty()), "the log's fold block covers nothing it must keep");
-    assert_eq!(view.advance(&[&actions]), Advance::default(), "the released run arrives as nothing");
-    assert_eq!(view.render().cloned().collect::<Vec<_>>(), before, "her view's bytes did not move");
-    view.turn_over(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![grant])?;
-    assert!(view.render().any(|block| block.starts_with("[actions #1-#97")), "the logged fold block still names the range");
+    assert!(
+        view.log.iter().all(|entry| entry.covers.is_empty()),
+        "the log's fold block covers nothing it must keep"
+    );
+    assert_eq!(
+        view.advance(&[&actions]),
+        Advance::default(),
+        "the released run arrives as nothing"
+    );
+    assert_eq!(
+        view.render().cloned().collect::<Vec<_>>(),
+        before,
+        "her view's bytes did not move"
+    );
+    view.turn_over(&crate::cost::Chars, Vec::new(), &[&actions], |_| {
+        vec![grant]
+    })?;
+    assert!(
+        view.render()
+            .any(|block| block.starts_with("[actions #1-#97")),
+        "the logged fold block still names the range"
+    );
     Ok(())
 }
 
@@ -564,9 +874,20 @@ fn no_folded_item_is_newer_than_a_pointer_summary_or_whole_item() -> Result<(), 
     }
     let claim = &claims(&crate::cost::Chars, &[&actions])[0];
     for grant in (claim.floor..=claim.full).step_by(97) {
-        let (view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![grant])?;
-        let ranks: Vec<u8> = actions.items().iter().map(|item| rank(&view.held_level(&key("actions", &item.key))).min(rank(&Level::Summary))).collect();
-        assert!(ranks.windows(2).all(|pair| pair[0] <= pair[1]), "grant {grant}: levels oldest -> newest {ranks:?}");
+        let (view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| {
+            vec![grant]
+        })?;
+        let ranks: Vec<u8> = actions
+            .items()
+            .iter()
+            .map(|item| {
+                rank(&view.held_level(&key("actions", &item.key))).min(rank(&Level::Summary))
+            })
+            .collect();
+        assert!(
+            ranks.windows(2).all(|pair| pair[0] <= pair[1]),
+            "grant {grant}: levels oldest -> newest {ranks:?}"
+        );
         assert!(fold_blocks(&view) <= 1);
     }
     Ok(())
@@ -580,9 +901,15 @@ fn a_source_without_a_fold_floors_at_the_sum_of_its_pointers() -> Result<(), Gra
     for act in 1..=5 {
         actions.push(&format!("#{act}"), &"r".repeat(1_000));
     }
-    let pointers: usize = actions.items().iter().map(|item| item.pointer.as_ref().map_or(0, String::len)).sum();
+    let pointers: usize = actions
+        .items()
+        .iter()
+        .map(|item| item.pointer.as_ref().map_or(0, String::len))
+        .sum();
     assert_eq!(claims(&crate::cost::Chars, &[&actions])[0].floor, pointers);
-    let (view, start) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![pointers])?;
+    let (view, start) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| {
+        vec![pointers]
+    })?;
     assert_eq!((start.collapsed, start.folded), (5, 0));
     assert_eq!(view.chars(), pointers);
     Ok(())
@@ -593,18 +920,39 @@ fn a_source_without_a_fold_floors_at_the_sum_of_its_pointers() -> Result<(), Gra
 // their pointers is not a restore, or every act that affords one more pointer turns the view over
 // and loses the prefix for a line the fold block already covers.
 #[test]
-fn only_a_rise_past_the_pointer_restores_what_a_squeezed_start_folded() -> Result<(), GrantMismatch> {
+fn only_a_rise_past_the_pointer_restores_what_a_squeezed_start_folded() -> Result<(), GrantMismatch>
+{
     let actions = Folding::new(20, 100_000);
     let floor = claims(&crate::cost::Chars, &[&actions])[0].floor;
-    let (mut view, start) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![floor])?;
+    let (mut view, start) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| {
+        vec![floor]
+    })?;
     assert_eq!(start.folded, 20, "a floor grant folds the whole run");
     let pointers = actions.pointers();
-    let (pointed, _) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![pointers])?;
-    assert_eq!(fold_blocks(&pointed), 0, "precondition: the pointer grant raises every item to its pointer");
-    assert!(!view.start_would_restore(&crate::cost::Chars, &[&actions], |_| vec![pointers])?, "pointers only: no turnover");
-    assert!(view.start_would_restore(&crate::cost::Chars, &[&actions], all_full)?, "room for them whole: a start gives them back");
-    let raised = view.turn_over(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![pointers])?;
-    assert_eq!((raised.restored_items, raised.restored_chars), (0, 0), "pointers are not restored content");
+    let (pointed, _) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| {
+        vec![pointers]
+    })?;
+    assert_eq!(
+        fold_blocks(&pointed),
+        0,
+        "precondition: the pointer grant raises every item to its pointer"
+    );
+    assert!(
+        !view.start_would_restore(&crate::cost::Chars, &[&actions], |_| vec![pointers])?,
+        "pointers only: no turnover"
+    );
+    assert!(
+        view.start_would_restore(&crate::cost::Chars, &[&actions], all_full)?,
+        "room for them whole: a start gives them back"
+    );
+    let raised = view.turn_over(&crate::cost::Chars, Vec::new(), &[&actions], |_| {
+        vec![pointers]
+    })?;
+    assert_eq!(
+        (raised.restored_items, raised.restored_chars),
+        (0, 0),
+        "pointers are not restored content"
+    );
     Ok(())
 }
 
@@ -613,18 +961,42 @@ fn only_a_rise_past_the_pointer_restores_what_a_squeezed_start_folded() -> Resul
 // next result (Cormac). One more act appends one result, keeps the floor one block of the same
 // size, and under the same grant is no reason to turn over.
 #[test]
-fn an_act_appends_one_result_and_neither_turns_over_nor_grows_the_floor() -> Result<(), GrantMismatch> {
+fn an_act_appends_one_result_and_neither_turns_over_nor_grows_the_floor(
+) -> Result<(), GrantMismatch> {
     let mut actions = Folding::new(100, 1_000);
     let floor = claims(&crate::cost::Chars, &[&actions])[0].floor;
     let grant = floor + 3 * 1_000;
-    let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![grant])?;
+    let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| {
+        vec![grant]
+    })?;
     let before = rendered(&view);
     actions.push(1_000);
-    assert_eq!(view.advance(&[&actions]), Advance { items: 1, chars: 1_000, repeats: 0 });
-    assert!(rendered(&view).starts_with(&before), "the act rewrote the prefix");
-    assert_eq!(fold_blocks(&view), 1, "the fold block is not re-rendered mid-epoch");
-    assert_eq!(claims(&crate::cost::Chars, &[&actions])[0].floor, floor, "one more act, the same one-block floor");
-    assert!(!view.start_would_restore(&crate::cost::Chars, &[&actions], |_| vec![grant])?, "the same grant restores nothing");
+    assert_eq!(
+        view.advance(&[&actions]),
+        Advance {
+            items: 1,
+            chars: 1_000,
+            repeats: 0
+        }
+    );
+    assert!(
+        rendered(&view).starts_with(&before),
+        "the act rewrote the prefix"
+    );
+    assert_eq!(
+        fold_blocks(&view),
+        1,
+        "the fold block is not re-rendered mid-epoch"
+    );
+    assert_eq!(
+        claims(&crate::cost::Chars, &[&actions])[0].floor,
+        floor,
+        "one more act, the same one-block floor"
+    );
+    assert!(
+        !view.start_would_restore(&crate::cost::Chars, &[&actions], |_| vec![grant])?,
+        "the same grant restores nothing"
+    );
     Ok(())
 }
 
@@ -632,27 +1004,45 @@ fn an_act_appends_one_result_and_neither_turns_over_nor_grows_the_floor() -> Res
 // or in what order (the acknowledgement of a task's end reads exactly this, HER-TASKS; the
 // allocator reads it to learn what a grant bought).
 #[test]
-fn the_receipt_names_each_shown_occurrence_and_its_level_in_prompt_order() -> Result<(), GrantMismatch> {
+fn the_receipt_names_each_shown_occurrence_and_its_level_in_prompt_order(
+) -> Result<(), GrantMismatch> {
     let mut results = Fake::new("results", 1);
     results.push("r1", &"a".repeat(3_000));
     results.push("r2", "two");
-    let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&results as &dyn Source<String>], |_| vec![100])?;
+    let (mut view, _) = View::start(
+        &crate::cost::Chars,
+        Vec::new(),
+        &[&results as &dyn Source<String>],
+        |_| vec![100],
+    )?;
     results.push("r3", "three");
     view.advance(&[&results]);
     let receipt = view.receipt();
     let id = |k: &str| Some(ElementId::of(&[k.as_bytes()]));
     let shown: Vec<_> = receipt.items.iter().map(|r| (r.element, r.level)).collect();
-    assert_eq!(shown[shown.len() - 2..], [(id("r2"), Level::Full), (id("r3"), Level::Full)], "{shown:?}");
+    assert_eq!(
+        shown[shown.len() - 2..],
+        [(id("r2"), Level::Full), (id("r3"), Level::Full)],
+        "{shown:?}"
+    );
     match shown[0] {
         (element, Level::Pointer) => assert_eq!(element, id("r1")),
         (None, Level::Folded) => {}
         other => panic!("the oldest, too large for the grant, is not whole: {other:?}"),
     }
     assert_eq!(receipt.epoch, view.epoch_id());
-    assert_eq!(receipt.items.iter().map(|r| r.chars).sum::<usize>(), view.chars(), "the receipt accounts for every block after the head");
+    assert_eq!(
+        receipt.items.iter().map(|r| r.chars).sum::<usize>(),
+        view.chars(),
+        "the receipt accounts for every block after the head"
+    );
     assert_eq!(view.take_submitted(), None, "nothing was sent yet");
     view.sent();
-    assert_eq!(view.take_submitted(), Some(receipt), "the sent prompt's receipt, taken once");
+    assert_eq!(
+        view.take_submitted(),
+        Some(receipt),
+        "the sent prompt's receipt, taken once"
+    );
     assert_eq!(view.take_submitted(), None);
     Ok(())
 }
@@ -662,32 +1052,76 @@ mod repeats;
 // Atlas 2026-11-06: a large wall append preceded a fitting-view restore. This
 // exercises the real View owner, not the cognition turnover predicate alone.
 #[test]
-fn wall_append_preserves_prefix_until_restore_recovers_collapsed_content() -> Result<(), GrantMismatch> {
+fn wall_append_preserves_prefix_until_restore_recovers_collapsed_content(
+) -> Result<(), GrantMismatch> {
     let mut actions = Fake::new("actions", 1);
     actions.push("old-result", &"x".repeat(9_000));
     let mut wall = Fake::new("room-wall", 2);
     wall.push("wall", "original wall");
     let sources: [&dyn Source<String>; 2] = [&actions, &wall];
-    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &sources, |claims| {
-        claims.iter().map(|claim| if claim.source == "actions" { 100 } else { claim.full }).collect()
-    })?;
+    let (mut view, _) = View::start(
+        &crate::cost::Chars,
+        vec!["identity".into()],
+        &sources,
+        |claims| {
+            claims
+                .iter()
+                .map(|claim| {
+                    if claim.source == "actions" {
+                        100
+                    } else {
+                        claim.full
+                    }
+                })
+                .collect()
+        },
+    )?;
     assert!(!view.renders("actions", "old-result"));
     let before = rendered(&view);
     wall.push("wall", &"w".repeat(35_500));
     let sources: [&dyn Source<String>; 2] = [&actions, &wall];
     view.advance(&sources);
     let appended = rendered(&view);
-    assert!(appended.starts_with(&before), "the wall advance must preserve the held prefix");
+    assert!(
+        appended.starts_with(&before),
+        "the wall advance must preserve the held prefix"
+    );
     assert!(view.start_would_restore(&crate::cost::Chars, &sources, all_full)?);
-    assert_eq!(rendered(&view), appended, "the restore probe cannot mutate the view");
-    let restored = view.turn_over(&crate::cost::Chars, vec!["identity".into()], &sources, all_full)?;
-    assert_eq!(restored.restored_items, 1, "the changed wall is not restored content");
+    assert_eq!(
+        rendered(&view),
+        appended,
+        "the restore probe cannot mutate the view"
+    );
+    let restored = view.turn_over(
+        &crate::cost::Chars,
+        vec!["identity".into()],
+        &sources,
+        all_full,
+    )?;
+    assert_eq!(
+        restored.restored_items, 1,
+        "the changed wall is not restored content"
+    );
     assert_eq!(restored.restored_chars, 9_000);
-    assert!(view.renders("actions", "old-result"), "restore must actually recover the old result");
+    assert!(
+        view.renders("actions", "old-result"),
+        "restore must actually recover the old result"
+    );
     assert!(view.renders("room-wall", "wall"));
-    assert!(!rendered(&view).starts_with(&appended), "restoring content changes the prior prefix");
-    assert!(!view.start_would_restore(&crate::cost::Chars, &sources, all_full)?, "unchanged full grants must not restore twice");
-    let repeated = view.turn_over(&crate::cost::Chars, vec!["identity".into()], &sources, all_full)?;
+    assert!(
+        !rendered(&view).starts_with(&appended),
+        "restoring content changes the prior prefix"
+    );
+    assert!(
+        !view.start_would_restore(&crate::cost::Chars, &sources, all_full)?,
+        "unchanged full grants must not restore twice"
+    );
+    let repeated = view.turn_over(
+        &crate::cost::Chars,
+        vec!["identity".into()],
+        &sources,
+        all_full,
+    )?;
     assert_eq!(repeated.restored_items, 0);
     assert_eq!(repeated.restored_chars, 0);
     Ok(())
@@ -700,13 +1134,24 @@ fn turnover_receipt_counts_promotions_but_not_new_items() -> Result<(), GrantMis
     assert_eq!((start.restored_items, start.restored_chars), (0, 0));
     // Logged as its pointer at the squeezed start, it rises with room for its summary beside the
     // pointer her log keeps (5 + 7 chars).
-    assert!(view.turn_over(&crate::cost::Chars, Vec::new(), &[&reads], |_| vec![7])?.restored_items == 0, "no room beside its log entry");
+    assert!(
+        view.turn_over(&crate::cost::Chars, Vec::new(), &[&reads], |_| vec![7])?
+            .restored_items
+            == 0,
+        "no room beside its log entry"
+    );
     let summary = view.turn_over(&crate::cost::Chars, Vec::new(), &[&reads], |_| vec![12])?;
     assert_eq!((summary.restored_items, summary.restored_chars), (1, 7));
     reads.0.push(("new", "newly arrived".into(), None));
     let before = rendered(&view);
-    assert!(view.turn_over(&crate::cost::Chars, Vec::new(), &[&reads], |_| vec![]).is_err());
-    assert_eq!(rendered(&view), before, "a refused turnover retains the old owner");
+    assert!(view
+        .turn_over(&crate::cost::Chars, Vec::new(), &[&reads], |_| vec![])
+        .is_err());
+    assert_eq!(
+        rendered(&view),
+        before,
+        "a refused turnover retains the old owner"
+    );
     let full = view.turn_over(&crate::cost::Chars, Vec::new(), &[&reads], all_full)?;
     assert_eq!((full.restored_items, full.restored_chars), (1, 1000));
     Ok(())
@@ -716,7 +1161,8 @@ fn turnover_receipt_counts_promotions_but_not_new_items() -> Result<(), GrantMis
 // repeated") that stopped holding stayed in her view as its last word, and when it fired again
 // with the same bytes it read as unchanged at the place it first fired, never at the newest end.
 #[test]
-fn a_state_the_source_no_longer_offers_is_ended_once_and_returns_at_the_newest_end() -> Result<(), GrantMismatch> {
+fn a_state_the_source_no_longer_offers_is_ended_once_and_returns_at_the_newest_end(
+) -> Result<(), GrantMismatch> {
     let mut facts = Fake::states("facts", 5);
     let mut actions = Fake::new("actions", 5);
     facts.push("repetition", "[repetition] the same call twice");
@@ -725,13 +1171,25 @@ fn a_state_the_source_no_longer_offers_is_ended_once_and_returns_at_the_newest_e
     actions.push("#1", "result 1");
     view.advance(&[&facts, &actions]);
     view.advance(&[&facts, &actions]);
-    assert_eq!(rendered(&view).matches("[repetition ended]").count(), 1, "ended once:\n{}", rendered(&view));
+    assert_eq!(
+        rendered(&view).matches("[repetition ended]").count(),
+        1,
+        "ended once:\n{}",
+        rendered(&view)
+    );
     facts.push("repetition", "[repetition] the same call twice");
     view.advance(&[&facts, &actions]);
-    assert!(rendered(&view).ends_with("[repetition] the same call twice"), "it returns at the newest end:\n{}", rendered(&view));
+    assert!(
+        rendered(&view).ends_with("[repetition] the same call twice"),
+        "it returns at the newest end:\n{}",
+        rendered(&view)
+    );
     actions.drop_item("#1");
     view.advance(&[&facts, &actions]);
-    assert!(!rendered(&view).contains("[#1 ended]"), "an event source keeps what happened");
+    assert!(
+        !rendered(&view).contains("[#1 ended]"),
+        "an event source keeps what happened"
+    );
     Ok(())
 }
 
@@ -741,7 +1199,8 @@ fn a_state_the_source_no_longer_offers_is_ended_once_and_returns_at_the_newest_e
 // lays down the previous epoch's blocks first, in that epoch's order, for as long as each is
 // unchanged; a changed block ends the reuse; a source's items never pass one another.
 #[test]
-fn a_start_leads_with_every_unchanged_block_the_epoch_before_it_led_with() -> Result<(), GrantMismatch> {
+fn a_start_leads_with_every_unchanged_block_the_epoch_before_it_led_with(
+) -> Result<(), GrantMismatch> {
     let mut work = Fake::new("my-work", 6);
     let mut kanban = Fake::new("kanban", 6);
     let mut log = Fake::new("log", 5);
@@ -749,20 +1208,51 @@ fn a_start_leads_with_every_unchanged_block_the_epoch_before_it_led_with() -> Re
     kanban.push("body", &"card line\n".repeat(50));
     log.push("#1", "result 1");
     log.push("#2", "result 2");
-    let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&work, &kanban, &log], all_full)?;
+    let (mut view, _) = View::start(
+        &crate::cost::Chars,
+        Vec::new(),
+        &[&work, &kanban, &log],
+        all_full,
+    )?;
     let before = rendered(&view);
     // The caller now offers the sources in another order (a measured re-rank, a new block):
     // every block is unchanged, so the start is the epoch it replaces, byte for byte.
-    view.turn_over(&crate::cost::Chars, Vec::new(), &[&kanban, &log, &work], all_full)?;
-    assert_eq!(rendered(&view), before, "an unchanged view starts as the prompt before it");
+    view.turn_over(
+        &crate::cost::Chars,
+        Vec::new(),
+        &[&kanban, &log, &work],
+        all_full,
+    )?;
+    assert_eq!(
+        rendered(&view),
+        before,
+        "an unchanged view starts as the prompt before it"
+    );
     // A changed block ends the reuse where it stood; everything before it is kept in place.
     log.push("#2", "result 2, rewritten");
     log.push("#3", "result 3");
-    view.turn_over(&crate::cost::Chars, Vec::new(), &[&log, &kanban, &work], all_full)?;
+    view.turn_over(
+        &crate::cost::Chars,
+        Vec::new(),
+        &[&log, &kanban, &work],
+        all_full,
+    )?;
     let after = rendered(&view);
-    let kept = ["card 1b23 in progress", &"card line\n".repeat(50), "result 1", "result 2, rewritten"].join("\n");
-    assert!(after.starts_with(&kept), "the unchanged lead is reused in its old order, the changed block where it stood:\n{after}");
-    assert!(after.find("result 2, rewritten") < after.find("result 3"), "a source's items keep their order:\n{after}");
+    let kept = [
+        "card 1b23 in progress",
+        &"card line\n".repeat(50),
+        "result 1",
+        "result 2, rewritten",
+    ]
+    .join("\n");
+    assert!(
+        after.starts_with(&kept),
+        "the unchanged lead is reused in its old order, the changed block where it stood:\n{after}"
+    );
+    assert!(
+        after.find("result 2, rewritten") < after.find("result 3"),
+        "a source's items keep their order:\n{after}"
+    );
     Ok(())
 }
 
@@ -772,25 +1262,68 @@ fn a_start_leads_with_every_unchanged_block_the_epoch_before_it_led_with() -> Re
 // own source to be reused (her conversation and her acts stay in their order).
 #[test]
 fn lead_with_what_held_reuses_the_previous_order_until_the_first_change() {
-    let block = |source: usize, id: &str, text: &str| Planned { source, id: SourceId(id.into()), element: None, level: Level::Full, text: text.to_owned() };
+    let block = |source: usize, id: &str, text: &str| Planned {
+        source,
+        id: SourceId(id.into()),
+        element: None,
+        level: Level::Full,
+        text: text.to_owned(),
+    };
     let ids = |laid: &[Planned<String>]| laid.iter().map(|b| b.id.0.clone()).collect::<Vec<_>>();
     let mut previous = Epoch::new(1, Vec::new());
     for (id, text) in [("wall/b", "W"), ("kanban/b", "K"), ("log/1", "one")] {
         previous.observe(SourceId(id.into()), None, Level::Full, text.to_owned());
     }
-    let ranked_otherwise = vec![block(0, "log/1", "one"), block(1, "kanban/b", "K"), block(2, "wall/b", "W")];
-    assert_eq!(ids(&lead_with_what_held(ranked_otherwise, Some(&previous))), ["wall/b", "kanban/b", "log/1"], "the old order leads");
-    let changed = vec![block(0, "log/1", "one"), block(1, "kanban/b", "K2"), block(2, "wall/b", "W")];
-    assert_eq!(ids(&lead_with_what_held(changed, Some(&previous))), ["wall/b", "log/1", "kanban/b"], "reuse ends at the change; a changed block the order moved back stays back");
-    let next_anyway = vec![block(0, "wall/b", "W"), block(1, "kanban/b", "K2"), block(2, "log/1", "one")];
-    assert_eq!(ids(&lead_with_what_held(next_anyway, Some(&previous))), ["wall/b", "kanban/b", "log/1"], "laid where it stood when the order puts it next");
-    let earlier_first = vec![block(0, "log/0", "zero"), block(0, "log/1", "one"), block(1, "wall/b", "W"), block(2, "kanban/b", "K")];
-    assert_eq!(ids(&lead_with_what_held(earlier_first, Some(&previous))), ["wall/b", "kanban/b", "log/0", "log/1"], "log/1 never passes log/0");
+    let ranked_otherwise = vec![
+        block(0, "log/1", "one"),
+        block(1, "kanban/b", "K"),
+        block(2, "wall/b", "W"),
+    ];
+    assert_eq!(
+        ids(&lead_with_what_held(ranked_otherwise, Some(&previous))),
+        ["wall/b", "kanban/b", "log/1"],
+        "the old order leads"
+    );
+    let changed = vec![
+        block(0, "log/1", "one"),
+        block(1, "kanban/b", "K2"),
+        block(2, "wall/b", "W"),
+    ];
+    assert_eq!(
+        ids(&lead_with_what_held(changed, Some(&previous))),
+        ["wall/b", "log/1", "kanban/b"],
+        "reuse ends at the change; a changed block the order moved back stays back"
+    );
+    let next_anyway = vec![
+        block(0, "wall/b", "W"),
+        block(1, "kanban/b", "K2"),
+        block(2, "log/1", "one"),
+    ];
+    assert_eq!(
+        ids(&lead_with_what_held(next_anyway, Some(&previous))),
+        ["wall/b", "kanban/b", "log/1"],
+        "laid where it stood when the order puts it next"
+    );
+    let earlier_first = vec![
+        block(0, "log/0", "zero"),
+        block(0, "log/1", "one"),
+        block(1, "wall/b", "W"),
+        block(2, "kanban/b", "K"),
+    ];
+    assert_eq!(
+        ids(&lead_with_what_held(earlier_first, Some(&previous))),
+        ["wall/b", "kanban/b", "log/0", "log/1"],
+        "log/1 never passes log/0"
+    );
 }
 
 /// Characters two renders share from the start.
 fn shared(before: &str, after: &str) -> usize {
-    before.chars().zip(after.chars()).take_while(|(a, b)| a == b).count()
+    before
+        .chars()
+        .zip(after.chars())
+        .take_while(|(a, b)| a == b)
+        .count()
 }
 
 // what this catches: a start re-deciding her collapsed history, so a handle or a fold block
@@ -798,25 +1331,48 @@ fn shared(before: &str, after: &str) -> usize {
 // turnovers resumed from the system head). Collapsed once, an item's handle is laid down byte for
 // byte at every later start; the next start appends what collapses then, after it.
 #[test]
-fn a_collapsed_item_is_laid_down_again_byte_for_byte_at_every_later_start() -> Result<(), GrantMismatch> {
+fn a_collapsed_item_is_laid_down_again_byte_for_byte_at_every_later_start(
+) -> Result<(), GrantMismatch> {
     let mut actions = Fake::new("actions", 5);
     for n in 1..=6 {
         actions.push(&format!("#{n}"), &format!("result {n} {}", "x".repeat(400)));
     }
     // A squeezed start: the oldest results collapse to their handles.
-    let squeeze = |claims: &[Claim]| claims.iter().map(|claim| claim.full / 2).collect::<Vec<_>>();
+    let squeeze = |claims: &[Claim]| {
+        claims
+            .iter()
+            .map(|claim| claim.full / 2)
+            .collect::<Vec<_>>()
+    };
     let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], squeeze)?;
-    let handles: Vec<String> = view.render().filter(|block| block.starts_with("[#")).cloned().collect();
-    assert!(!handles.is_empty(), "precondition: the squeezed start collapsed her oldest results");
+    let handles: Vec<String> = view
+        .render()
+        .filter(|block| block.starts_with("[#"))
+        .cloned()
+        .collect();
+    assert!(
+        !handles.is_empty(),
+        "precondition: the squeezed start collapsed her oldest results"
+    );
     for n in 7..=12 {
         actions.push(&format!("#{n}"), &format!("result {n} {}", "x".repeat(400)));
         view.advance(&[&actions]);
     }
     let start = view.turn_over(&crate::cost::Chars, Vec::new(), &[&actions], squeeze)?;
     let now: Vec<String> = view.render().cloned().collect();
-    assert_eq!(now[..handles.len()], handles[..], "the old log leads the new start as it was");
-    assert!(now.len() > handles.len() && now[handles.len()].starts_with("[#"), "what collapsed now appends after it: {now:?}");
-    assert_eq!(start.log_kept_chars, handles.iter().map(String::len).sum::<usize>());
+    assert_eq!(
+        now[..handles.len()],
+        handles[..],
+        "the old log leads the new start as it was"
+    );
+    assert!(
+        now.len() > handles.len() && now[handles.len()].starts_with("[#"),
+        "what collapsed now appends after it: {now:?}"
+    );
+    assert_eq!(
+        start.log_kept_chars,
+        handles.iter().map(String::len).sum::<usize>()
+    );
     assert!(!start.log_folded);
     Ok(())
 }
@@ -826,7 +1382,8 @@ fn a_collapsed_item_is_laid_down_again_byte_for_byte_at_every_later_start() -> R
 // a bounded number of starts, and the prefix each start shares with the epoch before must recover
 // past the stable block; an order that keeps the volatile block in front loses it at every start.
 #[test]
-fn a_source_that_turns_volatile_drifts_tailward_and_the_shared_prefix_recovers() -> Result<(), GrantMismatch> {
+fn a_source_that_turns_volatile_drifts_tailward_and_the_shared_prefix_recovers(
+) -> Result<(), GrantMismatch> {
     let mut wall = Fake::new("wall", 6);
     let mut map = Fake::new("map", 6);
     wall.push("w", &"wall ".repeat(200));
@@ -839,7 +1396,10 @@ fn a_source_that_turns_volatile_drifts_tailward_and_the_shared_prefix_recovers()
         }
         view.turn_over(&crate::cost::Chars, Vec::new(), &[&wall, &map], all_full)?;
     }
-    assert!(rendered(&view).starts_with("wall"), "precondition: stable, it keeps its place");
+    assert!(
+        rendered(&view).starts_with("wall"),
+        "precondition: stable, it keeps its place"
+    );
     // The wall turns volatile: it changes at every act from now on.
     let mut recovered = None;
     for epoch in 1..=4 {
@@ -863,10 +1423,10 @@ fn a_source_that_turns_volatile_drifts_tailward_and_the_shared_prefix_recovers()
 mod absent_source;
 /// The collapse depth from her measured re-reads, end to end.
 mod depth;
-/// A source a start shed waits for a start that funds it.
-mod shed;
 /// Her work in hand stays whole through a start; the rest collapses oldest first.
 mod in_hand;
+/// A source a start shed waits for a start that funds it.
+mod shed;
 
 // what this catches: her sources splitting the window by flat constants, so her acts (whose reads
 // she keeps asking for again) got the same share as a 300k-token conversation she does not (the
@@ -885,10 +1445,27 @@ fn a_source_she_re_reads_from_weighs_more_and_an_unmeasured_one_keeps_its_priori
         logged: 0,
         held: 0,
         instrumented: true,
-        collapsible: (0..4).map(|age| Collapsible { whole: 2_000, saves: 1_900, age, hazard }).collect(),
+        collapsible: (0..4)
+            .map(|age| Collapsible {
+                whole: 2_000,
+                saves: 1_900,
+                age,
+                hazard,
+            })
+            .collect(),
     };
-    assert_eq!(claim(Hazard::Unmeasured).weight(), 5, "unmeasured: its priority, never a guessed rate");
+    assert_eq!(
+        claim(Hazard::Unmeasured).weight(),
+        5,
+        "unmeasured: its priority, never a guessed rate"
+    );
     // each of four items asked for again (1 + 1) / (3 + 1) = 0.5 of acts: two re-reads per act
-    let measured = claim(Hazard::Measured { tally: Tally { exposure: 3.0, events: 1.0 }, prior: 1.0 });
+    let measured = claim(Hazard::Measured {
+        tally: Tally {
+            exposure: 3.0,
+            events: 1.0,
+        },
+        prior: 1.0,
+    });
     assert_eq!(measured.weight(), 15, "priority x (1 + 2 re-reads per act)");
 }

@@ -61,14 +61,24 @@ pub struct MindState {
 
 impl Default for MindState {
     fn default() -> Self {
-        Self { version: VERSION, cursors: BTreeMap::new(), continuation: None, dial: AttentionDial::default(), saved_at_ms: 0 }
+        Self {
+            version: VERSION,
+            cursors: BTreeMap::new(),
+            continuation: None,
+            dial: AttentionDial::default(),
+            saved_at_ms: 0,
+        }
     }
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum MindStateError {
     #[error("write {path}: {source}")]
-    Write { path: PathBuf, #[source] source: std::io::Error },
+    Write {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("encode: {0}")]
     Encode(#[from] serde_json::Error),
 }
@@ -95,7 +105,12 @@ impl MindState {
         match serde_json::from_slice::<MindState>(&bytes) {
             Ok(s) if s.version <= VERSION => s,
             Ok(s) => {
-                continuum_base::probe!(class = "mind.state.newer_version", found = s.version, known = VERSION, "fresh mind");
+                continuum_base::probe!(
+                    class = "mind.state.newer_version",
+                    found = s.version,
+                    known = VERSION,
+                    "fresh mind"
+                );
                 MindState::default()
             }
             Err(e) => {
@@ -114,9 +129,18 @@ impl MindState {
         me.saved_at_ms = now_ms;
         me.version = VERSION;
         let bytes = serde_json::to_vec_pretty(&me)?;
-        std::fs::create_dir_all(peer_dir).map_err(|source| MindStateError::Write { path: peer_dir.to_path_buf(), source })?;
-        std::fs::write(&tmp, bytes).map_err(|source| MindStateError::Write { path: tmp.clone(), source })?;
-        std::fs::rename(&tmp, &path).map_err(|source| MindStateError::Write { path: path.clone(), source })?;
+        std::fs::create_dir_all(peer_dir).map_err(|source| MindStateError::Write {
+            path: peer_dir.to_path_buf(),
+            source,
+        })?;
+        std::fs::write(&tmp, bytes).map_err(|source| MindStateError::Write {
+            path: tmp.clone(),
+            source,
+        })?;
+        std::fs::rename(&tmp, &path).map_err(|source| MindStateError::Write {
+            path: path.clone(),
+            source,
+        })?;
         Ok(())
     }
 
@@ -137,15 +161,30 @@ mod tests {
     #[test]
     fn a_saved_mind_resumes_and_a_missing_or_broken_one_is_fresh() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(MindState::load(dir.path()), MindState::default(), "absent = fresh");
+        assert_eq!(
+            MindState::load(dir.path()),
+            MindState::default(),
+            "absent = fresh"
+        );
 
         let act = Uuid::from_u128(7);
         let mut m = MindState::default();
-        m.perceived(act, &ActivityCursor { chat_lamport: 42, chat_event_id: Some(Uuid::from_u128(1)), views: [("kanban".to_string(), 3u64)].into() });
+        m.perceived(
+            act,
+            &ActivityCursor {
+                chat_lamport: 42,
+                chat_event_id: Some(Uuid::from_u128(1)),
+                views: [("kanban".to_string(), 3u64)].into(),
+            },
+        );
         m.continuation = Some(Continuation {
             activity: act,
             note: "upgrade test done; next: run the suite".into(),
-            expectation: Some(Expectation { text: "review passes".into(), by_ms: Some(10), verdict: None }),
+            expectation: Some(Expectation {
+                text: "review passes".into(),
+                by_ms: Some(10),
+                verdict: None,
+            }),
             written_at_ms: 5,
         });
         m.dial = AttentionDial::deep();
@@ -153,16 +192,30 @@ mod tests {
 
         let back = MindState::load(dir.path());
         assert_eq!(back.cursors[&act].chat_lamport, 42);
-        assert_eq!(back.continuation.as_ref().unwrap().note, "upgrade test done; next: run the suite");
+        assert_eq!(
+            back.continuation.as_ref().unwrap().note,
+            "upgrade test done; next: run the suite"
+        );
         assert_eq!(back.dial, AttentionDial::deep());
         assert_eq!(back.saved_at_ms, 99);
-        assert!(!dir.path().join("mind-state.json.tmp").exists(), "atomic: no temp file left");
+        assert!(
+            !dir.path().join("mind-state.json.tmp").exists(),
+            "atomic: no temp file left"
+        );
 
         std::fs::write(MindState::path_in(dir.path()), b"{ not json").unwrap();
-        assert_eq!(MindState::load(dir.path()), MindState::default(), "garbled = fresh");
+        assert_eq!(
+            MindState::load(dir.path()),
+            MindState::default(),
+            "garbled = fresh"
+        );
 
         std::fs::write(MindState::path_in(dir.path()), serde_json::json!({"version": 999, "cursors": {}, "continuation": null, "dial": {"depth":"Normal","pass":"Addressed"}, "saved_at_ms": 1}).to_string()).unwrap();
-        assert_eq!(MindState::load(dir.path()), MindState::default(), "newer version = fresh");
+        assert_eq!(
+            MindState::load(dir.path()),
+            MindState::default(),
+            "newer version = fresh"
+        );
     }
 
     // what this catches: a cursor never regresses. A stale save (a slower node, an
@@ -170,13 +223,28 @@ mod tests {
     // day of a room as new and act on it twice.
     #[test]
     fn cursors_only_move_forward() {
-        let mut c = ActivityCursor { chat_lamport: 10, chat_event_id: Some(Uuid::from_u128(1)), views: [("kanban".to_string(), 5u64)].into() };
-        c.advance_to(&ActivityCursor { chat_lamport: 3, chat_event_id: Some(Uuid::from_u128(2)), views: [("kanban".to_string(), 2u64), ("wall".to_string(), 1u64)].into() });
+        let mut c = ActivityCursor {
+            chat_lamport: 10,
+            chat_event_id: Some(Uuid::from_u128(1)),
+            views: [("kanban".to_string(), 5u64)].into(),
+        };
+        c.advance_to(&ActivityCursor {
+            chat_lamport: 3,
+            chat_event_id: Some(Uuid::from_u128(2)),
+            views: [("kanban".to_string(), 2u64), ("wall".to_string(), 1u64)].into(),
+        });
         assert_eq!(c.chat_lamport, 10);
         assert_eq!(c.chat_event_id, Some(Uuid::from_u128(1)));
         assert_eq!(c.views["kanban"], 5);
         assert_eq!(c.views["wall"], 1, "a kind never seen before is adopted");
-        c.advance_to(&ActivityCursor { chat_lamport: 11, chat_event_id: Some(Uuid::from_u128(3)), views: Default::default() });
-        assert_eq!((c.chat_lamport, c.chat_event_id), (11, Some(Uuid::from_u128(3))));
+        c.advance_to(&ActivityCursor {
+            chat_lamport: 11,
+            chat_event_id: Some(Uuid::from_u128(3)),
+            views: Default::default(),
+        });
+        assert_eq!(
+            (c.chat_lamport, c.chat_event_id),
+            (11, Some(Uuid::from_u128(3)))
+        );
     }
 }

@@ -1,6 +1,9 @@
 use super::*;
 
-pub(super) fn do_ensure_schema(conn: &Connection, schema: &CollectionSchema) -> StorageResult<bool> {
+pub(super) fn do_ensure_schema(
+    conn: &Connection,
+    schema: &CollectionSchema,
+) -> StorageResult<bool> {
     let table = naming::to_table_name(&schema.collection);
 
     let mut columns = vec![
@@ -68,7 +71,10 @@ pub(super) fn do_ensure_schema(conn: &Connection, schema: &CollectionSchema) -> 
     // ensure-schema still reports an index the database refused, as it always did.
     let pass = super::ensure_indexes::do_ensure_indexes(conn, schema);
     if let Some(f) = pass.failed.first() {
-        return StorageResult::err(format!("Create index {} on {} failed: {}", f.index, f.collection, f.error));
+        return StorageResult::err(format!(
+            "Create index {} on {} failed: {}",
+            f.index, f.collection, f.error
+        ));
     }
 
     StorageResult::ok(true)
@@ -224,14 +230,14 @@ pub(super) fn row_to_record(
             rusqlite::types::ValueRef::Real(n) => json!(n),
             rusqlite::types::ValueRef::Text(s) => {
                 let s = std::str::from_utf8(s).map_err(rusqlite::Error::Utf8Error)?; // text that is not UTF-8 is refused, never read as empty
-                // DECODE BY THE DECLARED TYPE, NEVER BY THE BYTES. Nested fields are
-                // stored as JSON text, so a schema-blind reader had to sniff `{…}` /
-                // `[…]` — and a String field whose text happened to be JSON-shaped (a
-                // chat line `{"path": "sympy"}` admitted as an engram's content,
-                // 2026-08-09) came back as a map, the entity refused it, `find_all`
-                // failed whole, and the citizen whose store held that ONE row never
-                // seated (Atlas + Benchy, 2026-09-13: two of five seats in backoff
-                // forever). The sniff survives only for undeclared collections.
+                                                                                     // DECODE BY THE DECLARED TYPE, NEVER BY THE BYTES. Nested fields are
+                                                                                     // stored as JSON text, so a schema-blind reader had to sniff `{…}` /
+                                                                                     // `[…]` — and a String field whose text happened to be JSON-shaped (a
+                                                                                     // chat line `{"path": "sympy"}` admitted as an engram's content,
+                                                                                     // 2026-08-09) came back as a map, the entity refused it, `find_all`
+                                                                                     // failed whole, and the citizen whose store held that ONE row never
+                                                                                     // seated (Atlas + Benchy, 2026-09-13: two of five seats in backoff
+                                                                                     // forever). The sniff survives only for undeclared collections.
                 match declared {
                     Some(FieldType::String | FieldType::Uuid | FieldType::Date) => json!(s),
                     Some(FieldType::Json) => serde_json::from_str(s).unwrap_or_else(|_| json!(s)), // unwrap_or_else: a declared-JSON column holding non-JSON text is handed back as that text, never dropped
@@ -257,7 +263,8 @@ pub(super) fn row_to_record(
                         if (s.starts_with('{') && s.ends_with('}'))
                             || (s.starts_with('[') && s.ends_with(']'))
                         {
-                            serde_json::from_str(s).unwrap_or_else(|_| json!(s)) // unwrap_or_else: legacy sniff — JSON-shaped text that does not parse stays text
+                            serde_json::from_str(s).unwrap_or_else(|_| json!(s))
+                        // unwrap_or_else: legacy sniff — JSON-shaped text that does not parse stays text
                         } else {
                             json!(s)
                         }
@@ -313,7 +320,9 @@ pub(super) fn row_to_record(
     })
 }
 
-pub(super) fn build_where_clause(filter: &Option<HashMap<String, FieldFilter>>) -> (String, Vec<Value>) {
+pub(super) fn build_where_clause(
+    filter: &Option<HashMap<String, FieldFilter>>,
+) -> (String, Vec<Value>) {
     let mut conditions = Vec::new();
     let mut params = Vec::new();
 

@@ -1,6 +1,6 @@
 #![cfg(test)]
-use super::*;
 use super::residency::Resident;
+use super::*;
 
 mod action_log;
 mod actions;
@@ -14,7 +14,9 @@ mod trail;
 
 /// A receipt saved under `handle` (what `spill::LivePin::retain` returns in production).
 fn saved(handle: &str) -> crate::ai::types::ResultCustody {
-    crate::ai::types::ResultCustody::Whole { handle: handle.into() }
+    crate::ai::types::ResultCustody::Whole {
+        handle: handle.into(),
+    }
 }
 
 /// Record `text` as a saved receipt with no typed acts: the shape a settlement collapse
@@ -29,7 +31,11 @@ const BODY: usize = 4_096;
 
 /// The bytes no shed releases: her records' ledger lines and summaries, charged as pinned.
 fn line_bytes(wm: &WorkingMemory) -> usize {
-    wm.actions.lock().records().map(|r| (r.resident_bytes() - r.body_bytes()) as usize).sum()
+    wm.actions
+        .lock()
+        .records()
+        .map(|r| (r.resident_bytes() - r.body_bytes()) as usize)
+        .sum()
 }
 
 /// Shed `wm`'s resident bodies down to `budget` bytes, as the memory owner's reporter does,

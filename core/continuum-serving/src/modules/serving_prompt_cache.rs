@@ -101,7 +101,12 @@ impl PromptCacheShedder {
 
     /// Answer to `monitor` from now on: it reads the cache's bytes, asks it first for the host's
     /// deficit and lets it take the memory back when the OS reads normal.
-    pub fn register(control: Arc<dyn PromptCacheControl>, serving: watch::Receiver<ServingSnapshot>, monitor: &MemoryPressureMonitor, runtime: tokio::runtime::Handle) {
+    pub fn register(
+        control: Arc<dyn PromptCacheControl>,
+        serving: watch::Receiver<ServingSnapshot>,
+        monitor: &MemoryPressureMonitor,
+        runtime: tokio::runtime::Handle,
+    ) {
         let shedder = Self::new(control, serving, monitor.subscribe(), runtime);
         monitor.add_reporter(Arc::new(shedder));
     }
@@ -148,7 +153,10 @@ impl Inner {
     /// grant (its `0`), the one absence the lever sees.
     fn grant(&self) -> Option<NonZeroU64> {
         let snapshot = self.serving.borrow();
-        snapshot.ready.then(|| NonZeroU64::new(u64::from(snapshot.host_prompt_cache_mib))).flatten()
+        snapshot
+            .ready
+            .then(|| NonZeroU64::new(u64::from(snapshot.host_prompt_cache_mib)))
+            .flatten()
     }
 
     /// What the cache holds as far as serving knows: what the engine last said, or, before serving
@@ -217,8 +225,17 @@ impl MemoryReporter for PromptCacheShedder {
     }
 
     fn budget(&self) -> MemoryBudgetSpec {
-        let held = self.inner.grant().map_or(0, |grant| self.inner.held_bytes(grant)); // map_or: no engine serving holds nothing
-        MemoryBudgetSpec { name: NAME.to_string(), priority: PRIORITY, min_bytes: 0, preferred_bytes: held, max_bytes: held }
+        let held = self
+            .inner
+            .grant()
+            .map_or(0, |grant| self.inner.held_bytes(grant)); // map_or: no engine serving holds nothing
+        MemoryBudgetSpec {
+            name: NAME.to_string(),
+            priority: PRIORITY,
+            min_bytes: 0,
+            preferred_bytes: held,
+            max_bytes: held,
+        }
     }
 
     fn report(&self) -> ModuleMemoryReport {
@@ -226,11 +243,22 @@ impl MemoryReporter for PromptCacheShedder {
             (None, _) => (0, "no engine serving".to_string()),
             (Some(grant), Some(last)) => (
                 last.held_bytes,
-                format!("held as the engine last said, limit {} of launch grant {grant} MiB", last.limit_mib),
+                format!(
+                    "held as the engine last said, limit {} of launch grant {grant} MiB",
+                    last.limit_mib
+                ),
             ),
-            (Some(grant), None) => (grant.get() << 20, format!("launch grant {grant} MiB, contents not yet asked")),
+            (Some(grant), None) => (
+                grant.get() << 20,
+                format!("launch grant {grant} MiB, contents not yet asked"),
+            ),
         };
-        ModuleMemoryReport { name: NAME.to_string(), bytes, detail, can_shed: true }
+        ModuleMemoryReport {
+            name: NAME.to_string(),
+            bytes,
+            detail,
+            can_shed: true,
+        }
     }
 
     fn priority(&self) -> MemoryPriority {
@@ -249,7 +277,8 @@ impl MemoryReporter for PromptCacheShedder {
     /// Raise the cache by at most the host's measured headroom; the bytes claimed come off what
     /// the monitor offers the next reporter.
     fn take_again(&self, headroom: NonZeroU64) -> u64 {
-        self.take_again_now(headroom).map_or(0, |(_step, claimed)| claimed) // map_or: no step started claims nothing
+        self.take_again_now(headroom)
+            .map_or(0, |(_step, claimed)| claimed) // map_or: no step started claims nothing
     }
 }
 

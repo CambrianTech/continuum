@@ -23,7 +23,10 @@
 //! (the beat-WASTE knobs): hot pins served from ladder bank
 //! `--pin-tier`, the entire unpinned cold tail fetched from
 //! `--default-tier`. Omit both for the plain v1 residency plan.
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
@@ -114,9 +117,7 @@ fn parse_args() -> Result<Args, String> {
                 rewrite_every = value.parse().map_err(|e| format!("--rewrite-every: {e}"))?
             }
             "--poll-ms" => poll_ms = value.parse().map_err(|e| format!("--poll-ms: {e}"))?,
-            "--pin-tier" => {
-                pin_tier = Some(value.parse().map_err(|e| format!("--pin-tier: {e}"))?)
-            }
+            "--pin-tier" => pin_tier = Some(value.parse().map_err(|e| format!("--pin-tier: {e}"))?),
             "--default-tier" => {
                 default_tier = Some(value.parse().map_err(|e| format!("--default-tier: {e}"))?)
             }

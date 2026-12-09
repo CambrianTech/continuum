@@ -35,6 +35,9 @@ mod tests {
     #[test]
     fn an_ordinary_path_compares_as_itself() {
         let p = std::env::temp_dir();
-        assert_eq!(mount_comparison_path(&p).components().count(), p.components().count());
+        assert_eq!(
+            mount_comparison_path(&p).components().count(),
+            p.components().count()
+        );
     }
 }

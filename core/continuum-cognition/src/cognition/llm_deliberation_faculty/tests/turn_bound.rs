@@ -10,18 +10,46 @@ use super::*;
 // uncached prefix. An unmeasured or NaN rate is an absence, never a number.
 #[test]
 fn a_turns_bound_is_its_measured_occupancy_with_headroom_and_outgrows_every_floor() {
-    let cold = TurnShape { input: 30_000, cached: 0, output: 800 };
+    let cold = TurnShape {
+        input: 30_000,
+        cached: 0,
+        output: 800,
+    };
     let expected = occupancy_of(cold, 25.0, 10.0).expect("both rates measured");
-    assert_eq!(expected.as_secs(), 1_280, "1200 s of prefill + 80 s of decode");
+    assert_eq!(
+        expected.as_secs(),
+        1_280,
+        "1200 s of prefill + 80 s of decode"
+    );
     let bound = crate::inference::turn_bound::from_expectation(Some(expected))
         .expect("an expectation yields a bound");
     assert_eq!(bound.as_secs(), 2_560);
-    assert!(bound > std::time::Duration::from_secs(crate::inference::lane_send::PRE_STREAM_HEADER_TIMEOUT_SECS));
+    assert!(
+        bound
+            > std::time::Duration::from_secs(
+                crate::inference::lane_send::PRE_STREAM_HEADER_TIMEOUT_SECS
+            )
+    );
     assert!(bound > crate::inference::airc_remote::transport::REMOTE_INFERENCE_DEADLINE);
-    let warm = TurnShape { input: 30_000, cached: 29_000, output: 800 };
-    assert_eq!(occupancy_of(warm, 25.0, 10.0).map(|d| d.as_secs()), Some(120));
-    assert_eq!(occupancy_of(cold, 0.0, 10.0), None, "an unmeasured prefill rate is not a number");
-    assert_eq!(occupancy_of(cold, 25.0, f64::NAN), None, "a NaN decode rate is not a number");
+    let warm = TurnShape {
+        input: 30_000,
+        cached: 29_000,
+        output: 800,
+    };
+    assert_eq!(
+        occupancy_of(warm, 25.0, 10.0).map(|d| d.as_secs()),
+        Some(120)
+    );
+    assert_eq!(
+        occupancy_of(cold, 0.0, 10.0),
+        None,
+        "an unmeasured prefill rate is not a number"
+    );
+    assert_eq!(
+        occupancy_of(cold, 25.0, f64::NAN),
+        None,
+        "a NaN decode rate is not a number"
+    );
 }
 
 // what this catches: the faculty's wire bound IS `from_expectation` of her
@@ -33,11 +61,21 @@ fn a_turns_bound_is_its_measured_occupancy_with_headroom_and_outgrows_every_floo
 fn a_fresh_mind_carries_no_bound_and_the_floors_govern() {
     let adapter: Arc<dyn AIProviderAdapter> = Arc::new(HeuristicInferenceAdapter::new());
     let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Ivar", "You are Ivar.", adapter);
-    assert_eq!(faculty.expected_occupancy(), None, "no last turn = no expectation");
-    assert_eq!(faculty.turn_bound(), None, "no expectation = no bound (an absence is not a number)");
+    assert_eq!(
+        faculty.expected_occupancy(),
+        None,
+        "no last turn = no expectation"
+    );
+    assert_eq!(
+        faculty.turn_bound(),
+        None,
+        "no expectation = no bound (an absence is not a number)"
+    );
     assert_eq!(
         crate::inference::turn_bound::effective_bound(
-            std::time::Duration::from_secs(crate::inference::lane_send::PRE_STREAM_HEADER_TIMEOUT_SECS),
+            std::time::Duration::from_secs(
+                crate::inference::lane_send::PRE_STREAM_HEADER_TIMEOUT_SECS
+            ),
             faculty.turn_bound(),
         ),
         std::time::Duration::from_secs(crate::inference::lane_send::PRE_STREAM_HEADER_TIMEOUT_SECS),
@@ -59,12 +97,30 @@ fn a_residents_turns_warm_her_one_page_and_a_forks_never_do() {
     let fork = LlmDeliberationFaculty::new(her, "Ivar", "You are Ivar.", adapter).forked();
     for kind in [TurnKind::Act, TurnKind::Pass] {
         for room in [general, academy] {
-            let engine = |f: &LlmDeliberationFaculty| class_for(Some(f.turn_purpose(kind))).page_key(Some(her), Some(room));
-            assert_eq!(engine(&resident), resident.page(room), "the engine keys the page the mind warms ahead");
+            let engine = |f: &LlmDeliberationFaculty| {
+                class_for(Some(f.turn_purpose(kind))).page_key(Some(her), Some(room))
+            };
+            assert_eq!(
+                engine(&resident),
+                resident.page(room),
+                "the engine keys the page the mind warms ahead"
+            );
             assert_eq!(engine(&fork), fork.page(room));
-            assert_ne!(fork.page(room), resident.page(room), "a fork never warms her page");
+            assert_ne!(
+                fork.page(room),
+                resident.page(room),
+                "a fork never warms her page"
+            );
         }
     }
-    assert_eq!(resident.page(general), resident.page(academy), "one page across her rooms");
-    assert_ne!(fork.page(general), fork.page(academy), "a fork's page is per room");
+    assert_eq!(
+        resident.page(general),
+        resident.page(academy),
+        "one page across her rooms"
+    );
+    assert_ne!(
+        fork.page(general),
+        fork.page(academy),
+        "a fork's page is per room"
+    );
 }

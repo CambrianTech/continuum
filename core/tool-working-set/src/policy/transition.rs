@@ -23,6 +23,7 @@ impl WorkingSetPolicy for Transition {
     }
 
     fn head_for_epoch(&self, history: &History<'_>, budget_tokens: u32) -> HeadSet {
-        self.pricing.head(history, &transition(history), budget_tokens)
+        self.pricing
+            .head(history, &transition(history), budget_tokens)
     }
 }

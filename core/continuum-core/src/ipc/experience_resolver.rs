@@ -62,7 +62,11 @@ impl LiveExperienceResolver {
         roles: &BTreeMap<String, Standing>,
     ) -> Option<Experience> {
         let manifest = self.source.experience_for(room_id)?;
-        let members = match self.roster.room_roster(PRESENCE_WINDOW, ROSTER_SCAN, None).await {
+        let members = match self
+            .roster
+            .room_roster(PRESENCE_WINDOW, ROSTER_SCAN, None)
+            .await
+        {
             Ok(members) => project_membership(&members, roles),
             Err(error) => {
                 tracing::warn!(
@@ -81,8 +85,8 @@ impl LiveExperienceResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::experience::RecipeExperienceSource;
     use crate::experience::room_purpose::{RoomPurposeSource, SharedRoomPurpose};
+    use crate::experience::RecipeExperienceSource;
     use airc_core::PeerId;
     use airc_lib::RoomMember;
     use async_trait::async_trait;
@@ -136,7 +140,9 @@ mod tests {
         let asha = Uuid::from_u128(2);
 
         let purpose: SharedRoomPurpose = Arc::new(FixedPurpose("benchmark/hard-rs"));
-        let source: SharedExperienceSource = Arc::new(RecipeExperienceSource::builtins(purpose).expect("the embedded recipes parse"));
+        let source: SharedExperienceSource = Arc::new(
+            RecipeExperienceSource::builtins(purpose).expect("the embedded recipes parse"),
+        );
         let roster = Arc::new(StubRoster {
             me: PeerId(asha),
             members: vec![

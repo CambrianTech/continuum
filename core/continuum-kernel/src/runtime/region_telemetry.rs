@@ -74,4 +74,3 @@ pub struct RegionTelemetry {
     #[ts(optional)]
     pub pressure_observed: Option<PressureSignal>,
 }
-

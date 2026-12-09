@@ -1,8 +1,16 @@
 use super::*;
 
 /// Mark the turn as started on the probe stream and take in the room up to this line.
-pub(super) fn announce_turn_start(ctx: &HostedPersona, trigger: TurnTrigger<'_>, opts: &ServeOptions) {
-    let TurnTrigger { msg, room, admitted_retry } = trigger;
+pub(super) fn announce_turn_start(
+    ctx: &HostedPersona,
+    trigger: TurnTrigger<'_>,
+    opts: &ServeOptions,
+) {
+    let TurnTrigger {
+        msg,
+        room,
+        admitted_retry,
+    } = trigger;
     let turn_room = room.as_uuid();
     continuum_base::probe!(
         class = "persona.turn.start",
@@ -38,7 +46,11 @@ pub(super) async fn admit_trigger(
     phase_timings: &mut PhaseTimings,
     mut wake_engram: Option<Uuid>,
 ) -> Option<Uuid> {
-    let TurnTrigger { msg, room, admitted_retry } = trigger;
+    let TurnTrigger {
+        msg,
+        room,
+        admitted_retry,
+    } = trigger;
     let turn_room = room.as_uuid();
     // 1. Admit the incoming message into the persona's
     //    hippocampus. THIS is the L2 store growing — without
@@ -204,7 +216,11 @@ pub(super) fn build_turn_burst(
             peer_id: &msg.peer_id.to_string(),
             content: &msg.render_content(),
             occurred_at_ms: 0,
-            source: Some(crate::cognition::workspace::TurnSource { room: msg.room_id, event: msg.event_id, lamport: msg.lamport }),
+            source: Some(crate::cognition::workspace::TurnSource {
+                room: msg.room_id,
+                event: msg.event_id,
+                lamport: msg.lamport,
+            }),
         }),
     );
     // #301 anchor-starvation fix: the in-window escalation counter loses its
@@ -251,7 +267,10 @@ pub(super) fn build_turn_burst(
 /// once, before the turn composes, and handed down as data: her sources render it, her facts and
 /// anchor read it, her capture names it. `None`, and named, where she has no thread of the room
 /// here: a window she cannot see is an empty one, never an invented one.
-pub(super) fn pinned(peer: crate::identity::PeerId, room: Uuid) -> Option<std::sync::Arc<continuum_grounding::room_thread::RoomThread>> {
+pub(super) fn pinned(
+    peer: crate::identity::PeerId,
+    room: Uuid,
+) -> Option<std::sync::Arc<continuum_grounding::room_thread::RoomThread>> {
     let thread = crate::persona::senses::of(peer.as_uuid()).and_then(|senses| senses.thread(room));
     if thread.is_none() {
         continuum_base::probe!(class = "persona.said.unthreaded", peer = %peer, room = %room, "she has no thread of this room here: what was said is empty this turn");
@@ -260,9 +279,14 @@ pub(super) fn pinned(peer: crate::identity::PeerId, room: Uuid) -> Option<std::s
 }
 
 /// What was said in the pinned revision, and which lines are hers.
-pub(super) fn said_in(peer: crate::identity::PeerId, thread: Option<&std::sync::Arc<continuum_grounding::room_thread::RoomThread>>) -> std::sync::Arc<crate::cognition::room::said::Said> {
+pub(super) fn said_in(
+    peer: crate::identity::PeerId,
+    thread: Option<&std::sync::Arc<continuum_grounding::room_thread::RoomThread>>,
+) -> std::sync::Arc<crate::cognition::room::said::Said> {
     std::sync::Arc::new(match thread {
-        Some(thread) => crate::cognition::room::said::Said::of(std::sync::Arc::clone(thread), peer.as_uuid()),
+        Some(thread) => {
+            crate::cognition::room::said::Said::of(std::sync::Arc::clone(thread), peer.as_uuid())
+        }
         None => crate::cognition::room::said::Said::default(),
     })
 }

@@ -15,7 +15,9 @@ use serde_json::Value;
 
 use crate::ai::types::{CallEnding, ToolCall, UnparsedArguments};
 use crate::sdk_codegen::{command_descriptor, AccessLevel, ArgumentsRefusal};
-use continuum_kernel::runtime::arguments::accepted_shape::wrapped_call::{self, wrapped_call, WrappedCall};
+use continuum_kernel::runtime::arguments::accepted_shape::wrapped_call::{
+    self, wrapped_call, WrappedCall,
+};
 
 /// A committed call as it runs: the command (`Some` when her arguments wrapped a call to another
 /// command, which is the call she meant) and the arguments it runs with.
@@ -29,27 +31,52 @@ pub(crate) struct AcceptedCall<'a> {
 /// as sent, read once against the command's declared schema (refusal is the last resort, card
 /// 9ed04d88), or, when they hold a whole tool call, that inner call. A command with no descriptor
 /// is checked by its own dispatch.
-pub(crate) fn accept_before_dispatch<'a>(canonical: &str, input: &'a Value) -> Result<AcceptedCall<'a>, ArgumentsRefusal> {
+pub(crate) fn accept_before_dispatch<'a>(
+    canonical: &str,
+    input: &'a Value,
+) -> Result<AcceptedCall<'a>, ArgumentsRefusal> {
     let Some(descriptor) = command_descriptor(canonical) else {
-        return Ok(AcceptedCall { redirect: None, input: Cow::Borrowed(input) });
+        return Ok(AcceptedCall {
+            redirect: None,
+            input: Cow::Borrowed(input),
+        });
     };
     let refusal = match descriptor.accept(input) {
-        Ok(input) => return Ok(AcceptedCall { redirect: None, input }),
+        Ok(input) => {
+            return Ok(AcceptedCall {
+                redirect: None,
+                input,
+            })
+        }
         Err(refusal) => refusal,
     };
     // A name she wrote resolves the one way every name she writes does (`tool_dialect`).
-    let resolve = |name: &str| command_descriptor(&crate::ai::tool_dialect::resolve_wire_name(name));
+    let resolve =
+        |name: &str| command_descriptor(&crate::ai::tool_dialect::resolve_wire_name(name));
     match wrapped_call(canonical, input, resolve) {
         None => Err(refusal),
-        Some(WrappedCall::Same { property, arguments }) => {
+        Some(WrappedCall::Same {
+            property,
+            arguments,
+        }) => {
             let input = descriptor.accept(arguments)?;
             wrapped_call::record(canonical, descriptor.name, property);
-            Ok(AcceptedCall { redirect: None, input })
+            Ok(AcceptedCall {
+                redirect: None,
+                input,
+            })
         }
-        Some(WrappedCall::Other { property, command, arguments }) => {
+        Some(WrappedCall::Other {
+            property,
+            command,
+            arguments,
+        }) => {
             let input = command.accept(arguments)?;
             wrapped_call::record(canonical, command.name, property);
-            Ok(AcceptedCall { redirect: Some(command.name), input })
+            Ok(AcceptedCall {
+                redirect: Some(command.name),
+                input,
+            })
         }
         Some(WrappedCall::Unknown(unknown)) => Err(unknown.refusal()),
     }
@@ -67,7 +94,9 @@ pub(crate) fn refusal_of_held(call: &ToolCall, ending: CallEnding) -> ArgumentsR
                 CallEnding::Failed => UnparsedArguments::Errored { raw },
                 CallEnding::Unreported => UnparsedArguments::Unexplained { raw },
                 // A complete call at the output limit, or (never held without a marker) any other.
-                CallEnding::Cut | CallEnding::Malformed | CallEnding::Committed => UnparsedArguments::Cut { raw },
+                CallEnding::Cut | CallEnding::Malformed | CallEnding::Committed => {
+                    UnparsedArguments::Cut { raw }
+                }
             })
         }
     }

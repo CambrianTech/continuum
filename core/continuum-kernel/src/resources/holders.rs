@@ -179,12 +179,7 @@ pub struct Reconciliation {
 }
 
 impl Reconciliation {
-    pub fn compute(
-        kind: ResourceKind,
-        physical_used: u64,
-        attributed: u64,
-        external: u64,
-    ) -> Self {
+    pub fn compute(kind: ResourceKind, physical_used: u64, attributed: u64, external: u64) -> Self {
         let unowned = physical_used
             .saturating_sub(attributed)
             .saturating_sub(external);
@@ -255,7 +250,11 @@ mod tests {
                 }
             }
             assert!(!h.kinds.is_empty(), "holder '{}' declares no axis", h.id);
-            assert!(!h.what.is_empty(), "holder '{}' says nothing about what it holds", h.id);
+            assert!(
+                !h.what.is_empty(),
+                "holder '{}' says nothing about what it holds",
+                h.id
+            );
         }
     }
 

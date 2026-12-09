@@ -67,14 +67,12 @@ pub(in crate::live::video::bevy_renderer) fn drive_cognitive_gestures(
 /// Body gesture animation — drives bones through gesture poses.
 pub(in crate::live::video::bevy_renderer) fn animate_body_gestures(
     time: Res<Time>,
-    mut query: Query<
-        (
-            Entity,
-            &mut GestureAnimation,
-            &Skeleton,
-            Option<&AnimationConfig>,
-        ),
-    >,
+    mut query: Query<(
+        Entity,
+        &mut GestureAnimation,
+        &Skeleton,
+        Option<&AnimationConfig>,
+    )>,
     mut transforms: Query<&mut Transform>,
     mut commands: Commands,
 ) {

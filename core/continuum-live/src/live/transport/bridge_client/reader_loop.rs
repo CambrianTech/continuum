@@ -1,6 +1,9 @@
 use super::*;
 
-pub(super) fn reader_loop(mut stream: UnixStream, pending: Arc<Mutex<HashMap<u64, Arc<PendingRequest>>>>) {
+pub(super) fn reader_loop(
+    mut stream: UnixStream,
+    pending: Arc<Mutex<HashMap<u64, Arc<PendingRequest>>>>,
+) {
     let mut buf = vec![0u8; 4 * 1024 * 1024];
     let mut data = Vec::new();
 

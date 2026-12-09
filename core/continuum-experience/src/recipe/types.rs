@@ -81,8 +81,22 @@ pub struct RecipeStep {
 }
 
 /// What a failed step does to the run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/experience/OnError.ts")]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    ts_rs::TS,
+    schemars::JsonSchema,
+)]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/experience/OnError.ts"
+)]
 #[serde(rename_all = "snake_case")]
 pub enum OnError {
     /// The run stops at the step, loudly, naming it. The default.
@@ -104,8 +118,13 @@ impl std::fmt::Display for OnError {
 /// Who must say yes before a step runs. Only humans today; the enum is the
 /// extension point (a named role, a quorum) so a future value is a variant with
 /// meaning, never a string the executor has to guess at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/experience/Approval.ts")]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS, schemars::JsonSchema,
+)]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/experience/Approval.ts"
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Approval {
     /// A human presses the button. The run HOLDS here.

@@ -53,7 +53,5 @@ mod slot;
 pub use avatar::*;
 pub use birther::birth_scene_for_identity;
 pub use builder::*;
-pub use instantiate::{
-    build_scene_from_description, spawn_global_lights, InstantiateParams,
-};
+pub use instantiate::{build_scene_from_description, spawn_global_lights, InstantiateParams};
 pub use slot::*;

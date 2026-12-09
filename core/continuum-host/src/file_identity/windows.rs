@@ -2,7 +2,9 @@ use std::fs::File;
 use std::io;
 use std::os::windows::io::AsRawHandle;
 
-use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+};
 
 use super::FileIdentity;
 

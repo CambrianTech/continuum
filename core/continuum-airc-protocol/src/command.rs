@@ -93,7 +93,10 @@ pub const HEADER_CONTINUUM_BODY_HINT: &str = "continuum.body_hint";
 /// Wire-out envelope: the substrate's "dispatch this command on your
 /// peer" shape. Serialized as JSON in the airc frame body.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/transport/AircCommandRequest.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/transport/AircCommandRequest.ts"
+)]
 pub struct AircCommandRequest {
     pub path: String,
     pub kind: String,
@@ -122,7 +125,10 @@ impl AircCommandRequest {
 
 /// Wire-back envelope: typed success/error.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/transport/AircCommandResponse.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/transport/AircCommandResponse.ts"
+)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum AircCommandResponse {
     Ok {
@@ -144,7 +150,10 @@ pub enum AircCommandResponse {
 /// (continuum-core `served_generations::Refusal`) projects onto this; the requester maps
 /// it to a typed error, so a full seat sends her mind home instead of being asked again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/transport/GenerateRefusal.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/transport/GenerateRefusal.ts"
+)]
 #[serde(rename_all = "snake_case")]
 pub enum GenerateRefusal {
     /// Every served lane already holds a generation.

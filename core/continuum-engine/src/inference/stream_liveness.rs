@@ -155,7 +155,10 @@ mod tests {
     fn a_prompt_still_prefilling_gets_the_bulk_budget() {
         let phase = StreamPhase::Queued.on_prefill(12_288, LIVE_TOTAL);
         let budget = idle_budget(phase, BULK, DRIP);
-        assert_eq!(budget, BULK, "prefill must not be policed by the decode watchdog");
+        assert_eq!(
+            budget, BULK,
+            "prefill must not be policed by the decode watchdog"
+        );
         assert!(
             budget.as_secs() > LIVE_PREFILL_SECS,
             "the budget must exceed the ~{LIVE_PREFILL_SECS}s a 58k-token prefill \
@@ -170,9 +173,18 @@ mod tests {
     #[test]
     fn the_zero_percent_frame_does_not_start_the_decode_clock() {
         let phase = StreamPhase::Queued.on_prefill(0, LIVE_TOTAL);
-        assert_eq!(phase, StreamPhase::Prefilling { processed: 0, total: LIVE_TOTAL });
+        assert_eq!(
+            phase,
+            StreamPhase::Prefilling {
+                processed: 0,
+                total: LIVE_TOTAL
+            }
+        );
         assert_eq!(idle_budget(phase, BULK, DRIP), BULK);
-        assert!(phase.has_started(), "the slot IS assigned — the diagnosis text depends on this");
+        assert!(
+            phase.has_started(),
+            "the slot IS assigned — the diagnosis text depends on this"
+        );
     }
 
     // what this catches: leaving a finished prefill on the generous budget forever,
@@ -189,8 +201,11 @@ mod tests {
     // not park on the bulk budget just because no VISIBLE token has appeared.
     #[test]
     fn prefill_completion_not_first_token_ends_the_bulk_phase() {
-        let phase = StreamPhase::Prefilling { processed: 58_000, total: LIVE_TOTAL }
-            .on_prefill(LIVE_TOTAL, LIVE_TOTAL);
+        let phase = StreamPhase::Prefilling {
+            processed: 58_000,
+            total: LIVE_TOTAL,
+        }
+        .on_prefill(LIVE_TOTAL, LIVE_TOTAL);
         assert_eq!(idle_budget(phase, BULK, DRIP), DRIP);
     }
 
@@ -215,7 +230,13 @@ mod tests {
     #[test]
     fn an_unknown_total_is_never_mistaken_for_a_finished_prefill() {
         let phase = StreamPhase::Queued.on_prefill(0, 0);
-        assert_eq!(phase, StreamPhase::Prefilling { processed: 0, total: 0 });
+        assert_eq!(
+            phase,
+            StreamPhase::Prefilling {
+                processed: 0,
+                total: 0
+            }
+        );
         assert_eq!(idle_budget(phase, BULK, DRIP), BULK);
     }
 

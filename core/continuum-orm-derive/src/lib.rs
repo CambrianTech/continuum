@@ -89,7 +89,10 @@
 //! - `#[entity(index(name = "idx_x", fields = ["a", "b"]))]` — composite
 //!   index across multiple fields. Add `unique = true` for a unique
 //!   composite. Repeat the attribute for multiple indexes.
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 use proc_macro::TokenStream;
 use proc_macro_crate::{crate_name, FoundCrate};
@@ -376,9 +379,7 @@ struct CompositeIndexAttr {
     unique: bool,
 }
 
-fn extract_struct_meta(
-    attrs: &[syn::Attribute],
-) -> syn::Result<(String, Vec<CompositeIndexAttr>)> {
+fn extract_struct_meta(attrs: &[syn::Attribute]) -> syn::Result<(String, Vec<CompositeIndexAttr>)> {
     let mut collection: Option<String> = None;
     let mut indexes: Vec<CompositeIndexAttr> = Vec::new();
 
@@ -427,9 +428,7 @@ fn extract_struct_meta(
 
 /// Parse `index(name = "...", fields = ["a", "b"], unique = true)` from
 /// inside an `#[entity(...)]` attribute. `unique` defaults to false.
-fn parse_composite_index(
-    meta: &syn::meta::ParseNestedMeta<'_>,
-) -> syn::Result<CompositeIndexAttr> {
+fn parse_composite_index(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<CompositeIndexAttr> {
     let content;
     syn::parenthesized!(content in meta.input);
 
@@ -593,7 +592,10 @@ fn parse_field(field: &Field) -> syn::Result<FieldInfo> {
 
     // Infer FieldType from the (unwrapped) Rust type, unless overridden.
     if force_json && force_string {
-        return Err(syn::Error::new_spanned(ident, "a field is `json` or `string`, never both"));
+        return Err(syn::Error::new_spanned(
+            ident,
+            "a field is `json` or `string`, never both",
+        ));
     }
     let field_type = if force_json {
         InferredFieldType::Json
@@ -652,22 +654,22 @@ fn parse_foreign_key(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<Forei
     let target_lit: syn::LitStr = content.parse()?;
     let raw = target_lit.value();
     let parts: Vec<&str> = raw.split('.').collect();
-    let (target_collection, target_field) = match parts.as_slice() {
-        [c, f] if !c.is_empty()
-            && !f.is_empty()
-            && c.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
-            && f.chars().all(|ch| ch.is_alphanumeric() || ch == '_') =>
-        {
-            (c.to_string(), f.to_string())
-        }
-        _ => {
-            return Err(syn::Error::new_spanned(
+    let (target_collection, target_field) =
+        match parts.as_slice() {
+            [c, f]
+                if !c.is_empty()
+                    && !f.is_empty()
+                    && c.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+                    && f.chars().all(|ch| ch.is_alphanumeric() || ch == '_') =>
+            {
+                (c.to_string(), f.to_string())
+            }
+            _ => return Err(syn::Error::new_spanned(
                 target_lit,
                 "foreign_key target must be \"collection.field\" — exactly one dot, both halves \
                  non-empty alphanumeric+underscore. Example: \"engrams.id\".",
-            ))
-        }
-    };
+            )),
+        };
 
     let mut on_delete = CascadeRuleAttr::default();
     let mut on_update = CascadeRuleAttr::default();
@@ -755,8 +757,8 @@ fn infer_field_type(ty: &Type) -> InferredFieldType {
         Some("Uuid" | "PeerId" | "RoomId") => InferredFieldType::Uuid,
         Some("bool") => InferredFieldType::Boolean,
         Some(
-            "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64"
-            | "i128" | "isize" | "f32" | "f64",
+            "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128"
+            | "isize" | "f32" | "f64",
         ) => InferredFieldType::Number,
         // Timestamp types. chrono's DateTime / NaiveDateTime serdes
         // as ISO 8601 strings; the substrate's Date FieldType exists
@@ -796,8 +798,12 @@ fn peel_option_once(ty: &Type) -> Option<&Type> {
     if seg.ident != "Option" {
         return None;
     }
-    let PathArguments::AngleBracketed(args) = &seg.arguments else { return None };
-    let GenericArgument::Type(inner) = args.args.first()? else { return None };
+    let PathArguments::AngleBracketed(args) = &seg.arguments else {
+        return None;
+    };
+    let GenericArgument::Type(inner) = args.args.first()? else {
+        return None;
+    };
     Some(inner)
 }
 
@@ -816,7 +822,9 @@ fn strip_transparent_wrapper(ty: &Type) -> Option<&Type> {
     if !matches!(name.as_str(), "Box" | "Arc" | "Rc" | "Cow") {
         return None;
     }
-    let PathArguments::AngleBracketed(args) = &seg.arguments else { return None };
+    let PathArguments::AngleBracketed(args) = &seg.arguments else {
+        return None;
+    };
     // Cow has a lifetime arg first; find the first Type arg.
     for arg in &args.args {
         if let GenericArgument::Type(inner) = arg {

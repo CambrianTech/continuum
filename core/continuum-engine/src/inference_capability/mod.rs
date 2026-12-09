@@ -59,6 +59,4 @@ pub use residency::{
     check_residency_gate, select_backend, BackendChoice, BlockReason, QwenModelMetadata,
     ResidencyEvidence, ResidencyGateResult,
 };
-pub use types::{
-    kinds, InferenceCapability, InferenceKind, LatencyClass, NodeCapability,
-};
+pub use types::{kinds, InferenceCapability, InferenceKind, LatencyClass, NodeCapability};

@@ -21,8 +21,8 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use crate::model_registry::{AuthKind, Capability};
-use continuum_base::secrets::get_secret;
 use crate::{clog_info, clog_warn};
+use continuum_base::secrets::get_secret;
 
 use super::adapter::{
     AIProviderAdapter, AdapterCapabilities, ApiStyle, GenerationChunk, LoRACapabilities,
@@ -30,8 +30,8 @@ use super::adapter::{
 use super::openai_endpoints::OpenAiBase;
 use super::registry_bridge::models_for_provider_via_registry;
 use super::types::{
-    ActiveAdapterRequest, EmbeddingInput, EmbeddingRequest, EmbeddingResponse,
-    FinishReason, GenerationTiming, HealthState, HealthStatus, ModelInfo, TextGenerationRequest,
+    ActiveAdapterRequest, EmbeddingInput, EmbeddingRequest, EmbeddingResponse, FinishReason,
+    GenerationTiming, HealthState, HealthStatus, ModelInfo, TextGenerationRequest,
     TextGenerationResponse, ToolCall, UsageMetrics,
 };
 

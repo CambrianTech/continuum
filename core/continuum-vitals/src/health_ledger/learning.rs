@@ -161,8 +161,10 @@ pub struct ReviewQueue {
 /// The line's learning terms: every credit outcome side by side, never summed, then the
 /// submissions, the boundaries and, when the boards were read, the review queue.
 pub fn learning_terms(hour: &LearningHour, queue: Option<&ReviewQueue>) -> String {
-    let outcomes: Vec<String> =
-        CreditOutcome::ALL.iter().map(|o| format!("{} {}", o.as_str(), hour.outcomes.of(*o))).collect();
+    let outcomes: Vec<String> = CreditOutcome::ALL
+        .iter()
+        .map(|o| format!("{} {}", o.as_str(), hour.outcomes.of(*o)))
+        .collect();
     let queue = match queue {
         Some(q) => format!(
             " · awaiting a reviewer {} submissions / {} linked PRs never submitted",
@@ -197,10 +199,22 @@ mod tests {
         counters.note_submission_staged();
         let peek = counters.read(|c| c.load(Ordering::Relaxed));
         for outcome in CreditOutcome::ALL {
-            assert_eq!(peek.outcomes.of(outcome), outcome.index() as u64 + 1, "{outcome:?}");
+            assert_eq!(
+                peek.outcomes.of(outcome),
+                outcome.index() as u64 + 1,
+                "{outcome:?}"
+            );
         }
-        assert_eq!(counters.read(|c| c.swap(0, Ordering::Relaxed)).submissions_staged, 2);
-        assert_eq!(counters.read(|c| c.load(Ordering::Relaxed)), LearningHour::default());
+        assert_eq!(
+            counters
+                .read(|c| c.swap(0, Ordering::Relaxed))
+                .submissions_staged,
+            2
+        );
+        assert_eq!(
+            counters.read(|c| c.load(Ordering::Relaxed)),
+            LearningHour::default()
+        );
     }
 
     // what this catches (Cormac on #5810): `ALL` drifting from the variants, so a counter slot is
@@ -210,7 +224,8 @@ mod tests {
         for (i, outcome) in CreditOutcome::ALL.iter().enumerate() {
             assert_eq!(outcome.index(), i, "{outcome:?}");
         }
-        let names: std::collections::BTreeSet<_> = CreditOutcome::ALL.iter().map(|o| o.as_str()).collect();
+        let names: std::collections::BTreeSet<_> =
+            CreditOutcome::ALL.iter().map(|o| o.as_str()).collect();
         assert_eq!(names.len(), CreditOutcome::ALL.len());
     }
 
@@ -222,12 +237,32 @@ mod tests {
         outcomes.note(CreditOutcome::Accepted);
         outcomes.note(CreditOutcome::FailedReview);
         outcomes.note(CreditOutcome::FailedReview);
-        let hour = LearningHour { outcomes, submissions_staged: 3, boundaries_processed: 1 };
-        let line = learning_terms(&hour, Some(&ReviewQueue { awaiting_reviewer: 4, unsubmitted_pull_requests: 1 }));
-        for wanted in ["3 submissions with staged credit", "accepted 1", "failed review 2", "boundaries processed 1", "awaiting a reviewer 4", "1 linked PRs"] {
+        let hour = LearningHour {
+            outcomes,
+            submissions_staged: 3,
+            boundaries_processed: 1,
+        };
+        let line = learning_terms(
+            &hour,
+            Some(&ReviewQueue {
+                awaiting_reviewer: 4,
+                unsubmitted_pull_requests: 1,
+            }),
+        );
+        for wanted in [
+            "3 submissions with staged credit",
+            "accepted 1",
+            "failed review 2",
+            "boundaries processed 1",
+            "awaiting a reviewer 4",
+            "1 linked PRs",
+        ] {
             assert!(line.contains(wanted), "{wanted}: {line}");
         }
         assert!(!line.contains("settle"), "{line}");
-        assert!(!learning_terms(&hour, None).contains("awaiting a reviewer"), "an unread board is not an empty queue");
+        assert!(
+            !learning_terms(&hour, None).contains("awaiting a reviewer"),
+            "an unread board is not an empty queue"
+        );
     }
 }

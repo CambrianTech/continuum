@@ -25,7 +25,9 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&dir, root.path().join("link")).unwrap();
-            assert!(is_redirect(&std::fs::symlink_metadata(root.path().join("link")).unwrap()));
+            assert!(is_redirect(
+                &std::fs::symlink_metadata(root.path().join("link")).unwrap()
+            ));
         }
     }
 }

@@ -68,28 +68,53 @@ pub struct HolderReading {
 impl ResourceLeaseLedger {
     /// One account per physical place, in place order; a backed kind is counted once, on its backing.
     pub fn accounts(&self) -> Vec<PlaceAccount> {
-        ResourceKind::ALL.into_iter().filter(|kind| !self.backing.contains_key(kind)).map(|place| self.account(place)).collect()
+        ResourceKind::ALL
+            .into_iter()
+            .filter(|kind| !self.backing.contains_key(kind))
+            .map(|place| self.account(place))
+            .collect()
     }
 
     fn account(&self, place: ResourceKind) -> PlaceAccount {
-        let kinds: Vec<ResourceKind> = ResourceKind::ALL.into_iter().filter(|kind| self.pool_of(*kind) == place).collect();
+        let kinds: Vec<ResourceKind> = ResourceKind::ALL
+            .into_iter()
+            .filter(|kind| self.pool_of(*kind) == place)
+            .collect();
         let observed = self.sampled.get(&place).copied();
         let physical = match observed {
             Some(_) => Reading::Measured(self.physical_used(place)),
             None => Reading::Unavailable,
         };
         let ours = self.ours(place);
-        let placed = kinds.iter().map(|kind| self.granted(*kind)).fold(0u64, u64::saturating_add);
+        let placed = kinds
+            .iter()
+            .map(|kind| self.granted(*kind))
+            .fold(0u64, u64::saturating_add);
         let external = match (physical, ours) {
-            (Reading::Measured(physical), Reading::Measured(ours)) if ours > physical => External::OursExceedsPhysical { by: ours - physical },
-            (Reading::Measured(physical), Reading::Measured(ours)) => External::Measured(physical - ours),
+            (Reading::Measured(physical), Reading::Measured(ours)) if ours > physical => {
+                External::OursExceedsPhysical {
+                    by: ours - physical,
+                }
+            }
+            (Reading::Measured(physical), Reading::Measured(ours)) => {
+                External::Measured(physical - ours)
+            }
             _ => External::Unavailable,
         };
         let unowned = match ours {
             Reading::Measured(ours) => Some(signed(ours) - signed(placed)),
             Reading::Unavailable => None,
         };
-        PlaceAccount { place, observed, physical, ours, placed, external, unowned, holders: self.holders_on(&kinds) }
+        PlaceAccount {
+            place,
+            observed,
+            physical,
+            ours,
+            placed,
+            external,
+            unowned,
+            holders: self.holders_on(&kinds),
+        }
     }
 
     /// The physical place `kind` draws on: its backing, or itself.
@@ -105,16 +130,32 @@ impl ResourceLeaseLedger {
             .filter(|held| kinds.contains(&held.meta.kind))
             .map(|held| held.meta.consumer_id.as_str())
             .collect();
-        ids.extend(self.measured.iter().filter(|(_, read)| read.footprints.iter().any(|f| kinds.contains(&f.kind))).map(|(id, _)| id.as_str()));
+        ids.extend(
+            self.measured
+                .iter()
+                .filter(|(_, read)| read.footprints.iter().any(|f| kinds.contains(&f.kind)))
+                .map(|(id, _)| id.as_str()),
+        );
         ids.into_iter()
             .map(|id| {
-                let placed = kinds.iter().map(|kind| self.granted_to(id, *kind)).fold(0u64, u64::saturating_add);
+                let placed = kinds
+                    .iter()
+                    .map(|kind| self.granted_to(id, *kind))
+                    .fold(0u64, u64::saturating_add);
                 let measured = self.measured_at(id).map(|read_at| HolderReading {
-                    bytes: kinds.iter().map(|kind| self.measured_by(id, *kind)).fold(0u64, u64::saturating_add),
+                    bytes: kinds
+                        .iter()
+                        .map(|kind| self.measured_by(id, *kind))
+                        .fold(0u64, u64::saturating_add),
                     read_at,
                 });
                 let drift = measured.map(|reading| signed(reading.bytes) - signed(placed));
-                HolderAccount { consumer_id: id.to_owned(), placed, measured, drift }
+                HolderAccount {
+                    consumer_id: id.to_owned(),
+                    placed,
+                    measured,
+                    drift,
+                }
             })
             .collect()
     }
@@ -183,9 +224,19 @@ impl PlaceAccount {
             (Reading::Unavailable, Reading::Measured(_), _) => Measured::OursOnly,
             (Reading::Unavailable, Reading::Unavailable, _) => Measured::Neither,
         };
-        let state = |holder: &HolderAccount| if holder.measured.is_some() { HolderState::Read } else { HolderState::Unread };
+        let state = |holder: &HolderAccount| {
+            if holder.measured.is_some() {
+                HolderState::Read
+            } else {
+                HolderState::Unread
+            }
+        };
         AccountShape {
-            holders: self.holders.iter().map(|holder| (holder.consumer_id.clone(), state(holder))).collect(),
+            holders: self
+                .holders
+                .iter()
+                .map(|holder| (holder.consumer_id.clone(), state(holder)))
+                .collect(),
             measured,
             unowned_sign: unowned.signum() as i8,
             unowned_abs: unowned.unsigned_abs(),

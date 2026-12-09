@@ -84,7 +84,10 @@ impl crate::modules::serving_prompt_cache::PromptCacheControl for EnginePromptCa
     async fn set_limit(
         &self,
         limit_mib: std::num::NonZeroU64,
-    ) -> Result<crate::inference::llama_server::PromptCacheLimit, crate::inference::llama_server::LlamaServerError> {
+    ) -> Result<
+        crate::inference::llama_server::PromptCacheLimit,
+        crate::inference::llama_server::LlamaServerError,
+    > {
         self.0.set_prompt_cache_limit(limit_mib).await
     }
 }
@@ -94,7 +97,11 @@ impl ServingDaemonModule {
     /// give_host_memory_back_first` registers it after the minds' pool): the first holder asked for
     /// the host's deficit, and taken back when the OS reads normal (card 0f631c46). Steps run on
     /// `runtime`.
-    pub(super) fn register_prompt_cache(&self, monitor: &crate::system_resources::MemoryPressureMonitor, runtime: tokio::runtime::Handle) {
+    pub(super) fn register_prompt_cache(
+        &self,
+        monitor: &crate::system_resources::MemoryPressureMonitor,
+        runtime: tokio::runtime::Handle,
+    ) {
         crate::modules::serving_prompt_cache::PromptCacheShedder::register(
             Arc::new(EnginePromptCache(self.server.clone())),
             self.subscribe_serving(),

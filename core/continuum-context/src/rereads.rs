@@ -64,7 +64,10 @@ pub struct Tally {
 pub enum Hazard {
     Unmeasured,
     /// The bucket's tally, and her rate over every age (`prior`), what a thin bucket is read against.
-    Measured { tally: Tally, prior: f64 },
+    Measured {
+        tally: Tally,
+        prior: f64,
+    },
 }
 
 impl Hazard {
@@ -76,7 +79,9 @@ impl Hazard {
     pub fn per_act(self) -> Option<f64> {
         match self {
             Hazard::Unmeasured => None,
-            Hazard::Measured { tally, prior } => Some((tally.events + prior) / (tally.exposure + 1.0)),
+            Hazard::Measured { tally, prior } => {
+                Some((tally.events + prior) / (tally.exposure + 1.0))
+            }
         }
     }
 
@@ -164,7 +169,12 @@ impl Rereads {
     /// occurrence of each request among the sources' items, each at its recorded birth.
     pub(crate) fn start<T: Block>(&mut self, sources: &[(&str, &[Item<T>])]) {
         if self.acts > self.acts_at_start {
-            for tally in self.any.values_mut().chain(self.collapsed.values_mut()).flatten() {
+            for tally in self
+                .any
+                .values_mut()
+                .chain(self.collapsed.values_mut())
+                .flatten()
+            {
                 tally.exposure /= 2.0;
                 tally.events /= 2.0;
             }
@@ -179,9 +189,19 @@ impl Rereads {
         for (source, items) in sources {
             for item in *items {
                 // Born when this clock first held it: recorded, or now for what it never saw.
-                let born = *births.entry(item.id()).or_insert_with(|| self.births.get(&item.id()).copied().unwrap_or(self.acts)); // unwrap_or: an occurrence this clock never held enters her view at this act
-                let Some((fingerprint, content)) = occurrence(item) else { continue };
-                let held = Held { source: (*source).to_owned(), key: item.key().to_owned(), fingerprint, content, born };
+                let born = *births
+                    .entry(item.id())
+                    .or_insert_with(|| self.births.get(&item.id()).copied().unwrap_or(self.acts)); // unwrap_or: an occurrence this clock never held enters her view at this act
+                let Some((fingerprint, content)) = occurrence(item) else {
+                    continue;
+                };
+                let held = Held {
+                    source: (*source).to_owned(),
+                    key: item.key().to_owned(),
+                    fingerprint,
+                    content,
+                    born,
+                };
                 if latest.get(&fingerprint).is_none_or(|was| was.born <= born) {
                     latest.insert(fingerprint, held);
                 }
@@ -189,10 +209,15 @@ impl Rereads {
         }
         // What her view dropped stays, out to the oldest age it still holds (a bucket past it):
         // its re-request is the one a collapse should fear most, and only the index can count it.
-        let oldest = births.values().min().map_or(0, |born| self.acts.saturating_sub(*born)); // map_or: an empty view holds no age, so nothing dropped is kept past the youngest bucket
+        let oldest = births
+            .values()
+            .min()
+            .map_or(0, |born| self.acts.saturating_sub(*born)); // map_or: an empty view holds no age, so nothing dropped is kept past the youngest bucket
         let horizon = bucket(oldest) + 1;
         for held in std::mem::take(&mut self.index) {
-            if bucket(self.acts.saturating_sub(held.born)) <= horizon && !latest.contains_key(&held.fingerprint) {
+            if bucket(self.acts.saturating_sub(held.born)) <= horizon
+                && !latest.contains_key(&held.fingerprint)
+            {
                 latest.insert(held.fingerprint, held);
             }
         }
@@ -206,10 +231,20 @@ impl Rereads {
     /// earlier one's request with its outcome is a re-request at that one's age, and becomes her
     /// latest occurrence of it. Every act ticks the clock, the first after a restart too, which
     /// rebuilds the index from the recorded births and counts no re-request.
-    pub(crate) fn act<T: Block>(&mut self, sources: &[&dyn Source<T>], whole: impl Fn(&str, &str) -> bool) {
-        let items: Vec<(&str, Vec<Item<T>>)> = sources.iter().map(|source| (source.name(), source.items())).collect();
+    pub(crate) fn act<T: Block>(
+        &mut self,
+        sources: &[&dyn Source<T>],
+        whole: impl Fn(&str, &str) -> bool,
+    ) {
+        let items: Vec<(&str, Vec<Item<T>>)> = sources
+            .iter()
+            .map(|source| (source.name(), source.items()))
+            .collect();
         if !self.primed {
-            let views: Vec<(&str, &[Item<T>])> = items.iter().map(|(name, items)| (*name, items.as_slice())).collect();
+            let views: Vec<(&str, &[Item<T>])> = items
+                .iter()
+                .map(|(name, items)| (*name, items.as_slice()))
+                .collect();
             self.prime(&views);
             self.acts += 1;
             return;
@@ -227,8 +262,14 @@ impl Rereads {
                     continue;
                 }
                 self.births.insert(item.id(), self.acts);
-                let Some((fingerprint, content)) = occurrence(item) else { continue };
-                if let Some(at) = self.index.iter().position(|held| held.fingerprint == fingerprint) {
+                let Some((fingerprint, content)) = occurrence(item) else {
+                    continue;
+                };
+                if let Some(at) = self
+                    .index
+                    .iter()
+                    .position(|held| held.fingerprint == fingerprint)
+                {
                     let earlier = self.index.swap_remove(at);
                     if earlier.content == content {
                         let age = self.acts.saturating_sub(earlier.born);
@@ -240,7 +281,13 @@ impl Rereads {
                         }
                     }
                 }
-                self.index.push(Held { source: (*source).to_owned(), key: item.key().to_owned(), fingerprint, content, born: self.acts });
+                self.index.push(Held {
+                    source: (*source).to_owned(),
+                    key: item.key().to_owned(),
+                    fingerprint,
+                    content,
+                    born: self.acts,
+                });
             }
         }
         self.acts += 1;
@@ -255,15 +302,24 @@ impl Rereads {
     /// How many acts ago her view first held the occurrence `id`: the age its hazard is read at.
     /// An occurrence this clock has not held yet enters her view at this act.
     pub(crate) fn age(&self, id: ElementId) -> u64 {
-        self.births.get(&id).map_or(0, |born| self.acts.saturating_sub(*born)) // map_or: one this clock has not held is born now
+        self.births
+            .get(&id)
+            .map_or(0, |born| self.acts.saturating_sub(*born)) // map_or: one this clock has not held is born now
     }
 
     /// Her re-request chance at `age`, over every source: the propensity is hers, whichever source
     /// renders the occurrence.
     pub fn hazard(&self, age: u64) -> Hazard {
-        let sum = |a: Tally, t: &Tally| Tally { exposure: a.exposure + t.exposure, events: a.events + t.events };
+        let sum = |a: Tally, t: &Tally| Tally {
+            exposure: a.exposure + t.exposure,
+            events: a.events + t.events,
+        };
         let at = bucket(age);
-        let tally = self.any.values().filter_map(|curve| curve.get(at)).fold(Tally::default(), sum);
+        let tally = self
+            .any
+            .values()
+            .filter_map(|curve| curve.get(at))
+            .fold(Tally::default(), sum);
         // Her rate over every age, decayed alike, with one more event than she made.
         let every = self.any.values().flatten().fold(Tally::default(), sum);
         let prior = (every.events + 1.0) / (every.exposure + 1.0);
@@ -309,8 +365,18 @@ mod tests {
     }
 
     fn read(seq: u128, path: &str, body: &str) -> Item<String> {
-        let act = Act { fingerprint: Fingerprint::of([("code/read", path.as_bytes())]), effect: ToolEffect::Observes };
-        Item::rendered(ElementId::from_u128(seq), Cause::Unrecorded, seq.to_string(), body.to_owned(), Content::Hashed(ContentHash::of(body))).with_act(act)
+        let act = Act {
+            fingerprint: Fingerprint::of([("code/read", path.as_bytes())]),
+            effect: ToolEffect::Observes,
+        };
+        Item::rendered(
+            ElementId::from_u128(seq),
+            Cause::Unrecorded,
+            seq.to_string(),
+            body.to_owned(),
+            Content::Hashed(ContentHash::of(body)),
+        )
+        .with_act(act)
     }
 
     // what this catches: a re-read counted at the wrong age or against the wrong level, an edited
@@ -323,27 +389,50 @@ mod tests {
         rereads.start::<String>(&[("actions", &items)]);
         for seq in 2..=4 {
             items.push(read(seq, &format!("{seq}.rs"), "x"));
-            rereads.act(&[&Reads(items.clone()) as &dyn Source<String>], |_, key| key != "1");
+            rereads.act(&[&Reads(items.clone()) as &dyn Source<String>], |_, key| {
+                key != "1"
+            });
         }
         // Three acts later she reads a.rs again, unchanged, while it is held collapsed.
         items.push(read(5, "a.rs", "fn a() {}"));
-        rereads.act(&[&Reads(items.clone()) as &dyn Source<String>], |_, key| key != "1");
+        rereads.act(&[&Reads(items.clone()) as &dyn Source<String>], |_, key| {
+            key != "1"
+        });
         let (any, collapsed) = rereads.curves();
-        assert_eq!(any["actions"][bucket(3)].events, 1.0, "re-requested at age 3");
-        assert_eq!(collapsed["actions"][bucket(3)].events, 1.0, "and it was held collapsed");
+        assert_eq!(
+            any["actions"][bucket(3)].events,
+            1.0,
+            "re-requested at age 3"
+        );
+        assert_eq!(
+            collapsed["actions"][bucket(3)].events,
+            1.0,
+            "and it was held collapsed"
+        );
         assert_eq!(rereads.totals(), (1, 1));
-        assert!(matches!(rereads.hazard(0), Hazard::Measured { .. }), "the newest age is measured although none collapsed");
+        assert!(
+            matches!(rereads.hazard(0), Hazard::Measured { .. }),
+            "the newest age is measured although none collapsed"
+        );
         // Edited: the same request with a new outcome is a new observation, not a re-read.
         items.push(read(6, "a.rs", "fn a() { edited }"));
         rereads.act(&[&Reads(items.clone()) as &dyn Source<String>], |_, _| true);
-        assert_eq!(rereads.curves().0["actions"].iter().map(|t| t.events).sum::<f64>(), 1.0);
+        assert_eq!(
+            rereads.curves().0["actions"]
+                .iter()
+                .map(|t| t.events)
+                .sum::<f64>(),
+            1.0
+        );
         // A start halves what was measured.
         rereads.start::<String>(&[("actions", &items)]);
         assert_eq!(rereads.curves().0["actions"][bucket(3)].events, 0.5);
     }
     fn acts(rereads: &mut Rereads, items: &[Item<String>], n: usize) {
         for _ in 0..n {
-            rereads.act(&[&Reads(items.to_vec()) as &dyn Source<String>], |_, _| true);
+            rereads.act(&[&Reads(items.to_vec()) as &dyn Source<String>], |_, _| {
+                true
+            });
         }
     }
 
@@ -371,11 +460,18 @@ mod tests {
     fn items_that_arrive_in_one_act_share_one_birth() {
         let mut rereads = Rereads::default();
         rereads.start::<String>(&[("actions", &[])]);
-        let mut items = vec![read(1, "a.rs", "a"), read(2, "b.rs", "b"), read(3, "c.rs", "c")];
+        let mut items = vec![
+            read(1, "a.rs", "a"),
+            read(2, "b.rs", "b"),
+            read(3, "c.rs", "c"),
+        ];
         acts(&mut rereads, &items, 1);
         items.push(read(4, "d.rs", "d"));
         acts(&mut rereads, &items, 1);
-        let ages: Vec<u64> = crate::depth::collapsible(&items, &rereads, &crate::cost::Chars).iter().map(|item| item.age).collect();
+        let ages: Vec<u64> = crate::depth::collapsible(&items, &rereads, &crate::cost::Chars)
+            .iter()
+            .map(|item| item.age)
+            .collect();
         assert_eq!(ages, vec![2, 2, 2]);
     }
 
@@ -395,12 +491,24 @@ mod tests {
         let mut restored: Rereads = serde_json::from_str(&saved).expect("test: and restores"); // JUSTIFIED: test fixture
         let mut started = restored.clone();
         started.start::<String>(&[("actions", &items)]);
-        assert_eq!(crate::depth::collapsible(&items, &started, &crate::cost::Chars)[0].age, 9, "a start after the restart");
+        assert_eq!(
+            crate::depth::collapsible(&items, &started, &crate::cost::Chars)[0].age,
+            9,
+            "a start after the restart"
+        );
         acts(&mut restored, &items, 1);
-        assert_eq!(crate::depth::collapsible(&items, &restored, &crate::cost::Chars)[0].age, 10, "the first act after it ticks the clock");
+        assert_eq!(
+            crate::depth::collapsible(&items, &restored, &crate::cost::Chars)[0].age,
+            10,
+            "the first act after it ticks the clock"
+        );
         let before = restored.curves().0["actions"][bucket(10)].exposure;
         acts(&mut restored, &items, 1);
-        assert_eq!(restored.curves().0["actions"][bucket(10)].exposure - before, 1.0, "exposed at its true age");
+        assert_eq!(
+            restored.curves().0["actions"][bucket(10)].exposure - before,
+            1.0,
+            "exposed at its true age"
+        );
     }
 
     // what this catches (the M5, 2026-11-10: half her file reads repeated one from the same hour,
@@ -425,15 +533,31 @@ mod tests {
         acts(&mut rereads, &items, 1);
         items.push(read(6, "a.rs", "fn a() {}"));
         acts(&mut rereads, &items, 1);
-        assert_eq!(rereads.totals().0, 1, "the dropped read, asked for again, is a re-request");
-        assert_eq!(rereads.curves().0["actions"][bucket(5)].events, 1.0, "at its age, 5 acts");
+        assert_eq!(
+            rereads.totals().0,
+            1,
+            "the dropped read, asked for again, is a re-request"
+        );
+        assert_eq!(
+            rereads.curves().0["actions"][bucket(5)].events,
+            1.0,
+            "at its age, 5 acts"
+        );
         // Hundreds of acts later, a view of only this act's reads drains everything older.
-        let old: Vec<_> = (100..104).map(|seq| read(seq, &format!("{seq}.rs"), "y")).collect();
+        let old: Vec<_> = (100..104)
+            .map(|seq| read(seq, &format!("{seq}.rs"), "y"))
+            .collect();
         acts(&mut rereads, &old, 300);
-        let young: Vec<_> = (200..204).map(|seq| read(seq, &format!("{seq}.rs"), "z")).collect();
+        let young: Vec<_> = (200..204)
+            .map(|seq| read(seq, &format!("{seq}.rs"), "z"))
+            .collect();
         acts(&mut rereads, &young, 1);
         rereads.start::<String>(&[("actions", &young)]);
-        assert_eq!(rereads.index.len(), young.len(), "drained to her view's horizon");
+        assert_eq!(
+            rereads.index.len(),
+            young.len(),
+            "drained to her view's horizon"
+        );
     }
 
     // what this catches (the M5, 2026-11-10): a thin bucket priced at one assumed event (0.15 to
@@ -442,7 +566,9 @@ mod tests {
     #[test]
     fn a_thin_bucket_reads_her_own_rate_not_one_assumed_event() {
         let mut rereads = Rereads::default();
-        let items: Vec<_> = (1..=20).map(|seq| read(seq, &format!("{seq}.rs"), "x")).collect();
+        let items: Vec<_> = (1..=20)
+            .map(|seq| read(seq, &format!("{seq}.rs"), "x"))
+            .collect();
         rereads.start::<String>(&[("actions", &items)]);
         acts(&mut rereads, &items, 60);
         let young = rereads.hazard(1).per_act().expect("measured");
@@ -450,6 +576,10 @@ mod tests {
         let mut fresh = Rereads::default();
         fresh.start::<String>(&[("actions", &items[..1])]);
         acts(&mut fresh, &items[..1], 1);
-        assert_eq!(fresh.hazard(0).per_act(), Some(0.25), "one exposure, no history: her rate is one in two, over two");
+        assert_eq!(
+            fresh.hazard(0).per_act(),
+            Some(0.25),
+            "one exposure, no history: her rate is one in two, over two"
+        );
     }
 }

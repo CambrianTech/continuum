@@ -183,10 +183,9 @@ impl TwoAircLoopback {
 
         // Wire the LAN: peer_b listens on a kernel-picked loopback port,
         // peer_a dials in with peer_b's peer_id for auth.
-        let peer_b_addr = peer_b
-            .listen_lan(LOOPBACK_BIND)
-            .await
-            .map_err(|e| LoopbackError::AircSpawn(format!("peer_b listen_lan({LOOPBACK_BIND}): {e}")))?;
+        let peer_b_addr = peer_b.listen_lan(LOOPBACK_BIND).await.map_err(|e| {
+            LoopbackError::AircSpawn(format!("peer_b listen_lan({LOOPBACK_BIND}): {e}"))
+        })?;
         peer_a
             .connect_lan(peer_b_addr, peer_b.peer_id())
             .await

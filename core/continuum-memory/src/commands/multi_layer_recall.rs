@@ -9,8 +9,8 @@ use ts_rs::TS;
 use crate::log_info;
 use crate::logging::TimingGuard;
 use crate::memory::{MemoryRecallResponse, MultiLayerRecallRequest};
-use crate::state::MemoryState;
 use crate::sdk_codegen::CommandError;
+use crate::state::MemoryState;
 
 fn default_max_results() -> usize {
     10

@@ -23,7 +23,8 @@ impl ArtifactWriter {
     }
 
     pub fn continuum_default() -> Result<Self, String> {
-        let home = crate::paths::continuum_home().map_err(|e| format!("no continuum home: cannot place VDD artifacts ({e})"))?;
+        let home = crate::paths::continuum_home()
+            .map_err(|e| format!("no continuum home: cannot place VDD artifacts ({e})"))?;
         Ok(Self::new(home.join("vdd")))
     }
 

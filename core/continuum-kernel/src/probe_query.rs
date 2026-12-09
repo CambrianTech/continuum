@@ -484,7 +484,10 @@ mod tests {
         let now = 1_786_905_000_000u64;
         // 4 minutes in the future — the exact live shape. Refused, naming both clocks.
         let err = future_watermark_error(Some(now + 240_000), now).expect("must refuse");
-        assert!(err.contains("FUTURE") && err.contains("watermark_ms"), "{err}");
+        assert!(
+            err.contains("FUTURE") && err.contains("watermark_ms"),
+            "{err}"
+        );
         // Within the 60s skew allowance — allowed.
         assert!(future_watermark_error(Some(now + 30_000), now).is_none());
         // Past watermark — the normal case, allowed.

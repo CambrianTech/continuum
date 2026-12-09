@@ -40,8 +40,13 @@ pub(super) async fn resolve_card_id(
 
 /// Resolve against an already-read view, so reading a card need not fold the
 /// subscribed boards again after expanding its short id.
-pub(super) fn resolve_card_id_in_boards(horizon: &BoardHorizon, s: &str) -> Result<WorkCardId, CommandError> {
-    shown::<WorkCardId>(s)?.resolve_in(horizon).map_err(|e| refused::<WorkCardId>(horizon, s, e))
+pub(super) fn resolve_card_id_in_boards(
+    horizon: &BoardHorizon,
+    s: &str,
+) -> Result<WorkCardId, CommandError> {
+    shown::<WorkCardId>(s)?
+        .resolve_in(horizon)
+        .map_err(|e| refused::<WorkCardId>(horizon, s, e))
 }
 
 /// A typed-back id that named no candidate. An empty scope is the horizon's story to tell
@@ -75,10 +80,12 @@ pub(super) async fn resolve_claim_id(
     let horizon = board_horizon(airc)
         .await
         .map_err(|e| CommandError::Internal(format!("board read for claim resolution: {e}")))?;
-    shown.resolve_in(&horizon).map_err(|e| match refused::<ClaimId>(&horizon, s, e) {
-        CommandError::Invalid(why) => CommandError::Invalid(claim_gone_hint(why)),
-        other => other,
-    })
+    shown
+        .resolve_in(&horizon)
+        .map_err(|e| match refused::<ClaimId>(&horizon, s, e) {
+            CommandError::Invalid(why) => CommandError::Invalid(claim_gone_hint(why)),
+            other => other,
+        })
 }
 
 /// A claim id that resolves to nothing on a readable board has one dominant cause the
@@ -149,7 +156,9 @@ pub(crate) async fn claim_following_card_room(
     origin: airc_work::ClaimOrigin,
 ) -> Option<Result<ClaimId, airc_lib::AircError>> {
     follow_card_room(airc, card_id, "work/claim").await?;
-    let claimed = airc.claim_work_card_with_origin(ClaimWorkCard { card_id, ttl_ms }, origin).await;
+    let claimed = airc
+        .claim_work_card_with_origin(ClaimWorkCard { card_id, ttl_ms }, origin)
+        .await;
     if claimed.is_ok() {
         crate::persona::work_board::board_index::wrote_card(airc, card_id);
     }

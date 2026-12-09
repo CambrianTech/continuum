@@ -436,7 +436,12 @@ mod tests {
             .await
             .expect_err("server refuses this command");
         match err {
-            ClientError::Refused { command, reason, outcome, .. } => {
+            ClientError::Refused {
+                command,
+                reason,
+                outcome,
+                ..
+            } => {
                 // what this catches (card f4d2fa49): the typed outcome the IPC server
                 // sends beside `error` on an inner failure used to be dropped here, so
                 // HistoryIncomplete/HistoryCorrupt lost their continuation offset and

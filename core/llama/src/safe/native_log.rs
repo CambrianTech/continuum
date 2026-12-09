@@ -81,12 +81,25 @@ mod tests {
     fn keeps_warnings_and_errors_and_their_continuations_and_nothing_else() {
         assert_eq!(kept(sys::ggml_log_level_GGML_LOG_LEVEL_DEBUG, None), None);
         assert_eq!(kept(sys::ggml_log_level_GGML_LOG_LEVEL_INFO, None), None);
-        assert_eq!(kept(sys::ggml_log_level_GGML_LOG_LEVEL_WARN, None), Some(NativeLog::Warn));
-        assert_eq!(kept(sys::ggml_log_level_GGML_LOG_LEVEL_ERROR, None), Some(NativeLog::Error));
         assert_eq!(
-            kept(sys::ggml_log_level_GGML_LOG_LEVEL_CONT, Some(NativeLog::Error)),
+            kept(sys::ggml_log_level_GGML_LOG_LEVEL_WARN, None),
+            Some(NativeLog::Warn)
+        );
+        assert_eq!(
+            kept(sys::ggml_log_level_GGML_LOG_LEVEL_ERROR, None),
             Some(NativeLog::Error)
         );
-        assert_eq!(kept(sys::ggml_log_level_GGML_LOG_LEVEL_CONT, None), None, "continues a dropped line");
+        assert_eq!(
+            kept(
+                sys::ggml_log_level_GGML_LOG_LEVEL_CONT,
+                Some(NativeLog::Error)
+            ),
+            Some(NativeLog::Error)
+        );
+        assert_eq!(
+            kept(sys::ggml_log_level_GGML_LOG_LEVEL_CONT, None),
+            None,
+            "continues a dropped line"
+        );
     }
 }

@@ -73,9 +73,9 @@ impl NoRealUserHomePathAnywhere {
         while folded.contains("//") {
             folded = folded.replace("//", "/");
         }
-        TENANT_TOKENS
-            .iter()
-            .any(|t| folded.contains(&format!("users/{t}")) || folded.contains(&format!("home/{t}")))
+        TENANT_TOKENS.iter().any(|t| {
+            folded.contains(&format!("users/{t}")) || folded.contains(&format!("home/{t}"))
+        })
     }
 }
 
@@ -133,17 +133,49 @@ mod tests {
     #[test]
     fn home_path_predicate_matches_paths_not_names() {
         let rule = NoRealUserHomePathAnywhere;
-        let win = SourceFile::for_test("x/y.rs", r#"    let home = Path::new("C:\\Users\\joelt\\.continuum");"#);
-        let mac = SourceFile::for_test("x/y.rs", r#"    is_not_speech("the file is at /users/joel/x.rs");"#);
+        let win = SourceFile::for_test(
+            "x/y.rs",
+            r#"    let home = Path::new("C:\\Users\\joelt\\.continuum");"#,
+        );
+        let mac = SourceFile::for_test(
+            "x/y.rs",
+            r#"    is_not_speech("the file is at /users/joel/x.rs");"#,
+        );
         let linux = SourceFile::for_test("x/y.rs", r#"    let p = "/home/joelt/.airc";"#);
         let speaker = SourceFile::for_test("x/y.rs", r#"    let line = "Joel: morning all";"#);
-        let placeholder = SourceFile::for_test("x/y.rs", r#"    let home = Path::new("C:\\Users\\someone\\.continuum");"#);
-        let prose = SourceFile::for_test("x/y.rs", "    // measured under C:\\Users\\joelt on BigMama");
-        assert_eq!(rule.check(&win).len(), 1, "a Windows home path under our user");
-        assert_eq!(rule.check(&mac).len(), 1, "a macOS home path under our user, in a test string");
-        assert_eq!(rule.check(&linux).len(), 1, "a Linux home path under our user");
-        assert_eq!(rule.check(&speaker).len(), 0, "a transcript speaker is a name, not a machine");
-        assert_eq!(rule.check(&placeholder).len(), 0, "a placeholder user is the point");
+        let placeholder = SourceFile::for_test(
+            "x/y.rs",
+            r#"    let home = Path::new("C:\\Users\\someone\\.continuum");"#,
+        );
+        let prose = SourceFile::for_test(
+            "x/y.rs",
+            "    // measured under C:\\Users\\joelt on BigMama",
+        );
+        assert_eq!(
+            rule.check(&win).len(),
+            1,
+            "a Windows home path under our user"
+        );
+        assert_eq!(
+            rule.check(&mac).len(),
+            1,
+            "a macOS home path under our user, in a test string"
+        );
+        assert_eq!(
+            rule.check(&linux).len(),
+            1,
+            "a Linux home path under our user"
+        );
+        assert_eq!(
+            rule.check(&speaker).len(),
+            0,
+            "a transcript speaker is a name, not a machine"
+        );
+        assert_eq!(
+            rule.check(&placeholder).len(),
+            0,
+            "a placeholder user is the point"
+        );
         assert_eq!(rule.check(&prose).len(), 0, "a comment is provenance");
     }
 
@@ -154,19 +186,24 @@ mod tests {
     #[test]
     fn tenant_identity_in_production_code_never_rises() {
         let violations = scan(&[&NoTenantIdentityInProduction]);
-        crate::ratchet::hold_sites("tenant_lines", &violations, crate::ratchet::Touched::EndsClean, || {
-            format!(
-            "production lines naming our own org rose to {}.\n\
+        crate::ratchet::hold_sites(
+            "tenant_lines",
+            &violations,
+            crate::ratchet::Touched::EndsClean,
+            || {
+                format!(
+                    "production lines naming our own org rose to {}.\n\
              This repo is for other people and their orgs: derive the identity from the \
              git remote or the spawned activity, never a literal.\nOffenders:\n{}",
-            violations.len(),
-            violations
-                .iter()
-                .map(|v| format!("  {}:{} — {}", v.file, v.line, v.source))
-                .collect::<Vec<_>>()
-                .join("\n")
-            )
-        });
+                    violations.len(),
+                    violations
+                        .iter()
+                        .map(|v| format!("  {}:{} — {}", v.file, v.line, v.source))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                )
+            },
+        );
     }
 
     // what this catches: the predicate erring in either direction — a comment
@@ -177,8 +214,16 @@ mod tests {
         let code = SourceFile::for_test("x/y.rs", r#"    let repo = "CambrianTech/thing";"#);
         let prose = SourceFile::for_test("x/y.rs", "    // CambrianTech is where this came from");
         let mixed = SourceFile::for_test("x/y.rs", r#"    let a = 1; // e.g. cambriantech"#);
-        assert_eq!(rule.check(&code).len(), 1, "a literal in code is a violation");
+        assert_eq!(
+            rule.check(&code).len(),
+            1,
+            "a literal in code is a violation"
+        );
         assert_eq!(rule.check(&prose).len(), 0, "a comment is prose");
-        assert_eq!(rule.check(&mixed).len(), 0, "the name in a trailing comment is prose");
+        assert_eq!(
+            rule.check(&mixed).len(),
+            0,
+            "the name in a trailing comment is prose"
+        );
     }
 }

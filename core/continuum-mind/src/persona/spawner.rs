@@ -40,10 +40,10 @@
 //! This keeps slice 6 testable without an airc fixture and without
 //! touching the role_template hardcoded-Rust path.
 
+use crate::experience::role::RoleId;
 use crate::persona::hw_tier_descriptor::HwTierCategory;
 use crate::persona::inference_profile::{InferenceProfileError, PersonaInferenceProfile};
 use crate::persona::profile_builder::{build_profile, ServingParams};
-use crate::experience::role::RoleId;
 use uuid::Uuid;
 
 /// One row of the roster: a substrate-resolved persona slot ready for
@@ -109,13 +109,13 @@ pub fn derive_spawn_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use crate::model_registry::types::{
         Arch, AuthKind, Capability, MultiPartyChatStrategy, Provider, ProviderKind,
     };
     use crate::model_registry::{Model, Registry};
     use std::collections::BTreeSet;
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     fn make_fake_gguf_tempfile(slug: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(

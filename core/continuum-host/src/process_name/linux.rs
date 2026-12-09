@@ -14,5 +14,9 @@ pub(super) fn args_of(pid: u32) -> Option<Vec<String>> {
     // (`-m ""`) stays in place (Codex on #6320 at fb1fb3b99). A process that rewrote its cmdline
     // without the final NUL is all argument.
     let body = raw.strip_suffix(&[0u8]).unwrap_or(&raw); // unwrap_or: no terminal NUL means the whole buffer is the last argument
-    Some(body.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect())
+    Some(
+        body.split(|b| *b == 0)
+            .map(|a| String::from_utf8_lossy(a).into_owned())
+            .collect(),
+    )
 }

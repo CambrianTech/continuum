@@ -3,24 +3,31 @@
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
-use tokio::sync::mpsc::UnboundedReceiver as Receiver;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
+use tokio::sync::mpsc::UnboundedReceiver as Receiver;
 
-use continuum_persona_engine::engine::{DecodeError, HandoffError, PersonaEngine, RetireError, StageError};
-use continuum_persona_engine::persona::{Epoch, Footprint, Held, MindId, PersonaId, PersonaParts, PersonaUnit};
+use continuum_persona_engine::engine::{
+    DecodeError, HandoffError, PersonaEngine, RetireError, StageError,
+};
+use continuum_persona_engine::persona::{
+    Epoch, Footprint, Held, MindId, PersonaId, PersonaParts, PersonaUnit,
+};
 use continuum_persona_engine::residency::TierRefusal;
 use continuum_persona_llama::{Blocks, Genes, KvHome, Step, Tokens, UnifiedTier, STREAMS};
 use llama::{ContextParams, FlashAttn, Model, Pos};
 use uuid::Uuid;
 
 use super::geometry::StopsOnExit;
+use continuum_flow::{Outbox, StageInput};
 use continuum_sage::decide::cases::lane_history::Observation;
 use continuum_sage::decide::Measured;
-use continuum_flow::{Outbox, StageInput};
 
-use super::{admission, emit, preserve, record, reuse, transition, EngineGeometry, EngineState, GenerationRequest, Incarnation, SchedulerConfig, Submission, Suspended, TokenEvent};
+use super::{
+    admission, emit, preserve, record, reuse, transition, EngineGeometry, EngineState,
+    GenerationRequest, Incarnation, SchedulerConfig, Submission, Suspended, TokenEvent,
+};
 use crate::inference::footprint_registry::{self, FootprintKey, ResourceType};
 use crate::inference::kv_quant::Residency;
 use crate::runtime;
@@ -95,21 +102,23 @@ enum Tenure {
     OneOff,
 }
 
+mod basis;
+mod divergence;
 mod ending;
 mod history;
 mod lane;
 mod learning;
-mod basis;
-mod divergence;
 use basis::Basis;
-mod prefix;
 mod on_board;
 mod prefill_rate;
-pub(crate) use learning::{Job as LearningJob, Lesson as LearningLesson, Measuring as LearningMeasuring};
+mod prefix;
+pub(crate) use learning::{
+    Job as LearningJob, Lesson as LearningLesson, Measuring as LearningMeasuring,
+};
 
-use ending::{Ending, Stop, Suspension};
 pub(super) use ending::finish;
-use history::{Boundary, History, Boundaries};
+use ending::{Ending, Stop, Suspension};
+use history::{Boundaries, Boundary, History};
 
 /// A bound mind's blocks, as the tier that holds them in the context reports them.
 struct Bound<'t, 'c, 'm> {
@@ -119,7 +128,9 @@ struct Bound<'t, 'c, 'm> {
 
 impl Footprint for Bound<'_, '_, '_> {
     fn held(&self) -> Held {
-        self.tier.state_bytes_of(self.mind).map_or_else(Held::default, Held::device) // an unbound mind holds nothing in the context
+        self.tier
+            .state_bytes_of(self.mind)
+            .map_or_else(Held::default, Held::device) // an unbound mind holds nothing in the context
     }
 }
 
@@ -170,16 +181,30 @@ struct Driver<'c, 'm> {
 /// each verified first (her model through the manifest, her token history's length and checksum
 /// here, her owner, epoch and memory layout in the fork). A mind that does not verify is named and
 /// left on disk; she starts cold.
-fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, model: &str, log: &runtime::ModuleLogger) -> HashMap<PersonaId, Mind> {
+fn resume(
+    tier: &mut UnifiedTier<'_, '_>,
+    preserved: &mut preserve::Preserved,
+    model: &str,
+    log: &runtime::ModuleLogger,
+) -> HashMap<PersonaId, Mind> {
     // The saved-state contract's verdict: anything but a matched (or upgraded) value resumes nobody,
     // and the store probes which verdict it was (`state.load.<outcome>`). Every outcome is also
     // logged: at boot the probe sink may not be up yet (none of these probes reached the probe file
     // on the M5's first restore, 2026-11-19 04:03Z), and a restore that fails silently is the defect.
-    let minds = match preserved.store.load(&continuum_saved_state::Singleton, &preserve::ServedModel { model: model.to_owned() }) {
-        continuum_saved_state::Loaded::Matched(minds) | continuum_saved_state::Loaded::Upgraded { value: minds, .. } => minds,
+    let minds = match preserved.store.load(
+        &continuum_saved_state::Singleton,
+        &preserve::ServedModel {
+            model: model.to_owned(),
+        },
+    ) {
+        continuum_saved_state::Loaded::Matched(minds)
+        | continuum_saved_state::Loaded::Upgraded { value: minds, .. } => minds,
         continuum_saved_state::Loaded::Absent => return HashMap::new(),
         other => {
-            log.warn(&format!("no preserved mind resumes: the saved minds load as {}", other.describe()));
+            log.warn(&format!(
+                "no preserved mind resumes: the saved minds load as {}",
+                other.describe()
+            ));
             return HashMap::new();
         }
     };
@@ -190,14 +215,29 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
         let id = PersonaId(mind.persona);
         let epoch = Epoch(mind.epoch);
         match preserved.restore(tier, &mind) {
-            Ok(preserve::Restored { blocks, held, checkpoint }) => {
+            Ok(preserve::Restored {
+                blocks,
+                held,
+                checkpoint,
+            }) => {
                 continuum_base::probe!(class = "persona.engine.resumed", persona = %mind.persona, tokens = held.len() as u64, in_place = mind.kv.is_some(), "a mind came back from her preserved files");
                 // a mind resumed from disk keeps her genes and their files, never the adapters themselves
-                let genome = Basis::resumed(mind.basis, mind.genes).applied(basis::Holder::Resident(mind.persona)); let parts = Parts { blocks, tokens: History::from(held).with_view(checkpoint, &genome), genome, learning: (), decode: Tenure::Resident };
+                let genome = Basis::resumed(mind.basis, mind.genes)
+                    .applied(basis::Holder::Resident(mind.persona));
+                let parts = Parts {
+                    blocks,
+                    tokens: History::from(held).with_view(checkpoint, &genome),
+                    genome,
+                    learning: (),
+                    decode: Tenure::Resident,
+                };
                 parked.insert(id, Mind::new(id, epoch, parts));
             }
             Err(refused) => {
-                log.warn(&format!("preserved mind {} did not verify and starts cold: {refused}", mind.persona));
+                log.warn(&format!(
+                    "preserved mind {} did not verify and starts cold: {refused}",
+                    mind.persona
+                ));
                 continuum_base::probe!(class = "persona.engine.resume_refused", persona = %mind.persona, why = %refused, "a preserved mind did not verify; she starts cold");
             }
         }
@@ -220,13 +260,26 @@ pub(super) struct Start {
 /// Run until every handle is dropped.
 pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let log = runtime::logger("persona-scheduler");
-    let Start { incarnation, state, mut requests, emit, record, stages_on } = start;
+    let Start {
+        incarnation,
+        state,
+        mut requests,
+        emit,
+        record,
+        stages_on,
+    } = start;
     // However this thread ends (its last handle dropped, an early return, or a panic unwinding it),
     // a Starting or Ready it leaves becomes Stopped: serving never grants turns to a gone engine.
-    let _stops = StopsOnExit { state: &state, incarnation };
+    let _stops = StopsOnExit {
+        state: &state,
+        incarnation,
+    };
     let refuse = |refused: &StartError| {
         log.error(&refused.to_string());
-        state.send_replace(EngineState::Refused { incarnation, reason: refused.to_string().into() });
+        state.send_replace(EngineState::Refused {
+            incarnation,
+            reason: refused.to_string().into(),
+        });
     };
     // A start refused: every submission is answered with why (a suspend finds nothing to preserve).
     let mut refuse_all = |why: String| {
@@ -259,7 +312,10 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             return;
         }
     };
-    let Some(batch) = usize::try_from(ctx.n_batch()).ok().and_then(NonZeroUsize::new) else {
+    let Some(batch) = usize::try_from(ctx.n_batch())
+        .ok()
+        .and_then(NonZeroUsize::new)
+    else {
         refuse(&StartError::ZeroBatch);
         refuse_all(StartError::ZeroBatch.to_string());
         return;
@@ -271,7 +327,9 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     // Each mind's KV is a block over her own mapped file in this node's home. With no home, or no
     // instance in it, the engine refuses to start: never the fork's row-copy memory (a 3 ms CPU copy
     // per switch on the 35B) and never minds that a stop cannot preserve.
-    let (mut store, instance) = match preserve::Preserved::at_home().and_then(|store| store.live_kv().map(|kv| (store, kv))) {
+    let (mut store, instance) = match preserve::Preserved::at_home()
+        .and_then(|store| store.live_kv().map(|kv| (store, kv)))
+    {
         Ok(found) => found,
         Err(why) => {
             let refused = StartError::Home(why);
@@ -285,7 +343,10 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance });
     let parked = resume(&mut tier, &mut store, &config.model, &log);
     crate::inference::applied_basis::begin(&parked.keys().map(|id| id.0).collect::<Vec<_>>()); // the minds not resumed hold no blocks now
-    log.info(&format!("persona scheduler ready: {geometry:?} (one mind decodes at a time; {} minds resumed)", parked.len()));
+    log.info(&format!(
+        "persona scheduler ready: {geometry:?} (one mind decodes at a time; {} minds resumed)",
+        parked.len()
+    ));
     state.send_replace(EngineState::Ready(geometry));
     let mut driver = Driver {
         model,
@@ -321,7 +382,10 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         let holding = driver.holding();
         // Learning between her turns, and when the lane owes the background class a step (her learning
         // keeps its queue in check, never waiting for an empty Core), asking between chunks whether a turn waits.
-        if !holding && driver.learning.waiting() && (turns.is_empty() || driver.lane.learning_owed()) {
+        if !holding
+            && driver.learning.waiting()
+            && (turns.is_empty() || driver.lane.learning_owed())
+        {
             driver.learn_next(&mut || requests.is_empty());
             continue;
         }
@@ -372,10 +436,27 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 driver.acknowledge(stop, &stages_on);
             }
         }
-        let Some(index) = driver.pick(&turns) else { continue };
+        let Some(index) = driver.pick(&turns) else {
+            continue;
+        };
         match driver.step(&mut turns[index]) {
-            Ok(Advanced::Continues) => { if let Some(r) = &turns[index].req.request { crate::inference::llama_server::engine_step(crate::inference::llama_server::GenerationKey::of(r.as_str())); } } // completed progress the act deadline reads
-            Ok(Advanced::Done { tokens_generated, end }) => driver.end(turns.remove(index), Ending::Answered { tokens_generated, end }),
+            Ok(Advanced::Continues) => {
+                if let Some(r) = &turns[index].req.request {
+                    crate::inference::llama_server::engine_step(
+                        crate::inference::llama_server::GenerationKey::of(r.as_str()),
+                    );
+                }
+            } // completed progress the act deadline reads
+            Ok(Advanced::Done {
+                tokens_generated,
+                end,
+            }) => driver.end(
+                turns.remove(index),
+                Ending::Answered {
+                    tokens_generated,
+                    end,
+                },
+            ),
             Err(refused) => {
                 log.warn(&format!("turn refused: {refused}"));
                 driver.end(turns.remove(index), Ending::Refused(refused));
@@ -415,7 +496,11 @@ enum Phase {
     /// Her prompt from `pos` is still to prefill.
     Prefilling { pos: usize },
     /// `token` is sampled and not yet emitted; it is decoded at `pos` if she goes on.
-    Decoding { token: i32, pos: Pos, generated: usize },
+    Decoding {
+        token: i32,
+        pos: Pos,
+        generated: usize,
+    },
 }
 
 /// Where a turn's time went, for its one probe row.
@@ -449,12 +534,19 @@ struct Spent {
 enum Advanced {
     Continues,
     /// She answered: what her `TokenEvent::Done` will say.
-    Done { tokens_generated: usize, end: super::TurnEnd },
+    Done {
+        tokens_generated: usize,
+        end: super::TurnEnd,
+    },
 }
 
 /// The Core's one context: `STREAMS` sequences, the occupant's, whole to whoever is in it.
-fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Context<'m>, StartError> {
-    let streams = u32::try_from(STREAMS).map_err(|_| StartError::Context("stream count exceeds a sequence count".into()))?;
+fn context<'m>(
+    model: &'m Model,
+    config: &SchedulerConfig,
+) -> Result<llama::Context<'m>, StartError> {
+    let streams = u32::try_from(STREAMS)
+        .map_err(|_| StartError::Context("stream count exceeds a sequence count".into()))?;
     model
         .new_context(ContextParams {
             n_ctx: config.n_ctx,
@@ -524,7 +616,10 @@ impl Driver<'_, '_> {
             }
             Submission::Suspend(reply) => {
                 self.end_learning("the engine is stopping");
-                Some(Stop { reply, suspension: self.suspend(turns) })
+                Some(Stop {
+                    reply,
+                    suspension: self.suspend(turns),
+                })
             }
         }
     }
@@ -539,24 +634,38 @@ impl Driver<'_, '_> {
         for turn in std::mem::take(turns) {
             self.end(turn, Ending::Stopping);
         }
-        let minds: Vec<_> = self.parked.values().chain(self.engine.units())
-            .filter(|mind| resident(mind)).map(|mind| mind.id()).collect();
+        let minds: Vec<_> = self
+            .parked
+            .values()
+            .chain(self.engine.units())
+            .filter(|mind| resident(mind))
+            .map(|mind| mind.id())
+            .collect();
         let blocked = |cause: Uuid, why: String| {
             let retained = if minds.is_empty() {
                 vec![(cause, why)]
             } else {
                 minds.iter().map(|mind| (mind.0, why.clone())).collect()
             };
-            Suspension { preserved: 0, retained }
+            Suspension {
+                preserved: 0,
+                retained,
+            }
         };
         if let Some(id) = self.engine.retiring() {
             if let Err(why) = self.retire_previous() {
-                return blocked(id.0, format!("copy-out of {:?} blocked preservation: {why}", id.0));
+                return blocked(
+                    id.0,
+                    format!("copy-out of {:?} blocked preservation: {why}", id.0),
+                );
             }
         }
         self.lane.save();
         let Some(mut store) = self.store.take() else {
-            return blocked(Uuid::nil(), "this node has no home to preserve minds in".into());
+            return blocked(
+                Uuid::nil(),
+                "this node has no home to preserve minds in".into(),
+            );
         };
         // This stop's generation: every mind's blocks go to a file no published manifest names, and the
         // manifest naming them is published only once every write has landed (preserve.rs).
@@ -571,25 +680,45 @@ impl Driver<'_, '_> {
         }
         let preserved = entries.len();
         let manifest = preserve::next_manifest(store.last(), &entries);
-        let served = preserve::ServedModel { model: self.model_id.clone() };
+        let served = preserve::ServedModel {
+            model: self.model_id.clone(),
+        };
         match store.publish(&served, &manifest) {
             Ok(unremoved) => retained.extend(unremoved.into_iter().map(|(path, why)| (Uuid::nil(), format!("an unnamed block file {} was not removed: {why}", path.display())))),
             Err(why) => retained.push((Uuid::nil(), format!("this stop's manifest was not saved, so the last complete generation stands: {why}"))),
         }
-        continuum_base::probe!(class = "persona.engine.suspended", preserved = preserved as u64, retained = retained.len() as u64, "the engine's stop preserved its minds");
+        continuum_base::probe!(
+            class = "persona.engine.suspended",
+            preserved = preserved as u64,
+            retained = retained.len() as u64,
+            "the engine's stop preserved its minds"
+        );
         // logged too: a stop's probes can be lost as the process ends (none reached the probe file on
         // the M5's first suspend, 2026-11-19 03:57Z)
-        runtime::logger("persona-scheduler").info(&format!("the stop preserved {preserved} minds; not preserved: {retained:?}"));
+        runtime::logger("persona-scheduler").info(&format!(
+            "the stop preserved {preserved} minds; not preserved: {retained:?}"
+        ));
         self.store = Some(store);
-        Suspension { preserved, retained }
+        Suspension {
+            preserved,
+            retained,
+        }
     }
 
     /// One mind handed over in `generation`: bound, rewound to her view, retired through the
     /// pipeline, her files written and moved (preserve/mind_files.rs). Her entry names them; it is
     /// published with the stop's manifest.
-    fn preserve(&mut self, id: PersonaId, store: &mut preserve::Preserved, generation: preserve::Generation) -> Result<preserve::PreservedMind, PreserveError> {
+    fn preserve(
+        &mut self,
+        id: PersonaId,
+        store: &mut preserve::Preserved,
+        generation: preserve::Generation,
+    ) -> Result<preserve::PreservedMind, PreserveError> {
         self.switch_to(id, false)?;
-        let end = self.engine.active_mut().and_then(|her| her.parts().tokens.deepest());
+        let end = self
+            .engine
+            .active_mut()
+            .and_then(|her| her.parts().tokens.deepest());
         if let Some(end) = end {
             self.rewind_to_checkpoint(end)?;
             self.record(|her| her.tokens.cut(end))?;
@@ -599,7 +728,15 @@ impl Driver<'_, '_> {
         }
         let her = self.parked.remove(&id).ok_or(PreserveError::NotReturned)?;
         let (epoch, parts) = (her.epoch().0, her.into_parts());
-        let leaving = preserve::Leaving { checkpoint: parts.tokens.view_checkpoint(&parts.genome), persona: id.0, epoch, basis: parts.genome.genes, genes: &parts.genome.sources, blocks: parts.blocks, held: &parts.tokens.held };
+        let leaving = preserve::Leaving {
+            checkpoint: parts.tokens.view_checkpoint(&parts.genome),
+            persona: id.0,
+            epoch,
+            basis: parts.genome.genes,
+            genes: &parts.genome.sources,
+            blocks: parts.blocks,
+            held: &parts.tokens.held,
+        };
         Ok(store.hand_over(leaving, generation)?)
     }
 
@@ -613,9 +750,24 @@ impl Driver<'_, '_> {
         // A turn this Core's stream cannot hold, prompt and asked-for reply, is refused at the door
         // with the numbers, before any prefill is spent on it; her caller refits to the stream.
         if let Err(infeasible) = self.capacity.admit(req.prompt.len()) {
-            let at = transition::At::Infeasible { prompt_tokens: infeasible.prompt_tokens, capacity: infeasible.capacity };
-            self.record.send(record::Fact::Transition(transition::Transition { request: req.request.clone(), persona: id.0, one_off, at }));
-            tell(&req.response_tx, TokenEvent::Exceeded(super::Exceeded { prompt_tokens: infeasible.prompt_tokens, capacity: infeasible.capacity }));
+            let at = transition::At::Infeasible {
+                prompt_tokens: infeasible.prompt_tokens,
+                capacity: infeasible.capacity,
+            };
+            self.record
+                .send(record::Fact::Transition(transition::Transition {
+                    request: req.request.clone(),
+                    persona: id.0,
+                    one_off,
+                    at,
+                }));
+            tell(
+                &req.response_tx,
+                TokenEvent::Exceeded(super::Exceeded {
+                    prompt_tokens: infeasible.prompt_tokens,
+                    capacity: infeasible.capacity,
+                }),
+            );
             return;
         }
         let prompt = std::mem::take(&mut req.prompt);
@@ -624,17 +776,50 @@ impl Driver<'_, '_> {
         self.answers += 1;
         let answer = emit::AnswerSeq(self.answers);
         let cancel = Arc::new(AtomicBool::new(false));
-        self.emit.send(emit::Out::Open { answer, sink: req.response_tx.clone(), stops: req.stop_sequences.clone().into(), cancel: Arc::clone(&cancel) });
+        self.emit.send(emit::Out::Open {
+            answer,
+            sink: req.response_tx.clone(),
+            stops: req.stop_sequences.clone().into(),
+            cancel: Arc::clone(&cancel),
+        });
         let submitted = Instant::now();
-        if one_off { self.live_one_offs.insert(id); }
+        if one_off {
+            self.live_one_offs.insert(id);
+        }
         let admitted = transition::Transition {
             request: req.request.clone(),
             persona: id.0,
             one_off,
-            at: transition::At::Admitted { queue_depth: turns.len() + 1, urgency: req.urgency, prompt_tokens: prompt.len(), since_submit_ms: record::whole_ms(req.submitted.elapsed()) },
+            at: transition::At::Admitted {
+                queue_depth: turns.len() + 1,
+                urgency: req.urgency,
+                prompt_tokens: prompt.len(),
+                since_submit_ms: record::whole_ms(req.submitted.elapsed()),
+            },
         };
-        if let Some(r) = &req.request { crate::inference::llama_server::engine_begin(crate::inference::llama_server::GenerationKey::of(r.as_str())); }
-        turns.push(Turn { req, id, one_off, prompt: prompt.into(), basis, genes, phase: Phase::Waiting, submitted, ready_since: submitted, spent: Spent::default(), boundaries: Boundaries { view: boundary, learned: None }, answer, cancel });
+        if let Some(r) = &req.request {
+            crate::inference::llama_server::engine_begin(
+                crate::inference::llama_server::GenerationKey::of(r.as_str()),
+            );
+        }
+        turns.push(Turn {
+            req,
+            id,
+            one_off,
+            prompt: prompt.into(),
+            basis,
+            genes,
+            phase: Phase::Waiting,
+            submitted,
+            ready_since: submitted,
+            spent: Spent::default(),
+            boundaries: Boundaries {
+                view: boundary,
+                learned: None,
+            },
+            answer,
+            cancel,
+        });
         self.record.send(record::Fact::Transition(admitted));
     }
 
@@ -654,29 +839,50 @@ impl Driver<'_, '_> {
             let switching = Instant::now();
             self.switch_to(turn.id, turn.one_off)?;
             let took = switching.elapsed();
-            self.lane.observe(Observation::SwitchedIn { mind: turn.id, took });
+            self.lane.observe(Observation::SwitchedIn {
+                mind: turn.id,
+                took,
+            });
             turn.spent.switch += took;
             turn.spent.switches += 1;
         }
         if matches!(turn.phase, Phase::Waiting) {
             let from = self.resume(turn)?;
-            self.lane.observe(Observation::Reused { mind: turn.id, reused: from as u64, prompt: turn.prompt.len() as u64 });
+            self.lane.observe(Observation::Reused {
+                mind: turn.id,
+                reused: from as u64,
+                prompt: turn.prompt.len() as u64,
+            });
             if from >= turn.prompt.len() {
                 return Err(TurnError::NothingDecoded);
             }
             turn.phase = Phase::Prefilling { pos: from };
             if turn.spent.milestones.start() {
                 let since_admit_ms = record::whole_ms(turn.submitted.elapsed());
-                let started = transition::At::FrameStarted { since_admit_ms, reused_tokens: from, prompt_tokens: turn.prompt.len(), switched: turn.spent.switches > 0 };
+                let started = transition::At::FrameStarted {
+                    since_admit_ms,
+                    reused_tokens: from,
+                    prompt_tokens: turn.prompt.len(),
+                    switched: turn.spent.switches > 0,
+                };
                 self.transition(turn, started);
             }
         }
         let stepping = Instant::now();
-        let (advanced, decoding, prefill_from) = match std::mem::replace(&mut turn.phase, Phase::Waiting) {
-            Phase::Waiting => (Err(TurnError::NothingDecoded), false, None),
-            Phase::Prefilling { pos } => (self.prefill_chunk(turn, pos).map(|()| Advanced::Continues), false, Some(pos)),
-            Phase::Decoding { token, pos, generated } => (self.decode_token(turn, token, pos, generated), true, None),
-        };
+        let (advanced, decoding, prefill_from) =
+            match std::mem::replace(&mut turn.phase, Phase::Waiting) {
+                Phase::Waiting => (Err(TurnError::NothingDecoded), false, None),
+                Phase::Prefilling { pos } => (
+                    self.prefill_chunk(turn, pos).map(|()| Advanced::Continues),
+                    false,
+                    Some(pos),
+                ),
+                Phase::Decoding {
+                    token,
+                    pos,
+                    generated,
+                } => (self.decode_token(turn, token, pos, generated), true, None),
+            };
         let stepped = Instant::now();
         turn.ready_since = stepped;
         let took = stepped.saturating_duration_since(stepping);
@@ -686,9 +892,21 @@ impl Driver<'_, '_> {
             (Some(from), Phase::Decoding { .. }) => turn.prompt.len().saturating_sub(from),
             (Some(_), Phase::Waiting) | (None, _) => usize::from(decoding && advanced.is_ok()),
         };
-        self.lane.observe(Observation::Stepped { mind: turn.id, took, tokens: tokens as u64, prefill: !decoding, switched });
-        if let Ok(Advanced::Done { tokens_generated, .. }) = &advanced {
-            self.lane.observe(Observation::TurnEnded { mind: turn.id, decoded: *tokens_generated as u64 });
+        self.lane.observe(Observation::Stepped {
+            mind: turn.id,
+            took,
+            tokens: tokens as u64,
+            prefill: !decoding,
+            switched,
+        });
+        if let Ok(Advanced::Done {
+            tokens_generated, ..
+        }) = &advanced
+        {
+            self.lane.observe(Observation::TurnEnded {
+                mind: turn.id,
+                decoded: *tokens_generated as u64,
+            });
         }
         if decoding {
             turn.spent.decode += took;
@@ -696,9 +914,16 @@ impl Driver<'_, '_> {
             turn.spent.prefill += took;
         }
         prefill_rate::observe(turn, prefill_from);
-        self.record.send(record::Fact::Busy { started: stepping, ended: stepped });
+        self.record.send(record::Fact::Busy {
+            started: stepping,
+            ended: stepped,
+        });
         if turn.spent.milestones.step(advanced.is_ok()) {
-            let progress = transition::At::FirstProgress { since_admit_ms: record::whole_ms(turn.submitted.elapsed()), step_ms: record::whole_ms(took), prefill: !decoding };
+            let progress = transition::At::FirstProgress {
+                since_admit_ms: record::whole_ms(turn.submitted.elapsed()),
+                step_ms: record::whole_ms(took),
+                prefill: !decoding,
+            };
             self.transition(turn, progress);
         }
         if let Ok(Advanced::Done { .. }) = &advanced {
@@ -712,16 +937,28 @@ impl Driver<'_, '_> {
     fn resume(&mut self, turn: &mut Turn) -> Result<usize, TurnError> {
         let basis = turn.basis.clone();
         let her = self.engine.active_mut().ok_or(TurnError::NoneActive)?;
-        let reuse::Decision { shared, action: decided } = reuse_for(her, &turn.prompt, &basis);
+        let reuse::Decision {
+            shared,
+            action: decided,
+        } = reuse_for(her, &turn.prompt, &basis);
         turn.spent.shared_prefix_tokens = shared;
-        divergence::probe(self.model, turn.id, &her.parts().tokens.held, &turn.prompt, shared);
+        divergence::probe(
+            self.model,
+            turn.id,
+            &her.parts().tokens.held,
+            &turn.prompt,
+            shared,
+        );
         // Prefill crosses this matching prefix again: checkpoint there, for the next turn's use.
         let can_learn = match decided {
             reuse::Reuse::Rewind { from } => shared > from,
             reuse::Reuse::Restart(reuse::Miss::Diverged | reuse::Miss::NoCheckpoint) => shared > 0,
             _ => false,
         };
-        if can_learn && her.parts().genome == basis && turn.boundaries.view.is_some_and(|view| shared < view) {
+        if can_learn
+            && her.parts().genome == basis
+            && turn.boundaries.view.is_some_and(|view| shared < view)
+        {
             turn.boundaries.learned = Some(shared);
         }
         let (from, start) = match decided {
@@ -738,7 +975,11 @@ impl Driver<'_, '_> {
         };
         let her = self.engine.active_mut().ok_or(TurnError::NoneActive)?;
         her.parts_mut().tokens.cut(from);
-        her.parts_mut().genome = basis.applied(if turn.one_off { basis::Holder::OneOff } else { basis::Holder::Resident(turn.id.0) });
+        her.parts_mut().genome = basis.applied(if turn.one_off {
+            basis::Holder::OneOff
+        } else {
+            basis::Holder::Resident(turn.id.0)
+        });
         turn.spent.reused = from;
         turn.spent.start = start;
         Ok(from)
@@ -747,7 +988,14 @@ impl Driver<'_, '_> {
     /// Rewind the active mind to her kept checkpoint (taken out and put back, so the engine can read
     /// it while it moves her).
     fn rewind_to_checkpoint(&mut self, end: usize) -> Result<(), TurnError> {
-        let snapshot = self.engine.active_mut().ok_or(TurnError::NoneActive)?.parts_mut().tokens.take_at(end).ok_or(TurnError::NoneActive)?;
+        let snapshot = self
+            .engine
+            .active_mut()
+            .ok_or(TurnError::NoneActive)?
+            .parts_mut()
+            .tokens
+            .take_at(end)
+            .ok_or(TurnError::NoneActive)?;
         let rewound = self.engine.rewind_active(snapshot.blocks());
         self.record(|her| her.tokens.put_back(snapshot))?;
         Ok(rewound?)
@@ -755,9 +1003,19 @@ impl Driver<'_, '_> {
 
     /// Checkpoint the active mind at her view's end (`end` tokens held), reusing her checkpoint's
     /// buffers. A refused take keeps none, so a later act restarts instead of rewinding to a stale one.
-    fn keep_checkpoint(&mut self, turn: &mut Turn, kind: Boundary, end: usize) -> Result<(), TurnError> {
+    fn keep_checkpoint(
+        &mut self,
+        turn: &mut Turn,
+        kind: Boundary,
+        end: usize,
+    ) -> Result<(), TurnError> {
         let taking = Instant::now();
-        let history = &mut self.engine.active_mut().ok_or(TurnError::NoneActive)?.parts_mut().tokens;
+        let history = &mut self
+            .engine
+            .active_mut()
+            .ok_or(TurnError::NoneActive)?
+            .parts_mut()
+            .tokens;
         let Some(mut blocks) = history.capture_buffer(kind, end) else {
             continuum_base::probe!(class = "persona.engine.checkpoint_allocation_failed", persona = %turn.id.0,
                 expected_end = end as u64, "native checkpoint buffer allocation failed");
@@ -768,10 +1026,14 @@ impl Driver<'_, '_> {
             Ok(pos) if pos as usize + 1 == end => {
                 self.record(|her| her.tokens.save(kind, blocks, end, &turn.basis))?;
             }
-            Ok(pos) => continuum_base::probe!(class = "persona.engine.checkpoint_misaligned", persona = %turn.id.0,
-                expected_end = end as u64, native_position = i64::from(pos), "discarded misaligned native checkpoint"),
-            Err(error) => continuum_base::probe!(class = "persona.engine.checkpoint_failed", persona = %turn.id.0,
-                expected_end = end as u64, error = %error, "native checkpoint capture failed"),
+            Ok(pos) => {
+                continuum_base::probe!(class = "persona.engine.checkpoint_misaligned", persona = %turn.id.0,
+                expected_end = end as u64, native_position = i64::from(pos), "discarded misaligned native checkpoint")
+            }
+            Err(error) => {
+                continuum_base::probe!(class = "persona.engine.checkpoint_failed", persona = %turn.id.0,
+                expected_end = end as u64, error = %error, "native checkpoint capture failed")
+            }
         }
         turn.spent.checkpoint_ms += record::whole_ms(taking.elapsed());
         Ok(())
@@ -788,7 +1050,16 @@ impl Driver<'_, '_> {
         let last = end == turn.prompt.len();
         let from = Pos::try_from(pos).map_err(|_| TurnError::TooLong)?;
         let len = chunk.len();
-        self.engine.submit(Step { tokens: Tokens::Span { of: Arc::clone(&turn.prompt), from: pos, to: end }, from, logits_at_end: last, genes: Arc::clone(&turn.genes) })?;
+        self.engine.submit(Step {
+            tokens: Tokens::Span {
+                of: Arc::clone(&turn.prompt),
+                from: pos,
+                to: end,
+            },
+            from,
+            logits_at_end: last,
+            genes: Arc::clone(&turn.genes),
+        })?;
         if !last {
             self.engine.settle()?;
             self.record(|her| her.tokens.held.extend_from_slice(chunk))?;
@@ -803,13 +1074,28 @@ impl Driver<'_, '_> {
         self.record(|her| her.tokens.held.extend_from_slice(chunk))?;
         self.report_footprint(turn.id, turn.one_off);
         let pos = Pos::try_from(end).map_err(|_| TurnError::TooLong)?;
-        turn.phase = Phase::Decoding { token, pos, generated: 0 };
+        turn.phase = Phase::Decoding {
+            token,
+            pos,
+            generated: 0,
+        };
         Ok(())
     }
 
     /// Emit her sampled token and, unless she stopped, decode it and sample the next.
-    fn decode_token(&mut self, turn: &mut Turn, token: i32, pos: Pos, generated: usize) -> Result<Advanced, TurnError> {
-        let done = |end| Ok(Advanced::Done { tokens_generated: generated, end });
+    fn decode_token(
+        &mut self,
+        turn: &mut Turn,
+        token: i32,
+        pos: Pos,
+        generated: usize,
+    ) -> Result<Advanced, TurnError> {
+        let done = |end| {
+            Ok(Advanced::Done {
+                tokens_generated: generated,
+                end,
+            })
+        };
         if self.model.is_eog_token(token) {
             return done(super::TurnEnd::Finished);
         }
@@ -819,9 +1105,17 @@ impl Driver<'_, '_> {
             return done(super::TurnEnd::Stopped);
         }
         // The token goes to Emit (text, stop sequences, her caller) and the engine goes on.
-        self.emit.send(emit::Out::Token { answer: turn.answer, token });
+        self.emit.send(emit::Out::Token {
+            answer: turn.answer,
+            token,
+        });
         let generated = generated + 1;
-        let done = |end| Ok(Advanced::Done { tokens_generated: generated, end });
+        let done = |end| {
+            Ok(Advanced::Done {
+                tokens_generated: generated,
+                end,
+            })
+        };
         if generated >= turn.req.max_tokens {
             return done(super::TurnEnd::AtCap);
         }
@@ -831,9 +1125,18 @@ impl Driver<'_, '_> {
         }
         let forward = Instant::now();
         let reused_before = self.engine.tier().graphs_reused();
-        self.engine.submit(Step { tokens: Tokens::One(token), from: pos, logits_at_end: true, genes: Arc::clone(&turn.genes) })?;
+        self.engine.submit(Step {
+            tokens: Tokens::One(token),
+            from: pos,
+            logits_at_end: true,
+            genes: Arc::clone(&turn.genes),
+        })?;
         turn.spent.forward += forward.elapsed();
-        turn.spent.graphs_reused += self.engine.tier().graphs_reused().saturating_sub(reused_before);
+        turn.spent.graphs_reused += self
+            .engine
+            .tier()
+            .graphs_reused()
+            .saturating_sub(reused_before);
         self.record(|her| her.tokens.held.push(token))?;
         // Wait for the forward pass here, where reading her logits would wait anyway, so the GPU's
         // time and the sampler's are measured apart.
@@ -843,7 +1146,11 @@ impl Driver<'_, '_> {
         let sampling = Instant::now();
         let next = self.engine.tier().sample(&mut turn.req.sampler, 0)?;
         turn.spent.sample += sampling.elapsed();
-        turn.phase = Phase::Decoding { token: next, pos: pos.advanced(1).map_err(|_| TurnError::TooLong)?, generated };
+        turn.phase = Phase::Decoding {
+            token: next,
+            pos: pos.advanced(1).map_err(|_| TurnError::TooLong)?,
+            generated,
+        };
         Ok(Advanced::Continues)
     }
 
@@ -917,10 +1224,27 @@ impl Driver<'_, '_> {
         let mind = match self.parked.remove(&id) {
             Some(parked) => parked,
             None => {
-                let first = MindId { persona: id, epoch: Epoch(1) };
+                let first = MindId {
+                    persona: id,
+                    epoch: Epoch(1),
+                };
                 let blocks = self.engine.blocks_for(first)?;
-                let tenure = if one_off { Tenure::OneOff } else { Tenure::Resident };
-                Mind::new(id, first.epoch, Parts { blocks, tokens: History::default(), genome: Basis::default(), learning: (), decode: tenure })
+                let tenure = if one_off {
+                    Tenure::OneOff
+                } else {
+                    Tenure::Resident
+                };
+                Mind::new(
+                    id,
+                    first.epoch,
+                    Parts {
+                        blocks,
+                        tokens: History::default(),
+                        genome: Basis::default(),
+                        learning: (),
+                        decode: tenure,
+                    },
+                )
             }
         };
         if let Err(refused) = self.engine.stage(mind) {
@@ -937,7 +1261,13 @@ impl Driver<'_, '_> {
 
     /// Report that `turn` reached `at`; its record stage writes it.
     fn transition(&mut self, turn: &Turn, at: transition::At) {
-        self.record.send(record::Fact::Transition(transition::Transition { request: turn.req.request.clone(), persona: turn.id.0, one_off: turn.one_off, at }));
+        self.record
+            .send(record::Fact::Transition(transition::Transition {
+                request: turn.req.request.clone(),
+                persona: turn.id.0,
+                one_off: turn.one_off,
+                at,
+            }));
     }
 
     fn finish_one_off(&mut self, turn: &Turn) {
@@ -950,7 +1280,9 @@ impl Driver<'_, '_> {
 
     /// A paused one-off keeps her blocks until she finishes, just like a paused resident.
     fn retire_previous(&mut self) -> Result<(), TurnError> {
-        let Some(previous) = self.engine.finish_retirement()? else { return Ok(()) };
+        let Some(previous) = self.engine.finish_retirement()? else {
+            return Ok(());
+        };
         if resident(&previous) || self.live_one_offs.contains(&previous.id()) {
             self.parked.insert(previous.id(), previous);
         }
@@ -959,7 +1291,12 @@ impl Driver<'_, '_> {
 
     /// Update the active mind's own record (what her blocks now hold).
     fn record(&mut self, change: impl FnOnce(&mut Parts)) -> Result<(), TurnError> {
-        change(self.engine.active_mut().ok_or(TurnError::NoneActive)?.parts_mut());
+        change(
+            self.engine
+                .active_mut()
+                .ok_or(TurnError::NoneActive)?
+                .parts_mut(),
+        );
         Ok(())
     }
 
@@ -970,16 +1307,35 @@ impl Driver<'_, '_> {
         if one_off {
             return;
         }
-        let Some(her) = self.engine.active_mut().filter(|her| her.id() == id) else { return };
-        let (mind, own) = (MindId { persona: id, epoch: her.epoch() }, her.parts().tokens.held());
-        let blocks = Bound { tier: self.engine.tier(), mind }.held();
+        let Some(her) = self.engine.active_mut().filter(|her| her.id() == id) else {
+            return;
+        };
+        let (mind, own) = (
+            MindId {
+                persona: id,
+                epoch: her.epoch(),
+            },
+            her.parts().tokens.held(),
+        );
+        let blocks = Bound {
+            tier: self.engine.tier(),
+            mind,
+        }
+        .held();
         if blocks == Held::NOTHING {
             return;
         }
         let bytes = (blocks + own).total();
-        footprint_registry::global().report_authoritative(FootprintKey::for_persona(id.0, ResourceType::KvCache, Residency::Active), bytes);
+        footprint_registry::global().report_authoritative(
+            FootprintKey::for_persona(id.0, ResourceType::KvCache, Residency::Active),
+            bytes,
+        );
         // her blocks' bytes for the lane; which of them are cold the block layer does not report yet
-        self.lane.observe(Observation::Resident { mind: id, kv_bytes: bytes as u64, cold_bytes: Measured::Unmeasured });
+        self.lane.observe(Observation::Resident {
+            mind: id,
+            kv_bytes: bytes as u64,
+            cold_bytes: Measured::Unmeasured,
+        });
     }
 }
 
@@ -987,7 +1343,10 @@ impl Driver<'_, '_> {
 /// Tell a turn's caller `event`. A caller that hung up has gone, and the probe says so.
 fn tell(caller: &tokio::sync::mpsc::UnboundedSender<TokenEvent>, event: TokenEvent) {
     if caller.send(event).is_err() {
-        continuum_base::probe!(class = "persona.engine.caller_gone", "a turn's caller hung up before its answer");
+        continuum_base::probe!(
+            class = "persona.engine.caller_gone",
+            "a turn's caller hung up before its answer"
+        );
     }
 }
 
@@ -995,6 +1354,11 @@ fn tell(caller: &tokio::sync::mpsc::UnboundedSender<TokenEvent>, event: TokenEve
 /// (its cap ran out first), and the probe says this one arrived after.
 fn report(stop: tokio::sync::oneshot::Sender<Suspended>, suspended: Suspended) {
     if let Err(late) = stop.send(suspended) {
-        continuum_base::probe!(class = "persona.engine.suspend_unheard", preserved = late.preserved as u64, retained = late.retained.len() as u64, "a suspend finished after its stop gave up");
+        continuum_base::probe!(
+            class = "persona.engine.suspend_unheard",
+            preserved = late.preserved as u64,
+            retained = late.retained.len() as u64,
+            "a suspend finished after its stop gave up"
+        );
     }
 }

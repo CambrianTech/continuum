@@ -33,26 +33,47 @@ async fn a_reliable_stage_never_drops_a_result_and_a_signal_stage_keeps_the_newe
             self.0.lock().unwrap_or_else(|e| e.into_inner()).push(input); // test: plain data
         }
     }
-    let (got, gate) = (Arc::new(Mutex::new(Vec::new())), Arc::new(tokio::sync::Notify::new()));
-    let (results, _results_worker) = spawn_stage(Results(Arc::clone(&got), Arc::clone(&gate)), one());
+    let (got, gate) = (
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let (results, _results_worker) =
+        spawn_stage(Results(Arc::clone(&got), Arc::clone(&gate)), one());
     assert_eq!(results.push(1), Ok(0));
     tokio::task::yield_now().await; // the worker takes 1 and waits on the gate
     assert_eq!(results.push(2), Ok(0));
-    assert_eq!(results.push(3), Err(crate::PushError::Full(3)), "full: push hands the result back, nothing is dropped");
+    assert_eq!(
+        results.push(3),
+        Err(crate::PushError::Full(3)),
+        "full: push hands the result back, nothing is dropped"
+    );
     let waiting = results.clone();
     let sent = tokio::spawn(async move { waiting.send(3).await });
     tokio::task::yield_now().await;
-    assert!(!sent.is_finished(), "a reliable producer waits for the slot instead of spinning or dropping");
+    assert!(
+        !sent.is_finished(),
+        "a reliable producer waits for the slot instead of spinning or dropping"
+    );
     for _ in 0..3 {
         gate.notify_one();
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
     }
     assert_eq!(sent.await.expect("test: the sender task"), Ok(()));
-    assert_eq!(*got.lock().unwrap_or_else(|e| e.into_inner()), vec![1, 2, 3], "the awaited result is delivered"); // test: plain data
+    assert_eq!(
+        *got.lock().unwrap_or_else(|e| e.into_inner()),
+        vec![1, 2, 3],
+        "the awaited result is delivered"
+    ); // test: plain data
 
-    let (seen, hold) = (Arc::new(Mutex::new(Vec::new())), Arc::new(tokio::sync::Notify::new()));
-    let (wakes, _wakes_worker) = spawn_stage(Wakes(Arc::clone(&seen), Arc::clone(&hold)), Capacity::latest());
+    let (seen, hold) = (
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let (wakes, _wakes_worker) = spawn_stage(
+        Wakes(Arc::clone(&seen), Arc::clone(&hold)),
+        Capacity::latest(),
+    );
     assert_eq!(wakes.push(1), Ok(0));
     tokio::task::yield_now().await;
     assert_eq!(wakes.push(2), Ok(0));
@@ -61,7 +82,11 @@ async fn a_reliable_stage_never_drops_a_result_and_a_signal_stage_keeps_the_newe
         hold.notify_one();
         tokio::task::yield_now().await;
     }
-    assert_eq!(*seen.lock().unwrap_or_else(|e| e.into_inner()), vec![1, 3], "the newest wake is handled"); // test: plain data
+    assert_eq!(
+        *seen.lock().unwrap_or_else(|e| e.into_inner()),
+        vec![1, 3],
+        "the newest wake is handled"
+    ); // test: plain data
 }
 
 // what this catches: a token stream turned back between handles. A stage that declares a depth
@@ -77,23 +102,44 @@ async fn a_deep_stage_queues_its_depth_and_handles_all_waiting_in_one_wake_in_or
         async fn handle(&mut self, _input: u32) {}
         async fn handle_all(&mut self, inputs: &mut std::collections::VecDeque<u32>) {
             self.1.notified().await; // hold the worker so the queue fills behind it
-            self.0.lock().unwrap_or_else(|e| e.into_inner()).push(inputs.drain(..).collect()); // test: plain data
+            self.0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(inputs.drain(..).collect()); // test: plain data
         }
     }
-    let (wakes, gate) = (Arc::new(Mutex::new(Vec::new())), Arc::new(tokio::sync::Notify::new()));
-    let (stream, _stream_worker) = spawn_stage(Stream(Arc::clone(&wakes), Arc::clone(&gate)), Capacity::granted(std::num::NonZeroUsize::new(3).expect("test: three")));
+    let (wakes, gate) = (
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let (stream, _stream_worker) = spawn_stage(
+        Stream(Arc::clone(&wakes), Arc::clone(&gate)),
+        Capacity::granted(std::num::NonZeroUsize::new(3).expect("test: three")),
+    );
     assert_eq!(stream.push(1), Ok(0));
     tokio::task::yield_now().await; // the worker takes [1] and waits on the gate
     for token in 2..=4 {
-        assert_eq!(stream.push(token), Ok(0), "a depth-3 stage queues three behind the one in hand");
+        assert_eq!(
+            stream.push(token),
+            Ok(0),
+            "a depth-3 stage queues three behind the one in hand"
+        );
     }
-    assert_eq!(stream.push(5), Err(crate::PushError::Full(5)), "the fourth waiting input is handed back, never dropped");
+    assert_eq!(
+        stream.push(5),
+        Err(crate::PushError::Full(5)),
+        "the fourth waiting input is handed back, never dropped"
+    );
     for _ in 0..2 {
         gate.notify_one();
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
     }
-    assert_eq!(*wakes.lock().unwrap_or_else(|e| e.into_inner()), vec![vec![1], vec![2, 3, 4]], "everything waiting is handled in one wake, in order"); // test: plain data
+    assert_eq!(
+        *wakes.lock().unwrap_or_else(|e| e.into_inner()),
+        vec![vec![1], vec![2, 3, 4]],
+        "everything waiting is handled in one wake, in order"
+    ); // test: plain data
 }
 
 // Last producers may close concurrently while the worker sleeps or drains accepted input.
@@ -107,7 +153,9 @@ async fn simultaneous_last_producers_close_and_drain_the_stage() {
     impl Stage for Drain {
         type Input = u32;
         const QOS: Qos = Qos::Work;
-        async fn handle(&mut self, input: u32) { self.seen.push(input); }
+        async fn handle(&mut self, input: u32) {
+            self.seen.push(input);
+        }
     }
     impl Drop for Drain {
         fn drop(&mut self) {
@@ -118,7 +166,13 @@ async fn simultaneous_last_producers_close_and_drain_the_stage() {
     }
     for queued in [false, true] {
         let (ended, done) = tokio::sync::oneshot::channel();
-        let (first, _first_worker) = spawn_stage(Drain { seen: Vec::new(), ended: Some(ended) }, one());
+        let (first, _first_worker) = spawn_stage(
+            Drain {
+                seen: Vec::new(),
+                ended: Some(ended),
+            },
+            one(),
+        );
         let second = first.clone();
         tokio::task::yield_now().await;
         let barrier = Arc::new(Barrier::new(2));
@@ -126,7 +180,9 @@ async fn simultaneous_last_producers_close_and_drain_the_stage() {
             let barrier = &barrier;
             scope.spawn(move || {
                 barrier.wait();
-                if queued { assert_eq!(first.push(1), Ok(0)); }
+                if queued {
+                    assert_eq!(first.push(1), Ok(0));
+                }
                 drop(first);
             });
             scope.spawn(move || {
@@ -135,7 +191,8 @@ async fn simultaneous_last_producers_close_and_drain_the_stage() {
             });
         });
         let mut seen = tokio::time::timeout(Duration::from_secs(2), done)
-            .await.expect("test: the closed stage must terminate")
+            .await
+            .expect("test: the closed stage must terminate")
             .expect("test: stage drop reports drained input");
         seen.sort_unstable();
         assert_eq!(seen, if queued { vec![1] } else { vec![] });
@@ -162,14 +219,21 @@ async fn a_stage_whose_handler_panicked_hands_inputs_back() {
             break;
         }
     }
-    assert_eq!(stage.push(2), Err(crate::PushError::Stopped(2)), "a stopped stage keeps nothing");
-    assert_eq!(stage.send(3).await, Err(crate::Stopped(3)), "a sender gets its input back instead of waiting");
+    assert_eq!(
+        stage.push(2),
+        Err(crate::PushError::Stopped(2)),
+        "a stopped stage keeps nothing"
+    );
+    assert_eq!(
+        stage.send(3).await,
+        Err(crate::Stopped(3)),
+        "a sender gets its input back instead of waiting"
+    );
 }
 
 // A producer can replace a heavy payload and close intake while its destructor is still pending.
 #[tokio::test]
 async fn eviction_and_final_cleanup_belong_to_the_joined_worker() {
-
     struct Payload(std::thread::ThreadId, std::sync::mpsc::Sender<bool>);
     impl Drop for Payload {
         fn drop(&mut self) {
@@ -195,7 +259,10 @@ async fn eviction_and_final_cleanup_belong_to_the_joined_worker() {
     });
     assert!(observed.try_recv().is_err());
     worker.stop();
-    worker.join().await.expect("test: worker drained successfully");
+    worker
+        .join()
+        .await
+        .expect("test: worker drained successfully");
     assert_eq!(observed.into_iter().collect::<Vec<_>>(), [true, true]);
 }
 
@@ -215,14 +282,20 @@ async fn a_stalled_stage_holds_its_producer_and_drain_resumes_it_on_space_in_ord
             self.0.lock().unwrap_or_else(|e| e.into_inner()).push(input); // test: plain data
         }
     }
-    let (got, gate) = (Arc::new(Mutex::new(Vec::new())), Arc::new(tokio::sync::Notify::new()));
+    let (got, gate) = (
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(tokio::sync::Notify::new()),
+    );
     let (input, worker) = spawn_stage(Sink(Arc::clone(&got), Arc::clone(&gate)), one());
     let mut outbox = crate::Outbox::new(input);
     for item in 1..=4 {
         outbox.send(item); // the first answer's end and the next answer's first items
     }
     tokio::task::yield_now().await;
-    assert!(outbox.waiting() > 0, "a stage of one holds the rest in its producer's outbox, never drops them");
+    assert!(
+        outbox.waiting() > 0,
+        "a stage of one holds the rest in its producer's outbox, never drops them"
+    );
     let resumed = async {
         for _ in 0..4 {
             gate.notify_one();
@@ -230,10 +303,18 @@ async fn a_stalled_stage_holds_its_producer_and_drain_resumes_it_on_space_in_ord
         }
     };
     tokio::join!(outbox.drain(), resumed);
-    assert_eq!(outbox.waiting(), 0, "drain hands over everything once the stage takes it");
+    assert_eq!(
+        outbox.waiting(),
+        0,
+        "drain hands over everything once the stage takes it"
+    );
     drop(outbox);
     worker.join().await.expect("test: the worker drained");
-    assert_eq!(*got.lock().unwrap_or_else(|e| e.into_inner()), vec![1, 2, 3, 4], "every item arrives once, in order"); // test: plain data
+    assert_eq!(
+        *got.lock().unwrap_or_else(|e| e.into_inner()),
+        vec![1, 2, 3, 4],
+        "every item arrives once, in order"
+    ); // test: plain data
 }
 
 // what this catches (Codex, 2026-11-19: "completion, next turn and cancellation under one stalled
@@ -250,7 +331,11 @@ async fn a_stalled_sink_keeps_completion_next_turn_and_cancellation_whole_and_in
         Token(u8, u32),
         End(u8),
     }
-    struct Sink(Arc<Mutex<Vec<Out>>>, Arc<tokio::sync::Notify>, Arc<AtomicBool>);
+    struct Sink(
+        Arc<Mutex<Vec<Out>>>,
+        Arc<tokio::sync::Notify>,
+        Arc<AtomicBool>,
+    );
     impl Stage for Sink {
         type Input = Out;
         const QOS: Qos = Qos::Interactive;
@@ -262,13 +347,25 @@ async fn a_stalled_sink_keeps_completion_next_turn_and_cancellation_whole_and_in
             self.0.lock().unwrap_or_else(|e| e.into_inner()).push(out); // test: plain data
         }
     }
-    let (got, gate, cancel) = (Arc::new(Mutex::new(Vec::new())), Arc::new(tokio::sync::Notify::new()), Arc::new(AtomicBool::new(false)));
-    let (input, worker) = spawn_stage(Sink(Arc::clone(&got), Arc::clone(&gate), Arc::clone(&cancel)), one());
+    let (got, gate, cancel) = (
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (input, worker) = spawn_stage(
+        Sink(Arc::clone(&got), Arc::clone(&gate), Arc::clone(&cancel)),
+        one(),
+    );
     let mut outbox = crate::Outbox::new(input);
     let release = async {
         // Released one item at a time until the sink has handled answer 2's end: a Notify holds one
         // permit, so a fixed count could coalesce and leave the sink waiting.
-        while !got.lock().unwrap_or_else(|e| e.into_inner()).contains(&Out::End(2)) { // test: plain data
+        while !got
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&Out::End(2))
+        {
+            // test: plain data
             gate.notify_one();
             tokio::task::yield_now().await;
         }
@@ -292,12 +389,39 @@ async fn a_stalled_sink_keeps_completion_next_turn_and_cancellation_whole_and_in
     drop(outbox);
     worker.join().await.expect("test: the worker drained");
     let got = got.lock().unwrap_or_else(|e| e.into_inner()).clone(); // test: plain data
-    let end_1 = got.iter().position(|o| *o == Out::End(1)).expect("test: answer 1 ended");
-    assert_eq!(&got[..=end_1], &[Out::Token(1, 0), Out::Token(1, 1), Out::Token(1, 2), Out::End(1)], "answer 1 arrives whole, its end after its tokens");
-    assert!(got[end_1 + 1..].iter().all(|o| matches!(o, Out::Token(2, _) | Out::End(2))), "the next turn never interleaves with the last");
-    assert_eq!(got.last(), Some(&Out::End(2)), "a cancelled answer still ends, once, last");
-    let after_cancel = got.iter().filter(|o| matches!(o, Out::Token(2, t) if *t > 2)).count();
-    assert_eq!(after_cancel, 0, "the held producer saw the cancellation within one step of it");
+    let end_1 = got
+        .iter()
+        .position(|o| *o == Out::End(1))
+        .expect("test: answer 1 ended");
+    assert_eq!(
+        &got[..=end_1],
+        &[
+            Out::Token(1, 0),
+            Out::Token(1, 1),
+            Out::Token(1, 2),
+            Out::End(1)
+        ],
+        "answer 1 arrives whole, its end after its tokens"
+    );
+    assert!(
+        got[end_1 + 1..]
+            .iter()
+            .all(|o| matches!(o, Out::Token(2, _) | Out::End(2))),
+        "the next turn never interleaves with the last"
+    );
+    assert_eq!(
+        got.last(),
+        Some(&Out::End(2)),
+        "a cancelled answer still ends, once, last"
+    );
+    let after_cancel = got
+        .iter()
+        .filter(|o| matches!(o, Out::Token(2, t) if *t > 2))
+        .count();
+    assert_eq!(
+        after_cancel, 0,
+        "the held producer saw the cancellation within one step of it"
+    );
 }
 
 // what this catches (Codex on f530b00670): a producer blocked in `drain` behind a stalled sink that
@@ -316,7 +440,10 @@ async fn a_submission_wakes_a_producer_held_by_a_stalled_sink_and_the_drain_lose
             self.0.lock().unwrap_or_else(|e| e.into_inner()).push(item); // test: plain data
         }
     }
-    let (got, gate) = (Arc::new(Mutex::new(Vec::new())), Arc::new(tokio::sync::Notify::new()));
+    let (got, gate) = (
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(tokio::sync::Notify::new()),
+    );
     let (input, worker) = spawn_stage(Sink(Arc::clone(&got), Arc::clone(&gate)), one());
     let mut outbox = crate::Outbox::new(input);
     for item in 1..=4 {
@@ -333,10 +460,18 @@ async fn a_submission_wakes_a_producer_held_by_a_stalled_sink_and_the_drain_lose
         () = outbox.drain() => None,
     };
     late.await.expect("test: the submitter ran");
-    assert_eq!(woke, Some("suspend"), "the stop's suspend wakes the held producer while the sink is stalled");
-    assert!(got.lock().unwrap_or_else(|e| e.into_inner()).is_empty(), "the sink never moved: the wake was the submission"); // test: plain data
+    assert_eq!(
+        woke,
+        Some("suspend"),
+        "the stop's suspend wakes the held producer while the sink is stalled"
+    );
+    assert!(
+        got.lock().unwrap_or_else(|e| e.into_inner()).is_empty(),
+        "the sink never moved: the wake was the submission"
+    ); // test: plain data
     let release = async {
-        while got.lock().unwrap_or_else(|e| e.into_inner()).len() < 4 { // test: plain data
+        while got.lock().unwrap_or_else(|e| e.into_inner()).len() < 4 {
+            // test: plain data
             gate.notify_one();
             tokio::task::yield_now().await;
         }
@@ -344,7 +479,11 @@ async fn a_submission_wakes_a_producer_held_by_a_stalled_sink_and_the_drain_lose
     tokio::join!(outbox.drain(), release);
     drop(outbox);
     worker.join().await.expect("test: the worker drained");
-    assert_eq!(*got.lock().unwrap_or_else(|e| e.into_inner()), vec![1, 2, 3, 4], "the cancelled drain lost nothing and kept the order"); // test: plain data
+    assert_eq!(
+        *got.lock().unwrap_or_else(|e| e.into_inner()),
+        vec![1, 2, 3, 4],
+        "the cancelled drain lost nothing and kept the order"
+    ); // test: plain data
 }
 
 #[test]
@@ -356,7 +495,9 @@ fn stopping_executor_before_first_poll_closes_intake() {
         async fn handle(&mut self, (): ()) {}
     }
 
-    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("test: current-thread runtime");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("test: current-thread runtime");
     let (input, _worker) = {
         let _entered = runtime.enter();
         spawn_stage(Wake, Capacity::latest())

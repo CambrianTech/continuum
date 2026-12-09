@@ -299,11 +299,7 @@ impl ActionCommand for CognitionObserve {
     type Params = RunObserveParams;
     type Output = RunObserveResult;
 
-    async fn run(
-        &self,
-        _ctx: &Ctx,
-        p: RunObserveParams,
-    ) -> Result<RunObserveResult, CommandError> {
+    async fn run(&self, _ctx: &Ctx, p: RunObserveParams) -> Result<RunObserveResult, CommandError> {
         let progress = subscribe_eval_progress().borrow().clone();
         let feed_limit = p.feed_limit.unwrap_or(10);
 
@@ -361,13 +357,8 @@ mod tests {
         let ledger = "{\"runId\":\"old\",\"evalSet\":\"humaneval-rs\",\"passRate\":0.25,\"note\":\"a\",\"capturedAtMs\":10}\n\
                       {\"runId\":\"r2\",\"evalSet\":\"hard-rs\",\"passRate\":0.375,\"note\":\"rebaseline\",\"capturedAtMs\":20,\"cleanLane\":true}";
 
-        let out = RunObserveResult::assemble(
-            progress,
-            Some(ledger),
-            Some("r2"),
-            Some("asha".into()),
-            10,
-        );
+        let out =
+            RunObserveResult::assemble(progress, Some(ledger), Some("r2"), Some("asha".into()), 10);
 
         // scoreboard: live counts from the watch, but pass_rate overridden to the
         // focused run's final 0.375, and complete flipped true.

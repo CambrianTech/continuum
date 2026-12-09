@@ -9,17 +9,17 @@
 //! atomic access to engine + rate_limiter + sleep_state + adapters + genome.
 
 use crate::cognition::admission_state::AdmissionState;
+use crate::cognition::rag_budget::{RagContext, RagDelivery, RagSource};
+use crate::cognition::recall_metadata::RecallMetadataRegistry;
 use crate::persona::cognition::PersonaCognitionEngine;
 use crate::persona::domain_classifier::DomainClassifier;
 use crate::persona::evaluator::{RateLimiterState, SleepState};
 use crate::persona::inbox::PersonaInbox;
 use crate::persona::message_cache::{ContentDeduplicator, RecentMessageCache};
 use crate::persona::model_selection::AdapterRegistry;
-use crate::cognition::rag_budget::{RagContext, RagDelivery, RagSource};
 use crate::persona::rag_capture::{
     NoopRagCaptureSink, RagCaptureEvent, RagCaptureSink, RecordingRagSource,
 };
-use crate::cognition::recall_metadata::RecallMetadataRegistry;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -248,7 +248,10 @@ impl PersonaCognition {
                 turn_id: Some(turn_id),
             });
         }
-        ComposedTurn { deliveries, turn_id }
+        ComposedTurn {
+            deliveries,
+            turn_id,
+        }
     }
 }
 
@@ -326,7 +329,13 @@ mod tests {
 
         async fn deliver(&self, _ctx: &RagContext) -> RagDelivery {
             let items = (0..self.items)
-                .map(|i| RagItem::whole(format!("{i}"), format!("{}: item {i}", self.id), serde_json::Value::Null))
+                .map(|i| {
+                    RagItem::whole(
+                        format!("{i}"),
+                        format!("{}: item {i}", self.id),
+                        serde_json::Value::Null,
+                    )
+                })
                 .collect();
             RagDelivery::of(self.id, items, false)
         }
@@ -338,12 +347,29 @@ mod tests {
     #[tokio::test]
     async fn compose_for_turn_delivers_every_item_of_her_bound_sources() {
         let mut pc = PersonaCognition::new(Uuid::new_v4(), "TestBot".into());
-        assert!(pc.compose_for_turn(1_000_000, None, None).await.deliveries.is_empty(), "nothing bound, nothing delivered");
-        pc.set_airc_source(Arc::new(CannedSource { id: "airc", items: 300 }));
-        let (cached, _) = crate::cognition::cached_source::CachedRagSource::new(Arc::new(CannedSource { id: "roster", items: 40 }));
+        assert!(
+            pc.compose_for_turn(1_000_000, None, None)
+                .await
+                .deliveries
+                .is_empty(),
+            "nothing bound, nothing delivered"
+        );
+        pc.set_airc_source(Arc::new(CannedSource {
+            id: "airc",
+            items: 300,
+        }));
+        let (cached, _) =
+            crate::cognition::cached_source::CachedRagSource::new(Arc::new(CannedSource {
+                id: "roster",
+                items: 40,
+            }));
         pc.set_roster_source(cached);
         let composed = pc.compose_for_turn(1_000_000, None, None).await;
-        let shape: Vec<(&str, usize)> = composed.deliveries.iter().map(|d| (d.source_id.as_str(), d.items.len())).collect();
+        let shape: Vec<(&str, usize)> = composed
+            .deliveries
+            .iter()
+            .map(|d| (d.source_id.as_str(), d.items.len()))
+            .collect();
         assert_eq!(shape, [("airc", 300), ("roster", 40)]);
     }
 
@@ -355,13 +381,21 @@ mod tests {
         let id = Uuid::new_v4();
         let sink = Arc::new(InMemoryRagCaptureSink::new());
         let sink_dyn: Arc<dyn RagCaptureSink> = sink.clone();
-        let mut pc =
-            PersonaCognition::with_capture_sink(id, "Kimi".into(), sink_dyn);
-        pc.set_airc_source(Arc::new(CannedSource { id: "airc", items: 2 }));
+        let mut pc = PersonaCognition::with_capture_sink(id, "Kimi".into(), sink_dyn);
+        pc.set_airc_source(Arc::new(CannedSource {
+            id: "airc",
+            items: 2,
+        }));
         let mind = crate::cognition::mind_room::mind_room_id(id);
         let _ = pc.compose_for_turn(1_000_000, Some(mind), None).await;
-        assert!(sink.is_empty(), "her mind room: no capture events, got {}", sink.len());
-        let _ = pc.compose_for_turn(1_000_000, Some(Uuid::new_v4()), None).await;
+        assert!(
+            sink.is_empty(),
+            "her mind room: no capture events, got {}",
+            sink.len()
+        );
+        let _ = pc
+            .compose_for_turn(1_000_000, Some(Uuid::new_v4()), None)
+            .await;
         assert!(!sink.is_empty(), "an ordinary room still records its turn");
     }
 
@@ -371,8 +405,12 @@ mod tests {
     async fn compose_for_turn_emits_capture_events_for_replay() {
         let sink = Arc::new(InMemoryRagCaptureSink::new());
         let sink_dyn: Arc<dyn RagCaptureSink> = sink.clone();
-        let mut pc = PersonaCognition::with_capture_sink(Uuid::new_v4(), "TestBot".into(), sink_dyn);
-        pc.set_airc_source(Arc::new(CannedSource { id: "airc", items: 2 }));
+        let mut pc =
+            PersonaCognition::with_capture_sink(Uuid::new_v4(), "TestBot".into(), sink_dyn);
+        pc.set_airc_source(Arc::new(CannedSource {
+            id: "airc",
+            items: 2,
+        }));
         let _ = pc.compose_for_turn(1_000_000, None, None).await;
         let kinds: Vec<&str> = sink
             .events()
@@ -395,7 +433,10 @@ mod tests {
                 | RagCaptureEvent::TurnEnd { turn_id, .. } => *turn_id,
             })
             .collect();
-        assert!(turns[0].is_some() && turns.iter().all(|t| *t == turns[0]), "one turn id throughout: {turns:?}");
+        assert!(
+            turns[0].is_some() && turns.iter().all(|t| *t == turns[0]),
+            "one turn id throughout: {turns:?}"
+        );
     }
 
     // what this catches: deliveries paired to turns by position once the brain is shared (Cormac
@@ -405,8 +446,12 @@ mod tests {
     async fn concurrent_composes_tag_every_delivery_with_its_own_turn() {
         let sink = Arc::new(InMemoryRagCaptureSink::new());
         let sink_dyn: Arc<dyn RagCaptureSink> = sink.clone();
-        let mut pc = PersonaCognition::with_capture_sink(Uuid::new_v4(), "TestBot".into(), sink_dyn);
-        pc.set_airc_source(Arc::new(CannedSource { id: "airc", items: 2 }));
+        let mut pc =
+            PersonaCognition::with_capture_sink(Uuid::new_v4(), "TestBot".into(), sink_dyn);
+        pc.set_airc_source(Arc::new(CannedSource {
+            id: "airc",
+            items: 2,
+        }));
         let pc = Arc::new(pc);
         let (a, b) = (Arc::clone(&pc), Arc::clone(&pc));
         let _ = tokio::join!(
@@ -433,8 +478,15 @@ mod tests {
         // One source, so each turn has exactly one delivery: its own, named by its own id.
         for turn in &started {
             let own = delivered.iter().filter(|d| **d == Some(*turn)).count();
-            assert_eq!(own, 1, "turn {turn} has exactly its own delivery: {delivered:?}");
+            assert_eq!(
+                own, 1,
+                "turn {turn} has exactly its own delivery: {delivered:?}"
+            );
         }
-        assert_eq!(delivered.len(), started.len(), "no delivery outside a turn: {delivered:?}");
+        assert_eq!(
+            delivered.len(),
+            started.len(),
+            "no delivery outside a turn: {delivered:?}"
+        );
     }
 }

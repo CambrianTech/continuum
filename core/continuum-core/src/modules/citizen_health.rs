@@ -21,8 +21,8 @@
 //! Cadence follows the RTOS shape: the module's own `tick_interval`, no task of its own
 //! ([[docs/architecture/CONCURRENCY-STYLE-GUIDE.md]]).
 
-use continuum_base::time::EpochMs;
 use crate::runtime::{CommandResult, CommandSchema, ModuleConfig, ModulePriority, ServiceModule};
+use continuum_base::time::EpochMs;
 use std::any::Any;
 use std::sync::atomic::Ordering;
 
@@ -41,4 +41,3 @@ mod tests;
 pub(super) fn oldest_dormant_turn_age_ms() -> Option<u64> {
     crate::modules::grid_allocator::current().and_then(|p| p.oldest_dormant_turn_age_ms())
 }
-

@@ -56,7 +56,11 @@ pub(crate) fn checkout_fingerprint(root: &Path) -> Option<u64> {
     let head = head.stdout_if_ok()?.to_string();
     // -unormal: an untracked directory is listed once and its own mtime stands for what is
     // added or removed in it, so a read-only act never stats every file below it (Cormac)
-    let status = probe("git", &["-C", &root_s, "status", "--porcelain=v1", "-z", "-unormal"], READ_BOUND);
+    let status = probe(
+        "git",
+        &["-C", &root_s, "status", "--porcelain=v1", "-z", "-unormal"],
+        READ_BOUND,
+    );
     let porcelain = status.stdout_if_ok()?.to_string();
     let stats: Vec<(String, u64, u128)> = porcelain_paths(&porcelain)
         .into_iter()
@@ -152,11 +156,18 @@ mod tests {
         git(root, &["commit", "-q", "-m", "base"]);
 
         let clean = checkout_fingerprint(root).expect("readable");
-        assert_eq!(checkout_fingerprint(root), Some(clean), "a read changes nothing");
+        assert_eq!(
+            checkout_fingerprint(root),
+            Some(clean),
+            "a read changes nothing"
+        );
 
         std::fs::write(root.join("a.txt"), "one\ntwo\n").expect("test: shell-style write");
         let dirty = checkout_fingerprint(root).expect("readable");
-        assert_eq!(DiskChange::between(Some(clean), Some(dirty)), DiskChange::Changed);
+        assert_eq!(
+            DiskChange::between(Some(clean), Some(dirty)),
+            DiskChange::Changed
+        );
 
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(root.join("a.txt"), "one\ntwo\nthree\n").expect("test: second edit");
@@ -169,7 +180,10 @@ mod tests {
 
         git(root, &["commit", "-qam", "work"]);
         let committed = checkout_fingerprint(root).expect("readable");
-        assert_eq!(DiskChange::between(Some(dirtier), Some(committed)), DiskChange::Changed);
+        assert_eq!(
+            DiskChange::between(Some(dirtier), Some(committed)),
+            DiskChange::Changed
+        );
 
         std::fs::write(root.join("new.txt"), "x").expect("test: untracked file");
         assert_eq!(
@@ -199,6 +213,10 @@ mod tests {
     fn an_unreadable_side_is_unknown_never_a_write() {
         assert_eq!(DiskChange::between(None, Some(1)), DiskChange::Unknown);
         assert_eq!(DiskChange::between(Some(1), None), DiskChange::Unknown);
-        assert_eq!(checkout_fingerprint(tempfile::tempdir().expect("test: dir").path()), None, "not a checkout");
+        assert_eq!(
+            checkout_fingerprint(tempfile::tempdir().expect("test: dir").path()),
+            None,
+            "not a checkout"
+        );
     }
 }

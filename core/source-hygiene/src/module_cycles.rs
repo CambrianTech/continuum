@@ -75,11 +75,18 @@ fn module_depth(rel: &str) -> usize {
 /// `{…}` group, each top-level path's first identifier (`self` and empty items name nothing).
 fn heads_after(rest: &str) -> Vec<String> {
     let ident = |s: &str| -> String {
-        s.trim_start().chars().take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_').collect()
+        s.trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
+            .collect()
     };
     let Some(group) = rest.strip_prefix('{') else {
         let head = ident(rest);
-        return if head.is_empty() { Vec::new() } else { vec![head] };
+        return if head.is_empty() {
+            Vec::new()
+        } else {
+            vec![head]
+        };
     };
     let mut heads = Vec::new();
     let (mut depth, mut item) = (0usize, String::new());
@@ -224,11 +231,18 @@ mod tests {
             file("mind.rs", "use crate::kernel::a;\nuse crate::surface::x;\n"),
             // a doc link couples no compilation
             file("kernel/b.rs", "//! see [`crate::surface::x`]\nfn g() {}\n"),
-            file("surface/mod.rs", "use crate::mind::y;\nuse crate::kernel::b;\n"),
+            file(
+                "surface/mod.rs",
+                "use crate::mind::y;\nuse crate::kernel::b;\n",
+            ),
         ];
         let found = cycles(&module_graph(&files));
         assert_eq!(found, vec![vec!["mind".to_owned(), "surface".to_owned()]]);
-        assert_eq!(ModuleCycles.check_crate(&files, "").len(), 2, "one violation per module in a cycle");
+        assert_eq!(
+            ModuleCycles.check_crate(&files, "").len(),
+            2,
+            "one violation per module in a cycle"
+        );
     }
 
     // what this catches (Cormac on #5266): a cycle hidden by how an import is spelled. A
@@ -238,16 +252,31 @@ mod tests {
     #[test]
     fn every_spelling_of_a_root_path_is_an_edge() {
         let grouped = [
-            file("mind.rs", "use crate::{\n    clog_info,\n    surface::{x, y},\n};\n"),
+            file(
+                "mind.rs",
+                "use crate::{\n    clog_info,\n    surface::{x, y},\n};\n",
+            ),
             file("surface/mod.rs", "use crate::mind::z;\n"),
         ];
-        assert_eq!(cycles(&module_graph(&grouped)), vec![vec!["mind".to_owned(), "surface".to_owned()]]);
+        assert_eq!(
+            cycles(&module_graph(&grouped)),
+            vec![vec!["mind".to_owned(), "surface".to_owned()]]
+        );
         let climbed = [
-            file("mind/a/b.rs", "use super::super::super::surface::x;\nuse super::sibling::y;\n"),
+            file(
+                "mind/a/b.rs",
+                "use super::super::super::surface::x;\nuse super::sibling::y;\n",
+            ),
             file("surface/mod.rs", "use crate::mind::a;\n"),
         ];
-        assert_eq!(cycles(&module_graph(&climbed)), vec![vec!["mind".to_owned(), "surface".to_owned()]]);
-        assert_eq!(heads_after("{self, kernel::a, ,}"), vec!["kernel".to_owned()]);
+        assert_eq!(
+            cycles(&module_graph(&climbed)),
+            vec![vec!["mind".to_owned(), "surface".to_owned()]]
+        );
+        assert_eq!(
+            heads_after("{self, kernel::a, ,}"),
+            vec!["kernel".to_owned()]
+        );
         assert_eq!(module_depth("mind/a/mod.rs"), 2);
         assert_eq!(module_depth("lib.rs"), 0);
     }
@@ -256,12 +285,17 @@ mod tests {
     fn modules_in_cycles_never_increase() {
         let violations = scan_crate(&[&ModuleCycles]);
         let count = violations.len();
-                let largest = violations.first().map_or("", |v| v.source.as_str()); // map_or: no cycle, nothing to name
+        let largest = violations.first().map_or("", |v| v.source.as_str()); // map_or: no cycle, nothing to name
         eprintln!("modules in a cycle: {count}; largest {largest}");
-        crate::ratchet::hold_sites("modules_in_cycles", &violations, crate::ratchet::Touched::HeldOnly(crate::ratchet::HeldOnly::CrossFile), || {
-            "A new import closes a dependency loop: move the fact or verb down to its owner, or \
+        crate::ratchet::hold_sites(
+            "modules_in_cycles",
+            &violations,
+            crate::ratchet::Touched::HeldOnly(crate::ratchet::HeldOnly::CrossFile),
+            || {
+                "A new import closes a dependency loop: move the fact or verb down to its owner, or \
              invert it behind a trait the lower module owns."
                 .to_owned()
-        });
+            },
+        );
     }
 }

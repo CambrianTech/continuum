@@ -7,7 +7,9 @@
 //! (`view::View::turn_over`), which re-renders from the sources rather than editing this one.
 
 /// Names the producer of a block (the results ring, the kanban, recall, a perception feed).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct SourceId(pub String);
 
 /// What a block holds: plain text, or a caller's richer rendering (a role-tagged message).
@@ -73,7 +75,12 @@ pub struct Epoch<T = String> {
 impl<T: Block> Epoch<T> {
     /// A fresh epoch whose stable head (identity, policy, tool schemas) never changes within it.
     pub fn new(id: u64, head: Vec<T>) -> Self {
-        Self { id, head, events: Vec::new(), superseded_chars: 0 }
+        Self {
+            id,
+            head,
+            events: Vec::new(),
+            superseded_chars: 0,
+        }
     }
 
     pub fn id(&self) -> u64 {
@@ -82,7 +89,13 @@ impl<T: Block> Epoch<T> {
 
     /// Record a source's current rendering. Appends only when it differs from that source's
     /// latest version; never edits an earlier block.
-    pub fn observe(&mut self, source: SourceId, element: Option<crate::cause::ElementId>, level: crate::level::Level, text: T) -> Observed {
+    pub fn observe(
+        &mut self,
+        source: SourceId,
+        element: Option<crate::cause::ElementId>,
+        level: crate::level::Level,
+        text: T,
+    ) -> Observed {
         let latest = self.events.iter().rposition(|e| e.source == source);
         if let Some(i) = latest {
             if self.events[i].text == text {
@@ -98,7 +111,14 @@ impl<T: Block> Epoch<T> {
             self.superseded_chars += self.events[i].text.chars();
         }
         let version = latest.map_or(0, |i| self.events[i].version + 1);
-        self.events.push(Event { source, element, level, version, text, retired: false });
+        self.events.push(Event {
+            source,
+            element,
+            level,
+            version,
+            text,
+            retired: false,
+        });
         Observed::Appended { version }
     }
 
@@ -115,13 +135,23 @@ impl<T: Block> Epoch<T> {
         }
         self.superseded_chars += self.events[i].text.chars();
         let (element, version) = (self.events[i].element, self.events[i].version + 1);
-        self.events.push(Event { source, element, level: crate::level::Level::Pointer, version, text: notice, retired: true });
+        self.events.push(Event {
+            source,
+            element,
+            level: crate::level::Level::Pointer,
+            version,
+            text: notice,
+            retired: true,
+        });
         Observed::Appended { version }
     }
 
     /// Where the view stands now, to [`Epoch::rewind`] to before anything is sent from it.
     pub(crate) fn mark(&self) -> Mark {
-        Mark { events: self.events.len(), superseded_chars: self.superseded_chars }
+        Mark {
+            events: self.events.len(),
+            superseded_chars: self.superseded_chars,
+        }
     }
 
     /// Drop what was appended since `mark`. Only for an act whose prompt was never sent: the
@@ -134,13 +164,19 @@ impl<T: Block> Epoch<T> {
     /// Whether a live block of this epoch renders `element`, at any level: one element, one
     /// occurrence, whatever key it arrived under.
     pub(crate) fn holds_element(&self, element: crate::cause::ElementId) -> bool {
-        self.events.iter().any(|event| !event.retired && event.element == Some(element))
+        self.events
+            .iter()
+            .any(|event| !event.retired && event.element == Some(element))
     }
 
     /// Whether a live block of this epoch renders `element` whole: what a repeat may point at,
     /// whichever source's key it arrived under.
     pub(crate) fn holds_element_whole(&self, element: crate::cause::ElementId) -> bool {
-        self.events.iter().any(|event| !event.retired && event.element == Some(element) && event.level == crate::level::Level::Full)
+        self.events.iter().any(|event| {
+            !event.retired
+                && event.element == Some(element)
+                && event.level == crate::level::Level::Full
+        })
     }
 
     /// Whether `source` has a version in this epoch.
@@ -181,11 +217,43 @@ mod tests {
         use crate::level::Level;
         let mut e = Epoch::<String>::new(1, Vec::new());
         let (first, second) = (ElementId::of(&[b"read 1"]), ElementId::of(&[b"read 2"]));
-        assert_eq!(e.observe(src("open-views/a.rs"), Some(first), Level::Pointer, "a.rs: 3 lines".into()), Observed::Appended { version: 0 });
-        assert_eq!(e.observe(src("open-views/a.rs"), Some(first), Level::Full, "a.rs: 3 lines".into()), Observed::Unchanged);
-        assert_eq!((e.events().len(), e.events()[0].level), (1, Level::Full), "same bytes, now its whole");
-        assert_eq!(e.observe(src("open-views/a.rs"), Some(second), Level::Full, "a.rs: 3 lines".into()), Observed::Unchanged);
-        assert_eq!((e.events().len(), e.events()[0].element), (1, Some(second)), "same bytes, now the newer occurrence");
+        assert_eq!(
+            e.observe(
+                src("open-views/a.rs"),
+                Some(first),
+                Level::Pointer,
+                "a.rs: 3 lines".into()
+            ),
+            Observed::Appended { version: 0 }
+        );
+        assert_eq!(
+            e.observe(
+                src("open-views/a.rs"),
+                Some(first),
+                Level::Full,
+                "a.rs: 3 lines".into()
+            ),
+            Observed::Unchanged
+        );
+        assert_eq!(
+            (e.events().len(), e.events()[0].level),
+            (1, Level::Full),
+            "same bytes, now its whole"
+        );
+        assert_eq!(
+            e.observe(
+                src("open-views/a.rs"),
+                Some(second),
+                Level::Full,
+                "a.rs: 3 lines".into()
+            ),
+            Observed::Unchanged
+        );
+        assert_eq!(
+            (e.events().len(), e.events()[0].element),
+            (1, Some(second)),
+            "same bytes, now the newer occurrence"
+        );
     }
 
     /// A test block: whole, standing for no particular occurrence.
@@ -200,7 +268,10 @@ mod tests {
     }
 
     fn joined(e: &Epoch) -> String {
-        e.render().map(String::as_str).collect::<Vec<_>>().join("\n")
+        e.render()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     // what this catches: any act that rewrites an earlier block, which made every restored KV
@@ -220,7 +291,10 @@ mod tests {
                 seen(&mut e, src(s), t.to_string());
             }
             let now = joined(&e);
-            assert!(now.starts_with(&previous), "an act rewrote the prefix:\n{previous}\n---\n{now}");
+            assert!(
+                now.starts_with(&previous),
+                "an act rewrote the prefix:\n{previous}\n---\n{now}"
+            );
             previous = now;
         }
     }
@@ -229,9 +303,18 @@ mod tests {
     #[test]
     fn an_unchanged_source_appends_nothing() {
         let mut e = Epoch::<String>::new(1, vec![]);
-        assert_eq!(seen(&mut e, src("kanban"), "v1".into()), Observed::Appended { version: 0 });
-        assert_eq!(seen(&mut e, src("kanban"), "v1".into()), Observed::Unchanged);
-        assert_eq!(seen(&mut e, src("kanban"), "v2".into()), Observed::Appended { version: 1 });
+        assert_eq!(
+            seen(&mut e, src("kanban"), "v1".into()),
+            Observed::Appended { version: 0 }
+        );
+        assert_eq!(
+            seen(&mut e, src("kanban"), "v1".into()),
+            Observed::Unchanged
+        );
+        assert_eq!(
+            seen(&mut e, src("kanban"), "v2".into()),
+            Observed::Appended { version: 1 }
+        );
         assert_eq!(e.superseded_chars(), 2);
     }
 
@@ -242,14 +325,30 @@ mod tests {
     fn per_item_sources_append_only_the_item_that_changed() {
         let mut e = Epoch::<String>::new(1, vec![]);
         for view in ["a.rs", "b.rs", "c.rs"] {
-            seen(&mut e, src(&format!("open-views/{view}")), format!("{view} v1 {}", "x".repeat(1000)));
+            seen(
+                &mut e,
+                src(&format!("open-views/{view}")),
+                format!("{view} v1 {}", "x".repeat(1000)),
+            );
         }
         let before: usize = e.chars();
-        seen(&mut e, src("open-views/a.rs"), "a.rs v1 ".to_string() + &"x".repeat(1000));
+        seen(
+            &mut e,
+            src("open-views/a.rs"),
+            "a.rs v1 ".to_string() + &"x".repeat(1000),
+        );
         seen(&mut e, src("open-views/b.rs"), "b.rs v2".into());
-        seen(&mut e, src("open-views/c.rs"), "c.rs v1 ".to_string() + &"x".repeat(1000));
+        seen(
+            &mut e,
+            src("open-views/c.rs"),
+            "c.rs v1 ".to_string() + &"x".repeat(1000),
+        );
         let after: usize = e.chars();
-        assert_eq!(after - before, "b.rs v2".len(), "only the changed view was appended");
+        assert_eq!(
+            after - before,
+            "b.rs v2".len(),
+            "only the changed view was appended"
+        );
     }
 
     // what this catches: a closed view still read as open (no notice appended), or a close
@@ -259,9 +358,19 @@ mod tests {
         let mut e = Epoch::<String>::new(1, vec![]);
         seen(&mut e, src("open-views/a.rs"), "a.rs contents".into());
         let before = joined(&e);
-        assert_eq!(e.retire(src("open-views/a.rs"), "[closed a.rs]".into()), Observed::Appended { version: 1 });
+        assert_eq!(
+            e.retire(src("open-views/a.rs"), "[closed a.rs]".into()),
+            Observed::Appended { version: 1 }
+        );
         assert!(joined(&e).starts_with(&before));
-        assert_eq!(e.retire(src("open-views/never-opened"), "[closed]".into()), Observed::Unchanged);
-        assert_eq!(e.retire(src("open-views/a.rs"), "[closed a.rs]".into()), Observed::Unchanged, "retired once");
+        assert_eq!(
+            e.retire(src("open-views/never-opened"), "[closed]".into()),
+            Observed::Unchanged
+        );
+        assert_eq!(
+            e.retire(src("open-views/a.rs"), "[closed a.rs]".into()),
+            Observed::Unchanged,
+            "retired once"
+        );
     }
 }

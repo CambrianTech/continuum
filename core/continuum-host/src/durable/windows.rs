@@ -4,7 +4,9 @@
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
-use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH};
+use windows_sys::Win32::Storage::FileSystem::{
+    MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+};
 
 pub(super) fn move_onto(from: &Path, to: &Path) -> io::Result<()> {
     move_write_through(from, to, MOVEFILE_REPLACE_EXISTING)
@@ -24,11 +26,23 @@ pub(super) fn held_by_another_process(e: &io::Error) -> bool {
 }
 
 fn move_write_through(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
-    let wide = |p: &Path| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let wide = |p: &Path| {
+        p.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>()
+    };
     let (from_w, to_w) = (wide(from), wide(to));
     // SAFETY: both buffers are NUL-terminated UTF-16 that outlive the synchronous call; the flags
     // are documented constants; no pointer escapes the call.
-    if unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), MOVEFILE_WRITE_THROUGH | flags) } == 0 {
+    if unsafe {
+        MoveFileExW(
+            from_w.as_ptr(),
+            to_w.as_ptr(),
+            MOVEFILE_WRITE_THROUGH | flags,
+        )
+    } == 0
+    {
         return Err(io::Error::last_os_error());
     }
     Ok(())
@@ -40,5 +54,6 @@ fn move_write_through(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
 /// (no receipt exists; Codex on #5651). The path API (`replace`, `publish_new`) keeps the
 /// write-through move. Windows CI runs these fixtures; it cannot cut power.
 pub(super) fn sync_placed(dir: &cap_std::fs::Dir, name: &Path) -> io::Result<()> {
-    dir.open_with(name, cap_std::fs::OpenOptions::new().read(true).write(true))?.sync_all()
+    dir.open_with(name, cap_std::fs::OpenOptions::new().read(true).write(true))?
+        .sync_all()
 }

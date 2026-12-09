@@ -55,9 +55,9 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::routing::auth_policy::{AuthPolicy, CallerIdentity, CallerSource};
-use crate::routing::{ForbiddenReason, RouteDecision, Verdict};
 use crate::routing::command_acl::is_command_authorized;
 use crate::routing::trust_level::TrustLevel;
+use crate::routing::{ForbiddenReason, RouteDecision, Verdict};
 
 /// Resolves a signed peer (by airc `peer_id`) to its grid [`TrustLevel`] — the
 /// airc↔grid trust bridge, behind an abstraction so the policy depends on the
@@ -143,9 +143,17 @@ impl GridTrustAuthPolicy {
                 // recorded decision, which citizen_trust checks first); a stranger stays
                 // Provisional however she arrived (Cormac on #4532: no cross-grid RCE)
                 CallerSource::Airc => {
-                    let registered = self.trust_source.as_ref().and_then(|s| s.trust_of(c.peer_id.as_uuid()));
+                    let registered = self
+                        .trust_source
+                        .as_ref()
+                        .and_then(|s| s.trust_of(c.peer_id.as_uuid()));
                     let known = registered.is_some_and(|t| t > TrustLevel::Blocked);
-                    crate::grid::access_decision::policy().citizen_trust(c.peer_id.as_uuid(), known, None, registered)
+                    crate::grid::access_decision::policy().citizen_trust(
+                        c.peer_id.as_uuid(),
+                        known,
+                        None,
+                        registered,
+                    )
                 }
                 // An unauthenticated socket (TCP IPC, a WS thin client) is not a citizen
                 // and carries no verified identity: the registered trust if the bridge
@@ -210,7 +218,12 @@ pub fn caller_trust(caller: Option<&CallerIdentity>) -> TrustLevel {
             }
             // no trust bridge on this static path: an airc caller is known only through a
             // recorded decision, so a stranger stays Provisional (the gate may know more)
-            CallerSource::Airc => crate::grid::access_decision::policy().citizen_trust(c.peer_id.as_uuid(), false, None, None),
+            CallerSource::Airc => crate::grid::access_decision::policy().citizen_trust(
+                c.peer_id.as_uuid(),
+                false,
+                None,
+                None,
+            ),
             // A TCP IPC caller is an unauthenticated remote socket — never owner.
             // Capped at the same remote ceiling as airc (Provisional): it can run
             // the AiSafe surface but NOT Owner-gated commands (data/delete,
@@ -236,7 +249,10 @@ impl AuthPolicy for GridTrustAuthPolicy {
     /// The static resolution [`caller_trust`] already gives handlers, unchanged: a command cut out
     /// of the core reaches it through its executor instead of naming this module (card 2a69e6ba).
     /// The gate's own bridge-consulting `resolve_trust` stays the gate's.
-    fn caller_trust(&self, caller: Option<&CallerIdentity>) -> Option<crate::routing::trust_level::TrustLevel> {
+    fn caller_trust(
+        &self,
+        caller: Option<&CallerIdentity>,
+    ) -> Option<crate::routing::trust_level::TrustLevel> {
         Some(caller_trust(caller))
     }
 
@@ -332,7 +348,8 @@ mod tests {
             }
         }
         let airc = CallerIdentity::airc(crate::identity::PeerId::new());
-        let policy = GridTrustAuthPolicy::with_trust_source(Arc::new(Known(airc.peer_id.as_uuid())));
+        let policy =
+            GridTrustAuthPolicy::with_trust_source(Arc::new(Known(airc.peer_id.as_uuid())));
 
         assert_eq!(
             policy.gate(&decision("ai/generate"), Some(&airc)),
@@ -556,10 +573,21 @@ mod tests {
             Some(CallerIdentity::positron_observer(peer, "obs".into())),
         ];
         for caller in &callers {
-            assert_eq!(policy.caller_trust(caller.as_ref()), Some(caller_trust(caller.as_ref())), "{caller:?}");
+            assert_eq!(
+                policy.caller_trust(caller.as_ref()),
+                Some(caller_trust(caller.as_ref())),
+                "{caller:?}"
+            );
         }
-        let owners: Vec<_> = callers.iter().filter(|c| policy.caller_trust(c.as_ref()) == Some(TrustLevel::Owner)).collect();
-        assert_eq!(owners.len(), 2, "only the substrate and a Local caller are the owner: {owners:?}");
+        let owners: Vec<_> = callers
+            .iter()
+            .filter(|c| policy.caller_trust(c.as_ref()) == Some(TrustLevel::Owner))
+            .collect();
+        assert_eq!(
+            owners.len(),
+            2,
+            "only the substrate and a Local caller are the owner: {owners:?}"
+        );
     }
 
     // what this catches: THE local-persona trust tier — Asha. A local in-process
@@ -606,7 +634,8 @@ mod tests {
             }
         }
         let remote = CallerIdentity::airc(crate::identity::PeerId::new());
-        let bridged = GridTrustAuthPolicy::with_trust_source(Arc::new(Known(remote.peer_id.as_uuid())));
+        let bridged =
+            GridTrustAuthPolicy::with_trust_source(Arc::new(Known(remote.peer_id.as_uuid())));
         assert_eq!(
             bridged.gate(&decision("code/shell"), Some(&remote)),
             Verdict::Allowed,
@@ -614,18 +643,23 @@ mod tests {
         );
         let stranger = CallerIdentity::airc(crate::identity::PeerId::new());
         assert!(
-            matches!(bridged.gate(&decision("code/shell"), Some(&stranger)), Verdict::Forbidden { .. }),
+            matches!(
+                bridged.gate(&decision("code/shell"), Some(&stranger)),
+                Verdict::Forbidden { .. }
+            ),
             "an unknown peer never gets a shell by enrolling"
         );
         // A recorded decision restricts her (the earned-access path works both ways).
         let mut restricted = crate::grid::access_decision::policy();
-        restricted.decisions.push(crate::grid::access_decision::AccessDecision {
-            peer: remote.peer_id.as_uuid(),
-            level: TrustLevel::Provisional,
-            reason: "test: reviewed down".into(),
-            decided_by: None,
-            decided_ms: 1,
-        });
+        restricted
+            .decisions
+            .push(crate::grid::access_decision::AccessDecision {
+                peer: remote.peer_id.as_uuid(),
+                level: TrustLevel::Provisional,
+                reason: "test: reviewed down".into(),
+                decided_by: None,
+                decided_ms: 1,
+            });
         assert_eq!(
             restricted.citizen_trust(remote.peer_id.as_uuid(), true, None, None),
             TrustLevel::Provisional
@@ -760,9 +794,17 @@ mod tests {
             Verdict::Allowed,
             "the reservation ask is the cross-grid call that precedes a generate"
         );
-        for roster in ["persona/instances/hold", "persona/spawn", "persona/instances/despawn", "persona/placement"] {
+        for roster in [
+            "persona/instances/hold",
+            "persona/spawn",
+            "persona/instances/despawn",
+            "persona/placement",
+        ] {
             assert!(
-                matches!(policy.gate(&decision(roster), Some(&airc)), Verdict::Forbidden { .. }),
+                matches!(
+                    policy.gate(&decision(roster), Some(&airc)),
+                    Verdict::Forbidden { .. }
+                ),
                 "{roster} must stay Owner — a peer never changes who this node hosts"
             );
         }

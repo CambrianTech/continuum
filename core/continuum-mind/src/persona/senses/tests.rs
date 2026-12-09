@@ -11,13 +11,15 @@ use continuum_flow::dataflow::{Event, InputRevision, Reader, TopicName};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+use super::worker::Sensed;
+use super::Calling;
+use crate::cognition::attention::{AttentionDial, Continuation};
+use crate::cognition::conversation::salience::{
+    BoardChange, Expectation, ObservedVerdict, SalienceLevel, SalienceReason,
+};
+use crate::cognition::conversation::Wake;
 use crate::cognition::room::feed::{classify, Arrival, Fed};
 use crate::cognition::room::thread::Threaded;
-use super::worker::Sensed;
-use crate::cognition::attention::{AttentionDial, Continuation};
-use crate::cognition::conversation::salience::{BoardChange, Expectation, ObservedVerdict, SalienceLevel, SalienceReason};
-use super::Calling;
-use crate::cognition::conversation::Wake;
 use crate::persona::perception_region::PerceptionRegion;
 
 const ROOM_A: Uuid = Uuid::from_u128(0xa);
@@ -46,7 +48,11 @@ fn speech(room: Uuid, from: Uuid, text: &str) -> TranscriptEvent {
 }
 
 fn media() -> airc_blobs::MediaRef {
-    airc_blobs::MediaRef { hash: airc_blobs::ContentHash::from_hex(&"b".repeat(64)).expect("64 hex digits"), size_bytes: 12, mime: None } // JUSTIFIED: a fixed 64-hex-digit hash always parses
+    airc_blobs::MediaRef {
+        hash: airc_blobs::ContentHash::from_hex(&"b".repeat(64)).expect("64 hex digits"),
+        size_bytes: 12,
+        mime: None,
+    } // JUSTIFIED: a fixed 64-hex-digit hash always parses
 }
 
 fn reviewed(room: Uuid, reviewer: Uuid) -> TranscriptEvent {
@@ -63,7 +69,9 @@ fn reviewed(room: Uuid, reviewer: Uuid) -> TranscriptEvent {
         evidence_text: None,
         reviewed_at_ms: 6_000,
     };
-    let (headers, body) = airc_work::encode_work_event(&airc_work::WorkEvent::WorkSubmissionReviewed(review)).expect("a review encodes"); // JUSTIFIED: a well-formed review always encodes; a failure is the fixture's own bug
+    let (headers, body) =
+        airc_work::encode_work_event(&airc_work::WorkEvent::WorkSubmissionReviewed(review))
+            .expect("a review encodes"); // JUSTIFIED: a well-formed review always encodes; a failure is the fixture's own bug
     let mut event = speech(room, reviewer, "");
     event.kind = airc_core::TranscriptKind::System;
     event.headers = headers;
@@ -73,12 +81,19 @@ fn reviewed(room: Uuid, reviewer: Uuid) -> TranscriptEvent {
 
 /// A room event as her thread hands it to her senses: classified once by the feed.
 fn heard(event: TranscriptEvent, through: u64) -> Sensed {
-    let event: ConversationEvent = match continuum_airc_protocol::classify_inbound(Arc::new(event)) {
+    let event: ConversationEvent = match continuum_airc_protocol::classify_inbound(Arc::new(event))
+    {
         continuum_airc_protocol::InboundEvent::Conversation(conversation) => conversation,
         other => panic!("a room line is conversation: {other:?}"),
     };
     let fed = classify(event.event());
-    Sensed::Heard(Event { value: Arc::new(Threaded(Arc::new(Arrival { event, fed }))), revision: InputRevision { topic: TopicName("mind/threaded"), through } })
+    Sensed::Heard(Event {
+        value: Arc::new(Threaded(Arc::new(Arrival { event, fed }))),
+        revision: InputRevision {
+            topic: TopicName("mind/threaded"),
+            through,
+        },
+    })
 }
 
 struct Kimi {
@@ -91,39 +106,66 @@ struct Kimi {
 impl Kimi {
     fn start(me: Uuid) -> Self {
         let dir = tempfile::tempdir().expect("a temp dir"); // JUSTIFIED: a test without a temp dir has nothing to run on
-        let (mut region, _strip) = PerceptionRegion::boot(PeerId::from_uuid(me), dir.path(), 1_000, 0);
+        let (mut region, _strip) =
+            PerceptionRegion::boot(PeerId::from_uuid(me), dir.path(), 1_000, 0);
         let home = dir.path().to_path_buf();
         std::mem::forget(dir);
         region.set_identity_facts(vec![HUMAN], vec![CARD]);
         region.join(ROOM_A, "career-wrangler");
         region.set_dial(AttentionDial::default(), 0);
-        let resident = super::start(me, "Kimi", region, None).expect("a fresh mind's calling topic is unclaimed"); // JUSTIFIED: her bus is new here, so nothing has claimed it
+        let resident = super::start(me, "Kimi", region, None)
+            .expect("a fresh mind's calling topic is unclaimed"); // JUSTIFIED: her bus is new here, so nothing has claimed it
         let calling = resident.handle().calling();
-        Self { resident, calling, home }
+        Self {
+            resident,
+            calling,
+            home,
+        }
     }
 
     async fn tell(&self, act: Sensed) {
-        assert!(self.resident.handle().tell(act).await, "her senses are running");
+        assert!(
+            self.resident.handle().tell(act).await,
+            "her senses are running"
+        );
     }
 
     /// Everything told before this has been handled: her act's answer comes back in order.
     async fn settled(&self) {
         let (saved, answer) = oneshot::channel();
-        self.tell(Sensed::Continuation { continuation: None, dir: self.home.clone(), saved }).await;
+        self.tell(Sensed::Continuation {
+            continuation: None,
+            dir: self.home.clone(),
+            saved,
+        })
+        .await;
         assert!(answer.await.is_ok(), "her senses answer her act");
     }
 
     async fn next_wake(&mut self) -> Option<Wake> {
-        self.calling.changed().await.map(|snapshot| snapshot.value.wake.clone()).ok().flatten()
+        self.calling
+            .changed()
+            .await
+            .map(|snapshot| snapshot.value.wake.clone())
+            .ok()
+            .flatten()
     }
 
     /// What calls her as her senses last published it.
     fn calling_now(&self) -> Option<Wake> {
-        self.calling.latest().and_then(|snapshot| snapshot.value.wake.clone())
+        self.calling
+            .latest()
+            .and_then(|snapshot| snapshot.value.wake.clone())
     }
 
     fn unread(&self, room: Uuid) -> Option<u32> {
-        self.resident.handle().awareness(0)?.lines.iter().find(|line| line.activity == room).map(|line| line.unread)
+        self.resident
+            .handle()
+            .awareness(0)?
+            .lines
+            .iter()
+            .find(|line| line.activity == room)
+            .map(|line| line.unread)
     }
 }
 
@@ -135,11 +177,13 @@ impl Kimi {
 #[tokio::test]
 async fn her_senses_take_only_her_rooms_and_typed_verdicts_call_her() {
     let mut kimi = Kimi::start(KIMI);
-    kimi.tell(heard(speech(ROOM_B, HUMAN, "how is it going?"), 1)).await;
+    kimi.tell(heard(speech(ROOM_B, HUMAN, "how is it going?"), 1))
+        .await;
     kimi.settled().await;
     assert_eq!(kimi.unread(ROOM_B), None, "not her room");
 
-    kimi.tell(heard(speech(ROOM_A, HUMAN, "how is it going?"), 2)).await;
+    kimi.tell(heard(speech(ROOM_A, HUMAN, "how is it going?"), 2))
+        .await;
     match kimi.next_wake().await {
         Some(Wake::Perceive { activity, salience }) => {
             assert_eq!(activity, ROOM_A);
@@ -154,21 +198,44 @@ async fn her_senses_take_only_her_rooms_and_typed_verdicts_call_her() {
     ));
     kimi.tell(heard(reviewed(ROOM_A, PEER), 3)).await;
     kimi.settled().await;
-    assert_eq!(kimi.unread(ROOM_A), Some(2), "the verdict on her card is perceived");
+    assert_eq!(
+        kimi.unread(ROOM_A),
+        Some(2),
+        "the verdict on her card is perceived"
+    );
     kimi.tell(heard(reviewed(ROOM_A, KIMI), 4)).await;
     kimi.settled().await;
-    assert_eq!(kimi.unread(ROOM_A), Some(2), "her own review echo is not news");
+    assert_eq!(
+        kimi.unread(ROOM_A),
+        Some(2),
+        "her own review echo is not news"
+    );
 
-    kimi.tell(Sensed::Perceived { room: ROOM_A, cursor: Default::default() }).await;
+    kimi.tell(Sensed::Perceived {
+        room: ROOM_A,
+        cursor: Default::default(),
+    })
+    .await;
     kimi.settled().await;
-    assert_eq!(kimi.calling_now(), None, "perceived: the room stops calling");
+    assert_eq!(
+        kimi.calling_now(),
+        None,
+        "perceived: the room stops calling"
+    );
 
-    kimi.tell(heard(speech(ROOM_A, PEER, "@Kimi your slice has a typed PASS on record"), 5)).await;
+    kimi.tell(heard(
+        speech(ROOM_A, PEER, "@Kimi your slice has a typed PASS on record"),
+        5,
+    ))
+    .await;
     kimi.settled().await;
     match kimi.calling_now() {
         Some(Wake::Perceive { salience, .. }) => {
             assert_eq!(salience.level, SalienceLevel::Addressed);
-            assert!(salience.reasons.iter().any(|r| matches!(r, SalienceReason::MentionedMe { by } if *by == PEER)));
+            assert!(salience
+                .reasons
+                .iter()
+                .any(|r| matches!(r, SalienceReason::MentionedMe { by } if *by == PEER)));
         }
         other => panic!("her name in the text is addressed to her: {other:?}"),
     }
@@ -185,12 +252,25 @@ async fn her_deadline_calls_her_once_and_stops_when_she_takes_it() {
     let continuation = Continuation {
         activity: ROOM_A,
         note: "submitted; expect a pass".into(),
-        expectation: Some(Expectation { text: "review passes".into(), by_ms: Some(by_ms), verdict: None }),
+        expectation: Some(Expectation {
+            text: "review passes".into(),
+            by_ms: Some(by_ms),
+            verdict: None,
+        }),
         written_at_ms: 0,
     };
-    kimi.tell(Sensed::Continuation { continuation: Some(continuation), dir: kimi.home.clone(), saved }).await;
+    kimi.tell(Sensed::Continuation {
+        continuation: Some(continuation),
+        dir: kimi.home.clone(),
+        saved,
+    })
+    .await;
     assert!(answer.await.is_ok());
-    assert_eq!(kimi.next_wake().await, Some(Wake::Continuation), "her deadline passed");
+    assert_eq!(
+        kimi.next_wake().await,
+        Some(Wake::Continuation),
+        "her deadline passed"
+    );
     kimi.tell(Sensed::Took(Wake::Continuation)).await;
     assert_eq!(kimi.next_wake().await, None, "taken: it stops calling");
 }
@@ -203,7 +283,8 @@ async fn her_deadline_calls_her_once_and_stops_when_she_takes_it() {
 async fn her_thread_holds_a_line_before_it_calls_her() {
     let room = Uuid::new_v4();
     let mut kimi = Kimi::start(Uuid::new_v4());
-    kimi.tell(Sensed::Joined(vec![(room, "thread-order".into())])).await;
+    kimi.tell(Sensed::Joined(vec![(room, "thread-order".into())]))
+        .await;
     let line = speech(room, HUMAN, "is the thread ahead of her senses?");
     let event = line.event_id.as_uuid();
     let conversation = match continuum_airc_protocol::classify_inbound(Arc::new(line)) {
@@ -217,7 +298,21 @@ async fn her_thread_holds_a_line_before_it_calls_her() {
             _ => continue,
         }
     }
-    let thread = kimi.resident.handle().thread(room).expect("she joined the room, so she threads it"); // JUSTIFIED: Joined reached her thread before her senses
-    assert!(thread.holds(event), "the revision she pins holds the line that called her");
-    assert!(matches!(thread.seed, continuum_grounding::room_thread::Seed::Unread(_) | continuum_grounding::room_thread::Seed::Pending), "no runtime: the room's history is not claimed read");
+    let thread = kimi
+        .resident
+        .handle()
+        .thread(room)
+        .expect("she joined the room, so she threads it"); // JUSTIFIED: Joined reached her thread before her senses
+    assert!(
+        thread.holds(event),
+        "the revision she pins holds the line that called her"
+    );
+    assert!(
+        matches!(
+            thread.seed,
+            continuum_grounding::room_thread::Seed::Unread(_)
+                | continuum_grounding::room_thread::Seed::Pending
+        ),
+        "no runtime: the room's history is not claimed read"
+    );
 }

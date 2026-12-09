@@ -32,11 +32,17 @@ pub mod tokens;
 /// crate exports to its dependents' tests (`test-fixtures` is never enabled in a release
 /// build). Code under either is test code to these scans; the kernel cut moved its fixtures
 /// from the first spelling to the second so core's tests can reach them across the crate.
-const TEST_GATES: &[&str] = &["#[cfg(test)]", "#[cfg(any(test, feature = \"test-fixtures\"))]"];
+const TEST_GATES: &[&str] = &[
+    "#[cfg(test)]",
+    "#[cfg(any(test, feature = \"test-fixtures\"))]",
+];
 /// The same two gates as inner attributes: a file that opens with one is test code throughout,
 /// whether it is a test module moved out of its owner or a fixture module exported to
 /// dependents' tests (`saved-state`'s `round_trip.rs`, gated before at its `mod` line only).
-const WHOLE_FILE_GATES: &[&str] = &["#![cfg(test)]", "#![cfg(any(test, feature = \"test-fixtures\"))]"];
+const WHOLE_FILE_GATES: &[&str] = &[
+    "#![cfg(test)]",
+    "#![cfg(any(test, feature = \"test-fixtures\"))]",
+];
 
 pub fn production_half(src: &str) -> String {
     let lines: Vec<&str> = src.lines().collect();
@@ -45,7 +51,10 @@ pub fn production_half(src: &str) -> String {
     let mut i = 0;
     while i < lines.len() {
         let code = split_code_and_comment(lines[i]).0;
-        if WHOLE_FILE_GATES.iter().any(|gate| code.trim_start().starts_with(gate)) {
+        if WHOLE_FILE_GATES
+            .iter()
+            .any(|gate| code.trim_start().starts_with(gate))
+        {
             gated = true;
             break; // the whole file from here is a test module or a test fixture
         }
@@ -83,7 +92,9 @@ fn block_comment_end(bytes: &[u8]) -> Option<usize> {
         } else if bytes[at..].starts_with(b"*/") {
             depth -= 1;
             at += 2;
-            if depth == 0 { return Some(at); }
+            if depth == 0 {
+                return Some(at);
+            }
         } else {
             at += 1;
         }
@@ -102,7 +113,9 @@ fn skip_item_trivia(mut src: &str) -> &str {
                 None => return "",
             }
         } else if let Some(comment) = src.strip_prefix("/*") {
-            let Some(end) = block_comment_end(comment.as_bytes()) else { return "" };
+            let Some(end) = block_comment_end(comment.as_bytes()) else {
+                return "";
+            };
             src = &comment[end..];
         } else {
             break;
@@ -113,8 +126,15 @@ fn skip_item_trivia(mut src: &str) -> &str {
 
 fn significant_word(src: &str) -> (Option<&str>, &str) {
     let src = skip_item_trivia(src);
-    let end = src.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
-    if end == 0 { (None, src) } else { (Some(&src[..end]), &src[end..]) }
+    let end = src
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    if end == 0 {
+        (None, src)
+    } else {
+        (Some(&src[..end]), &src[end..])
+    }
 }
 
 /// Index of the last line of the item starting at or after `from` (attributes, blank
@@ -173,8 +193,13 @@ pub(crate) fn gated_item_end(lines: &[&str], from: usize) -> usize {
             }
             b'/' if b.get(i + 1) == Some(&b'*') => {
                 let start = i + 2;
-                let Some(length) = block_comment_end(&b[start..]) else { return last };
-                line += b[start..start + length].iter().filter(|&&c| c == b'\n').count();
+                let Some(length) = block_comment_end(&b[start..]) else {
+                    return last;
+                };
+                line += b[start..start + length]
+                    .iter()
+                    .filter(|&&c| c == b'\n')
+                    .count();
                 i = start + length - 1;
             }
             // A raw string, r"…" / r#"…"# / br#"…"#: no escapes, ends at `"` + the same hashes.
@@ -182,7 +207,11 @@ pub(crate) fn gated_item_end(lines: &[&str], from: usize) -> usize {
                 let hashes = b[i + 1..].iter().take_while(|&&c| c == b'#').count();
                 if b.get(i + 1 + hashes) == Some(&b'"') {
                     i += 2 + hashes;
-                    while i < b.len() && !(b[i] == b'"' && b[i + 1..].iter().take(hashes).all(|&c| c == b'#') && b.len() - i > hashes) {
+                    while i < b.len()
+                        && !(b[i] == b'"'
+                            && b[i + 1..].iter().take(hashes).all(|&c| c == b'#')
+                            && b.len() - i > hashes)
+                    {
                         line += usize::from(b[i] == b'\n');
                         i += 1;
                     }
@@ -220,8 +249,11 @@ pub(crate) fn gated_item_end(lines: &[&str], from: usize) -> usize {
             }
             b'}' => {
                 depth = depth.saturating_sub(1);
-                if depth == 0 && parentheses == 0 && brackets == 0
-                    && opened && !semicolon_terminated
+                if depth == 0
+                    && parentheses == 0
+                    && brackets == 0
+                    && opened
+                    && !semicolon_terminated
                 {
                     return line;
                 }
@@ -289,8 +321,15 @@ pub const MIN_REASON_CHARS: usize = 16;
 /// above it. The block-above form exists because an item carries a doc comment, not a trailing
 /// one. One owner for every rule that accepts a reason, so two rules never disagree about one.
 pub fn marker_with_reason(lines: &[&str], index: usize, marker: &str) -> bool {
-    let reason_on = |text: &str| text.split_once(marker).is_some_and(|(_, why)| why.trim().chars().count() >= MIN_REASON_CHARS);
-    if lines.get(index).and_then(|line| split_code_and_comment(line).1).is_some_and(reason_on) {
+    let reason_on = |text: &str| {
+        text.split_once(marker)
+            .is_some_and(|(_, why)| why.trim().chars().count() >= MIN_REASON_CHARS)
+    };
+    if lines
+        .get(index)
+        .and_then(|line| split_code_and_comment(line).1)
+        .is_some_and(reason_on)
+    {
         return true;
     }
     lines[..index.min(lines.len())]
@@ -403,7 +442,14 @@ fn raw_string_len(bytes: &[u8], i: usize) -> Option<usize> {
     }
     at += 1;
     while at < bytes.len() {
-        if bytes[at] == b'"' && bytes[at + 1..].iter().take(hashes).filter(|&&b| b == b'#').count() == hashes {
+        if bytes[at] == b'"'
+            && bytes[at + 1..]
+                .iter()
+                .take(hashes)
+                .filter(|&&b| b == b'#')
+                .count()
+                == hashes
+        {
             return Some(at + 1 + hashes - i);
         }
         at += 1;
@@ -430,7 +476,11 @@ pub fn without_signature(code: &str) -> &str {
             return &code[at + 1..];
         }
     }
-    if declared { "" } else { code }
+    if declared {
+        ""
+    } else {
+        code
+    }
 }
 
 /// The numeric types a bound can wear. A `&str`, a `bool` or a `Duration` named `..._MAX`
@@ -543,17 +593,46 @@ mod tests {
     #[test]
     fn a_signature_is_declared_only_outside_literals() {
         let raw = r##"std::fs::write(path, r#"let source = "fn main() {}";"#)?;"##;
-        assert_eq!(without_signature(raw), raw, "a fn inside a raw string with embedded quotes is text");
+        assert_eq!(
+            without_signature(raw),
+            raw,
+            "a fn inside a raw string with embedded quotes is text"
+        );
         let byte_raw = r##"let b = br#"fn x() { "}" }"#;"##;
         assert_eq!(without_signature(byte_raw), byte_raw);
-        assert_eq!(brace_delta(byte_raw), 0, "braces inside a raw byte string are not blocks");
-        assert_eq!(without_signature("let bar = barrier(fn_ptr);"), "let bar = barrier(fn_ptr);", "an identifier ending in r is not a raw string");
+        assert_eq!(
+            brace_delta(byte_raw),
+            0,
+            "braces inside a raw byte string are not blocks"
+        );
+        assert_eq!(
+            without_signature("let bar = barrier(fn_ptr);"),
+            "let bar = barrier(fn_ptr);",
+            "an identifier ending in r is not a raw string"
+        );
         let write = r#"std::fs::write(path, "fn main() {}")?;"#;
-        assert_eq!(without_signature(write), write, "a fn inside a string is text");
-        assert_eq!(without_signature("fn cap(&self) -> usize { self.grant.take(8) }"), " self.grant.take(8) }");
-        assert_eq!(without_signature("pub fn recall_tokens(&self) -> usize {"), "");
-        assert_eq!(without_signature("let defn = x { y };"), "let defn = x { y };", "fn inside a word is no declaration");
-        assert_eq!(without_signature(r#"fn label() -> &'static str { "{" }"#), r#" "{" }"#);
+        assert_eq!(
+            without_signature(write),
+            write,
+            "a fn inside a string is text"
+        );
+        assert_eq!(
+            without_signature("fn cap(&self) -> usize { self.grant.take(8) }"),
+            " self.grant.take(8) }"
+        );
+        assert_eq!(
+            without_signature("pub fn recall_tokens(&self) -> usize {"),
+            ""
+        );
+        assert_eq!(
+            without_signature("let defn = x { y };"),
+            "let defn = x { y };",
+            "fn inside a word is no declaration"
+        );
+        assert_eq!(
+            without_signature(r#"fn label() -> &'static str { "{" }"#),
+            r#" "{" }"#
+        );
     }
 
     // what this catches (Astra, review of #4678): a brace inside a string or char
@@ -562,17 +641,32 @@ mod tests {
     fn braces_in_string_and_char_literals_are_not_blocks() {
         assert_eq!(brace_delta(r#"fn label() -> &str { "}" }"#), 0);
         assert_eq!(brace_delta(r#"let s = "{{";"#), 0);
-        assert_eq!(brace_delta(r#"let s = "a \" }";"#), 0, "an escaped quote does not end the string");
+        assert_eq!(
+            brace_delta(r#"let s = "a \" }";"#),
+            0,
+            "an escaped quote does not end the string"
+        );
         assert_eq!(brace_delta("if c == '{' { open += 1;"), 1);
         assert_eq!(brace_delta("impl Runner {"), 1);
         assert_eq!(brace_delta("}"), -1);
         // Cormac, review of #4678: a quote char or byte literal is not a string.
         assert_eq!(brace_delta("if c == '\"' {"), 1);
         assert_eq!(brace_delta("} else if c == b'\"' {"), 0);
-        assert_eq!(brace_delta(r"} else if c == b'\'' {"), 0, "an escaped quote char");
-        assert_eq!(brace_delta("fn f<'a>(x: &'a str) {"), 1, "lifetimes are not char literals");
+        assert_eq!(
+            brace_delta(r"} else if c == b'\'' {"),
+            0,
+            "an escaped quote char"
+        );
+        assert_eq!(
+            brace_delta("fn f<'a>(x: &'a str) {"),
+            1,
+            "lifetimes are not char literals"
+        );
         // The same rule keeps the comment splitter right after a quote char literal.
-        assert_eq!(split_code_and_comment("if c == '\"' { // note").1, Some(" note"));
+        assert_eq!(
+            split_code_and_comment("if c == '\"' { // note").1,
+            Some(" note")
+        );
     }
 
     /// What this catches: a `//` inside a string literal being read as the start of
@@ -600,12 +694,17 @@ mod tests {
     // ratchets and every "split the monolith by moving its tests" looked like growth.
     #[test]
     fn a_file_marked_inner_cfg_test_has_no_production_half() {
-        let moved = "//! Tests for disk_eviction.\n#![cfg(test)]\nuse super::*;\nfn t() { x.unwrap(); }\n";
+        let moved =
+            "//! Tests for disk_eviction.\n#![cfg(test)]\nuse super::*;\nfn t() { x.unwrap(); }\n";
         assert_eq!(production_half(moved), "//! Tests for disk_eviction.");
         let inline = "fn real() {}\n#[cfg(test)]\nmod tests { fn t() { x.unwrap(); } }\n";
         assert_eq!(production_half(inline), "fn real() {}");
         let prose = "//! Mentions #![cfg(test)] in prose only.\nfn real() {}\n";
-        assert_eq!(production_half(prose), prose, "a mention in a comment is not the marker");
+        assert_eq!(
+            production_half(prose),
+            prose,
+            "a mention in a comment is not the marker"
+        );
     }
 
     // what this catches: the first cut's blind spot. A `mod tests;` declared with the other
@@ -614,7 +713,10 @@ mod tests {
     #[test]
     fn only_the_gated_item_is_test_code_never_the_rest_of_the_file() {
         let declared = "mod a;\n#[cfg(test)]\nmod tests;\nfn real() { x.unwrap(); }\n";
-        assert_eq!(production_half(declared), "mod a;\n\n\nfn real() { x.unwrap(); }");
+        assert_eq!(
+            production_half(declared),
+            "mod a;\n\n\nfn real() { x.unwrap(); }"
+        );
         let konst = "#[cfg(test)]\n#[allow(dead_code)]\nstatic LOCK: Lazy<M> =\n    Lazy::new(|| M::new());\nfn real() { y.unwrap(); }\n";
         assert!(production_half(konst).ends_with("fn real() { y.unwrap(); }"));
         assert!(!production_half(konst).contains("LOCK"));
@@ -622,19 +724,30 @@ mod tests {
         let p = production_half(mid);
         assert!(p.contains("fn after()") && !p.contains("fn t()"), "{p:?}");
         assert_eq!(p.lines().count(), 5, "line numbers stay true");
-        let helper = "fn real() {}\n#[cfg(test)]\nfn helper() {\n    q.unwrap();\n}\nfn more() {}\n";
-        assert_eq!(production_half(helper), "fn real() {}\n\n\n\n\nfn more() {}");
+        let helper =
+            "fn real() {}\n#[cfg(test)]\nfn helper() {\n    q.unwrap();\n}\nfn more() {}\n";
+        assert_eq!(
+            production_half(helper),
+            "fn real() {}\n\n\n\n\nfn more() {}"
+        );
         // Regression for #5227: a same-line test item must not consume its successor.
         let inline = "#[cfg(test)] mod tests {}\nfn real() { x.unwrap(); }\n";
         assert_eq!(production_half(inline), "\nfn real() { x.unwrap(); }");
         let inline_decl = "#[cfg(test)] mod tests;\nfn real() { x.unwrap(); }\n";
         assert_eq!(production_half(inline_decl), "\nfn real() { x.unwrap(); }");
         // A comment's semicolon cannot make the closed test module swallow production.
-        let commented = "#[cfg(test)]\nmod tests {\n} // diagnostic; not syntax\nfn real() { x.unwrap(); }\n";
-        assert_eq!(production_half(commented), "\n\n\nfn real() { x.unwrap(); }");
+        let commented =
+            "#[cfg(test)]\nmod tests {\n} // diagnostic; not syntax\nfn real() { x.unwrap(); }\n";
+        assert_eq!(
+            production_half(commented),
+            "\n\n\nfn real() { x.unwrap(); }"
+        );
         // Real constructor closing syntax still belongs to the gated static.
         let constructor = "#[cfg(test)]\nstatic X: LazyLock<()> = LazyLock::new(|| {\n});\nfn real() { x.unwrap(); }\n";
-        assert_eq!(production_half(constructor), "\n\n\nfn real() { x.unwrap(); }");
+        assert_eq!(
+            production_half(constructor),
+            "\n\n\nfn real() { x.unwrap(); }"
+        );
         // Regression for the first proposed fix: initializer blocks do not end a static.
         for initializer in [
             "{1} + { let y = 2;\n const EXTRA_LIMIT: usize = 9;\n y + EXTRA_LIMIT\n}",
@@ -654,19 +767,33 @@ mod tests {
             }
         }
         // Const functions still end with their body, even when a comment has punctuation.
-        let konst_fn = "#[cfg(test)]\nconst fn helper() -> usize { 1 } // ;\nfn real() { x.unwrap(); }\n";
+        let konst_fn =
+            "#[cfg(test)]\nconst fn helper() -> usize { 1 } // ;\nfn real() { x.unwrap(); }\n";
         assert_eq!(production_half(konst_fn), "\n\nfn real() { x.unwrap(); }");
         // Regression for proposed revision 4: nested comment delimiters are never code.
         let nested = "#[cfg(test)]\nfn helper() { /* outer /* inner */ ( [ { ;\n tail ) ] } */ }\nfn production() { x.unwrap(); }\n";
-        assert_eq!(production_half(nested), "\n\n\nfn production() { x.unwrap(); }");
+        assert_eq!(
+            production_half(nested),
+            "\n\n\nfn production() { x.unwrap(); }"
+        );
         let open_delimiter = "#[cfg(test)]\nfn helper() { /* outer /* inner */ ( */ }\nfn production() { x.unwrap(); }\n";
-        assert_eq!(production_half(open_delimiter), "\n\nfn production() { x.unwrap(); }");
+        assert_eq!(
+            production_half(open_delimiter),
+            "\n\nfn production() { x.unwrap(); }"
+        );
 
         // Regression for proposed revision 2: comments are whitespace between keywords.
-        for trivia in ["/* explanation */", "// explanation\n", "/* outer /* nested */ tail */"] {
+        for trivia in [
+            "/* explanation */",
+            "// explanation\n",
+            "/* outer /* nested */ tail */",
+        ] {
             let raw = format!("#[cfg(test)]\nconst {trivia} fn helper() -> usize {{ 1 }}\nfn production() {{ x.unwrap(); }}\n");
             let projected = production_half(&raw);
-            assert_eq!(projected.lines().last(), Some("fn production() { x.unwrap(); }"));
+            assert_eq!(
+                projected.lines().last(),
+                Some("fn production() { x.unwrap(); }")
+            );
             assert!(!projected.contains("helper"));
             assert_eq!(projected.lines().count(), raw.lines().count());
         }

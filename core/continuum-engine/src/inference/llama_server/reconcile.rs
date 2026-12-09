@@ -26,9 +26,17 @@ pub async fn ensure_model_serving<C: LlamaServerControl + ?Sized>(
 ) -> EnsureOutcome {
     let gate = crate::inference::serving_lifecycle::LifecycleGate::unowned(true);
     let operation = gate.try_operation().expect("test: a fresh gate is free");
-    ensure_model_serving_if_current(ctrl, target, force_probe, Reconciling { current: &|| true, operation: &operation }).await
+    ensure_model_serving_if_current(
+        ctrl,
+        target,
+        force_probe,
+        Reconciling {
+            current: &|| true,
+            operation: &operation,
+        },
+    )
+    .await
 }
-
 
 pub async fn ensure_model_serving_if_current<C: LlamaServerControl + ?Sized>(
     ctrl: &C,
@@ -64,7 +72,11 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
     match ctrl.finish_pending_readiness(current).await {
         Ok(()) => {}
         Err(LlamaServerError::Superseded) => return EnsureOutcome::Superseded,
-        Err(error) => return EnsureOutcome::Degraded { reason: error.to_string() },
+        Err(error) => {
+            return EnsureOutcome::Degraded {
+                reason: error.to_string(),
+            }
+        }
     }
     let mut convergence_pair = None;
     let active = match ctrl.active_model().await {
@@ -200,7 +212,8 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
             let planned_kv = crate::inference::kv_cache_plan::resolve();
             let running_kv = ctrl.launch_kv();
             let kv_ok = running_kv.as_ref().is_none_or(|r| {
-                r.cache_type_or_default().eq_ignore_ascii_case(&planned_kv.cache_type)
+                r.cache_type_or_default()
+                    .eq_ignore_ascii_case(&planned_kv.cache_type)
                     && r.flash_attn == planned_kv.flash_attn
             });
             // THE SHARED POOL, once: an engine launched with fixed slots (every node before
@@ -233,7 +246,13 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
             let served_engine_probe = ctrl.served_engine_build().await;
             // The same reading decides what this engine process can take (`tail_tools`); an
             // error keeps the evidence only while the same incarnation serves (Codex on #5491).
-            observe_served_engine(ctrl.served_incarnation(), served_engine_probe.as_ref().map(Option::as_deref).map_err(|_| ()));
+            observe_served_engine(
+                ctrl.served_incarnation(),
+                served_engine_probe
+                    .as_ref()
+                    .map(Option::as_deref)
+                    .map_err(|_| ()),
+            );
             observe_template(ctrl, target.model_id()).await;
             let served_engine = match served_engine_probe {
                 Ok(build) => build,
@@ -251,24 +270,25 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
             let pair = format!(
                 "{}->{}",
                 served_engine.as_deref().unwrap_or(""), // unwrap_or: only read when !engine_current, where both are known
-                installed_engine.as_deref().unwrap_or("") // unwrap_or: as above
+                installed_engine.as_deref().unwrap_or("")  // unwrap_or: as above
             );
-            let engine_ok = engine_current || {
-                let tried = ENGINE_CONVERGE_TRIED.lock();
-                if tried.as_deref() == Some(pair.as_str()) {
-                    continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.engine.converge_failed",
-                        model = target.model_id(),
-                        pair = pair.as_str(),
-                        "the lane still reports an older engine after one relaunch onto the \
-                         installed binary: not relaunching again (a loop would keep it dark); \
-                         engine_stale stays on the health line"
-                    );
-                    true
-                } else {
-                    convergence_pair = Some(pair.clone());
-                    false
-                }
-            };
+            let engine_ok = engine_current
+                || {
+                    let tried = ENGINE_CONVERGE_TRIED.lock();
+                    if tried.as_deref() == Some(pair.as_str()) {
+                        continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.engine.converge_failed",
+                            model = target.model_id(),
+                            pair = pair.as_str(),
+                            "the lane still reports an older engine after one relaunch onto the \
+                             installed binary: not relaunching again (a loop would keep it dark); \
+                             engine_stale stays on the health line"
+                        );
+                        true
+                    } else {
+                        convergence_pair = Some(pair.clone());
+                        false
+                    }
+                };
             *ENGINE_STALE.lock() = (!engine_current).then(|| pair.clone());
             if !engine_ok {
                 continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.engine.converged",
@@ -376,7 +396,13 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
         // keep serving on it when it is the target model and still proves it decodes; never
         // condemn a working engine because a replacement was refused.
         Err(LlamaServerError::RetirementRefused(why)) => {
-            keep_incumbent(ctrl, target, active.as_deref() == Some(target.model_id()), &why).await
+            keep_incumbent(
+                ctrl,
+                target,
+                active.as_deref() == Some(target.model_id()),
+                &why,
+            )
+            .await
         }
         // One relaunch onto the restored engine; the engine is resolved per launch, so this
         // `serve` takes the slot the rollback made current.
@@ -407,7 +433,10 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
 /// running engine says before her acts reach it.
 async fn observe_launched_engine<C: LlamaServerControl + ?Sized>(ctrl: &C, model: &str) {
     let probe = ctrl.served_engine_build().await;
-    observe_served_engine(ctrl.served_incarnation(), probe.as_ref().map(Option::as_deref).map_err(|_| ()));
+    observe_served_engine(
+        ctrl.served_incarnation(),
+        probe.as_ref().map(Option::as_deref).map_err(|_| ()),
+    );
     observe_template(ctrl, model).await;
 }
 
@@ -424,7 +453,8 @@ async fn observe_template<C: LlamaServerControl + ?Sized>(ctrl: &C, model: &str)
 
 /// The refusal last reported by [`keep_incumbent`], so an unchanged one is said once, not on
 /// every reconcile tick while the replacement keeps being wanted.
-static REPLACEMENT_REFUSED: parking_lot::Mutex<Option<RetirementRefusal>> = parking_lot::Mutex::new(None);
+static REPLACEMENT_REFUSED: parking_lot::Mutex<Option<RetirementRefusal>> =
+    parking_lot::Mutex::new(None);
 
 /// A replacement was refused before anything was signalled (card 931cfd22; enrico 2026-10-25:
 /// "adopted checkpoint requires a known pool" left a decoding engine unserved for 5 hours).
@@ -465,6 +495,8 @@ async fn keep_incumbent<C: LlamaServerControl + ?Sized>(
         "it failed its decode proof"
     };
     EnsureOutcome::Degraded {
-        reason: format!("retiring the incumbent was refused ({why}) and it cannot serve the target: {unfit}"),
+        reason: format!(
+            "retiring the incumbent was refused ({why}) and it cannot serve the target: {unfit}"
+        ),
     }
 }

@@ -161,4 +161,3 @@ pub async fn bridge_wire_work_event(event: &airc_core::TranscriptEvent, observer
     }
     emit_card_state_changed(payload, "wire-echo").await;
 }
-

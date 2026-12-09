@@ -73,8 +73,11 @@ fn ancestors<T>(
     whole: &impl Fn(&Item<T>) -> bool,
     arriving: &impl Fn(&Item<T>) -> bool,
 ) -> Vec<Option<usize>> {
-    let at: HashMap<ElementId, usize> =
-        items.iter().enumerate().map(|(position, item)| (item.id, position)).collect();
+    let at: HashMap<ElementId, usize> = items
+        .iter()
+        .enumerate()
+        .map(|(position, item)| (item.id, position))
+        .collect();
     items
         .iter()
         .enumerate()
@@ -85,7 +88,10 @@ fn ancestors<T>(
             // causes (1 -> 2 -> 1) ends the walk instead of looping (Codex on #5652).
             let mut bound = position;
             while let Cause::Of(parent) = cause {
-                let earlier = at.get(&parent).copied().filter(|&earlier| earlier < bound)?;
+                let earlier = at
+                    .get(&parent)
+                    .copied()
+                    .filter(|&earlier| earlier < bound)?;
                 let ancestor = &items[earlier];
                 if observed(ancestor) == Some(identity) && whole(ancestor) {
                     return Some(earlier);
@@ -103,7 +109,9 @@ fn ancestors<T>(
 fn observed<T>(item: &Item<T>) -> Option<(Fingerprint, ContentHash)> {
     let act = item.act?;
     match (act.effect, item.content) {
-        (ToolEffect::Observes | ToolEffect::Reopens, Content::Hashed(hash)) => Some((act.fingerprint, hash)),
+        (ToolEffect::Observes | ToolEffect::Reopens, Content::Hashed(hash)) => {
+            Some((act.fingerprint, hash))
+        }
         _ => None,
     }
 }

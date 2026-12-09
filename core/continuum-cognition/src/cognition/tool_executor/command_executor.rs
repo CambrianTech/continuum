@@ -40,12 +40,12 @@ use futures::future::join_all;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::cognition::result_store;
 use super::types::{
     CallVerdict, NativeBatchOutcome, ParsedToolBatch, ToolError, ToolExecutionContext, ToolOutcome,
 };
 use super::ToolExecutor;
 use crate::ai::types::{CallBatch, Disposed, ToolResult as NativeToolResult};
+use crate::cognition::result_store;
 use crate::routing::CallerIdentity;
 use crate::runtime::{CommandExecutor, InProcessTransport};
 use crate::sdk_codegen::{command_registry, AccessLevel, ActVerdict};
@@ -63,7 +63,11 @@ const CODE_SHELL: VerbRef<CodeShell> = VerbRef::in_hands();
 
 /// `code/read` of `path` as her offered call: typed params through the one call renderer.
 fn read_call(path: &str) -> String {
-    let params = continuum_hands::modules::code_commands::CodeReadParams { file_path: path.to_owned(), start_line: None, end_line: None };
+    let params = continuum_hands::modules::code_commands::CodeReadParams {
+        file_path: path.to_owned(),
+        start_line: None,
+        end_line: None,
+    };
     match crate::sdk_codegen::NextCall::new(CODE_READ, &params, "reads it") {
         Ok(call) => call.call(),
         Err(unserializable) => unserializable.to_string(),
@@ -113,7 +117,12 @@ struct ContextRelease {
 
 impl Drop for ContextRelease {
     fn drop(&mut self) {
-        let (core, identity, persona, context) = (self.core.clone(), self.identity.clone(), self.persona, self.context);
+        let (core, identity, persona, context) = (
+            self.core.clone(),
+            self.identity.clone(),
+            self.persona,
+            self.context,
+        );
         // Off the dropping thread: a release dispatches a command. With no runtime (a test
         // tearing down outside one) there is nothing live to release into.
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
@@ -145,7 +154,13 @@ impl Drop for ContextRelease {
 
 impl CommandToolExecutor {
     pub fn new(conn: Connection<InProcessTransport>) -> Self {
-        Self { conn, core: None, hands: None, _release: None, identity: None }
+        Self {
+            conn,
+            core: None,
+            hands: None,
+            _release: None,
+            identity: None,
+        }
     }
 
     /// Build a persona's hands over the uniform client: a
@@ -183,7 +198,14 @@ impl CommandToolExecutor {
             Some(context) => identity.in_hands(context),
             None => identity,
         };
-        let release = hands.map(|context| Arc::new(ContextRelease { core: core.clone(), identity: identity.clone(), persona, context }));
+        let release = hands.map(|context| {
+            Arc::new(ContextRelease {
+                core: core.clone(),
+                identity: identity.clone(),
+                persona,
+                context,
+            })
+        });
         let transport = InProcessTransport::new(executor, Some(identity.clone()));
         Self {
             conn: Connection::new(transport),
@@ -197,8 +219,13 @@ impl CommandToolExecutor {
     /// The core executor behind these hands, if any (a live persona's; not a harness's).
     /// Act in an EXISTING context this executor does not own: no release on drop. The
     /// context's owner (a card claim's lifetime) releases it (card fc9e9fd7).
-    pub fn for_persona_bound(executor: Arc<CommandExecutor>, persona: Uuid, context: crate::identity::hands_context::HandsContext) -> Self {
-        let identity = CallerIdentity::local_persona(crate::identity::PeerId::from_uuid(persona)).in_hands(context);
+    pub fn for_persona_bound(
+        executor: Arc<CommandExecutor>,
+        persona: Uuid,
+        context: crate::identity::hands_context::HandsContext,
+    ) -> Self {
+        let identity = CallerIdentity::local_persona(crate::identity::PeerId::from_uuid(persona))
+            .in_hands(context);
         let transport = InProcessTransport::new(executor.clone(), Some(identity.clone()));
         Self {
             conn: Connection::new(transport),
@@ -275,7 +302,12 @@ pub(crate) enum ReportedNote {
 }
 
 impl ReportedNote {
-    pub(crate) const ALL: [Self; 4] = [Self::NamelessArgs, Self::ThinkOnly, Self::CutAtLimit, Self::ThoughtCut];
+    pub(crate) const ALL: [Self; 4] = [
+        Self::NamelessArgs,
+        Self::ThinkOnly,
+        Self::CutAtLimit,
+        Self::ThoughtCut,
+    ];
 
     /// The reserved name the faculty writes for this note.
     pub(crate) const fn name(self) -> &'static str {
@@ -380,7 +412,9 @@ pub fn persona_tool_error(attempted: &str, raw: String) -> String {
     // remain discoverable; preserve the actual refusal (or transport failure) so
     // a legitimate reviewer can recover, alongside purpose/own-work guidance.
     // The command declares why it is withheld and what to use instead, beside its disclosure.
-    let declared = command_registry().into_iter().find(|d| d.name == normalized || d.aliases.iter().any(|a| a.replace('_', "/") == normalized));
+    let declared = command_registry().into_iter().find(|d| {
+        d.name == normalized || d.aliases.iter().any(|a| a.replace('_', "/") == normalized)
+    });
     if let Some(withheld) = declared.and_then(|d| d.withheld) {
         return format!("{raw}\n{}\n{}", withheld.why, withheld.instead); // the status line already says it was refused
     }
@@ -418,7 +452,8 @@ pub fn persona_tool_error(attempted: &str, raw: String) -> String {
         // has nothing near it, and "call `commands/help`" was the whole receipt
         // (card b579a9c7). Name the slip and put her own arguments back in front of
         // her, the way the nameless-args sentinel does.
-        if let Some(slip) = crate::ai::tool_dialect::not_a_verb(attempted, !suggestions.is_empty()) {
+        if let Some(slip) = crate::ai::tool_dialect::not_a_verb(attempted, !suggestions.is_empty())
+        {
             continuum_base::probe!(
                 class = "tool.name.not_a_verb",
                 slip = ?slip,
@@ -526,7 +561,10 @@ enum Refused {
     /// The classifier held it: its generation never committed it (cut, errored, unreported, or
     /// malformed). Never dispatched.
     Held(crate::ai::types::CallEnding),
-    Arguments { canonical: String, refusal: crate::sdk_codegen::ArgumentsRefusal },
+    Arguments {
+        canonical: String,
+        refusal: crate::sdk_codegen::ArgumentsRefusal,
+    },
     Client(ClientError),
 }
 
@@ -542,10 +580,18 @@ impl ToolExecutor for CommandToolExecutor {
 
     fn in_fresh_hands(&self, persona: Uuid) -> Option<Arc<dyn ToolExecutor>> {
         let core = self.core.clone()?;
-        Some(Arc::new(Self::for_persona_in(core, persona, Some(crate::identity::hands_context::HandsContext::fresh()))))
+        Some(Arc::new(Self::for_persona_in(
+            core,
+            persona,
+            Some(crate::identity::hands_context::HandsContext::fresh()),
+        )))
     }
 
-    fn in_hands(&self, persona: Uuid, context: crate::identity::hands_context::HandsContext) -> Option<Arc<dyn ToolExecutor>> {
+    fn in_hands(
+        &self,
+        persona: Uuid,
+        context: crate::identity::hands_context::HandsContext,
+    ) -> Option<Arc<dyn ToolExecutor>> {
         let core = self.core.clone()?;
         Some(Arc::new(Self::for_persona_bound(core, persona, context)))
     }
@@ -556,7 +602,10 @@ impl ToolExecutor for CommandToolExecutor {
         let identity = self.identity.clone()?.issued_by(generation);
         // Borrows the hands for one batch: the executor that owns them keeps the release.
         Some(Arc::new(Self {
-            conn: Connection::new(InProcessTransport::new(core.clone(), Some(identity.clone()))),
+            conn: Connection::new(InProcessTransport::new(
+                core.clone(),
+                Some(identity.clone()),
+            )),
             core: Some(core),
             hands: self.hands,
             _release: None,
@@ -570,7 +619,8 @@ impl ToolExecutor for CommandToolExecutor {
         ctx: &ToolExecutionContext,
     ) -> Result<NativeBatchOutcome, ToolError> {
         // No memory records this batch's handles, so its saves are pinned only while it runs.
-        self.execute_native_batch_pinned(batch, ctx, &result_store::LivePin::new()).await
+        self.execute_native_batch_pinned(batch, ctx, &result_store::LivePin::new())
+            .await
     }
 
     async fn execute_native_batch_pinned(
@@ -965,7 +1015,15 @@ pub mod test_support {
             input,
         }];
         let out = exec
-            .execute_native_batch(&crate::ai::types::CallBatch::classify(calls.iter().cloned(), crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished)), &ctx())
+            .execute_native_batch(
+                &crate::ai::types::CallBatch::classify(
+                    calls.iter().cloned(),
+                    crate::ai::types::CallOrigin::Generated(
+                        crate::ai::types::GenerationEnd::Finished,
+                    ),
+                ),
+                &ctx(),
+            )
             .await
             .expect("batch itself succeeds — a failed CALL is a result, not a batch error");
         let r = &out.results[0];

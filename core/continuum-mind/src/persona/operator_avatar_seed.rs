@@ -20,7 +20,9 @@ const PROBE_BOUND: Duration = Duration::from_secs(5);
 
 /// Where the roster looks for a member's picture.
 pub fn avatar_png_path(peer_id: Uuid) -> Option<PathBuf> {
-    crate::paths::continuum_home().ok().map(|h| h.join("avatars").join(format!("{peer_id}.png")))
+    crate::paths::continuum_home()
+        .ok()
+        .map(|h| h.join("avatars").join(format!("{peer_id}.png")))
 }
 
 /// Spawn the seed; returns immediately. Idempotent: an existing picture is
@@ -59,7 +61,9 @@ pub enum SeedOutcome {
 
 pub async fn seed_default_avatar(peer_id: Uuid) -> SeedOutcome {
     let Some(dst) = avatar_png_path(peer_id) else {
-        return SeedOutcome::NotFound { reason: "no_home_dir" };
+        return SeedOutcome::NotFound {
+            reason: "no_home_dir",
+        };
     };
     if dst.exists() {
         return SeedOutcome::Present;
@@ -67,32 +71,50 @@ pub async fn seed_default_avatar(peer_id: Uuid) -> SeedOutcome {
     if !cfg!(target_os = "macos") {
         // Windows account tile / Linux AccountsService icon: not wired yet —
         // an honest NOT_FOUND, never a fabricated face.
-        return SeedOutcome::NotFound { reason: "no_os_source_on_this_platform" };
+        return SeedOutcome::NotFound {
+            reason: "no_os_source_on_this_platform",
+        };
     }
     let Some(user) = std::env::var("USER").ok().filter(|u| !u.trim().is_empty()) else {
-        return SeedOutcome::NotFound { reason: "no_os_user" };
+        return SeedOutcome::NotFound {
+            reason: "no_os_user",
+        };
     };
     if let Some(parent) = dst.parent() {
         if std::fs::create_dir_all(parent).is_err() {
-            return SeedOutcome::NotFound { reason: "avatar_store_unwritable" };
+            return SeedOutcome::NotFound {
+                reason: "avatar_store_unwritable",
+            };
         }
     }
     // 1. The custom account picture (dscl JPEGPhoto: hex words of an image file).
-    if let Some(bytes) = dscl_read(&user, "JPEGPhoto").await.and_then(|out| parse_dscl_hex(&out)) {
+    if let Some(bytes) = dscl_read(&user, "JPEGPhoto")
+        .await
+        .and_then(|out| parse_dscl_hex(&out))
+    {
         let tmp = dst.with_extension("account-picture.bin");
         if std::fs::write(&tmp, &bytes).is_ok() && sips_to_png(&tmp, &dst).await {
             let _ = std::fs::remove_file(&tmp);
-            return SeedOutcome::Seeded { source: "macos_account_jpegphoto" };
+            return SeedOutcome::Seeded {
+                source: "macos_account_jpegphoto",
+            };
         }
         let _ = std::fs::remove_file(&tmp);
     }
     // 2. The stock picture path (dscl Picture: a file under /Library/User Pictures).
-    if let Some(path) = dscl_read(&user, "Picture").await.and_then(|out| parse_dscl_path(&out)) {
+    if let Some(path) = dscl_read(&user, "Picture")
+        .await
+        .and_then(|out| parse_dscl_path(&out))
+    {
         if sips_to_png(&path, &dst).await {
-            return SeedOutcome::Seeded { source: "macos_account_picture_file" };
+            return SeedOutcome::Seeded {
+                source: "macos_account_picture_file",
+            };
         }
     }
-    SeedOutcome::NotFound { reason: "no_macos_account_picture" }
+    SeedOutcome::NotFound {
+        reason: "no_macos_account_picture",
+    }
 }
 
 async fn dscl_read(user: &str, attr: &str) -> Option<String> {
@@ -138,7 +160,8 @@ pub fn parse_dscl_hex(out: &str) -> Option<Vec<u8>> {
 /// next line (or on the same line after a space).
 pub fn parse_dscl_path(out: &str) -> Option<PathBuf> {
     let rest = out.split_once("Picture:")?.1.trim();
-    (!rest.is_empty()).then(|| PathBuf::from(rest.lines().next().unwrap_or("").trim())) // unwrap_or: rest is non-empty so a first line exists; "" only guards the type
+    (!rest.is_empty()).then(|| PathBuf::from(rest.lines().next().unwrap_or("").trim()))
+    // unwrap_or: rest is non-empty so a first line exists; "" only guards the type
 }
 
 #[cfg(test)]

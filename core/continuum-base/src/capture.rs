@@ -144,9 +144,15 @@ impl std::fmt::Display for Incomplete {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Incomplete::Missing { index, missing } => {
-                write!(f, "interval {index} dropped {} and rejected {} misordered events", missing.dropped, missing.misordered)
+                write!(
+                    f,
+                    "interval {index} dropped {} and rejected {} misordered events",
+                    missing.dropped, missing.misordered
+                )
             }
-            Incomplete::Unordered { index, at } => write!(f, "interval {index} holds an event out of order at {at:?}"),
+            Incomplete::Unordered { index, at } => {
+                write!(f, "interval {index} holds an event out of order at {at:?}")
+            }
         }
     }
 }
@@ -158,16 +164,28 @@ impl<E> Interval<E> {
     /// the order they happened within its span (a recorded fixture is checked like a drain).
     pub fn complete(self) -> Result<CompleteInterval<E>, Incomplete> {
         if !self.missing.nothing() {
-            return Err(Incomplete::Missing { index: self.index, missing: self.missing });
+            return Err(Incomplete::Missing {
+                index: self.index,
+                missing: self.missing,
+            });
         }
         let mut last = self.from;
         for stamped in &self.events {
             if stamped.at < last || stamped.at > self.to {
-                return Err(Incomplete::Unordered { index: self.index, at: stamped.at });
+                return Err(Incomplete::Unordered {
+                    index: self.index,
+                    at: stamped.at,
+                });
             }
             last = stamped.at;
         }
-        Ok(CompleteInterval { capture: self.capture, index: self.index, from: self.from, to: self.to, events: self.events })
+        Ok(CompleteInterval {
+            capture: self.capture,
+            index: self.index,
+            from: self.from,
+            to: self.to,
+            events: self.events,
+        })
     }
 }
 
@@ -195,7 +213,14 @@ impl<E> Ring<E> {
         Self {
             capture: CaptureId::mint(),
             origin: Instant::now(),
-            state: Mutex::new(RingState { index: 0, from: At::ORIGIN, last: At::ORIGIN, events: VecDeque::new(), capacity, missing: Missing::default() }),
+            state: Mutex::new(RingState {
+                index: 0,
+                from: At::ORIGIN,
+                last: At::ORIGIN,
+                events: VecDeque::new(),
+                capacity,
+                missing: Missing::default(),
+            }),
         }
     }
 
@@ -213,7 +238,14 @@ impl<E> Ring<E> {
         state.index += 1;
         let events = state.events.drain(..).collect();
         let missing = std::mem::take(&mut state.missing);
-        Interval { capture: self.capture, index, from, to, events, missing }
+        Interval {
+            capture: self.capture,
+            index,
+            from,
+            to,
+            events,
+            missing,
+        }
     }
 }
 
@@ -259,9 +291,21 @@ mod tests {
             sink.record(Instant::now(), n);
         }
         let interval = sink.drain();
-        assert_eq!(interval.events.iter().map(|s| s.event).collect::<Vec<_>>(), vec![0, 1]);
-        assert_eq!(interval.missing, Missing { dropped: 3, misordered: 0 });
-        assert!(matches!(interval.complete(), Err(Incomplete::Missing { .. })));
+        assert_eq!(
+            interval.events.iter().map(|s| s.event).collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        assert_eq!(
+            interval.missing,
+            Missing {
+                dropped: 3,
+                misordered: 0
+            }
+        );
+        assert!(matches!(
+            interval.complete(),
+            Err(Incomplete::Missing { .. })
+        ));
     }
 
     /// what this catches (Codex on #6052): a sink stamping receive time lets a late report of an
@@ -274,10 +318,17 @@ mod tests {
         sink.record(earlier + Duration::from_millis(5), 1);
         sink.record(earlier, 2);
         let first = sink.drain();
-        assert_eq!(first.events.iter().map(|s| s.event).collect::<Vec<_>>(), vec![2, 1], "placed by when it happened");
+        assert_eq!(
+            first.events.iter().map(|s| s.event).collect::<Vec<_>>(),
+            vec![2, 1],
+            "placed by when it happened"
+        );
         sink.record(earlier, 3);
         let second = sink.drain();
-        assert_eq!(second.missing.misordered, 1, "its interval was already drained");
+        assert_eq!(
+            second.missing.misordered, 1,
+            "its interval was already drained"
+        );
         assert!(first.complete().is_ok() && second.complete().is_err());
     }
 
@@ -302,9 +353,15 @@ mod tests {
         sink.record(Instant::now(), 2);
         let first = sink.drain();
         sink.record(Instant::now(), 3);
-        let second = sink.drain().complete().expect("test: the second interval lost nothing");
+        let second = sink
+            .drain()
+            .complete()
+            .expect("test: the second interval lost nothing");
         assert_eq!((first.index, first.from), (0, At::ORIGIN));
         assert!(first.missing.dropped > 0);
-        assert_eq!((second.index(), second.from(), second.capture()), (1, first.to, sink.capture()));
+        assert_eq!(
+            (second.index(), second.from(), second.capture()),
+            (1, first.to, sink.capture())
+        );
     }
 }

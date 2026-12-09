@@ -55,7 +55,10 @@ pub struct BufferHeld {
 
 impl BufferHeld {
     pub fn total(&self) -> u64 {
-        self.model.saturating_add(self.context).saturating_add(self.compute).saturating_add(self.output)
+        self.model
+            .saturating_add(self.context)
+            .saturating_add(self.compute)
+            .saturating_add(self.output)
     }
 }
 
@@ -81,7 +84,13 @@ impl Held {
     pub fn buffers(&self) -> impl Iterator<Item = BufferHeld> + '_ {
         self.rows.iter().filter_map(|row| {
             let buffer = NonNull::new(row.buffer_type).map(BufferType)?; // never null: `Context::held` refuses a null row
-            Some(BufferHeld { buffer, model: row.model, context: row.context, compute: row.compute, output: row.output })
+            Some(BufferHeld {
+                buffer,
+                model: row.model,
+                context: row.context,
+                compute: row.compute,
+                output: row.output,
+            })
         })
     }
 
@@ -99,7 +108,9 @@ impl Context<'_> {
             let room = held.rows.capacity();
             let n_max = i32::try_from(room).map_err(|_| Unaccounted)?;
             // SAFETY: the context outlives this synchronous query, and `rows` has room for `n_max` rows.
-            let n = unsafe { sys::llama_context_memory_rows(self.ptr.as_ptr(), held.rows.as_mut_ptr(), n_max) };
+            let n = unsafe {
+                sys::llama_context_memory_rows(self.ptr.as_ptr(), held.rows.as_mut_ptr(), n_max)
+            };
             let n = usize::try_from(n).map_err(|_| Unaccounted)?; // -1: the context could not account
             if n > room {
                 held.rows.reserve(n); // the first reading, or a new buffer type: grow once, read again

@@ -47,7 +47,9 @@ pub fn current_build() -> &'static str {
 }
 
 fn path() -> Option<PathBuf> {
-    crate::paths::continuum_home().ok().map(|h| h.join("state").join("resting-seats.json"))
+    crate::paths::continuum_home()
+        .ok()
+        .map(|h| h.join("state").join("resting-seats.json"))
 }
 
 /// The resting list as this process holds it — read from disk once, then held here and
@@ -63,7 +65,9 @@ pub fn resting() -> Vec<RestingSeat> {
     if let Some(held) = HELD.read().as_ref() {
         return held.clone();
     }
-    let read = path().map(|p| resting_at(&p, current_build())).unwrap_or_default(); // unwrap_or_default: no home dir = nowhere to rest
+    let read = path()
+        .map(|p| resting_at(&p, current_build()))
+        .unwrap_or_default(); // unwrap_or_default: no home dir = nowhere to rest
     *HELD.write() = Some(read.clone());
     read
 }
@@ -93,12 +97,15 @@ pub fn resting_at(path: &Path, build: &str) -> Vec<RestingSeat> {
 }
 
 pub fn is_resting(agent_name: &str) -> bool {
-    resting().iter().any(|s| s.agent_name.eq_ignore_ascii_case(agent_name))
+    resting()
+        .iter()
+        .any(|s| s.agent_name.eq_ignore_ascii_case(agent_name))
 }
 
 /// Record a seat as resting (idempotent by name). Atomic tmp+rename.
 pub fn rest(seat: RestingSeat) -> std::io::Result<()> {
-    let p = path().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no home dir"))?;
+    let p =
+        path().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no home dir"))?;
     let out = rest_at(&p, seat);
     drop_held();
     out
@@ -187,7 +194,11 @@ pub fn note_seated(agent_name: &str, now_ms: u64) {
 /// When she was last drawn into a seat, if this process drew her.
 pub fn seated_since(agent_name: &str) -> Option<u64> {
     let key = agent_name.to_ascii_lowercase();
-    SEATED_AT.lock().iter().find(|(n, _)| *n == key).map(|(_, at)| *at)
+    SEATED_AT
+        .lock()
+        .iter()
+        .find(|(n, _)| *n == key)
+        .map(|(_, at)| *at)
 }
 
 pub fn wake_at(path: &Path, agent_name: &str) -> bool {
@@ -237,7 +248,10 @@ mod tests {
         rest_at(&p, seat("Sigurd", "aaaa")).expect("rest");
         rest_at(&p, seat("Sigurd", "aaaa")).expect("idempotent by name");
         assert_eq!(resting_at(&p, "aaaa").len(), 1);
-        assert!(resting_at(&p, "bbbb").is_empty(), "a new build forgets the rest");
+        assert!(
+            resting_at(&p, "bbbb").is_empty(),
+            "a new build forgets the rest"
+        );
         // waking reads under the CURRENT build; write the record under it to test the word
         let cur = current_build();
         rest_at(&p, seat("Paige", cur)).expect("rest");

@@ -3,14 +3,16 @@ use super::*;
 impl WorkCreate {
     /// The card lands on the NAMED room's board under the caller's own airc identity.
     /// A repeat of a card she already filed returns that card (`create_once`), never a second.
-    pub(super) async fn create(airc: &Airc, p: WorkCreateParams) -> Result<(WorkCreateResult, super::work_create_command::Filed), CommandError> {
+    pub(super) async fn create(
+        airc: &Airc,
+        p: WorkCreateParams,
+    ) -> Result<(WorkCreateResult, super::work_create_command::Filed), CommandError> {
         // A blank room would reach resolve_room as "unnamed" and land in the current room,
         // the very default this field exists to refuse (Codex on #4550). Resolved FIRST:
         // the room is the second thing that can say which repo (below).
         if p.room.trim().is_empty() {
             return Err(CommandError::Invalid(
-                "room is required: name the activity room whose board gets the card"
-                    .into(),
+                "room is required: name the activity room whose board gets the card".into(),
             ));
         }
         let room = crate::persona::room_resolve::resolve_room(airc, Some(&p.room)).await?;
@@ -53,16 +55,31 @@ impl WorkCreate {
         );
         req.body = p.body;
         let text = super::work_similar::title_and_body(&req.title, req.body.as_deref());
-        let made = crate::persona::work_board::create_once::create_once(airc, &room, crate::persona::work_board::create_once::NewCard::Filed(req))
-            .await
-            .map_err(|e| CommandError::Internal(e.to_string()))?;
+        let made = crate::persona::work_board::create_once::create_once(
+            airc,
+            &room,
+            crate::persona::work_board::create_once::NewCard::Filed(req),
+        )
+        .await
+        .map_err(|e| CommandError::Internal(e.to_string()))?;
         let (card_id, outcome) = match made.card {
-            crate::persona::work_board::create_once::CardCreation::Created(id) => (id, CardOutcome::Created),
-            crate::persona::work_board::create_once::CardCreation::Exists(id) => (id, CardOutcome::Exists),
+            crate::persona::work_board::create_once::CardCreation::Created(id) => {
+                (id, CardOutcome::Created)
+            }
+            crate::persona::work_board::create_once::CardCreation::Exists(id) => {
+                (id, CardOutcome::Exists)
+            }
         };
         Ok((
-            WorkCreateResult { card_id: card_id.as_uuid().to_string(), outcome, similar: Vec::new() },
-            super::work_create_command::Filed { text, board: made.board },
+            WorkCreateResult {
+                card_id: card_id.as_uuid().to_string(),
+                outcome,
+                similar: Vec::new(),
+            },
+            super::work_create_command::Filed {
+                text,
+                board: made.board,
+            },
         ))
     }
 }
@@ -153,7 +170,11 @@ impl ActionCommand for WorkRelease {
         }
         attempt.map_err(|e| CommandError::Internal(e.to_string()))?;
         crate::persona::work_board::board_index::wrote_card(&airc, card_id);
-        crate::persona::held_claims::forget(airc.peer_id().as_uuid(), airc.home(), card_id.as_uuid());
+        crate::persona::held_claims::forget(
+            airc.peer_id().as_uuid(),
+            airc.home(),
+            card_id.as_uuid(),
+        );
         Ok(WorkReleaseResult { released: true })
     }
 }
@@ -219,15 +240,32 @@ impl ActionCommand for WorkState {
         let now_ms = EpochMs::now().millis();
         let board_card = card_in_subscribed_rooms(&airc, card_id).await;
         let route = match &board_card {
-            Some((_, card)) => work_preconditions::decide(work_preconditions::state(card, airc.peer_id(), state, now_ms), card, airc.peer_id(), now_ms)
-                .map_err(super::refused)?,
-            None if matches!(state, CardState::Claimed | CardState::InProgress) => work_preconditions::StateRoute::ThroughClaim,
+            Some((_, card)) => work_preconditions::decide(
+                work_preconditions::state(card, airc.peer_id(), state, now_ms),
+                card,
+                airc.peer_id(),
+                now_ms,
+            )
+            .map_err(super::refused)?,
+            None if matches!(state, CardState::Claimed | CardState::InProgress) => {
+                work_preconditions::StateRoute::ThroughClaim
+            }
             None => work_preconditions::StateRoute::Direct,
         };
-        if let (work_preconditions::StateRoute::Takeover { from }, Some((room, _))) = (route, &board_card) {
+        if let (work_preconditions::StateRoute::Takeover { from }, Some((room, _))) =
+            (route, &board_card)
+        {
             // airc's claim takes a held card over: `ClaimReleased { taken_over_from }` by her, then her claim.
             let claim_id = airc
-                .claim_work_card_with_provenance_in(room, ClaimWorkCard { card_id, ttl_ms: DEFAULT_CLAIM_TTL_MS }, airc_work::ClaimOrigin::Explicit, None)
+                .claim_work_card_with_provenance_in(
+                    room,
+                    ClaimWorkCard {
+                        card_id,
+                        ttl_ms: DEFAULT_CLAIM_TTL_MS,
+                    },
+                    airc_work::ClaimOrigin::Explicit,
+                    None,
+                )
                 .await
                 .map_err(|e| CommandError::Internal(e.to_string()))?;
             crate::persona::work_board::board_index::wrote(&airc, room);
@@ -245,19 +283,37 @@ impl ActionCommand for WorkState {
             // settled work by a transition, never a claim), then held through the one claim path,
             // which stages the card's checkout so her hands stand in her own work again.
             let actor = ctx.caller.as_ref().map(|c| c.peer_id.as_uuid());
-            advance_card_state_effective(&airc, card_id, CardState::InProgress, "work-state-revise", actor)
-                .await
-                .map_err(CommandError::Internal)?;
-            let claim = WorkClaim { registry: self.registry.clone() }
-                .run(ctx, WorkClaimParams { origin: WorkClaimOrigin::Explicit, card_id: p.card_id.clone(), ttl_ms: None })
-                .await?;
+            advance_card_state_effective(
+                &airc,
+                card_id,
+                CardState::InProgress,
+                "work-state-revise",
+                actor,
+            )
+            .await
+            .map_err(CommandError::Internal)?;
+            let claim = WorkClaim {
+                registry: self.registry.clone(),
+            }
+            .run(
+                ctx,
+                WorkClaimParams {
+                    origin: WorkClaimOrigin::Explicit,
+                    card_id: p.card_id.clone(),
+                    ttl_ms: None,
+                },
+            )
+            .await?;
             continuum_base::probe!(
                 class = "work.state.revise_own_submission",
                 card_id = %card_id.as_uuid(),
                 claim_id = %claim.claim_id,
                 "her reviewed card reopened and held again, so she revises her own submission in its checkout"
             );
-            return Ok(WorkStateResult { card_id: p.card_id, state: state_str(&CardState::InProgress).to_string() });
+            return Ok(WorkStateResult {
+                card_id: p.card_id,
+                state: state_str(&CardState::InProgress).to_string(),
+            });
         }
         if route == work_preconditions::StateRoute::ThroughClaim {
             let claim = WorkClaim {

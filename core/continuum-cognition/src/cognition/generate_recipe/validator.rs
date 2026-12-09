@@ -24,7 +24,10 @@ use crate::cognition::generate_recipe::types::RecipeDefinitionShape;
 /// The TS regex `/^[a-z0-9-]+$/` for uniqueId format: non-empty, every byte a lowercase
 /// ASCII letter, a digit or `-`.
 fn is_kebab_case(id: &str) -> bool {
-    !id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// Valid `conversationPattern` values from `RecipeStrategy`. Mirrors TS array

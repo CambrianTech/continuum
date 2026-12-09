@@ -22,18 +22,32 @@
 //! it is one act, priced like any other. `wire: "socket"` (a long-lived process, one
 //! connection) is declared in the schema as the next tier and refused until built.
 
-use crate::sdk_codegen::{AccessLevel, CommandDescriptor, DynCommand, TypeRef, WireShape};
-use continuum_process::{Answer, Why};
 use crate::runtime::CommandResult;
+use crate::sdk_codegen::{AccessLevel, CommandDescriptor, DynCommand, TypeRef, WireShape};
 use async_trait::async_trait;
+use continuum_process::{Answer, Why};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Where an authored command's process runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/commands/ManifestCwd.ts")]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    ts_rs::TS,
+    schemars::JsonSchema,
+)]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/commands/ManifestCwd.ts"
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ManifestCwd {
     /// The continuum root (`~/.continuum`). The default.
@@ -44,8 +58,22 @@ pub enum ManifestCwd {
 }
 
 /// How params reach the process and the result comes back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/commands/ManifestWire.ts")]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    ts_rs::TS,
+    schemars::JsonSchema,
+)]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/commands/ManifestWire.ts"
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ManifestWire {
     /// Params as one JSON document on stdin; stdout is the JSON result. The default.
@@ -59,7 +87,10 @@ pub enum ManifestWire {
 /// The authored command. One file, one verb. Published as
 /// `protocol/schema/command-manifest.schema.json` so an editor validates it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/commands/CommandManifest.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/commands/CommandManifest.ts"
+)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandManifest {
     /// The verb, e.g. `ext/proof-check`. Must not collide with a shipped command.
@@ -96,8 +127,22 @@ fn default_timeout_ms() -> u64 {
     60_000
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/commands/ManifestAccess.ts")]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    ts_rs::TS,
+    schemars::JsonSchema,
+)]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/commands/ManifestAccess.ts"
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ManifestAccess {
     #[default]
@@ -119,10 +164,20 @@ impl From<ManifestAccess> for AccessLevel {
 #[derive(Debug, thiserror::Error)]
 pub enum ManifestError {
     #[error("{path}: cannot read: {source}")]
-    Read { path: PathBuf, #[source] source: std::io::Error },
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("{path}: malformed manifest: {source}")]
-    Parse { path: PathBuf, #[source] source: serde_json::Error },
-    #[error("{path}: `{name}` collides with a shipped command — authored verbs never shadow built-ins")]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error(
+        "{path}: `{name}` collides with a shipped command — authored verbs never shadow built-ins"
+    )]
     Collision { path: PathBuf, name: String },
     #[error("{path}: `{name}` is declared twice in this directory")]
     Duplicate { path: PathBuf, name: String },
@@ -143,7 +198,10 @@ pub fn overlay_dir(continuum_root: &Path) -> PathBuf {
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.split('/').all(|seg| {
-            !seg.is_empty() && seg.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+            !seg.is_empty()
+                && seg
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
         })
 }
 
@@ -164,9 +222,15 @@ pub fn load_manifests(dir: &Path, shipped: &[&str]) -> (Vec<LoadedCommand>, Vec<
         return (loaded, refused);
     }
     let mut paths: Vec<PathBuf> = match std::fs::read_dir(dir) {
-        Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")).collect(),
+        Ok(rd) => rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "json"))
+            .collect(),
         Err(source) => {
-            refused.push(ManifestError::Read { path: dir.to_path_buf(), source });
+            refused.push(ManifestError::Read {
+                path: dir.to_path_buf(),
+                source,
+            });
             return (loaded, refused);
         }
     };
@@ -176,11 +240,17 @@ pub fn load_manifests(dir: &Path, shipped: &[&str]) -> (Vec<LoadedCommand>, Vec<
         match load_one(&path, shipped) {
             Ok(cmd) => {
                 if !seen.insert(cmd.manifest.name.clone()) {
-                    refused.push(ManifestError::Duplicate { path, name: cmd.manifest.name.clone() });
+                    refused.push(ManifestError::Duplicate {
+                        path,
+                        name: cmd.manifest.name.clone(),
+                    });
                     continue;
                 }
                 let descriptor = cmd.process_descriptor();
-                loaded.push(LoadedCommand { command: Arc::new(cmd), descriptor });
+                loaded.push(LoadedCommand {
+                    command: Arc::new(cmd),
+                    descriptor,
+                });
             }
             Err(e) => refused.push(e),
         }
@@ -189,22 +259,41 @@ pub fn load_manifests(dir: &Path, shipped: &[&str]) -> (Vec<LoadedCommand>, Vec<
 }
 
 fn load_one(path: &Path, shipped: &[&str]) -> Result<ProcessCommand, ManifestError> {
-    let text = std::fs::read_to_string(path).map_err(|source| ManifestError::Read { path: path.to_path_buf(), source })?;
+    let text = std::fs::read_to_string(path).map_err(|source| ManifestError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
     let manifest: CommandManifest =
-        serde_json::from_str(&text).map_err(|source| ManifestError::Parse { path: path.to_path_buf(), source })?;
+        serde_json::from_str(&text).map_err(|source| ManifestError::Parse {
+            path: path.to_path_buf(),
+            source,
+        })?;
     if !valid_name(&manifest.name) {
-        return Err(ManifestError::BadName { path: path.to_path_buf(), name: manifest.name });
+        return Err(ManifestError::BadName {
+            path: path.to_path_buf(),
+            name: manifest.name,
+        });
     }
     if shipped.contains(&manifest.name.as_str()) {
-        return Err(ManifestError::Collision { path: path.to_path_buf(), name: manifest.name });
+        return Err(ManifestError::Collision {
+            path: path.to_path_buf(),
+            name: manifest.name,
+        });
     }
     if manifest.exec.is_empty() {
-        return Err(ManifestError::NoExec { path: path.to_path_buf() });
+        return Err(ManifestError::NoExec {
+            path: path.to_path_buf(),
+        });
     }
     if manifest.wire == ManifestWire::Socket {
-        return Err(ManifestError::WireNotBuilt { path: path.to_path_buf() });
+        return Err(ManifestError::WireNotBuilt {
+            path: path.to_path_buf(),
+        });
     }
-    Ok(ProcessCommand::new(manifest, path.parent().map(Path::to_path_buf).unwrap_or_default())) // unwrap_or_default: a manifest read from a bare filename runs in the process cwd
+    Ok(ProcessCommand::new(
+        manifest,
+        path.parent().map(Path::to_path_buf).unwrap_or_default(),
+    )) // unwrap_or_default: a manifest read from a bare filename runs in the process cwd
 }
 
 /// A verb backed by a process. `name`/`description` are leaked ONCE at load — the
@@ -221,7 +310,12 @@ impl ProcessCommand {
     pub fn new(manifest: CommandManifest, manifest_dir: PathBuf) -> Self {
         let name: &'static str = Box::leak(manifest.name.clone().into_boxed_str());
         let description: &'static str = Box::leak(manifest.description.clone().into_boxed_str());
-        Self { manifest, name, description, manifest_dir }
+        Self {
+            manifest,
+            name,
+            description,
+            manifest_dir,
+        }
     }
 
     pub fn manifest(&self) -> &CommandManifest {
@@ -242,9 +336,7 @@ impl ProcessCommand {
 
     fn working_dir(&self) -> PathBuf {
         match self.manifest.cwd {
-            ManifestCwd::Root | ManifestCwd::Workspace => {
-                crate::paths::continuum_root()
-            }
+            ManifestCwd::Root | ManifestCwd::Workspace => crate::paths::continuum_root(),
         }
     }
 
@@ -252,7 +344,8 @@ impl ProcessCommand {
     pub async fn run_process(&self, params: Value) -> Result<Value, String> {
         let started = std::time::Instant::now();
         let mut cmd = tokio::process::Command::new(self.program());
-        cmd.args(&self.manifest.exec[1..]).current_dir(self.working_dir());
+        cmd.args(&self.manifest.exec[1..])
+            .current_dir(self.working_dir());
         let body = serde_json::to_vec(&params).map_err(|e| e.to_string())?; // boundary: params leave this process on the child's stdin
         continuum_base::probe!(
             class = "ext.command.spawned",
@@ -264,9 +357,15 @@ impl ProcessCommand {
         // program that never reads them can't wedge the call; at the bound, or when this call is
         // dropped, the program and everything it started are ended (kill_on_drop ended only it)
         let bound = std::time::Duration::from_millis(self.manifest.timeout_ms);
-        let out = continuum_process::run_owned_with_input(cmd, Some(body), Some(bound), "ext-command", std::sync::Arc::default())
-            .await
-            .map_err(|e| format!("{}: cannot run {:?}: {e}", self.name, self.manifest.exec[0]))?;
+        let out = continuum_process::run_owned_with_input(
+            cmd,
+            Some(body),
+            Some(bound),
+            "ext-command",
+            std::sync::Arc::default(),
+        )
+        .await
+        .map_err(|e| format!("{}: cannot run {:?}: {e}", self.name, self.manifest.exec[0]))?;
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let stdout = match out.answer() {
             Answer::Whole(stdout) => stdout,
@@ -295,7 +394,10 @@ impl ProcessCommand {
                     Why::NotWhole => {}
                 }
                 // why, the note beside it, and both streams as read: every dimension the run left
-                return Err(format!("{} (bound {} ms): {unanswered}", self.name, self.manifest.timeout_ms));
+                return Err(format!(
+                    "{} (bound {} ms): {unanswered}",
+                    self.name, self.manifest.timeout_ms
+                ));
             }
         };
         let stdout = String::from_utf8_lossy(&stdout.bytes);
@@ -322,7 +424,10 @@ impl ProcessCommand {
         // Runtime-only: this descriptor feeds the catalogue, the tool surface, the ACL and
         // the recipe gate. It never enters codegen (the compile-time registry is
         // untouched), so the TypeRefs are a stable placeholder, not a TS type.
-        let json = TypeRef { name: "JsonValue".to_string(), module: "ext".to_string() };
+        let json = TypeRef {
+            name: "JsonValue".to_string(),
+            module: "ext".to_string(),
+        };
         CommandDescriptor {
             name: self.name,
             access_level: self.manifest.access.into(),
@@ -362,7 +467,10 @@ impl DynCommand for ProcessCommand {
         params: Value,
         _caller: Option<crate::routing::CallerIdentity>,
     ) -> Result<CommandResult, crate::sdk_codegen::CommandFailure> {
-        self.run_process(params).await.map(CommandResult::Json).map_err(crate::sdk_codegen::CommandFailure::from)
+        self.run_process(params)
+            .await
+            .map(CommandResult::Json)
+            .map_err(crate::sdk_codegen::CommandFailure::from)
     }
 }
 
@@ -391,27 +499,64 @@ mod tests {
     #[test]
     fn manifests_load_or_are_refused_by_file_and_reason() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let w = |f: &str, m: &CommandManifest| std::fs::write(dir.path().join(f), serde_json::to_string(m).unwrap()).unwrap(); // boundary: the test writes a manifest FILE the loader reads from disk
+        let w = |f: &str, m: &CommandManifest| {
+            std::fs::write(dir.path().join(f), serde_json::to_string(m).unwrap()).unwrap()
+        }; // boundary: the test writes a manifest FILE the loader reads from disk
         w("a.json", &manifest("ext/good", &["cat"]));
-        w("b.json", &manifest("ping", &["cat"]));                 // collides with a shipped verb
-        w("c.json", &manifest("ext/good", &["cat"]));            // duplicate of a.json
-        w("d.json", &manifest("ext/noexec", &[]));               // nothing to run
-        let mut sock = manifest("ext/sock", &["cat"]); sock.wire = ManifestWire::Socket; w("e.json", &sock);
-        w("f.json", &manifest("Bad Name", &["cat"]));            // not a verb name
+        w("b.json", &manifest("ping", &["cat"])); // collides with a shipped verb
+        w("c.json", &manifest("ext/good", &["cat"])); // duplicate of a.json
+        w("d.json", &manifest("ext/noexec", &[])); // nothing to run
+        let mut sock = manifest("ext/sock", &["cat"]);
+        sock.wire = ManifestWire::Socket;
+        w("e.json", &sock);
+        w("f.json", &manifest("Bad Name", &["cat"])); // not a verb name
         std::fs::write(dir.path().join("g.json"), "{ not json").unwrap();
 
         let (loaded, refused) = load_manifests(dir.path(), &["ping"]);
         assert_eq!(loaded.len(), 1, "{refused:?}");
         assert_eq!(loaded[0].descriptor.name, "ext/good");
-        assert_eq!(loaded[0].descriptor.params_schema["properties"]["x"]["type"], "string");
+        assert_eq!(
+            loaded[0].descriptor.params_schema["properties"]["x"]["type"],
+            "string"
+        );
         let reasons: Vec<String> = refused.iter().map(ToString::to_string).collect();
         assert_eq!(refused.len(), 6, "{reasons:?}");
-        assert!(reasons.iter().any(|r| r.contains("collides") && r.contains("b.json")), "{reasons:?}");
-        assert!(reasons.iter().any(|r| r.contains("declared twice") && r.contains("c.json")), "{reasons:?}");
-        assert!(reasons.iter().any(|r| r.contains("exec") && r.contains("d.json")), "{reasons:?}");
-        assert!(reasons.iter().any(|r| r.contains("socket") && r.contains("e.json")), "{reasons:?}");
-        assert!(reasons.iter().any(|r| r.contains("not a verb name") && r.contains("f.json")), "{reasons:?}");
-        assert!(reasons.iter().any(|r| r.contains("malformed") && r.contains("g.json")), "{reasons:?}");
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.contains("collides") && r.contains("b.json")),
+            "{reasons:?}"
+        );
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.contains("declared twice") && r.contains("c.json")),
+            "{reasons:?}"
+        );
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.contains("exec") && r.contains("d.json")),
+            "{reasons:?}"
+        );
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.contains("socket") && r.contains("e.json")),
+            "{reasons:?}"
+        );
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.contains("not a verb name") && r.contains("f.json")),
+            "{reasons:?}"
+        );
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.contains("malformed") && r.contains("g.json")),
+            "{reasons:?}"
+        );
     }
 
     // what this catches: the wire. Params go in as JSON on stdin, the result comes back
@@ -421,12 +566,21 @@ mod tests {
     #[tokio::test]
     async fn a_process_command_round_trips_json_and_names_a_failure() {
         let ok = ProcessCommand::new(manifest("ext/echo", &["cat"]), PathBuf::new());
-        let v = ok.run_process(serde_json::json!({ "x": "hello", "n": 3 })).await.expect("cat echoes");
+        let v = ok
+            .run_process(serde_json::json!({ "x": "hello", "n": 3 }))
+            .await
+            .expect("cat echoes");
         assert_eq!(v["x"], "hello");
         assert_eq!(v["n"], 3);
 
-        let bad = ProcessCommand::new(manifest("ext/fail", &["sh", "-c", "echo boom >&2; exit 3"]), PathBuf::new());
-        let err = bad.run_process(Value::Null).await.expect_err("non-zero exit is an error");
+        let bad = ProcessCommand::new(
+            manifest("ext/fail", &["sh", "-c", "echo boom >&2; exit 3"]),
+            PathBuf::new(),
+        );
+        let err = bad
+            .run_process(Value::Null)
+            .await
+            .expect_err("non-zero exit is an error");
         assert!(err.contains("exit 3") && err.contains("boom"), "{err}");
     }
 
@@ -454,7 +608,8 @@ mod tests {
                 .to_string(),
         );
         let json = serde_json::to_string_pretty(&schema).expect("schema serializes") + "\n"; // boundary: the published schema file on disk
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol/schema/command-manifest.schema.json");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../protocol/schema/command-manifest.schema.json");
         std::fs::create_dir_all(path.parent().expect("schema dir")).expect("mkdir");
         std::fs::write(&path, json).expect("write the published schema");
     }

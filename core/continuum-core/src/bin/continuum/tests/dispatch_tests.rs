@@ -151,7 +151,10 @@ fn an_unknown_flag_is_refused_by_name_only_when_the_schema_is_known() {
     let schema = &["message".to_string()];
     let err = params_from_args("ping", &["--nonsense-flag".into()], schema)
         .expect_err("a flag the schema does not have must be refused, not coerced");
-    assert!(err.contains("--nonsense-flag"), "names the offending flag: {err}");
+    assert!(
+        err.contains("--nonsense-flag"),
+        "names the offending flag: {err}"
+    );
     assert!(err.contains("`ping`"), "names the command: {err}");
     assert!(err.contains("--message"), "lists what IS accepted: {err}");
     // every arg shape refuses the same way: `--k=v` and `--k v`, not just bare

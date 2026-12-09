@@ -39,16 +39,33 @@ impl DeployConsumeOptions {
     pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
         if let Some(arg) = args.next() {
             if arg == "--protocol" && args.next().is_none() {
-                return Ok(Self { protocol: true, ..Self::default() });
+                return Ok(Self {
+                    protocol: true,
+                    ..Self::default()
+                });
             }
             if arg == "--retry-resource" {
-                let build = args.next().ok_or("--retry-resource requires exact build and saved-condition sha256")?;
-                let digest = args.next().ok_or("--retry-resource requires saved-condition sha256")?;
-                if args.next().is_some() || build.len() != 40 || !build.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    || digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                    return Err("--retry-resource requires exactly one full build SHA and condition SHA256".into());
+                let build = args
+                    .next()
+                    .ok_or("--retry-resource requires exact build and saved-condition sha256")?;
+                let digest = args
+                    .next()
+                    .ok_or("--retry-resource requires saved-condition sha256")?;
+                if args.next().is_some()
+                    || build.len() != 40
+                    || !build.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    || digest.len() != 64
+                    || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+                {
+                    return Err(
+                        "--retry-resource requires exactly one full build SHA and condition SHA256"
+                            .into(),
+                    );
                 }
-                return Ok(Self { retry_resource: Some((build, digest)), ..Self::default() });
+                return Ok(Self {
+                    retry_resource: Some((build, digest)),
+                    ..Self::default()
+                });
             }
             if matches!(arg.as_str(), "--install" | "--uninstall") {
                 // ONE registrar for the consumer's task: `continuum install --supervisor`
@@ -104,7 +121,11 @@ pub(super) enum AttemptRole {
 }
 
 /// The attempts a tip gets here, by role.
-pub(super) const ATTEMPT_ROLES: [AttemptRole; 3] = [AttemptRole::Transient, AttemptRole::Confirm, AttemptRole::Last];
+pub(super) const ATTEMPT_ROLES: [AttemptRole; 3] = [
+    AttemptRole::Transient,
+    AttemptRole::Confirm,
+    AttemptRole::Last,
+];
 
 /// Attempts per tip before the consumer gives it up: one per [`ATTEMPT_ROLES`].
 pub(super) const CONSUME_MAX_ATTEMPTS: u32 = ATTEMPT_ROLES.len() as u32;
@@ -163,14 +184,21 @@ pub(super) struct ConsumeLedger {
     #[serde(default, rename = "failures_by_build")]
     pub(super) failures: std::collections::BTreeMap<String, u32>,
     #[serde(default)]
-    pub(super) resource_deferrals: std::collections::BTreeMap<String, continuum_cli_lifecycle::prebuilt_artifact::ResourceDeferral>,
+    pub(super) resource_deferrals: std::collections::BTreeMap<
+        String,
+        continuum_cli_lifecycle::prebuilt_artifact::ResourceDeferral,
+    >,
 }
 
 impl ConsumeLedger {
     /// Only observed adoption resolves an incident. It never changes the newer
     /// request's selected build or forgives failures belonging to another build.
     pub(super) fn observe_running(&mut self, running: &str) -> bool {
-        if self.refusal.as_ref().is_some_and(|r| r.resolved_by(running)) {
+        if self
+            .refusal
+            .as_ref()
+            .is_some_and(|r| r.resolved_by(running))
+        {
             self.refusal = None;
             true
         } else {
@@ -178,36 +206,61 @@ impl ConsumeLedger {
         }
     }
 
-    pub(super) fn record_refusal(&mut self, request: &str, build: &str,
-        kind: continuum_cli_lifecycle::deploy_health::RefusalKind, reason: &str) {
-        self.refusal = Some(continuum_cli_lifecycle::deploy_health::DeployRefusal::observe(
-            self.refusal.as_ref(), request, build, kind, reason,
-            continuum_base::time::EpochMs::now().millis(),
-        ));
+    pub(super) fn record_refusal(
+        &mut self,
+        request: &str,
+        build: &str,
+        kind: continuum_cli_lifecycle::deploy_health::RefusalKind,
+        reason: &str,
+    ) {
+        self.refusal = Some(
+            continuum_cli_lifecycle::deploy_health::DeployRefusal::observe(
+                self.refusal.as_ref(),
+                request,
+                build,
+                kind,
+                reason,
+                continuum_base::time::EpochMs::now().millis(),
+            ),
+        );
     }
     /// The existing consumer owns its ledger for the command's lifetime. The OS
     /// releases this nonblocking lease on crash; cooperating retries cannot race
     /// its writer. Older binaries require the explicit rollout/quiescence guard.
     pub(super) fn take_lease(path: &Path) -> Result<continuum_host::durable::Lock, String> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| format!("create consumer ledger directory: {error}"))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("create consumer ledger directory: {error}"))?;
         }
         continuum_host::durable::lock_path(&path.with_extension("lock"), false)
             .map_err(|error| format!("another deploy consumer/retry owns the ledger, or its lease is unavailable: {error}"))
     }
 
-    pub(super) fn condition_digest(condition: &continuum_cli_lifecycle::prebuilt_artifact::ResourceDeferral) -> Result<String, String> {
+    pub(super) fn condition_digest(
+        condition: &continuum_cli_lifecycle::prebuilt_artifact::ResourceDeferral,
+    ) -> Result<String, String> {
         use sha2::{Digest, Sha256};
-        let bytes = serde_json::to_vec(condition).map_err(|error| format!("encode resource condition: {error}"))?; // boundary: exact retry receipt digest
+        let bytes = serde_json::to_vec(condition)
+            .map_err(|error| format!("encode resource condition: {error}"))?; // boundary: exact retry receipt digest
         Ok(format!("{:x}", Sha256::digest(bytes)))
     }
 
     /// Caller holds the consumer lease and has refused any older live deploy owner.
     /// Compare against a fresh disk read, then atomically preserve every other entry.
-    pub(super) fn retry_resource(path: &Path, build: &str, expected: &str, owner_active: bool) -> Result<(), String> {
-        if owner_active { return Err("a deploy owner is active; resource retry refused".into()); }
+    pub(super) fn retry_resource(
+        path: &Path,
+        build: &str,
+        expected: &str,
+        owner_active: bool,
+    ) -> Result<(), String> {
+        if owner_active {
+            return Err("a deploy owner is active; resource retry refused".into());
+        }
         let mut ledger = Self::read(path)?;
-        let condition = ledger.resource_deferrals.get(build).ok_or("this exact build has no saved resource condition")?;
+        let condition = ledger
+            .resource_deferrals
+            .get(build)
+            .ok_or("this exact build has no saved resource condition")?;
         if Self::condition_digest(condition)? != expected {
             return Err("saved resource condition changed; retry digest does not match".into());
         }
@@ -220,25 +273,40 @@ impl ConsumeLedger {
     pub(super) fn read(path: &Path) -> Result<Self, String> {
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(error) => return Err(format!("cannot read deploy resource/failure ledger {}: {error}; preserved", path.display())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default())
+            }
+            Err(error) => {
+                return Err(format!(
+                    "cannot read deploy resource/failure ledger {}: {error}; preserved",
+                    path.display()
+                ))
+            }
         };
-        let invalid = |error| format!("invalid deploy resource/failure ledger {}: {error}; preserve evidence and repair before retry", path.display());
-        let value: Value = serde_json::from_str(&text).map_err(|error| invalid(format!("{error}")))?; // boundary: durable lifecycle receipt
+        let invalid = |error| {
+            format!("invalid deploy resource/failure ledger {}: {error}; preserve evidence and repair before retry", path.display())
+        };
+        let value: Value =
+            serde_json::from_str(&text).map_err(|error| invalid(format!("{error}")))?; // boundary: durable lifecycle receipt
         if value.get("failures_by_build").is_none() && value.get("resource_deferrals").is_none() {
-            if value.get("tip").is_some_and(Value::is_string) && value.get("failures").and_then(Value::as_u64).is_some() {
+            if value.get("tip").is_some_and(Value::is_string)
+                && value.get("failures").and_then(Value::as_u64).is_some()
+            {
                 return Ok(Self::default()); // The documented old per-request shape attributes no build.
             }
             return Err(invalid("unrecognized receipt shape".into()));
         }
-        serde_json::from_value(value).map_err(|error| invalid(format!("{error}"))) // boundary: validated lifecycle receipt
+        serde_json::from_value(value).map_err(|error| invalid(format!("{error}")))
+        // boundary: validated lifecycle receipt
     }
 
     /// Staged beside the ledger, synced and renamed over it (`continuum_host::durable`): a
     /// crash leaves the old ledger or the new, never a torn one.
     pub(super) fn write(&self, path: &Path) -> Result<(), String> {
-        let bytes = serde_json::to_vec(self).map_err(|error| format!("encode deploy ledger: {error}"))?; // boundary: durable lifecycle receipt
-        continuum_host::durable::write_replace(path, &bytes).map_err(|error| format!("replace deploy ledger: {error}"))
+        let bytes =
+            serde_json::to_vec(self).map_err(|error| format!("encode deploy ledger: {error}"))?; // boundary: durable lifecycle receipt
+        continuum_host::durable::write_replace(path, &bytes)
+            .map_err(|error| format!("replace deploy ledger: {error}"))
     }
 
     pub(super) fn failures(&self, build: &str) -> u32 {
@@ -254,7 +322,11 @@ impl ConsumeLedger {
     /// The build a failed pass is charged to: the one it SELECTED (the tip's, or the
     /// older published core it fell back to), or the tip's build when none was selected
     /// yet (no artifact, a refused one, a failure before the CI wait ended).
-    pub(super) fn charge_failure(&mut self, selected: Option<&str>, tip_build: &str) -> (String, u32) {
+    pub(super) fn charge_failure(
+        &mut self,
+        selected: Option<&str>,
+        tip_build: &str,
+    ) -> (String, u32) {
         let build = selected.unwrap_or(tip_build).to_string(); // unwrap_or: nothing selected yet = the tip's attempt
         let failures = self.record_failure(&build);
         (build, failures)
@@ -317,7 +389,9 @@ pub(super) fn tracked_repo_dir() -> Result<PathBuf, String> {
     use continuum_core::runtime::tracked_checkout::{tracked_checkout, TRACK_REPO_DIR_KEY};
     match tracked_checkout() {
         Ok(Some(dir)) => Ok(dir),
-        Ok(None) => Err(format!("deploy-consume: no checkout to deploy from (set {TRACK_REPO_DIR_KEY})")),
+        Ok(None) => Err(format!(
+            "deploy-consume: no checkout to deploy from (set {TRACK_REPO_DIR_KEY})"
+        )),
         Err(e) => Err(format!("deploy-consume: {e}")),
     }
 }
@@ -327,7 +401,10 @@ pub(super) fn tracked_repo_dir() -> Result<PathBuf, String> {
 pub(super) fn build_key_in(repo: &Path, tip: &str) -> Option<String> {
     let args = continuum_cli_lifecycle::prebuilt_artifact::build_key_log_args(tip);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    git_in(repo, &args).ok().map(|key| key.trim().to_string()).filter(|key| !key.is_empty())
+    git_in(repo, &args)
+        .ok()
+        .map(|key| key.trim().to_string())
+        .filter(|key| !key.is_empty())
 }
 
 /// Git in the deploy tree, never recursing into a submodule by itself
@@ -374,7 +451,10 @@ pub(super) fn settle_index_lock(repo: &Path) -> Result<bool, String> {
             ));
             Ok(true)
         }
-        Settled::Failed { lock, error, .. } => Err(format!("deploy-consume: cannot remove stale {}: {error}", lock.display())),
+        Settled::Failed { lock, error, .. } => Err(format!(
+            "deploy-consume: cannot remove stale {}: {error}",
+            lock.display()
+        )),
     }
 }
 
@@ -388,5 +468,8 @@ pub(super) async fn running_build_sha() -> Option<String> {
     .await
     .ok()?
     .ok()?;
-    reply.get("buildSha").and_then(|v| v.as_str()).map(str::to_string)
+    reply
+        .get("buildSha")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
 }

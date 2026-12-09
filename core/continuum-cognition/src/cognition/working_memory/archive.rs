@@ -65,7 +65,13 @@ pub(crate) struct ArchivedAct {
 impl ArchivedAct {
     /// Every saved output this act references, each once.
     fn handles(&self) -> Vec<String> {
-        let mut handles: Vec<String> = self.handle.iter().chain(&self.body).chain(&self.children).cloned().collect();
+        let mut handles: Vec<String> = self
+            .handle
+            .iter()
+            .chain(&self.body)
+            .chain(&self.children)
+            .cloned()
+            .collect();
         handles.sort_unstable();
         handles.dedup();
         handles
@@ -90,16 +96,28 @@ impl SpanSummary {
         for act in acts {
             *counts.entry(act.operation.as_str()).or_default() += 1;
         }
-        let mut operations: Vec<(String, u64)> = counts.into_iter().map(|(op, n)| (op.to_owned(), n)).collect();
+        let mut operations: Vec<(String, u64)> = counts
+            .into_iter()
+            .map(|(op, n)| (op.to_owned(), n))
+            .collect();
         operations.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        Some(Self { first, last, acts: acts.len() as u64, operations })
+        Some(Self {
+            first,
+            last,
+            acts: acts.len() as u64,
+            operations,
+        })
     }
 }
 
 impl std::fmt::Display for SpanSummary {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "acts #{}-#{}: {} acts", self.first, self.last, self.acts)?;
-        let ran: Vec<String> = self.operations.iter().map(|(op, n)| format!("{op} ×{n}")).collect();
+        let ran: Vec<String> = self
+            .operations
+            .iter()
+            .map(|(op, n)| format!("{op} ×{n}"))
+            .collect();
         if !ran.is_empty() {
             write!(f, " ({})", ran.join(", "))?;
         }
@@ -131,7 +149,10 @@ impl Segment {
             Form::Lines => "acts.jsonl",
             Form::Span => "span.json",
         };
-        PathBuf::from(format!("{DIR}/{:020}-{:020}.{suffix}", self.first, self.last))
+        PathBuf::from(format!(
+            "{DIR}/{:020}-{:020}.{suffix}",
+            self.first, self.last
+        ))
     }
 
     /// A segment named by a file in her archive directory (the index rebuilt when its file is gone).
@@ -142,7 +163,12 @@ impl Segment {
             _ => return None,
         };
         let (first, last) = range.split_once('-')?;
-        Some(Self { first: first.parse().ok()?, last: last.parse().ok()?, form, handles: Vec::new() })
+        Some(Self {
+            first: first.parse().ok()?,
+            last: last.parse().ok()?,
+            form,
+            handles: Vec::new(),
+        })
     }
 }
 
@@ -202,11 +228,16 @@ impl Archive {
     /// index is gone (retention may take it), the segments its directory still holds.
     pub fn bind(persona: Uuid, store: ClassWriter) -> std::io::Result<Self> {
         let meta = match std::fs::read(store.path(Path::new(META))?) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?,
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::listed(&store)?,
             Err(error) => return Err(error),
         };
-        let mut archive = Self { bound: Some(Bound { persona, store }), meta, ..Self::default() };
+        let mut archive = Self {
+            bound: Some(Bound { persona, store }),
+            meta,
+            ..Self::default()
+        };
         for segment in &archive.meta.segments {
             for handle in &segment.handles {
                 *archive.counts.entry(handle.clone()).or_default() += 1;
@@ -221,7 +252,9 @@ impl Archive {
         let dir = store.path(Path::new(DIR))?;
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Meta::default()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Meta::default())
+            }
             Err(error) => return Err(error),
         };
         let mut segments: Vec<Segment> = Vec::new();
@@ -231,7 +264,10 @@ impl Archive {
             }
         }
         segments.sort_by_key(|segment| segment.first);
-        Ok(Meta { segments: segments.into(), reopens: Vec::new() })
+        Ok(Meta {
+            segments: segments.into(),
+            reopens: Vec::new(),
+        })
     }
 
     pub fn is_bound(&self) -> bool {
@@ -245,21 +281,53 @@ impl Archive {
 
     /// Queue `record` (it left RAM) for the next tick's segment, with its receipt's per-call outputs.
     pub fn queue(&mut self, record: ActionRecord, children: Vec<String>) {
-        let ActionRecord { seq, room, operation, head, summary, result, handle, body, .. } = record;
+        let ActionRecord {
+            seq,
+            room,
+            operation,
+            head,
+            summary,
+            result,
+            handle,
+            body,
+            ..
+        } = record;
         let unsaved_body = if body.is_none() { result } else { None };
-        self.outbox.push(Pending { act: ArchivedAct { seq, room, operation, head, summary, handle, body, children }, unsaved_body });
+        self.outbox.push(Pending {
+            act: ArchivedAct {
+                seq,
+                room,
+                operation,
+                head,
+                summary,
+                handle,
+                body,
+                children,
+            },
+            unsaved_body,
+        });
     }
 
     /// An act still waiting in the outbox: answered from RAM, no read.
     pub fn pending(&self, seq: u64) -> Option<ArchivedAct> {
-        self.outbox.iter().find(|pending| pending.act.seq == seq).map(|pending| pending.act.clone())
+        self.outbox
+            .iter()
+            .find(|pending| pending.act.seq == seq)
+            .map(|pending| pending.act.clone())
     }
 
     /// The segment whose range holds `seq`, and where to read it: O(log segments).
     pub fn locate(&self, seq: u64) -> Option<(Bound, Segment)> {
         let bound = self.bound.clone()?;
-        let at = self.meta.segments.partition_point(|segment| segment.last < seq);
-        let segment = self.meta.segments.get(at).filter(|segment| segment.first <= seq)?;
+        let at = self
+            .meta
+            .segments
+            .partition_point(|segment| segment.last < seq);
+        let segment = self
+            .meta
+            .segments
+            .get(at)
+            .filter(|segment| segment.first <= seq)?;
         Some((bound, segment.clone()))
     }
 
@@ -328,7 +396,11 @@ impl Archive {
     fn compactable(&self, newest: u64) -> Option<(Bound, Segment)> {
         let horizon = self.reopen_horizon()?;
         let bound = self.bound.clone()?;
-        let segment = self.meta.segments.iter().find(|segment| segment.form == Form::Lines)?;
+        let segment = self
+            .meta
+            .segments
+            .iter()
+            .find(|segment| segment.form == Form::Lines)?;
         (newest.saturating_sub(segment.last) > horizon).then(|| (bound, segment.clone()))
     }
 
@@ -348,7 +420,8 @@ impl Archive {
         let Some(bound) = self.bound.clone().filter(|_| self.dirty) else {
             return Ok(None);
         };
-        let bytes = serde_json::to_vec(&self.meta).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?; // file on disk: her archive's index, read back at her next boot
+        let bytes = serde_json::to_vec(&self.meta)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?; // file on disk: her archive's index, read back at her next boot
         self.dirty = false;
         Ok(Some((bound, bytes)))
     }
@@ -375,7 +448,10 @@ pub struct ArchiveTick {
 /// segment retention took, compact one span, delete the bodies that freed, write the index if it
 /// changed. Each step holds the lock only to read or record what it did; every file is touched
 /// outside it.
-pub(super) fn tick(lock: &parking_lot::Mutex<Archive>, newest: u64) -> std::io::Result<ArchiveTick> {
+pub(super) fn tick(
+    lock: &parking_lot::Mutex<Archive>,
+    newest: u64,
+) -> std::io::Result<ArchiveTick> {
     let mut receipt = ArchiveTick::default();
     let taken = lock.lock().take_outbox();
     if let Some((bound, pending)) = taken {
@@ -422,10 +498,17 @@ impl Archive {
 /// Write `pending` as one segment: each unsaved body saved under its own content address first
 /// (so the line names where it is), then every line, in one file. The delta only: no line already
 /// archived is written again. On failure the acts are handed back to be queued again.
-fn write_segment(bound: &Bound, pending: Vec<Pending>) -> Result<(Segment, usize, usize), (std::io::Error, Vec<Pending>)> {
+fn write_segment(
+    bound: &Bound,
+    pending: Vec<Pending>,
+) -> Result<(Segment, usize, usize), (std::io::Error, Vec<Pending>)> {
     let pin = crate::cognition::result_store::LivePin::new();
     let mut acts: Vec<ArchivedAct> = Vec::with_capacity(pending.len());
-    for Pending { mut act, unsaved_body } in pending {
+    for Pending {
+        mut act,
+        unsaved_body,
+    } in pending
+    {
         if let Some(text) = unsaved_body {
             let address = continuum_context::cause::ContentHash::of(&text).address();
             act.body = if act.handle.as_deref() == Some(address.as_str()) {
@@ -440,7 +523,8 @@ fn write_segment(bound: &Bound, pending: Vec<Pending>) -> Result<(Segment, usize
     let mut handles = Vec::new();
     let mut failed = None;
     for act in &acts {
-        match serde_json::to_vec(act) { // file on disk: one archived act per line of its segment
+        match serde_json::to_vec(act) {
+            // file on disk: one archived act per line of its segment
             Ok(line) => lines.extend(line),
             Err(error) => {
                 failed = Some(error);
@@ -451,12 +535,29 @@ fn write_segment(bound: &Bound, pending: Vec<Pending>) -> Result<(Segment, usize
         handles.extend(act.handles());
     }
     if let Some(error) = failed {
-        return Err((std::io::Error::new(std::io::ErrorKind::InvalidData, error), requeued(acts)));
+        return Err((
+            std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+            requeued(acts),
+        ));
     }
-    let (Some(first), Some(last)) = (acts.first().map(|act| act.seq), acts.last().map(|act| act.seq)) else {
-        return Err((std::io::Error::new(std::io::ErrorKind::InvalidInput, "an archive segment needs at least one act"), Vec::new()));
+    let (Some(first), Some(last)) = (
+        acts.first().map(|act| act.seq),
+        acts.last().map(|act| act.seq),
+    ) else {
+        return Err((
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "an archive segment needs at least one act",
+            ),
+            Vec::new(),
+        ));
     };
-    let segment = Segment { first, last, form: Form::Lines, handles };
+    let segment = Segment {
+        first,
+        last,
+        form: Form::Lines,
+        handles,
+    };
     if let Err(error) = bound.store.replace(&segment.name(), &lines) {
         return Err((error, requeued(acts)));
     }
@@ -466,7 +567,12 @@ fn write_segment(bound: &Bound, pending: Vec<Pending>) -> Result<(Segment, usize
 
 /// Acts handed back after a failed write: their bodies are saved now, so none is pending.
 fn requeued(acts: Vec<ArchivedAct>) -> Vec<Pending> {
-    acts.into_iter().map(|act| Pending { act, unsaved_body: None }).collect()
+    acts.into_iter()
+        .map(|act| Pending {
+            act,
+            unsaved_body: None,
+        })
+        .collect()
 }
 
 /// Read `segment`'s acts, one line each, released as the read ends.
@@ -478,7 +584,10 @@ fn read_lines(bound: &Bound, segment: &Segment) -> std::io::Result<Vec<ArchivedA
         if line.is_empty() {
             continue;
         }
-        acts.push(serde_json::from_str(&line).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?);
+        acts.push(
+            serde_json::from_str(&line)
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?,
+        );
     }
     Ok(acts)
 }
@@ -486,9 +595,19 @@ fn read_lines(bound: &Bound, segment: &Segment) -> std::io::Result<Vec<ArchivedA
 /// Collapse `segment` into its span's summary: the span file written, then the lines deleted.
 fn compact(bound: &Bound, segment: &Segment) -> std::io::Result<()> {
     let acts = read_lines(bound, segment)?;
-    let span = SpanSummary::of(&acts).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "an archive segment holds no act"))?;
-    let bytes = serde_json::to_vec(&span).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?; // file on disk: the span record a compacted act reopens as
-    let spanned = Segment { form: Form::Span, handles: Vec::new(), ..segment.clone() };
+    let span = SpanSummary::of(&acts).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "an archive segment holds no act",
+        )
+    })?;
+    let bytes = serde_json::to_vec(&span)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?; // file on disk: the span record a compacted act reopens as
+    let spanned = Segment {
+        form: Form::Span,
+        handles: Vec::new(),
+        ..segment.clone()
+    };
     bound.store.replace(&spanned.name(), &bytes)?;
     match std::fs::remove_file(bound.store.path(&segment.name())?) {
         Ok(()) => Ok(()),
@@ -530,7 +649,10 @@ pub(super) fn find(bound: &Bound, segment: &Segment, seq: u64) -> std::io::Resul
     let missing = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
     match segment.form {
         Form::Lines => match read_lines(bound, segment) {
-            Ok(acts) => Ok(acts.into_iter().find(|act| act.seq == seq).map_or(Found::Retired, Found::Act)), // map_or: a range that lost its line is retired
+            Ok(acts) => Ok(acts
+                .into_iter()
+                .find(|act| act.seq == seq)
+                .map_or(Found::Retired, Found::Act)), // map_or: a range that lost its line is retired
             Err(error) if missing(&error) => Ok(Found::Retired),
             Err(error) => Err(error),
         },

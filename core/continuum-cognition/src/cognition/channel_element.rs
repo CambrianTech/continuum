@@ -41,7 +41,6 @@ use uuid::Uuid;
 
 use crate::ai::embedding::EmbeddingProvider;
 
-
 /// One room message + its lazily-computed, shared derived artifacts. Reference-
 /// passed (`Arc<ChannelElement>`); one per airc message, handed to every persona.
 pub struct ChannelElement {
@@ -81,11 +80,11 @@ impl ChannelElement {
         // text + logical sender for BOTH wire shapes. A non-turn (presence,
         // event-bridge, decode error) is simply a text-less element here; the
         // skip-reason visibility lives on the perception path.
-        let (text, logical_sender) = match crate::cognition::conversation::room_event::room_turn_from_event(&event)
-        {
-            Ok((sender, text)) => (Some(text), Some(sender)),
-            Err(_) => (None, None),
-        };
+        let (text, logical_sender) =
+            match crate::cognition::conversation::room_event::room_turn_from_event(&event) {
+                Ok((sender, text)) => (Some(text), Some(sender)),
+                Err(_) => (None, None),
+            };
         Self {
             event,
             text,
@@ -141,7 +140,11 @@ impl ChannelElement {
 impl continuum_kernel::system_resources::memory_pressure::ByteSized for ChannelElement {
     fn byte_size(&self) -> u64 {
         let text = self.text.as_ref().map_or(0, String::len) as u64;
-        let embedding = self.embedding.get().and_then(Option::as_ref).map_or(0, |v| v.len() * std::mem::size_of::<f32>()) as u64;
+        let embedding = self
+            .embedding
+            .get()
+            .and_then(Option::as_ref)
+            .map_or(0, |v| v.len() * std::mem::size_of::<f32>()) as u64;
         std::mem::size_of::<Self>() as u64 + 2 * text + embedding
     }
 }
@@ -152,7 +155,8 @@ impl continuum_kernel::system_resources::memory_pressure::ByteSized for ChannelE
 /// to the memory pressure monitor as a background cache and sheds least recently used first,
 /// never by an entry count (Cormac on the pattern; Joel, 2026-10-29).
 pub struct ChannelElementCache {
-    elements: Arc<continuum_kernel::system_resources::memory_pressure::ShedLru<Uuid, ChannelElement>>,
+    elements:
+        Arc<continuum_kernel::system_resources::memory_pressure::ShedLru<Uuid, ChannelElement>>,
     embedder: Arc<dyn EmbeddingProvider>,
 }
 
@@ -160,10 +164,12 @@ impl ChannelElementCache {
     /// Build against an embedder (the `CachingEmbeddingProvider` in production).
     pub fn new(embedder: Arc<dyn EmbeddingProvider>) -> Self {
         Self {
-            elements: Arc::new(continuum_kernel::system_resources::memory_pressure::ShedLru::new(
-                "channel_elements",
-                continuum_kernel::system_resources::MemoryPriority::Background,
-            )),
+            elements: Arc::new(
+                continuum_kernel::system_resources::memory_pressure::ShedLru::new(
+                    "channel_elements",
+                    continuum_kernel::system_resources::MemoryPriority::Background,
+                ),
+            ),
             embedder,
         }
     }
@@ -179,7 +185,8 @@ impl ChannelElementCache {
     pub fn get_or_insert(&self, event: TranscriptEvent) -> Arc<ChannelElement> {
         let id = event.event_id.as_uuid();
         let embedder = self.embedder.clone();
-        self.elements.get_or_insert_with(id, || ChannelElement::new(event, embedder))
+        self.elements
+            .get_or_insert_with(id, || ChannelElement::new(event, embedder))
     }
 
     /// Resolve a batch of messages to their shared elements at once — the

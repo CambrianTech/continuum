@@ -24,7 +24,6 @@ pub enum InferenceDevice {
     Auto,
 }
 
-
 /// AI provider adapter configuration
 #[derive(Debug, Clone)]
 pub struct AdapterConfig {
@@ -443,7 +442,10 @@ pub trait AIProviderAdapter: super::DispatchTermsPolicy + Send + Sync {
     /// `model`, measured from the
     /// engine that request reaches (`llama_server::template_overhead`). Default `Unmeasured`: a
     /// caller prices message text at its density alone and says so.
-    fn template_overhead(&self, _model: &str) -> crate::inference::llama_server::TemplateMeasurement {
+    fn template_overhead(
+        &self,
+        _model: &str,
+    ) -> crate::inference::llama_server::TemplateMeasurement {
         crate::inference::llama_server::TemplateMeasurement::Unmeasured
     }
 

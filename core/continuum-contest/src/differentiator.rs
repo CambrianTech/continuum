@@ -82,18 +82,28 @@ impl Sequential {
         if window < warmup {
             return Err(Unsupported::Window { warmup, window });
         }
-        Ok(Self { alpha, warmup, window })
+        Ok(Self {
+            alpha,
+            warmup,
+            window,
+        })
     }
 
     /// The looks, in order: `warmup`, doubling, up to and including the first at or past `window`. A caller whose
     /// settled outcomes jump past several looks at once evaluates each it crossed.
     pub fn looks(&self) -> impl Iterator<Item = u64> + '_ {
-        std::iter::successors(Some(self.warmup), move |look| (*look < self.window).then(|| look.saturating_mul(2)))
+        std::iter::successors(Some(self.warmup), move |look| {
+            (*look < self.window).then(|| look.saturating_mul(2))
+        })
     }
 
     /// The last look `held` observations each reach: its index and size.
     fn reached(&self, held: u64) -> Option<(u32, u64)> {
-        self.looks().take_while(|look| *look <= held).enumerate().last().map(|(k, look)| (k as u32, look))
+        self.looks()
+            .take_while(|look| *look <= held)
+            .enumerate()
+            .last()
+            .map(|(k, look)| (k as u32, look))
     }
 }
 
@@ -126,13 +136,20 @@ impl Running {
 fn measured_rate<const N: usize>(outcomes: &[Observed<N>]) -> Running {
     let mut running = Running::default();
     for outcome in outcomes {
-        running.add(f64::from(u8::from(matches!(outcome, Observed::Measured(_)))));
+        running.add(f64::from(u8::from(matches!(
+            outcome,
+            Observed::Measured(_)
+        ))));
     }
     running
 }
 
 /// One declared measurement over the outcomes that were measured.
-fn summary<const N: usize>(declared: &[Measure; N], outcomes: &[Observed<N>], measure: usize) -> Running {
+fn summary<const N: usize>(
+    declared: &[Measure; N],
+    outcomes: &[Observed<N>],
+    measure: usize,
+) -> Running {
     let mut running = Running::default();
     for outcome in outcomes {
         if let Observed::Measured(values) = outcome {
@@ -166,17 +183,28 @@ impl<O: Measures<N>, const N: usize> Differentiator<O, N> for Sequential {
         }
         let held = a.len().min(b.len()) as u64;
         let Some((k, look)) = self.reached(held) else {
-            return Comparison::Undecided(Needs::Look { observations: self.warmup });
+            return Comparison::Undecided(Needs::Look {
+                observations: self.warmup,
+            });
         };
         // exactly the first `look` of each, so a comparison asked again before the next look is the same comparison
         let first = look as usize;
-        let (Some(a), Some(b)) = (a.get(..first), b.get(..first)) else { return Comparison::Undecided(Needs::Look { observations: look }) };
+        let (Some(a), Some(b)) = (a.get(..first), b.get(..first)) else {
+            return Comparison::Undecided(Needs::Look { observations: look });
+        };
         // look k spends alpha / 2^(k+1) (so every look together spends alpha), split evenly over missingness and the
         // declared measurements
         let spent = self.alpha / 2f64.powi(k as i32 + 1) / (N + 1) as f64;
         let threshold = normal_quantile(1.0 - spent / 2.0);
-        let verdict = differs(&measured_rate(a), &measured_rate(b), threshold)
-            .or_else(|| (0..N).find_map(|measure| differs(&summary(&O::DECLARED, a, measure), &summary(&O::DECLARED, b, measure), threshold)));
+        let verdict = differs(&measured_rate(a), &measured_rate(b), threshold).or_else(|| {
+            (0..N).find_map(|measure| {
+                differs(
+                    &summary(&O::DECLARED, a, measure),
+                    &summary(&O::DECLARED, b, measure),
+                    threshold,
+                )
+            })
+        });
         match verdict {
             Some(true) => Comparison::Better,
             Some(false) => Comparison::Worse,
@@ -192,15 +220,43 @@ impl<O: Measures<N>, const N: usize> Differentiator<O, N> for Sequential {
 /// The standard normal's quantile at `p`: Acklam's rational approximation, relative error under 1.15e-9, more
 /// than a significance threshold needs. `None` outside (0, 1): there is no such quantile.
 pub fn normal_quantile(p: f64) -> Option<f64> {
-    const A: [f64; 6] = [-3.969683028665376e1, 2.209460984245205e2, -2.759285104469687e2, 1.38357751867269e2, -3.066479806614716e1, 2.506628277459239];
-    const B: [f64; 5] = [-5.447609879822406e1, 1.615858368580409e2, -1.556989798598866e2, 6.680131188771972e1, -1.328068155288572e1];
-    const C: [f64; 6] = [-7.784894002430293e-3, -3.223964580411365e-1, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783];
-    const D: [f64; 4] = [7.784695709041462e-3, 3.224671290700398e-1, 2.445134137142996, 3.754408661907416];
+    const A: [f64; 6] = [
+        -3.969683028665376e1,
+        2.209460984245205e2,
+        -2.759285104469687e2,
+        1.38357751867269e2,
+        -3.066479806614716e1,
+        2.506628277459239,
+    ];
+    const B: [f64; 5] = [
+        -5.447609879822406e1,
+        1.615858368580409e2,
+        -1.556989798598866e2,
+        6.680131188771972e1,
+        -1.328068155288572e1,
+    ];
+    const C: [f64; 6] = [
+        -7.784894002430293e-3,
+        -3.223964580411365e-1,
+        -2.400758277161838,
+        -2.549732539343734,
+        4.374664141464968,
+        2.938163982698783,
+    ];
+    const D: [f64; 4] = [
+        7.784695709041462e-3,
+        3.224671290700398e-1,
+        2.445134137142996,
+        3.754408661907416,
+    ];
     const LOW: f64 = 0.02425;
     if !(p > 0.0 && p < 1.0) {
         return None;
     }
-    let tail = |q: f64| (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5]) / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0);
+    let tail = |q: f64| {
+        (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    };
     if p < LOW {
         Some(tail((-2.0 * p.ln()).sqrt()))
     } else if p > 1.0 - LOW {
@@ -208,6 +264,9 @@ pub fn normal_quantile(p: f64) -> Option<f64> {
     } else {
         let q = p - 0.5;
         let r = q * q;
-        Some((((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0))
+        Some(
+            (((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q
+                / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0),
+        )
     }
 }

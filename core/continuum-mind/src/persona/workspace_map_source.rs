@@ -232,7 +232,10 @@ impl WorkspaceLayoutReader for CitizenLayerWorkspaceLayoutReader {
         let root = match acting {
             Some(r) => r,
             None => {
-                let actor = crate::code::git_actor::GitActor::of_key(&self.peer, crate::persona::git_actor::name_of)
+                let actor = crate::code::git_actor::GitActor::of_key(
+                    &self.peer,
+                    crate::persona::git_actor::name_of,
+                )
                 .map_err(|e| format!("citizen layer unavailable: {e}"))?;
                 crate::code::citizen_layer::ensure_citizen_layer(&self.peer, &actor)
                     .await
@@ -293,7 +296,10 @@ impl WorkspaceMapSource {
 
     /// Construct with the production cwd-rooted reader (operator scope / tests).
     pub fn from_cwd(persona_id: uuid::Uuid) -> Self {
-        Self::new(persona_id, Arc::new(OwnCheckoutWorkspaceLayoutReader::default()))
+        Self::new(
+            persona_id,
+            Arc::new(OwnCheckoutWorkspaceLayoutReader::default()),
+        )
     }
 
     /// Construct rooted at the persona's own citizen layer — the live persona
@@ -391,7 +397,6 @@ impl RagSource for WorkspaceMapSource {
         // One current layout snapshot per turn; no pagination.
         RagDelivery::of(WORKSPACE_MAP, vec![item], false)
     }
-
 }
 
 #[cfg(test)]

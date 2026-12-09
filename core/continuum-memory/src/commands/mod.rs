@@ -25,8 +25,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::state::MemoryState;
 use crate::sdk_codegen::DynCommand;
+use crate::state::MemoryState;
 
 pub mod append_event;
 pub mod append_memory;
@@ -223,4 +223,3 @@ pub(crate) async fn hydrate_corpus_if_missing(
         .load_corpus(persona_id, memories, Vec::new());
     Ok(Some(count))
 }
-

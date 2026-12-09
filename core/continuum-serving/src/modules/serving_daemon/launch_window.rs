@@ -153,9 +153,18 @@ impl ServingDaemonModule {
     /// serves (the prompt-cache sizing and the cache-holds-no-state check read the same one).
     /// Bounded and off the worker (card 37eb1925).
     pub(super) async fn seed_reconcile_pages(&self) {
-        let Some(model) = self.plan_tx.borrow().plan.as_ref().map(|plan| plan.base_model.model_id.clone()) else {
+        let Some(model) = self
+            .plan_tx
+            .borrow()
+            .plan
+            .as_ref()
+            .map(|plan| plan.base_model.model_id.clone())
+        else {
             return;
         };
-        crate::inference::slots::seed_state_samples(&crate::inference::llama_server::kv_page_dir(&model)).await;
+        crate::inference::slots::seed_state_samples(&crate::inference::llama_server::kv_page_dir(
+            &model,
+        ))
+        .await;
     }
 }

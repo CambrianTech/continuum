@@ -19,7 +19,10 @@ async fn the_stop_checkpoint_condemns_held_acts_before_it_takes_the_writer() {
     let condemnations = Arc::new(crate::inference::llama_server::Condemnations::new());
     let mut acts = Vec::new();
     for _ in 0..4 {
-        let admission = endpoint.admit().await.expect("test: admitted on the ready endpoint");
+        let admission = endpoint
+            .admit()
+            .await
+            .expect("test: admitted on the ready endpoint");
         let condemned = condemnations.subscribe();
         acts.push(tokio::spawn(async move {
             crate::inference::llama_server::until_condemned_on(condemned).await;
@@ -27,17 +30,20 @@ async fn the_stop_checkpoint_condemns_held_acts_before_it_takes_the_writer() {
         }));
     }
     let client = reqwest::Client::new();
-    let outcome = super::super::page_io::checkpoint_endpoint(&client, "test://stopping", &endpoint, || {
-        condemnations.condemn();
-    })
-    .await;
+    let outcome =
+        super::super::page_io::checkpoint_endpoint(&client, "test://stopping", &endpoint, || {
+            condemnations.condemn();
+        })
+        .await;
     // The fixture endpoint is not the process directory's, so the save itself refuses; what is
     // pinned is that the checkpoint got past the writer: it returned at all, on the held acts'
     // release, with the save's own typed refusal.
     assert!(
         matches!(
             outcome,
-            super::super::page_io::OwnedStopCheckpoint::Failed(CheckpointFailure::Engine(OwnedCheckpointRefusal::EndpointMismatch))
+            super::super::page_io::OwnedStopCheckpoint::Failed(CheckpointFailure::Engine(
+                OwnedCheckpointRefusal::EndpointMismatch
+            ))
         ),
         "the writer was reached and the save refused by name: {outcome:?}"
     );

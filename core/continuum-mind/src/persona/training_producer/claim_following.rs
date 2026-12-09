@@ -82,11 +82,23 @@ impl<R: AircWorkReader + ?Sized> ClaimFollowingCapture<R> {
     /// a board act (`None` when the turn has no citizen to read them through).
     pub fn new(held: Option<&CapturedCredit>, reader: Option<Arc<R>>, open: OpenCapture) -> Self {
         let current = held.and_then(|credit| {
-            open(credit).map(|capture| Segment { credit: credit.clone(), capture, from_act: 0, from_receipt: 0 })
+            open(credit).map(|capture| Segment {
+                credit: credit.clone(),
+                capture,
+                from_act: 0,
+                from_receipt: 0,
+            })
         });
         // The card she began on is the turn's card even when no capture could open for it.
         let last = held.cloned();
-        Self { reader, open, current, last, seen_receipts: 0, unsettled: None }
+        Self {
+            reader,
+            open,
+            current,
+            last,
+            seen_receipts: 0,
+            unsettled: None,
+        }
     }
 
     /// The last card the turn's credit stood on: the card it began with, or the one she
@@ -97,30 +109,62 @@ impl<R: AircWorkReader + ?Sized> ClaimFollowingCapture<R> {
 
     /// Her held card as the board reads it now. `Err` when it cannot be read.
     async fn held_now(reader: &R) -> Result<Option<CapturedCredit>, String> {
-        let held = reader.active_claims().await.map_err(|error| error.to_string())?;
-        Ok(crate::persona::work_focus::focus_workspace_card(held.iter()).map(CapturedCredit::from_selected_card))
+        let held = reader
+            .active_claims()
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(
+            crate::persona::work_focus::focus_workspace_card(held.iter())
+                .map(CapturedCredit::from_selected_card),
+        )
     }
 
     /// Close the current segment with what it holds before `end`, as its final snapshot.
-    async fn close_before(&mut self, acts: &[(String, Vec<ToolCall>)], receipts: &[GenerationReceipt], end: Boundary) -> bool {
-        let Some(mut done) = self.current.take() else { return false };
+    async fn close_before(
+        &mut self,
+        acts: &[(String, Vec<ToolCall>)],
+        receipts: &[GenerationReceipt],
+        end: Boundary,
+    ) -> bool {
+        let Some(mut done) = self.current.take() else {
+            return false;
+        };
         let acts_of = acts.get(done.from_act..end.act).unwrap_or_default(); // unwrap_or_default: a segment begins inside its turn; an empty slice stages nothing
-        let receipts_of = receipts.get(done.from_receipt..end.receipt).unwrap_or_default(); // unwrap_or_default: as above
+        let receipts_of = receipts
+            .get(done.from_receipt..end.receipt)
+            .unwrap_or_default(); // unwrap_or_default: as above
         done.capture.record(acts_of, receipts_of, None, true).await
     }
 
     /// Read her holds after `board_act` (or to settle an unread one) and move the segment
     /// boundary when the card or its claim changed.
-    async fn follow(&mut self, acts: &[(String, Vec<ToolCall>)], receipts: &[GenerationReceipt], act_start: usize, board_act: bool) {
-        let Some(reader) = self.reader.clone() else { return };
-        let this = Boundary { act: acts.len().saturating_sub(1), receipt: act_start };
+    async fn follow(
+        &mut self,
+        acts: &[(String, Vec<ToolCall>)],
+        receipts: &[GenerationReceipt],
+        act_start: usize,
+        board_act: bool,
+    ) {
+        let Some(reader) = self.reader.clone() else {
+            return;
+        };
+        let this = Boundary {
+            act: acts.len().saturating_sub(1),
+            receipt: act_start,
+        };
         let now = match Self::held_now(&reader).await {
             Ok(now) => now,
             Err(error) => {
                 if board_act {
                     self.unsettled = Some(match self.unsettled {
-                        None => Unsettled { first: this, last_board: this },
-                        Some(open) => Unsettled { last_board: this, ..open },
+                        None => Unsettled {
+                            first: this,
+                            last_board: this,
+                        },
+                        Some(open) => Unsettled {
+                            last_board: this,
+                            ..open
+                        },
                     });
                 }
                 continuum_base::probe!(
@@ -134,7 +178,16 @@ impl<R: AircWorkReader + ?Sized> ClaimFollowingCapture<R> {
         };
         // An answering read on a board act: that act is the latest that could have taken
         // the claim the read shows, not the unread one before it (Codex on #5523).
-        let pending = self.unsettled.take().map(|open| if board_act { Unsettled { last_board: this, ..open } } else { open });
+        let pending = self.unsettled.take().map(|open| {
+            if board_act {
+                Unsettled {
+                    last_board: this,
+                    ..open
+                }
+            } else {
+                open
+            }
+        });
         let unchanged = match (&self.current, &now) {
             (Some(segment), Some(now)) => same_claim(&segment.credit, now),
             (None, None) => true,
@@ -151,7 +204,10 @@ impl<R: AircWorkReader + ?Sized> ClaimFollowingCapture<R> {
         // act that could have taken it. Between them (more than one unread board act) is
         // credited to neither. Known exactly, the claiming act belongs to the new claim and an
         // act that only let the card go stays with the card it let go.
-        let after_this = Boundary { act: acts.len(), receipt: receipts.len() };
+        let after_this = Boundary {
+            act: acts.len(),
+            receipt: receipts.len(),
+        };
         let (end, start) = match pending {
             Some(unread) if unchanged => (unread.first, after_this),
             Some(unread) => (unread.first, unread.last_board),
@@ -175,7 +231,12 @@ impl<R: AircWorkReader + ?Sized> ClaimFollowingCapture<R> {
             "the card she holds changed during the turn: its credit continues on the new claim from this act"
         );
         self.current = now.and_then(|credit| {
-            (self.open)(&credit).map(|capture| Segment { credit, capture, from_act: start.act, from_receipt: start.receipt })
+            (self.open)(&credit).map(|capture| Segment {
+                credit,
+                capture,
+                from_act: start.act,
+                from_receipt: start.receipt,
+            })
         });
         if let Some(segment) = &self.current {
             self.last = Some(segment.credit.clone());
@@ -184,7 +245,9 @@ impl<R: AircWorkReader + ?Sized> ClaimFollowingCapture<R> {
 }
 
 #[async_trait::async_trait]
-impl<R: AircWorkReader + ?Sized + 'static> crate::cognition::act_observe::TurnCredit for ClaimFollowingCapture<R> {
+impl<R: AircWorkReader + ?Sized + 'static> crate::cognition::act_observe::TurnCredit
+    for ClaimFollowingCapture<R>
+{
     async fn record(
         &mut self,
         acts: &[(String, Vec<ToolCall>)],
@@ -196,7 +259,10 @@ impl<R: AircWorkReader + ?Sized + 'static> crate::cognition::act_observe::TurnCr
         self.seen_receipts = receipts.len();
         // The final call repeats the last act, so only a new board act reads; an unread hold
         // is read again at every call until it answers.
-        let board_act = !final_snapshot && acts.last().is_some_and(|(_, calls)| touches_the_board(calls));
+        let board_act = !final_snapshot
+            && acts
+                .last()
+                .is_some_and(|(_, calls)| touches_the_board(calls));
         if board_act || self.unsettled.is_some() {
             self.follow(acts, receipts, act_start, board_act).await;
         }
@@ -214,10 +280,15 @@ impl<R: AircWorkReader + ?Sized + 'static> crate::cognition::act_observe::TurnCr
             );
             return self.close_before(acts, receipts, unread.first).await;
         }
-        let Some(segment) = self.current.as_mut() else { return false };
+        let Some(segment) = self.current.as_mut() else {
+            return false;
+        };
         let acts_of = acts.get(segment.from_act..).unwrap_or_default(); // unwrap_or_default: a segment begins inside its turn; empty stages nothing
         let receipts_of = receipts.get(segment.from_receipt..).unwrap_or_default(); // unwrap_or_default: as above
-        segment.capture.record(acts_of, receipts_of, report, final_snapshot).await
+        segment
+            .capture
+            .record(acts_of, receipts_of, report, final_snapshot)
+            .await
     }
 }
 
@@ -226,7 +297,11 @@ mod tests {
     use super::*;
 
     fn call(name: &str) -> ToolCall {
-        ToolCall { id: name.into(), name: name.into(), input: serde_json::json!({}) }
+        ToolCall {
+            id: name.into(),
+            name: name.into(),
+            input: serde_json::json!({}),
+        }
     }
 
     // what this catches: a hold read on every act (a board round trip per code/read), or
@@ -244,11 +319,20 @@ mod tests {
     #[test]
     fn a_new_claim_on_the_same_card_is_a_new_hold() {
         let owner = airc_core::PeerId::new();
-        let card = super::super::test_support::claimed_card_fixture(Some(owner), Some(airc_work::ClaimId::new()));
+        let card = super::super::test_support::claimed_card_fixture(
+            Some(owner),
+            Some(airc_work::ClaimId::new()),
+        );
         let mut reclaimed = card.clone();
         reclaimed.claim_id = Some(airc_work::ClaimId::new());
         let first = CapturedCredit::from_selected_card(&card);
-        assert!(same_claim(&first, &CapturedCredit::from_selected_card(&card)));
-        assert!(!same_claim(&first, &CapturedCredit::from_selected_card(&reclaimed)));
+        assert!(same_claim(
+            &first,
+            &CapturedCredit::from_selected_card(&card)
+        ));
+        assert!(!same_claim(
+            &first,
+            &CapturedCredit::from_selected_card(&reclaimed)
+        ));
     }
 }

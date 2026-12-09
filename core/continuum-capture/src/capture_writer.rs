@@ -15,10 +15,10 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use continuum_kernel::system_resources::disk_reporters::ClassWriter;
-use continuum_sage::component::{Bus, Component, Ctx, Wiring};
 use continuum_flow::dataflow::{Event, TopicName};
 use continuum_flow::Qos;
+use continuum_kernel::system_resources::disk_reporters::ClassWriter;
+use continuum_sage::component::{Bus, Component, Ctx, Wiring};
 use uuid::Uuid;
 
 use crate::capture_log::{self, CaptureRecord, Entry, OpenLogs};
@@ -40,9 +40,13 @@ pub struct Sizing {
 /// timestamps fall within one such span of each other (at least one).
 pub fn sizing(entries: &[Entry]) -> Sizing {
     if entries.is_empty() {
-        return Sizing { mean_frame: None, window: NonZeroUsize::MIN };
+        return Sizing {
+            mean_frame: None,
+            window: NonZeroUsize::MIN,
+        };
     }
-    let mean_frame = entries.iter().map(|e| f64::from(e.length)).sum::<f64>() / entries.len() as f64;
+    let mean_frame =
+        entries.iter().map(|e| f64::from(e.length)).sum::<f64>() / entries.len() as f64;
     let mut writes: Vec<u32> = entries.iter().map(|e| e.write_us).collect();
     writes.sort_unstable();
     let p99_ms = u64::from(writes[(writes.len() - 1) * 99 / 100]).div_ceil(1000);
@@ -55,7 +59,10 @@ pub fn sizing(entries: &[Entry]) -> Sizing {
         }
         most = most.max(to - from + 1);
     }
-    Sizing { mean_frame: Some(mean_frame), window: NonZeroUsize::new(most).unwrap_or(NonZeroUsize::MIN) } // unwrap_or: `most` starts at one
+    Sizing {
+        mean_frame: Some(mean_frame),
+        window: NonZeroUsize::new(most).unwrap_or(NonZeroUsize::MIN),
+    } // unwrap_or: `most` starts at one
 }
 
 /// Every written entry of each owner's newest generation in `class`: what the next start sizes from.
@@ -65,8 +72,12 @@ pub fn newest_entries(class: &ClassWriter) -> Vec<Entry> {
         .into_iter()
         .flat_map(|owner| {
             let scoped = class.owned_by(owner);
-            let newest = capture_log::generations(&scoped).ok().and_then(|g| g.last().copied());
-            newest.and_then(|g| capture_log::entries(&scoped, g).ok()).unwrap_or_default() // unwrap_or_default: an owner with no readable generation adds nothing
+            let newest = capture_log::generations(&scoped)
+                .ok()
+                .and_then(|g| g.last().copied());
+            newest
+                .and_then(|g| capture_log::entries(&scoped, g).ok())
+                .unwrap_or_default() // unwrap_or_default: an owner with no readable generation adds nothing
         })
         .collect()
 }
@@ -92,15 +103,22 @@ impl CaptureWriter {
     fn new(class: ClassWriter, bus: &'static Bus, alive: Arc<()>) -> Self {
         let sizing = sizing(&newest_entries(&class));
         // nothing written yet: no measurement, so no claim until a later start has one
-        let bytes = sizing.mean_frame.map(|mean| (mean * sizing.window.get() as f64) as u64);
-        let _claim = bytes.zip(continuum_kernel::resources::ResourceDaemon::global()).map(|(resident, daemon)| {
-            daemon.hold_residency("capture-writer", [continuum_kernel::resources::ResidentFloor {
-                kind: continuum_kernel::resources::ResourceKind::Ram,
-                resident,
-                headroom: 0,
-                fixed: resident, // the writer's window is held for as long as it writes: nothing demotes it
-            }])
-        });
+        let bytes = sizing
+            .mean_frame
+            .map(|mean| (mean * sizing.window.get() as f64) as u64);
+        let _claim = bytes
+            .zip(continuum_kernel::resources::ResourceDaemon::global())
+            .map(|(resident, daemon)| {
+                daemon.hold_residency(
+                    "capture-writer",
+                    [continuum_kernel::resources::ResidentFloor {
+                        kind: continuum_kernel::resources::ResourceKind::Ram,
+                        resident,
+                        headroom: 0,
+                        fixed: resident, // the writer's window is held for as long as it writes: nothing demotes it
+                    }],
+                )
+            });
         continuum_base::probe!(class = "capture.writer.sized", window = sizing.window.get() as u64, mean_frame = ?sizing.mean_frame, bytes = ?bytes,
             "the capture writer's window, measured from the frames it wrote before");
         let logs = OpenLogs::shared();
@@ -108,9 +126,16 @@ impl CaptureWriter {
         // workers, while the writer serves (card 699578cb, slice 5).
         let (moving, into) = (class.clone(), Arc::clone(&logs));
         tokio::task::spawn_blocking(move || crate::jsonl_migration::migrate(&moving, &into));
-        Self { class, bus, logs, sizing, last: 0, _claim, _alive: alive }
+        Self {
+            class,
+            bus,
+            logs,
+            sizing,
+            last: 0,
+            _claim,
+            _alive: alive,
+        }
     }
-
 }
 
 /// Where a capture's records go.
@@ -133,13 +158,18 @@ impl Delivery {
     /// Inline delivery under `class`. Every inline delivery to one class root shares its open logs,
     /// so two sinks of one owner never each open a generation and append over each other.
     pub fn inline(class: ClassWriter) -> Self {
-        static SHARED: std::sync::LazyLock<parking_lot::Mutex<HashMap<std::path::PathBuf, std::sync::Weak<Inline>>>> = std::sync::LazyLock::new(Default::default);
+        static SHARED: std::sync::LazyLock<
+            parking_lot::Mutex<HashMap<std::path::PathBuf, std::sync::Weak<Inline>>>,
+        > = std::sync::LazyLock::new(Default::default);
         let root = class.dir();
         let mut shared = SHARED.lock();
         if let Some(open) = shared.get(&root).and_then(std::sync::Weak::upgrade) {
             return Self::Inline(open);
         }
-        let inline = Arc::new(Inline { class, logs: OpenLogs::shared() });
+        let inline = Arc::new(Inline {
+            class,
+            logs: OpenLogs::shared(),
+        });
         shared.retain(|_, held| held.strong_count() > 0);
         shared.insert(root, Arc::downgrade(&inline));
         Self::Inline(inline)
@@ -148,7 +178,9 @@ impl Delivery {
     /// Reserve a place for each of a call's `N` records before the first is delivered: a node delivery
     /// grows the writer's window now, so none of them can be displaced; an inline one appends in the
     /// caller and holds nothing.
-    pub fn reserve<const N: usize>(&self) -> Result<[crate::capture_room::Slot; N], crate::capture_room::Unreserved> {
+    pub fn reserve<const N: usize>(
+        &self,
+    ) -> Result<[crate::capture_room::Slot; N], crate::capture_room::Unreserved> {
         match self {
             Self::Node => crate::capture_room::reserve::<N>(),
             Self::Inline(_) => Ok(std::array::from_fn(|_| crate::capture_room::Slot::inline())),
@@ -174,11 +206,18 @@ impl Delivery {
 }
 
 /// The node bus's one emitter on [`CAPTURE`], claimed on first use; every sink emits through it.
-static EMITTER: std::sync::OnceLock<Option<parking_lot::Mutex<continuum_flow::dataflow::Emitter<CaptureRecord>>>> = std::sync::OnceLock::new();
+static EMITTER: std::sync::OnceLock<
+    Option<parking_lot::Mutex<continuum_flow::dataflow::Emitter<CaptureRecord>>>,
+> = std::sync::OnceLock::new();
 
 /// Say `record` on the node bus; never waits on the disk (the lock covers a queue insert only).
 fn emit(record: CaptureRecord) {
-    match EMITTER.get_or_init(|| continuum_sage::component::node().emitter::<CaptureRecord>(CAPTURE).ok().map(parking_lot::Mutex::new)) {
+    match EMITTER.get_or_init(|| {
+        continuum_sage::component::node()
+            .emitter::<CaptureRecord>(CAPTURE)
+            .ok()
+            .map(parking_lot::Mutex::new)
+    }) {
         Some(emitter) => {
             emitter.lock().emit(record);
         }
@@ -188,14 +227,18 @@ fn emit(record: CaptureRecord) {
 }
 
 /// The node's one capture writer, held for the process.
-static NODE: std::sync::OnceLock<continuum_sage::component::Running<CaptureWriter>> = std::sync::OnceLock::new();
+static NODE: std::sync::OnceLock<continuum_sage::component::Running<CaptureWriter>> =
+    std::sync::OnceLock::new();
 
 /// Start the node's capture writer for `class` on the node bus, once; a second call is a wiring
 /// defect, probed, and changes nothing. Called inside the runtime its worker runs on; outside one
 /// it is refused, loudly, and nothing starts.
 pub fn start_node(class: ClassWriter) {
     if tokio::runtime::Handle::try_current().is_err() {
-        continuum_base::probe!(class = "capture.writer.no_runtime", "the capture writer was started outside a runtime: captures have no writer this run");
+        continuum_base::probe!(
+            class = "capture.writer.no_runtime",
+            "the capture writer was started outside a runtime: captures have no writer this run"
+        );
         return;
     }
     let mut started = false;
@@ -218,7 +261,10 @@ pub fn start_node(class: ClassWriter) {
         running
     });
     if !started {
-        continuum_base::probe!(class = "capture.writer.started_twice", "the node's capture writer was started a second time; the first keeps running");
+        continuum_base::probe!(
+            class = "capture.writer.started_twice",
+            "the node's capture writer was started a second time; the first keeps running"
+        );
     }
 }
 
@@ -250,7 +296,10 @@ impl Component for CaptureWriter {
         let through = event.revision.through;
         let displaced = through.saturating_sub(self.last).saturating_sub(1);
         if displaced > 0 {
-            let estimated_bytes = self.sizing.mean_frame.map(|mean| (mean * displaced as f64) as u64);
+            let estimated_bytes = self
+                .sizing
+                .mean_frame
+                .map(|mean| (mean * displaced as f64) as u64);
             continuum_base::probe!(class = "capture.dropped", count = displaced, estimated_bytes = ?estimated_bytes,
                 "capture records were displaced from the writer's window before they were written (estimated_bytes = count x measured mean frame: an estimate)");
         }
@@ -258,7 +307,11 @@ impl Component for CaptureWriter {
         if displaced > 0 {
             crate::capture_room::free(displaced as usize);
         }
-        let (class, logs, record) = (self.class.clone(), Arc::clone(&self.logs), Arc::clone(&event.value));
+        let (class, logs, record) = (
+            self.class.clone(),
+            Arc::clone(&self.logs),
+            Arc::clone(&event.value),
+        );
         let written = tokio::task::spawn_blocking(move || logs.append(&class, &record)).await;
         let failure = match written {
             Ok(Ok(())) => None,
@@ -280,7 +333,13 @@ mod tests {
     use crate::frame::FrameKind;
 
     fn entry(captured_at_ms: u64, write_us: u32, length: u32) -> Entry {
-        Entry { offset: 0, length, kind: FrameKind::Submitted as u8, captured_at_ms, write_us }
+        Entry {
+            offset: 0,
+            length,
+            kind: FrameKind::Submitted as u8,
+            captured_at_ms,
+            write_us,
+        }
     }
 
     // what this catches: a window that is a constant instead of the writer's measured history (too
@@ -288,15 +347,32 @@ mod tests {
     // nothing), a p99 read off the wrong end, or a mean frame that is not the frames' own.
     #[test]
     fn the_window_is_the_most_records_within_one_p99_append() {
-        assert_eq!(sizing(&[]), Sizing { mean_frame: None, window: NonZeroUsize::MIN }, "nothing written: one record, no claim");
+        assert_eq!(
+            sizing(&[]),
+            Sizing {
+                mean_frame: None,
+                window: NonZeroUsize::MIN
+            },
+            "nothing written: one record, no claim"
+        );
         // appends take 2 ms at p99; records arrive at 0, 1, 2 (a burst of three within 2 ms), then 10, 20
-        let mut entries: Vec<Entry> = [0, 1, 2, 10, 20].iter().map(|&t| entry(t, 2_000, 100)).collect();
+        let mut entries: Vec<Entry> = [0, 1, 2, 10, 20]
+            .iter()
+            .map(|&t| entry(t, 2_000, 100))
+            .collect();
         entries[4].write_us = 500;
         let s = sizing(&entries);
-        assert_eq!(s.window.get(), 3, "the burst that arrives within one p99 append");
+        assert_eq!(
+            s.window.get(),
+            3,
+            "the burst that arrives within one p99 append"
+        );
         assert_eq!(s.mean_frame, Some(100.0));
         // slow appends (12 ms) put everything within one span: the window holds all five
-        let slow: Vec<Entry> = [0, 1, 2, 10, 12].iter().map(|&t| entry(t, 12_000, 300)).collect();
+        let slow: Vec<Entry> = [0, 1, 2, 10, 12]
+            .iter()
+            .map(|&t| entry(t, 12_000, 300))
+            .collect();
         assert_eq!(sizing(&slow).window.get(), 5);
     }
 
@@ -308,43 +384,78 @@ mod tests {
     #[test]
     fn every_reserved_record_reaches_the_node_writer_and_its_place_is_freed() {
         // the writer runs on a runtime of its own, ended below: a reservation after it is refused
-        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("test: runtime");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("test: runtime");
         runtime.block_on(async {
-        use continuum_kernel::system_resources::disk_reporters::TrackedDir;
-        use continuum_sage::component::{presence_key, Telemetry, TELEMETRY};
+            use continuum_kernel::system_resources::disk_reporters::TrackedDir;
+            use continuum_sage::component::{presence_key, Telemetry, TELEMETRY};
 
-        let dir = tempfile::tempdir().expect("test: dir");
-        let class = || TrackedDir::new("captures-node-test", dir.path().to_path_buf()).writer();
-        start_node(class());
-        assert!(running(), "the node writer runs once started");
+            let dir = tempfile::tempdir().expect("test: dir");
+            let class = || TrackedDir::new("captures-node-test", dir.path().to_path_buf()).writer();
+            start_node(class());
+            assert!(running(), "the node writer runs once started");
 
-        let record = |owner, kind| CaptureRecord { owner, kind, header: vec![0x90], runs: vec![Arc::from(&b"prompt"[..])], captured_at_ms: 1 };
-        // a slot a call never spends frees itself
-        drop(Delivery::Node.reserve::<2>().expect("test: room"));
-        assert_eq!(crate::capture_room::reserved(), Some(0), "unspent slots free themselves");
+            let record = |owner, kind| CaptureRecord {
+                owner,
+                kind,
+                header: vec![0x90],
+                runs: vec![Arc::from(&b"prompt"[..])],
+                captured_at_ms: 1,
+            };
+            // a slot a call never spends frees itself
+            drop(Delivery::Node.reserve::<2>().expect("test: room"));
+            assert_eq!(
+                crate::capture_room::reserved(),
+                Some(0),
+                "unspent slots free themselves"
+            );
 
-        // five calls, each delivering its pair back to back before the writer has run once
-        let owners: Vec<Uuid> = (0..5).map(|_| Uuid::new_v4()).collect();
-        for &owner in &owners {
-            let [submitted, terminal] = Delivery::Node.reserve::<2>().expect("test: room for the pair");
-            Delivery::Node.deliver(record(owner, FrameKind::Submitted), submitted);
-            Delivery::Node.deliver(record(owner, FrameKind::Terminal), terminal);
-        }
+            // five calls, each delivering its pair back to back before the writer has run once
+            let owners: Vec<Uuid> = (0..5).map(|_| Uuid::new_v4()).collect();
+            for &owner in &owners {
+                let [submitted, terminal] = Delivery::Node
+                    .reserve::<2>()
+                    .expect("test: room for the pair");
+                Delivery::Node.deliver(record(owner, FrameKind::Submitted), submitted);
+                Delivery::Node.deliver(record(owner, FrameKind::Terminal), terminal);
+            }
 
-        let mut telemetry = continuum_sage::component::node().reader::<Telemetry>(TELEMETRY, presence_key(CaptureWriter::NAME));
-        while telemetry.latest().is_none_or(|t| t.value.handled < 10) {
-            telemetry.changed().await.expect("test: the node bus outlives the writer");
-        }
-        for owner in owners {
-            let mut kinds = Vec::new();
-            capture_log::scan(&class().owned_by(owner), |_, frame| kinds.push(frame.kind)).expect("test: the owner's log reads");
-            assert_eq!(kinds, vec![FrameKind::Submitted, FrameKind::Terminal], "both of the call's records, in order");
-        }
-        assert_eq!(crate::capture_room::reserved(), Some(0), "every written record freed its place: the window is back to its base");
+            let mut telemetry = continuum_sage::component::node()
+                .reader::<Telemetry>(TELEMETRY, presence_key(CaptureWriter::NAME));
+            while telemetry.latest().is_none_or(|t| t.value.handled < 10) {
+                telemetry
+                    .changed()
+                    .await
+                    .expect("test: the node bus outlives the writer");
+            }
+            for owner in owners {
+                let mut kinds = Vec::new();
+                capture_log::scan(&class().owned_by(owner), |_, frame| kinds.push(frame.kind))
+                    .expect("test: the owner's log reads");
+                assert_eq!(
+                    kinds,
+                    vec![FrameKind::Submitted, FrameKind::Terminal],
+                    "both of the call's records, in order"
+                );
+            }
+            assert_eq!(
+                crate::capture_room::reserved(),
+                Some(0),
+                "every written record freed its place: the window is back to its base"
+            );
         });
         drop(runtime);
         // what this catches too (Fable on #6236): a writer whose runtime ended, its worker gone, still
         // granting room, so every later record fills a window nothing writes.
-        assert!(matches!(Delivery::Node.reserve::<2>(), Err(crate::capture_room::Unreserved::WriterGone)), "a gone writer grants no room");
+        assert!(
+            matches!(
+                Delivery::Node.reserve::<2>(),
+                Err(crate::capture_room::Unreserved::WriterGone)
+            ),
+            "a gone writer grants no room"
+        );
     }
 }

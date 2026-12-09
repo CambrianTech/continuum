@@ -38,7 +38,11 @@ impl Rungs {
     /// no smaller than the one kept above it is not a level and leaves with its tag. It cannot
     /// fail: the whole is always a level, so a producer never needs a fallback for "no levels"
     /// (a fallback could only price a real item at a level it does not have).
-    pub fn kept<T>(whole: u32, whole_tag: T, smaller: impl IntoIterator<Item = (u32, T)>) -> (Self, Vec<T>) {
+    pub fn kept<T>(
+        whole: u32,
+        whole_tag: T,
+        smaller: impl IntoIterator<Item = (u32, T)>,
+    ) -> (Self, Vec<T>) {
         let mut costs = vec![whole];
         let mut tags = vec![whole_tag];
         for (cost, tag) in smaller {
@@ -105,7 +109,9 @@ impl Consumer {
     pub fn choosable(self, leveled: &Leveled) -> Leveled {
         match self {
             Consumer::Context => leveled.clone(),
-            Consumer::Actionable => Leveled::new(leveled.items.iter().map(Rungs::above_pointer).collect()),
+            Consumer::Actionable => {
+                Leveled::new(leveled.items.iter().map(Rungs::above_pointer).collect())
+            }
         }
     }
 }
@@ -153,18 +159,28 @@ impl Leveled {
 
     /// Every item whole: what it wants.
     pub fn want(&self) -> u32 {
-        self.items.iter().map(Rungs::full).fold(0, u32::saturating_add)
+        self.items
+            .iter()
+            .map(Rungs::full)
+            .fold(0, u32::saturating_add)
     }
 
     /// Every item at its hard limit: the least it can be. Derived, never declared: a consumer
     /// cannot claim a floor its items do not have.
     pub fn hard_limit(&self) -> u32 {
-        self.items.iter().map(Rungs::limit).fold(0, u32::saturating_add)
+        self.items
+            .iter()
+            .map(Rungs::limit)
+            .fold(0, u32::saturating_add)
     }
 
     /// The cost of `rungs` (one level per item).
     pub fn cost_of(&self, rungs: &[usize]) -> u32 {
-        self.items.iter().zip(rungs).map(|(item, &rung)| item.costs()[rung]).fold(0, u32::saturating_add)
+        self.items
+            .iter()
+            .zip(rungs)
+            .map(|(item, &rung)| item.costs()[rung])
+            .fold(0, u32::saturating_add)
     }
 
     /// The most it can show within `target`: every item starts at its hard limit; what the target
@@ -179,7 +195,11 @@ impl Leveled {
             Level::Summary | Level::Page => 1,
             Level::Pointer | Level::Folded => 0,
         };
-        let mut rungs: Vec<usize> = self.items.iter().map(|item| item.costs().len() - 1).collect();
+        let mut rungs: Vec<usize> = self
+            .items
+            .iter()
+            .map(|item| item.costs().len() - 1)
+            .collect();
         let mut spare = target.saturating_sub(self.hard_limit());
         let mut ceiling = rank(Level::Full);
         for (index, item) in self.items.iter().enumerate().rev() {
@@ -197,7 +217,11 @@ impl Leveled {
                 let rank_of = rank(item.class(rung));
                 rank_of <= ceiling || (rung == 0 && own_summary && ceiling == rank(Level::Summary))
             };
-            let rise = item.costs().iter().enumerate().find(|&(rung, &cost)| allowed(rung) && cost <= budget);
+            let rise = item
+                .costs()
+                .iter()
+                .enumerate()
+                .find(|&(rung, &cost)| allowed(rung) && cost <= budget);
             let (rung, cost) = match rise {
                 Some((rung, &cost)) => (rung, cost),
                 None => (item.costs().len() - 1, floor),
@@ -233,8 +257,15 @@ impl Leveled {
 
     /// The answer at its hard limit.
     pub fn at_limit(&self) -> Choice {
-        let rungs: Vec<usize> = self.items.iter().map(|item| item.costs().len() - 1).collect();
-        Choice { cost: self.cost_of(&rungs), rungs }
+        let rungs: Vec<usize> = self
+            .items
+            .iter()
+            .map(|item| item.costs().len() - 1)
+            .collect();
+        Choice {
+            cost: self.cost_of(&rungs),
+            rungs,
+        }
     }
 }
 

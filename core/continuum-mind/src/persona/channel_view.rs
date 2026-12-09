@@ -23,7 +23,9 @@
 //! delivery rests on this split.
 
 use crate::cognition::conversation::channel_items::ChatQueueItem;
-use crate::cognition::conversation::channel_types::{ActivityDomain, CoherentUnit, QueueItemBehavior};
+use crate::cognition::conversation::channel_types::{
+    ActivityDomain, CoherentUnit, QueueItemBehavior,
+};
 use crate::cognition::conversation::persona_identity::PersonaIdentity;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -162,7 +164,9 @@ impl<'a> ChatBurst<'a> {
                 window_span_ms: *window_span_ms,
                 primary_room: *primary_room,
             }),
-            CoherentUnit::Voice { .. } | CoherentUnit::Task { .. } | CoherentUnit::Background { .. } => None,
+            CoherentUnit::Voice { .. }
+            | CoherentUnit::Task { .. }
+            | CoherentUnit::Background { .. } => None,
         }
     }
 }
@@ -278,9 +282,9 @@ impl PersonaChannelView for ChatChannelView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use continuum_base::time::EpochMs;
     use crate::cognition::conversation::channel_items::ChatQueueItem;
     use crate::cognition::conversation::types::SenderType;
+    use continuum_base::time::EpochMs;
     use std::sync::OnceLock;
 
     fn make_chat_arc(
@@ -324,7 +328,10 @@ mod tests {
         };
 
         let view = ChatChannelView;
-        let input = view.interpret(ChatBurst::of(&burst).unwrap(), &PersonaIdentity::new(Uuid::new_v4(), "Helper"));
+        let input = view.interpret(
+            ChatBurst::of(&burst).unwrap(),
+            &PersonaIdentity::new(Uuid::new_v4(), "Helper"),
+        );
 
         match input {
             CoherentInput::Chat(chat) => {
@@ -361,7 +368,10 @@ mod tests {
         let view = ChatChannelView;
 
         // Maya sees herself mentioned
-        let maya_input = view.interpret(ChatBurst::of(&burst).unwrap(), &PersonaIdentity::new(Uuid::new_v4(), "Maya"));
+        let maya_input = view.interpret(
+            ChatBurst::of(&burst).unwrap(),
+            &PersonaIdentity::new(Uuid::new_v4(), "Maya"),
+        );
         let maya_mentioned = match &maya_input {
             CoherentInput::Chat(c) => c.anyone_mentioned_persona,
             _ => panic!("expected Chat input"),
@@ -372,7 +382,10 @@ mod tests {
         );
 
         // Helper does NOT see itself mentioned
-        let helper_input = view.interpret(ChatBurst::of(&burst).unwrap(), &PersonaIdentity::new(Uuid::new_v4(), "Helper"));
+        let helper_input = view.interpret(
+            ChatBurst::of(&burst).unwrap(),
+            &PersonaIdentity::new(Uuid::new_v4(), "Helper"),
+        );
         let helper_mentioned = match &helper_input {
             CoherentInput::Chat(c) => c.anyone_mentioned_persona,
             _ => panic!("expected Chat input"),
@@ -410,13 +423,19 @@ mod tests {
         let view = ChatChannelView;
 
         // Maya's perspective
-        let maya = match view.interpret(ChatBurst::of(&burst).unwrap(), &PersonaIdentity::new(Uuid::new_v4(), "Maya")) {
+        let maya = match view.interpret(
+            ChatBurst::of(&burst).unwrap(),
+            &PersonaIdentity::new(Uuid::new_v4(), "Maya"),
+        ) {
             CoherentInput::Chat(c) => c,
             _ => panic!("expected Chat"),
         };
 
         // Helper's perspective (different persona, SAME burst)
-        let helper = match view.interpret(ChatBurst::of(&burst).unwrap(), &PersonaIdentity::new(Uuid::new_v4(), "Helper")) {
+        let helper = match view.interpret(
+            ChatBurst::of(&burst).unwrap(),
+            &PersonaIdentity::new(Uuid::new_v4(), "Helper"),
+        ) {
             CoherentInput::Chat(c) => c,
             _ => panic!("expected Chat"),
         };
@@ -438,13 +457,26 @@ mod tests {
     // replaces the old panic-on-wrong-unit guard: the wrong call no longer compiles.
     #[test]
     fn only_a_chat_unit_narrows_into_the_chat_view() {
-        let voice = CoherentUnit::Voice { items: Vec::new(), window_span_ms: 0 };
-        let task = CoherentUnit::Task { items: Vec::new(), window_span_ms: 0 };
-        let background = CoherentUnit::Background { items: Vec::new(), window_span_ms: 0 };
+        let voice = CoherentUnit::Voice {
+            items: Vec::new(),
+            window_span_ms: 0,
+        };
+        let task = CoherentUnit::Task {
+            items: Vec::new(),
+            window_span_ms: 0,
+        };
+        let background = CoherentUnit::Background {
+            items: Vec::new(),
+            window_span_ms: 0,
+        };
         assert!(ChatBurst::of(&voice).is_none());
         assert!(ChatBurst::of(&task).is_none());
         assert!(ChatBurst::of(&background).is_none());
-        let chat = CoherentUnit::Chat { items: Vec::new(), window_span_ms: 7, primary_room: Uuid::nil() };
+        let chat = CoherentUnit::Chat {
+            items: Vec::new(),
+            window_span_ms: 7,
+            primary_room: Uuid::nil(),
+        };
         assert_eq!(ChatBurst::of(&chat).map(|c| c.window_span_ms), Some(7));
     }
 }

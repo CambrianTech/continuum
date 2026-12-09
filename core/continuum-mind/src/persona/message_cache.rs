@@ -162,7 +162,6 @@ impl RecentMessageCache {
             check_time_us: start.elapsed().as_micros() as u64,
         }
     }
-
 }
 
 impl Default for RecentMessageCache {

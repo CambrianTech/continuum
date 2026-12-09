@@ -56,24 +56,26 @@ use crate::orm::types::{BatchOperation, BatchOperationType};
 // there, so the trait must be in scope to name it.
 use crate::orm::OrmEntity;
 
-pub mod reviewed;
 pub mod graded;
+pub mod reviewed;
 use crate::cognition::training_sources::*;
 mod stamp;
-pub use stamp::{CapturedCredit, ClaimReceipt, CreditRole, OutcomeStamp, ServedProvenance, SettlementOutcome};
+pub use stamp::{
+    CapturedCredit, ClaimReceipt, CreditRole, OutcomeStamp, ServedProvenance, SettlementOutcome,
+};
 
 mod executor;
 pub use executor::*;
 mod speech_discipline_trait;
 pub use speech_discipline_trait::*;
-mod redrive;
 mod credit_acceptance_region;
+mod redrive;
 mod settle_slots;
 pub use credit_acceptance_region::{CreditAcceptanceRegion, Resolve};
 mod claim_following;
 pub use claim_following::{ClaimFollowingCapture, OpenCapture};
-mod settle_card_credit_bound;
 mod reconcile_tally;
+mod settle_card_credit_bound;
 pub use settle_card_credit_bound::*;
 
 #[cfg(test)]
@@ -103,7 +105,9 @@ pub mod test_support {
 
     /// The call a served receipt records, as the capture holds it: her request and her
     /// response, linked to the receipt by its cursor (empty until one is captured).
-    pub fn lived_call(receipt: &crate::ai::provenance::GenerationReceipt) -> crate::genome::fine_tuning::LivedCall {
+    pub fn lived_call(
+        receipt: &crate::ai::provenance::GenerationReceipt,
+    ) -> crate::genome::fine_tuning::LivedCall {
         use crate::ai::types::{ChatMessage, TextGenerationRequest, TextGenerationResponse};
         crate::genome::fine_tuning::LivedCall {
             capture: receipt.capture.clone().unwrap_or_default(), // unwrap_or_default: a cursorless receipt reads back as no call
@@ -112,7 +116,10 @@ pub mod test_support {
                 ..Default::default()
             },
             response: TextGenerationResponse {
-                text: format!("read the source before answering ({})", receipt.submitted_request_id),
+                text: format!(
+                    "read the source before answering ({})",
+                    receipt.submitted_request_id
+                ),
                 finish_reason: crate::ai::FinishReason::ToolUse,
                 model: "fixture-model".into(),
                 provider: "fixture-provider".into(),
@@ -125,7 +132,10 @@ pub mod test_support {
                     name: "code/read".into(),
                     input: serde_json::json!({"path": format!("src/{}.rs", receipt.submitted_request_id)}),
                 }]),
-                reasoning: Some(format!("the card names {}; read it before guessing", receipt.submitted_request_id)),
+                reasoning: Some(format!(
+                    "the card names {}; read it before guessing",
+                    receipt.submitted_request_id
+                )),
                 routing: None,
                 error: None,
                 timing: None,

@@ -34,14 +34,16 @@ mod do_ensure_schema;
 use do_ensure_schema::*;
 mod ensure_indexes;
 pub use ensure_indexes::{IndexFailure, IndexPass};
-mod schema_plan;
 mod migrate;
+mod schema_plan;
 pub use migrate::{Generation, Migrate, Opened};
-pub use schema_plan::{Affinity, CollectionPlan, PhysicalColumn, PhysicalTable, PlanItem, SchemaRead, Standing};
-mod sqlite_adapter;
+pub use schema_plan::{
+    Affinity, CollectionPlan, PhysicalColumn, PhysicalTable, PlanItem, SchemaRead, Standing,
+};
 mod conditional;
-mod sequenced;
 mod file;
+mod sequenced;
+mod sqlite_adapter;
 
 #[cfg(test)]
 mod tests;

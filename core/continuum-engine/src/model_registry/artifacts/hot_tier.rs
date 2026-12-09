@@ -25,9 +25,17 @@ pub enum Promotion {
     /// It is already read from the fast drive: stored there, or copied up earlier.
     AlreadyHot(PathBuf),
     /// Copied up now.
-    Promoted { path: PathBuf, bytes: u64, millis: u128 },
+    Promoted {
+        path: PathBuf,
+        bytes: u64,
+        millis: u128,
+    },
     /// The fast drive has no room without entering disk pressure: served from the archive.
-    NoRoom { stored: PathBuf, need: u64, available: u64 },
+    NoRoom {
+        stored: PathBuf,
+        need: u64,
+        available: u64,
+    },
     /// The drives or the home could not be read, or the copy failed: served from the archive.
     Failed { stored: PathBuf, why: String },
 }
@@ -48,7 +56,9 @@ pub enum Room {
     /// beside a home on spinning disk): it is read where it is.
     NotFaster,
     Fits,
-    Short { available: u64 },
+    Short {
+        available: u64,
+    },
 }
 
 /// The complete hot copy of the stored GGUF `stored`, when every file of it is there at its size.
@@ -61,7 +71,10 @@ pub fn hot_copy(stored: &Path) -> Option<PathBuf> {
 /// [`Promotion::serving_path`]. Blocking (a whole model's bytes): call it off the async runtime.
 pub fn promote(stored: &Path) -> Promotion {
     let Some(root) = hot_root() else {
-        return Promotion::Failed { stored: stored.to_path_buf(), why: "the continuum home is unresolved".into() };
+        return Promotion::Failed {
+            stored: stored.to_path_buf(),
+            why: "the continuum home is unresolved".into(),
+        };
     };
     let promotion = promote_into(stored, &root, |need| room_on_home(stored, &root, need));
     report(&promotion);
@@ -77,22 +90,38 @@ pub fn promote_into(stored: &Path, root: &Path, room: impl FnOnce(u64) -> Room) 
     let need: u64 = files.iter().map(|file| size(file)).sum();
     match room(need) {
         Room::NotFaster => Promotion::AlreadyHot(stored.to_path_buf()),
-        Room::Short { available } => Promotion::NoRoom { stored: stored.to_path_buf(), need, available },
+        Room::Short { available } => Promotion::NoRoom {
+            stored: stored.to_path_buf(),
+            need,
+            available,
+        },
         Room::Fits => {
             let began = Instant::now();
             match copy_up(&files, &hot_dir(stored, root)) {
                 Ok(()) => match complete_copy(stored, root) {
-                    Some(path) => Promotion::Promoted { path, bytes: need, millis: began.elapsed().as_millis() },
-                    None => Promotion::Failed { stored: stored.to_path_buf(), why: "the copy did not verify by size".into() },
+                    Some(path) => Promotion::Promoted {
+                        path,
+                        bytes: need,
+                        millis: began.elapsed().as_millis(),
+                    },
+                    None => Promotion::Failed {
+                        stored: stored.to_path_buf(),
+                        why: "the copy did not verify by size".into(),
+                    },
                 },
-                Err(error) => Promotion::Failed { stored: stored.to_path_buf(), why: error.to_string() },
+                Err(error) => Promotion::Failed {
+                    stored: stored.to_path_buf(),
+                    why: error.to_string(),
+                },
             }
         }
     }
 }
 
 fn hot_root() -> Option<PathBuf> {
-    crate::paths::continuum_home().ok().map(|home| home.join("models").join("hot"))
+    crate::paths::continuum_home()
+        .ok()
+        .map(|home| home.join("models").join("hot"))
 }
 
 /// The room on the home's drive for `need` bytes, read from the drives the OS reports now.
@@ -110,16 +139,25 @@ fn room_on_home(stored: &Path, root: &Path, need: u64) -> Room {
 /// Whether to copy `need` bytes from `stored`'s drive up to `home`'s: only when the home's drive is
 /// faster by what the OS reports (flash over spinning; an unreported kind never wins), and only while
 /// the copy leaves it out of disk pressure (the monitor's own thresholds).
-fn room(home: &crate::system_resources::drives::DriveInfo, stored: &crate::system_resources::drives::DriveInfo, need: u64) -> Room {
+fn room(
+    home: &crate::system_resources::drives::DriveInfo,
+    stored: &crate::system_resources::drives::DriveInfo,
+    need: u64,
+) -> Room {
     use crate::system_resources::disk_pressure::DiskPressureLevel;
     if home.mount == stored.mount || home.kind <= stored.kind {
         return Room::NotFaster;
     }
-    let used_after = home.total_bytes.saturating_sub(home.available_bytes).saturating_add(need);
+    let used_after = home
+        .total_bytes
+        .saturating_sub(home.available_bytes)
+        .saturating_add(need);
     let ratio = used_after as f64 / home.total_bytes.max(1) as f64;
     match DiskPressureLevel::from_pressure(ratio) {
         DiskPressureLevel::Normal => Room::Fits,
-        _ => Room::Short { available: home.available_bytes },
+        _ => Room::Short {
+            available: home.available_bytes,
+        },
     }
 }
 
@@ -127,10 +165,18 @@ fn room(home: &crate::system_resources::drives::DriveInfo, stored: &crate::syste
 fn files_of(stored: &Path) -> Vec<PathBuf> {
     let mut files = super::shard_set(stored);
     if let Some(dir) = stored.parent() {
-        let sidecars = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default(); // unwrap_or_default: a non-utf8 name is not a sidecar
-            path.is_file() && (!name.ends_with(".gguf") || name.starts_with("mmproj"))
-        });
+        let sidecars = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default(); // unwrap_or_default: a non-utf8 name is not a sidecar
+                path.is_file() && (!name.ends_with(".gguf") || name.starts_with("mmproj"))
+            });
         files.extend(sidecars);
     }
     files.sort();
@@ -145,7 +191,10 @@ fn hot_dir(stored: &Path, root: &Path) -> PathBuf {
     let parent = stored.parent().unwrap_or(stored); // unwrap_or: a bare file name is its own directory key
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     parent.hash(&mut hasher);
-    let name = parent.file_name().and_then(|n| n.to_str()).unwrap_or("model"); // unwrap_or: a non-utf8 directory still gets a hashed name
+    let name = parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("model"); // unwrap_or: a non-utf8 directory still gets a hashed name
     root.join(format!("{name}-{:016x}", hasher.finish()))
 }
 
@@ -182,13 +231,29 @@ fn size(path: &Path) -> u64 {
 
 fn report(promotion: &Promotion) {
     match promotion {
-        Promotion::AlreadyHot(path) => continuum_base::probe!(class = "models.hot.resident", path = %path.display(), "the served model is read from the fast drive"),
-        Promotion::Promoted { path, bytes, millis } => continuum_base::probe!(class = "models.hot.promoted", path = %path.display(), bytes = *bytes, millis = *millis as u64,
-            "the served model was copied up from the archive drive to the fast drive"),
-        Promotion::NoRoom { stored, need, available } => continuum_base::probe!(class = "models.hot.no_room", stored = %stored.display(), need = *need, available = *available,
-            "the served model stays on its archive drive: the fast drive has no room without disk pressure; it loads and relaunches at that drive's speed"),
-        Promotion::Failed { stored, why } => continuum_base::probe!(class = "models.hot.failed", stored = %stored.display(), why = %why,
-            "the served model could not be copied up and is read from its archive drive"),
+        Promotion::AlreadyHot(path) => {
+            continuum_base::probe!(class = "models.hot.resident", path = %path.display(), "the served model is read from the fast drive")
+        }
+        Promotion::Promoted {
+            path,
+            bytes,
+            millis,
+        } => {
+            continuum_base::probe!(class = "models.hot.promoted", path = %path.display(), bytes = *bytes, millis = *millis as u64,
+            "the served model was copied up from the archive drive to the fast drive")
+        }
+        Promotion::NoRoom {
+            stored,
+            need,
+            available,
+        } => {
+            continuum_base::probe!(class = "models.hot.no_room", stored = %stored.display(), need = *need, available = *available,
+            "the served model stays on its archive drive: the fast drive has no room without disk pressure; it loads and relaunches at that drive's speed")
+        }
+        Promotion::Failed { stored, why } => {
+            continuum_base::probe!(class = "models.hot.failed", stored = %stored.display(), why = %why,
+            "the served model could not be copied up and is read from its archive drive")
+        }
     }
 }
 
@@ -198,7 +263,13 @@ mod tests {
 
     fn model(dir: &Path) -> PathBuf {
         std::fs::create_dir_all(dir).expect("test dir");
-        for (name, body) in [("m-00001-of-00002.gguf", "aaaa"), ("m-00002-of-00002.gguf", "bb"), ("chat_template.jinja", "t"), ("mmproj-f16.gguf", "p"), ("other-q8.gguf", "zzzzzzzz")] {
+        for (name, body) in [
+            ("m-00001-of-00002.gguf", "aaaa"),
+            ("m-00002-of-00002.gguf", "bb"),
+            ("chat_template.jinja", "t"),
+            ("mmproj-f16.gguf", "p"),
+            ("other-q8.gguf", "zzzzzzzz"),
+        ] {
             std::fs::write(dir.join(name), body).expect("test file");
         }
         dir.join("m-00001-of-00002.gguf")
@@ -215,22 +286,53 @@ mod tests {
         let root = tmp.path().join("hot");
 
         let short = promote_into(&stored, &root, |_| Room::Short { available: 3 });
-        assert_eq!(short, Promotion::NoRoom { stored: stored.clone(), need: 8, available: 3 }, "shards 6 + template 1 + projector 1");
+        assert_eq!(
+            short,
+            Promotion::NoRoom {
+                stored: stored.clone(),
+                need: 8,
+                available: 3
+            },
+            "shards 6 + template 1 + projector 1"
+        );
         assert_eq!(short.serving_path(), stored);
 
-        let Promotion::Promoted { path, bytes, .. } = promote_into(&stored, &root, |_| Room::Fits) else { panic!("test: it fits") };
+        let Promotion::Promoted { path, bytes, .. } = promote_into(&stored, &root, |_| Room::Fits)
+        else {
+            panic!("test: it fits")
+        };
         assert_eq!(bytes, 8);
         let dir = path.parent().expect("a copy has a directory");
-        for name in ["m-00001-of-00002.gguf", "m-00002-of-00002.gguf", "chat_template.jinja", "mmproj-f16.gguf"] {
+        for name in [
+            "m-00001-of-00002.gguf",
+            "m-00002-of-00002.gguf",
+            "chat_template.jinja",
+            "mmproj-f16.gguf",
+        ] {
             assert!(dir.join(name).is_file(), "{name} copied up");
         }
-        assert!(!dir.join("other-q8.gguf").exists(), "another quantization in the folder is not this model");
+        assert!(
+            !dir.join("other-q8.gguf").exists(),
+            "another quantization in the folder is not this model"
+        );
         assert_eq!(complete_copy(&stored, &root), Some(path.clone()));
-        assert_eq!(promote_into(&stored, &root, |_| panic!("test: a hot copy asks for no room")), Promotion::AlreadyHot(path.clone()));
+        assert_eq!(
+            promote_into(&stored, &root, |_| panic!(
+                "test: a hot copy asks for no room"
+            )),
+            Promotion::AlreadyHot(path.clone())
+        );
 
         std::fs::write(dir.join("m-00002-of-00002.gguf"), "b").expect("truncate");
-        assert_eq!(complete_copy(&stored, &root), None, "a copy that does not match by size is not complete");
-        assert_eq!(promote_into(&stored, &root, |_| Room::NotFaster), Promotion::AlreadyHot(stored.clone()));
+        assert_eq!(
+            complete_copy(&stored, &root),
+            None,
+            "a copy that does not match by size is not complete"
+        );
+        assert_eq!(
+            promote_into(&stored, &root, |_| Room::NotFaster),
+            Promotion::AlreadyHot(stored.clone())
+        );
     }
 
     // what this catches: a placement decided by location instead of by the drives (Cormac's review of
@@ -239,13 +341,39 @@ mod tests {
     #[test]
     fn a_model_moves_up_only_onto_a_faster_drive_with_room() {
         use crate::system_resources::drives::{DriveInfo, DriveKind, DriveRole};
-        let drive = |mount: &str, kind, total: u64, available: u64| DriveInfo { mount: mount.into(), total_bytes: total, available_bytes: available, role: DriveRole::System, kind };
+        let drive = |mount: &str, kind, total: u64, available: u64| DriveInfo {
+            mount: mount.into(),
+            total_bytes: total,
+            available_bytes: available,
+            role: DriveRole::System,
+            kind,
+        };
         let c = drive("C:\\", DriveKind::Flash, 1_000, 900);
         let d = drive("D:\\", DriveKind::Spinning, 16_000, 8_000);
-        assert_eq!(room(&c, &d, 100), Room::Fits, "the 5090: a model on the HDD moves to the NVMe");
-        assert_eq!(room(&d, &c, 100), Room::NotFaster, "a home on the slow disk never pulls a model off flash");
-        assert_eq!(room(&c, &c, 100), Room::NotFaster, "already on the home's drive");
-        assert_eq!(room(&drive("/", DriveKind::Unknown, 1_000, 900), &d, 100), Room::NotFaster, "an unreported kind is not faster");
-        assert_eq!(room(&c, &d, 750), Room::Short { available: 900 }, "85% used after the copy is pressure");
+        assert_eq!(
+            room(&c, &d, 100),
+            Room::Fits,
+            "the 5090: a model on the HDD moves to the NVMe"
+        );
+        assert_eq!(
+            room(&d, &c, 100),
+            Room::NotFaster,
+            "a home on the slow disk never pulls a model off flash"
+        );
+        assert_eq!(
+            room(&c, &c, 100),
+            Room::NotFaster,
+            "already on the home's drive"
+        );
+        assert_eq!(
+            room(&drive("/", DriveKind::Unknown, 1_000, 900), &d, 100),
+            Room::NotFaster,
+            "an unreported kind is not faster"
+        );
+        assert_eq!(
+            room(&c, &d, 750),
+            Room::Short { available: 900 },
+            "85% used after the copy is pressure"
+        );
     }
 }

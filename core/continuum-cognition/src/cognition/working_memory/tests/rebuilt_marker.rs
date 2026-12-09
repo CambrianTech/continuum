@@ -28,42 +28,91 @@ fn authored_continuity_survives_checkpoint_without_breaking_rollback_or_root_bou
     wm.record_action_statement("unrooted decision", room);
     wm.record_settlement("another room finished", Some(Uuid::new_v4()));
     wm.record_settlement("unknown room finished", None);
-    assert_eq!(wm.action_statement(room).as_deref(), Some("unrooted decision"));
+    assert_eq!(
+        wm.action_statement(room).as_deref(),
+        Some("unrooted decision")
+    );
     wm.set_scope(Some("task-a".into()));
-    assert_eq!(wm.action_statement(room), None, "a newly inferred root cannot inherit unscoped authorship");
+    assert_eq!(
+        wm.action_statement(room),
+        None,
+        "a newly inferred root cannot inherit unscoped authorship"
+    );
     wm.record_action_statement("task-a decision", room);
     wm.record_settlement("another room in task-a finished", Some(Uuid::new_v4()));
-    assert_eq!(wm.action_statement(room).as_deref(), Some("task-a decision"));
+    assert_eq!(
+        wm.action_statement(room).as_deref(),
+        Some("task-a decision")
+    );
     wm.record_receipt("read the declaration");
     wm.set_scope(Some("task-b".into()));
     wm.record_action_statement("task-b decision", room);
     wm.record_settlement("task-b finished", Some(room));
     assert_eq!(wm.action_statement(room), None);
     wm.set_scope(None);
-    assert_eq!(wm.action_statement(room).as_deref(), Some("unrooted decision"));
+    assert_eq!(
+        wm.action_statement(room).as_deref(),
+        Some("unrooted decision")
+    );
     wm.record_settlement("conversation finished", Some(room));
     wm.set_scope(Some("task-a".into()));
-    assert_eq!(wm.action_statement(room).as_deref(), Some("task-a decision"), "other roots and unscoped settlement cannot close task-a");
+    assert_eq!(
+        wm.action_statement(room).as_deref(),
+        Some("task-a decision"),
+        "other roots and unscoped settlement cannot close task-a"
+    );
 
     let before = wm.recent_entries();
     let json = serde_json::to_vec(&wm.snapshot()).expect("checkpoint wire");
-    let legacy: LegacySnapshot = serde_json::from_slice(&json).expect("rollback reader keeps prior entries");
-    assert!(legacy.entries.iter().any(|e| matches!(e.kind, LegacyKind::Fact) && e.text == "prior fact"));
-    assert!(legacy.entries.iter().any(|e| matches!(e.kind, LegacyKind::Receipt { n: 1 })));
-    assert!(legacy.entries.iter().all(|e| !e.text.contains("decision")), "older renderers cannot relabel authored text as private thought");
+    let legacy: LegacySnapshot =
+        serde_json::from_slice(&json).expect("rollback reader keeps prior entries");
+    assert!(legacy
+        .entries
+        .iter()
+        .any(|e| matches!(e.kind, LegacyKind::Fact) && e.text == "prior fact"));
+    assert!(legacy
+        .entries
+        .iter()
+        .any(|e| matches!(e.kind, LegacyKind::Receipt { n: 1 })));
+    assert!(
+        legacy.entries.iter().all(|e| !e.text.contains("decision")),
+        "older renderers cannot relabel authored text as private thought"
+    );
 
     let restored = WorkingMemory::new(16);
     restored.restore(serde_json::from_slice(&json).expect("current reader"));
-    assert_eq!(restored.action_statement(room), None, "restore does not guess the current root");
+    assert_eq!(
+        restored.action_statement(room),
+        None,
+        "restore does not guess the current root"
+    );
     restored.set_scope(Some("task-a".into()));
-    assert_eq!(restored.action_statement(room).as_deref(), Some("task-a decision"));
-    assert_eq!(restored.recent_entries().iter().map(|e| (&e.kind, &e.text)).collect::<Vec<_>>(), before.iter().map(|e| (&e.kind, &e.text)).collect::<Vec<_>>(), "authored entries retain their ring position");
+    assert_eq!(
+        restored.action_statement(room).as_deref(),
+        Some("task-a decision")
+    );
+    assert_eq!(
+        restored
+            .recent_entries()
+            .iter()
+            .map(|e| (&e.kind, &e.text))
+            .collect::<Vec<_>>(),
+        before
+            .iter()
+            .map(|e| (&e.kind, &e.text))
+            .collect::<Vec<_>>(),
+        "authored entries retain their ring position"
+    );
     restored.record_settlement("task-a finished", Some(room));
     assert_eq!(restored.action_statement(room), None);
     let settled = WorkingMemory::new(16);
     settled.restore(restored.snapshot());
     settled.set_scope(Some("task-a".into()));
-    assert_eq!(settled.action_statement(room), None, "settled authorship cannot resurrect on restore");
+    assert_eq!(
+        settled.action_statement(room),
+        None,
+        "settled authorship cannot resurrect on restore"
+    );
 }
 
 fn snap_from(wm: &WorkingMemory, build: &str) -> VolatileSnapshot {
@@ -143,16 +192,40 @@ fn the_wake_notices_last_two_turns_and_never_ride_a_checkpoint() {
     // Only the receipt came back as memory; the old notices were dropped.
     let lines = fresh.recent();
     assert!(lines.iter().any(|l| l.contains("code/read")), "{lines:?}");
-    assert!(!lines.iter().any(|l| l.contains("[resumed]") || l.contains("[rebuilt]")), "{lines:?}");
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.contains("[resumed]") || l.contains("[rebuilt]")),
+        "{lines:?}"
+    );
     // The NEW notices are pins: present at the wake, gone after two work turns.
     let pinned = fresh.pinned_facts();
-    assert!(pinned.iter().any(|l| l.starts_with("[resumed]")), "{pinned:?}");
-    assert!(pinned.iter().any(|l| l.starts_with("[rebuilt]")), "{pinned:?}");
+    assert!(
+        pinned.iter().any(|l| l.starts_with("[resumed]")),
+        "{pinned:?}"
+    );
+    assert!(
+        pinned.iter().any(|l| l.starts_with("[rebuilt]")),
+        "{pinned:?}"
+    );
     fresh.end_of_work_turn();
-    assert!(fresh.pinned_facts().iter().any(|l| l.starts_with("[resumed]")), "the next turn still reads it");
+    assert!(
+        fresh
+            .pinned_facts()
+            .iter()
+            .any(|l| l.starts_with("[resumed]")),
+        "the next turn still reads it"
+    );
     fresh.end_of_work_turn();
-    assert!(fresh.pinned_facts().is_empty(), "{:?}", fresh.pinned_facts());
+    assert!(
+        fresh.pinned_facts().is_empty(),
+        "{:?}",
+        fresh.pinned_facts()
+    );
     // And a checkpoint taken from the restored mind never carries them.
     let again = fresh.snapshot();
-    assert!(!again.entries.iter().any(|w| w.text.starts_with("[resumed]") || w.text.starts_with("[rebuilt]")));
+    assert!(!again
+        .entries
+        .iter()
+        .any(|w| w.text.starts_with("[resumed]") || w.text.starts_with("[rebuilt]")));
 }

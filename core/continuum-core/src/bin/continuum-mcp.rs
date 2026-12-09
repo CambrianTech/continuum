@@ -33,10 +33,10 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+use continuum_client::core_ipc::CoreIpcTransport;
 use continuum_client::Connection;
 use continuum_core::modules::mcp_protocol::McpServer;
 use continuum_core::modules::mcp_transport::{ConnectionDispatch, StdioRunner};
-use continuum_client::core_ipc::CoreIpcTransport;
 
 const SERVER_NAME: &str = "continuum-mcp";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");

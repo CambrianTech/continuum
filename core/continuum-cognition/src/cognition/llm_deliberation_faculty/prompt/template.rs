@@ -10,7 +10,9 @@
 //! keeps; it claims no exact count and no exact token prefix: the engine's exact quote of the
 //! finalized body stays the authority for dispatch (`lane_send::PromptQuote`).
 
-use continuum_engine::inference::llama_server::{MessageKind, MessageShape, TemplateMeasurement, TemplateSample};
+use continuum_engine::inference::llama_server::{
+    MessageKind, MessageShape, TemplateMeasurement, TemplateSample,
+};
 
 use super::*;
 
@@ -27,7 +29,10 @@ impl Observed {
         let beyond: Vec<i64> = beyond.collect();
         let high = *beyond.iter().max()?;
         let low = *beyond.iter().min()?;
-        Some(Self { high: u32::try_from(high.max(0)).ok()?, low })
+        Some(Self {
+            high: u32::try_from(high.max(0)).ok()?,
+            low,
+        })
     }
 }
 
@@ -57,7 +62,9 @@ impl TemplateEstimate {
     /// The estimate from the engine's observations; `Unmeasured` when any kind is missing (a
     /// partial measurement is none).
     pub(in super::super) fn from_measurement(measured: &TemplateMeasurement) -> Self {
-        let TemplateMeasurement::Measured(samples) = measured else { return Self::Unmeasured };
+        let TemplateMeasurement::Measured(samples) = measured else {
+            return Self::Unmeasured;
+        };
         Self::from_samples(samples).map_or(Self::Unmeasured, Self::Measured) // map_or: a kind never observed is the unmeasured state
     }
 
@@ -65,12 +72,24 @@ impl TemplateEstimate {
         // What each observation added beyond her estimate of it, per call or result it carries.
         let beyond = |sample: &TemplateSample| -> (MessageShape, i64) {
             let shape = MessageShape::of(&sample.message);
-            let extra = i64::from(sample.added) - LlmDeliberationFaculty::message_cost(&sample.message) as i64;
+            let extra = i64::from(sample.added)
+                - LlmDeliberationFaculty::message_cost(&sample.message) as i64;
             (shape, extra / i64::from(shape.units.max(1)))
         };
         let observed: Vec<(MessageShape, i64)> = samples.iter().map(beyond).collect();
-        let kind = |kind: MessageKind| Observed::of(observed.iter().filter(|(shape, _)| shape.kind == kind).map(|(_, extra)| *extra));
-        let calls: Vec<(i64, i64)> = observed.iter().filter(|(shape, _)| shape.kind == MessageKind::ToolCall).map(|(shape, extra)| (i64::from(shape.parameters), *extra)).collect();
+        let kind = |kind: MessageKind| {
+            Observed::of(
+                observed
+                    .iter()
+                    .filter(|(shape, _)| shape.kind == kind)
+                    .map(|(_, extra)| *extra),
+            )
+        };
+        let calls: Vec<(i64, i64)> = observed
+            .iter()
+            .filter(|(shape, _)| shape.kind == MessageKind::ToolCall)
+            .map(|(shape, extra)| (i64::from(shape.parameters), *extra))
+            .collect();
         let (call, per_parameter) = call_line(&calls)?;
         Some(KindEstimates {
             system: kind(MessageKind::System)?,
@@ -89,7 +108,9 @@ impl TemplateEstimate {
 
     /// What the template adds around a message of `shape` beyond her estimate of it.
     pub(in super::super) fn around_shape(self, shape: MessageShape) -> Option<usize> {
-        let Self::Measured(kinds) = self else { return None };
+        let Self::Measured(kinds) = self else {
+            return None;
+        };
         let each = match shape.kind {
             MessageKind::System => kinds.system.high,
             MessageKind::User => kinds.user.high,
@@ -109,7 +130,11 @@ fn call_line(calls: &[(i64, i64)]) -> Option<(Observed, u32)> {
     for (i, &(pa, oa)) in calls.iter().enumerate() {
         for &(pb, ob) in &calls[i + 1..] {
             if pa != pb {
-                let (dp, dob) = if pb > pa { (pb - pa, ob - oa) } else { (pa - pb, oa - ob) };
+                let (dp, dob) = if pb > pa {
+                    (pb - pa, ob - oa)
+                } else {
+                    (pa - pb, oa - ob)
+                };
                 slopes.push((dob + dp - 1).div_euclid(dp).max(0));
             }
         }
@@ -119,7 +144,10 @@ fn call_line(calls: &[(i64, i64)]) -> Option<(Observed, u32)> {
         let base = calls.iter().map(|&(p, o)| o - slope * p).max()?;
         Some(calls.iter().map(|&(p, o)| base + slope * p - o).sum())
     };
-    let (_, slope) = slopes.into_iter().filter_map(|slope| Some((overcharge(slope)?, slope))).min()?;
+    let (_, slope) = slopes
+        .into_iter()
+        .filter_map(|slope| Some((overcharge(slope)?, slope)))
+        .min()?;
     let base = Observed::of(calls.iter().map(|&(p, o)| o - slope * p))?;
     Some((base, u32::try_from(slope).ok()?))
 }
@@ -129,10 +157,18 @@ fn call_line(calls: &[(i64, i64)]) -> Option<(Observed, u32)> {
 /// `/apply-template` and `/tokenize` (read-only HTTP-thread calls, no slot, no decode).
 #[cfg(test)]
 pub(in super::super) fn recorded_qwen36() -> TemplateMeasurement {
-    const ADDED: [u32; 24] = [6, 12, 10, 7, 11, 6, 12, 10, 7, 11, 6, 12, 10, 7, 11, 10, 16, 14, 11, 15, 17, 31, 43, 57];
+    const ADDED: [u32; 24] = [
+        6, 12, 10, 7, 11, 6, 12, 10, 7, 11, 6, 12, 10, 7, 11, 10, 16, 14, 11, 15, 17, 31, 43, 57,
+    ];
     let probes = continuum_engine::inference::llama_server::probe_messages();
     assert_eq!(probes.len(), ADDED.len(), "the fixture records every probe");
-    TemplateMeasurement::Measured(probes.into_iter().zip(ADDED).map(|(message, added)| TemplateSample { message, added }).collect())
+    TemplateMeasurement::Measured(
+        probes
+            .into_iter()
+            .zip(ADDED)
+            .map(|(message, added)| TemplateSample { message, added })
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -147,18 +183,40 @@ mod tests {
     // estimated at or above the 92 its messages hold. The spread each kind pays is stated.
     #[test]
     fn the_allocation_estimate_errs_high_on_the_recorded_engine() {
-        let TemplateMeasurement::Measured(samples) = recorded_qwen36() else { unreachable!("the fixture is measured") };
+        let TemplateMeasurement::Measured(samples) = recorded_qwen36() else {
+            unreachable!("the fixture is measured")
+        };
         let estimate = TemplateEstimate::from_measurement(&recorded_qwen36());
-        let TemplateEstimate::Measured(kinds) = estimate else { panic!("every kind observed") };
+        let TemplateEstimate::Measured(kinds) = estimate else {
+            panic!("every kind observed")
+        };
         for sample in samples.iter() {
-            let priced = LlmDeliberationFaculty::message_cost(&sample.message) + estimate.around(&sample.message).expect("measured");
-            assert!(priced >= sample.added as usize, "{:?} estimated {priced} under the engine's {}", sample.message, sample.added);
+            let priced = LlmDeliberationFaculty::message_cost(&sample.message)
+                + estimate.around(&sample.message).expect("measured");
+            assert!(
+                priced >= sample.added as usize,
+                "{:?} estimated {priced} under the engine's {}",
+                sample.message,
+                sample.added
+            );
         }
-        assert_eq!((kinds.user.high, kinds.user.low), (9, 1), "plain turns: highest 9 beyond her estimate, spread 8");
-        assert_eq!((kinds.result.high, kinds.result.low), (13, 5), "native results: highest 13, spread 8");
+        assert_eq!(
+            (kinds.user.high, kinds.user.low),
+            (9, 1),
+            "plain turns: highest 9 beyond her estimate, spread 8"
+        );
+        assert_eq!(
+            (kinds.result.high, kinds.result.low),
+            (13, 5),
+            "native results: highest 13, spread 8"
+        );
         let call = |name: &str, input: serde_json::Value| ChatMessage {
             role: "assistant".into(),
-            content: MessageContent::Parts(vec![ContentPart::ToolUse { id: "c1".into(), name: name.into(), input }]),
+            content: MessageContent::Parts(vec![ContentPart::ToolUse {
+                id: "c1".into(),
+                name: name.into(),
+                input,
+            }]),
             name: None,
         };
         let conversation = [
@@ -169,9 +227,23 @@ mod tests {
             ChatMessage::text("assistant", "It prints hi."),
             ChatMessage::text("user", "了解しました。次は？"),
         ];
-        let estimated: usize = conversation.iter().map(|m| LlmDeliberationFaculty::message_cost(m) + estimate.around(m).expect("measured")).sum();
+        let estimated: usize = conversation
+            .iter()
+            .map(|m| {
+                LlmDeliberationFaculty::message_cost(m) + estimate.around(m).expect("measured")
+            })
+            .sum();
         let (counted, suffix) = (97, 5);
-        assert!(estimated >= counted - suffix, "the conversation estimated at {estimated}, under the engine's {}", counted - suffix);
-        assert_eq!(TemplateEstimate::from_measurement(&TemplateMeasurement::Unmeasured).around(&conversation[1]), None, "unmeasured is a type, never a size");
+        assert!(
+            estimated >= counted - suffix,
+            "the conversation estimated at {estimated}, under the engine's {}",
+            counted - suffix
+        );
+        assert_eq!(
+            TemplateEstimate::from_measurement(&TemplateMeasurement::Unmeasured)
+                .around(&conversation[1]),
+            None,
+            "unmeasured is a type, never a size"
+        );
     }
 }

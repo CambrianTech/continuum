@@ -335,9 +335,9 @@ fn settle_step_to_json(
 mod tests {
     use super::*;
     use crate::cognition::act_observe::SettleStep;
+    use crate::cognition::conversation::types::{InboxMessage, Modality, SenderType};
     use crate::cognition::workspace::TurnMetrics;
     use crate::persona::PersonaCognition;
-    use crate::cognition::conversation::types::{InboxMessage, Modality, SenderType};
     use crate::sdk_codegen::{AccessLevel, ActionCommand, Ctx};
 
     // Build a TurnExecute command over a fresh CognitionState carrying one live persona

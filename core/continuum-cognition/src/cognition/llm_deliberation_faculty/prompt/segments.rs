@@ -8,15 +8,18 @@ use super::*;
 /// `[pattern]`, `[now …]`, `Full result of …`, `⚙`) are `grounding`.
 /// Consecutive same-label messages merge into one run, so the map stays a
 /// handful of entries however long the thread.
-pub(in super::super) fn segment_map(system: &str, messages: &[ChatMessage]) -> Vec<(&'static str, u32)> {
+pub(in super::super) fn segment_map(
+    system: &str,
+    messages: &[ChatMessage],
+) -> Vec<(&'static str, u32)> {
     let mut runs: Vec<(&'static str, u32)> = Vec::with_capacity(8);
     let mut cum = estimate_guard_tokens(system);
     runs.push(("system", cum as u32));
     for m in messages {
         let body = m.content_text();
         // Occurrence-time framing belongs to speech history, not grounding.
-        let dated_history = body.starts_with("[occurred ")
-            || body.starts_with("[occurrence time unknown] ");
+        let dated_history =
+            body.starts_with("[occurred ") || body.starts_with("[occurrence time unknown] ");
         let label = if !dated_history
             && (body.starts_with('[')
                 || body.starts_with("Full result of")
@@ -40,7 +43,11 @@ pub(in super::super) fn segment_map(system: &str, messages: &[ChatMessage]) -> V
 
 impl LlmDeliberationFaculty {
     /// Name the segment of `view` the server's reused prefix ended in, and record her turn's shape.
-    pub(in super::super) fn attribute_segments(&self, view: &DeliberationPromptView, resp: &TextGenerationResponse) {
+    pub(in super::super) fn attribute_segments(
+        &self,
+        view: &DeliberationPromptView,
+        resp: &TextGenerationResponse,
+    ) {
         // SEGMENT ATTRIBUTION (the rent ledger, compression-ladder rung 2):
         // the server's reused-prefix length lands somewhere in the prompt's
         // segment map — the run containing that frontier NAMES what broke

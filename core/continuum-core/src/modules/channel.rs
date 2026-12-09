@@ -13,9 +13,9 @@
 //! self-task generation, a lifecycle concern, not a command.
 
 use crate::cognition::conversation::channel_items::TaskQueueItem;
+use crate::cognition::conversation::types::PersonaState;
 use crate::persona::self_task_generator::SelfTaskGenerator;
 use crate::persona::{ChannelRegistry, PersonaCognition};
-use crate::cognition::conversation::types::PersonaState;
 use crate::runtime::{
     CommandResult, LateBound, ModuleConfig, ModuleContext, ModulePriority, ServiceModule,
 };

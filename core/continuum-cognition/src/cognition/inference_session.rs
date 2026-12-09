@@ -133,7 +133,10 @@ mod tests {
         assert_eq!(first.id, again.id, "a live lease is reused across turns");
         assert_eq!(again.model, "m", "reuse keeps the bound model");
         assert_eq!(reg.persona_session(aiko).map(|s| s.id), Some(first.id));
-        assert!(reg.persona_session(aris).is_none(), "no lease until ensured");
+        assert!(
+            reg.persona_session(aris).is_none(),
+            "no lease until ensured"
+        );
         assert_ne!(reg.ensure_for_persona(aris, "m".into()).id, first.id);
     }
 }

@@ -35,9 +35,9 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 use crate::cognition::persona_workspace;
-use continuum_base::token_estimate::estimate_prompt_tokens;
 use crate::cognition::workspace::{Contribution, FacultyId, Workspace};
 use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
+use continuum_base::token_estimate::estimate_prompt_tokens;
 
 /// Where the live cycle writes its per-persona workspace traces (mirror of
 /// `persona_workspace`'s capture wiring). The replay reads the SAME files.
@@ -377,7 +377,11 @@ impl ActionCommand for CognitionReplay {
         p: CognitionReplayParams,
     ) -> Result<CognitionReplayResult, CommandError> {
         let persona_uuid = Uuid::parse_str(p.persona_id.as_str()).map_err(|_| {
-            CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::not_an_id("persona_id", p.persona_id.as_str(), "persona"))
+            CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::not_an_id(
+                "persona_id",
+                p.persona_id.as_str(),
+                "persona",
+            ))
         })?;
 
         let mut burst = resolve_burst(&p, &persona_uuid)?;
@@ -407,9 +411,21 @@ impl ActionCommand for CognitionReplay {
         if replay_hands.is_some() {
             let live_root = match persona_workspace::acting_root_of(persona_uuid) {
                 Some(root) => root,
-                None => crate::code::citizen_layer::ensure_citizen_layer(&persona_uuid.to_string(), &crate::code::git_actor::GitActor::citizen(persona_uuid, None)).await?,
+                None => {
+                    crate::code::citizen_layer::ensure_citizen_layer(
+                        &persona_uuid.to_string(),
+                        &crate::code::git_actor::GitActor::citizen(persona_uuid, None),
+                    )
+                    .await?
+                }
             };
-            persona_workspace::root_acting_workspace(&cycle, &live_root.to_string_lossy(), &[], false).await?;
+            persona_workspace::root_acting_workspace(
+                &cycle,
+                &live_root.to_string_lossy(),
+                &[],
+                false,
+            )
+            .await?;
         }
         let isolation = cycle.isolate_for_eval();
 
@@ -568,15 +584,14 @@ mod tests {
         drop(workspace);
 
         let persona_text = persona.to_string();
-        for (relative, field, expected) in [
-            (
-                super::super::workspace_capture::FIXTURE_DIR,
-                "world_state",
-                request,
-            ),
-        ] {
+        for (relative, field, expected) in [(
+            super::super::workspace_capture::FIXTURE_DIR,
+            "world_state",
+            request,
+        )] {
             // Where the sinks wrote, through the one owner they write through (card 3c8b03ae).
-            let dir = crate::cognition::capture::fixture_dir(relative).expect("the test's native home resolves");
+            let dir = crate::cognition::capture::fixture_dir(relative)
+                .expect("the test's native home resolves");
             assert!(dir.starts_with(home.path()) && dir.join(format!("{persona}.jsonl")).is_file());
             let rows =
                 super::super::introspect_commands::tail_persona_jsonl(relative, &persona_text, 1)
@@ -609,10 +624,10 @@ mod tests {
     async fn captured_room_inputs_reach_the_replayed_request() {
         use crate::ai::heuristic_adapter::HeuristicInferenceAdapter;
         use crate::ai::types::TextGenerationRequest;
+        use crate::cognition::conversation::IncomingMessage;
         use crate::cognition::llm_deliberation_faculty::LlmDeliberationFaculty;
         use crate::cognition::workspace::{Faculty, WorkspaceCaptureSink, WorkspaceTrace};
         use crate::cognition::workspace_capture::JsonlWorkspaceCaptureSink;
-        use crate::cognition::conversation::IncomingMessage;
         use std::sync::{Arc, Mutex};
 
         let dir = tempfile::tempdir().unwrap();
@@ -686,7 +701,10 @@ mod tests {
         assert!(text.contains(task));
         // The captured context reaches her as the assembled-context message after her
         // view, never the system message, which is hers in every room (2026-10-23).
-        assert!(text.contains(receipt), "captured context must reach the replayed request");
+        assert!(
+            text.contains(receipt),
+            "captured context must reach the replayed request"
+        );
         assert!(
             requests[0]
                 .system_prompt

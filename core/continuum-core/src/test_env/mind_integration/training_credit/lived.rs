@@ -34,28 +34,47 @@ pub(super) async fn an_incomplete_capture_waits_and_a_late_one_transfers_once() 
         persona,
         name,
         Uuid::new_v4(),
-        vec![served_receipt("partial-seen", "model-a"), uncaptured("partial-lost", "model-a")],
+        vec![
+            served_receipt("partial-seen", "model-a"),
+            uncaptured("partial-lost", "model-a"),
+        ],
     )
     .await;
-    assert!(partial.lived.is_none(), "an incomplete capture stages no lived record");
+    assert!(
+        partial.lived.is_none(),
+        "an incomplete capture stages no lived record"
+    );
 
     // One call whose capture was unreadable while she staged, and lands after.
     let late = captured(persona, served_receipt("late", "model-a")).await;
-    let (_, delayed) = captures_unreadable(persona, stage_settlement_fixture(
-        executor.clone(),
+    let (_, delayed) = captures_unreadable(
         persona,
-        name,
-        Uuid::new_v4(),
-        vec![late.clone()],
-    ))
+        stage_settlement_fixture(
+            executor.clone(),
+            persona,
+            name,
+            Uuid::new_v4(),
+            vec![late.clone()],
+        ),
+    )
     .await;
-    assert!(delayed.lived.is_none(), "unreadable at staging, so staged without it");
+    assert!(
+        delayed.lived.is_none(),
+        "unreadable at staging, so staged without it"
+    );
 
     let refused = settlement_connection(executor.clone(), persona, never_submit(), None);
     let substrate = substrate_conn(&executor);
-    assert!(!settle_staged_row(&refused, &substrate, persona, name, &partial, true).await.unwrap()); // JUSTIFIED: test asserts the Ok arm
     assert!(
-        stored_credit_rows(&data, name).await.iter().any(|r| r.id == partial.id),
+        !settle_staged_row(&refused, &substrate, persona, name, &partial, true)
+            .await
+            .unwrap()
+    ); // JUSTIFIED: test asserts the Ok arm
+    assert!(
+        stored_credit_rows(&data, name)
+            .await
+            .iter()
+            .any(|r| r.id == partial.id),
         "the waiting row stays staged"
     );
 
@@ -68,31 +87,75 @@ pub(super) async fn an_incomplete_capture_waits_and_a_late_one_transfers_once() 
         let examples = params["examples"].as_array().cloned().unwrap_or_default(); // unwrap_or_default: a missing list fails the length check
         assert_eq!(examples.len(), 1, "one call, one example");
         let lived = &examples[0]["lived"];
-        assert_eq!(lived["capture"], json!(cursor), "read back from this receipt's own cursor");
-        assert_eq!(lived["request"], serde_json::to_value(&written.request).unwrap(), "her exact request"); // JUSTIFIED: test fixture
-        assert_eq!(lived["response"], serde_json::to_value(&written.response).unwrap(), "her exact response: reasoning, tool calls, text"); // JUSTIFIED: test fixture
+        assert_eq!(
+            lived["capture"],
+            json!(cursor),
+            "read back from this receipt's own cursor"
+        );
+        assert_eq!(
+            lived["request"],
+            serde_json::to_value(&written.request).unwrap(),
+            "her exact request"
+        ); // JUSTIFIED: test fixture
+        assert_eq!(
+            lived["response"],
+            serde_json::to_value(&written.response).unwrap(),
+            "her exact response: reasoning, tool calls, text"
+        ); // JUSTIFIED: test fixture
         assert_eq!(examples[0]["completion"], json!(written.response.text));
         Ok(json!({"success":true,"acceptance":{"submissionId":id,"replayed":false}}))
     });
     let conn = settlement_connection(executor.clone(), persona, submit, None);
     assert!(
-        settle_staged_row(&conn, &substrate, persona, name, &delayed, true).await.unwrap(), // JUSTIFIED: test asserts the Ok arm
+        settle_staged_row(&conn, &substrate, persona, name, &delayed, true)
+            .await
+            .unwrap(), // JUSTIFIED: test asserts the Ok arm
         "the late capture completes its row from the row's own cursor, and it transfers"
     );
 
     // Restart: a new runtime over the same store meets the transferred row with its copy shed.
     let reopened = data_runtime();
     let stored = stored_credit_rows(&conn_as(reopened.clone(), persona), name).await;
-    let transferred = stored.iter().find(|r| r.id == delayed.id).expect("the transferred row keeps its receipts"); // JUSTIFIED: test fixture
-    let waiting = stored.iter().find(|r| r.id == partial.id).expect("the waiting row is still staged"); // JUSTIFIED: test fixture
-    assert!(transferred.lived.is_none() && waiting.lived.is_none(), "neither holds a lived copy");
+    let transferred = stored
+        .iter()
+        .find(|r| r.id == delayed.id)
+        .expect("the transferred row keeps its receipts"); // JUSTIFIED: test fixture
+    let waiting = stored
+        .iter()
+        .find(|r| r.id == partial.id)
+        .expect("the waiting row is still staged"); // JUSTIFIED: test fixture
+    assert!(
+        transferred.lived.is_none() && waiting.lived.is_none(),
+        "neither holds a lived copy"
+    );
     let reopened_data = conn_as(reopened.clone(), persona);
-    assert!(reviewed::transfer_accepted(&reopened_data, name, transferred.id).await.unwrap()); // JUSTIFIED: test asserts the Ok arm
-    assert!(!reviewed::transfer_accepted(&reopened_data, name, waiting.id).await.unwrap()); // JUSTIFIED: test asserts the Ok arm
+    assert!(
+        reviewed::transfer_accepted(&reopened_data, name, transferred.id)
+            .await
+            .unwrap()
+    ); // JUSTIFIED: test asserts the Ok arm
+    assert!(
+        !reviewed::transfer_accepted(&reopened_data, name, waiting.id)
+            .await
+            .unwrap()
+    ); // JUSTIFIED: test asserts the Ok arm
     let replay = settlement_connection(reopened.clone(), persona, never_submit(), None);
     let reopened_substrate = substrate_conn(&reopened);
-    assert!(!settle_staged_row(&replay, &reopened_substrate, persona, name, transferred, true).await.unwrap()); // JUSTIFIED: test asserts the Ok arm
-    assert!(!settle_staged_row(&replay, &reopened_substrate, persona, name, waiting, true).await.unwrap()); // JUSTIFIED: test asserts the Ok arm
+    assert!(!settle_staged_row(
+        &replay,
+        &reopened_substrate,
+        persona,
+        name,
+        transferred,
+        true
+    )
+    .await
+    .unwrap()); // JUSTIFIED: test asserts the Ok arm
+    assert!(
+        !settle_staged_row(&replay, &reopened_substrate, persona, name, waiting, true)
+            .await
+            .unwrap()
+    ); // JUSTIFIED: test asserts the Ok arm
 }
 
 /// Her self-review of the fixture's submission, admitted, consumed on `conn`.
@@ -111,7 +174,10 @@ async fn consume_own_review(
     };
     let board = fx.project(vec![
         (fx.create(self_card, Some(fx.card_id)), fx.owner),
-        (ExactReview::claim(self_card, self_claim, fx.owner), fx.owner),
+        (
+            ExactReview::claim(self_card, self_claim, fx.owner),
+            fx.owner,
+        ),
         (WorkEvent::WorkSubmissionReviewed(own.clone()), fx.owner),
     ]);
     reviewed::consume_review_with_boundary(
@@ -139,13 +205,26 @@ pub(super) async fn a_reviewed_snapshot_without_its_lived_calls_is_ineligible_un
         // Its own home: dropped (with its guard) before the next fixture takes one.
         let (partial, _capture) = exact_review_staged(
             None,
-            |_| vec![served_receipt("reviewed-seen", "actual-model"), uncaptured("reviewed-lost", "actual-model")],
+            |_| {
+                vec![
+                    served_receipt("reviewed-seen", "actual-model"),
+                    uncaptured("reviewed-lost", "actual-model"),
+                ]
+            },
             false,
         )
         .await;
         assert!(partial.selected.lived.is_none());
-        let refused = settlement_connection(partial.executor.clone(), partial.persona, never_submit(), None);
-        assert_eq!(consume_own_review(&partial, &refused).await, State::IneligibleEvidence);
+        let refused = settlement_connection(
+            partial.executor.clone(),
+            partial.persona,
+            never_submit(),
+            None,
+        );
+        assert_eq!(
+            consume_own_review(&partial, &refused).await,
+            State::IneligibleEvidence
+        );
     }
 
     let (late, _capture) = exact_review_staged(
@@ -154,32 +233,60 @@ pub(super) async fn a_reviewed_snapshot_without_its_lived_calls_is_ineligible_un
         true,
     )
     .await;
-    assert!(late.selected.lived.is_none(), "unreadable at staging, so bound without it");
+    assert!(
+        late.selected.lived.is_none(),
+        "unreadable at staging, so bound without it"
+    );
     let submit = continuum_client::mock::MockTransport::new();
     script_settlement_reply(
         &submit,
         &late.selected,
-        Some(json!({"success":true,"acceptance":{"submissionId":late.selected.id,"replayed":false}})),
+        Some(
+            json!({"success":true,"acceptance":{"submissionId":late.selected.id,"replayed":false}}),
+        ),
     );
     let conn = settlement_connection(late.executor.clone(), late.persona, submit, None);
-    assert_eq!(consume_own_review(&late, &conn).await, State::Accepted, "the landed capture completes the snapshot's params");
+    assert_eq!(
+        consume_own_review(&late, &conn).await,
+        State::Accepted,
+        "the landed capture completes the snapshot's params"
+    );
     // Restart: a new runtime over the same store. The recovered calls fed only the params, so
     // the stored row still holds no lived copy; the review's acceptance marks it done, and
     // neither path dispatches it again.
     let reopened = data_runtime();
     let reopened_data = conn_as(reopened.clone(), late.persona);
     let stored = stored_credit_rows(&reopened_data, late.name).await;
-    let row = stored.iter().find(|r| r.id == late.selected.id).expect("the reviewed row is stored"); // JUSTIFIED: test fixture
+    let row = stored
+        .iter()
+        .find(|r| r.id == late.selected.id)
+        .expect("the reviewed row is stored"); // JUSTIFIED: test fixture
     assert!(row.lived.is_none(), "the stored row was never rewritten");
     // The review path's own acceptance, keyed by the submission (not the row's settle record).
     assert_eq!(
-        reviewed::credit_status(&reopened_data, late.name, late.selection.submission_id).await.unwrap().state, // JUSTIFIED: test asserts the Ok arm
+        reviewed::credit_status(&reopened_data, late.name, late.selection.submission_id)
+            .await
+            .unwrap()
+            .state, // JUSTIFIED: test asserts the Ok arm
         State::Accepted
     );
     let replay = settlement_connection(reopened.clone(), late.persona, never_submit(), None);
-    assert_eq!(consume_own_review(&late, &replay).await, State::Accepted, "and it transfers once");
+    assert_eq!(
+        consume_own_review(&late, &replay).await,
+        State::Accepted,
+        "and it transfers once"
+    );
     assert!(
-        !settle_staged_row(&replay, &substrate_conn(&reopened), late.persona, late.name, row, true).await.unwrap(), // JUSTIFIED: test asserts the Ok arm
+        !settle_staged_row(
+            &replay,
+            &substrate_conn(&reopened),
+            late.persona,
+            late.name,
+            row,
+            true
+        )
+        .await
+        .unwrap(), // JUSTIFIED: test asserts the Ok arm
         "the ordinary path meets the review's reservation of the same generations"
     );
 }

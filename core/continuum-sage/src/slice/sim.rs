@@ -16,10 +16,10 @@ use crate::component::Need;
 
 use super::device::{Device, Prefill};
 use super::room::Room;
-use crate::decide::cases::prefetch::Prefetch;
-use crate::decide::Decider;
 use super::trace::{Event, Trace};
 use super::{Next, Slicer};
+use crate::decide::cases::prefetch::Prefetch;
+use crate::decide::Decider;
 
 /// One mind's load on the lane.
 #[derive(Debug, Clone)]
@@ -92,7 +92,12 @@ struct State {
     waiting_since: Option<Duration>,
 }
 
-fn feed<K: Copy + Eq + Hash + Ord>(slicer: &mut Slicer<K>, trace: &mut Trace<K>, start: Instant, event: Event<K>) -> Option<Next<K>> {
+fn feed<K: Copy + Eq + Hash + Ord>(
+    slicer: &mut Slicer<K>,
+    trace: &mut Trace<K>,
+    start: Instant,
+    event: Event<K>,
+) -> Option<Next<K>> {
     let decided = slicer.apply(&event, start);
     let event = match (event, &decided) {
         (Event::Decide(at, _), Some(next)) => Event::Decide(at, *next),
@@ -112,12 +117,33 @@ pub struct On<'a, K> {
 
 /// Drive `slicer` through `load` for `length` of simulated time: each turn prefills its prompt chunk by chunk at the
 /// device's rate, then decodes; a switch costs the lane's own plus waiting for her KV, if the room had parked her.
-pub fn run<K: Copy + Eq + Hash + Ord>(slicer: &mut Slicer<K>, load: &Workload<K>, on: On<'_, K>, length: Duration) -> (Report<K>, Trace<K>) {
-    let On { device, room, prefetch } = on;
+pub fn run<K: Copy + Eq + Hash + Ord>(
+    slicer: &mut Slicer<K>,
+    load: &Workload<K>,
+    on: On<'_, K>,
+    length: Duration,
+) -> (Report<K>, Trace<K>) {
+    let On {
+        device,
+        room,
+        prefetch,
+    } = on;
     let start = Instant::now();
-    let mut trace = Trace { control: slicer.control(), events: Vec::new() };
-    let mut states: Vec<State> =
-        load.minds.iter().map(|m| State { left: 0, fresh: 0, resume: m.starts, next_change: 0, waiting_since: None }).collect();
+    let mut trace = Trace {
+        control: slicer.control(),
+        events: Vec::new(),
+    };
+    let mut states: Vec<State> = load
+        .minds
+        .iter()
+        .map(|m| State {
+            left: 0,
+            fresh: 0,
+            resume: m.starts,
+            next_change: 0,
+            waiting_since: None,
+        })
+        .collect();
     let mut report = Report {
         control: slicer.control(),
         steps: 0,
@@ -140,7 +166,12 @@ pub fn run<K: Copy + Eq + Hash + Ord>(slicer: &mut Slicer<K>, load: &Workload<K>
     let copy = |bytes: u64| device.copy(bytes);
     while now < length {
         for (m, s) in load.minds.iter().zip(states.iter_mut()) {
-            while let Some((_, need)) = m.changes.get(s.next_change).copied().filter(|(at, _)| *at <= now) {
+            while let Some((_, need)) = m
+                .changes
+                .get(s.next_change)
+                .copied()
+                .filter(|(at, _)| *at <= now)
+            {
                 feed(slicer, &mut trace, start, Event::Need(m.mind, need));
                 s.next_change += 1;
             }
@@ -172,8 +203,7 @@ pub fn run<K: Copy + Eq + Hash + Ord>(slicer: &mut Slicer<K>, load: &Workload<K>
                 }
                 // the Streamer works beside the lane: the moment she is in, the one she replaced may make room for the next
                 room.tick(now, Some(mind), copy, prefetch);
-                {
-                }
+                {}
                 mind
             }
             Some(Next::Continue) => match slicer.running() {
@@ -182,7 +212,12 @@ pub fn run<K: Copy + Eq + Hash + Ord>(slicer: &mut Slicer<K>, load: &Workload<K>
             },
             _ => {
                 // Nobody has decoding to do: the lane idles until the next turn arrives, or a planned move falls due.
-                let resume = states.iter().filter(|s| s.left == 0).map(|s| s.resume).filter(|r| *r > now).min();
+                let resume = states
+                    .iter()
+                    .filter(|s| s.left == 0)
+                    .map(|s| s.resume)
+                    .filter(|r| *r > now)
+                    .min();
                 match resume.into_iter().chain(room.next_due(now)).min() {
                     Some(resume) => {
                         now = resume;
@@ -192,7 +227,9 @@ pub fn run<K: Copy + Eq + Hash + Ord>(slicer: &mut Slicer<K>, load: &Workload<K>
                 }
             }
         };
-        let Some(i) = load.minds.iter().position(|m| m.mind == held) else { break };
+        let Some(i) = load.minds.iter().position(|m| m.mind == held) else {
+            break;
+        };
         let (m, s) = (&load.minds[i], &mut states[i]);
         if let Some(since) = s.waiting_since {
             let worst = report.worst_wait.entry(held).or_default();
@@ -226,9 +263,21 @@ pub fn run<K: Copy + Eq + Hash + Ord>(slicer: &mut Slicer<K>, load: &Workload<K>
             s.waiting_since = Some(now);
         }
     }
-    report.throughput = if busy.is_zero() { 0.0 } else { report.steps as f64 / busy.as_secs_f64() };
+    report.throughput = if busy.is_zero() {
+        0.0
+    } else {
+        report.steps as f64 / busy.as_secs_f64()
+    };
     let total: Duration = stepped.values().sum();
-    report.share = stepped.into_iter().map(|(k, d)| (k, d.as_secs_f64() / total.as_secs_f64().max(f64::MIN_POSITIVE))).collect();
+    report.share = stepped
+        .into_iter()
+        .map(|(k, d)| {
+            (
+                k,
+                d.as_secs_f64() / total.as_secs_f64().max(f64::MIN_POSITIVE),
+            )
+        })
+        .collect();
     (report, trace)
 }
 
@@ -254,7 +303,11 @@ impl<K: Copy + Eq + Hash + Ord> Workload<K> {
             first_ready: Option<Duration>,
         }
         /// Her record, in first-seen order.
-        fn of<'a, K: Copy + Eq + Hash>(seen: &'a mut HashMap<K, Seen>, order: &mut Vec<K>, k: &K) -> &'a mut Seen {
+        fn of<'a, K: Copy + Eq + Hash>(
+            seen: &'a mut HashMap<K, Seen>,
+            order: &mut Vec<K>,
+            k: &K,
+        ) -> &'a mut Seen {
             if !seen.contains_key(k) {
                 order.push(*k);
             }
@@ -303,7 +356,11 @@ impl<K: Copy + Eq + Hash + Ord> Workload<K> {
                 // A mind never ready in the trace never competed; replaying her, she never does.
                 let starts = s.first_ready?;
                 let need = s.need.unwrap_or_default(); // JUSTIFIED: a mind that never said her need runs at the need the slicer gives an unannounced one
-                let turn = if s.turns.1 == 0 { s.in_turn.max(1) } else { s.turns.0 / u64::from(s.turns.1) };
+                let turn = if s.turns.1 == 0 {
+                    s.in_turn.max(1)
+                } else {
+                    s.turns.0 / u64::from(s.turns.1)
+                };
                 Some(MindLoad {
                     mind: k,
                     need,
@@ -317,7 +374,11 @@ impl<K: Copy + Eq + Hash + Ord> Workload<K> {
                 })
             })
             .collect();
-        Workload { minds, switch: mean(switch), chunk: std::num::NonZeroU64::MIN } // no prompt to chunk
+        Workload {
+            minds,
+            switch: mean(switch),
+            chunk: std::num::NonZeroU64::MIN,
+        } // no prompt to chunk
     }
 }
 
@@ -334,7 +395,10 @@ mod tests {
     use crate::Policy;
 
     fn policy() -> Policy {
-        Policy { wait_bound: Duration::from_secs(1), smoothing: 0.25 }
+        Policy {
+            wait_bound: Duration::from_secs(1),
+            smoothing: 0.25,
+        }
     }
 
     /// Three residents as the M5 runs them: 20 ms steps, turns of a few hundred tokens, seconds of
@@ -342,7 +406,10 @@ mod tests {
     fn residents() -> Workload<char> {
         let mind = |mind, urgency, turn, rest_ms| MindLoad {
             mind,
-            need: Need { urgency, waiting: 0 },
+            need: Need {
+                urgency,
+                waiting: 0,
+            },
             changes: Vec::new(),
             step: Duration::from_millis(20),
             turn,
@@ -352,7 +419,11 @@ mod tests {
             kv: 0,
         };
         Workload {
-            minds: vec![mind('a', Urgency::Want, 400, 3_000), mind('b', Urgency::Want, 250, 1_500), mind('c', Urgency::Urgent, 600, 5_000)],
+            minds: vec![
+                mind('a', Urgency::Want, 400, 3_000),
+                mind('b', Urgency::Want, 250, 1_500),
+                mind('c', Urgency::Urgent, 600, 5_000),
+            ],
             switch: Duration::from_millis(26),
             chunk: CHUNK,
         }
@@ -365,23 +436,78 @@ mod tests {
     fn control_laws_compare_on_one_workload() {
         let load = residents();
         let length = Duration::from_secs(300);
-        let (climb, _) = simulate(&mut Slicer::new(policy()), &load, Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length });
-        let (every_step, _) = simulate(&mut Slicer::with(policy(), Box::new(Fixed(0.0))), &load, Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length });
-        let (long, _) = simulate(&mut Slicer::with(policy(), Box::new(Fixed(5.0))), &load, Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length });
-        assert!(climb.throughput > every_step.throughput * 1.3, "climb {:.1} vs every step {:.1}", climb.throughput, every_step.throughput);
-        assert!(climb.worst().is_none_or(|w| w <= Duration::from_secs(1)), "climb waited {:?}", climb.worst());
+        let (climb, _) = simulate(
+            &mut Slicer::new(policy()),
+            &load,
+            Day {
+                device: &M5,
+                capacity: NonZeroU64::MAX,
+                algorithm: "baseline",
+                length,
+            },
+        );
+        let (every_step, _) = simulate(
+            &mut Slicer::with(policy(), Box::new(Fixed(0.0))),
+            &load,
+            Day {
+                device: &M5,
+                capacity: NonZeroU64::MAX,
+                algorithm: "baseline",
+                length,
+            },
+        );
+        let (long, _) = simulate(
+            &mut Slicer::with(policy(), Box::new(Fixed(5.0))),
+            &load,
+            Day {
+                device: &M5,
+                capacity: NonZeroU64::MAX,
+                algorithm: "baseline",
+                length,
+            },
+        );
+        assert!(
+            climb.throughput > every_step.throughput * 1.3,
+            "climb {:.1} vs every step {:.1}",
+            climb.throughput,
+            every_step.throughput
+        );
+        assert!(
+            climb.worst().is_none_or(|w| w <= Duration::from_secs(1)),
+            "climb waited {:?}",
+            climb.worst()
+        );
         // The wall caps even a fixed law: the slicer, not the law, keeps the bound.
-        assert!(long.worst().is_none_or(|w| w <= Duration::from_secs(1)), "fixed 5 s waited {:?}", long.worst());
-        assert_eq!((climb.control, every_step.control), ("throughput-climb", "fixed"));
+        assert!(
+            long.worst().is_none_or(|w| w <= Duration::from_secs(1)),
+            "fixed 5 s waited {:?}",
+            long.worst()
+        );
+        assert_eq!(
+            (climb.control, every_step.control),
+            ("throughput-climb", "fixed")
+        );
     }
 
     // what this catches: a slicer that is not a pure function of its inputs (a hidden clock, a hash
     // order). A recorded run replays decision for decision.
     #[test]
     fn a_trace_replays_exactly() {
-        let (_, trace) = simulate(&mut Slicer::new(policy()), &residents(), Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length: Duration::from_secs(120) });
+        let (_, trace) = simulate(
+            &mut Slicer::new(policy()),
+            &residents(),
+            Day {
+                device: &M5,
+                capacity: NonZeroU64::MAX,
+                algorithm: "baseline",
+                length: Duration::from_secs(120),
+            },
+        );
         let decisions = replay(&trace, &mut Slicer::new(policy()));
-        assert!(matches!(decisions, Ok(n) if n > 1_000), "replayed {decisions:?}");
+        assert!(
+            matches!(decisions, Ok(n) if n > 1_000),
+            "replayed {decisions:?}"
+        );
     }
 
     // what this catches: a live trace that cannot drive the simulator. The workload fitted from a
@@ -389,13 +515,31 @@ mod tests {
     #[test]
     fn a_trace_fits_back_into_its_workload() {
         let load = residents();
-        let (_, trace) = simulate(&mut Slicer::new(policy()), &load, Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length: Duration::from_secs(300) });
+        let (_, trace) = simulate(
+            &mut Slicer::new(policy()),
+            &load,
+            Day {
+                device: &M5,
+                capacity: NonZeroU64::MAX,
+                algorithm: "baseline",
+                length: Duration::from_secs(300),
+            },
+        );
         let fitted = Workload::fit(&trace);
         assert_eq!(fitted.switch, load.switch);
         for (want, got) in load.minds.iter().zip(&fitted.minds) {
-            assert_eq!((got.mind, got.step, got.turn, got.need), (want.mind, want.step, want.turn, want.need));
+            assert_eq!(
+                (got.mind, got.step, got.turn, got.need),
+                (want.mind, want.step, want.turn, want.need)
+            );
             let rest = got.rest.as_secs_f64() / want.rest.as_secs_f64();
-            assert!((rest - 1.0).abs() < 0.05, "{}: rest {:?} vs {:?}", want.mind, got.rest, want.rest);
+            assert!(
+                (rest - 1.0).abs() < 0.05,
+                "{}: rest {:?} vs {:?}",
+                want.mind,
+                got.rest,
+                want.rest
+            );
         }
     }
 
@@ -408,16 +552,60 @@ mod tests {
     fn the_5090s_day_switches_by_pointer_when_her_room_holds_both_and_copies_when_it_does_not() {
         let load = day(&[('k', 175_195), ('s', 68_583)]);
         let five_090 = Dedicated::rtx_5090(25.0e9);
-        let unified = Unified { prefill: five_090.prefill };
-        let (shared, _) = simulate(&mut Slicer::new(policy()), &load, Day { device: &unified, capacity: NonZeroU64::MAX, algorithm: "baseline", length: DAY });
-        let (both, _) = simulate(&mut Slicer::new(policy()), &load, Day { device: &five_090, capacity: room(2 * KV), algorithm: "baseline", length: DAY });
-        let (one, _) = simulate(&mut Slicer::new(policy()), &load, Day { device: &five_090, capacity: room(KV), algorithm: "baseline", length: DAY });
-        for (label, report) in [("unified", &shared), ("room for both", &both), ("room for one", &one)] {
-            println!("{label}: prefilling {:.0} s, switching {:.2} s over {} switches", report.prefilling.as_secs_f64(), report.switching.as_secs_f64(), report.switches);
+        let unified = Unified {
+            prefill: five_090.prefill,
+        };
+        let (shared, _) = simulate(
+            &mut Slicer::new(policy()),
+            &load,
+            Day {
+                device: &unified,
+                capacity: NonZeroU64::MAX,
+                algorithm: "baseline",
+                length: DAY,
+            },
+        );
+        let (both, _) = simulate(
+            &mut Slicer::new(policy()),
+            &load,
+            Day {
+                device: &five_090,
+                capacity: room(2 * KV),
+                algorithm: "baseline",
+                length: DAY,
+            },
+        );
+        let (one, _) = simulate(
+            &mut Slicer::new(policy()),
+            &load,
+            Day {
+                device: &five_090,
+                capacity: room(KV),
+                algorithm: "baseline",
+                length: DAY,
+            },
+        );
+        for (label, report) in [
+            ("unified", &shared),
+            ("room for both", &both),
+            ("room for one", &one),
+        ] {
+            println!(
+                "{label}: prefilling {:.0} s, switching {:.2} s over {} switches",
+                report.prefilling.as_secs_f64(),
+                report.switching.as_secs_f64(),
+                report.switches
+            );
         }
         assert!(one.switches > 0 && both.switches > 0, "the minds alternate");
-        assert_eq!(both.switching, shared.switching, "room for both: every switch a pointer, as on unified memory");
-        assert!(one.switching > both.switching * 10, "room for one: every switch waits on a whole copy");
+        assert_eq!(
+            both.switching, shared.switching,
+            "room for both: every switch a pointer, as on unified memory"
+        );
+        assert!(
+            one.switching > both.switching * 10,
+            "room for one: every switch waits on a whole copy"
+        );
     }
 
     // what this catches: a prefetch decision that only steps one way, or a learner that never beats the rules it
@@ -428,17 +616,53 @@ mod tests {
     fn a_learned_prefetch_hides_copies_a_fixed_rule_pays() {
         let load = day(&[('k', 175_195), ('s', 68_583), ('a', 32_000)]);
         let five_090 = Dedicated::rtx_5090(25.0e9);
-        let run_with = |algorithm| simulate(&mut Slicer::new(policy()), &load, Day { device: &five_090, capacity: room(2 * KV), algorithm, length: DAY }).0;
-        let (at_need, eager, learned) = (run_with("at-need"), run_with("baseline"), run_with("linear-ucb"));
-        for (label, report) in [("at-need", &at_need), ("baseline", &eager), ("linear-ucb", &learned)] {
-            println!("{label}: switching {:.2} s over {} switches, work {} tokens", report.switching.as_secs_f64(), report.switches, report.prefilled + report.decoded);
+        let run_with = |algorithm| {
+            simulate(
+                &mut Slicer::new(policy()),
+                &load,
+                Day {
+                    device: &five_090,
+                    capacity: room(2 * KV),
+                    algorithm,
+                    length: DAY,
+                },
+            )
+            .0
+        };
+        let (at_need, eager, learned) = (
+            run_with("at-need"),
+            run_with("baseline"),
+            run_with("linear-ucb"),
+        );
+        for (label, report) in [
+            ("at-need", &at_need),
+            ("baseline", &eager),
+            ("linear-ucb", &learned),
+        ] {
+            println!(
+                "{label}: switching {:.2} s over {} switches, work {} tokens",
+                report.switching.as_secs_f64(),
+                report.switches,
+                report.prefilled + report.decoded
+            );
         }
         // simulated 2026-11-26 (fixture link 25 GB/s): switching 82.9 s never prefetching, 71.7 s starting each move when
         // she is parked, 68.0 s learned; the learner chose Now 345 times and AtNeed 16, from outcomes alone. What is left
         // (about 0.15 s a move) is moves the link could not start sooner, an inference not yet traced.
-        assert!(eager.switching < at_need.switching, "a prefetch hides some of each copy");
-        assert!(learned.switching <= eager.switching, "the learner does no worse than the best fixed rule: {:?} vs {:?}", learned.switching, eager.switching);
-        assert!(learned.prefilled + learned.decoded >= eager.prefilled + eager.decoded, "and does at least as much of the day's work");
+        assert!(
+            eager.switching < at_need.switching,
+            "a prefetch hides some of each copy"
+        );
+        assert!(
+            learned.switching <= eager.switching,
+            "the learner does no worse than the best fixed rule: {:?} vs {:?}",
+            learned.switching,
+            eager.switching
+        );
+        assert!(
+            learned.prefilled + learned.decoded >= eager.prefilled + eager.decoded,
+            "and does at least as much of the day's work"
+        );
     }
 }
 
@@ -447,7 +671,10 @@ mod tests {
 fn day(minds: &[(char, u64)]) -> Workload<char> {
     let mind = |&(mind, prompt): &(char, u64)| MindLoad {
         mind,
-        need: Need { urgency: crate::component::Urgency::Want, waiting: 0 },
+        need: Need {
+            urgency: crate::component::Urgency::Want,
+            waiting: 0,
+        },
         changes: Vec::new(),
         step: Duration::from_millis(30),
         turn: 400,
@@ -456,7 +683,11 @@ fn day(minds: &[(char, u64)]) -> Workload<char> {
         prompt,
         kv: KV,
     };
-    Workload { minds: minds.iter().map(mind).collect(), switch: Duration::from_millis(26), chunk: std::num::NonZeroU64::new(2_048).unwrap_or(std::num::NonZeroU64::MIN) } // unwrap_or: 2,048 is not zero
+    Workload {
+        minds: minds.iter().map(mind).collect(),
+        switch: Duration::from_millis(26),
+        chunk: std::num::NonZeroU64::new(2_048).unwrap_or(std::num::NonZeroU64::MIN),
+    } // unwrap_or: 2,048 is not zero
 }
 
 #[cfg(test)]
@@ -481,11 +712,31 @@ pub(crate) fn room(bytes: u64) -> NonZeroU64 {
 
 /// Run `slicer` through `load` for one `day`.
 #[cfg(test)]
-pub(crate) fn simulate(slicer: &mut Slicer<char>, load: &Workload<char>, day: Day<'_>) -> (Report<char>, Trace<char>) {
-    let Day { device, capacity, algorithm, length } = day;
+pub(crate) fn simulate(
+    slicer: &mut Slicer<char>,
+    load: &Workload<char>,
+    day: Day<'_>,
+) -> (Report<char>, Trace<char>) {
+    let Day {
+        device,
+        capacity,
+        algorithm,
+        length,
+    } = day;
     let bound = Duration::from_secs(1);
     let mut room = load.room(capacity, bound);
-    let policy = crate::decide::cases::prefetch::algorithms().and_then(|a| a.create(algorithm)).expect("test: a registered prefetch algorithm"); // expect: the test's own names
+    let policy = crate::decide::cases::prefetch::algorithms()
+        .and_then(|a| a.create(algorithm))
+        .expect("test: a registered prefetch algorithm"); // expect: the test's own names
     let mut prefetch = Decider::new(policy, crate::decide::cases::prefetch::DECISIONS);
-    run(slicer, load, On { device, room: &mut room, prefetch: &mut prefetch }, length)
+    run(
+        slicer,
+        load,
+        On {
+            device,
+            room: &mut room,
+            prefetch: &mut prefetch,
+        },
+        length,
+    )
 }

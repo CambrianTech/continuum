@@ -20,9 +20,9 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::commands::benchmark::{grade_swe, SweGradeParams};
-use crate::recipe::benchmark_catalog::known_benchmarks;
 use crate::persona::work_board::events::WORK_CARD_STATE_CHANGED;
 use crate::persona::PersonaAircRuntimeRegistry;
+use crate::recipe::benchmark_catalog::known_benchmarks;
 use crate::runtime::{CommandResult, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
 
 /// States that mean "she's done — grade it". `work/state` maps done|closed → Closed and
@@ -211,9 +211,7 @@ async fn grade_card(
         .all()
         .map(|sub| sub.as_room())
         .find(|r| r.channel.as_uuid() == room_id)
-        .ok_or_else(|| {
-            format!("grading citizen is not subscribed to the card's room {room_id}")
-        })?;
+        .ok_or_else(|| format!("grading citizen is not subscribed to the card's room {room_id}"))?;
 
     let board = airc
         .work_board_in(&room)
@@ -247,7 +245,16 @@ async fn grade_card(
         // A gym suite, registered or a coursework lesson set: the ONE resolver turns the
         // title's suite name into the eval set the oracle is read from.
         if let Some(reference) = crate::cognition::eval_set::eval_set_reference(&bench) {
-            return grade_gym_card(&airc, &reference, &instance, owner, &bench, room_id, graded_card).await;
+            return grade_gym_card(
+                &airc,
+                &reference,
+                &instance,
+                owner,
+                &bench,
+                room_id,
+                graded_card,
+            )
+            .await;
         }
         return Ok(()); // catalogued-but-not-runnable, or a bench name we don't know
     };
@@ -288,7 +295,9 @@ async fn grade_card(
     // (`modules::verdict_board::follow`) so the sweep and the operator paths say the same
     // thing this path did; an errored verdict is an ABSENCE and posts nothing.
     if let Some(err) = &verdict.error {
-        let msg = format!("🧪 [bench {bench}] {instance} — grade could not run (infra, not a score): {err}");
+        let msg = format!(
+            "🧪 [bench {bench}] {instance} — grade could not run (infra, not a score): {err}"
+        );
         crate::persona::airc_citizen::publish_text_in_room(&airc, room_id, &msg)
             .await
             .map_err(|e| format!("post verdict: {e}"))?;
@@ -313,7 +322,9 @@ pub(crate) async fn grade_submission(
     instance: String,
     patch: airc_blobs::MediaRef,
 ) {
-    let Some((bench, dataset)) = crate::recipe::benchmark_catalog::submission_oracle_dataset(&card_title) else {
+    let Some((bench, dataset)) =
+        crate::recipe::benchmark_catalog::submission_oracle_dataset(&card_title)
+    else {
         return;
     };
     let patch_hash = patch.hash.to_hex();
@@ -346,7 +357,9 @@ pub(crate) async fn grade_submission(
                 // card selection and import skip what this box cannot grade.
                 crate::cognition::swe_verdict_sweep::record_refusal(&instance, err, None);
                 let msg = format!("🧪 [bench {bench}] {instance} — grade could not run (infra, not a score): {err}");
-                if let Err(e) = crate::persona::airc_citizen::publish_text_in_room(&airc, room_id, &msg).await {
+                if let Err(e) =
+                    crate::persona::airc_citizen::publish_text_in_room(&airc, room_id, &msg).await
+                {
                     continuum_base::probe!(
                         class = "benchmark.grade.submission_unposted",
                         instance = %instance,
@@ -453,7 +466,9 @@ async fn grade_gym_card(
     // Her workspace root — the same layout every other per-citizen path uses.
     let workspace = crate::persona::card_checkout::gym_workspace(
         &crate::paths::continuum_home().map_err(|e| format!("{e:?}"))?,
-        owner.parse().map_err(|e| format!("invalid gym owner {owner}: {e}"))?,
+        owner
+            .parse()
+            .map_err(|e| format!("invalid gym owner {owner}: {e}"))?,
     );
     // The graded OUTCOME is carried as a value, and the room line is rendered FROM it.
     // It used to be the other way round: the only typed thing was the prose, and the
@@ -465,13 +480,15 @@ async fn grade_gym_card(
     // `None` is an ABSENCE, not a zero: an unwritten or empty artifact, or a grader that
     // could not run, means nobody was measured, and it must never be banked as a failed
     // attempt — the same rule `record_verdict` already enforces for errored SWE verdicts.
-    let (outcome, msg): (Option<(bool, String)>, String) = if let Some(dod) = task.dod_shell.clone() {
+    let (outcome, msg): (Option<(bool, String)>, String) = if let Some(dod) = task.dod_shell.clone()
+    {
         // A WORKSPACE task (the eval's order: a definition of done supersedes `test`): the
         // card told her the DoD, and the grade runs it, then the held-out check the card
         // never showed, through the same composition the eval grades with. Before this arm
         // a dod_shell card closed with no verdict at all, as if it were expect-graded.
         use crate::cognition::eval::DodVerdict;
-        let verdict = crate::cognition::eval::run_workspace_grade(Some(&workspace), &task, &dod).await;
+        let verdict =
+            crate::cognition::eval::run_workspace_grade(Some(&workspace), &task, &dod).await;
         // the DoD's output can run pages; the room gets the head, enough to act on
         let head: String = verdict.message().chars().take(600).collect();
         match verdict {
@@ -619,7 +636,13 @@ mod tests {
         // an emoji in a chat line, so every projection over the verdict store saw nothing.
         #[test]
         fn a_gym_pass_banks_a_row_the_board_can_score() {
-            let v = gym_verdict("conway_step", "games-rs", "7711fe60-dead-beef-cafe-000000000001", true, "");
+            let v = gym_verdict(
+                "conway_step",
+                "games-rs",
+                "7711fe60-dead-beef-cafe-000000000001",
+                true,
+                "",
+            );
             assert!(v.resolved, "a pass is banked as resolved");
             assert_eq!(
                 (v.f2p_passed, v.f2p_total),
@@ -629,8 +652,14 @@ mod tests {
             );
             assert!(v.gate_ok, "no pristine gate exists to fail for a gym task");
             assert!(v.failed_tests.is_empty(), "a pass names no failing test");
-            assert!(v.failure_excerpt.is_none(), "a pass carries no failure output");
-            assert_eq!(v.benchmark, "games-rs", "the ADAPTER is a field, not an inference from the id's shape");
+            assert!(
+                v.failure_excerpt.is_none(),
+                "a pass carries no failure output"
+            );
+            assert_eq!(
+                v.benchmark, "games-rs",
+                "the ADAPTER is a field, not an inference from the id's shape"
+            );
             assert_eq!(
                 v.solver, "7711fe60-dead-beef-cafe-000000000001",
                 "a capability row that cannot name the citizen it scored is not a capability row"
@@ -646,11 +675,26 @@ mod tests {
             let detail = "e".repeat(5_000);
             let v = gym_verdict("sum_evens", "hard-rs", "peer-1", false, &detail);
             assert!(!v.resolved);
-            assert_eq!((v.f2p_passed, v.f2p_total), (0, 1), "a failure is 0 of 1, not 0 of 0");
-            assert_eq!(v.failed_tests, vec!["sum_evens".to_string()], "the verdict names what failed");
+            assert_eq!(
+                (v.f2p_passed, v.f2p_total),
+                (0, 1),
+                "a failure is 0 of 1, not 0 of 0"
+            );
+            assert_eq!(
+                v.failed_tests,
+                vec!["sum_evens".to_string()],
+                "the verdict names what failed"
+            );
             let excerpt = v.failure_excerpt.expect("a failure carries its output");
-            assert_eq!(excerpt.chars().count(), 2_000, "capped — a page of rustc never bloats the store");
-            assert!(excerpt.starts_with("eee"), "the cap takes the HEAD, where the first error is");
+            assert_eq!(
+                excerpt.chars().count(),
+                2_000,
+                "capped — a page of rustc never bloats the store"
+            );
+            assert!(
+                excerpt.starts_with("eee"),
+                "the cap takes the HEAD, where the first error is"
+            );
         }
     }
 }

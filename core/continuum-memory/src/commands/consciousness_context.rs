@@ -9,8 +9,8 @@ use ts_rs::TS;
 use crate::log_info;
 use crate::logging::TimingGuard;
 use crate::memory::{ConsciousnessContextRequest, ConsciousnessContextResponse};
-use crate::state::MemoryState;
 use crate::sdk_codegen::CommandError;
+use crate::state::MemoryState;
 
 /// Params for `memory/consciousness-context`. Wire keys are snake_case.
 // No `Default`: a persona reference has no sensible default, and an empty one

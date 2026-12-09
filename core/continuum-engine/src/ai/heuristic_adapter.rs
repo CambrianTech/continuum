@@ -52,12 +52,12 @@ use async_trait::async_trait;
 use sha2::{Digest, Sha256};
 
 use crate::ai::adapter::{AIProviderAdapter, AdapterCapabilities, ApiStyle, InferenceDevice};
-use continuum_base::token_estimate::estimate_prompt_tokens;
 use crate::ai::types::{
     ChatMessage, ContentPart, CostPer1kTokens, FinishReason, HealthState, HealthStatus,
     MessageContent, ModelInfo, TextGenerationRequest, TextGenerationResponse, UsageMetrics,
 };
 use crate::model_registry::Capability;
+use continuum_base::token_estimate::estimate_prompt_tokens;
 
 /// Provider ID used to register + select this adapter from the global
 /// AdapterRegistry. `Commands.execute('inference/llm/request', {
@@ -68,7 +68,6 @@ pub const HEURISTIC_PROVIDER_ID: &str = "heuristic";
 /// the response carries the model field so callers can verify which
 /// adapter handled the request.
 pub const HEURISTIC_DEFAULT_MODEL: &str = "heuristic-echo-v1";
-
 
 /// The adapter struct itself. No mutable state, no clock access, no
 /// external resources — instances are cheap and interchangeable.
@@ -264,7 +263,10 @@ impl HeuristicInferenceAdapter {
         }
         let digest = hasher.finalize();
         // The 8-hex-char prefix: the digest's leading u32.
-        format!("{:08x}", u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]))
+        format!(
+            "{:08x}",
+            u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]])
+        )
     }
 
     /// Build the response text from the request. Pure function —
@@ -301,7 +303,9 @@ impl HeuristicInferenceAdapter {
             let inner = serde_json::to_string(&plain).expect("plain string serializes");
             return format!("{{\"will_respond\":true,\"response\":{inner}}}");
         }
-        if let Some(crate::ai::types::ResponseFormat::JsonSchema { json_schema }) = &req.response_format {
+        if let Some(crate::ai::types::ResponseFormat::JsonSchema { json_schema }) =
+            &req.response_format
+        {
             // The smallest value the schema accepts, its strings the echo: a caller's typed parse
             // is exercised end to end, whatever its shape, with no shape known here.
             return Self::minimal_instance(&json_schema.schema, &plain).to_string();
@@ -324,13 +328,19 @@ impl HeuristicInferenceAdapter {
                 let properties = schema.get("properties").and_then(Value::as_object);
                 let object = required
                     .into_iter()
-                    .filter_map(|name| properties?.get(name).map(|p| (name.to_owned(), Self::minimal_instance(p, text))))
+                    .filter_map(|name| {
+                        properties?
+                            .get(name)
+                            .map(|p| (name.to_owned(), Self::minimal_instance(p, text)))
+                    })
                     .collect();
                 Value::Object(object)
             }
             Some("array") => {
                 let fewest = schema.get("minItems").and_then(Value::as_u64).unwrap_or(0); // unwrap_or: no minItems allows an empty array
-                let item = schema.get("items").map(|items| Self::minimal_instance(items, text));
+                let item = schema
+                    .get("items")
+                    .map(|items| Self::minimal_instance(items, text));
                 Value::Array(item.into_iter().cycle().take(fewest as usize).collect())
             }
             Some("string") => Value::String(text.to_owned()),
@@ -624,8 +634,14 @@ mod tests {
         let adapter = HeuristicInferenceAdapter::new();
         let req_a = req_with(vec![user_msg("hello world")]);
         let req_b = req_with(vec![user_msg("hello world")]);
-        let resp_a = adapter.generate_text(req_a, crate::ai::adapter::Dispatched::fixture()).await.unwrap();
-        let resp_b = adapter.generate_text(req_b, crate::ai::adapter::Dispatched::fixture()).await.unwrap();
+        let resp_a = adapter
+            .generate_text(req_a, crate::ai::adapter::Dispatched::fixture())
+            .await
+            .unwrap();
+        let resp_b = adapter
+            .generate_text(req_b, crate::ai::adapter::Dispatched::fixture())
+            .await
+            .unwrap();
         assert_eq!(
             resp_a.text, resp_b.text,
             "determinism contract: same prompt → identical text"
@@ -636,11 +652,17 @@ mod tests {
     async fn different_prompts_yield_different_response_text() {
         let adapter = HeuristicInferenceAdapter::new();
         let resp_a = adapter
-            .generate_text(req_with(vec![user_msg("alpha")]), crate::ai::adapter::Dispatched::fixture())
+            .generate_text(
+                req_with(vec![user_msg("alpha")]),
+                crate::ai::adapter::Dispatched::fixture(),
+            )
             .await
             .unwrap();
         let resp_b = adapter
-            .generate_text(req_with(vec![user_msg("beta")]), crate::ai::adapter::Dispatched::fixture())
+            .generate_text(
+                req_with(vec![user_msg("beta")]),
+                crate::ai::adapter::Dispatched::fixture(),
+            )
             .await
             .unwrap();
         assert_ne!(resp_a.text, resp_b.text);
@@ -650,12 +672,15 @@ mod tests {
     async fn response_echoes_last_user_message_with_heuristic_prefix() {
         let adapter = HeuristicInferenceAdapter::new();
         let resp = adapter
-            .generate_text(req_with(vec![
-                system_msg("you are nice"),
-                user_msg("first question"),
-                assistant_msg("first answer"),
-                user_msg("second question — please answer this"),
-            ]), crate::ai::adapter::Dispatched::fixture())
+            .generate_text(
+                req_with(vec![
+                    system_msg("you are nice"),
+                    user_msg("first question"),
+                    assistant_msg("first answer"),
+                    user_msg("second question — please answer this"),
+                ]),
+                crate::ai::adapter::Dispatched::fixture(),
+            )
             .await
             .unwrap();
         assert!(
@@ -674,7 +699,10 @@ mod tests {
     async fn no_user_message_still_produces_marker_response() {
         let adapter = HeuristicInferenceAdapter::new();
         let resp = adapter
-            .generate_text(req_with(vec![system_msg("system only, no user")]), crate::ai::adapter::Dispatched::fixture())
+            .generate_text(
+                req_with(vec![system_msg("system only, no user")]),
+                crate::ai::adapter::Dispatched::fixture(),
+            )
             .await
             .unwrap();
         assert!(resp.text.contains("(no user text in prompt)"));
@@ -685,7 +713,10 @@ mod tests {
     async fn finish_reason_is_stop_for_every_request() {
         let adapter = HeuristicInferenceAdapter::new();
         let resp = adapter
-            .generate_text(req_with(vec![user_msg("anything")]), crate::ai::adapter::Dispatched::fixture())
+            .generate_text(
+                req_with(vec![user_msg("anything")]),
+                crate::ai::adapter::Dispatched::fixture(),
+            )
             .await
             .unwrap();
         assert_eq!(resp.finish_reason, FinishReason::Stop);
@@ -695,9 +726,12 @@ mod tests {
     async fn usage_metrics_are_populated_and_nonzero_for_nonempty_prompt() {
         let adapter = HeuristicInferenceAdapter::new();
         let resp = adapter
-            .generate_text(req_with(vec![user_msg(
-                "a long-ish prompt here for token estimation",
-            )]), crate::ai::adapter::Dispatched::fixture())
+            .generate_text(
+                req_with(vec![user_msg(
+                    "a long-ish prompt here for token estimation",
+                )]),
+                crate::ai::adapter::Dispatched::fixture(),
+            )
             .await
             .unwrap();
         assert!(resp.usage.input_tokens > 0);
@@ -712,7 +746,10 @@ mod tests {
     async fn provider_field_in_response_matches_provider_id_constant() {
         let adapter = HeuristicInferenceAdapter::new();
         let resp = adapter
-            .generate_text(req_with(vec![user_msg("hi")]), crate::ai::adapter::Dispatched::fixture())
+            .generate_text(
+                req_with(vec![user_msg("hi")]),
+                crate::ai::adapter::Dispatched::fixture(),
+            )
             .await
             .unwrap();
         assert_eq!(resp.provider, HEURISTIC_PROVIDER_ID);
@@ -778,12 +815,12 @@ mod tests {
     /// [[inference-is-an-adapter-always-in-the-loop]].
     #[tokio::test]
     async fn routes_through_inference_llm_request_command_surface() {
-        use crate::inference::page_ref::ArtifactId;
         use crate::identity::PeerId;
         use crate::inference::llm_module::{
             CompositionPlan, GenerationBudget, InferenceRequest, InferenceRequestId, SamplingParams,
         };
         use crate::inference::llm_module_service::{InferenceLlmModule, COMMAND_REQUEST};
+        use crate::inference::page_ref::ArtifactId;
         use crate::runtime::service_module::{CommandResult, ServiceModule};
         use std::sync::Arc;
         use uuid::Uuid;
@@ -842,8 +879,14 @@ mod tests {
         let mut req_b = req_with(vec![user_msg("same prompt text")]);
         req_a.temperature = Some(0.0);
         req_b.temperature = Some(0.9);
-        let resp_a = adapter.generate_text(req_a, crate::ai::adapter::Dispatched::fixture()).await.unwrap();
-        let resp_b = adapter.generate_text(req_b, crate::ai::adapter::Dispatched::fixture()).await.unwrap();
+        let resp_a = adapter
+            .generate_text(req_a, crate::ai::adapter::Dispatched::fixture())
+            .await
+            .unwrap();
+        let resp_b = adapter
+            .generate_text(req_b, crate::ai::adapter::Dispatched::fixture())
+            .await
+            .unwrap();
         assert_ne!(
             resp_a.text, resp_b.text,
             "different sampling params should change the determinism prefix"

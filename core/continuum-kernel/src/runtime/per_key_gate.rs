@@ -253,8 +253,14 @@ mod tests {
     async fn try_acquire_never_waits_never_doubles_and_leaves_no_idle_gate() {
         let gate: PerKeyGate<u8> = PerKeyGate::new();
         let held = gate.try_acquire(&1).expect("test: a free key");
-        assert!(gate.try_acquire(&1).is_none(), "a held key is refused at once");
-        assert!(gate.try_acquire(&2).is_some(), "another key is its own gate");
+        assert!(
+            gate.try_acquire(&1).is_none(),
+            "a held key is refused at once"
+        );
+        assert!(
+            gate.try_acquire(&2).is_some(),
+            "another key is its own gate"
+        );
         drop(held);
         assert_eq!(gate.len(), 0, "every lease gone: no gate left in the map");
         let again = gate.try_acquire(&1);

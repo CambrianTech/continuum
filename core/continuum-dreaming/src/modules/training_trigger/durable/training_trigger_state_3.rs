@@ -1,8 +1,6 @@
 use super::*;
 
 impl TrainingTriggerState {
-
-
     /// Withdraw pending submissions before they train (`genome/training-trigger/retire`).
     /// Only rows still pending are examined: by card, that is a bounded scan of the
     /// pending rows across every bucket (a card's dispatched history is not searched;
@@ -40,7 +38,11 @@ impl TrainingTriggerState {
                         .map_err(|e| ("PersistenceFailed", e.to_string()))?
                     {
                         Some(row) => by_key
-                            .entry((row.persona_id, row.trait_kind.clone(), row.base_model.clone()))
+                            .entry((
+                                row.persona_id,
+                                row.trait_kind.clone(),
+                                row.base_model.clone(),
+                            ))
                             .or_default()
                             .push(id),
                         None => report.refused.push((
@@ -59,7 +61,11 @@ impl TrainingTriggerState {
                 {
                     let id = entity_id(&row.base).map_err(|e| ("PersistenceFailed", e))?;
                     by_key
-                        .entry((row.persona_id, row.trait_kind.clone(), row.base_model.clone()))
+                        .entry((
+                            row.persona_id,
+                            row.trait_kind.clone(),
+                            row.base_model.clone(),
+                        ))
                         .or_default()
                         .push(id);
                 }
@@ -73,9 +79,15 @@ impl TrainingTriggerState {
             };
             let reason = reason.clone();
             let part = self
-                .run_owned(key, super::super::OwnedKind::Retire, move |state, key| async move {
-                    state.retire_in_bucket(&key, card, ids, reason, retired_by).await
-                })
+                .run_owned(
+                    key,
+                    super::super::OwnedKind::Retire,
+                    move |state, key| async move {
+                        state
+                            .retire_in_bucket(&key, card, ids, reason, retired_by)
+                            .await
+                    },
+                )
                 .await
                 .map_err(|e| ("RecoveryRequired", e))?
                 .map_err(|e| ("PersistenceFailed", e))?;
@@ -153,7 +165,12 @@ impl TrainingTriggerState {
         // failure here leaves the rows pending under this receipt; rerunning finishes it.
         let withdrawn: Vec<String> = eligible
             .iter()
-            .flat_map(|(_, row)| row.batch.examples.iter().map(crate::genome::fine_tuning::training_demand::TrainingDemand::key_of))
+            .flat_map(|(_, row)| {
+                row.batch
+                    .examples
+                    .iter()
+                    .map(crate::genome::fine_tuning::training_demand::TrainingDemand::key_of)
+            })
             .collect();
         crate::genome::fine_tuning::training_demand::TrainingDemand::for_persona(key.persona_id)
             .clear(&withdrawn)
@@ -184,15 +201,7 @@ impl TrainingTriggerState {
         );
         Ok(report)
     }
-
 }
-
-
-
-
-
-
-
 
 /// What [`TrainingTriggerState::retire`] withdraws.
 #[derive(Debug, Clone)]
@@ -243,7 +252,10 @@ pub(in crate::modules::training_trigger) struct OperationPause {
 
 #[cfg(test)]
 impl TrainingTriggerState {
-    pub(in crate::modules::training_trigger) async fn pause_operation(&self, point: OperationPoint) {
+    pub(in crate::modules::training_trigger) async fn pause_operation(
+        &self,
+        point: OperationPoint,
+    ) {
         let pause = {
             let mut slot = self.operation_pause.lock().unwrap();
             if slot.as_ref().is_some_and(|pause| pause.point == point) {

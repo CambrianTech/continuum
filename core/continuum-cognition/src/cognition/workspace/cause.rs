@@ -614,7 +614,12 @@ impl Workspace {
             c.receipts
                 .iter()
                 .rev()
-                .find(|r| matches!(r.outcome, crate::ai::provenance::GenerationOutcome::Served { .. }))
+                .find(|r| {
+                    matches!(
+                        r.outcome,
+                        crate::ai::provenance::GenerationOutcome::Served { .. }
+                    )
+                })
                 .map(|r| r.submitted_request_id.clone())
         })
     }

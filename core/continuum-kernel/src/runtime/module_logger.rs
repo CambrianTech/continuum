@@ -54,9 +54,15 @@ impl ModuleLogger {
         let (category, component) = (&self.category, &self.module_name);
         // `event!` takes its level as a constant: one arm per level this logger writes.
         match level {
-            Level::Error => tracing::event!(target: CLOG_TARGET, tracing::Level::ERROR, category = %category, component = %component, "{args}"),
-            Level::Warn => tracing::event!(target: CLOG_TARGET, tracing::Level::WARN, category = %category, component = %component, "{args}"),
-            Level::Info => tracing::event!(target: CLOG_TARGET, tracing::Level::INFO, category = %category, component = %component, "{args}"),
+            Level::Error => {
+                tracing::event!(target: CLOG_TARGET, tracing::Level::ERROR, category = %category, component = %component, "{args}")
+            }
+            Level::Warn => {
+                tracing::event!(target: CLOG_TARGET, tracing::Level::WARN, category = %category, component = %component, "{args}")
+            }
+            Level::Info => {
+                tracing::event!(target: CLOG_TARGET, tracing::Level::INFO, category = %category, component = %component, "{args}")
+            }
         }
     }
 

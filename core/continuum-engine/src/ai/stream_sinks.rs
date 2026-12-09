@@ -105,11 +105,18 @@ pub async fn deliver(sink: &UnboundedSender<GenerationChunk>, chunk: GenerationC
 /// A whole answer delivered to `sink` by a backend that produced it at once (a one-shot endpoint,
 /// the in-process engine's collected turn): its reasoning, then its text, each as one chunk. A
 /// capability statement, not a fallback: there was no partial output to stream.
-pub async fn deliver_whole(sink: &UnboundedSender<GenerationChunk>, response: &crate::ai::types::TextGenerationResponse) {
+pub async fn deliver_whole(
+    sink: &UnboundedSender<GenerationChunk>,
+    response: &crate::ai::types::TextGenerationResponse,
+) {
     if sink.is_closed() {
         return; // no observer: nothing to clone for
     }
-    if let Some(reasoning) = response.reasoning.as_ref().filter(|reasoning| !reasoning.is_empty()) {
+    if let Some(reasoning) = response
+        .reasoning
+        .as_ref()
+        .filter(|reasoning| !reasoning.is_empty())
+    {
         deliver(sink, GenerationChunk::Reasoning(reasoning.clone())).await;
     }
     if !response.text.is_empty() {
@@ -130,9 +137,8 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn whole_response_drain_keeps_consumer_alive_and_ends_with_response()
-        -> Result<(), Box<dyn std::error::Error>>
-    {
+    async fn whole_response_drain_keeps_consumer_alive_and_ends_with_response(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let (retained, retained_rx) = tokio::sync::oneshot::channel();
         let response = drain_generation(|sink| async move {
             sink.send(GenerationChunk::Token("progress".into()))?;
@@ -140,15 +146,18 @@ mod tests {
             tokio::task::yield_now().await;
             assert!(!sink.is_closed(), "whole-response call is still consuming");
             Ok::<_, Box<dyn std::error::Error>>("terminal")
-        }).await?;
+        })
+        .await?;
         assert_eq!(response, "terminal");
-        assert!(retained_rx.await?.is_closed(), "terminal response drops the reader despite sender clones");
+        assert!(
+            retained_rx.await?.is_closed(),
+            "terminal response drops the reader despite sender clones"
+        );
         Ok(())
     }
 
     #[tokio::test]
-    async fn cancelling_whole_response_drops_its_consumer()
-        -> Result<(), Box<dyn std::error::Error>>
+    async fn cancelling_whole_response_drops_its_consumer() -> Result<(), Box<dyn std::error::Error>>
     {
         let (retained, retained_rx) = tokio::sync::oneshot::channel();
         let mut generation = Box::pin(drain_generation(|sink| async move {
@@ -172,13 +181,21 @@ mod tests {
         let id = Uuid::new_v4();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let guard = register(id, tx);
-        assert_eq!(stream_id_of(&serde_json::json!({ "streamId": id.to_string() })), Some(id));
+        assert_eq!(
+            stream_id_of(&serde_json::json!({ "streamId": id.to_string() })),
+            Some(id)
+        );
         assert_eq!(stream_id_of(&serde_json::json!({ "model": "qwen" })), None);
         let taken = take(id).expect("registered"); // JUSTIFIED: the invariant under test
         assert!(take(id).is_none(), "taken exactly once");
-        taken.send(GenerationChunk::Token("hi".into())).expect("receiver open"); // JUSTIFIED: the invariant under test
+        taken
+            .send(GenerationChunk::Token("hi".into()))
+            .expect("receiver open"); // JUSTIFIED: the invariant under test
         drop(taken);
-        assert_eq!(rx.try_recv().ok(), Some(GenerationChunk::Token("hi".into())));
+        assert_eq!(
+            rx.try_recv().ok(),
+            Some(GenerationChunk::Token("hi".into()))
+        );
         drop(guard);
 
         let id2 = Uuid::new_v4();
@@ -187,7 +204,10 @@ mod tests {
         drop(guard2);
         assert!(take(id2).is_none(), "the guard cleared the untaken entry");
         assert!(
-            matches!(rx2.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)),
+            matches!(
+                rx2.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+            ),
             "the hop's receiver closes when nobody took the sink"
         );
     }

@@ -56,7 +56,10 @@ pub(crate) struct Ask {
 /// What her newest act's results are.
 pub(crate) enum Results {
     /// The engine's tool results, one per call, and the label her result carries.
-    Native { results: Vec<ToolResult>, label: String },
+    Native {
+        results: Vec<ToolResult>,
+        label: String,
+    },
     /// A legacy receipt with no native ids to echo: its rendered text, whole.
     Receipt(String),
 }
@@ -119,10 +122,19 @@ impl Tail {
     /// statement and then the ask (the ask last, where she answers it: the 2026-07-20 parrot fix).
     /// The framing leads both.
     pub(crate) fn of(persona: uuid::Uuid, parts: Parts) -> Self {
-        let Parts { framing, ask, world, statement, acted } = parts;
+        let Parts {
+            framing,
+            ask,
+            world,
+            statement,
+            acted,
+        } = parts;
         let mut tail = Self::default();
         if let Some(text) = framing {
-            tail.push(Part::Framing, said(persona, "framing", ContextMessage::user(text)));
+            tail.push(
+                Part::Framing,
+                said(persona, "framing", ContextMessage::user(text)),
+            );
         }
         let asked = match ask {
             Some(Ask { key, role, line }) => Some(Item::whole(
@@ -133,7 +145,13 @@ impl Tail {
             )),
             None => world.map(|text| said(persona, "world", ContextMessage::user(text))),
         };
-        let stated = statement.map(|text| said(persona, "statement", ContextMessage::new(Role::Assistant, text)));
+        let stated = statement.map(|text| {
+            said(
+                persona,
+                "statement",
+                ContextMessage::new(Role::Assistant, text),
+            )
+        });
         match acted {
             Some(acted) => {
                 tail.push_some(Part::Stimulus, asked);
@@ -152,7 +170,10 @@ impl Tail {
     /// it sits ahead of the framing, with the grounding a refusal's refit keeps frozen.
     pub(crate) fn context(persona: uuid::Uuid, block: String) -> Self {
         let mut tail = Self::default();
-        tail.push(Part::Context, said(persona, "context", ContextMessage::user(block)));
+        tail.push(
+            Part::Context,
+            said(persona, "context", ContextMessage::user(block)),
+        );
         tail
     }
 
@@ -170,7 +191,15 @@ impl Tail {
     /// her act's identity and outcome hash: a one-call act is judged as every arriving act is (a
     /// batch's identity is the batch's, so only a one-call act carries it).
     fn act(&mut self, persona: uuid::Uuid, acted: Acted) {
-        let Acted { seq, newest, words, calls, results, run, attachments } = acted;
+        let Acted {
+            seq,
+            newest,
+            words,
+            calls,
+            results,
+            run,
+            attachments,
+        } = acted;
         let act = element(persona, Producer::Act, &seq.to_be_bytes());
         let (cause, identity, content) = match &newest {
             Some(item) => (item.cause(), item.act(), item.content()),
@@ -179,8 +208,17 @@ impl Tail {
         let call = (!calls.is_empty()).then(|| {
             let key = format!("act/{seq}/call");
             let mut parts: Vec<NativePart> = words.map(NativePart::Text).into_iter().collect();
-            parts.extend(calls.iter().map(|call| NativePart::ToolUse { id: call.id.clone(), name: call.name.clone(), input: ToolInput(call.input.clone()) }));
-            Item::whole(element(persona, Producer::Tail, key.as_bytes()), cause, key, ContextMessage::native(Role::Assistant, parts))
+            parts.extend(calls.iter().map(|call| NativePart::ToolUse {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                input: ToolInput(call.input.clone()),
+            }));
+            Item::whole(
+                element(persona, Producer::Tail, key.as_bytes()),
+                cause,
+                key,
+                ContextMessage::native(Role::Assistant, parts),
+            )
         });
         let follows = call.as_ref().map_or(cause, |call| Cause::Of(call.id())); // map_or: a legacy receipt has no call; it follows her act's cause
         let (message, answer) = match results {
@@ -193,13 +231,23 @@ impl Tail {
                         if let Some(run) = &run {
                             only.content = format!("{run}\n{}", only.content);
                         }
-                        Some(Answer { seq, tool_use_id: only.tool_use_id.clone(), is_error: only.is_error, run, label: label.clone() })
+                        Some(Answer {
+                            seq,
+                            tool_use_id: only.tool_use_id.clone(),
+                            is_error: only.is_error,
+                            run,
+                            label: label.clone(),
+                        })
                     }
                     _ => None,
                 };
                 let mut parts: Vec<NativePart> = results
                     .into_iter()
-                    .map(|result| NativePart::ToolResult { tool_use_id: result.tool_use_id, content: result.content, is_error: result.is_error })
+                    .map(|result| NativePart::ToolResult {
+                        tool_use_id: result.tool_use_id,
+                        content: result.content,
+                        is_error: result.is_error,
+                    })
                     .collect();
                 parts.push(NativePart::Text(label));
                 (ContextMessage::native(Role::User, parts), answer)
@@ -218,24 +266,38 @@ impl Tail {
 
     /// Which part of the prompt the item showing `element` is.
     pub(crate) fn part(&self, element: continuum_context::cause::ElementId) -> Option<Part> {
-        self.entries.iter().find(|entry| entry.item.id() == element).map(|entry| entry.part)
+        self.entries
+            .iter()
+            .find(|entry| entry.item.id() == element)
+            .map(|entry| entry.part)
     }
 
     /// The element her newest result shows (her act's), when this tail carries one.
     pub(crate) fn result(&self) -> Option<continuum_context::cause::ElementId> {
-        self.entries.iter().find(|entry| entry.part == Part::Result).map(|entry| entry.item.id())
+        self.entries
+            .iter()
+            .find(|entry| entry.part == Part::Result)
+            .map(|entry| entry.item.id())
     }
 
     /// Her newest result's call and result, whole and as the engine is sent them, for her result's
     /// page to be cut from (`newest_result.rs`).
     pub(crate) fn result_group(&self) -> Vec<ChatMessage> {
-        self.entries.iter().filter(|entry| matches!(entry.part, Part::Call | Part::Result)).map(|entry| entry.item.full().to_chat()).collect()
+        self.entries
+            .iter()
+            .filter(|entry| matches!(entry.part, Part::Call | Part::Result))
+            .map(|entry| entry.item.full().to_chat())
+            .collect()
     }
 
     /// Her newest result shown at its first page, as the act's allocation cut it: carried as its
     /// item's summary, which her view shows at `Level::Page`.
     pub(crate) fn page_result(&mut self, page: ContextMessage) {
-        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.part == Part::Result) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.part == Part::Result)
+        {
             entry.item = entry.item.clone().with_summary(Some(page));
         }
     }
@@ -247,10 +309,11 @@ impl Tail {
         if self.attachments.is_empty() {
             return message;
         }
-        let mut parts = match std::mem::replace(&mut message.content, MessageContent::Parts(Vec::new())) {
-            MessageContent::Text(text) => vec![ContentPart::Text { text }],
-            MessageContent::Parts(parts) => parts,
-        };
+        let mut parts =
+            match std::mem::replace(&mut message.content, MessageContent::Parts(Vec::new())) {
+                MessageContent::Text(text) => vec![ContentPart::Text { text }],
+                MessageContent::Parts(parts) => parts,
+            };
         parts.extend(self.attachments.iter().cloned());
         message.content = MessageContent::Parts(parts);
         message
@@ -262,7 +325,12 @@ fn said(persona: uuid::Uuid, kind: &str, message: ContextMessage) -> Item<Contex
     let digest = sha2::Sha256::digest(message.text.as_bytes());
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     let key = format!("{kind}/{hex}");
-    Item::whole(element(persona, Producer::Tail, key.as_bytes()), Cause::Root(Origin::External), key, message)
+    Item::whole(
+        element(persona, Producer::Tail, key.as_bytes()),
+        Cause::Root(Origin::External),
+        key,
+        message,
+    )
 }
 
 impl Source<ContextMessage> for Tail {
@@ -275,7 +343,10 @@ impl Source<ContextMessage> for Tail {
     }
 
     fn items(&self) -> Vec<Item<ContextMessage>> {
-        self.entries.iter().map(|entry| entry.item.clone()).collect()
+        self.entries
+            .iter()
+            .map(|entry| entry.item.clone())
+            .collect()
     }
 
     /// Never folded: it is never a start source, so no start folds it.
@@ -286,8 +357,15 @@ impl Source<ContextMessage> for Tail {
     /// Her newest result when her view finds it repeats an earlier act whose whole she holds: her
     /// actions' repeat line in the tool result it answers, after the run it ends, and its label, so
     /// the call and result stay one native round (CONTINUUM-ENGINE section 5 invariant 4).
-    fn repeat(&self, item: &Item<ContextMessage>, ancestor: &Item<ContextMessage>) -> Option<ContextMessage> {
-        let answer = self.answer.as_ref().filter(|_| self.part(item.id()) == Some(Part::Result))?;
+    fn repeat(
+        &self,
+        item: &Item<ContextMessage>,
+        ancestor: &Item<ContextMessage>,
+    ) -> Option<ContextMessage> {
+        let answer = self
+            .answer
+            .as_ref()
+            .filter(|_| self.part(item.id()) == Some(Part::Result))?;
         let line = super::actions::repeat_line(&answer.seq.to_string(), item, ancestor)?;
         let content = match &answer.run {
             Some(run) => format!("{run}\n{line}"),
@@ -296,7 +374,11 @@ impl Source<ContextMessage> for Tail {
         Some(ContextMessage::native(
             Role::User,
             vec![
-                NativePart::ToolResult { tool_use_id: answer.tool_use_id.clone(), content, is_error: answer.is_error },
+                NativePart::ToolResult {
+                    tool_use_id: answer.tool_use_id.clone(),
+                    content,
+                    is_error: answer.is_error,
+                },
                 NativePart::Text(answer.label.clone()),
             ],
         ))
@@ -317,14 +399,29 @@ mod tests {
             ContextMessage::user(format!("[result #{seq}] {output}")),
             Content::Hashed(ContentHash::of(output)),
         )
-        .with_act(Act { fingerprint: Fingerprint::of([("tool/output", br#"{"outputId":"255452cef96d2177"}"#.as_slice())]), effect: ToolEffect::Reopens });
+        .with_act(Act {
+            fingerprint: Fingerprint::of([(
+                "tool/output",
+                br#"{"outputId":"255452cef96d2177"}"#.as_slice(),
+            )]),
+            effect: ToolEffect::Reopens,
+        });
         Acted {
             seq,
             newest: Some(newest),
             words: Some("Reading it again.".to_owned()),
-            calls: vec![ToolCall { id: format!("call-{seq}"), name: "tool/output".to_owned(), input: serde_json::json!({"outputId": "255452cef96d2177"}) }],
+            calls: vec![ToolCall {
+                id: format!("call-{seq}"),
+                name: "tool/output".to_owned(),
+                input: serde_json::json!({"outputId": "255452cef96d2177"}),
+            }],
             results: Results::Native {
-                results: vec![ToolResult { tool_use_id: format!("call-{seq}"), content: output.to_owned(), is_error: None, custody: Default::default() }],
+                results: vec![ToolResult {
+                    tool_use_id: format!("call-{seq}"),
+                    content: output.to_owned(),
+                    is_error: None,
+                    custody: Default::default(),
+                }],
                 label: format!("[result #{seq}]"),
             },
             run: None,
@@ -338,24 +435,87 @@ mod tests {
     #[test]
     fn her_tail_renders_her_round_in_the_order_and_protocol_the_engine_is_sent() {
         let persona = uuid::Uuid::new_v4();
-        let ask = Ask { key: "event-1".to_owned(), role: Role::User, line: "Operator: start with f1.rs".to_owned() };
-        let tail = Tail::of(persona, Parts { framing: Some("[now 12:00Z]".to_owned()), ask: Some(ask), acted: Some(reopen(2, persona)), ..Default::default() });
-        let parts: Vec<Option<Part>> = tail.items().iter().map(|item| tail.part(item.id())).collect();
-        assert_eq!(parts, [Some(Part::Framing), Some(Part::Stimulus), Some(Part::Call), Some(Part::Result)]);
-        let sent: Vec<ChatMessage> = tail.items().iter().map(|item| item.full().to_chat()).collect();
-        assert_eq!((sent[0].role.as_str(), sent[1].role.as_str(), sent[2].role.as_str(), sent[3].role.as_str()), ("user", "user", "assistant", "user"));
+        let ask = Ask {
+            key: "event-1".to_owned(),
+            role: Role::User,
+            line: "Operator: start with f1.rs".to_owned(),
+        };
+        let tail = Tail::of(
+            persona,
+            Parts {
+                framing: Some("[now 12:00Z]".to_owned()),
+                ask: Some(ask),
+                acted: Some(reopen(2, persona)),
+                ..Default::default()
+            },
+        );
+        let parts: Vec<Option<Part>> = tail
+            .items()
+            .iter()
+            .map(|item| tail.part(item.id()))
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                Some(Part::Framing),
+                Some(Part::Stimulus),
+                Some(Part::Call),
+                Some(Part::Result)
+            ]
+        );
+        let sent: Vec<ChatMessage> = tail
+            .items()
+            .iter()
+            .map(|item| item.full().to_chat())
+            .collect();
+        assert_eq!(
+            (
+                sent[0].role.as_str(),
+                sent[1].role.as_str(),
+                sent[2].role.as_str(),
+                sent[3].role.as_str()
+            ),
+            ("user", "user", "assistant", "user")
+        );
         match (&sent[2].content, &sent[3].content) {
             (MessageContent::Parts(call), MessageContent::Parts(result)) => {
-                assert!(matches!(&call[0], ContentPart::Text { text } if text == "Reading it again."), "her words lead her turn: {call:?}");
-                assert!(matches!(&call[1], ContentPart::ToolUse { id, .. } if id == "call-2"), "then her call: {call:?}");
-                assert!(matches!(&result[0], ContentPart::ToolResult { tool_use_id, .. } if tool_use_id == "call-2"), "her result answers it: {result:?}");
-                assert!(matches!(&result[1], ContentPart::Text { text } if text == "[result #2]"), "then its label: {result:?}");
+                assert!(
+                    matches!(&call[0], ContentPart::Text { text } if text == "Reading it again."),
+                    "her words lead her turn: {call:?}"
+                );
+                assert!(
+                    matches!(&call[1], ContentPart::ToolUse { id, .. } if id == "call-2"),
+                    "then her call: {call:?}"
+                );
+                assert!(
+                    matches!(&result[0], ContentPart::ToolResult { tool_use_id, .. } if tool_use_id == "call-2"),
+                    "her result answers it: {result:?}"
+                );
+                assert!(
+                    matches!(&result[1], ContentPart::Text { text } if text == "[result #2]"),
+                    "then its label: {result:?}"
+                );
             }
             other => panic!("her round is native protocol: {other:?}"),
         }
-        let quiet = Tail::of(persona, Parts { statement: Some("Looking at it.".to_owned()), world: Some("the room is quiet".to_owned()), ..Default::default() });
-        let parts: Vec<Option<Part>> = quiet.items().iter().map(|item| quiet.part(item.id())).collect();
-        assert_eq!(parts, [Some(Part::Statement), Some(Part::Stimulus)], "with no act, the ask is last");
+        let quiet = Tail::of(
+            persona,
+            Parts {
+                statement: Some("Looking at it.".to_owned()),
+                world: Some("the room is quiet".to_owned()),
+                ..Default::default()
+            },
+        );
+        let parts: Vec<Option<Part>> = quiet
+            .items()
+            .iter()
+            .map(|item| quiet.part(item.id()))
+            .collect();
+        assert_eq!(
+            parts,
+            [Some(Part::Statement), Some(Part::Stimulus)],
+            "with no act, the ask is last"
+        );
     }
 
     // what this catches (IntelMac, 2026-11-11: one saved output reopened 20+ times, each arriving
@@ -364,16 +524,39 @@ mod tests {
     #[test]
     fn a_repeat_of_her_newest_result_stays_the_tool_result_answering_her_call() {
         let persona = uuid::Uuid::new_v4();
-        let tail = Tail::of(persona, Parts { acted: Some(reopen(2, persona)), ..Default::default() });
-        let Some(result) = tail.items().into_iter().find(|item| tail.part(item.id()) == Some(Part::Result)) else {
+        let tail = Tail::of(
+            persona,
+            Parts {
+                acted: Some(reopen(2, persona)),
+                ..Default::default()
+            },
+        );
+        let Some(result) = tail
+            .items()
+            .into_iter()
+            .find(|item| tail.part(item.id()) == Some(Part::Result))
+        else {
             panic!("test: her result is an item");
         };
-        let earlier = Item::whole(element(persona, Producer::Act, &1u64.to_be_bytes()), Cause::Root(Origin::ActivityStart), "1", ContextMessage::user("[result #1]".to_owned()));
-        let Some(block) = tail.repeat(&result, &earlier) else { panic!("test: a one-call act words its repeat") };
+        let earlier = Item::whole(
+            element(persona, Producer::Act, &1u64.to_be_bytes()),
+            Cause::Root(Origin::ActivityStart),
+            "1",
+            ContextMessage::user("[result #1]".to_owned()),
+        );
+        let Some(block) = tail.repeat(&result, &earlier) else {
+            panic!("test: a one-call act words its repeat")
+        };
         match block.to_chat().content {
             MessageContent::Parts(parts) => {
-                assert!(matches!(&parts[0], ContentPart::ToolResult { tool_use_id, content, .. } if tool_use_id == "call-2" && content.contains("repeat of #1")), "{parts:?}");
-                assert!(matches!(&parts[1], ContentPart::Text { text } if text == "[result #2]"), "{parts:?}");
+                assert!(
+                    matches!(&parts[0], ContentPart::ToolResult { tool_use_id, content, .. } if tool_use_id == "call-2" && content.contains("repeat of #1")),
+                    "{parts:?}"
+                );
+                assert!(
+                    matches!(&parts[1], ContentPart::Text { text } if text == "[result #2]"),
+                    "{parts:?}"
+                );
             }
             MessageContent::Text(text) => panic!("a repeat is still her tool result: {text}"),
         }

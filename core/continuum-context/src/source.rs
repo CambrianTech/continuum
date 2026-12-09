@@ -69,7 +69,18 @@ impl<T: Block> Item<T> {
     /// cannot build an element without saying what it follows from.
     pub fn whole(id: ElementId, cause: Cause, key: impl Into<String>, full: T) -> Self {
         let content = Content::Hashed(ContentHash::of(full.text()));
-        Self { key: key.into(), id, cause, content, full, summary: None, pointer: None, stored: None, act: None, in_hand: false }
+        Self {
+            key: key.into(),
+            id,
+            cause,
+            content,
+            full,
+            summary: None,
+            pointer: None,
+            stored: None,
+            act: None,
+            in_hand: false,
+        }
     }
 
     /// An occurrence about nothing but itself (a thought, a settled answer): keyed by its id, so no
@@ -82,8 +93,25 @@ impl<T: Block> Item<T> {
     /// its attribution label): `content` is that whole's hash, taken over its raw bytes where it
     /// is held, so two equal outcomes compare equal whatever their labels say. `Absent` when the
     /// whole is not held.
-    pub fn rendered(id: ElementId, cause: Cause, key: impl Into<String>, full: T, content: Content) -> Self {
-        Self { key: key.into(), id, cause, content, full, summary: None, pointer: None, stored: None, act: None, in_hand: false }
+    pub fn rendered(
+        id: ElementId,
+        cause: Cause,
+        key: impl Into<String>,
+        full: T,
+        content: Content,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            id,
+            cause,
+            content,
+            full,
+            summary: None,
+            pointer: None,
+            stored: None,
+            act: None,
+            in_hand: false,
+        }
     }
 
     /// Its pointer level: what it costs once collapsed, and how to reopen it. `None` when it

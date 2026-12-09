@@ -25,7 +25,11 @@ impl ActionCommand for WorkSubmit {
         let snapshot = board.snapshot();
         let card_uuid = match resolve_shown(
             &p.card_id,
-            &snapshot.cards.iter().map(|c| c.card_id.as_uuid()).collect::<Vec<_>>(),
+            &snapshot
+                .cards
+                .iter()
+                .map(|c| c.card_id.as_uuid())
+                .collect::<Vec<_>>(),
             "card",
         ) {
             Ok(id) => id,
@@ -58,15 +62,24 @@ impl ActionCommand for WorkSubmit {
                 // by name rather than silently accepted.
                 Some(c) => work_preconditions::ClaimArg::Named(ClaimId::from_uuid(resolve_shown(
                     c,
-                    &card.claim_id.map(|id| id.as_uuid()).into_iter().collect::<Vec<_>>(),
+                    &card
+                        .claim_id
+                        .map(|id| id.as_uuid())
+                        .into_iter()
+                        .collect::<Vec<_>>(),
                     "claim",
                 )?)),
                 None => work_preconditions::ClaimArg::Hers,
             },
             seen_revision: None,
         };
-        let claim_id = work_preconditions::decide(work_preconditions::submit(card, airc.peer_id(), &request), card, airc.peer_id(), now_ms)
-            .map_err(super::super::refused)?;
+        let claim_id = work_preconditions::decide(
+            work_preconditions::submit(card, airc.peer_id(), &request),
+            card,
+            airc.peer_id(),
+            now_ms,
+        )
+        .map_err(super::super::refused)?;
         // Her act IS her presence: a lease that lapsed between wakes is renewed by the
         // submit itself, never a reason to refuse the owner. Responsibility is durable,
         // the lease is only presence (2026-09-28); the board kept her as owner through
@@ -94,10 +107,13 @@ impl ActionCommand for WorkSubmit {
         // A checkout off its creation anchor is staged again: airc re-allocates an anchorless one or
         // refuses naming what it holds, and arrival puts an anchored one back on its anchor (cards
         // 7f824214, f76005e8); never submitted from as found.
-        let found = match crate::persona::card_checkout::checkout_path_for(&runtime.persona_id(), card) {
-            Some(path) if crate::persona::card_checkout::off_creation_anchor(&path).await => None,
-            found => found,
-        };
+        let found =
+            match crate::persona::card_checkout::checkout_path_for(&runtime.persona_id(), card) {
+                Some(path) if crate::persona::card_checkout::off_creation_anchor(&path).await => {
+                    None
+                }
+                found => found,
+            };
         let checkout = match (typed_in_full, found) {
             (_, Some(path)) => Some(path),
             (true, None) => None,
@@ -107,8 +123,12 @@ impl ActionCommand for WorkSubmit {
             (
                 p.instance.clone().unwrap_or_default(), // unwrap_or: guarded by typed_in_full
                 p.base_sha.clone().unwrap_or_default(), // unwrap_or: guarded by typed_in_full
-                p.head.clone().unwrap_or_default(), // unwrap_or: guarded by typed_in_full
-                p.artifact.clone().unwrap_or(WorkArtifactReference { hash: String::new(), size_bytes: 0, mime: None }), // unwrap_or: guarded by typed_in_full
+                p.head.clone().unwrap_or_default(),     // unwrap_or: guarded by typed_in_full
+                p.artifact.clone().unwrap_or(WorkArtifactReference {
+                    hash: String::new(),
+                    size_bytes: 0,
+                    mime: None,
+                }), // unwrap_or: guarded by typed_in_full
             )
         } else {
             // Claim-time staging owns this binding. Ambient turn focus can be home,
@@ -119,9 +139,20 @@ impl ActionCommand for WorkSubmit {
             // submit refusals, 3 claim refusals, 29 of 42 board calls failed). The
             // owner's submit stages the same way her claim does; staging is the
             // substrate's job whenever she needs her hands, never a verb she must find.
-            let checkout = checkout.as_deref().ok_or_else(|| CommandError::Internal("a derived submission resolved no checkout".into()))?;
+            let checkout = checkout.as_deref().ok_or_else(|| {
+                CommandError::Internal("a derived submission resolved no checkout".into())
+            })?;
             let listed = p.submodules.as_deref().unwrap_or_default(); // unwrap_or_default: none listed is an empty list
-            let d = derive_submission(self.benchmark.as_ref(), checkout, card_uuid, p.instance.clone(), p.base_sha.clone(), Some(&card.repo), listed).await?;
+            let d = derive_submission(
+                self.benchmark.as_ref(),
+                checkout,
+                card_uuid,
+                p.instance.clone(),
+                p.base_sha.clone(),
+                Some(&card.repo),
+                listed,
+            )
+            .await?;
             (d.instance, d.base_sha, d.head, d.artifact)
         };
         continuum_base::probe!(
@@ -177,23 +208,57 @@ impl ActionCommand for WorkSubmit {
             // submission, so she is told which one and what became of it, and her loop ends with
             // information (Benchy, the M5 2026-11-04: 5 refused submits). A changed patch, or the
             // same patch on a new base, is a new submission and publishes below.
-            if let Some(existing) = same_submission(earlier, &this).and_then(|id| card.submissions.iter().find(|s| s.submission_id.as_uuid() == id)) {
-                let state = review_state(&board, existing, &crate::persona::work_board::review::room_policy(airc, &room).await.counted());
+            if let Some(existing) = same_submission(earlier, &this).and_then(|id| {
+                card.submissions
+                    .iter()
+                    .find(|s| s.submission_id.as_uuid() == id)
+            }) {
+                let state = review_state(
+                    &board,
+                    existing,
+                    &crate::persona::work_board::review::room_policy(airc, &room)
+                        .await
+                        .counted(),
+                );
                 // The same patch again is how she retries a pull request that did not go up: it is
                 // ensured here too, at the submitted head.
-                let landing = super::card_pull_request::land_submission(airc, &room, card, super::card_pull_request::Submitted {
-                    checkout: checkout.as_deref(), head: &existing.head, submission: existing.submission_id.as_uuid(), patch_hash: existing.artifact.hash.to_string(),
-                }, bench, ctx).await;
-                let linked = landing.as_ref().and_then(|l| l.as_ref().ok()).map(|e| e.pull_request.clone()).or_else(|| card.pull_request.clone());
-                let mut result = already_submitted(existing, room.channel.as_uuid(), state, bench, linked.as_ref());
-                result.next = super::card_pull_request::with_pull_request(result.next, landing.as_ref());
+                let landing = super::card_pull_request::land_submission(
+                    airc,
+                    &room,
+                    card,
+                    super::card_pull_request::Submitted {
+                        checkout: checkout.as_deref(),
+                        head: &existing.head,
+                        submission: existing.submission_id.as_uuid(),
+                        patch_hash: existing.artifact.hash.to_string(),
+                    },
+                    bench,
+                    ctx,
+                )
+                .await;
+                let linked = landing
+                    .as_ref()
+                    .and_then(|l| l.as_ref().ok())
+                    .map(|e| e.pull_request.clone())
+                    .or_else(|| card.pull_request.clone());
+                let mut result = already_submitted(
+                    existing,
+                    room.channel.as_uuid(),
+                    state,
+                    bench,
+                    linked.as_ref(),
+                );
+                result.next =
+                    super::card_pull_request::with_pull_request(result.next, landing.as_ref());
                 return Ok(result);
             }
         }
         // A retry names her submission as she was shown it (Benchy, M5 2026-11-04 17:51:56Z:
         // the short id died in serde as "expected length 32"); a full id she mints passes.
         let submission_id = match &p.submission_id {
-            Some(shown) => submission_named(shown, Some(card)).map_err(shown_refused)?.as_uuid(),
+            Some(shown) => submission_named(shown, Some(card))
+                .map_err(shown_refused)?
+                .as_uuid(),
             None => Uuid::new_v4(),
         };
         let candidate = airc_work::WorkSubmission {
@@ -233,31 +298,35 @@ impl ActionCommand for WorkSubmit {
             }
             let conn = credit_connection(self.executor_slot.cloned(), runtime.persona_id())?;
             let binding = match selection {
-                CreditSelection::Generation(generation) => reviewed::bind_submission_generation(
-                    &conn,
-                    runtime.agent_name(),
-                    runtime.persona_id(),
-                    room.channel.as_uuid(),
-                    &candidate,
-                    generation,
-                )
-                .await,
-                CreditSelection::Revision(revision) => reviewed::bind_submission(
-                    &conn,
-                    runtime.agent_name(),
-                    runtime.persona_id(),
-                    SubmissionSelection {
-                        submission_id,
-                        room_id: room.channel.as_uuid(),
-                        card_id: card_uuid,
-                        claim_id: claim_id.as_uuid(),
-                        staged_revision_id: revision,
-                        instance: candidate.instance.clone(),
-                        base_sha: candidate.base_sha.clone(),
-                        artifact: candidate.artifact.clone(),
-                    },
-                )
-                .await,
+                CreditSelection::Generation(generation) => {
+                    reviewed::bind_submission_generation(
+                        &conn,
+                        runtime.agent_name(),
+                        runtime.persona_id(),
+                        room.channel.as_uuid(),
+                        &candidate,
+                        generation,
+                    )
+                    .await
+                }
+                CreditSelection::Revision(revision) => {
+                    reviewed::bind_submission(
+                        &conn,
+                        runtime.agent_name(),
+                        runtime.persona_id(),
+                        SubmissionSelection {
+                            submission_id,
+                            room_id: room.channel.as_uuid(),
+                            card_id: card_uuid,
+                            claim_id: claim_id.as_uuid(),
+                            staged_revision_id: revision,
+                            instance: candidate.instance.clone(),
+                            base_sha: candidate.base_sha.clone(),
+                            artifact: candidate.artifact.clone(),
+                        },
+                    )
+                    .await
+                }
             }
             .map_err(|e| match e {
                 reviewed::CreditBindingError::Storage(source) => {
@@ -272,7 +341,12 @@ impl ActionCommand for WorkSubmit {
             .filter(|c| c.peer_id.as_uuid() == runtime.persona_id())
             .and_then(|c| c.issuing_generation.clone())
             // A retry of a submission the board already holds records nothing new.
-            .filter(|_| !card.submissions.iter().any(|s| s.submission_id.as_uuid() == submission_id))
+            .filter(|_| {
+                !card
+                    .submissions
+                    .iter()
+                    .any(|s| s.submission_id.as_uuid() == submission_id)
+            })
         {
             // She named no selection: the generation whose tool call this is, bound by her act
             // seam and never by her arguments, is recorded before publication and binds when a
@@ -307,14 +381,37 @@ impl ActionCommand for WorkSubmit {
         crate::persona::work_board::board_index::wrote(airc, &room);
         // Her work reaches the merger only through a pull request linked to the card: ensured
         // here, at the head just published, so the reviewed head and the PR head are one.
-        let landing = super::card_pull_request::land_submission(airc, &room, card, super::card_pull_request::Submitted {
-            checkout: checkout.as_deref(), head: &airc_work::SubmissionHead::At(published_head), submission: published.submission_id.as_uuid(), patch_hash: published.artifact.hash.to_string(),
-        }, bench, ctx).await;
-        let linked = landing.as_ref().and_then(|l| l.as_ref().ok()).map(|e| e.pull_request.clone()).or_else(|| card.pull_request.clone());
+        let landing = super::card_pull_request::land_submission(
+            airc,
+            &room,
+            card,
+            super::card_pull_request::Submitted {
+                checkout: checkout.as_deref(),
+                head: &airc_work::SubmissionHead::At(published_head),
+                submission: published.submission_id.as_uuid(),
+                patch_hash: published.artifact.hash.to_string(),
+            },
+            bench,
+            ctx,
+        )
+        .await;
+        let linked = landing
+            .as_ref()
+            .and_then(|l| l.as_ref().ok())
+            .map(|e| e.pull_request.clone())
+            .or_else(|| card.pull_request.clone());
         let handoff = if bench {
             Ok(None)
         } else {
-            super::super::open_room_review_card(airc, &room, card, card_id, Some(published.submission_id)).await.map(Some)
+            super::super::open_room_review_card(
+                airc,
+                &room,
+                card,
+                card_id,
+                Some(published.submission_id),
+            )
+            .await
+            .map(Some)
         };
         // A hand-in on a bench card is graded now, here, where the artifact lives; a
         // card that is not a SWE bench card returns at once.
@@ -323,13 +420,27 @@ impl ActionCommand for WorkSubmit {
         let grade_room = room.channel;
         let grade_instance = published.instance.clone();
         tokio::spawn(async move {
-            benchmark.grade_hand_in(grade_airc, grade_room, grade_title, grade_instance, grade_patch).await;
+            benchmark
+                .grade_hand_in(
+                    grade_airc,
+                    grade_room,
+                    grade_title,
+                    grade_instance,
+                    grade_patch,
+                )
+                .await;
         });
         // Guidance reflects this command's board snapshot. A concurrently
         // arriving verdict appears on the next work/get or work/submission read.
         // A retry under the same id publishes the submission the board already holds, verdicts and
         // all: its state is derived like every other read's.
-        let state = review_state(&board, &published, &crate::persona::work_board::review::room_policy(airc, &room).await.counted());
+        let state = review_state(
+            &board,
+            &published,
+            &crate::persona::work_board::review::room_policy(airc, &room)
+                .await
+                .counted(),
+        );
         Ok(WorkSubmitResult {
             outcome: SubmitOutcome::Published,
             submission_id: published.submission_id.as_uuid(),
@@ -479,12 +590,18 @@ pub struct WorkReviewResult {
 impl From<&airc_work::WorkSubmissionReview> for WorkReviewResult {
     fn from(r: &airc_work::WorkSubmissionReview) -> Self {
         Self {
-            review_id: r.review_id.as_uuid(), submission_id: r.submission_id.as_uuid(),
-            reviewer: r.reviewer.as_uuid(), outcome: r.outcome.into(),
-            reviewed_at_ms: r.reviewed_at_ms, review_card_id: r.review_card_id.as_uuid(),
-            review_claim_id: r.review_claim_id.as_uuid(), artifact: (&r.artifact).into(),
-            evidence: (&r.evidence).into(), evidence_text: r.evidence_text.clone(),
-            credit: None, credit_error: None,
+            review_id: r.review_id.as_uuid(),
+            submission_id: r.submission_id.as_uuid(),
+            reviewer: r.reviewer.as_uuid(),
+            outcome: r.outcome.into(),
+            reviewed_at_ms: r.reviewed_at_ms,
+            review_card_id: r.review_card_id.as_uuid(),
+            review_claim_id: r.review_claim_id.as_uuid(),
+            artifact: (&r.artifact).into(),
+            evidence: (&r.evidence).into(),
+            evidence_text: r.evidence_text.clone(),
+            credit: None,
+            credit_error: None,
         }
     }
 }
@@ -494,10 +611,12 @@ impl ActionCommand for WorkReview {
     const NAME: &'static str = "work/review";
     // In hand only on a review card she holds (`work_preconditions::in_hand`): never offered on
     // her own implementation card, where it can only be refused.
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::OnDemand;
     const NATIVE: bool = true;
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
-    const DESCRIPTION: &'static str = "Verdict under a reviewer claim, not training completion. Own work: work/submit.";
+    const DESCRIPTION: &'static str =
+        "Verdict under a reviewer claim, not training completion. Own work: work/submit.";
     type Params = WorkReviewParams;
     type Output = WorkReviewResult;
 
@@ -566,10 +685,24 @@ impl ActionCommand for WorkReview {
         let submission = match p.submission_id.read(&board, review_card) {
             Ok(SubmissionRead::Found { submission, .. }) => submission,
             Ok(SubmissionRead::NoneYet { on }) => {
-                return Err(submission_refused(SubmissionRefusal::NoneYet { card: on.card_id }, &p.submission_id, review_card.card_id, on, airc.peer_id(), now_ms))
+                return Err(submission_refused(
+                    SubmissionRefusal::NoneYet { card: on.card_id },
+                    &p.submission_id,
+                    review_card.card_id,
+                    on,
+                    airc.peer_id(),
+                    now_ms,
+                ))
             }
             Err(unread) => {
-                return Err(submission_refused(SubmissionRefusal::Unread(unread), &p.submission_id, review_card.card_id, review_card, airc.peer_id(), now_ms))
+                return Err(submission_refused(
+                    SubmissionRefusal::Unread(unread),
+                    &p.submission_id,
+                    review_card.card_id,
+                    review_card,
+                    airc.peer_id(),
+                    now_ms,
+                ))
             }
         };
         // THE AUTHOR'S MIND NEVER JUDGES HER OWN WORK unless the room declares `self: true`
@@ -579,8 +712,13 @@ impl ActionCommand for WorkReview {
         if same_mind(&self.registry, submission.publisher, airc.peer_id()) {
             let policy = crate::persona::work_board::review::room_policy(airc, &room).await;
             work_preconditions::decide(
-                author_may_review(policy.declared(), &self.registry, submission, airc.peer_id())
-                    .map_err(work_preconditions::Unmet::AuthorCannotReview),
+                author_may_review(
+                    policy.declared(),
+                    &self.registry,
+                    submission,
+                    airc.peer_id(),
+                )
+                .map_err(work_preconditions::Unmet::AuthorCannotReview),
                 review_card,
                 airc.peer_id(),
                 now_ms,
@@ -605,7 +743,9 @@ impl ActionCommand for WorkReview {
         // The verified head leads her evidence words, rendered from the typed value, so every reader
         // of the signed record sees which commit the pass covers.
         let evidence_text = match (&verified, p.evidence_text.as_deref()) {
-            (Some(head), Some(text)) if !text.trim().is_empty() => Some(format!("verified at {head}: {text}")),
+            (Some(head), Some(text)) if !text.trim().is_empty() => {
+                Some(format!("verified at {head}: {text}"))
+            }
             (_, text) => text.map(str::to_string),
         };
         let evidence = match (p.evidence.clone(), evidence_text.as_deref()) {
@@ -620,7 +760,11 @@ impl ActionCommand for WorkReview {
         // A retry names her review as she was shown it; a full id she mints passes.
         let review_id = match &p.review_id {
             Some(shown) => shown
-                .resolve(board.submission_reviews_for(submission.submission_id).map(|r| r.review_id))
+                .resolve(
+                    board
+                        .submission_reviews_for(submission.submission_id)
+                        .map(|r| r.review_id),
+                )
                 .map_err(shown_refused)?
                 .as_uuid(),
             None => Uuid::new_v4(),
@@ -679,7 +823,11 @@ impl ActionCommand for WorkReview {
             Ok(value) => (Some(value), None),
             Err(error) => (None, Some(error.to_string())),
         };
-        Ok(WorkReviewResult { credit, credit_error, ..WorkReviewResult::from(&review) })
+        Ok(WorkReviewResult {
+            credit,
+            credit_error,
+            ..WorkReviewResult::from(&review)
+        })
     }
 }
 

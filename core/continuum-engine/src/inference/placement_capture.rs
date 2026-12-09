@@ -102,7 +102,6 @@ impl JsonlPlacementCaptureSink {
             None => Box::new(NoopPlacementCaptureSink),
         }
     }
-
 }
 
 impl PlacementCaptureSink for JsonlPlacementCaptureSink {

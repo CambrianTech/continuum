@@ -3,7 +3,11 @@
 use super::*;
 
 impl DreamConsolidationRegion {
-    pub(super) async fn consolidate_with(&self, persona_id: Uuid, trigger: DreamTrigger) -> TickOutcome {
+    pub(super) async fn consolidate_with(
+        &self,
+        persona_id: Uuid,
+        trigger: DreamTrigger,
+    ) -> TickOutcome {
         // One owner spans selection through task completion, including public calls.
         let admitted = self.in_flight.lock().unwrap().insert(persona_id); // JUSTIFIED: the synchronous set guards single ownership, including concurrent public boundary calls.
         if !admitted {
@@ -266,7 +270,15 @@ impl DreamConsolidationRegion {
             if let Some(wait) = idle_wait {
                 wait.notified().await;
             }
-            dream_pass(reflector, persona_id, clusters, fresh, consolidated, reviewed).await;
+            dream_pass(
+                reflector,
+                persona_id,
+                clusters,
+                fresh,
+                consolidated,
+                reviewed,
+            )
+            .await;
         });
 
         TickOutcome {

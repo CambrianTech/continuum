@@ -76,13 +76,25 @@ pub enum GhRunError {
     #[error("could not run `gh` — is the GitHub CLI installed and authenticated? ({0})")]
     Spawn(String),
     #[error("`gh {args}` failed (exit {code:?}): {stderr}")]
-    Failed { args: String, code: Option<i32>, stderr: String },
+    Failed {
+        args: String,
+        code: Option<i32>,
+        stderr: String,
+    },
     #[error("`gh {args}` did not finish within {secs} s and was ended with everything it started; not confirmed gone: {unconfirmed:?}")]
-    TimedOut { args: String, secs: u64, unconfirmed: Vec<u32> },
+    TimedOut {
+        args: String,
+        secs: u64,
+        unconfirmed: Vec<u32>,
+    },
     /// `gh` exited, but its output wasn't read whole: a process it started held the pipes past
     /// the bound (and may still be writing what it was writing), or the read failed.
     #[error("`gh {args}` exited (exit {code:?}) but its output is not whole: {note}")]
-    Incomplete { args: String, code: Option<i32>, note: String },
+    Incomplete {
+        args: String,
+        code: Option<i32>,
+        note: String,
+    },
 }
 
 impl From<GhRunError> for CommandError {
@@ -97,22 +109,53 @@ impl From<GhRunError> for CommandError {
 /// descendant), and the timeout names what isn't confirmed gone.
 ///
 /// [`continuum_process::run_owned`]: continuum_process::run_owned
-async fn run_gh_owned(root: &Path, args: &[String], bound: Option<std::time::Duration>) -> Result<String, GhRunError> {
+async fn run_gh_owned(
+    root: &Path,
+    args: &[String],
+    bound: Option<std::time::Duration>,
+) -> Result<String, GhRunError> {
     use continuum_process::{run_owned, Ended};
     let joined = args.join(" ");
-    let out = run_owned(gh_command(root, args), bound, "gh", std::sync::Arc::default()).await.map_err(|e| GhRunError::Spawn(e.to_string()))?;
+    let out = run_owned(
+        gh_command(root, args),
+        bound,
+        "gh",
+        std::sync::Arc::default(),
+    )
+    .await
+    .map_err(|e| GhRunError::Spawn(e.to_string()))?;
     match out.ended {
         Ended::Exited(status) => match out.capture_note() {
-            Some(note) => Err(GhRunError::Incomplete { args: joined, code: status.code(), note }),
-            None if status.success() => Ok(String::from_utf8_lossy(&out.stdout.bytes).trim().to_string()),
-            None => Err(GhRunError::Failed { args: joined, code: status.code(), stderr: String::from_utf8_lossy(&out.stderr.bytes).trim().to_string() }),
+            Some(note) => Err(GhRunError::Incomplete {
+                args: joined,
+                code: status.code(),
+                note,
+            }),
+            None if status.success() => Ok(String::from_utf8_lossy(&out.stdout.bytes)
+                .trim()
+                .to_string()),
+            None => Err(GhRunError::Failed {
+                args: joined,
+                code: status.code(),
+                stderr: String::from_utf8_lossy(&out.stderr.bytes)
+                    .trim()
+                    .to_string(),
+            }),
         },
-        Ended::TimedOut { unconfirmed } => Err(GhRunError::TimedOut { args: joined, secs: bound.map_or(0, |b| b.as_secs()), unconfirmed }),
+        Ended::TimedOut { unconfirmed } => Err(GhRunError::TimedOut {
+            args: joined,
+            secs: bound.map_or(0, |b| b.as_secs()),
+            unconfirmed,
+        }),
     }
 }
 
 /// [`run_gh`] with a bound; see [`run_gh_owned`].
-pub async fn run_gh_within(root: &Path, args: &[String], bound: std::time::Duration) -> Result<String, GhRunError> {
+pub async fn run_gh_within(
+    root: &Path,
+    args: &[String],
+    bound: std::time::Duration,
+) -> Result<String, GhRunError> {
     run_gh_owned(root, args, Some(bound)).await
 }
 
@@ -133,7 +176,9 @@ pub async fn run_gh(root: PathBuf, args: Vec<String>) -> Result<String, CommandE
 /// module's client). Output is piped and stdin closed; callers add only what they need.
 fn gh_command(root: &Path, args: &[String]) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new("gh");
-    cmd.args(args).current_dir(root).stdin(std::process::Stdio::null());
+    cmd.args(args)
+        .current_dir(root)
+        .stdin(std::process::Stdio::null());
     cmd
 }
 
@@ -176,8 +221,14 @@ mod tests {
     fn github_command_names_mirror_path_and_are_not_native() {
         use super::*;
         assert_eq!(pr_create::CodeGithubPrCreate::NAME, "code/github/pr-create");
-        assert_eq!(pr_comment::CodeGithubPrComment::NAME, "code/github/pr-comment");
-        assert_eq!(issue_create::CodeGithubIssueCreate::NAME, "code/github/issue-create");
+        assert_eq!(
+            pr_comment::CodeGithubPrComment::NAME,
+            "code/github/pr-comment"
+        );
+        assert_eq!(
+            issue_create::CodeGithubIssueCreate::NAME,
+            "code/github/issue-create"
+        );
         assert_eq!(pr_view::CodeGithubPrView::NAME, "code/github/pr-view");
         assert_eq!(pr_checks::CodeGithubPrChecks::NAME, "code/github/pr-checks");
         assert_eq!(pr_diff::CodeGithubPrDiff::NAME, "code/github/pr-diff");
@@ -201,7 +252,10 @@ mod tests {
         let citizen = crate::identity::PeerId::new();
         ctx.caller = Some(CallerIdentity::airc(citizen));
         let text = attributed("body".into(), &ctx);
-        assert!(text.starts_with("body") && text.contains(&citizen.to_string()), "{text}");
+        assert!(
+            text.starts_with("body") && text.contains(&citizen.to_string()),
+            "{text}"
+        );
         // Regression: in-process residents use LocalPersona, not the AIRC transport.
         ctx.caller = Some(CallerIdentity::local_persona(citizen));
         assert_eq!(attributed("body".into(), &ctx), text);

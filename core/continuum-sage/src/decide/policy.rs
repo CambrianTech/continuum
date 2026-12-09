@@ -30,7 +30,10 @@ impl Choice {
             Some(offered) => offered,
             None => ENVELOPES_FIRST,
         };
-        Self { index, expected: None }
+        Self {
+            index,
+            expected: None,
+        }
     }
 }
 
@@ -50,7 +53,10 @@ pub enum Refused {
     /// The value is not of this parameter's type, or outside its range.
     Value { param: &'static str, value: Param },
     /// A saved state of another algorithm, another version, or truncated.
-    State { algorithm: &'static str, bytes: usize },
+    State {
+        algorithm: &'static str,
+        bytes: usize,
+    },
 }
 
 /// A way of choosing for one use case: an algorithm in the OpenCV sense. Many exist for one use case,
@@ -91,7 +97,14 @@ pub trait Policy<U: UseCase>: Send {
     }
 
     fn load(&mut self, from: &[u8]) -> Result<(), Refused> {
-        if from.is_empty() { Ok(()) } else { Err(Refused::State { algorithm: self.id().name, bytes: from.len() }) }
+        if from.is_empty() {
+            Ok(())
+        } else {
+            Err(Refused::State {
+                algorithm: self.id().name,
+                bytes: from.len(),
+            })
+        }
     }
 }
 
@@ -103,10 +116,16 @@ pub struct Baseline;
 
 impl<U: UseCase> Policy<U> for Baseline {
     fn id(&self) -> PolicyId {
-        PolicyId { name: "baseline", parameters: 0 }
+        PolicyId {
+            name: "baseline",
+            parameters: 0,
+        }
     }
 
     fn choose(&mut self, _: &U::Situation, _: &[U::Action]) -> Choice {
-        Choice { index: 0, expected: None }
+        Choice {
+            index: 0,
+            expected: None,
+        }
     }
 }

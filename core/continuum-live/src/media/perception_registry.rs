@@ -18,8 +18,8 @@
 //! same participant's frame describe/scale it ONCE
 //! ([[vision-replication-is-the-multipersona-moat-vs-cloud]]).
 
-use std::collections::HashMap;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use uuid::Uuid;
@@ -68,17 +68,12 @@ impl PerceptionRegistry {
     /// Peek the buffer without creating one — `None` if this persona has never had
     /// a perception buffer resolved (never joined a live call).
     pub fn get(&self, persona_id: &Uuid) -> Option<Arc<PerceptionBuffer>> {
-        self.buffers
-            .lock()
-            .get(persona_id)
-            .cloned()
+        self.buffers.lock().get(persona_id).cloned()
     }
 
     /// Drop a persona's buffer when it despawns (frees the held frames). Idempotent.
     pub fn remove(&self, persona_id: &Uuid) {
-        self.buffers
-            .lock()
-            .remove(persona_id);
+        self.buffers.lock().remove(persona_id);
     }
 
     /// Total RAM held across every persona's perception rings — the perception subsystem's
@@ -96,12 +91,7 @@ impl PerceptionRegistry {
     pub fn evict_at_least(&self, want_bytes: u64) -> u64 {
         // Clone the Arcs out so we don't hold the registry lock while each buffer locks its
         // own rings (no nested lock, no lock across the per-buffer work).
-        let buffers: Vec<Arc<PerceptionBuffer>> = self
-            .buffers
-            .lock()
-            .values()
-            .cloned()
-            .collect();
+        let buffers: Vec<Arc<PerceptionBuffer>> = self.buffers.lock().values().cloned().collect();
         let mut freed = 0u64;
         for b in buffers {
             if freed >= want_bytes {

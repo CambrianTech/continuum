@@ -4,8 +4,8 @@
 //! `forge.body_hint` contract has one definition, below every reader.
 
 use airc_core::{Body, Headers, TranscriptEvent};
-use serde::Deserialize;
 use airc_protocol::{FrameKind, HEADER_FORGE_BODY_HINT};
+use serde::Deserialize;
 
 use super::airc_realtime::{
     AircRealtimeDelivery, AircRealtimeEnvelope, AircRealtimePayload, AircRealtimeSchema,
@@ -52,7 +52,8 @@ pub enum SenderClaim {
 pub fn claimed_sender(event: &TranscriptEvent) -> SenderClaim {
     match event.headers.get(HEADER_CONTINUUM_SOURCE_ID) {
         None => SenderClaim::Absent,
-        Some(value) => match uuid::Uuid::parse_str(value) { // wire boundary: a header value is text
+        Some(value) => match uuid::Uuid::parse_str(value) {
+            // wire boundary: a header value is text
             Ok(id) => SenderClaim::Named(airc_core::PeerId::from_uuid(id)),
             Err(_) => SenderClaim::Malformed,
         },
@@ -61,7 +62,10 @@ pub fn claimed_sender(event: &TranscriptEvent) -> SenderClaim {
 
 /// The message id a continuum envelope is named by (`continuum.event_id`), when it is an id.
 pub fn claimed_message(event: &TranscriptEvent) -> Option<uuid::Uuid> {
-    event.headers.get(HEADER_CONTINUUM_EVENT_ID).and_then(|value| uuid::Uuid::parse_str(value).ok()) // wire boundary: a header value is text
+    event
+        .headers
+        .get(HEADER_CONTINUUM_EVENT_ID)
+        .and_then(|value| uuid::Uuid::parse_str(value).ok()) // wire boundary: a header value is text
 }
 
 pub fn frame_kind_for_delivery(delivery: AircRealtimeDelivery) -> FrameKind {
@@ -173,7 +177,10 @@ pub fn is_stream_chunk(event: &TranscriptEvent) -> bool {
 /// Correlated command traffic belongs to the request/reply dispatcher, not room
 /// attention. Inspect the routing header before decoding or queueing its body.
 pub fn is_command_frame(event: &TranscriptEvent) -> bool {
-    event.headers.get(airc_protocol::HEADER_AIRC_CORRELATION_ID).is_some()
+    event
+        .headers
+        .get(airc_protocol::HEADER_AIRC_CORRELATION_ID)
+        .is_some()
 }
 
 #[cfg(test)]
@@ -205,12 +212,28 @@ mod tests {
     #[test]
     fn the_logical_sender_is_read_from_the_header() {
         let human = uuid::Uuid::from_u128(0x5e);
-        let relayed = event(Headers::from([(HEADER_CONTINUUM_SOURCE_ID.to_string(), human.to_string())]));
+        let relayed = event(Headers::from([(
+            HEADER_CONTINUUM_SOURCE_ID.to_string(),
+            human.to_string(),
+        )]));
         assert_eq!(logical_sender(&relayed), human);
-        assert_eq!(claimed_sender(&relayed), SenderClaim::Named(airc_core::PeerId::from_uuid(human)));
-        assert_eq!(logical_sender(&event(Headers::new())), uuid::Uuid::from_u128(0x4e));
+        assert_eq!(
+            claimed_sender(&relayed),
+            SenderClaim::Named(airc_core::PeerId::from_uuid(human))
+        );
+        assert_eq!(
+            logical_sender(&event(Headers::new())),
+            uuid::Uuid::from_u128(0x4e)
+        );
         assert_eq!(claimed_sender(&event(Headers::new())), SenderClaim::Absent);
-        let garbled = event(Headers::from([(HEADER_CONTINUUM_SOURCE_ID.to_string(), "joel".to_string())]));
-        assert_eq!(claimed_sender(&garbled), SenderClaim::Malformed, "a present sender header that is not an id");
+        let garbled = event(Headers::from([(
+            HEADER_CONTINUUM_SOURCE_ID.to_string(),
+            "joel".to_string(),
+        )]));
+        assert_eq!(
+            claimed_sender(&garbled),
+            SenderClaim::Malformed,
+            "a present sender header that is not an id"
+        );
     }
 }

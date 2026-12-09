@@ -198,7 +198,10 @@ impl ResourceBroker {
         self.budgets.values().copied().collect()
     }
 
-    pub fn active_leases(&self, now_ms: u64) -> crate::resources::throughput_lease::ThroughputLeaseSnapshot {
+    pub fn active_leases(
+        &self,
+        now_ms: u64,
+    ) -> crate::resources::throughput_lease::ThroughputLeaseSnapshot {
         self.leases.snapshot(now_ms)
     }
 

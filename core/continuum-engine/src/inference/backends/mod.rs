@@ -32,11 +32,23 @@ pub struct SamplingConfig {
 impl SamplingConfig {
     /// Config for code generation: greedy, moderate repeat penalty.
     pub fn code() -> Self {
-        Self { temperature: 0.0, repeat_penalty: 1.1, top_k: 0, top_p: 1.0, grammar: None }
+        Self {
+            temperature: 0.0,
+            repeat_penalty: 1.1,
+            top_k: 0,
+            top_p: 1.0,
+            grammar: None,
+        }
     }
     /// Config for chat: slight creativity, standard repeat penalty.
     pub fn chat() -> Self {
-        Self { temperature: 0.6, repeat_penalty: 1.1, top_k: 40, top_p: 0.95, grammar: None }
+        Self {
+            temperature: 0.6,
+            repeat_penalty: 1.1,
+            top_k: 40,
+            top_p: 0.95,
+            grammar: None,
+        }
     }
 
     /// The knobs as the turn's sampler takes them.
@@ -136,4 +148,3 @@ pub fn read_gguf_metadata(path: &Path) -> Result<GgufMetadata, String> {
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
-

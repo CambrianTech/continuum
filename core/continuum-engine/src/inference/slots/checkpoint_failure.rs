@@ -57,7 +57,9 @@ pub(super) struct CheckpointSave {
 
 impl CheckpointSave {
     pub(super) fn begin(endpoint: Arc<EndpointSlots>) -> Self {
-        Self { endpoint: Some(endpoint) }
+        Self {
+            endpoint: Some(endpoint),
+        }
     }
 
     /// The engine confirmed the save: `key`'s page is restorable.

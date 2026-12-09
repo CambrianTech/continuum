@@ -45,10 +45,19 @@ mod tests {
     #[test]
     fn boot_wiring_makes_every_substrate_collection_resolvable_on_the_global_registry() {
         let n = wire_substrate_orm_entities().expect("no conflict on a fresh or repeated wiring"); // JUSTIFIED: the invariant under test
-        assert_eq!(n, substrate_collections().len(), "every substrate collection resolves");
+        assert_eq!(
+            n,
+            substrate_collections().len(),
+            "every substrate collection resolves"
+        );
         for c in substrate_collections() {
-            assert!(crate::orm::OrmEntityRegistry::global().resolve(c).is_some(), "{c} must resolve");
+            assert!(
+                crate::orm::OrmEntityRegistry::global().resolve(c).is_some(),
+                "{c} must resolve"
+            );
         }
-        assert!(crate::orm::OrmEntityRegistry::global().resolve("staged_credit").is_some());
+        assert!(crate::orm::OrmEntityRegistry::global()
+            .resolve("staged_credit")
+            .is_some());
     }
 }

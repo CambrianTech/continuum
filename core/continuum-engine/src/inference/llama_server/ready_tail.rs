@@ -27,7 +27,15 @@ impl LlamaServerProcess {
         transition: &crate::inference::slots::EndpointTransition,
         tail: &ReadyTail,
     ) -> Result<(), LlamaServerError> {
-        let ReadyTail { prepared, generation, child_pid, page_dir_ready, debug_flag, restoring, .. } = tail;
+        let ReadyTail {
+            prepared,
+            generation,
+            child_pid,
+            page_dir_ready,
+            debug_flag,
+            restoring,
+            ..
+        } = tail;
         let (child_pid, page_dir_ready, restoring) = (*child_pid, *page_dir_ready, *restoring);
         let target = &prepared.target;
         let gguf = prepared.gguf.clone();
@@ -43,7 +51,10 @@ impl LlamaServerProcess {
                 bin = %prepared.engine_program,
                 "refused to serve from a DEBUG build (startup stderr) — build for speed"
             );
-            return Err(super::control::ReadinessRefusal::DebugBuild { program: prepared.engine_program.clone() }.into());
+            return Err(super::control::ReadinessRefusal::DebugBuild {
+                program: prepared.engine_program.clone(),
+            }
+            .into());
         }
         // READY AND ACCEPTED: this lane owns its page dir. Before the ledger attaches
         // (`transition.ready` below), move the newest legacy per-window dir's pages into it,
@@ -132,8 +143,12 @@ impl LlamaServerProcess {
                      (ready must be a verified observation, #441 / card 0c4317e1)"
                 );
                 return Err(super::control::ReadinessRefusal::CpuPlacement {
-                    program: prepared.engine_program.clone(), evidence, residency: residency_line, stderr: self.stderr_log_tail(),
-                }.into());
+                    program: prepared.engine_program.clone(),
+                    evidence,
+                    residency: residency_line,
+                    stderr: self.stderr_log_tail(),
+                }
+                .into());
             }
             if let Some(r) = residency.as_ref() {
                 continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.placement.measured",
@@ -176,7 +191,9 @@ impl LlamaServerProcess {
         let context = self.served_context_window().await?;
         let slots = self.served_lanes().await?;
         let pool = self.served_geometry().await?.pool_tokens().ok_or_else(|| {
-            LlamaServerError::Spawn("engine readiness reports a pool past the grants' token width".into())
+            LlamaServerError::Spawn(
+                "engine readiness reports a pool past the grants' token width".into(),
+            )
         })?;
         if context == 0 || slots == 0 || self.child_exit_status().is_some() {
             return Err(LlamaServerError::Spawn(
@@ -246,7 +263,11 @@ impl LlamaServerProcess {
             invocation,
             Some(prepared.clone()),
             &prepared.engine_program,
-            ObservedGeometry { context_window: context, lanes: slots, pool_tokens: pool },
+            ObservedGeometry {
+                context_window: context,
+                lanes: slots,
+                pool_tokens: pool,
+            },
         );
         Ok(())
     }

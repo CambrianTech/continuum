@@ -144,13 +144,20 @@ impl DecodeCurve {
     /// The trusted point with the fewest streams in flight — a single turn's decode rate on
     /// this box. `None` = no trusted point (an absence is not a number).
     pub fn lightest_trusted_tps(&self, now_ms: u64) -> Option<f64> {
-        self.points.iter().filter(|(_, p)| p.trusted_at(now_ms)).map(|(_, p)| p.tps_ema).next()
+        self.points
+            .iter()
+            .filter(|(_, p)| p.trusted_at(now_ms))
+            .map(|(_, p)| p.tps_ema)
+            .next()
     }
     pub fn knee(&self, floor_tps: f64, now_ms: u64) -> Option<u32> {
         // FRESH points first: a fresh measurement is trusted enough to EXPLORE one lane
         // above the largest holding point when the constant-aggregate prediction says so.
-        let fresh: Vec<(&u32, &CurvePoint)> =
-            self.points.iter().filter(|(_, p)| p.trusted_at(now_ms)).collect();
+        let fresh: Vec<(&u32, &CurvePoint)> = self
+            .points
+            .iter()
+            .filter(|(_, p)| p.trusted_at(now_ms))
+            .collect();
         if !fresh.is_empty() {
             return Self::knee_over(&fresh, floor_tps, true);
         }
@@ -191,7 +198,9 @@ impl DecodeCurve {
             let grow = explore && is_top && predicted_next >= floor_tps;
             return Some((if grow { n + 1 } else { n }).max(MIN_KNEE_LANES));
         }
-        points.first().map(|(n, _)| (**n).saturating_sub(1).max(MIN_KNEE_LANES))
+        points
+            .first()
+            .map(|(n, _)| (**n).saturating_sub(1).max(MIN_KNEE_LANES))
     }
 }
 
@@ -289,7 +298,10 @@ pub(crate) fn own_transient(now: u64) -> Option<&'static str> {
 /// The knee for `model`, if measured.
 pub fn knee_for(model: &str) -> Option<u32> {
     let now = EpochMs::now().millis();
-    CURVES.lock().get(model).and_then(|c| c.knee(DECODE_FLOOR_TPS, now))
+    CURVES
+        .lock()
+        .get(model)
+        .and_then(|c| c.knee(DECODE_FLOOR_TPS, now))
 }
 
 /// The most CONSERVATIVE knee this box holds, with the model that measured it — for a boot
@@ -355,7 +367,10 @@ pub struct MeasuredRate {
 }
 
 impl MeasuredRate {
-    pub const UNKNOWN: MeasuredRate = MeasuredRate { tps: None, source: RateSource::None };
+    pub const UNKNOWN: MeasuredRate = MeasuredRate {
+        tps: None,
+        source: RateSource::None,
+    };
 }
 
 impl DecodeCurve {
@@ -379,7 +394,6 @@ impl DecodeCurve {
             .max_by_key(|p| p.last_ms)
             .map(|p| p.tps_ema)
     }
-
 }
 
 /// A model's own measured point on one axis (decode or prefill): its rate and how far
@@ -401,16 +415,28 @@ impl OwnRate for DecodeCurve {
 /// point on this box holds (fresh or stale; the biggest model's, in practice — the same
 /// conservatism as [`conservative`]), else unknown. It was written twice, once per axis,
 /// and the two copies had to be kept the same by hand.
-pub fn rate_from<P: OwnRate>(points: &BTreeMap<String, P>, model: &str, now_ms: u64) -> MeasuredRate {
+pub fn rate_from<P: OwnRate>(
+    points: &BTreeMap<String, P>,
+    model: &str,
+    now_ms: u64,
+) -> MeasuredRate {
     if let Some((tps, source)) = points.get(model).and_then(|c| c.own_rate(now_ms)) {
-        return MeasuredRate { tps: Some(tps), source };
+        return MeasuredRate {
+            tps: Some(tps),
+            source,
+        };
     }
     let slowest = points
         .values()
         .filter_map(|c| c.own_rate(now_ms).map(|(t, _)| t))
-        .fold(None, |acc: Option<f64>, t| Some(acc.map_or(t, |a| a.min(t))));
+        .fold(None, |acc: Option<f64>, t| {
+            Some(acc.map_or(t, |a| a.min(t)))
+        });
     match slowest {
-        Some(tps) => MeasuredRate { tps: Some(tps), source: RateSource::Conservative },
+        Some(tps) => MeasuredRate {
+            tps: Some(tps),
+            source: RateSource::Conservative,
+        },
         None => MeasuredRate::UNKNOWN,
     }
 }
@@ -468,9 +494,18 @@ mod tests {
     #[test]
     fn a_steady_knee_still_refreshes_the_file_on_cadence() {
         assert!(persists(true, T, T), "a move writes at once");
-        assert!(!persists(false, T, T + SAVE_EVERY_MS - 1), "inside the cadence, a steady knee waits");
-        assert!(persists(false, T, T + SAVE_EVERY_MS), "at the cadence a steady knee writes");
-        assert!(persists(false, 0, T), "a process that never saved writes on its first sample");
+        assert!(
+            !persists(false, T, T + SAVE_EVERY_MS - 1),
+            "inside the cadence, a steady knee waits"
+        );
+        assert!(
+            persists(false, T, T + SAVE_EVERY_MS),
+            "at the cadence a steady knee writes"
+        );
+        assert!(
+            persists(false, 0, T),
+            "a process that never saved writes on its first sample"
+        );
     }
 
     const T: u64 = 10_000_000_000; // a fixed "now" — every sample fresh unless a test ages it
@@ -499,7 +534,11 @@ mod tests {
         measured(&mut c, 4, 9.0);
         measured(&mut c, 8, 7.0);
         assert_eq!(c.knee(F, T), Some(2));
-        assert_eq!(knee_lanes(16, c.knee(F, T)), 2, "the roster's 16 clamps to the knee");
+        assert_eq!(
+            knee_lanes(16, c.knee(F, T)),
+            2,
+            "the roster's 16 clamps to the knee"
+        );
         assert_eq!(knee_lanes(1, Some(4)), 1, "a knee never raises demand");
         // Only collapsed concurrencies measured → one below the smallest.
         let mut worst = DecodeCurve::default();
@@ -510,8 +549,16 @@ mod tests {
         let mut two = DecodeCurve::default();
         measured(&mut two, 2, 8.0);
         measured(&mut two, 3, 6.0);
-        assert_eq!(two.knee(F, T), Some(MIN_KNEE_LANES), "never one lane for a roster");
-        assert_eq!(knee_lanes(16, Some(1)), MIN_KNEE_LANES, "a remembered 1 is lifted to two");
+        assert_eq!(
+            two.knee(F, T),
+            Some(MIN_KNEE_LANES),
+            "never one lane for a roster"
+        );
+        assert_eq!(
+            knee_lanes(16, Some(1)),
+            MIN_KNEE_LANES,
+            "a remembered 1 is lifted to two"
+        );
         // Untrusted (too few samples) = no clamp.
         let mut thin = DecodeCurve::default();
         thin.observe(8, 7.0, T);
@@ -530,19 +577,43 @@ mod tests {
     fn the_knee_climbs_back_when_the_collapse_above_it_goes_stale() {
         let mut c = DecodeCurve::default();
         measured(&mut c, 2, 30.0); // 30 × 2/3 = 20 ≥ floor → predicted to hold at 3
-        assert_eq!(c.knee(F, T), Some(3), "explores one above a comfortable hold");
+        assert_eq!(
+            c.knee(F, T),
+            Some(3),
+            "explores one above a comfortable hold"
+        );
         measured(&mut c, 3, 8.0); // measured: 3 collapses (a build was running)
-        assert_eq!(c.knee(F, T), Some(2), "a fresh collapse above blocks the climb");
+        assert_eq!(
+            c.knee(F, T),
+            Some(2),
+            "a fresh collapse above blocks the climb"
+        );
         let later = T + FRESH_MS + 1;
         // Stale now CAPS at the last holding count (2) rather than unclamping to None —
         // 3 collapsed, stale, so no exploration back to it (card 03243d67).
-        assert_eq!(c.knee(F, later), Some(2), "a stale measurement caps, it does not unclamp");
+        assert_eq!(
+            c.knee(F, later),
+            Some(2),
+            "a stale measurement caps, it does not unclamp"
+        );
         measured_at(&mut c, 2, 30.0, later);
-        assert_eq!(c.knee(F, later), Some(3), "the stale collapse no longer holds it down");
+        assert_eq!(
+            c.knee(F, later),
+            Some(3),
+            "the stale collapse no longer holds it down"
+        );
         c.observe(3, 18.0, later);
         let p = &c.points[&3];
-        assert_eq!((p.samples, p.fresh_samples), (MIN_SAMPLES + 1, 1), "a stale point keeps its evidence and restarts its TRUST");
-        assert!((p.tps_ema - 13.0).abs() < 1e-9, "the first post-gap sample moves the rate by half: {}", p.tps_ema);
+        assert_eq!(
+            (p.samples, p.fresh_samples),
+            (MIN_SAMPLES + 1, 1),
+            "a stale point keeps its evidence and restarts its TRUST"
+        );
+        assert!(
+            (p.tps_ema - 13.0).abs() < 1e-9,
+            "the first post-gap sample moves the rate by half: {}",
+            p.tps_ema
+        );
         // At the floor the prediction says the next lane will NOT hold: no exploring.
         let mut edge = DecodeCurve::default();
         measured(&mut edge, 4, 11.0); // 11 × 4/5 = 8.8 < floor
@@ -562,12 +633,20 @@ mod tests {
         let old = T - FRESH_MS - 1; // every point stale
         measured_at(&mut c, 7, F + 2.0, old);
         measured_at(&mut c, 8, F - 2.0, old); // 8 collapsed, and it is stale
-        // Fresh view: nothing trusted → but the stale fallback caps at 7, no +1 to 8.
-        assert_eq!(c.knee(F, T), Some(7), "a stale ceiling caps; the collapsed top blocks exploration");
+                                              // Fresh view: nothing trusted → but the stale fallback caps at 7, no +1 to 8.
+        assert_eq!(
+            c.knee(F, T),
+            Some(7),
+            "a stale ceiling caps; the collapsed top blocks exploration"
+        );
         // A box that only ever measured a HOLDING top, stale, caps there without growing.
         let mut c2 = DecodeCurve::default();
         measured_at(&mut c2, 4, F + 5.0, old);
-        assert_eq!(c2.knee(F, T), Some(4), "stale = no exploration bonus, unlike a fresh top");
+        assert_eq!(
+            c2.knee(F, T),
+            Some(4),
+            "stale = no exploration bonus, unlike a fresh top"
+        );
         // Truly never measured is still None (the roster rules).
         assert_eq!(DecodeCurve::default().knee(F, T), None);
     }
@@ -584,9 +663,17 @@ mod tests {
         assert_eq!(load_from(&p), curves);
         std::fs::write(&p, b"{nope").expect("write");
         assert!(load_from(&p).is_empty());
-        std::fs::write(&p, br#"{"m":{"points":{"2":{"samples":9,"ratio_ema":0.1}}}}"#).expect("write");
+        std::fs::write(
+            &p,
+            br#"{"m":{"points":{"2":{"samples":9,"ratio_ema":0.1}}}}"#,
+        )
+        .expect("write");
         let old = load_from(&p);
-        assert_eq!(old["m"].knee(F, T), None, "a pre-freshness record is stale evidence");
+        assert_eq!(
+            old["m"].knee(F, T),
+            None,
+            "a pre-freshness record is stale evidence"
+        );
     }
     // what this catches: the occupancy bound reads a single turn's decode rate — the
     // trusted point with the FEWEST streams — never an untrusted or heavier one.
@@ -594,15 +681,34 @@ mod tests {
     fn the_lightest_trusted_point_is_one_turns_decode_rate() {
         let mut c = DecodeCurve::default();
         let now = 10_000_000;
-        for _ in 0..MIN_SAMPLES { c.observe(2, 9.0, now); }
-        assert_eq!(c.lightest_trusted_tps(now), Some(9.0), "two in flight is the lightest trusted point");
+        for _ in 0..MIN_SAMPLES {
+            c.observe(2, 9.0, now);
+        }
+        assert_eq!(
+            c.lightest_trusted_tps(now),
+            Some(9.0),
+            "two in flight is the lightest trusted point"
+        );
         c.observe(1, 15.0, now);
-        assert_eq!(c.lightest_trusted_tps(now), Some(9.0), "one sample at 1 is not trusted yet");
-        for _ in 0..MIN_SAMPLES { c.observe(1, 15.0, now); }
-        assert_eq!(c.lightest_trusted_tps(now), Some(15.0), "trusted at 1: the single-turn rate");
-        assert_eq!(c.lightest_trusted_tps(now + FRESH_MS + 1), None, "stale points are not a number");
+        assert_eq!(
+            c.lightest_trusted_tps(now),
+            Some(9.0),
+            "one sample at 1 is not trusted yet"
+        );
+        for _ in 0..MIN_SAMPLES {
+            c.observe(1, 15.0, now);
+        }
+        assert_eq!(
+            c.lightest_trusted_tps(now),
+            Some(15.0),
+            "trusted at 1: the single-turn rate"
+        );
+        assert_eq!(
+            c.lightest_trusted_tps(now + FRESH_MS + 1),
+            None,
+            "stale points are not a number"
+        );
     }
-
 
     // what this catches (2026-09-20, Cormac's condition on #4266): a boot remembering a
     // model with no curve takes the box's most CONSERVATIVE knee, never the newest — a
@@ -611,19 +717,34 @@ mod tests {
     fn a_remembered_model_with_no_curve_takes_the_lowest_knee_the_box_holds() {
         let mut curves: BTreeMap<String, DecodeCurve> = BTreeMap::new();
         let mut big = DecodeCurve::default();
-        for _ in 0..MIN_SAMPLES { big.observe(2, 6.0, 1_000); } // 2 lanes at 6 t/s: knee 2
+        for _ in 0..MIN_SAMPLES {
+            big.observe(2, 6.0, 1_000);
+        } // 2 lanes at 6 t/s: knee 2
         let mut small = DecodeCurve::default();
-        for _ in 0..MIN_SAMPLES { small.observe(8, 40.0, 5_000); } // 8 lanes at 40 t/s: knee 8, newer
+        for _ in 0..MIN_SAMPLES {
+            small.observe(8, 40.0, 5_000);
+        } // 8 lanes at 40 t/s: knee 8, newer
         curves.insert("the-27b".into(), big);
         curves.insert("the-1.5b".into(), small);
         // Fresh at the top of its curve, the small model EXPLORES one lane above (9); the
         // number that matters is that it is far above the 27B's 2.
-        assert!(curves["the-1.5b"].knee(DECODE_FLOOR_TPS, 6_000).is_some_and(|k| k >= 8), "the small model's own knee is 8 or its exploration above");
+        assert!(
+            curves["the-1.5b"]
+                .knee(DECODE_FLOOR_TPS, 6_000)
+                .is_some_and(|k| k >= 8),
+            "the small model's own knee is 8 or its exploration above"
+        );
         let (m, k) = conservative(&curves, 6_000).expect("two curves");
-        assert_eq!((m.as_str(), k), ("the-27b", MIN_KNEE_LANES), "the lowest knee answers, named, though the 1.5B is newer");
-        assert!(conservative(&BTreeMap::new(), 0).is_none(), "nothing measured = nothing to answer");
+        assert_eq!(
+            (m.as_str(), k),
+            ("the-27b", MIN_KNEE_LANES),
+            "the lowest knee answers, named, though the 1.5B is newer"
+        );
+        assert!(
+            conservative(&BTreeMap::new(), 0).is_none(),
+            "nothing measured = nothing to answer"
+        );
     }
-
 
     // what this catches (2026-09-20, the M5): a point with an hour's gap losing its 35
     // samples to ONE sample taken in a transient — untrusted, no knee, 17 lanes unclamped.
@@ -633,22 +754,45 @@ mod tests {
     #[test]
     fn a_gap_resets_trust_never_the_evidence() {
         let mut c = DecodeCurve::default();
-        for i in 0..35 { c.observe(2, 6.25, 1_000 + i); }
+        for i in 0..35 {
+            c.observe(2, 6.25, 1_000 + i);
+        }
         let t_gap = 1_000 + 35 + 2 * FRESH_MS; // two hours later
-        assert_eq!(c.knee(DECODE_FLOOR_TPS, t_gap), Some(MIN_KNEE_LANES), "stale evidence still answers");
+        assert_eq!(
+            c.knee(DECODE_FLOOR_TPS, t_gap),
+            Some(MIN_KNEE_LANES),
+            "stale evidence still answers"
+        );
         c.observe(2, 3.3, t_gap);
         let p = &c.points[&2];
         assert_eq!(p.samples, 36, "lifetime evidence kept");
         assert_eq!(p.fresh_samples, 1, "trust restarts");
         assert!(!p.trusted_at(t_gap), "one post-gap sample is not trust");
-        assert!((p.tps_ema - 4.775).abs() < 0.01, "half-way between the old rate and the new sample: {}", p.tps_ema);
-        assert_eq!(c.knee(DECODE_FLOOR_TPS, t_gap), Some(MIN_KNEE_LANES), "…and the knee still answers from the stale branch, never None");
-        for i in 1..MIN_SAMPLES { c.observe(2, 6.0, t_gap + i as u64); }
-        assert!(c.points[&2].trusted_at(t_gap + 10), "MIN_SAMPLES fresh samples rebuild trust");
+        assert!(
+            (p.tps_ema - 4.775).abs() < 0.01,
+            "half-way between the old rate and the new sample: {}",
+            p.tps_ema
+        );
+        assert_eq!(
+            c.knee(DECODE_FLOOR_TPS, t_gap),
+            Some(MIN_KNEE_LANES),
+            "…and the knee still answers from the stale branch, never None"
+        );
+        for i in 1..MIN_SAMPLES {
+            c.observe(2, 6.0, t_gap + i as u64);
+        }
+        assert!(
+            c.points[&2].trusted_at(t_gap + 10),
+            "MIN_SAMPLES fresh samples rebuild trust"
+        );
         // A record from before the field: fresh_samples loads 0 and earns trust like a gap.
-        let old: CurvePoint = serde_json::from_str(r#"{"samples":35,"tps_ema":6.25,"last_ms":5}"#).unwrap();
+        let old: CurvePoint =
+            serde_json::from_str(r#"{"samples":35,"tps_ema":6.25,"last_ms":5}"#).unwrap();
         assert_eq!(old.fresh_samples, 0);
-        assert!(!old.trusted_at(6), "pre-field record: stale evidence, not fresh trust");
+        assert!(
+            !old.trusted_at(6),
+            "pre-field record: stale evidence, not fresh trust"
+        );
     }
 
     // what this catches (the M5, 2026-09-20 20:58–21:14Z): after a restart the output
@@ -660,16 +804,28 @@ mod tests {
     #[test]
     fn a_served_models_rate_is_never_zero_fresh_then_stale_then_conservative_then_unknown() {
         let mut curves: BTreeMap<String, DecodeCurve> = BTreeMap::new();
-        assert_eq!(rate_from(&curves, "the-27b", T), MeasuredRate::UNKNOWN, "no curve at all: unknown, not 0.0");
+        assert_eq!(
+            rate_from(&curves, "the-27b", T),
+            MeasuredRate::UNKNOWN,
+            "no curve at all: unknown, not 0.0"
+        );
         let mut big = DecodeCurve::default();
         measured_at(&mut big, 2, 12.0, T - FRESH_MS - 1); // measured last hour, then a restart
         curves.insert("the-27b".into(), big);
         let stale = rate_from(&curves, "the-27b", T);
-        assert_eq!((stale.tps, stale.source), (Some(12.0), RateSource::Stale), "a restart does not zero her rate");
+        assert_eq!(
+            (stale.tps, stale.source),
+            (Some(12.0), RateSource::Stale),
+            "a restart does not zero her rate"
+        );
         measured_at(curves.get_mut("the-27b").expect("inserted"), 2, 14.0, T);
         let fresh = rate_from(&curves, "the-27b", T);
         assert_eq!(fresh.source, RateSource::Fresh);
-        assert!(fresh.tps.is_some_and(|t| t > 12.0), "fresh trust reads the current EMA: {:?}", fresh.tps);
+        assert!(
+            fresh.tps.is_some_and(|t| t > 12.0),
+            "fresh trust reads the current EMA: {:?}",
+            fresh.tps
+        );
         // A model with no curve of its own takes the SLOWEST rate the box holds, not the
         // newest: a 1.5B exam at 40 t/s must not size a remembered 27B's turn.
         let mut small = DecodeCurve::default();
@@ -677,13 +833,23 @@ mod tests {
         curves.insert("the-1.5b".into(), small);
         let cons = rate_from(&curves, "coder-14b", T);
         assert_eq!(cons.source, RateSource::Conservative);
-        assert_eq!(cons.tps, fresh.tps, "the 27B's rate answers for the unmeasured model");
+        assert_eq!(
+            cons.tps, fresh.tps,
+            "the 27B's rate answers for the unmeasured model"
+        );
         // A pre-freshness record (tps_ema 0) is unknown, never a measured zero.
         let mut zero = BTreeMap::new();
-        let old: DecodeCurve = serde_json::from_str(r#"{"points":{"2":{"samples":9,"tps_ema":0.0,"last_ms":5}}}"#).unwrap();
+        let old: DecodeCurve =
+            serde_json::from_str(r#"{"points":{"2":{"samples":9,"tps_ema":0.0,"last_ms":5}}}"#)
+                .unwrap();
         zero.insert("m".to_string(), old);
         assert_eq!(rate_from(&zero, "m", T), MeasuredRate::UNKNOWN);
-        for l in [RateSource::Fresh, RateSource::Stale, RateSource::Conservative, RateSource::None] {
+        for l in [
+            RateSource::Fresh,
+            RateSource::Stale,
+            RateSource::Conservative,
+            RateSource::None,
+        ] {
             assert!(!l.label().is_empty());
         }
     }

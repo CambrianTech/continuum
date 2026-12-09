@@ -75,7 +75,10 @@ impl PeftLoraConfig {
 }
 
 /// Validate tensors against the already-decoded, source-owned configuration.
-pub fn inspect_peft_adapter(directory: &Path, config: &PeftLoraConfig) -> Result<PeftConversion, String> {
+pub fn inspect_peft_adapter(
+    directory: &Path,
+    config: &PeftLoraConfig,
+) -> Result<PeftConversion, String> {
     let config_path = directory.join("adapter_config.json");
     let rank = config.rank.get();
     let adapter_path = directory.join("adapter_model.safetensors");
@@ -88,19 +91,36 @@ pub fn inspect_peft_adapter(directory: &Path, config: &PeftLoraConfig) -> Result
             (module, 0, true)
         } else if let Some(module) = name.strip_suffix(".lora_B.weight") {
             (module, 1, false)
-        } else { return Err(format!("unsupported PEFT tensor {name}")); };
+        } else {
+            return Err(format!("unsupported PEFT tensor {name}"));
+        };
         if tensor.shape().len() != 2 || tensor.shape()[axis] != rank {
             return Err(format!("PEFT tensor {name} disagrees with rank {rank}"));
         }
         let pair = pairs.entry(module.into()).or_default();
-        if is_a { pair.0 = true; } else { pair.1 = true; }
-        targets.insert(module.rsplit('.').next().ok_or("empty PEFT module")?.to_owned());
+        if is_a {
+            pair.0 = true;
+        } else {
+            pair.1 = true;
+        }
+        targets.insert(
+            module
+                .rsplit('.')
+                .next()
+                .ok_or("empty PEFT module")?
+                .to_owned(),
+        );
     }
     if pairs.is_empty() || pairs.values().any(|pair| *pair != (true, true)) {
         return Err("PEFT checkpoint has empty or incomplete LoRA factor pairs".into());
     }
-    Ok(PeftConversion { adapter_path, config_path, tensor_count: tensors.len(), rank,
-        target_modules: targets.into_iter().collect() })
+    Ok(PeftConversion {
+        adapter_path,
+        config_path,
+        tensor_count: tensors.len(),
+        rank,
+        target_modules: targets.into_iter().collect(),
+    })
 }
 
 /// Convert an MLX `adapters.safetensors` into a HuggingFace PEFT adapter
@@ -228,7 +248,7 @@ pub fn mlx_adapters_to_peft(
     let config_json = serde_json::to_string_pretty(&config)
         .map_err(|e| format!("serialize adapter_config.json: {e}"))?;
     std::fs::write(&config_path, config_json)
-    .map_err(|e| format!("write {}: {e}", config_path.display()))?;
+        .map_err(|e| format!("write {}: {e}", config_path.display()))?;
 
     Ok(PeftConversion {
         adapter_path,
@@ -471,8 +491,7 @@ mod tests {
         let mlx = write_mlx_fixture(&tmp);
         let out = tmp.join("peft");
 
-        let conv =
-            mlx_adapters_to_peft(&mlx, &out, "Qwen/Qwen2.5-0.5B-Instruct", 2, 40).unwrap();
+        let conv = mlx_adapters_to_peft(&mlx, &out, "Qwen/Qwen2.5-0.5B-Instruct", 2, 40).unwrap();
 
         assert_eq!(conv.rank, 2, "rank derived from shapes");
         assert_eq!(conv.tensor_count, 2);
@@ -508,10 +527,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&conv.config_path).unwrap()).unwrap();
         assert_eq!(cfg["r"], 2);
         assert_eq!(cfg["lora_alpha"], 40);
-        assert_eq!(
-            cfg["base_model_name_or_path"],
-            "Qwen/Qwen2.5-0.5B-Instruct"
-        );
+        assert_eq!(cfg["base_model_name_or_path"], "Qwen/Qwen2.5-0.5B-Instruct");
         assert_eq!(cfg["target_modules"], serde_json::json!(["q_proj"]));
 
         let _ = std::fs::remove_dir_all(&tmp);

@@ -565,7 +565,13 @@ fn write_and_latch(
     headers_written: &HeaderTracker,
     failures: &WriteFailures,
 ) -> bool {
-    match write_log_message(payload, log_dir, continuum_root, file_cache, headers_written) {
+    match write_log_message(
+        payload,
+        log_dir,
+        continuum_root,
+        file_cache,
+        headers_written,
+    ) {
         Ok(_) => true,
         Err(e) => {
             failures.fetch_add(1, Ordering::Relaxed);

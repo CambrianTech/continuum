@@ -321,7 +321,10 @@ pub(crate) async fn grade_swe(p: SweGradeParams) -> Result<SweGradeResult, Comma
     let candidate: Option<String> = if p.gold.unwrap_or(false) {
         Some(instance.patch.clone())
     } else if let Some(ws) = resolved_workspace.as_ref() {
-        Some(workspace_candidate_diff_from(ws, Some(&instance.base_commit))?)
+        Some(workspace_candidate_diff_from(
+            ws,
+            Some(&instance.base_commit),
+        )?)
     } else {
         p.patch.clone()
     };
@@ -605,5 +608,4 @@ pub(super) mod swe_grade_tests {
             "patch size is reported even when the tree is void"
         );
     }
-
 }

@@ -121,12 +121,26 @@ impl Evidence {
 
     /// The IntelMac's aggregate prefill curve (prefill-only trials).
     pub(crate) fn intelmac_prefill(&self) -> ServiceCurve {
-        ServiceCurve::new(self.intelmac_prefill_only.value.trials.iter().map(|t| (t.concurrency, t.aggregate_tok_per_s)).collect())
+        ServiceCurve::new(
+            self.intelmac_prefill_only
+                .value
+                .trials
+                .iter()
+                .map(|t| (t.concurrency, t.aggregate_tok_per_s))
+                .collect(),
+        )
     }
 
     /// The IntelMac's aggregate decode curve (decode-only trials).
     pub(crate) fn intelmac_decode(&self) -> ServiceCurve {
-        ServiceCurve::new(self.intelmac_decode_only.value.trials.iter().map(|t| (t.concurrency, t.aggregate_tok_per_s)).collect())
+        ServiceCurve::new(
+            self.intelmac_decode_only
+                .value
+                .trials
+                .iter()
+                .map(|t| (t.concurrency, t.aggregate_tok_per_s))
+                .collect(),
+        )
     }
 }
 
@@ -155,7 +169,9 @@ impl ServiceCurve {
     /// The aggregate rate at `n` concurrent streams (`n >= 1`).
     pub(crate) fn at(&self, n: u32) -> f64 {
         let n = n.max(1);
-        let (Some(first), Some(last)) = (self.points.first(), self.points.last()) else { return 0.0 };
+        let (Some(first), Some(last)) = (self.points.first(), self.points.last()) else {
+            return 0.0;
+        };
         if n <= first.0 {
             return first.1;
         }
@@ -165,7 +181,9 @@ impl ServiceCurve {
         self.points
             .windows(2)
             .find(|w| w[0].0 <= n && n <= w[1].0)
-            .map(|w| w[0].1 + (w[1].1 - w[0].1) * f64::from(n - w[0].0) / f64::from(w[1].0 - w[0].0))
+            .map(|w| {
+                w[0].1 + (w[1].1 - w[0].1) * f64::from(n - w[0].0) / f64::from(w[1].0 - w[0].0)
+            })
             .unwrap_or(last.1) // unwrap_or: a sorted curve brackets every n between its ends
     }
 }
@@ -185,13 +203,19 @@ pub(crate) enum Knee {
     Derived(u32),
     /// The step `below -> above` raised the aggregate by `rise`, and whether that is past the
     /// noise cannot be decided without a measured band. Typed, never assumed.
-    NeedsNoiseBand { below: u32, above: u32, rise: f64 },
+    NeedsNoiseBand {
+        below: u32,
+        above: u32,
+        rise: f64,
+    },
 }
 
 /// The concurrency past which the measured aggregate stops rising beyond its noise.
 pub(crate) fn derive_knee(curve: &ServiceCurve, noise: NoiseBand) -> Knee {
     let points = curve.points();
-    let Some(&(mut knee, _)) = points.first() else { return Knee::Derived(1) };
+    let Some(&(mut knee, _)) = points.first() else {
+        return Knee::Derived(1);
+    };
     for pair in points.windows(2) {
         let ((below, at_below), (above, at_above)) = (pair[0], pair[1]);
         let rise = at_above - at_below;
@@ -283,24 +307,55 @@ impl Engine {
         let mut max_active_cold = 0u32;
         while done < n {
             for i in 0..n {
-                if live[i].is_none() && outcomes[i].is_none() && trace[i].arrival_s <= now && admission.try_admit(i) {
+                if live[i].is_none()
+                    && outcomes[i].is_none()
+                    && trace[i].arrival_s <= now
+                    && admission.try_admit(i)
+                {
                     admitted.push(i);
-                    live[i] = Some(Live { prompt_left: trace[i].prompt_tokens, decoded: 0, last_token_s: now });
-                    outcomes[i] = Some(Outcome { admitted_s: now, first_token_s: f64::NAN, longest_gap_s: 0.0, completion_s: f64::NAN });
+                    live[i] = Some(Live {
+                        prompt_left: trace[i].prompt_tokens,
+                        decoded: 0,
+                        last_token_s: now,
+                    });
+                    outcomes[i] = Some(Outcome {
+                        admitted_s: now,
+                        first_token_s: f64::NAN,
+                        longest_gap_s: 0.0,
+                        completion_s: f64::NAN,
+                    });
                 }
             }
-            let active: Vec<usize> = admitted.iter().copied().filter(|i| live[*i].is_some()).collect();
+            let active: Vec<usize> = admitted
+                .iter()
+                .copied()
+                .filter(|i| live[*i].is_some())
+                .collect();
             if active.is_empty() {
-                let next = trace.iter().zip(&outcomes).filter(|(_, o)| o.is_none()).map(|(r, _)| r.arrival_s).fold(f64::INFINITY, f64::min);
+                let next = trace
+                    .iter()
+                    .zip(&outcomes)
+                    .filter(|(_, o)| o.is_none())
+                    .map(|(r, _)| r.arrival_s)
+                    .fold(f64::INFINITY, f64::min);
                 if !next.is_finite() || next <= now {
                     break; // admission refuses everything arrived: nothing more can run
                 }
                 now = next;
                 continue;
             }
-            let prefilling: Vec<usize> = active.iter().copied().filter(|i| live[*i].is_some_and(|l| l.prompt_left > 0)).collect();
-            let decoding: Vec<usize> = active.iter().copied().filter(|i| live[*i].is_some_and(|l| l.prompt_left == 0)).collect();
-            max_active_cold = max_active_cold.max(prefilling.iter().filter(|i| !trace[**i].warm).count() as u32);
+            let prefilling: Vec<usize> = active
+                .iter()
+                .copied()
+                .filter(|i| live[*i].is_some_and(|l| l.prompt_left > 0))
+                .collect();
+            let decoding: Vec<usize> = active
+                .iter()
+                .copied()
+                .filter(|i| live[*i].is_some_and(|l| l.prompt_left == 0))
+                .collect();
+            max_active_cold =
+                max_active_cold.max(prefilling.iter().filter(|i| !trace[**i].warm).count() as u32);
             let mut budget = self.ubatch;
             let mut finished_prompt = Vec::new();
             let mut served = 0u32;
@@ -320,7 +375,11 @@ impl Engine {
             let mut step = 0.0;
             if served > 0 {
                 // The curve was measured on cold prompts: a warm tail rides the chunk.
-                let cold = prefilling.iter().filter(|i| !trace[**i].warm).count().max(1);
+                let cold = prefilling
+                    .iter()
+                    .filter(|i| !trace[**i].warm)
+                    .count()
+                    .max(1);
                 step += f64::from(served) / self.prefill.at(cold as u32);
             }
             let tokens: Vec<usize> = decoding.iter().chain(&finished_prompt).copied().collect();
@@ -329,7 +388,9 @@ impl Engine {
             }
             now += step;
             for i in tokens {
-                let (Some(l), Some(o)) = (live[i].as_mut(), outcomes[i].as_mut()) else { continue };
+                let (Some(l), Some(o)) = (live[i].as_mut(), outcomes[i].as_mut()) else {
+                    continue;
+                };
                 if l.decoded == 0 {
                     o.first_token_s = now;
                 } else {
@@ -345,11 +406,27 @@ impl Engine {
                 }
             }
         }
-        let outcomes: Vec<Outcome> = outcomes.into_iter().map(|o| o.expect("model: every request was admitted and completed")).collect();
+        let outcomes: Vec<Outcome> = outcomes
+            .into_iter()
+            .map(|o| o.expect("model: every request was admitted and completed"))
+            .collect();
         let makespan_s = outcomes.iter().map(|o| o.completion_s).fold(0.0, f64::max);
-        let tokens: u64 = trace.iter().map(|r| u64::from(r.prompt_tokens) + u64::from(r.decode_tokens)).sum();
-        let oldest_waiter_s = trace.iter().zip(&outcomes).map(|(r, o)| o.first_token_s - r.arrival_s).fold(0.0, f64::max);
-        Run { outcomes, makespan_s, aggregate_tok_per_s: tokens as f64 / makespan_s, oldest_waiter_s, max_active_cold }
+        let tokens: u64 = trace
+            .iter()
+            .map(|r| u64::from(r.prompt_tokens) + u64::from(r.decode_tokens))
+            .sum();
+        let oldest_waiter_s = trace
+            .iter()
+            .zip(&outcomes)
+            .map(|(r, o)| o.first_token_s - r.arrival_s)
+            .fold(0.0, f64::max);
+        Run {
+            outcomes,
+            makespan_s,
+            aggregate_tok_per_s: tokens as f64 / makespan_s,
+            oldest_waiter_s,
+            max_active_cold,
+        }
     }
 }
 
@@ -359,15 +436,35 @@ impl Engine {
 pub(crate) struct TodaysLanes {
     gate: &'static crate::inference::resource_admission::LaneAdmission,
     priority: crate::inference::resource_admission::LanePriority,
-    pending: std::collections::BTreeMap<usize, std::pin::Pin<Box<dyn std::future::Future<Output = crate::inference::resource_admission::ServingLanePermit> + Send>>>,
-    held: std::collections::BTreeMap<usize, crate::inference::resource_admission::ServingLanePermit>,
+    pending: std::collections::BTreeMap<
+        usize,
+        std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = crate::inference::resource_admission::ServingLanePermit,
+                    > + Send,
+            >,
+        >,
+    >,
+    held:
+        std::collections::BTreeMap<usize, crate::inference::resource_admission::ServingLanePermit>,
 }
 
 impl TodaysLanes {
-    pub(crate) fn new(lanes: usize, priority: crate::inference::resource_admission::LanePriority) -> Self {
-        let gate: &'static _ = Box::leak(Box::new(crate::inference::resource_admission::LaneAdmission::new()));
+    pub(crate) fn new(
+        lanes: usize,
+        priority: crate::inference::resource_admission::LanePriority,
+    ) -> Self {
+        let gate: &'static _ = Box::leak(Box::new(
+            crate::inference::resource_admission::LaneAdmission::new(),
+        ));
         gate.set_served_lane_count(lanes);
-        Self { gate, priority, pending: Default::default(), held: Default::default() }
+        Self {
+            gate,
+            priority,
+            pending: Default::default(),
+            held: Default::default(),
+        }
     }
 }
 

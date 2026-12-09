@@ -30,10 +30,10 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::genome::corpus_ref::CorpusRef;
 use super::recipe::{
     AlloyHardware, AlloySource, BenchmarkDef, ForgeRecipe, PriorBaseline, QuantTier,
 };
+use crate::genome::corpus_ref::CorpusRef;
 
 //=============================================================================
 // HARDWARE PROFILE — verified post-run

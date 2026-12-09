@@ -55,7 +55,11 @@ impl PromptCalibration {
     /// `ContextExceeded`), over its estimate: the price of that very prompt, lighter or denser,
     /// behind the same count. A sparse-to-dense input (code or JSON after a ring of prose) is
     /// priced at the count, once, never at the ring's lighter bound again.
-    pub(in super::super) fn counted(estimated: usize, counted: u32, input_identity: [u8; 32]) -> Option<Self> {
+    pub(in super::super) fn counted(
+        estimated: usize,
+        counted: u32,
+        input_identity: [u8; 32],
+    ) -> Option<Self> {
         Some(Self {
             estimated: std::num::NonZeroUsize::new(estimated)?,
             measured: std::num::NonZeroU32::new(counted)?,
@@ -69,12 +73,18 @@ impl PromptCalibration {
     /// exact count ([`PromptAdmission::EngineCounted`]) or does not.
     ///
     /// [`PromptAdmission::EngineCounted`]: crate::ai::provenance::PromptAdmission::EngineCounted
-    pub(in super::super) fn behind(self, admission: crate::ai::provenance::PromptAdmission) -> Self {
+    pub(in super::super) fn behind(
+        self,
+        admission: crate::ai::provenance::PromptAdmission,
+    ) -> Self {
         Self { admission, ..self }
     }
 
     /// This density with the template overhead the engine her request reaches measured.
-    pub(in super::super) fn with_template(self, template: super::template::TemplateEstimate) -> Self {
+    pub(in super::super) fn with_template(
+        self,
+        template: super::template::TemplateEstimate,
+    ) -> Self {
         Self { template, ..self }
     }
 
@@ -102,7 +112,11 @@ impl PromptCalibration {
     pub(in super::super) fn estimate_system(self, system: &str) -> usize {
         use continuum_engine::inference::llama_server::{MessageKind, MessageShape};
         let text = LlmDeliberationFaculty::framing_cost(system);
-        match self.template.around_shape(MessageShape { kind: MessageKind::System, units: 1, parameters: 0 }) {
+        match self.template.around_shape(MessageShape {
+            kind: MessageKind::System,
+            units: 1,
+            parameters: 0,
+        }) {
             Some(template) => text.saturating_add(template),
             None => text,
         }
@@ -126,9 +140,12 @@ impl PromptCalibration {
     /// it measured, and a changed input is not locked out by it.
     pub(in super::super) fn for_input(self, input: [u8; 32]) -> Self {
         let text_density = u128::from(self.measured.get())
-            <= self.estimated.get() as u128 * continuum_base::token_estimate::GUARD_CHARS_PER_TOKEN as u128;
+            <= self.estimated.get() as u128
+                * continuum_base::token_estimate::GUARD_CHARS_PER_TOKEN as u128;
         match self.input_identity {
-            Some(key) if key != input && !text_density => Self::default().behind(self.admission).with_template(self.template),
+            Some(key) if key != input && !text_density => Self::default()
+                .behind(self.admission)
+                .with_template(self.template),
             _ => self,
         }
     }
@@ -155,7 +172,8 @@ impl PromptCalibration {
     /// The estimate that fits `measured_budget` engine tokens: the inverse of [`Self::charge`],
     /// under the same admission rule.
     pub(in super::super) fn prompt_budget(self, measured_budget: usize) -> usize {
-        let tokens = (measured_budget as u128 * self.estimated.get() as u128 / self.measured.get() as u128)
+        let tokens = (measured_budget as u128 * self.estimated.get() as u128
+            / self.measured.get() as u128)
             .min(usize::MAX as u128) as usize;
         match self.admission {
             crate::ai::provenance::PromptAdmission::Estimated => tokens.min(measured_budget),
@@ -203,7 +221,10 @@ type DensitySample = (std::num::NonZeroUsize, std::num::NonZeroU32);
 pub(in super::super) enum Density {
     #[default]
     Unmeasured,
-    Measured { served: String, samples: std::collections::VecDeque<DensitySample> },
+    Measured {
+        served: String,
+        samples: std::collections::VecDeque<DensitySample>,
+    },
 }
 
 /// What a density reads once a reply is measured: the bound the next prompt is priced at, and the
@@ -219,10 +240,21 @@ impl Density {
     /// the price its bound sets (the densest ratio in the ring, compared exactly in u128) and its
     /// reading. A reply from another served model starts a fresh ring. `None` when either count
     /// is zero: nothing was measured.
-    pub(in super::super) fn observe(&self, estimated: usize, engine: u32, served: &str) -> Option<(Self, PromptCalibration, DensityReading)> {
-        let sample = (std::num::NonZeroUsize::new(estimated)?, std::num::NonZeroU32::new(engine)?);
+    pub(in super::super) fn observe(
+        &self,
+        estimated: usize,
+        engine: u32,
+        served: &str,
+    ) -> Option<(Self, PromptCalibration, DensityReading)> {
+        let sample = (
+            std::num::NonZeroUsize::new(estimated)?,
+            std::num::NonZeroU32::new(engine)?,
+        );
         let mut samples = match self {
-            Self::Measured { served: ring_model, samples } if ring_model == served => samples.clone(),
+            Self::Measured {
+                served: ring_model,
+                samples,
+            } if ring_model == served => samples.clone(),
             _ => std::collections::VecDeque::new(),
         };
         if samples.len() == crate::cognition::working_set::RECENT_TURNS {
@@ -232,17 +264,39 @@ impl Density {
         let denser = |(ea, ma): DensitySample, (eb, mb): DensitySample| {
             u128::from(ma.get()) * eb.get() as u128 > u128::from(mb.get()) * ea.get() as u128
         };
-        let (bound_estimated, bound_measured) = samples.iter().copied().fold(sample, |worst, s| if denser(s, worst) { s } else { worst });
+        let (bound_estimated, bound_measured) =
+            samples
+                .iter()
+                .copied()
+                .fold(sample, |worst, s| if denser(s, worst) { s } else { worst });
         let estimated_sum: u128 = samples.iter().map(|(e, _)| e.get() as u128).sum();
         let engine_sum: u128 = samples.iter().map(|(_, m)| u128::from(m.get())).sum();
-        let milli = |engine: u128, estimated: u128| (engine * 1_000 / estimated).min(u128::from(u64::MAX)) as u64;
+        let milli = |engine: u128, estimated: u128| {
+            (engine * 1_000 / estimated).min(u128::from(u64::MAX)) as u64
+        };
         let reading = DensityReading {
             mean_milli: milli(engine_sum, estimated_sum),
-            bound_milli: milli(u128::from(bound_measured.get()), bound_estimated.get() as u128),
+            bound_milli: milli(
+                u128::from(bound_measured.get()),
+                bound_estimated.get() as u128,
+            ),
         };
         // Priced behind the admission the next request has (`fit_within` sets it per binding).
-        let price = PromptCalibration { estimated: bound_estimated, measured: bound_measured, input_identity: None, admission: crate::ai::provenance::PromptAdmission::Estimated, template: super::template::TemplateEstimate::Unmeasured };
-        Some((Self::Measured { served: served.to_owned(), samples }, price, reading))
+        let price = PromptCalibration {
+            estimated: bound_estimated,
+            measured: bound_measured,
+            input_identity: None,
+            admission: crate::ai::provenance::PromptAdmission::Estimated,
+            template: super::template::TemplateEstimate::Unmeasured,
+        };
+        Some((
+            Self::Measured {
+                served: served.to_owned(),
+                samples,
+            },
+            price,
+            reading,
+        ))
     }
 
     /// How many replies the ring holds (0 unmeasured). Only the ring's own tests read it.
@@ -276,7 +330,8 @@ impl PromptFeedback {
 /// This act's state of the sources her context view is fed by, besides her working memory
 /// (her actions and thoughts are read from it directly).
 pub(in super::super) struct Streams {
-    pub(in super::super) conversation: crate::cognition::context_streams::conversation::Conversation,
+    pub(in super::super) conversation:
+        crate::cognition::context_streams::conversation::Conversation,
     pub(in super::super) blocks: Vec<crate::cognition::context_streams::blocks::Grounding>,
     /// Her held work: one keyed item per card she holds (STATE-DRIVEN-SURFACE.md).
     pub(in super::super) held: crate::cognition::context_streams::held_work::HeldWorkStream,
@@ -398,7 +453,12 @@ impl PromptMessages {
     /// its slots: the framing follows her view in the history (the fit's optional tail); the ask, her
     /// statement, her call and her newest result (with its attachments) are the required input. The
     /// slots are only ever filled here, from her tail, never pushed by hand.
-    pub(in super::super) fn place_tail(&mut self, judged: Vec<continuum_context::view::Judged<crate::cognition::context_streams::ContextMessage>>) {
+    pub(in super::super) fn place_tail(
+        &mut self,
+        judged: Vec<
+            continuum_context::view::Judged<crate::cognition::context_streams::ContextMessage>,
+        >,
+    ) {
         use crate::cognition::context_streams::tail::Part;
         self.history.truncate(self.grounding_at);
         self.stimulus = None;
@@ -667,14 +727,20 @@ pub struct DeliberationPromptView {
     pub output_shortfall: Option<continuum_context::allocation::IrreducibleShortfall>,
     /// Her act's tail as her view judged it for this prompt, in its order (`context_streams::tail`):
     /// what joins her view once the prompt is served (`LlmDeliberationFaculty::view_served`).
-    pub judged_tail: Vec<continuum_context::view::Judged<crate::cognition::context_streams::ContextMessage>>,
+    pub judged_tail:
+        Vec<continuum_context::view::Judged<crate::cognition::context_streams::ContextMessage>>,
 }
 
 impl DeliberationPromptView {
     /// Her tail as sent: each message after her view with the judged item it shows, in order, and
     /// whether it shows it exactly (none of her result's attachments, which her view never holds).
     /// An item the fit dropped (her framing is optional history) is not among them.
-    pub(in super::super) fn sent_tail(&self) -> Vec<(&continuum_context::view::Judged<crate::cognition::context_streams::ContextMessage>, bool)> {
+    pub(in super::super) fn sent_tail(
+        &self,
+    ) -> Vec<(
+        &continuum_context::view::Judged<crate::cognition::context_streams::ContextMessage>,
+        bool,
+    )> {
         let start = self.refit.grounding_at.min(self.messages.len());
         let mut judged = self.judged_tail.iter();
         let mut sent = Vec::new();
@@ -682,7 +748,8 @@ impl DeliberationPromptView {
             let Some(item) = judged.by_ref().find(|item| item.text.sent_as(message)) else {
                 break; // a message no judged item shows: nothing after it is known to her view
             };
-            let exact = crate::cognition::context_streams::ContextMessage::from_chat(message).is_ok_and(|held| held == item.text);
+            let exact = crate::cognition::context_streams::ContextMessage::from_chat(message)
+                .is_ok_and(|held| held == item.text);
             sent.push((item, exact));
         }
         sent
@@ -694,7 +761,11 @@ impl DeliberationPromptView {
     /// whole prompt, or up to her newest result when attachments rode it.
     pub fn resumes_at(&self) -> Option<u32> {
         let start = self.refit.grounding_at.min(self.messages.len());
-        let held = self.sent_tail().iter().take_while(|(_, exact)| *exact).count();
+        let held = self
+            .sent_tail()
+            .iter()
+            .take_while(|(_, exact)| *exact)
+            .count();
         u32::try_from(start + held).ok().filter(|len| *len > 0)
     }
 
@@ -726,11 +797,23 @@ mod tests {
     const DENSEST: (usize, u32) = (10_000, 9_900);
 
     /// The ring's price as a request behind the engine's exact count reads it (`fit_within`).
-    fn ring_on(served: &str, from: Density, samples: &[(usize, u32)]) -> (Density, PromptCalibration) {
-        samples.iter().fold((from, PromptCalibration::default()), |(density, _), &(estimated, engine)| {
-            let (next, price, _) = density.observe(estimated, engine, served).expect("test: positive counts"); // JUSTIFIED: test fixture
-            (next, price.behind(crate::ai::provenance::PromptAdmission::EngineCounted))
-        })
+    fn ring_on(
+        served: &str,
+        from: Density,
+        samples: &[(usize, u32)],
+    ) -> (Density, PromptCalibration) {
+        samples.iter().fold(
+            (from, PromptCalibration::default()),
+            |(density, _), &(estimated, engine)| {
+                let (next, price, _) = density
+                    .observe(estimated, engine, served)
+                    .expect("test: positive counts"); // JUSTIFIED: test fixture
+                (
+                    next,
+                    price.behind(crate::ai::provenance::PromptAdmission::EngineCounted),
+                )
+            },
+        )
     }
 
     fn ring(samples: &[(usize, u32)]) -> (Density, PromptCalibration) {
@@ -746,13 +829,23 @@ mod tests {
     fn at_her_measured_density_the_window_holds_more_estimate_than_at_the_guard() {
         let (_, price) = ring(&[ARIS, AT_THE_MEAN[0], AT_THE_MEAN[1]]);
         let window = 100_000;
-        assert_eq!(PromptCalibration::default().prompt_budget(window), window, "unmeasured: the estimate itself");
+        assert_eq!(
+            PromptCalibration::default().prompt_budget(window),
+            window,
+            "unmeasured: the estimate itself"
+        );
         let measured = price.prompt_budget(window);
         assert!(measured * 100 >= window * 113, "{measured}");
         // Without the engine's exact count nothing checks a lighter price: the estimate stands.
         let unguarded = price.behind(crate::ai::provenance::PromptAdmission::Estimated);
-        assert_eq!((unguarded.prompt_budget(window), unguarded.charge(ARIS.0)), (window, ARIS.0), "never below the estimate unguarded");
-        let (_, _, reading) = Density::Unmeasured.observe(ARIS.0, ARIS.1, SERVED).expect("test: positive counts"); // JUSTIFIED: test fixture
+        assert_eq!(
+            (unguarded.prompt_budget(window), unguarded.charge(ARIS.0)),
+            (window, ARIS.0),
+            "never below the estimate unguarded"
+        );
+        let (_, _, reading) = Density::Unmeasured
+            .observe(ARIS.0, ARIS.1, SERVED)
+            .expect("test: positive counts"); // JUSTIFIED: test fixture
         assert_eq!(reading.bound_milli, 826, "Aris alone: 11,111 / 13,449");
     }
 
@@ -764,9 +857,17 @@ mod tests {
         let samples = [ARIS, AT_THE_MEAN[0], DENSEST, AT_THE_MEAN[1]];
         let (_, price) = ring(&samples);
         for (estimated, engine) in samples {
-            assert!(price.charge(estimated) >= engine as usize, "{estimated} charged {} < engine {engine}", price.charge(estimated));
+            assert!(
+                price.charge(estimated) >= engine as usize,
+                "{estimated} charged {} < engine {engine}",
+                price.charge(estimated)
+            );
         }
-        assert_eq!(price.charge(DENSEST.0), DENSEST.1 as usize, "the bound is the densest ratio");
+        assert_eq!(
+            price.charge(DENSEST.0),
+            DENSEST.1 as usize,
+            "the bound is the densest ratio"
+        );
     }
 
     // what this catches (Codex on #5779): drift upward left uncovered. After a ring of light
@@ -774,9 +875,15 @@ mod tests {
     #[test]
     fn a_denser_reply_is_covered_within_one_reply() {
         let (light, light_price) = ring(&[ARIS; 8]);
-        assert!(light_price.charge(DENSEST.0) < DENSEST.1 as usize, "precondition: the light ring underprices the dense prompt");
+        assert!(
+            light_price.charge(DENSEST.0) < DENSEST.1 as usize,
+            "precondition: the light ring underprices the dense prompt"
+        );
         let (_, price) = ring_on(SERVED, light, &[DENSEST]);
-        assert!(price.charge(DENSEST.0) >= DENSEST.1 as usize, "covered after one reply");
+        assert!(
+            price.charge(DENSEST.0) >= DENSEST.1 as usize,
+            "covered after one reply"
+        );
     }
 
     // what this catches (Codex on #5779): a ring carried across a model change. A reply from
@@ -786,7 +893,11 @@ mod tests {
         let (dense, _) = ring(&[DENSEST, DENSEST]);
         let (fresh, price) = ring_on("another-model", dense, &[ARIS]);
         assert_eq!(fresh.samples(), 1, "a fresh ring");
-        assert_eq!(price.charge(ARIS.0), ARIS.1 as usize, "priced by the new model's own count");
+        assert_eq!(
+            price.charge(ARIS.0),
+            ARIS.1 as usize,
+            "priced by the new model's own count"
+        );
         assert_eq!(Density::Unmeasured.samples(), 0);
     }
 
@@ -797,17 +908,27 @@ mod tests {
         let mut samples = vec![DENSEST];
         samples.extend(std::iter::repeat(ARIS).take(crate::cognition::working_set::RECENT_TURNS));
         let (density, price) = ring(&samples);
-        assert_eq!(density.samples(), crate::cognition::working_set::RECENT_TURNS);
-        assert_eq!(price.charge(ARIS.0), ARIS.1 as usize, "the densest aged out: Aris's own ratio");
+        assert_eq!(
+            density.samples(),
+            crate::cognition::working_set::RECENT_TURNS
+        );
+        assert_eq!(
+            price.charge(ARIS.0),
+            ARIS.1 as usize,
+            "the densest aged out: Aris's own ratio"
+        );
     }
 
     // what this catches: a refusal's price lowering what a prompt costs. A refusal proves the
     // prompt was at least as dense as counted, never lighter; and a zero count measures nothing.
     #[test]
     fn a_refusal_never_prices_below_the_estimate_and_a_zero_count_measures_nothing() {
-        let refused = PromptCalibration::observed(10_000, 8_000, None).expect("test: positive counts"); // JUSTIFIED: test fixture
+        let refused =
+            PromptCalibration::observed(10_000, 8_000, None).expect("test: positive counts"); // JUSTIFIED: test fixture
         assert_eq!(refused.charge(10_000), 10_000);
-        assert!(Density::Unmeasured.observe(10_000, 0, SERVED).is_none() && Density::Unmeasured.observe(0, 10, SERVED).is_none());
+        assert!(
+            Density::Unmeasured.observe(10_000, 0, SERVED).is_none()
+                && Density::Unmeasured.observe(0, 10, SERVED).is_none()
+        );
     }
 }
-

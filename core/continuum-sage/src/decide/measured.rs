@@ -64,7 +64,10 @@ pub struct Ewma {
 impl Ewma {
     /// `smoothing` from [`Fraction::positive`]: a weight of zero would never move the mean.
     pub fn new(smoothing: Fraction) -> Self {
-        Self { smoothing, mean: Measured::Unmeasured }
+        Self {
+            smoothing,
+            mean: Measured::Unmeasured,
+        }
     }
 
     pub fn observe(&mut self, sample: f64) {
@@ -93,19 +96,28 @@ pub struct Window {
 
 impl Window {
     pub fn new(capacity: std::num::NonZeroUsize) -> Self {
-        Self { capacity, samples: VecDeque::with_capacity(capacity.get()), sorted: Vec::with_capacity(capacity.get()) } // cold: a view is built once; observing reuses its buffers
+        Self {
+            capacity,
+            samples: VecDeque::with_capacity(capacity.get()),
+            sorted: Vec::with_capacity(capacity.get()),
+        } // cold: a view is built once; observing reuses its buffers
     }
 
     pub fn observe(&mut self, sample: f64) {
         if self.samples.len() == self.capacity.get() {
             if let Some(leaving) = self.samples.pop_front() {
-                if let Ok(at) = self.sorted.binary_search_by(|kept| kept.total_cmp(&leaving)) {
+                if let Ok(at) = self
+                    .sorted
+                    .binary_search_by(|kept| kept.total_cmp(&leaving))
+                {
                     self.sorted.remove(at);
                 }
             }
         }
         self.samples.push_back(sample);
-        let at = self.sorted.partition_point(|kept| kept.total_cmp(&sample).is_lt());
+        let at = self
+            .sorted
+            .partition_point(|kept| kept.total_cmp(&sample).is_lt());
         self.sorted.insert(at, sample);
     }
 
@@ -118,7 +130,9 @@ impl Window {
     pub fn quantile(&self, q: Fraction) -> Measured<f64> {
         let last = self.sorted.len().saturating_sub(1);
         let rank = (q.get() * last as f64).round() as usize;
-        self.sorted.get(rank).map_or(Measured::Unmeasured, |&value| Measured::Value(value))
+        self.sorted
+            .get(rank)
+            .map_or(Measured::Unmeasured, |&value| Measured::Value(value))
     }
 }
 
@@ -137,7 +151,14 @@ pub struct LineFit {
 
 impl LineFit {
     pub fn new(smoothing: Fraction) -> Self {
-        Self { smoothing, weight: 0.0, x: 0.0, y: 0.0, xx: 0.0, xy: 0.0 }
+        Self {
+            smoothing,
+            weight: 0.0,
+            x: 0.0,
+            y: 0.0,
+            xx: 0.0,
+            xy: 0.0,
+        }
     }
 
     pub fn observe(&mut self, x: f64, y: f64) {
@@ -165,6 +186,10 @@ impl LineFit {
         }
         let slope = (self.xy / self.weight - mean_x * mean_y) / spread;
         let intercept = mean_y - slope * mean_x;
-        if slope > 0.0 && intercept >= 0.0 { Measured::Value((intercept, slope)) } else { Measured::Unmeasured }
+        if slope > 0.0 && intercept >= 0.0 {
+            Measured::Value((intercept, slope))
+        } else {
+            Measured::Unmeasured
+        }
     }
 }

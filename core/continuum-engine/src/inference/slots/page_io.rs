@@ -66,7 +66,12 @@ impl crate::runtime::extensions::SettleBeforeStop for PageIoSettle {
     /// receipt. A deterministic step is never decided by a stopwatch (RTOS rule 10, #5986).
     /// Returns, per engine process, what the stop left in custody: the evidence `stop --engine`
     /// needs before it may end that process (CONTINUUM-ENGINE 4.9, I1).
-    fn settle(&self, _cap: Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<crate::runtime::HeldCustody>> + Send + 'static>> {
+    fn settle(
+        &self,
+        _cap: Duration,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Vec<crate::runtime::HeldCustody>> + Send + 'static>,
+    > {
         Box::pin(async move {
             let started = std::time::Instant::now();
             let s = settle(&PAGE_IO).await;
@@ -89,8 +94,11 @@ impl crate::runtime::extensions::SettleBeforeStop for PageIoSettle {
 /// nothing.
 async fn checkpoint_every_endpoint() -> Vec<crate::runtime::HeldCustody> {
     let client = reqwest::Client::new();
-    let endpoints: Vec<(String, std::sync::Arc<super::EndpointSlots>)> =
-        super::directory().endpoints.iter().map(|e| (e.key().clone(), e.value().clone())).collect();
+    let endpoints: Vec<(String, std::sync::Arc<super::EndpointSlots>)> = super::directory()
+        .endpoints
+        .iter()
+        .map(|e| (e.key().clone(), e.value().clone()))
+        .collect();
     let client = &client;
     let custody = futures::future::join_all(endpoints.into_iter().map(|(root, endpoint)| async move {
         let started = std::time::Instant::now();
@@ -175,15 +183,31 @@ async fn checkpoint_adopted_for_stop(
     endpoint: &std::sync::Arc<super::EndpointSlots>,
     process: crate::inference::engine_residency::EngineIncarnation,
 ) -> Result<(u32, u64), super::AdoptedCheckpointRefusal> {
-    let condemn = || crate::inference::llama_server::condemn("the node is stopping: its turns were handed back, so their acts end before the stop's checkpoint");
+    let condemn = || {
+        crate::inference::llama_server::condemn("the node is stopping: its turns were handed back, so their acts end before the stop's checkpoint")
+    };
     let drained = endpoint
-        .drain_for_replacement(None, None, || Ok::<(), std::convert::Infallible>(()), condemn, &|| true)
+        .drain_for_replacement(
+            None,
+            None,
+            || Ok::<(), std::convert::Infallible>(()),
+            condemn,
+            &|| true,
+        )
         .await;
     let Ok(Ok(mut transition)) = drained else {
         return Err(super::AdoptedCheckpointRefusal::IntentChanged);
     };
     transition
-        .checkpoint_adopted_before_replacement(client, root, super::AdoptedCheckpoint { incarnation: process, intent: super::AdoptedCheckpointIntent::Stop }, &|| true)
+        .checkpoint_adopted_before_replacement(
+            client,
+            root,
+            super::AdoptedCheckpoint {
+                incarnation: process,
+                intent: super::AdoptedCheckpointIntent::Stop,
+            },
+            &|| true,
+        )
         .await
         .map(|()| (process.pid, process.started_s))
 }
@@ -228,8 +252,14 @@ impl StopCheckpoint {
     fn custody(&self) -> crate::runtime::CustodyState {
         use crate::runtime::CustodyState;
         match self {
-            Self::Owned(OwnedStopCheckpoint::Saved { .. }) | Self::Adopted(Ok(_)) => CustodyState::Saved,
-            Self::Owned(OwnedStopCheckpoint::Ended | OwnedStopCheckpoint::EngineChanged | OwnedStopCheckpoint::Failed(_))
+            Self::Owned(OwnedStopCheckpoint::Saved { .. }) | Self::Adopted(Ok(_)) => {
+                CustodyState::Saved
+            }
+            Self::Owned(
+                OwnedStopCheckpoint::Ended
+                | OwnedStopCheckpoint::EngineChanged
+                | OwnedStopCheckpoint::Failed(_),
+            )
             | Self::Adopted(Err(_))
             | Self::NoPaging => CustodyState::Retained,
         }
@@ -263,7 +293,9 @@ pub(crate) enum OwnedStopCheckpoint {
     EngineChanged,
     /// Every resident's save confirmed, with the incarnation stamped on the pool it saved, read
     /// while the checkpoint held the endpoint's writer.
-    Saved { process: Option<(u32, u64)> },
+    Saved {
+        process: Option<(u32, u64)>,
+    },
     Failed(super::CheckpointFailure<super::OwnedCheckpointRefusal>),
 }
 
@@ -296,13 +328,21 @@ pub(crate) async fn checkpoint_endpoint(
         return OwnedStopCheckpoint::Ended;
     };
     let drained = endpoint
-        .drain_for_replacement(Some(&generation), Some(&generation), || Ok::<(), std::convert::Infallible>(()), condemn, &|| true)
+        .drain_for_replacement(
+            Some(&generation),
+            Some(&generation),
+            || Ok::<(), std::convert::Infallible>(()),
+            condemn,
+            &|| true,
+        )
         .await;
     let Ok(Ok(mut transition)) = drained else {
         return OwnedStopCheckpoint::EngineChanged;
     };
     match transition.checkpoint_residents(client, root).await {
-        Ok(saved) => OwnedStopCheckpoint::Saved { process: saved.pool.incarnation() },
+        Ok(saved) => OwnedStopCheckpoint::Saved {
+            process: saved.pool.incarnation(),
+        },
         Err(failure) => OwnedStopCheckpoint::Failed(failure),
     }
 }
@@ -334,10 +374,21 @@ mod tests {
         let permit = gate.admit().expect("an open gate admits");
         let settling = settle(&gate);
         tokio::pin!(settling);
-        assert!(futures::poll!(&mut settling).is_pending(), "the stop waits for the started save");
-        assert!(gate.admit().is_none(), "nothing pages once the node is stopping");
+        assert!(
+            futures::poll!(&mut settling).is_pending(),
+            "the stop waits for the started save"
+        );
+        assert!(
+            gate.admit().is_none(),
+            "nothing pages once the node is stopping"
+        );
         drop(permit); // the save's terminal receipt and ledger update
-        assert_eq!(settling.await, PageIoSettled { in_flight_at_close: 1 });
+        assert_eq!(
+            settling.await,
+            PageIoSettled {
+                in_flight_at_close: 1
+            }
+        );
     }
 
     // what this catches (the M5, 2026-11-19 14:54Z; Codex traced it): a stop that claimed custody
@@ -346,23 +397,40 @@ mod tests {
     // recorded a lane for is not the stop's; a discovered pool (real adopted custody) still is.
     #[test]
     fn only_a_registered_endpoint_is_the_stops_to_checkpoint() {
-        let dir = super::super::SlotDirectory { endpoints: dashmap::DashMap::new() };
+        let dir = super::super::SlotDirectory {
+            endpoints: dashmap::DashMap::new(),
+        };
         let looked_up = "http://127.0.0.1:58057";
         assert!(matches!(dir.get(looked_up), Probed::NotAsked));
-        assert!(!dir.page_admission_known(looked_up) && dir.page_discovery_generation(looked_up).is_none());
+        assert!(
+            !dir.page_admission_known(looked_up)
+                && dir.page_discovery_generation(looked_up).is_none()
+        );
         assert!(dir.endpoints.is_empty(), "a lookup registers no endpoint");
 
         let unprobed = dir.endpoint(looked_up);
         let route = StopRoute::of(&unprobed.state.lock());
         let pool = unprobed.state.lock().pool().cloned();
-        assert!(!holds_custody(route, &pool, false), "never discovered, no lane: holds no resident");
-        assert!(holds_custody(route, &pool, true), "a recorded lane is a live adopted engine: still checkpointed");
+        assert!(
+            !holds_custody(route, &pool, false),
+            "never discovered, no lane: holds no resident"
+        );
+        assert!(
+            holds_custody(route, &pool, true),
+            "a recorded lane is a live adopted engine: still checkpointed"
+        );
 
         let adopted = "http://127.0.0.1:58058";
         dir.ensure_pool(adopted, 2);
         let known = dir.endpoint(adopted);
-        let (route, pool) = { let state = known.state.lock(); (StopRoute::of(&state), state.pool().cloned()) };
-        assert!(holds_custody(route, &pool, false), "a discovered pool is real custody");
+        let (route, pool) = {
+            let state = known.state.lock();
+            (StopRoute::of(&state), state.pool().cloned())
+        };
+        assert!(
+            holds_custody(route, &pool, false),
+            "a discovered pool is real custody"
+        );
     }
 
     // what this catches: a drain that waits when nothing was in flight.
@@ -371,6 +439,11 @@ mod tests {
         let gate = AdmissionGate::new();
         let settling = settle(&gate);
         tokio::pin!(settling);
-        assert_eq!(futures::poll!(&mut settling), std::task::Poll::Ready(PageIoSettled { in_flight_at_close: 0 }));
+        assert_eq!(
+            futures::poll!(&mut settling),
+            std::task::Poll::Ready(PageIoSettled {
+                in_flight_at_close: 0
+            })
+        );
     }
 }

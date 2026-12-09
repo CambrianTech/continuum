@@ -17,7 +17,9 @@ pub struct Gene {
 /// The identity two gene sets compare by: each gene's id and scale, in one order. The file a gene was
 /// loaded from is where it lives, not what it is.
 pub(super) fn signature<'a>(genes: impl Iterator<Item = &'a Gene>) -> String {
-    let mut parts: Vec<String> = genes.map(|gene| format!("{}:{}", gene.id, gene.scale)).collect();
+    let mut parts: Vec<String> = genes
+        .map(|gene| format!("{}:{}", gene.id, gene.scale))
+        .collect();
     parts.sort_unstable();
     parts.join(",")
 }

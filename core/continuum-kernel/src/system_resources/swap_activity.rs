@@ -61,7 +61,9 @@ pub(crate) const SWAP_HIGH_BYTES_PER_SEC: f64 = 32.0 * 1024.0 * 1024.0;
 /// nowhere left to page before the rate itself could decay. Idle paging never fills it.
 pub(crate) fn fills_within_half_life(swap_used: u64, swap_total: u64, bytes_per_sec: f64) -> bool {
     let free = swap_total.saturating_sub(swap_used) as f64;
-    swap_total > 0 && bytes_per_sec > 0.0 && free < bytes_per_sec * SWAP_RATE_HALF_LIFE.as_secs_f64()
+    swap_total > 0
+        && bytes_per_sec > 0.0
+        && free < bytes_per_sec * SWAP_RATE_HALF_LIFE.as_secs_f64()
 }
 
 /// The smoothed swap rate, fed one counter reading per poll.
@@ -90,7 +92,8 @@ impl SwapActivity {
         let moved = reading.total().saturating_sub(previous.total()) as f64;
         let instant_rate = moved / dt;
         let keep = 0.5f64.powf(dt / SWAP_RATE_HALF_LIFE.as_secs_f64());
-        self.smoothed_bytes_per_sec = self.smoothed_bytes_per_sec * keep + instant_rate * (1.0 - keep);
+        self.smoothed_bytes_per_sec =
+            self.smoothed_bytes_per_sec * keep + instant_rate * (1.0 - keep);
         Some(self.smoothed_bytes_per_sec)
     }
 }
@@ -117,7 +120,11 @@ mod tests {
         let mut activity = SwapActivity::default();
         let start = Instant::now();
         let mut moved = 5_000 * MIB;
-        assert_eq!(activity.observe(start, traffic(moved)), None, "the first reading has no rate");
+        assert_eq!(
+            activity.observe(start, traffic(moved)),
+            None,
+            "the first reading has no rate"
+        );
         let mut rate = 0.0;
         let mut t = start;
         for _ in 0..30 {
@@ -125,12 +132,22 @@ mod tests {
             moved += 200 * MIB;
             rate = activity.observe(t, traffic(moved)).unwrap();
         }
-        assert!(rate >= SWAP_HIGH_BYTES_PER_SEC, "a minute of 100 MiB/s paging is High ({rate})");
+        assert!(
+            rate >= SWAP_HIGH_BYTES_PER_SEC,
+            "a minute of 100 MiB/s paging is High ({rate})"
+        );
         for _ in 0..90 {
             t += Duration::from_secs(2);
             rate = activity.observe(t, traffic(moved)).unwrap();
         }
-        assert!(rate < SWAP_WARNING_BYTES_PER_SEC, "three quiet minutes read calm ({rate})");
-        assert_eq!(activity.observe(t + Duration::from_secs(2), None), None, "no counters is unknown");
+        assert!(
+            rate < SWAP_WARNING_BYTES_PER_SEC,
+            "three quiet minutes read calm ({rate})"
+        );
+        assert_eq!(
+            activity.observe(t + Duration::from_secs(2), None),
+            None,
+            "no counters is unknown"
+        );
     }
 }

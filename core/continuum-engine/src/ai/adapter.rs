@@ -28,11 +28,16 @@ use super::types::{
 mod inference_device;
 pub use inference_device::*;
 mod dispatch_terms;
-pub use dispatch_terms::{generate_without_thinking, refuse_schema, refuse_unenforceable_admission, Dispatched, DispatchTermsPolicy};
+pub use dispatch_terms::{
+    generate_without_thinking, refuse_schema, refuse_unenforceable_admission, DispatchTermsPolicy,
+    Dispatched,
+};
 mod adapter_selection_error;
 pub use adapter_selection_error::*;
 mod global_registry;
-pub use global_registry::{generate_text, global_registry, select_failure_message, DMR_PROVIDER_ID};
+pub use global_registry::{
+    generate_text, global_registry, select_failure_message, DMR_PROVIDER_ID,
+};
 
 // ArcAdapterShim + register_arc were deleted in task #162's Box→Arc
 // migration. The registry stores Arc natively; callers pass

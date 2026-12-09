@@ -71,8 +71,14 @@ impl MediaPerceptionSource {
         // Coarser level: who is on the call, without the description. Pointer: how to look again.
         Some(
             RagItem::whole(p.participant.clone(), content, metadata)
-                .with_summary(format!("[seeing {}] visible on the call", short(&p.participant)))
-                .with_pointer(format!("[{} on the call — {LOOK_COMMAND}]", short(&p.participant))),
+                .with_summary(format!(
+                    "[seeing {}] visible on the call",
+                    short(&p.participant)
+                ))
+                .with_pointer(format!(
+                    "[{} on the call — {LOOK_COMMAND}]",
+                    short(&p.participant)
+                )),
         )
     }
 }
@@ -192,8 +198,14 @@ mod tests {
             d.items[0].content
         );
         assert_eq!(d.items[0].key, "alice-peer");
-        assert!(d.items[0].summary.as_deref().is_some_and(|s| s.contains("visible on the call")));
-        assert!(d.items[0].pointer.as_deref().is_some_and(|p| p.contains("perception/look")));
+        assert!(d.items[0]
+            .summary
+            .as_deref()
+            .is_some_and(|s| s.contains("visible on the call")));
+        assert!(d.items[0]
+            .pointer
+            .as_deref()
+            .is_some_and(|p| p.contains("perception/look")));
         assert!(d.tokens_used > 0);
         assert!(!d.truncated, "room-as-now, never paginated");
 

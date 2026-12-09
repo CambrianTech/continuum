@@ -10,7 +10,10 @@ pub(super) mod conditional_modules_tests {
         // signal caller: boot-window refusal must not fabricate a terminal receipt.
         #[tokio::test]
         async fn a_signal_without_a_runtime_publishes_no_durability_receipt() {
-            assert!(matches!(super::super::signal_runtime(), Err(super::super::ShutdownUnavailable)));
+            assert!(matches!(
+                super::super::signal_runtime(),
+                Err(super::super::ShutdownUnavailable)
+            ));
             super::super::run_signal_shutdown().await;
             assert!(super::super::shutdown_receipt().is_none());
         }
@@ -559,7 +562,6 @@ pub(super) mod conditional_modules_tests {
                 "{err}"
             );
         }
-
     }
     /// The mesh states the census reads, as the kernel sees them: through `MeshPresence`
     /// alone (airc's `AircDiscovery` is the real implementor, above the kernel).
@@ -578,11 +580,17 @@ pub(super) mod conditional_modules_tests {
     }
 
     fn healthy() -> Mesh {
-        Mesh { can_host: true, kind: "healthy" }
+        Mesh {
+            can_host: true,
+            kind: "healthy",
+        }
     }
 
     fn degraded() -> Mesh {
-        Mesh { can_host: false, kind: "degraded" }
+        Mesh {
+            can_host: false,
+            kind: "degraded",
+        }
     }
 
     /// FullCitizen + Healthy → must include persona hosting.

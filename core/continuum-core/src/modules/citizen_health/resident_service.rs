@@ -24,7 +24,11 @@ use super::HEALTH_WINDOW;
 // before any hour is judged slow (`min_evidence`), two slow hours in a row before it is a
 // regression (`sustained`); the window itself is HEALTH_WINDOW, this module's tick. A stall
 // needs none of these: one window with demand and no completion is enough.
-const RESIDENT_POLICY: ServicePolicy = ServicePolicy { history: 24, min_evidence: 3, sustained: 2 };
+const RESIDENT_POLICY: ServicePolicy = ServicePolicy {
+    history: 24,
+    min_evidence: 3,
+    sustained: 2,
+};
 
 /// Every resident's stream, and where the last window closed.
 #[derive(Default)]
@@ -59,7 +63,10 @@ fn stream_facts(residents_active: u32) -> StreamFacts {
         node: crate::capacity::gossip::this_process_origin().to_string(),
         // The serving snapshot does not report the engine build, KV type, backend or expert
         // residency; empty = unreported, and a resident's baseline splits on what IS reported.
-        builds: Builds { core: env!("CONTINUUM_BUILD_GIT_SHA").to_string(), engine: String::new() },
+        builds: Builds {
+            core: env!("CONTINUUM_BUILD_GIT_SHA").to_string(),
+            engine: String::new(),
+        },
         config: ServingConfig {
             lanes: serving.lanes,
             ctx_per_lane: serving.served_context_window,
@@ -78,21 +85,34 @@ fn stream_facts(residents_active: u32) -> StreamFacts {
 /// alarms. Returns them for the hour's line.
 pub(super) async fn judge_residents(now_ms: u64) -> Vec<ResidentAlarm> {
     let registry = crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global();
-    let live: HashSet<Uuid> = registry.as_ref().map(|r| r.live_personas().into_iter().collect()).unwrap_or_default(); // unwrap_or_default: no registry = no residents to judge
+    let live: HashSet<Uuid> = registry
+        .as_ref()
+        .map(|r| r.live_personas().into_iter().collect())
+        .unwrap_or_default(); // unwrap_or_default: no registry = no residents to judge
     let facts = stream_facts(live.len() as u32);
     let mut streams = STREAMS.lock().await;
     let window_ms = HEALTH_WINDOW.as_millis() as u64;
-    let span = Window { start_ms: streams.last_close_ms.unwrap_or(now_ms.saturating_sub(window_ms)), end_ms: now_ms }; // unwrap_or: the first window is the tick's own interval
+    let span = Window {
+        start_ms: streams
+            .last_close_ms
+            .unwrap_or(now_ms.saturating_sub(window_ms)),
+        end_ms: now_ms,
+    }; // unwrap_or: the first window is the tick's own interval
     streams.last_close_ms = Some(now_ms);
     let windows = crate::cognition::resident_service::close_windows(span);
     streams.states.retain(|id, _| live.contains(id));
     let mut alarms = Vec::new();
     for (persona, window) in windows.into_iter().filter(|(id, _)| live.contains(id)) {
-        let name = registry.as_ref().and_then(|r| r.get(persona)).map(|rt| rt.agent_name().to_string());
+        let name = registry
+            .as_ref()
+            .and_then(|r| r.get(persona))
+            .map(|rt| rt.agent_name().to_string());
         let Some(name) = name else { continue };
         let state = streams.states.entry(persona).or_default();
         let verdict = resident::judge(state, &RESIDENT_POLICY, &window, span, &facts);
-        let Some(alarm) = ResidentAlarm::of(persona, &name, &window, span, &verdict) else { continue };
+        let Some(alarm) = ResidentAlarm::of(persona, &name, &window, span, &verdict) else {
+            continue;
+        };
         probe(&alarm);
         alarms.push(alarm);
     }
@@ -102,7 +122,11 @@ pub(super) async fn judge_residents(now_ms: u64) -> Vec<ResidentAlarm> {
 
 fn probe(alarm: &ResidentAlarm) {
     let (required_tokens, budget_tokens, context_window) = match alarm.refusal {
-        Some(resident::Refusal::PromptCapacity { required_tokens, budget_tokens, context_window }) => {
+        Some(resident::Refusal::PromptCapacity {
+            required_tokens,
+            budget_tokens,
+            context_window,
+        }) => {
             (required_tokens, budget_tokens, context_window.unwrap_or(0)) // unwrap_or: 0 = no readiness owner observed a window
         }
         _ => (0, 0, 0),
@@ -131,7 +155,11 @@ fn probe(alarm: &ResidentAlarm) {
             context_window = context_window,
             "a resident was asked for work and completed none this window"
         ),
-        AlarmState::Regressed { observed_p50_ms, slowest_healthy_p50_ms, streak } => continuum_base::probe!(
+        AlarmState::Regressed {
+            observed_p50_ms,
+            slowest_healthy_p50_ms,
+            streak,
+        } => continuum_base::probe!(
             class = "resident.regressed",
             persona = %alarm.name,
             persona_id = %alarm.persona_id,

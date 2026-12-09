@@ -76,7 +76,10 @@ mod tests {
     #[test]
     fn an_empty_list_never_parses_and_a_list_round_trips() {
         assert_eq!(NonEmptyList::<u8>::try_from(Vec::new()), Err(EmptyList));
-        assert!(serde_json::from_str::<NonEmptyList<u8>>("[]").is_err(), "an empty list is refused at the parse");
+        assert!(
+            serde_json::from_str::<NonEmptyList<u8>>("[]").is_err(),
+            "an empty list is refused at the parse"
+        );
         let list: NonEmptyList<u8> = serde_json::from_str("[1,2]").expect("a list parses");
         assert_eq!(serde_json::to_string(&list).expect("serializes"), "[1,2]"); // test: the wire form is the list
         assert_eq!(NonEmptyList::of(7).into_vec(), [7]);

@@ -43,12 +43,20 @@ pub trait ReplyAdmission: Send {
     fn workspace(&self, buffer: BufferType, required: u64, held: u64) -> bool;
 }
 
-
 /// The optimizer and its constant parameters for the reply.
 #[derive(Debug, Clone, Copy)]
 pub enum Optimizer {
-    AdamW { learning_rate: f32, beta1: f32, beta2: f32, eps: f32, weight_decay: f32 },
-    Sgd { learning_rate: f32, weight_decay: f32 },
+    AdamW {
+        learning_rate: f32,
+        beta1: f32,
+        beta2: f32,
+        eps: f32,
+        weight_decay: f32,
+    },
+    Sgd {
+        learning_rate: f32,
+        weight_decay: f32,
+    },
 }
 
 /// How the backward pass walks the reply's chunks. The walk is always exact: each chunk's loss is
@@ -121,13 +129,20 @@ pub struct Refused {
 pub enum Finished {
     /// Restored under her stable set, with optimizer steps committed to her shadow (a drain after a
     /// commit keeps the steps already committed). The loss is the committed steps' loss.
-    Learned { admission: Box<dyn ReplyAdmission>, steps: NonZeroU64, loss: Option<f64> },
+    Learned {
+        admission: Box<dyn ReplyAdmission>,
+        steps: NonZeroU64,
+        loss: Option<f64>,
+    },
     /// Restored with nothing committed: drained (or finished) before a gradient step landed.
     Unchanged { admission: Box<dyn ReplyAdmission> },
     /// Restored, but native code marks her shadow's effects uncertain: it may hold partial writes
     /// the committed count does not represent, so the shadow must not be kept or published as
     /// learned. `steps` is the count native code did commit.
-    Uncertain { admission: Box<dyn ReplyAdmission>, steps: u64 },
+    Uncertain {
+        admission: Box<dyn ReplyAdmission>,
+        steps: u64,
+    },
     /// Not confirmed restored: the context is quarantined and keeps the admission (its bytes
     /// retained) until [`Learner::recover`] proves the optimizer and workspace released.
     Failed { refusal: LearnRefusal, seq: i32 },
@@ -203,7 +218,10 @@ impl<H> Shadows<H> {
     }
 
     fn get(&self, key: ShadowKey) -> Option<&H> {
-        self.0.iter().find(|(held, _)| *held == key).map(|(_, held)| held)
+        self.0
+            .iter()
+            .find(|(held, _)| *held == key)
+            .map(|(_, held)| held)
     }
 
     fn len(&self) -> usize {
@@ -229,7 +247,14 @@ struct Quarantine {
 impl CallbackHolder {
     fn empty() -> Self {
         let optimizer = unsafe { sys::ggml_opt_get_default_optimizer_params(std::ptr::null_mut()) };
-        Self { admission: None, optimizer, shadows: Shadows::new(), selected: None, quarantine: None, accounting: None }
+        Self {
+            admission: None,
+            optimizer,
+            shadows: Shadows::new(),
+            selected: None,
+            quarantine: None,
+            accounting: None,
+        }
     }
 }
 
@@ -244,19 +269,28 @@ impl<'c, 'm> Learner<'c, 'm> {
     }
 
     fn holder(&mut self) -> &mut CallbackHolder {
-        self.ctx.learn_callbacks.get_or_insert_with(|| Box::new(CallbackHolder::empty()))
+        self.ctx
+            .learn_callbacks
+            .get_or_insert_with(|| Box::new(CallbackHolder::empty()))
     }
 
     /// Why the context refuses replies: a run whose restoration was not confirmed. Reading it never
     /// clears it.
     pub fn quarantine(&self) -> Option<&LearnRefusal> {
-        self.ctx.learn_callbacks.as_ref().and_then(|holder| holder.quarantine.as_ref()).map(|q| &q.refusal)
+        self.ctx
+            .learn_callbacks
+            .as_ref()
+            .and_then(|holder| holder.quarantine.as_ref())
+            .map(|q| &q.refusal)
     }
 
     /// Why accounting is not trusted: native code owned optimizer memory nobody admitted. No reply
     /// begins while this is set.
     pub fn accounting(&self) -> Option<&LearnRefusal> {
-        self.ctx.learn_callbacks.as_ref().and_then(|holder| holder.accounting.as_ref())
+        self.ctx
+            .learn_callbacks
+            .as_ref()
+            .and_then(|holder| holder.accounting.as_ref())
     }
 
     /// After an optimizer operation (never on ordinary decode), on the context's owner: visit the
@@ -265,15 +299,28 @@ impl<'c, 'm> Learner<'c, 'm> {
     /// retained shadow and a known role, is recorded as an accounting defect.
     fn reconcile(&mut self) {
         let mut resident = Resident::default();
-        unsafe { sys::llama_opt_visit_memory(self.ctx.as_ptr(), Some(visited), std::ptr::from_mut(&mut resident).cast()) };
+        unsafe {
+            sys::llama_opt_visit_memory(
+                self.ctx.as_ptr(),
+                Some(visited),
+                std::ptr::from_mut(&mut resident).cast(),
+            )
+        };
         let holder = self.holder();
         let mut defect = resident.unattributed(&holder.shadows);
         for (key, retained) in holder.shadows.iter() {
             for role in Role::ALL {
-                if let Some(unadmitted) = retained.slots.reconcile(&*retained.lease, role, resident.bytes(*key, role)) {
+                if let Some(unadmitted) =
+                    retained
+                        .slots
+                        .reconcile(&*retained.lease, role, resident.bytes(*key, role))
+                {
                     defect.get_or_insert(LearnRefusal {
                         step: "accounting",
-                        message: format!("{} resident {:?} optimizer bytes were never admitted", unadmitted.bytes, unadmitted.role),
+                        message: format!(
+                            "{} resident {:?} optimizer bytes were never admitted",
+                            unadmitted.bytes, unadmitted.role
+                        ),
                     });
                 }
             }
@@ -286,18 +333,38 @@ impl<'c, 'm> Learner<'c, 'm> {
     /// Retain a shadow before she learns into it: the context keeps the adapter and its optimizer
     /// lease until [`Learner::release_shadow`]. Retaining one already retained hands the new lease
     /// back (the first one stays, with whatever it already admitted).
-    pub fn retain_shadow(&mut self, adapter: &Arc<LoraAdapter>, lease: Box<dyn OptimizerLease>) -> Result<(), Box<dyn OptimizerLease>> {
+    pub fn retain_shadow(
+        &mut self,
+        adapter: &Arc<LoraAdapter>,
+        lease: Box<dyn OptimizerLease>,
+    ) -> Result<(), Box<dyn OptimizerLease>> {
         let key = ShadowKey::of(adapter);
-        self.holder().shadows.retain(key, Retained { _adapter: Arc::clone(adapter), lease, slots: Slots::default() }).map_err(|refused| refused.lease)
+        self.holder()
+            .shadows
+            .retain(
+                key,
+                Retained {
+                    _adapter: Arc::clone(adapter),
+                    lease,
+                    slots: Slots::default(),
+                },
+            )
+            .map_err(|refused| refused.lease)
     }
 
     /// Release a shadow's optimizer: only when native code confirms no optimizer references the
     /// adapter any more (`llama_opt_release`) does the context let go of the adapter and hand back
     /// its lease, whose bytes the owner then releases.
-    pub fn release_shadow(&mut self, adapter: &LoraAdapter) -> Result<Box<dyn OptimizerLease>, LearnRefusal> {
+    pub fn release_shadow(
+        &mut self,
+        adapter: &LoraAdapter,
+    ) -> Result<Box<dyn OptimizerLease>, LearnRefusal> {
         let key = ShadowKey::of(adapter);
         if self.holder().shadows.get(key).is_none() {
-            return Err(LearnRefusal { step: "release_shadow", message: "the shadow is not retained on this context".into() });
+            return Err(LearnRefusal {
+                step: "release_shadow",
+                message: "the shadow is not retained on this context".into(),
+            });
         }
         if !unsafe { sys::llama_opt_release(self.ctx.as_ptr(), key.0.as_ptr()) } {
             return Err(self.refusal("release_shadow"));
@@ -307,7 +374,10 @@ impl<'c, 'm> Learner<'c, 'm> {
             holder.selected = None;
         }
         let Some(retained) = holder.shadows.take(key) else {
-            return Err(LearnRefusal { step: "release_shadow", message: "the shadow is not retained on this context".into() });
+            return Err(LearnRefusal {
+                step: "release_shadow",
+                message: "the shadow is not retained on this context".into(),
+            });
         };
         // Native code let the optimizer go: every slot it held is proven free. The visit then checks
         // nothing is left behind for it.
@@ -328,43 +398,88 @@ impl<'c, 'm> Learner<'c, 'm> {
         }
         let retained = self.holder().shadows.len();
         if retained > 0 {
-            return Err(LearnRefusal { step: "recover", message: format!("{retained} shadow(s) still retained: release each before the workspace") });
+            return Err(LearnRefusal {
+                step: "recover",
+                message: format!(
+                    "{retained} shadow(s) still retained: release each before the workspace"
+                ),
+            });
         }
         if !unsafe { sys::llama_opt_release_workspace(self.ctx.as_ptr()) } {
             return Err(self.refusal("release_workspace"));
         }
-        let Some(quarantine) = self.holder().quarantine.take() else { return Ok(None) };
+        let Some(quarantine) = self.holder().quarantine.take() else {
+            return Ok(None);
+        };
         let admission = quarantine.admission.unwrap_or_else(|| Box::new(Released)); // unwrap_or_else: a quarantine always holds its run's admission; Released admits nothing
-        Ok(Some(Recovered { seq: quarantine.seq, admission }))
+        Ok(Some(Recovered {
+            seq: quarantine.seq,
+            admission,
+        }))
     }
 
     /// Select her shadow under this reply's admission and begin the reply.
-    pub fn begin<'l>(&'l mut self, shadow: &Shadow, admission: Box<dyn ReplyAdmission>, reply: &Reply<'_>) -> Result<LearnRun<'l, 'c, 'm>, Refused> {
+    pub fn begin<'l>(
+        &'l mut self,
+        shadow: &Shadow,
+        admission: Box<dyn ReplyAdmission>,
+        reply: &Reply<'_>,
+    ) -> Result<LearnRun<'l, 'c, 'm>, Refused> {
         if let Some(refusal) = self.quarantine().or(self.accounting()) {
-            return Err(Refused { refusal: refusal.clone(), admission });
+            return Err(Refused {
+                refusal: refusal.clone(),
+                admission,
+            });
         }
         // Everything that can refuse without native state is checked before the shadow is selected.
         if reply.labels.len() != reply.tokens.len() {
-            let refusal = LearnRefusal { step: "reply", message: format!("{} labels for {} tokens", reply.labels.len(), reply.tokens.len()) };
+            let refusal = LearnRefusal {
+                step: "reply",
+                message: format!(
+                    "{} labels for {} tokens",
+                    reply.labels.len(),
+                    reply.tokens.len()
+                ),
+            };
             return Err(Refused { refusal, admission });
         }
-        let (Ok(n), Ok(n_restore)) = (i32::try_from(reply.tokens.len()), i32::try_from(reply.restore.len())) else {
-            let refusal = LearnRefusal { step: "reply", message: "a reply longer than a position holds".into() };
+        let (Ok(n), Ok(n_restore)) = (
+            i32::try_from(reply.tokens.len()),
+            i32::try_from(reply.restore.len()),
+        ) else {
+            let refusal = LearnRefusal {
+                step: "reply",
+                message: "a reply longer than a position holds".into(),
+            };
             return Err(Refused { refusal, admission });
         };
         // A reply trains on per-token logits: a pooled (embedding) context has none, and native code
         // would refuse only at the first labelled step (Codex's BigMama replay at 7f8462502).
-        if unsafe { sys::llama_pooling_type(self.ctx.as_ptr()) } != sys::llama_pooling_type_LLAMA_POOLING_TYPE_NONE {
-            let refusal = LearnRefusal { step: "context", message: "a pooled context cannot learn: create it with PoolingType::None".into() };
+        if unsafe { sys::llama_pooling_type(self.ctx.as_ptr()) }
+            != sys::llama_pooling_type_LLAMA_POOLING_TYPE_NONE
+        {
+            let refusal = LearnRefusal {
+                step: "context",
+                message: "a pooled context cannot learn: create it with PoolingType::None".into(),
+            };
             return Err(Refused { refusal, admission });
         }
         let key = ShadowKey::of(&shadow.adapter);
         if self.holder().shadows.get(key).is_none() {
-            let refusal = LearnRefusal { step: "select_shadow", message: "the shadow is not retained on this context".into() };
+            let refusal = LearnRefusal {
+                step: "select_shadow",
+                message: "the shadow is not retained on this context".into(),
+            };
             return Err(Refused { refusal, admission });
         }
         let Some(result) = NonNull::new(unsafe { sys::ggml_opt_result_init() }) else {
-            return Err(Refused { refusal: LearnRefusal { step: "result", message: "no result".into() }, admission });
+            return Err(Refused {
+                refusal: LearnRefusal {
+                    step: "result",
+                    message: "no result".into(),
+                },
+                admission,
+            });
         };
         let tokens = reply.tokens.to_vec();
         let labels: Vec<i32> = reply.labels.iter().map(|label| label.native()).collect();
@@ -377,16 +492,21 @@ impl<'c, 'm> Learner<'c, 'm> {
             std::ptr::from_mut(holder).cast::<c_void>()
         };
         let params = shadow_params(shadow, data);
-        let selected = unsafe { sys::llama_opt_init(self.ctx.as_ptr(), self.ctx.model.as_ptr(), params) };
+        let selected =
+            unsafe { sys::llama_opt_init(self.ctx.as_ptr(), self.ctx.model.as_ptr(), params) };
         // The init ended, admitted or refused: native code's own buffers say what survived.
         self.reconcile();
         if !selected {
             unsafe { sys::ggml_opt_result_free(result.as_ptr()) };
             let refusal = self.refusal("select_shadow");
-            return Err(Refused { refusal, admission: self.reclaim() });
+            return Err(Refused {
+                refusal,
+                admission: self.reclaim(),
+            });
         }
         // Her shadow's own count before the reply: what it committed is measured against this.
-        let steps_before = unsafe { sys::llama_opt_shadow_steps(self.ctx.as_ptr(), key.0.as_ptr()) };
+        let steps_before =
+            unsafe { sys::llama_opt_shadow_steps(self.ctx.as_ptr(), key.0.as_ptr()) };
         let begun = unsafe {
             sys::llama_opt_learn_begin(
                 self.ctx.as_ptr(),
@@ -403,15 +523,29 @@ impl<'c, 'm> Learner<'c, 'm> {
         if !begun {
             unsafe { sys::ggml_opt_result_free(result.as_ptr()) };
             let refusal = self.refusal("learn_begin");
-            return Err(Refused { refusal, admission: self.reclaim() });
+            return Err(Refused {
+                refusal,
+                admission: self.reclaim(),
+            });
         }
-        Ok(LearnRun { learner: self, result, seq: reply.seq, shadow: key, steps_before, state: RunState::Running, _buffers: (tokens, labels, restore) })
+        Ok(LearnRun {
+            learner: self,
+            result,
+            seq: reply.seq,
+            shadow: key,
+            steps_before,
+            state: RunState::Running,
+            _buffers: (tokens, labels, restore),
+        })
     }
 
     /// Take the reply's admission back out of the holder (native state unchanged by the reply):
     /// callbacks reaching the holder from here on find it empty and refuse.
     fn reclaim(&mut self) -> Box<dyn ReplyAdmission> {
-        self.holder().admission.take().unwrap_or_else(|| Box::new(Released)) // unwrap_or_else: begin filled the holder; Released admits nothing
+        self.holder()
+            .admission
+            .take()
+            .unwrap_or_else(|| Box::new(Released)) // unwrap_or_else: begin filled the holder; Released admits nothing
     }
 
     /// Quarantine the context after a run whose restoration was not confirmed: its admission stays in
@@ -419,7 +553,11 @@ impl<'c, 'm> Learner<'c, 'm> {
     fn quarantine_after(&mut self, refusal: &LearnRefusal, seq: i32) {
         let holder = self.holder();
         let admission = holder.admission.take();
-        holder.quarantine = Some(Quarantine { refusal: refusal.clone(), seq, admission });
+        holder.quarantine = Some(Quarantine {
+            refusal: refusal.clone(),
+            seq,
+            admission,
+        });
     }
 
     fn refusal(&mut self, step: &'static str) -> LearnRefusal {
@@ -427,7 +565,9 @@ impl<'c, 'm> Learner<'c, 'm> {
         let message = if failure.is_null() {
             "no reason given".to_owned()
         } else {
-            unsafe { CStr::from_ptr(failure) }.to_string_lossy().into_owned()
+            unsafe { CStr::from_ptr(failure) }
+                .to_string_lossy()
+                .into_owned()
         };
         LearnRefusal { step, message }
     }
@@ -500,7 +640,8 @@ impl LearnRun<'_, '_, '_> {
                 let after = unsafe { sys::llama_opt_shadow_steps(ctx, self.shadow.0.as_ptr()) };
                 // Her shadow's effects are uncertain if native code says so, or if what it owns no
                 // longer matches what was admitted: either way the reply is never reported Learned.
-                let quarantined = unsafe { sys::llama_opt_shadow_quarantined(self.shadow.0.as_ptr()) };
+                let quarantined =
+                    unsafe { sys::llama_opt_shadow_quarantined(self.shadow.0.as_ptr()) };
                 let uncertain = quarantined || self.learner.accounting().is_some();
                 let committed = committed_steps(self.steps_before, after);
                 let loss = self.loss();
@@ -508,7 +649,10 @@ impl LearnRun<'_, '_, '_> {
             }
             Err(refusal) => {
                 self.learner.quarantine_after(&refusal, self.seq);
-                Finished::Failed { refusal, seq: self.seq }
+                Finished::Failed {
+                    refusal,
+                    seq: self.seq,
+                }
             }
         }
     }
@@ -525,7 +669,11 @@ impl LearnRun<'_, '_, '_> {
         }
     }
 
-    fn observe(&mut self, status: sys::llama_opt_learn_status, step: &'static str) -> Result<Progress, LearnRefusal> {
+    fn observe(
+        &mut self,
+        status: sys::llama_opt_learn_status,
+        step: &'static str,
+    ) -> Result<Progress, LearnRefusal> {
         let native = if status == sys::llama_opt_learn_status_LLAMA_OPT_LEARN_MORE {
             Status::More
         } else if status == sys::llama_opt_learn_status_LLAMA_OPT_LEARN_DONE {
@@ -547,7 +695,12 @@ impl LearnRun<'_, '_, '_> {
 impl Drop for LearnRun<'_, '_, '_> {
     fn drop(&mut self) {
         // finish() already reclaimed or quarantined; an unfinished run is run out here.
-        let unfinished = self.learner.ctx.learn_callbacks.as_ref().is_some_and(|holder| holder.admission.is_some());
+        let unfinished = self
+            .learner
+            .ctx
+            .learn_callbacks
+            .as_ref()
+            .is_some_and(|holder| holder.admission.is_some());
         if unfinished {
             match self.run_out() {
                 Ok(()) => drop(self.learner.reclaim()),
@@ -589,7 +742,11 @@ impl RunState {
         }
     }
 
-    fn observe(&mut self, status: Status, refusal: impl FnOnce() -> LearnRefusal) -> Result<Progress, LearnRefusal> {
+    fn observe(
+        &mut self,
+        status: Status,
+        refusal: impl FnOnce() -> LearnRefusal,
+    ) -> Result<Progress, LearnRefusal> {
         match status {
             Status::More => Ok(Progress::More),
             Status::Done => {
@@ -618,22 +775,38 @@ impl Optimizer {
     /// AdamW at `learning_rate`, every other parameter ggml's own default: the one owner of those
     /// numbers, which the llama-server learning path used, so a learner never types its betas.
     pub fn adamw(learning_rate: f32) -> Self {
-        let defaults = unsafe { sys::ggml_opt_get_default_optimizer_params(std::ptr::null_mut()) }.adamw;
-        Optimizer::AdamW { learning_rate, beta1: defaults.beta1, beta2: defaults.beta2, eps: defaults.eps, weight_decay: defaults.wd }
+        let defaults =
+            unsafe { sys::ggml_opt_get_default_optimizer_params(std::ptr::null_mut()) }.adamw;
+        Optimizer::AdamW {
+            learning_rate,
+            beta1: defaults.beta1,
+            beta2: defaults.beta2,
+            eps: defaults.eps,
+            weight_decay: defaults.wd,
+        }
     }
 }
 
 fn optimizer_params(optimizer: Optimizer) -> sys::ggml_opt_optimizer_params {
     let mut params = unsafe { sys::ggml_opt_get_default_optimizer_params(std::ptr::null_mut()) };
     match optimizer {
-        Optimizer::AdamW { learning_rate, beta1, beta2, eps, weight_decay } => {
+        Optimizer::AdamW {
+            learning_rate,
+            beta1,
+            beta2,
+            eps,
+            weight_decay,
+        } => {
             params.adamw.alpha = learning_rate;
             params.adamw.beta1 = beta1;
             params.adamw.beta2 = beta2;
             params.adamw.eps = eps;
             params.adamw.wd = weight_decay;
         }
-        Optimizer::Sgd { learning_rate, weight_decay } => {
+        Optimizer::Sgd {
+            learning_rate,
+            weight_decay,
+        } => {
             params.sgd.alpha = learning_rate;
             params.sgd.wd = weight_decay;
         }
@@ -651,12 +824,24 @@ fn committed_steps(before: i64, after: i64) -> u64 {
 
 /// What a confirmed restoration was: learned only when steps actually committed, and never when
 /// native code marks the shadow's effects uncertain. A loss is reported only for committed steps.
-fn restored(admission: Box<dyn ReplyAdmission>, committed: u64, uncertain: bool, loss: Option<f64>) -> Finished {
+fn restored(
+    admission: Box<dyn ReplyAdmission>,
+    committed: u64,
+    uncertain: bool,
+    loss: Option<f64>,
+) -> Finished {
     if uncertain {
-        return Finished::Uncertain { admission, steps: committed };
+        return Finished::Uncertain {
+            admission,
+            steps: committed,
+        };
     }
     match NonZeroU64::new(committed) {
-        Some(steps) => Finished::Learned { admission, steps, loss },
+        Some(steps) => Finished::Learned {
+            admission,
+            steps,
+            loss,
+        },
         None => Finished::Unchanged { admission },
     }
 }
@@ -701,13 +886,22 @@ struct Resident {
 
 impl Resident {
     fn bytes(&self, key: ShadowKey, role: Role) -> u64 {
-        self.rows.iter().filter(|(k, r, _)| *k == key && *r == role).map(|(_, _, bytes)| *bytes).sum()
+        self.rows
+            .iter()
+            .filter(|(k, r, _)| *k == key && *r == role)
+            .map(|(_, _, bytes)| *bytes)
+            .sum()
     }
 
     /// A buffer of an unknown kind, or one owned for a shadow this context does not retain.
     fn unattributed<H>(&self, shadows: &Shadows<H>) -> Option<LearnRefusal> {
         if let Some(kind) = &self.unknown {
-            return Some(LearnRefusal { step: "accounting", message: format!("native code owns an optimizer buffer this crate cannot attribute: {kind:?}") });
+            return Some(LearnRefusal {
+                step: "accounting",
+                message: format!(
+                    "native code owns an optimizer buffer this crate cannot attribute: {kind:?}"
+                ),
+            });
         }
         self.rows.iter().find(|(key, _, bytes)| *bytes > 0 && shadows.get(*key).is_none()).map(|(_, role, bytes)| LearnRefusal {
             step: "accounting",
@@ -729,12 +923,16 @@ unsafe extern "C" fn visited(
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: `data` is the Resident `reconcile` passed for this synchronous visit.
         let resident = unsafe { &mut *data.cast::<Resident>() };
-        let (Some(shadow), false) = (NonNull::new(shadow.cast_mut()), kind.is_null()) else { return };
+        let (Some(shadow), false) = (NonNull::new(shadow.cast_mut()), kind.is_null()) else {
+            return;
+        };
         // SAFETY: `kind` is a NUL-terminated name native code owns for the call.
         let kind = unsafe { CStr::from_ptr(kind) };
         match (Role::of(kind), u64::try_from(bytes)) {
             (Some(role), Ok(bytes)) => resident.rows.push((ShadowKey(shadow), role, bytes)),
-            (Some(_), Err(_)) => resident.unknown = Some(format!("{} with a size past u64", kind.to_string_lossy())),
+            (Some(_), Err(_)) => {
+                resident.unknown = Some(format!("{} with a size past u64", kind.to_string_lossy()))
+            }
             (None, _) => resident.unknown = Some(kind.to_string_lossy().into_owned()),
         }
     }));
@@ -751,18 +949,31 @@ unsafe extern "C" fn optimizer_buffer_admitted(
     bytes: usize,
     data: *mut c_void,
 ) -> bool {
-    let (Some(buffer), false) = (NonNull::new(buft), kind.is_null()) else { return false };
+    let (Some(buffer), false) = (NonNull::new(buft), kind.is_null()) else {
+        return false;
+    };
     // SAFETY: as above; `kind` is a NUL-terminated name native code owns for the call.
     let (holder, kind) = unsafe { (&*data.cast::<CallbackHolder>(), CStr::from_ptr(kind)) };
     // Optimizer buffers belong to the selected shadow's lease, never to a reply.
-    let Some(retained) = holder.selected.and_then(|key| holder.shadows.get(key)) else { return false };
+    let Some(retained) = holder.selected.and_then(|key| holder.shadows.get(key)) else {
+        return false;
+    };
     // A buffer this crate cannot name is refused, never charged under a guessed role.
-    let Some(role) = Role::of(kind) else { return false };
-    let Ok(bytes) = u64::try_from(bytes) else { return false };
-    let slot = Slot { role, device: BufferType(buffer) };
+    let Some(role) = Role::of(kind) else {
+        return false;
+    };
+    let Ok(bytes) = u64::try_from(bytes) else {
+        return false;
+    };
+    let slot = Slot {
+        role,
+        device: BufferType(buffer),
+    };
     // A panic must never unwind into native code: it refuses the allocation instead.
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| retained.slots.ask(&*retained.lease, slot, bytes)))
-        .unwrap_or(false) // unwrap_or: a panicking admission refuses, never unwinds across the boundary
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        retained.slots.ask(&*retained.lease, slot, bytes)
+    }))
+    .unwrap_or(false) // unwrap_or: a panicking admission refuses, never unwinds across the boundary
 }
 
 unsafe extern "C" fn workspace_admitted(
@@ -771,10 +982,14 @@ unsafe extern "C" fn workspace_admitted(
     held: usize,
     data: *mut c_void,
 ) -> bool {
-    let Some(buffer) = NonNull::new(buft) else { return false };
+    let Some(buffer) = NonNull::new(buft) else {
+        return false;
+    };
     // SAFETY: as above.
     let holder = unsafe { &*data.cast::<CallbackHolder>() };
-    let Some(admission) = holder.admission.as_deref() else { return false };
+    let Some(admission) = holder.admission.as_deref() else {
+        return false;
+    };
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         admission.workspace(BufferType(buffer), required as u64, held as u64)
     }))
@@ -801,7 +1016,10 @@ mod tests {
     }
 
     fn refusal() -> LearnRefusal {
-        LearnRefusal { step: "learn_step", message: "device lost".into() }
+        LearnRefusal {
+            step: "learn_step",
+            message: "device lost".into(),
+        }
     }
 
     // what this catches (Codex on #6148): a native refusal marked as done, so a later finish
@@ -809,8 +1027,13 @@ mod tests {
     #[test]
     fn a_failure_after_a_step_stays_failed_through_later_steps_and_finish() {
         let mut state = RunState::Running;
-        assert!(matches!(state.observe(Status::More, refusal), Ok(Progress::More)));
-        assert!(matches!(state.observe(Status::Failed, refusal), Err(r) if r.message == "device lost"));
+        assert!(matches!(
+            state.observe(Status::More, refusal),
+            Ok(Progress::More)
+        ));
+        assert!(
+            matches!(state.observe(Status::Failed, refusal), Err(r) if r.message == "device lost")
+        );
         assert!(!state.is_running());
         assert!(matches!(state.ended(), Some(Err(r)) if r.step == "learn_step"));
     }
@@ -820,7 +1043,10 @@ mod tests {
     #[test]
     fn a_confirmed_restoration_is_terminal() {
         let mut state = RunState::Running;
-        assert!(matches!(state.observe(Status::Done, refusal), Ok(Progress::Done)));
+        assert!(matches!(
+            state.observe(Status::Done, refusal),
+            Ok(Progress::Done)
+        ));
         assert!(matches!(state.ended(), Some(Ok(Progress::Done))));
         assert!(!state.is_running());
     }
@@ -830,11 +1056,13 @@ mod tests {
 
     impl OptimizerLease for Counting {
         fn admit(&self, _: Slot, bytes: u64) -> bool {
-            self.0.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+            self.0
+                .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
             true
         }
         fn release(&self, _: Slot, bytes: u64) {
-            self.0.fetch_sub(bytes, std::sync::atomic::Ordering::Relaxed);
+            self.0
+                .fetch_sub(bytes, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -858,9 +1086,19 @@ mod tests {
         let mut holder = CallbackHolder::empty();
         holder.admission = Some(Box::new(Open));
         let admission = holder.admission.take();
-        holder.quarantine = Some(Quarantine { refusal: refusal(), seq: 3, admission });
-        assert!(holder.admission.is_none(), "an empty holder refuses every workspace growth");
-        assert!(holder.quarantine.as_ref().is_some_and(|q| q.admission.is_some() && q.seq == 3));
+        holder.quarantine = Some(Quarantine {
+            refusal: refusal(),
+            seq: 3,
+            admission,
+        });
+        assert!(
+            holder.admission.is_none(),
+            "an empty holder refuses every workspace growth"
+        );
+        assert!(holder
+            .quarantine
+            .as_ref()
+            .is_some_and(|q| q.admission.is_some() && q.seq == 3));
     }
 
     // what this catches (Codex on #6148): switching A -> B -> A, or a refused selection of B, dropping
@@ -869,20 +1107,28 @@ mod tests {
     #[test]
     fn a_switch_or_a_refused_selection_never_drops_a_retained_shadow() {
         let admitted = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let lease = |bytes: &std::sync::Arc<std::sync::atomic::AtomicU64>| -> Box<dyn OptimizerLease> {
-            Box::new(Counting(std::sync::Arc::clone(bytes)))
-        };
+        let lease =
+            |bytes: &std::sync::Arc<std::sync::atomic::AtomicU64>| -> Box<dyn OptimizerLease> {
+                Box::new(Counting(std::sync::Arc::clone(bytes)))
+            };
         let mut shadows: Shadows<Box<dyn OptimizerLease>> = Shadows::new();
         let (a, b) = (key(1), key(2));
         assert!(shadows.retain(a, lease(&admitted)).is_ok());
-        let slot = Slot { role: Role::Static, device: BufferType(NonNull::dangling()) };
+        let slot = Slot {
+            role: Role::Static,
+            device: BufferType(NonNull::dangling()),
+        };
         assert!(shadows.get(a).is_some_and(|l| l.admit(slot, 64)));
         // B is retained; a selection of B native code refuses changes nothing retained.
         assert!(shadows.retain(b, lease(&admitted)).is_ok());
         // Back to A: retaining it again hands the new lease back; the first, with its bytes, stays.
         assert!(shadows.retain(a, lease(&admitted)).is_err());
         assert!(shadows.get(a).is_some() && shadows.get(b).is_some());
-        assert_eq!(admitted.load(std::sync::atomic::Ordering::Relaxed), 64, "A's optimizer bytes stay leased across the switches");
+        assert_eq!(
+            admitted.load(std::sync::atomic::Ordering::Relaxed),
+            64,
+            "A's optimizer bytes stay leased across the switches"
+        );
         // Only a confirmed release takes a shadow out.
         assert!(shadows.take(b).is_some());
         assert!(shadows.get(b).is_none() && shadows.get(a).is_some());
@@ -894,13 +1140,32 @@ mod tests {
     #[test]
     fn learned_only_when_her_shadows_own_count_rose_and_its_effects_are_certain() {
         let admission = || -> Box<dyn ReplyAdmission> { Box::new(Open) };
-        assert_eq!(committed_steps(7, 7), 0, "drained before a gradient: nothing committed");
-        assert_eq!(committed_steps(7, 9), 2, "a drain after commits keeps those committed");
+        assert_eq!(
+            committed_steps(7, 7),
+            0,
+            "drained before a gradient: nothing committed"
+        );
+        assert_eq!(
+            committed_steps(7, 9),
+            2,
+            "a drain after commits keeps those committed"
+        );
         assert_eq!(committed_steps(9, 7), 0, "a count that fell is no commit");
-        assert!(matches!(restored(admission(), 0, false, Some(1.5)), Finished::Unchanged { .. }));
-        assert!(matches!(restored(admission(), 2, false, Some(1.5)), Finished::Learned { steps, loss: Some(_), .. } if steps.get() == 2));
-        assert!(matches!(restored(admission(), 2, true, Some(1.5)), Finished::Uncertain { steps: 2, .. }));
-        assert!(matches!(restored(admission(), 0, true, None), Finished::Uncertain { steps: 0, .. }));
+        assert!(matches!(
+            restored(admission(), 0, false, Some(1.5)),
+            Finished::Unchanged { .. }
+        ));
+        assert!(
+            matches!(restored(admission(), 2, false, Some(1.5)), Finished::Learned { steps, loss: Some(_), .. } if steps.get() == 2)
+        );
+        assert!(matches!(
+            restored(admission(), 2, true, Some(1.5)),
+            Finished::Uncertain { steps: 2, .. }
+        ));
+        assert!(matches!(
+            restored(admission(), 0, true, None),
+            Finished::Uncertain { steps: 0, .. }
+        ));
     }
 
     // what this catches (Codex on #6148): recovery calling native code to release the workspace while
@@ -910,11 +1175,21 @@ mod tests {
     fn recovery_waits_for_every_retained_shadow_and_keeps_them_until_released() {
         let mut shadows: Shadows<Box<dyn OptimizerLease>> = Shadows::new();
         let admitted = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        assert!(shadows.retain(key(1), Box::new(Counting(std::sync::Arc::clone(&admitted)))).is_ok());
+        assert!(shadows
+            .retain(key(1), Box::new(Counting(std::sync::Arc::clone(&admitted))))
+            .is_ok());
         assert!(shadows.retain(key(2), Box::new(Counting(admitted))).is_ok());
-        assert_eq!(shadows.len(), 2, "recover refuses before any native call while this is nonzero");
+        assert_eq!(
+            shadows.len(),
+            2,
+            "recover refuses before any native call while this is nonzero"
+        );
         assert!(shadows.take(key(1)).is_some());
-        assert_eq!(shadows.len(), 1, "one release leaves the other shadow, and recovery, waiting");
+        assert_eq!(
+            shadows.len(),
+            1,
+            "one release leaves the other shadow, and recovery, waiting"
+        );
         assert!(shadows.take(key(2)).is_some());
         assert_eq!(shadows.len(), 0);
     }
@@ -926,13 +1201,32 @@ mod tests {
     fn a_visit_attributes_bytes_by_shadow_and_role_or_names_the_defect() {
         let mut shadows: Shadows<()> = Shadows::new();
         assert!(shadows.retain(key(1), ()).is_ok());
-        let resident = Resident { rows: vec![(key(1), Role::Static, 270_368), (key(1), Role::Host, 32)], unknown: None };
-        assert_eq!((resident.bytes(key(1), Role::Static), resident.bytes(key(1), Role::Host)), (270_368, 32));
+        let resident = Resident {
+            rows: vec![(key(1), Role::Static, 270_368), (key(1), Role::Host, 32)],
+            unknown: None,
+        };
+        assert_eq!(
+            (
+                resident.bytes(key(1), Role::Static),
+                resident.bytes(key(1), Role::Host)
+            ),
+            (270_368, 32)
+        );
         assert!(resident.unattributed(&shadows).is_none());
-        let stray = Resident { rows: vec![(key(2), Role::Host, 32)], unknown: None };
-        assert!(stray.unattributed(&shadows).is_some_and(|r| r.step == "accounting"));
-        let unknown = Resident { rows: Vec::new(), unknown: Some("optimizer_moments".into()) };
-        assert!(unknown.unattributed(&shadows).is_some_and(|r| r.message.contains("optimizer_moments")));
+        let stray = Resident {
+            rows: vec![(key(2), Role::Host, 32)],
+            unknown: None,
+        };
+        assert!(stray
+            .unattributed(&shadows)
+            .is_some_and(|r| r.step == "accounting"));
+        let unknown = Resident {
+            rows: Vec::new(),
+            unknown: Some("optimizer_moments".into()),
+        };
+        assert!(unknown
+            .unattributed(&shadows)
+            .is_some_and(|r| r.message.contains("optimizer_moments")));
     }
 
     // what this catches: the native "whole window" encoding leaking past the boundary, or a real

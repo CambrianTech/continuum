@@ -161,8 +161,7 @@ pub(super) async fn build_env_from_scratch(
                 "era-pinned sdist build-dep install unsatisfiable at every heal rung — \
                  retrying UNPINNED (build tools only; the subject graph stays date-pinned)"
             );
-            out = era_pinned_uv_install(&uv, &py_s, None, sdist_deps, None, ERA_BUILD_ENV)
-                .await?;
+            out = era_pinned_uv_install(&uv, &py_s, None, sdist_deps, None, ERA_BUILD_ENV).await?;
         }
         if !out.status.success() {
             // Fail LOUD and leave no half-built env behind — same doctrine as the `-e .` gate.
@@ -255,7 +254,9 @@ pub(super) async fn build_env_from_scratch(
         let stdout = String::from_utf8_lossy(&out.stdout);
         let tail = |t: &str| -> String {
             let t = t.trim();
-            t.chars().skip(t.chars().count().saturating_sub(1500)).collect()
+            t.chars()
+                .skip(t.chars().count().saturating_sub(1500))
+                .collect()
         };
         return Err(format!(
             "could not install {}'s repo into a venv — a cached broken env would poison every \
@@ -373,7 +374,10 @@ pub(super) async fn build_env_from_scratch(
 /// subject imports — a failure here is the harness, never the code under test) and
 /// require a clean exit. This is the smallest honest question, and it is the one the
 /// grader's whole verdict rests on.
-pub(super) async fn smoke_test_pytest(py: &std::path::Path, env_dir: &std::path::Path) -> Result<(), String> {
+pub(super) async fn smoke_test_pytest(
+    py: &std::path::Path,
+    env_dir: &std::path::Path,
+) -> Result<(), String> {
     let smoke_dir = env_dir.join(".harness-smoke");
     std::fs::create_dir_all(&smoke_dir)
         .map_err(|e| format!("could not create the harness smoke dir: {e}"))?;
@@ -604,7 +608,15 @@ pub(super) async fn era_pinned_uv_install(
         // and no caller may read it as the instance's env verdict. Typed by its head so
         // every reader (the sweep, the refusal marker, the deck) can tell it apart.
         if matched {
-            let last: String = stderr.trim().chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
+            let last: String = stderr
+                .trim()
+                .chars()
+                .rev()
+                .take(300)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
             return Err(format!(
                 "{COULD_NOT_LOOK}the resolver could not reach the package index during \
                  `uv pip install {tail:?}` — nothing about the instance is known; look \

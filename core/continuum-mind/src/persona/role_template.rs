@@ -59,9 +59,9 @@
 //!   a community
 
 use crate::cognition::model_resolver::types::HwCapabilityTier;
+use crate::experience::role::RoleId;
 use crate::orm::types::{CollectionSchema, FieldType, SchemaField};
 use crate::orm::{base_entity_fields, OrmEntity};
-use crate::experience::role::RoleId;
 use serde::{Deserialize, Serialize};
 
 /// How aggressively the substrate spawns a role. Required roles are

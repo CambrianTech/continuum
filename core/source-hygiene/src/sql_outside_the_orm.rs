@@ -44,7 +44,10 @@ const SKIPPED_DIRS: &[&str] = &["vendor", "target", "node_modules"];
 
 /// Whether `text` (a literal's text) is shaped like an SQL statement.
 pub fn is_statement(text: &str) -> bool {
-    let words: Vec<&str> = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect();
+    let words: Vec<&str> = text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .collect();
     let at = |i: usize| words.get(i).copied().unwrap_or(""); // unwrap_or: past the end is no word
     let is_name = |w: &str| !w.is_empty() && w.chars().any(|c| c.is_ascii_alphabetic());
     (0..words.len()).any(|i| match words[i] {
@@ -54,7 +57,11 @@ pub fn is_statement(text: &str) -> bool {
         "DELETE" => at(i + 1) == "FROM",
         "UPDATE" => is_name(at(i + 1)) && at(i + 2) == "SET",
         "CREATE" => {
-            let kind = if matches!(at(i + 1), "UNIQUE" | "VIRTUAL" | "TEMP" | "TEMPORARY") { at(i + 2) } else { at(i + 1) };
+            let kind = if matches!(at(i + 1), "UNIQUE" | "VIRTUAL" | "TEMP" | "TEMPORARY") {
+                at(i + 2)
+            } else {
+                at(i + 1)
+            };
             matches!(kind, "TABLE" | "INDEX")
         }
         "DROP" => matches!(at(i + 1), "TABLE" | "INDEX"),
@@ -80,7 +87,12 @@ pub fn rust_sites(repo: &str, src: &str) -> Vec<Violation> {
                 Kind::Literal if is_statement(t.text) => "an SQL statement",
                 _ => return None,
             };
-            Some(Violation { rule: "sql_outside_the_orm", file: repo.to_owned(), line: t.line, source: format!("{what}: {}", line_of(t.line)) })
+            Some(Violation {
+                rule: "sql_outside_the_orm",
+                file: repo.to_owned(),
+                line: t.line,
+                source: format!("{what}: {}", line_of(t.line)),
+            })
         })
         .collect()
 }
@@ -98,7 +110,12 @@ pub fn script_sites(repo: &str, text: &str) -> Vec<Violation> {
             } else {
                 return None;
             };
-            Some(Violation { rule: "sql_outside_the_orm", file: repo.to_owned(), line: i + 1, source: format!("{what}: {}", line.trim()) })
+            Some(Violation {
+                rule: "sql_outside_the_orm",
+                file: repo.to_owned(),
+                line: i + 1,
+                source: format!("{what}: {}", line.trim()),
+            })
         })
         .collect()
 }
@@ -111,10 +128,19 @@ pub fn manifest_sites(repo: &str, toml: &str) -> Vec<Violation> {
     toml.lines()
         .enumerate()
         .filter(|(_, line)| {
-            let key = line.trim_start().split(['=', '.', ' ']).next().unwrap_or(""); // unwrap_or: split yields at least one piece
+            let key = line
+                .trim_start()
+                .split(['=', '.', ' '])
+                .next()
+                .unwrap_or(""); // unwrap_or: split yields at least one piece
             SQL_CRATES.contains(&key.trim_matches('"'))
         })
-        .map(|(i, line)| Violation { rule: "sql_outside_the_orm", file: repo.to_owned(), line: i + 1, source: format!("an SQL crate dependency: {}", line.trim()) })
+        .map(|(i, line)| Violation {
+            rule: "sql_outside_the_orm",
+            file: repo.to_owned(),
+            line: i + 1,
+            source: format!("an SQL crate dependency: {}", line.trim()),
+        })
         .collect()
 }
 
@@ -124,7 +150,9 @@ pub fn scan_checkout(root: &Path) -> Vec<Violation> {
     for top in ROOTS {
         let mut stack: Vec<PathBuf> = vec![root.join(top)];
         while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
             for entry in entries.flatten() {
                 let path = entry.path();
                 let name = entry.file_name().to_string_lossy().into_owned();
@@ -134,7 +162,9 @@ pub fn scan_checkout(root: &Path) -> Vec<Violation> {
                     }
                     continue;
                 }
-                let Ok(rel) = path.strip_prefix(root) else { continue };
+                let Ok(rel) = path.strip_prefix(root) else {
+                    continue;
+                };
                 let repo = rel.to_string_lossy().replace('\\', "/");
                 let reader: fn(&str, &str) -> Vec<Violation> = if name.ends_with(".rs") {
                     rust_sites
@@ -147,7 +177,10 @@ pub fn scan_checkout(root: &Path) -> Vec<Violation> {
                 };
                 match std::fs::read_to_string(&path) {
                     Ok(text) => out.extend(reader(&repo, &text)),
-                    Err(e) => panic!("cannot read {}: {e}; an unread file is an unaudited one", path.display()),
+                    Err(e) => panic!(
+                        "cannot read {}: {e}; an unread file is an unaudited one",
+                        path.display()
+                    ),
                 }
             }
         }
@@ -167,7 +200,10 @@ mod tests {
     #[test]
     fn sql_lives_only_in_the_orm() {
         let root = crate::repo_root().expect("the audited tree has a workspace root");
-        assert!(root.join(OWNER).is_dir(), "the ORM owner {OWNER} is gone: move OWNER with it, or the rule spares nothing real");
+        assert!(
+            root.join(OWNER).is_dir(),
+            "the ORM owner {OWNER} is gone: move OWNER with it, or the rule spares nothing real"
+        );
         crate::ratchet::zero("sql_outside_the_orm", &scan_checkout(&root), || {
             "SQL is forbidden outside the ORM (core/continuum-kernel/src/orm/), tests included: make \
              the data an ORM entity behind its own trait and read it through the store."
@@ -182,21 +218,45 @@ mod tests {
     fn statements_are_sites_and_prose_is_not() {
         let s = |parts: &[&str]| parts.join(" ");
         assert!(is_statement(&s(&["SELECT id", "FROM peers WHERE x = ?1"])));
-        assert!(is_statement(&s(&["INSERT", "OR REPLACE", "INTO t VALUES (?1)"])));
+        assert!(is_statement(&s(&[
+            "INSERT",
+            "OR REPLACE",
+            "INTO t VALUES (?1)"
+        ])));
         assert!(is_statement(&s(&["UPDATE grants", "SET n = 1"])));
         assert!(is_statement(&s(&["DELETE", "FROM t"])));
         assert!(is_statement(&s(&["CREATE", "UNIQUE INDEX i ON t(a)"])));
         assert!(is_statement(&s(&["ALTER", "TABLE t ADD c"])));
         assert!(is_statement(&s(&["PRAGMA", "journal_mode = WAL"])));
-        assert!(!is_statement("select the newest page from the board"), "lower-case prose");
+        assert!(
+            !is_statement("select the newest page from the board"),
+            "lower-case prose"
+        );
         assert!(!is_statement("DELETE the card"), "a verb, not a statement");
         assert!(!is_statement("UPDATE: the lane SET is live"), "a heading");
         let repo = "core/continuum-mind/src/x.rs";
-        let added = format!("fn f() {{ db.execute(\"{}\", []); }}", s(&["DELETE", "FROM t"]));
-        assert_eq!(rust_sites(repo, &added).len(), 1, "an added statement fails the zero");
-        assert_eq!(rust_sites(repo, &format!("use {}::Connection;", SQL_CRATES[0])).len(), 1);
-        assert_eq!(rust_sites(&format!("{OWNER}sqlite.rs"), &added).len(), 0, "the owner");
-        assert!(rust_sites(repo, &format!("// {}", s(&["DELETE", "FROM t"]))).is_empty(), "a comment is not code");
+        let added = format!(
+            "fn f() {{ db.execute(\"{}\", []); }}",
+            s(&["DELETE", "FROM t"])
+        );
+        assert_eq!(
+            rust_sites(repo, &added).len(),
+            1,
+            "an added statement fails the zero"
+        );
+        assert_eq!(
+            rust_sites(repo, &format!("use {}::Connection;", SQL_CRATES[0])).len(),
+            1
+        );
+        assert_eq!(
+            rust_sites(&format!("{OWNER}sqlite.rs"), &added).len(),
+            0,
+            "the owner"
+        );
+        assert!(
+            rust_sites(repo, &format!("// {}", s(&["DELETE", "FROM t"]))).is_empty(),
+            "a comment is not code"
+        );
     }
 
     // what this catches: a crate other than the kernel taking a database driver as a dependency.
@@ -205,16 +265,41 @@ mod tests {
     #[test]
     fn a_script_that_opens_sqlite_or_writes_a_statement_is_a_site() {
         let s = |parts: &[&str]| parts.join(" "); // split so this file holds no statement literal itself
-        let migration = format!("import sqlite3\nwith sqlite3.connect(p) as db:\n    db.execute(\"{}\")\n", s(&["UPDATE", "t SET learned = 0 WHERE learned IS NULL"]));
-        assert_eq!(script_sites("tools/migrations/m.py", &migration).len(), 3, "the import, the connect, the statement");
-        assert_eq!(script_sites("tools/x.py", "print('select the rows you want from the list')\n").len(), 0, "prose is not a statement");
+        let migration = format!(
+            "import sqlite3\nwith sqlite3.connect(p) as db:\n    db.execute(\"{}\")\n",
+            s(&["UPDATE", "t SET learned = 0 WHERE learned IS NULL"])
+        );
+        assert_eq!(
+            script_sites("tools/migrations/m.py", &migration).len(),
+            3,
+            "the import, the connect, the statement"
+        );
+        assert_eq!(
+            script_sites(
+                "tools/x.py",
+                "print('select the rows you want from the list')\n"
+            )
+            .len(),
+            0,
+            "prose is not a statement"
+        );
     }
 
     #[test]
     fn only_the_kernel_and_the_workspace_table_name_a_driver() {
         let dep = format!("{} = {{ workspace = true }}\n", SQL_CRATES[0]);
-        assert_eq!(manifest_sites("core/continuum-mind/Cargo.toml", &dep).len(), 1);
-        assert_eq!(manifest_sites("core/continuum-kernel/Cargo.toml", &dep).len(), 0);
-        assert_eq!(manifest_sites("core/continuum-mind/Cargo.toml", "rusqlite-free = \"1\"\n").len(), 0, "a different crate");
+        assert_eq!(
+            manifest_sites("core/continuum-mind/Cargo.toml", &dep).len(),
+            1
+        );
+        assert_eq!(
+            manifest_sites("core/continuum-kernel/Cargo.toml", &dep).len(),
+            0
+        );
+        assert_eq!(
+            manifest_sites("core/continuum-mind/Cargo.toml", "rusqlite-free = \"1\"\n").len(),
+            0,
+            "a different crate"
+        );
     }
 }

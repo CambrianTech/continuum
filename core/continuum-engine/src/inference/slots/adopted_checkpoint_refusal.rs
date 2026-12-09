@@ -31,7 +31,10 @@ pub enum AdoptedCheckpointRefusal {
     Admission(String),
     /// A resident's save ended without a confirmed page.
     #[error("adopted checkpoint save of slot {slot}: {kind:?}")]
-    Save { slot: u32, kind: crate::inference::slots::SaveFailure },
+    Save {
+        slot: u32,
+        kind: crate::inference::slots::SaveFailure,
+    },
     #[error("adopted replacement intent changed after checkpoint")]
     IntentChangedAfterCheckpoint,
 }

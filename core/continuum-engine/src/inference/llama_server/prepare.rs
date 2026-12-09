@@ -12,7 +12,6 @@ impl LlamaServerProcess {
 }
 
 impl LlamaServerProcess {
-
     pub(super) async fn prepare_local_launch(
         &self,
         target: &ServingTarget,
@@ -21,7 +20,10 @@ impl LlamaServerProcess {
         // next launch must take the slot `current` now names (card 2c5d0ec0), or #4464's
         // convergence relaunches onto the binary it is trying to leave.
         let bin = self.engine_bin()?;
-        crate::inference::engine_slots::note_unowned_launch(&bin, super::engine_install::engine_override().is_some());
+        crate::inference::engine_slots::note_unowned_launch(
+            &bin,
+            super::engine_install::engine_override().is_some(),
+        );
         // Resolve the GGUF from the model struct already in hand — no re-fetch by
         // id. No file → fail loud; we never serve a substitute model
         // ([[fallbacks-are-illegal-fail-loud]]).
@@ -167,9 +169,10 @@ impl LlamaServerProcess {
         // flags with: if these two ever disagreed, the box would over- or under-commit
         // its whole budget by 2×.
         let engine_advertised = crate::inference::kv_cache_plan::engine_quantized_kv_support();
-        let planned_kv_per_token = crate::inference::planning::serving_plan::footprint::footprint_for(&target.model)
-            .map(|fp| fp.kv_per_token)
-            .unwrap_or(0); // 0 = no footprint resolvable for this row; `answered` carries the absence
+        let planned_kv_per_token =
+            crate::inference::planning::serving_plan::footprint::footprint_for(&target.model)
+                .map(|fp| fp.kv_per_token)
+                .unwrap_or(0); // 0 = no footprint resolvable for this row; `answered` carries the absence
         continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.kv_cache.decided",
             model = %target.model.id,
             cache_type = %kv_plan.cache_type,
@@ -226,31 +229,38 @@ impl LlamaServerProcess {
             None
         };
         match decision {
-            MainLaneMmproj::Withhold => continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.vision.mmproj_withheld",
-                model = %target.model.id,
-                "mmproj resolved but WITHHELD from the main lane (model row: \
-                 mmproj_on_main_lane=false — multimodal disables cache_reuse); a \
-                 sidecar VL candidate exists on this node and sight routes through it"
-            ),
-            MainLaneMmproj::WearAsOnlyEyes => continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.vision.mmproj_on_main_lane_as_only_eyes",
-                model = %target.model.id,
-                "mmproj goes on the MAIN lane: the row prefers a sidecar but no other \
-                 VL candidate is on this node — the only eyes here beat cache_reuse \
-                 (multimodal disables it); pull a *-VL-* row to restore the split"
-            ),
-            MainLaneMmproj::WearReuseInert => continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.vision.mmproj_on_main_lane_reuse_inert",
-                model = %target.model.id,
-                "mmproj goes on the MAIN lane: this model's memory cannot shift \
-                 (recurrent layers), so cache_reuse never runs on it and withholding \
-                 the projector would only blind the node; prefix reuse and context \
-                 checkpoints are unchanged"
-            ),
+            MainLaneMmproj::Withhold => {
+                continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.vision.mmproj_withheld",
+                    model = %target.model.id,
+                    "mmproj resolved but WITHHELD from the main lane (model row: \
+                     mmproj_on_main_lane=false — multimodal disables cache_reuse); a \
+                     sidecar VL candidate exists on this node and sight routes through it"
+                )
+            }
+            MainLaneMmproj::WearAsOnlyEyes => {
+                continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.vision.mmproj_on_main_lane_as_only_eyes",
+                    model = %target.model.id,
+                    "mmproj goes on the MAIN lane: the row prefers a sidecar but no other \
+                     VL candidate is on this node — the only eyes here beat cache_reuse \
+                     (multimodal disables it); pull a *-VL-* row to restore the split"
+                )
+            }
+            MainLaneMmproj::WearReuseInert => {
+                continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.vision.mmproj_on_main_lane_reuse_inert",
+                    model = %target.model.id,
+                    "mmproj goes on the MAIN lane: this model's memory cannot shift \
+                     (recurrent layers), so cache_reuse never runs on it and withholding \
+                     the projector would only blind the node; prefix reuse and context \
+                     checkpoints are unchanged"
+                )
+            }
             MainLaneMmproj::Wear | MainLaneMmproj::NoneResolved => {}
         }
-        if resolved_mmproj.is_none() && target
-            .model
-            .capabilities
-            .contains(&crate::model_registry::Capability::Vision)
+        if resolved_mmproj.is_none()
+            && target
+                .model
+                .capabilities
+                .contains(&crate::model_registry::Capability::Vision)
         {
             // A Vision row with no projector anywhere is still a capability LIE —
             // the sidecar can't load what doesn't exist. Same receipt as before.
@@ -302,7 +312,9 @@ impl LlamaServerProcess {
             chat_template: chat_template.as_deref(),
             loras: &lora_paths,
             // only to an engine that lists the flag: an older one refuses to start with it
-            train_dir: train_dir.as_deref().filter(|_| engine_accepts_train_dir(&bin)),
+            train_dir: train_dir
+                .as_deref()
+                .filter(|_| engine_accepts_train_dir(&bin)),
             expert_ot: expert_ot.as_deref(),
             host_pinned_tensors: target.model.serving.host_pinned_tensors,
             fit_off: target.model.serving.fit_off,
@@ -428,11 +440,8 @@ impl LlamaServerProcess {
             }
         };
         let cpu_by_plan = target.placement == LanePlacement::Cpu;
-        let verdict = crate::inference::backend_receipt::backend_verdict(
-            &bin,
-            receipt.as_ref(),
-            cpu_by_plan,
-        );
+        let verdict =
+            crate::inference::backend_receipt::backend_verdict(&bin, receipt.as_ref(), cpu_by_plan);
         continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.backend_receipt",
             bin = %bin,
             backend = verdict.backend_label(),
@@ -454,8 +463,11 @@ impl LlamaServerProcess {
             }
             // Measured M5 Pro 2026-10-19, same binary and 5,490-token prompt, arms
             // interleaved: prefill 1,163 / 1,153 tok/s without, 2,185 / 1,478 with.
-            crate::inference::backend_receipt::BackendVerdict::Gpu { device } if device.starts_with("MTL") => {
-                invocation.use_metal_matrix_units(std::env::var_os("GGML_METAL_TENSOR_ENABLE").is_some());
+            crate::inference::backend_receipt::BackendVerdict::Gpu { device }
+                if device.starts_with("MTL") =>
+            {
+                invocation
+                    .use_metal_matrix_units(std::env::var_os("GGML_METAL_TENSOR_ENABLE").is_some());
             }
             crate::inference::backend_receipt::BackendVerdict::Gpu { .. }
             | crate::inference::backend_receipt::BackendVerdict::CpuByPlan => {}
@@ -496,7 +508,9 @@ impl LlamaServerProcess {
         let ambiguous_adapter = lora_paths
             .iter()
             .any(|p| p.to_str().is_none_or(|p| p.contains(',')));
-        let local_inputs = if !continuum_host::read_pin::FORBIDS_REPLACEMENT || engine_install.is_none() {
+        let local_inputs = if !continuum_host::read_pin::FORBIDS_REPLACEMENT
+            || engine_install.is_none()
+        {
             Err(
                 "exact restoration requires an installed engine and input pins that forbid replacement"
                     .into(),

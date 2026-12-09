@@ -60,7 +60,11 @@ pub(crate) fn replay(day: &Recorded, restart: Restart, reclaim_after_ms: u64) ->
             (r.name.as_str(), need.get())
         })
         .collect();
-    let holder = grant.residents.iter().position(|r| r.mind == grant.holder).expect("test: the holder is a recorded resident");
+    let holder = grant
+        .residents
+        .iter()
+        .position(|r| r.mind == grant.holder)
+        .expect("test: the holder is a recorded resident");
     let mut world = World::new(pool, pool, &residents);
     world.start_published(&[(holder, grant.held)]);
     let act_ms = day.aiko_turns.value.act_ms();
@@ -80,7 +84,12 @@ pub(crate) fn replay(day: &Recorded, restart: Restart, reclaim_after_ms: u64) ->
         }
     };
     start(&mut world, &mut clock, &mut wants_turn, holder);
-    let mut replay = Replay { world, first_served_after_turns: BTreeMap::new(), holder, holder_turns: 0 };
+    let mut replay = Replay {
+        world,
+        first_served_after_turns: BTreeMap::new(),
+        holder,
+        holder_turns: 0,
+    };
     // The replay is the recorded window and ends with it. Where every mind is served, each turn's end
     // starts the next (`Restart::BetweenTicks`), so the turns alone never run out: past the window's
     // last publication there is nothing recorded left to compare against.
@@ -97,7 +106,10 @@ pub(crate) fn replay(day: &Recorded, restart: Restart, reclaim_after_ms: u64) ->
                     clock.after(reclaim_after_ms, Event::Physical(i));
                 }
                 for i in applied.newly_served {
-                    replay.first_served_after_turns.entry(i).or_insert(replay.holder_turns);
+                    replay
+                        .first_served_after_turns
+                        .entry(i)
+                        .or_insert(replay.holder_turns);
                     wants_turn[i] = true;
                 }
                 for i in 0..world.len() {

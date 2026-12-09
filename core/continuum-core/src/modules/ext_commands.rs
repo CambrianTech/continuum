@@ -11,9 +11,9 @@ use crate::runtime::{ModuleConfig, ModulePriority, ServiceModule};
 pub mod manifest;
 
 use crate::sdk_codegen::ext::install_ext_descriptors;
-use manifest::{load_manifests, overlay_dir, LoadedCommand};
 use crate::sdk_codegen::DynCommand;
 use async_trait::async_trait;
+use manifest::{load_manifests, overlay_dir, LoadedCommand};
 use std::sync::Arc;
 
 pub struct ExtCommandsModule {
@@ -23,7 +23,10 @@ pub struct ExtCommandsModule {
 impl ExtCommandsModule {
     /// Load `<continuum_root>/commands/*.json`, install the descriptors, keep the objects.
     pub fn new(continuum_root: &std::path::Path) -> Self {
-        let shipped: Vec<String> = crate::sdk_codegen::command_registry().into_iter().map(|d| d.name.to_string()).collect();
+        let shipped: Vec<String> = crate::sdk_codegen::command_registry()
+            .into_iter()
+            .map(|d| d.name.to_string())
+            .collect();
         let shipped_refs: Vec<&str> = shipped.iter().map(String::as_str).collect();
         let dir = overlay_dir(continuum_root);
         let (loaded, refused) = load_manifests(&dir, &shipped_refs);
@@ -71,8 +74,14 @@ impl ServiceModule for ExtCommandsModule {
     /// Nothing routes here by prefix: every authored verb is a typed object in the
     /// kernel's command map (via `commands()` below), so a call reaching this arm
     /// names a verb no manifest declares.
-    async fn handle_command(&self, command: &str, _params: serde_json::Value) -> Result<crate::runtime::CommandResult, String> {
-        Err(format!("`{command}` is not an authored command on this node (see commands/list)"))
+    async fn handle_command(
+        &self,
+        command: &str,
+        _params: serde_json::Value,
+    ) -> Result<crate::runtime::CommandResult, String> {
+        Err(format!(
+            "`{command}` is not an authored command on this node (see commands/list)"
+        ))
     }
 
     fn commands(&self) -> Vec<Arc<dyn DynCommand>> {

@@ -46,7 +46,13 @@ impl CardCache {
 
     pub fn put(&self, peer: PeerId, identity: Option<Identity>, now_ms: u64) {
         self.misses.fetch_add(1, Ordering::Relaxed);
-        self.entries.insert(peer, Entry { identity, fetched_ms: now_ms });
+        self.entries.insert(
+            peer,
+            Entry {
+                identity,
+                fetched_ms: now_ms,
+            },
+        );
     }
 
     /// Forget a peer's card — call when an identity publish for that peer is seen.
@@ -71,9 +77,15 @@ pub async fn identity_for(
     if let Some(hit) = global().get(peer, now, CARD_TTL_MS) {
         return Ok(hit);
     }
-    let identity = airc.peer_identity_card(peer).await?.map(|card| card.identity);
+    let identity = airc
+        .peer_identity_card(peer)
+        .await?
+        .map(|card| card.identity);
     global().put(peer, identity.clone(), now);
-    let (h, m) = (global().hits.load(Ordering::Relaxed), global().misses.load(Ordering::Relaxed));
+    let (h, m) = (
+        global().hits.load(Ordering::Relaxed),
+        global().misses.load(Ordering::Relaxed),
+    );
     continuum_base::probe!(
         class = "roster.identity_card.fetched",
         peer = %peer.as_uuid(),
@@ -95,7 +107,10 @@ mod tests {
     use super::*;
 
     fn ident(name: &str) -> Identity {
-        Identity { name: name.into(), ..Default::default() }
+        Identity {
+            name: name.into(),
+            ..Default::default()
+        }
     }
 
     // what this catches: the card being re-asked inside its TTL (the 250-requests-a-
@@ -107,13 +122,26 @@ mod tests {
         let p = PeerId::new();
         assert!(c.get(p, 1_000, CARD_TTL_MS).is_none(), "cold: a miss");
         c.put(p, Some(ident("Atlas")), 1_000);
-        assert_eq!(c.get(p, 2_000, CARD_TTL_MS).flatten().map(|i| i.name), Some("Atlas".into()));
-        assert!(c.get(p, 1_000 + CARD_TTL_MS, CARD_TTL_MS).is_none(), "stale after the TTL");
+        assert_eq!(
+            c.get(p, 2_000, CARD_TTL_MS).flatten().map(|i| i.name),
+            Some("Atlas".into())
+        );
+        assert!(
+            c.get(p, 1_000 + CARD_TTL_MS, CARD_TTL_MS).is_none(),
+            "stale after the TTL"
+        );
         let q = PeerId::new();
         c.put(q, None, 5_000);
-        assert_eq!(c.get(q, 6_000, CARD_TTL_MS), Some(None), "a known absence is a hit, not a refetch");
+        assert_eq!(
+            c.get(q, 6_000, CARD_TTL_MS),
+            Some(None),
+            "a known absence is a hit, not a refetch"
+        );
         c.invalidate(p);
-        assert!(c.get(p, 2_000, CARD_TTL_MS).is_none(), "invalidated = re-asked");
+        assert!(
+            c.get(p, 2_000, CARD_TTL_MS).is_none(),
+            "invalidated = re-asked"
+        );
         assert_eq!(c.hits.load(Ordering::Relaxed), 2);
         assert_eq!(c.misses.load(Ordering::Relaxed), 2);
     }

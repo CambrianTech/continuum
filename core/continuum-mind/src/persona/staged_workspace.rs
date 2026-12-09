@@ -241,7 +241,9 @@ fn commit_facts_of(root: &std::path::Path) -> CommitFacts {
     }
     let base = staged_base_of(root);
     let facts = CommitFacts {
-        commit_above_base_ms: base.as_deref().and_then(|b| newest_commit_above_base_ms(root, b)),
+        commit_above_base_ms: base
+            .as_deref()
+            .and_then(|b| newest_commit_above_base_ms(root, b)),
         base,
     };
     if let Some(k) = key {
@@ -258,7 +260,12 @@ fn copy_facts(peer: uuid::Uuid, path: PathBuf) -> StagedCopy {
         newest_work_mtime_ms(&path, &changed),
         commits.commit_above_base_ms,
     );
-    StagedCopy { peer, path, has_work: work_mtime_ms.is_some(), work_mtime_ms }
+    StagedCopy {
+        peer,
+        path,
+        has_work: work_mtime_ms.is_some(),
+        work_mtime_ms,
+    }
 }
 
 /// Which citizen's copy of `instance` should be GRADED — the inverse of the per-peer
@@ -420,11 +427,7 @@ fn candidate_paths_changed_from(root: &std::path::Path, base: Option<&str>) -> S
         "--".into(),
         ".".into(),
     ];
-    args.extend(
-        SOLUTION_PATH_EXCLUDES
-            .iter()
-            .map(|s| s.to_string()),
-    );
+    args.extend(SOLUTION_PATH_EXCLUDES.iter().map(|s| s.to_string()));
     match std::process::Command::new("git").args(&args).output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
             .lines()
@@ -473,7 +476,7 @@ fn newest_work_mtime_ms(root: &std::path::Path, porcelain: &str) -> Option<u64> 
         .lines()
         .filter_map(|l| l.get(3..))
         // A rename line reads `R  old -> new`; the file that exists is `new`.
-        .map(|rel| rel.rsplit(" -> ").next().unwrap_or(rel))  // unwrap_or: rsplit always yields at least the whole string
+        .map(|rel| rel.rsplit(" -> ").next().unwrap_or(rel)) // unwrap_or: rsplit always yields at least the whole string
         .map(|rel| rel.trim().trim_end_matches('/'))
         // A deleted path has no file to stat; its parent directory's mtime moved
         // when it went (a deletions-only patch must still have a known mtime —
@@ -525,8 +528,9 @@ fn select(staged: &[String], titles: &[&str]) -> Selection {
 /// titles, the staging root's mtime): the answer changes only when a card is claimed or
 /// released (the titles) or an instance is staged or swept (the root's mtime) — one stat
 /// per turn instead of a directory scan with a `.git` stat per entry.
-static HELD_WORKSPACE: std::sync::LazyLock<dashmap::DashMap<(uuid::Uuid, Vec<String>, u128), Option<PathBuf>>> =
-    std::sync::LazyLock::new(dashmap::DashMap::new);
+static HELD_WORKSPACE: std::sync::LazyLock<
+    dashmap::DashMap<(uuid::Uuid, Vec<String>, u128), Option<PathBuf>>,
+> = std::sync::LazyLock::new(dashmap::DashMap::new);
 
 fn staging_root_mtime_ms(peer: &uuid::Uuid) -> u128 {
     staging_root(peer)
@@ -590,19 +594,40 @@ mod tests {
             std::fs::write(root.join(f), b"x").unwrap();
         }
         let k1 = super::git_state_key(&root).expect("statable");
-        assert_eq!(super::git_state_key(&root), Some(k1), "the same state keys the same");
+        assert_eq!(
+            super::git_state_key(&root),
+            Some(k1),
+            "the same state keys the same"
+        );
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(root.join(".git/HEAD"), b"ref: refs/heads/other").unwrap();
         let t = std::time::SystemTime::now();
-        std::fs::File::options().write(true).open(root.join(".git/HEAD")).unwrap().set_modified(t).unwrap();
-        assert_ne!(super::git_state_key(&root), Some(k1), "a git write re-keys the copy");
+        std::fs::File::options()
+            .write(true)
+            .open(root.join(".git/HEAD"))
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+        assert_ne!(
+            super::git_state_key(&root),
+            Some(k1),
+            "a git write re-keys the copy"
+        );
         let k2 = super::git_state_key(&root).expect("statable");
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(root.join(".git/continuum-base"), b"abc").unwrap();
-        assert_ne!(super::git_state_key(&root), Some(k2), "a rewritten staged base re-keys the copy (it is a commit fact)");
+        assert_ne!(
+            super::git_state_key(&root),
+            Some(k2),
+            "a rewritten staged base re-keys the copy (it is a commit fact)"
+        );
         let bare = tmp.path().join("bare");
         std::fs::create_dir_all(&bare).unwrap();
-        assert_eq!(super::git_state_key(&bare), None, "no git state → not held, always derived");
+        assert_eq!(
+            super::git_state_key(&bare),
+            None,
+            "no git state → not held, always derived"
+        );
     }
 
     // what this catches (2026-09-12): a committed fix on a clean tree reading as "no work" —
@@ -612,8 +637,17 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git").arg("-C").arg(root).args(args).output().expect("git");
-            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .output()
+                .expect("git");
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
         };
         git(&["init", "-q", "-b", "main"]);
         git(&["config", "user.email", "t@t"]);
@@ -621,12 +655,30 @@ mod tests {
         std::fs::write(root.join("a.txt"), "base\n").unwrap();
         git(&["add", "a.txt"]);
         git(&["commit", "-q", "-m", "base"]);
-        let base = String::from_utf8(std::process::Command::new("git").arg("-C").arg(root).args(["rev-parse", "HEAD"]).output().unwrap().stdout).unwrap().trim().to_string();
+        let base = String::from_utf8(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_string();
         std::fs::write(root.join(".git").join("continuum-base"), &base).unwrap();
-        assert_eq!(super::work_mtime_of(root), None, "a clean tree AT the base is no work");
+        assert_eq!(
+            super::work_mtime_of(root),
+            None,
+            "a clean tree AT the base is no work"
+        );
         std::fs::write(root.join("a.txt"), "fix\n").unwrap();
         git(&["commit", "-q", "-am", "the fix"]);
-        assert!(super::work_mtime_of(root).is_some(), "a clean tree ABOVE the base is work");
+        assert!(
+            super::work_mtime_of(root).is_some(),
+            "a clean tree ABOVE the base is work"
+        );
         assert_eq!(super::newest_evidence_ms(None, None), None);
         // what this catches (2026-09-16, django-11211 / sympy-24443): the GRADER's reading of
         // work is the candidate — a tracked diff against the base — never untracked scratch.
@@ -635,8 +687,15 @@ mod tests {
         std::fs::write(root.join("repro_gfk_uuid.py"), "print('repro')\n").unwrap();
         std::fs::create_dir_all(root.join("__pycache__")).unwrap();
         std::fs::write(root.join("__pycache__").join("x.pyc"), "junk").unwrap();
-        assert_eq!(super::candidate_paths_changed(root), "", "untracked scratch is not a candidate");
-        assert!(super::work_mtime_of(root).is_some(), "…but it IS something a restage must not destroy");
+        assert_eq!(
+            super::candidate_paths_changed(root),
+            "",
+            "untracked scratch is not a candidate"
+        );
+        assert!(
+            super::work_mtime_of(root).is_some(),
+            "…but it IS something a restage must not destroy"
+        );
         // what this catches (Cormac's condition on #4258): an edit not yet `git add`ed writes
         // none of .git/HEAD, .git/index, .git/logs/HEAD — the held COMMIT facts stay held
         // (same key, same record), but the WORKING-TREE half is read every call, so the
@@ -644,12 +703,30 @@ mod tests {
         let peer = uuid::Uuid::new_v4();
         let key_before = super::git_state_key(root).expect("statable");
         let held = super::commit_facts_of(root);
-        assert!(!super::copy_facts(peer, root.to_path_buf()).has_work, "no candidate yet");
+        assert!(
+            !super::copy_facts(peer, root.to_path_buf()).has_work,
+            "no candidate yet"
+        );
         std::fs::write(root.join("a.txt"), "edit\n").unwrap();
-        assert_eq!(super::candidate_paths_changed(root), " M a.txt", "a tracked edit is the candidate");
-        assert_eq!(super::git_state_key(root), Some(key_before), "an un-added edit is not a git write");
-        assert_eq!(super::commit_facts_of(root).base, held.base, "the commit half is still the held record");
-        assert!(super::copy_facts(peer, root.to_path_buf()).has_work, "…and the working-tree half sees the edit now");
+        assert_eq!(
+            super::candidate_paths_changed(root),
+            " M a.txt",
+            "a tracked edit is the candidate"
+        );
+        assert_eq!(
+            super::git_state_key(root),
+            Some(key_before),
+            "an un-added edit is not a git write"
+        );
+        assert_eq!(
+            super::commit_facts_of(root).base,
+            held.base,
+            "the commit half is still the held record"
+        );
+        assert!(
+            super::copy_facts(peer, root.to_path_buf()).has_work,
+            "…and the working-tree half sees the edit now"
+        );
         assert_eq!(super::newest_evidence_ms(Some(5), Some(9)), Some(9));
         assert_eq!(super::newest_evidence_ms(Some(5), None), Some(5));
     }
@@ -657,7 +734,18 @@ mod tests {
     use super::*;
 
     fn git_head(root: &std::path::Path) -> String {
-        String::from_utf8(std::process::Command::new("git").arg("-C").arg(root).args(["rev-parse", "HEAD"]).output().unwrap().stdout).unwrap().trim().to_string()
+        String::from_utf8(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_string()
     }
 
     fn staged(names: &[&str]) -> Vec<String> {
@@ -672,7 +760,10 @@ mod tests {
     fn a_title_naming_a_staged_instance_selects_it_and_others_do_not() {
         let staged = staged(&["sympy__sympy-24152", "psf__requests-2148"]);
         assert_eq!(
-            select(&staged, &["benchmark: sympy__sympy-24152 — fix the printer"]),
+            select(
+                &staged,
+                &["benchmark: sympy__sympy-24152 — fix the printer"]
+            ),
             Selection::One("sympy__sympy-24152".to_string())
         );
         assert_eq!(
@@ -720,14 +811,19 @@ mod tests {
     fn copy(name: &str, has_work: bool) -> StagedCopy {
         StagedCopy {
             peer: uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, name.as_bytes()),
-            path: PathBuf::from(format!("/peers/{name}/workspace/swe/astropy__astropy-14995")),
+            path: PathBuf::from(format!(
+                "/peers/{name}/workspace/swe/astropy__astropy-14995"
+            )),
             has_work,
             work_mtime_ms: None,
         }
     }
 
     fn copy_at(name: &str, mtime_ms: u64) -> StagedCopy {
-        StagedCopy { work_mtime_ms: Some(mtime_ms), ..copy(name, true) }
+        StagedCopy {
+            work_mtime_ms: Some(mtime_ms),
+            ..copy(name, true)
+        }
     }
 
     // what this catches: two real patches on one instance (a card that changed
@@ -736,9 +832,20 @@ mod tests {
     #[test]
     fn two_worked_copies_grade_the_newest_and_a_tie_stays_ambiguous() {
         let newest = grade_target(&[copy_at("kira", 1_000), copy_at("atlas", 2_000)]);
-        assert_eq!(newest, GradeTarget::One(PathBuf::from("/peers/atlas/workspace/swe/astropy__astropy-14995")));
-        assert!(matches!(grade_target(&[copy_at("kira", 2_000), copy_at("atlas", 2_000)]), GradeTarget::Ambiguous(_)));
-        assert!(matches!(grade_target(&[copy("kira", true), copy_at("atlas", 2_000)]), GradeTarget::Ambiguous(_)));
+        assert_eq!(
+            newest,
+            GradeTarget::One(PathBuf::from(
+                "/peers/atlas/workspace/swe/astropy__astropy-14995"
+            ))
+        );
+        assert!(matches!(
+            grade_target(&[copy_at("kira", 2_000), copy_at("atlas", 2_000)]),
+            GradeTarget::Ambiguous(_)
+        ));
+        assert!(matches!(
+            grade_target(&[copy("kira", true), copy_at("atlas", 2_000)]),
+            GradeTarget::Ambiguous(_)
+        ));
     }
 
     // what this catches: the false-zero generator. The SAME instance is legitimately staged

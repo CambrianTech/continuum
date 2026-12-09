@@ -209,7 +209,9 @@ impl Runtime {
         readiness.open_ticks();
         let mut handles = Vec::new();
         for name in self.registry.list_modules() {
-            let Some(module) = self.registry.get_by_name(name) else { continue };
+            let Some(module) = self.registry.get_by_name(name) else {
+                continue;
+            };
             if !readiness.admits_now(name) {
                 // Never tick a module whose initialize has not returned; it ticks when it does.
                 continuum_base::probe!(
@@ -285,7 +287,11 @@ impl Runtime {
         }
         if let Some(cmd) = self.registry.route_object(command) {
             // A dep-holding object reaches its module's state: admitted as far as that module is.
-            if let Err(refused) = self.registry.admit(self.registry.object_owner(command)).await {
+            if let Err(refused) = self
+                .registry
+                .admit(self.registry.object_owner(command))
+                .await
+            {
                 return Some(Err(refused.to_string()));
             }
             // NOTE (adversarial review 2026-06-21): the typed object path does NOT
@@ -297,7 +303,11 @@ impl Runtime {
             // legacy per-module path. Migrated commands are absent from ModuleMetrics
             // on THIS local route (acceptable for the trivial commands migrated so
             // far; revisit before migrating a hot/contended command).
-            return Some(dispatch_object_with_panic_guard(cmd, params, caller).await.map_err(String::from));
+            return Some(
+                dispatch_object_with_panic_guard(cmd, params, caller)
+                    .await
+                    .map_err(String::from),
+            );
         }
 
         // Provided commands (perception/observe, interface/screenshot) have NO

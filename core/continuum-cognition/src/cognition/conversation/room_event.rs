@@ -5,7 +5,9 @@
 
 use airc_core::TranscriptEvent;
 
-use crate::routing::airc_realtime::{AircRealtimeEnvelope, AircRealtimePayload, AircRealtimeSchema};
+use crate::routing::airc_realtime::{
+    AircRealtimeEnvelope, AircRealtimePayload, AircRealtimeSchema,
+};
 use crate::routing::airc_realtime_wire::{envelope_from_event, is_command_frame, is_stream_chunk};
 
 /// Typed room content; attachment bytes remain outside transcript and prompt.
@@ -24,10 +26,29 @@ pub struct RoomTurn {
 /// board's typed events beside speech; `cognition::conversation::salience` judges them.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RoomWork {
-    Reviewed { card_id: uuid::Uuid, outcome: crate::cognition::conversation::salience::ObservedVerdict, reviewer: uuid::Uuid, review: uuid::Uuid },
-    StateChanged { card_id: uuid::Uuid, state: airc_work::CardState, by: uuid::Uuid },
-    Submitted { card_id: uuid::Uuid, publisher: uuid::Uuid, #[serde(default)] submission: Option<uuid::Uuid> },
-    Claimed { card_id: uuid::Uuid, owner: uuid::Uuid, #[serde(default)] claim: Option<uuid::Uuid> },
+    Reviewed {
+        card_id: uuid::Uuid,
+        outcome: crate::cognition::conversation::salience::ObservedVerdict,
+        reviewer: uuid::Uuid,
+        review: uuid::Uuid,
+    },
+    StateChanged {
+        card_id: uuid::Uuid,
+        state: airc_work::CardState,
+        by: uuid::Uuid,
+    },
+    Submitted {
+        card_id: uuid::Uuid,
+        publisher: uuid::Uuid,
+        #[serde(default)]
+        submission: Option<uuid::Uuid>,
+    },
+    Claimed {
+        card_id: uuid::Uuid,
+        owner: uuid::Uuid,
+        #[serde(default)]
+        claim: Option<uuid::Uuid>,
+    },
     /// A work event the mind does not yet render; counted, never dropped silently.
     Other { kind: String },
 }
@@ -40,11 +61,14 @@ pub fn room_work_from_event(event: &TranscriptEvent) -> Result<Option<RoomWork>,
     // is optional routing metadata; requiring it would hide valid bridge events.
     // Retain kind-only malformed frames for the existing decode diagnostic.
     if !airc_work::transcript_is_work_event(event)
-        && !event.headers.contains_key(airc_work::HEADER_FORGE_WORK_EVENT_KIND)
+        && !event
+            .headers
+            .contains_key(airc_work::HEADER_FORGE_WORK_EVENT_KIND)
     {
         return Ok(None);
     }
-    let work = airc_work::decode_work_event(&event.headers, event.body.as_ref()).map_err(|_| "work_event_decode_error")?;
+    let work = airc_work::decode_work_event(&event.headers, event.body.as_ref())
+        .map_err(|_| "work_event_decode_error")?;
     use airc_work::WorkEvent as W;
     Ok(Some(match &work {
         // 2dcaacc1: a lease extension changes the durable board's expiry, not
@@ -57,15 +81,33 @@ pub fn room_work_from_event(event: &TranscriptEvent) -> Result<Option<RoomWork>,
             card_id: r.card_id.as_uuid(),
             review: r.review_id.as_uuid(),
             outcome: match r.outcome {
-                airc_work::WorkReviewOutcome::Passed => crate::cognition::conversation::salience::ObservedVerdict::Passed,
-                airc_work::WorkReviewOutcome::Failed => crate::cognition::conversation::salience::ObservedVerdict::Failed,
-                airc_work::WorkReviewOutcome::Unknown => crate::cognition::conversation::salience::ObservedVerdict::Unknown,
+                airc_work::WorkReviewOutcome::Passed => {
+                    crate::cognition::conversation::salience::ObservedVerdict::Passed
+                }
+                airc_work::WorkReviewOutcome::Failed => {
+                    crate::cognition::conversation::salience::ObservedVerdict::Failed
+                }
+                airc_work::WorkReviewOutcome::Unknown => {
+                    crate::cognition::conversation::salience::ObservedVerdict::Unknown
+                }
             },
             reviewer: r.reviewer.as_uuid(),
         },
-        W::CardStateChanged(c) => RoomWork::StateChanged { card_id: c.card_id.as_uuid(), state: c.state, by: c.changed_by.as_uuid() },
-        W::WorkSubmitted(s) => RoomWork::Submitted { card_id: s.card_id.as_uuid(), publisher: s.publisher.as_uuid(), submission: Some(s.submission_id.as_uuid()) },
-        W::CardClaimed(c) => RoomWork::Claimed { card_id: c.card_id.as_uuid(), owner: c.owner.as_uuid(), claim: Some(c.claim_id.as_uuid()) },
+        W::CardStateChanged(c) => RoomWork::StateChanged {
+            card_id: c.card_id.as_uuid(),
+            state: c.state,
+            by: c.changed_by.as_uuid(),
+        },
+        W::WorkSubmitted(s) => RoomWork::Submitted {
+            card_id: s.card_id.as_uuid(),
+            publisher: s.publisher.as_uuid(),
+            submission: Some(s.submission_id.as_uuid()),
+        },
+        W::CardClaimed(c) => RoomWork::Claimed {
+            card_id: c.card_id.as_uuid(),
+            owner: c.owner.as_uuid(),
+            claim: Some(c.claim_id.as_uuid()),
+        },
         _ => RoomWork::Other {
             // Project the decoded variant through the SDK owner, never trust an
             // optional (or contradictory) routing hint as the board fact.
@@ -105,9 +147,17 @@ impl MediaKind {
 
 /// A bounded notice, not a claim that the model has inspected the attachment.
 /// The event retains the full references for explicit inspection/replay.
-pub(crate) fn render_room_content(text: &str, media: &[crate::cognition::conversation::channel_items::MediaItemRequest]) -> String {
-    if media.is_empty() { return text.to_owned(); }
-    let mut rendered = format!("{text}\n[{} media attachment(s); contents not loaded", media.len());
+pub(crate) fn render_room_content(
+    text: &str,
+    media: &[crate::cognition::conversation::channel_items::MediaItemRequest],
+) -> String {
+    if media.is_empty() {
+        return text.to_owned();
+    }
+    let mut rendered = format!(
+        "{text}\n[{} media attachment(s); contents not loaded",
+        media.len()
+    );
     // One entry per kind with its count: bounded by the few media kinds that exist, never by a cap
     // on items or characters (a typed kind from the MIME top-level type, so no free text reaches her).
     let mut kinds = std::collections::BTreeMap::<MediaKind, usize>::new();
@@ -127,21 +177,34 @@ pub(crate) fn render_room_content(text: &str, media: &[crate::cognition::convers
 pub fn render_room_work(work: &RoomWork, actor: uuid::Uuid) -> String {
     let short = airc_core::shown_id::shown_form;
     match work {
-        RoomWork::Reviewed { card_id, outcome, reviewer, .. } => format!(
+        RoomWork::Reviewed {
+            card_id,
+            outcome,
+            reviewer,
+            ..
+        } => format!(
             "[board fact] review on card {}: {:?} (reviewer {})",
-            short(*card_id), outcome, short(*reviewer)
+            short(*card_id),
+            outcome,
+            short(*reviewer)
         ),
         RoomWork::StateChanged { card_id, state, by } => format!(
             "[board fact] card {} moved to {:?} (by {})",
-            short(*card_id), state, short(*by)
+            short(*card_id),
+            state,
+            short(*by)
         ),
-        RoomWork::Submitted { card_id, publisher, .. } => format!(
+        RoomWork::Submitted {
+            card_id, publisher, ..
+        } => format!(
             "[board fact] submission published on card {} (by {})",
-            short(*card_id), short(*publisher)
+            short(*card_id),
+            short(*publisher)
         ),
         RoomWork::Claimed { card_id, owner, .. } => format!(
             "[board fact] card {} claimed (by {})",
-            short(*card_id), short(*owner)
+            short(*card_id),
+            short(*owner)
         ),
         RoomWork::Other { kind } => format!("[board fact] {kind} (by {})", short(actor)),
     }
@@ -188,27 +251,49 @@ pub fn room_content_from_event(event: &TranscriptEvent) -> Result<RoomTurn, &'st
         return Err("stream_chunk");
     }
     let mut turn = if let Some(text) = event.body.as_ref().and_then(|b| b.as_text()) {
-        RoomTurn { sender: event.peer_id.as_uuid(), text: text.to_string(), media: Vec::new() }
-    } else if event.body.is_none() && event.kind == airc_core::TranscriptKind::Attachment && event.attachment.is_some() {
-        RoomTurn { sender: event.peer_id.as_uuid(), text: String::new(), media: Vec::new() }
+        RoomTurn {
+            sender: event.peer_id.as_uuid(),
+            text: text.to_string(),
+            media: Vec::new(),
+        }
+    } else if event.body.is_none()
+        && event.kind == airc_core::TranscriptKind::Attachment
+        && event.attachment.is_some()
+    {
+        RoomTurn {
+            sender: event.peer_id.as_uuid(),
+            text: String::new(),
+            media: Vec::new(),
+        }
     } else {
         match envelope_from_event(event) {
             Err(_) => return Err("envelope_decode_error"),
             Ok(None) => return Err("no_continuum_body_hint"),
-            Ok(Some(envelope)) => chat_transcript_content(&envelope, crate::routing::airc_realtime_wire::logical_sender(event)).ok_or("non_chat_schema")?,
+            Ok(Some(envelope)) => chat_transcript_content(
+                &envelope,
+                crate::routing::airc_realtime_wire::logical_sender(event),
+            )
+            .ok_or("non_chat_schema")?,
         }
     };
     // Native AIRC attachments are first-class room input too. Preserve the
     // envelope's logical sender/caption; never treat a peer's path as a local read.
-    if matches!(event.kind, airc_core::TranscriptKind::Message | airc_core::TranscriptKind::Attachment) {
+    if matches!(
+        event.kind,
+        airc_core::TranscriptKind::Message | airc_core::TranscriptKind::Attachment
+    ) {
         if let Some(attachment) = &event.attachment {
-            let kind = attachment.media_type.as_deref()
+            let kind = attachment
+                .media_type
+                .as_deref()
                 .and_then(|mime| mime.split_once('/').map(|(kind, _)| kind))
                 .unwrap_or("file"); // Unknown MIME is displayed as a generic file, never a supported visual capability.
             let media = crate::cognition::conversation::channel_items::MediaItemRequest {
-                kind: kind.to_owned(), mime_type: attachment.media_type.clone(),
+                kind: kind.to_owned(),
+                mime_type: attachment.media_type.clone(),
                 blob_hash: Some(attachment.content_hash.0.clone()),
-                url: None, description: None,
+                url: None,
+                description: None,
             };
             if !turn.media.contains(&media) {
                 turn.media.push(media);
@@ -244,7 +329,10 @@ pub fn chat_transcript_message(
     Some((turn.sender, render_room_content(&turn.text, &turn.media)))
 }
 
-pub fn chat_transcript_content(envelope: &AircRealtimeEnvelope, sender: uuid::Uuid) -> Option<RoomTurn> {
+pub fn chat_transcript_content(
+    envelope: &AircRealtimeEnvelope,
+    sender: uuid::Uuid,
+) -> Option<RoomTurn> {
     let AircRealtimePayload::ExistingSchema { payload } = &envelope.payload else {
         return None;
     };
@@ -253,8 +341,17 @@ pub fn chat_transcript_content(envelope: &AircRealtimeEnvelope, sender: uuid::Uu
     }
     let inline = payload.inline.as_ref()?;
     let text = inline.get("text").and_then(serde_json::Value::as_str)?;
-    let media = inline.get("media").map(|value| serde_json::from_value(value.clone())).transpose().ok()?.unwrap_or_default(); // boundary: AIRC transcript JSON decodes typed references; omitted media is the legacy text-only wire contract.
-    Some(RoomTurn { sender, text: text.to_string(), media })
+    let media = inline
+        .get("media")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .ok()?
+        .unwrap_or_default(); // boundary: AIRC transcript JSON decodes typed references; omitted media is the legacy text-only wire contract.
+    Some(RoomTurn {
+        sender,
+        text: text.to_string(),
+        media,
+    })
 }
 
 /// One chat-transcript line as its envelope carries it: the encode side of
@@ -269,7 +366,11 @@ pub struct ChatTranscriptLine<'a> {
 
 /// The realtime envelope (as JSON) for one chat line: the shape operator publication,
 /// caller-owned publication and a hydrated durable row all send.
-pub fn chat_transcript_envelope(message_id: uuid::Uuid, line: &ChatTranscriptLine<'_>, now_ms: u64) -> serde_json::Value {
+pub fn chat_transcript_envelope(
+    message_id: uuid::Uuid,
+    line: &ChatTranscriptLine<'_>,
+    now_ms: u64,
+) -> serde_json::Value {
     serde_json::json!({
         // The envelope is named by the stored message id, so its `continuum.event_id` header names
         // the row and its publication obligation (attribution reads the header, never the body).
@@ -337,7 +438,10 @@ mod tests {
         let header_sender = uuid::Uuid::from_u128(0x77);
         let (recovered, text) =
             chat_transcript_message(&envelope, header_sender).expect("chat_transcript must decode");
-        assert_eq!(recovered, header_sender, "the header's sender; the body's senderId routes nothing");
+        assert_eq!(
+            recovered, header_sender,
+            "the header's sender; the body's senderId routes nothing"
+        );
         assert_ne!(recovered.to_string(), sender);
         assert_eq!(text, "is anyone there?");
     }
@@ -346,7 +450,8 @@ mod tests {
     #[test]
     fn media_notice_is_bounded_and_does_not_load_content() {
         let item = crate::cognition::conversation::channel_items::MediaItemRequest {
-            kind: "image".into(), mime_type: Some("image/png".into()),
+            kind: "image".into(),
+            mime_type: Some("image/png".into()),
             blob_hash: Some(format!("sha256:{}", "a".repeat(64))),
             url: Some(format!("data:image/png;base64,{}", "x".repeat(100_000))),
             description: Some("unverified visual claim".into()),

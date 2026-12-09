@@ -11,7 +11,12 @@ async fn latest_action_returns_full_result_trail_keeps_its_call_line() {
     let wm = Arc::new(WorkingMemory::new(8));
     let big = format!("line0\n{}", "x".repeat(5_000));
     let read = crate::cognition::act_observe::test_support::act("code/read", Some("src/a.rs"));
-    wm.record_receipt_typed(&[read], &big, None, crate::ai::types::ResultCustody::Unsaved);
+    wm.record_receipt_typed(
+        &[read],
+        &big,
+        None,
+        crate::ai::types::ResultCustody::Unsaved,
+    );
 
     // The full result is available whole.
     let (seq, full) = wm.last_action_full().expect("latest act kept");
@@ -32,7 +37,9 @@ async fn latest_action_returns_full_result_trail_keeps_its_call_line() {
         .pinned_active_result_block()
         .expect("the whole result is pinned for the mind");
     assert!(
-        pinned.contains("Full result of your most recent action (#1; room unrecorded; operation code/read):"),
+        pinned.contains(
+            "Full result of your most recent action (#1; room unrecorded; operation code/read):"
+        ),
         "the whole result reaches the mind"
     );
     assert!(
@@ -172,14 +179,27 @@ async fn dispatched_commands_stream_back_by_handle() {
 fn a_finished_dispatch_stays_until_a_receipt_acknowledges_it() {
     let wm = WorkingMemory::new(8);
     let (compile, sentinel) = (Uuid::from_u128(1), Uuid::from_u128(2));
-    wm.record_dispatch_event(sentinel, "research task", "searching…", DispatchStatus::Running);
+    wm.record_dispatch_event(
+        sentinel,
+        "research task",
+        "searching…",
+        DispatchStatus::Running,
+    );
     wm.record_dispatch_event(compile, "compile core", "0 errors", DispatchStatus::Done);
     for _ in 0..20 {
         wm.record_receipt("more acts");
     }
-    let mut handles: Vec<Uuid> = wm.dispatched_snapshot().into_iter().map(|(h, ..)| h).collect();
+    let mut handles: Vec<Uuid> = wm
+        .dispatched_snapshot()
+        .into_iter()
+        .map(|(h, ..)| h)
+        .collect();
     handles.sort();
-    assert_eq!(handles, vec![compile, sentinel], "acts alone never retire a finished end, and a running one stays");
+    assert_eq!(
+        handles,
+        vec![compile, sentinel],
+        "acts alone never retire a finished end, and a running one stays"
+    );
 }
 
 // what this catches: her thoughts aged out by the entry ring her receipts roll through. A thought
@@ -196,9 +216,21 @@ fn her_thoughts_are_a_log_and_the_ring_rolls_her_receipts() {
     }
     wm.record("second thought");
     wm.record("third thought");
-    let thoughts: Vec<String> = wm.thoughts().into_iter().filter_map(|record| record.text().map(str::to_owned)).collect();
-    assert_eq!(thoughts, ["first thought", "second thought", "third thought"], "every thought is kept");
-    assert_eq!(wm.recent(), ["[action #2] ran act 2", "[action #3] ran act 3"], "the ring rolls at capacity 2");
+    let thoughts: Vec<String> = wm
+        .thoughts()
+        .into_iter()
+        .filter_map(|record| record.text().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        thoughts,
+        ["first thought", "second thought", "third thought"],
+        "every thought is kept"
+    );
+    assert_eq!(
+        wm.recent(),
+        ["[action #2] ran act 2", "[action #3] ran act 3"],
+        "the ring rolls at capacity 2"
+    );
 }
 
 // what this catches: THE loop-break property. A repeated identical action must
@@ -252,9 +284,17 @@ fn record_settlement_marks_a_boundary_in_the_buffer() {
     let restored = WorkingMemory::new(8);
     restored.restore(serde_json::from_slice(&encoded).unwrap());
     restored.set_scope(Some("root-a".into()));
-    assert_eq!(restored.pending_emission_peak(room), 4000, "restart retains the same concern evidence");
+    assert_eq!(
+        restored.pending_emission_peak(room),
+        4000,
+        "restart retains the same concern evidence"
+    );
     restored.record_settlement("authored answer", Some(room));
-    assert_eq!(restored.pending_emission_peak(room), 0, "existing settlement releases, not proof of task completion");
+    assert_eq!(
+        restored.pending_emission_peak(room),
+        0,
+        "existing settlement releases, not proof of task completion"
+    );
     scoped.clear();
     assert_eq!(scoped.pending_emission_peak(room), 0);
     // Abandoned concerns share the existing WM capacity, not an immortal map.
@@ -265,17 +305,31 @@ fn record_settlement_marks_a_boundary_in_the_buffer() {
         assert!(bounded.snapshot().pending_emissions.len() <= 2);
     }
     bounded.set_scope(Some("abandoned-0".into()));
-    assert_eq!(bounded.pending_emission_peak(room), 0, "discarded concern cannot resurrect its old peak");
+    assert_eq!(
+        bounded.pending_emission_peak(room),
+        0,
+        "discarded concern cannot resurrect its old peak"
+    );
     bounded.set_scope(Some("abandoned-11".into()));
-    for _ in 0..12 { bounded.record("intermediate read observation"); }
-    assert_eq!(bounded.pending_emission_peak(room), 3587, "reads do not discharge active truncated demand");
+    for _ in 0..12 {
+        bounded.record("intermediate read observation");
+    }
+    assert_eq!(
+        bounded.pending_emission_peak(room),
+        3587,
+        "reads do not discharge active truncated demand"
+    );
     let smaller = WorkingMemory::new(1);
     smaller.restore(bounded.snapshot());
     smaller.set_scope(Some("abandoned-11".into()));
     assert_eq!(smaller.pending_emission_peak(room), 3587);
     assert_eq!(smaller.snapshot().pending_emissions.len(), 1);
     smaller.set_scope(Some("abandoned-10".into()));
-    assert_eq!(smaller.pending_emission_peak(room), 0, "restore honors current WM capacity");
+    assert_eq!(
+        smaller.pending_emission_peak(room),
+        0,
+        "restore honors current WM capacity"
+    );
     let wm = WorkingMemory::new(4);
     wm.record_receipt("I ran commands/list({}) -> 100 commands");
     wm.record_settlement("there are 100 commands", None);
@@ -323,18 +377,35 @@ fn capacity_floored_at_one() {
     let wm = WorkingMemory::new(0);
     wm.record_receipt("a");
     wm.record_receipt("b");
-    assert_eq!(wm.recent(), vec!["[action #2] b"], "floor-1 buffer keeps the latest");
+    assert_eq!(
+        wm.recent(),
+        vec!["[action #2] b"],
+        "floor-1 buffer keeps the latest"
+    );
 }
 
 /// One typed act whose output is `content`, for a receipt that batches several.
-fn act(name: &str, input: serde_json::Value, content: String) -> crate::cognition::act_observe::Observation {
+fn act(
+    name: &str,
+    input: serde_json::Value,
+    content: String,
+) -> crate::cognition::act_observe::Observation {
     use crate::cognition::act_observe::{ActStatus, Observation, ToolOutput, ToolVerb};
     Observation {
-        call: crate::ai::types::ToolCall { id: name.into(), name: name.into(), input },
+        call: crate::ai::types::ToolCall {
+            id: name.into(),
+            name: name.into(),
+            input,
+        },
         output: ToolOutput {
             image: None,
             additional_images: None,
-            result: crate::ai::types::ToolResult { tool_use_id: name.into(), content, is_error: None, custody: Default::default() },
+            result: crate::ai::types::ToolResult {
+                tool_use_id: name.into(),
+                content,
+                is_error: None,
+                custody: Default::default(),
+            },
             verb: ToolVerb::classify(name),
             paths: Vec::new(),
             verdict: Default::default(),
@@ -346,7 +417,9 @@ fn act(name: &str, input: serde_json::Value, content: String) -> crate::cognitio
 /// A long file's `code/read` result exactly as the executor hands it back: the command's
 /// serialized `ReadResult`, its numbered lines escaped inside JSON (what `body_text` decodes).
 fn long_read(file: &str) -> String {
-    let body: String = (3..=400).map(|n| format!("{n:>6} |         let x{n} = {n};\n")).collect();
+    let body: String = (3..=400)
+        .map(|n| format!("{n:>6} |         let x{n} = {n};\n"))
+        .collect();
     let content = format!("     1 | pub struct A;\n     2 | impl A {{\n{body}");
     serde_json::to_string(&crate::code::types::ReadResult {
         success: true,
@@ -375,23 +448,72 @@ fn a_batch_receipts_summary_keeps_every_operation() {
         let rendered: String = acts.iter().map(|a| a.render_recency()).collect();
         wm.record_receipt_typed(&acts, &rendered, None, Default::default());
         let actions = wm.actions.lock();
-        actions.records().last().and_then(|record| record.summary.clone())
+        actions
+            .records()
+            .last()
+            .and_then(|record| record.summary.clone())
     };
 
     let error = "no such file: b.rs (did you mean src/b.rs?)";
     let failed = serde_json::json!({ "success": false, "error": error }).to_string();
-    let read_then_error = summary_of(vec![act("code/read", serde_json::json!({ "file_path": "a.rs" }), long_read("a.rs")), act("code/read", serde_json::json!({ "file_path": "b.rs" }), failed)]).unwrap_or_default();
-    assert!(read_then_error.contains("     1 | pub struct A;"), "decoded, not escape-soup: {read_then_error}");
-    assert!(read_then_error.contains(error), "the later error survives: {read_then_error}");
+    let read_then_error = summary_of(vec![
+        act(
+            "code/read",
+            serde_json::json!({ "file_path": "a.rs" }),
+            long_read("a.rs"),
+        ),
+        act(
+            "code/read",
+            serde_json::json!({ "file_path": "b.rs" }),
+            failed,
+        ),
+    ])
+    .unwrap_or_default();
+    assert!(
+        read_then_error.contains("     1 | pub struct A;"),
+        "decoded, not escape-soup: {read_then_error}"
+    );
+    assert!(
+        read_then_error.contains(error),
+        "the later error survives: {read_then_error}"
+    );
 
-    let two_reads = summary_of(vec![act("code/read", serde_json::json!({ "file_path": "a.rs" }), long_read("a.rs")), act("code/read", serde_json::json!({ "file_path": "b.rs" }), long_read("b.rs"))]).unwrap_or_default();
+    let two_reads = summary_of(vec![
+        act(
+            "code/read",
+            serde_json::json!({ "file_path": "a.rs" }),
+            long_read("a.rs"),
+        ),
+        act(
+            "code/read",
+            serde_json::json!({ "file_path": "b.rs" }),
+            long_read("b.rs"),
+        ),
+    ])
+    .unwrap_or_default();
     // Each part keeps its own call's path (its typed args), so neither file's identity is lost.
-    assert!(two_reads.contains("a.rs") && two_reads.contains("b.rs"), "both files' paths survive: {two_reads}");
-    assert_eq!(two_reads.matches("     1 | pub struct A;").count(), 2, "each file keeps its own outline: {two_reads}");
+    assert!(
+        two_reads.contains("a.rs") && two_reads.contains("b.rs"),
+        "both files' paths survive: {two_reads}"
+    );
+    assert_eq!(
+        two_reads.matches("     1 | pub struct A;").count(),
+        2,
+        "each file keeps its own outline: {two_reads}"
+    );
 
-    let log: String = (0..400).map(|n| format!("step {n}\n")).collect::<String>() + "error[E0308]: mismatched types\n";
-    let shell = summary_of(vec![act("code/shell", serde_json::json!({ "command": "cargo build" }), serde_json::json!({ "success": false, "stdout": log }).to_string())]).unwrap_or_default();
-    assert!(shell.contains("error[E0308]: mismatched types") && !shell.contains("[outline"), "an output keeps its ends: {shell}");
+    let log: String = (0..400).map(|n| format!("step {n}\n")).collect::<String>()
+        + "error[E0308]: mismatched types\n";
+    let shell = summary_of(vec![act(
+        "code/shell",
+        serde_json::json!({ "command": "cargo build" }),
+        serde_json::json!({ "success": false, "stdout": log }).to_string(),
+    )])
+    .unwrap_or_default();
+    assert!(
+        shell.contains("error[E0308]: mismatched types") && !shell.contains("[outline"),
+        "an output keeps its ends: {shell}"
+    );
 }
 
 // what this catches (Cormac on the IntelMac loops, 2026-11-11): a third identical request reaching
@@ -405,16 +527,37 @@ fn a_run_of_identical_requests_moves_with_every_repeat() {
     let list = |out: &str| act("code/list", serde_json::json!({"path": "."}), out.into());
     let mut seqs = Vec::new();
     for _ in 0..3 {
-        wm.record_receipt_typed(&[list("4 files")], "I ran code/list Result: 4 files", None, Default::default());
+        wm.record_receipt_typed(
+            &[list("4 files")],
+            "I ran code/list Result: 4 files",
+            None,
+            Default::default(),
+        );
         seqs.push(wm.snapshot().action_records().pop().expect("on record").seq);
     }
     assert_eq!(wm.repeat_run(seqs[0]), None, "the first request is no run");
-    let (second, third) = (wm.repeat_run(seqs[1]).expect("a run of two"), wm.repeat_run(seqs[2]).expect("a run of three"));
+    let (second, third) = (
+        wm.repeat_run(seqs[1]).expect("a run of two"),
+        wm.repeat_run(seqs[2]).expect("a run of three"),
+    );
     assert_eq!((second.times, third.times), (2, 3));
-    assert_ne!(second.to_string(), third.to_string(), "her third input differs from her second");
-    wm.record_receipt_typed(&[list("5 files")], "I ran code/list Result: 5 files", None, Default::default());
+    assert_ne!(
+        second.to_string(),
+        third.to_string(),
+        "her third input differs from her second"
+    );
+    wm.record_receipt_typed(
+        &[list("5 files")],
+        "I ran code/list Result: 5 files",
+        None,
+        Default::default(),
+    );
     let changed = wm.snapshot().action_records().pop().expect("on record").seq;
-    assert_eq!(wm.repeat_run(changed), None, "a changed outcome ends the run");
+    assert_eq!(
+        wm.repeat_run(changed),
+        None,
+        "a changed outcome ends the run"
+    );
 }
 
 // what this catches: an act's declared effects (`ActionRecord.act`, CONTINUUM-ENGINE section 5 invariant 4) are
@@ -426,10 +569,26 @@ fn a_run_of_identical_requests_moves_with_every_repeat() {
 fn an_act_from_an_older_build_is_dropped_and_its_record_survives() {
     use crate::cognition::working_memory::action_log::ActionRecord;
     let wm = WorkingMemory::new(8);
-    let listed = act("code/list", serde_json::json!({"path": "."}), "4 files".into());
-    wm.record_receipt_typed(&[listed], "I ran code/list Result: 4 files", None, Default::default());
-    let record = wm.snapshot().action_records().pop().expect("the act is on record");
-    assert!(record.act.is_some(), "a typed act records what it asked for");
+    let listed = act(
+        "code/list",
+        serde_json::json!({"path": "."}),
+        "4 files".into(),
+    );
+    wm.record_receipt_typed(
+        &[listed],
+        "I ran code/list Result: 4 files",
+        None,
+        Default::default(),
+    );
+    let record = wm
+        .snapshot()
+        .action_records()
+        .pop()
+        .expect("the act is on record");
+    assert!(
+        record.act.is_some(),
+        "a typed act records what it asked for"
+    );
 
     let whole = serde_json::to_string(&record).expect("encode");
     let decoded: ActionRecord = serde_json::from_str(&whole).expect("a current act decodes");
@@ -437,10 +596,18 @@ fn an_act_from_an_older_build_is_dropped_and_its_record_survives() {
 
     let mut stale = record.clone();
     stale.act = None;
-    let older = serde_json::to_string(&stale).expect("encode").replacen('{', "{\"act\":\"an older shape\",", 1);
-    let restored: ActionRecord = serde_json::from_str(&older).expect("an older act never refuses its record");
+    let older = serde_json::to_string(&stale).expect("encode").replacen(
+        '{',
+        "{\"act\":\"an older shape\",",
+        1,
+    );
+    let restored: ActionRecord =
+        serde_json::from_str(&older).expect("an older act never refuses its record");
     assert_eq!(restored, stale, "only the act is dropped");
 
     let corrupt = older.replacen("\"seq\":", "\"seq\":\"not a number\",\"_was\":", 1);
-    assert!(serde_json::from_str::<ActionRecord>(&corrupt).is_err(), "only the derived act is forgiven");
+    assert!(
+        serde_json::from_str::<ActionRecord>(&corrupt).is_err(),
+        "only the derived act is forgiven"
+    );
 }

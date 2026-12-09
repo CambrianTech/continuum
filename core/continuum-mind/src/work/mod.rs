@@ -30,7 +30,10 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 use airc_core::shown_id::{Shown, ShownIdError, ShownKind};
-use airc_lib::{Airc, CardState, ClaimId, ClaimWorkCard, CreateWorkCard, HeartbeatWorkClaim, Priority, ReleaseWorkClaim, RepoId, WorkCard, WorkCardId};
+use airc_lib::{
+    Airc, CardState, ClaimId, ClaimWorkCard, CreateWorkCard, HeartbeatWorkClaim, Priority,
+    ReleaseWorkClaim, RepoId, WorkCard, WorkCardId,
+};
 
 use crate::persona::PersonaAircRuntimeRegistry;
 use crate::runtime::{CommandResult, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
@@ -41,11 +44,11 @@ pub mod card_staging;
 pub mod submission;
 pub use submission::BenchmarkSubmissionAdapter;
 
+use crate::cognition::card_facts::*;
+use crate::cognition::work_preconditions;
 use crate::persona::work_board::advance::*;
 use crate::persona::work_board::events::*;
-use crate::cognition::card_facts::*;
 use crate::persona::work_board::horizon::*;
-use crate::cognition::work_preconditions;
 
 /// A verb's precondition refused at the mutation boundary (`work_preconditions::decide`), as the
 /// command's error: the card held by another is a denial, every other unmet precondition an invalid
@@ -53,7 +56,9 @@ use crate::cognition::work_preconditions;
 pub(crate) fn refused(refusal: work_preconditions::Refusal) -> CommandError {
     use work_preconditions::Unmet;
     match refusal.unmet {
-        Unmet::HeldBy(_) | Unmet::AuthorCannotReview(_) => CommandError::Denied(refusal.to_string()),
+        Unmet::HeldBy(_) | Unmet::AuthorCannotReview(_) => {
+            CommandError::Denied(refusal.to_string())
+        }
         Unmet::NotHeld
         | Unmet::Settled(_)
         | Unmet::Ended(_)
@@ -69,8 +74,8 @@ pub(crate) fn refused(refusal: work_preconditions::Refusal) -> CommandError {
 
 mod work_card_state_changed;
 pub use work_card_state_changed::*;
-mod work_claim;
 mod claim_workspace;
+mod work_claim;
 pub use claim_workspace::ClaimWorkspace;
 mod work_create_command;
 pub use work_create_command::*;

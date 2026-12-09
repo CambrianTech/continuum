@@ -66,7 +66,14 @@ const STATE: usize = 17;
 
 /// A margin in (0, 1], refused otherwise (and NaN), never clamped.
 fn valid(margin: f64) -> Result<f64, Refused> {
-    if margin > 0.0 && margin <= 1.0 { Ok(margin) } else { Err(Refused::Value { param: "margin", value: Param::Real(margin) }) }
+    if margin > 0.0 && margin <= 1.0 {
+        Ok(margin)
+    } else {
+        Err(Refused::Value {
+            param: "margin",
+            value: Param::Real(margin),
+        })
+    }
 }
 
 impl Learned {
@@ -74,7 +81,11 @@ impl Learned {
     /// slack does not hold even one step (nothing to seed from; the waiter is brought in).
     fn seeded(slack: Duration, step: Duration) -> Option<Self> {
         let margin = slack.checked_sub(step)?.as_secs_f64() / slack.as_secs_f64();
-        valid(margin).ok().map(|margin| Self { margin, step: 1.0 - margin, last: Direction::None })
+        valid(margin).ok().map(|margin| Self {
+            margin,
+            step: 1.0 - margin,
+            last: Direction::None,
+        })
     }
 
     /// One reading of the loop: move the margin by its step in `direction`, multiplicatively so it
@@ -98,15 +109,30 @@ impl Learned {
 
 impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for CostModel {
     fn id(&self) -> PolicyId {
-        PolicyId { name: "cost-model", parameters: self.revision }
+        PolicyId {
+            name: "cost-model",
+            parameters: self.revision,
+        }
     }
 
     fn choose(&mut self, situation: &Situation<K>, admissible: &[Action]) -> Choice {
         let ready = &situation.ready[..situation.ready.len().min(SLOTS)];
         // the tightest bounded waiter (background work has no bound to fit)
-        let tightest = ready.iter().enumerate().filter_map(|(slot, mind)| mind.slack().map(|room| (slot, room))).min_by_key(|&(_, room)| room);
+        let tightest = ready
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, mind)| mind.slack().map(|room| (slot, room)))
+            .min_by_key(|&(_, room)| room);
         // a more urgent waiter than the running mind (with none running, the most urgent of all)
-        let urgent = ready.iter().enumerate().filter(|(_, mind)| situation.running.is_none_or(|running| mind.urgency > running.urgency)).max_by_key(|(_, mind)| mind.urgency);
+        let urgent = ready
+            .iter()
+            .enumerate()
+            .filter(|(_, mind)| {
+                situation
+                    .running
+                    .is_none_or(|running| mind.urgency > running.urgency)
+            })
+            .max_by_key(|(_, mind)| mind.urgency);
         let wanted = match (&situation.running, urgent, tightest) {
             (_, Some((slot, _)), _) => Action::Switch(slot as Slot),
             (None, None, _) => Action::Idle,
@@ -119,10 +145,19 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for CostModel
                 }
                 let fits = self.learned.is_some_and(|learned| {
                     let budget = room.mul_f64(learned.margin);
-                    let remainder = running.remaining.value().zip(next_step).map(|(left, step)| step.mul_f64(left as f64));
-                    remainder.is_some_and(|rest| rest <= budget) || next_step.is_some_and(|step| step <= budget)
+                    let remainder = running
+                        .remaining
+                        .value()
+                        .zip(next_step)
+                        .map(|(left, step)| step.mul_f64(left as f64));
+                    remainder.is_some_and(|rest| rest <= budget)
+                        || next_step.is_some_and(|step| step <= budget)
                 });
-                if fits { Action::Continue } else { Action::Switch(slot as Slot) }
+                if fits {
+                    Action::Continue
+                } else {
+                    Action::Switch(slot as Slot)
+                }
             }
         };
         Choice::wanted_or_envelopes_first(admissible, &wanted)
@@ -131,8 +166,19 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for CostModel
     /// A reading only when the decision was the margin's to make: a mind running and another waiting,
     /// with a margin to move. A wait past its bound reads down; every waiter inside hers reads up.
     fn learn(&mut self, record: &Record<Lane<K>>) {
-        let (Some(learned), Some(_), false, Some(outcome)) = (&mut self.learned, &record.situation.running, record.situation.ready.is_empty(), &record.outcome) else { return };
-        learned.adjust(if outcome.worst_wait > outcome.worst_deadline { Direction::Down } else { Direction::Up });
+        let (Some(learned), Some(_), false, Some(outcome)) = (
+            &mut self.learned,
+            &record.situation.running,
+            record.situation.ready.is_empty(),
+            &record.outcome,
+        ) else {
+            return;
+        };
+        learned.adjust(if outcome.worst_wait > outcome.worst_deadline {
+            Direction::Down
+        } else {
+            Direction::Up
+        });
         self.revision += 1;
     }
 
@@ -142,7 +188,9 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for CostModel
 
     /// The margin once seeded or loaded; `None` before.
     fn param(&self, name: &str) -> Option<Param> {
-        self.learned.filter(|_| name == "margin").map(|learned| Param::Real(learned.margin))
+        self.learned
+            .filter(|_| name == "margin")
+            .map(|learned| Param::Real(learned.margin))
     }
 
     /// Setting the margin seeds it, with its headroom as the first step.
@@ -150,7 +198,11 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for CostModel
         match (name, value) {
             ("margin", Param::Real(margin)) => {
                 let margin = valid(margin)?;
-                self.learned = Some(Learned { margin, step: 1.0 - margin, last: Direction::None });
+                self.learned = Some(Learned {
+                    margin,
+                    step: 1.0 - margin,
+                    last: Direction::None,
+                });
                 self.revision += 1;
                 Ok(())
             }
@@ -173,9 +225,17 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for CostModel
         if from.is_empty() {
             return Ok(());
         }
-        let refused = Refused::State { algorithm: "cost-model", bytes: from.len() };
+        let refused = Refused::State {
+            algorithm: "cost-model",
+            bytes: from.len(),
+        };
         let bytes: &[u8; STATE] = from.try_into().map_err(|_| refused)?;
-        let real = |at: usize| bytes[at..at + 8].try_into().map(f64::from_le_bytes).map_err(|_| refused);
+        let real = |at: usize| {
+            bytes[at..at + 8]
+                .try_into()
+                .map(f64::from_le_bytes)
+                .map_err(|_| refused)
+        };
         let (margin, step) = (valid(real(0)?)?, real(8)?);
         let last = match bytes[16] {
             0 => Direction::None,

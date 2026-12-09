@@ -1,7 +1,7 @@
 #![cfg(test)]
 use super::*;
-use crate::inference::learning::{BufferType, Optimizer, PersonaId, ShadowSource, Slot};
 use crate::inference::learning::FreshShadow;
+use crate::inference::learning::{BufferType, Optimizer, PersonaId, ShadowSource, Slot};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -76,41 +76,106 @@ fn guard() -> (Box<Guard>, Arc<AtomicBool>) {
 }
 
 fn measured(port: &Port) -> SeatRun<G> {
-    let shadow = ShadowSource::Fresh(FreshShadow { name: "s.gguf".into(), rank: 8, alpha: 16.0, targets: vec!["attn_q".into()], top_layers: 4, seed: 7 });
-    let optimizer = Optimizer::AdamW { learning_rate: 1e-4, beta1: 0.9, beta2: 0.999, eps: 1e-8, weight_decay: 0.0 };
-    let measure = Measure { seat: SeatId(Uuid::new_v4()), mind: PersonaId(Uuid::new_v4()), shadow, optimizer, sized_for: lesson() };
+    let shadow = ShadowSource::Fresh(FreshShadow {
+        name: "s.gguf".into(),
+        rank: 8,
+        alpha: 16.0,
+        targets: vec!["attn_q".into()],
+        top_layers: 4,
+        seed: 7,
+    });
+    let optimizer = Optimizer::AdamW {
+        learning_rate: 1e-4,
+        beta1: 0.9,
+        beta2: 0.999,
+        eps: 1e-8,
+        weight_decay: 0.0,
+    };
+    let measure = Measure {
+        seat: SeatId(Uuid::new_v4()),
+        mind: PersonaId(Uuid::new_v4()),
+        shadow,
+        optimizer,
+        sized_for: lesson(),
+    };
     SeatRun::measure(port, measure).expect("test: the port is open")
 }
 
 /// Room for any seat: a fit the engine never sizes a lesson down for.
-const ROOM: Fit = Fit { vram: u64::MAX, ram: u64::MAX };
+const ROOM: Fit = Fit {
+    vram: u64::MAX,
+    ram: u64::MAX,
+};
 
 fn loaded() -> SeatState {
-    SeatState::Loaded { optimizer: Vec::new(), workspace: Vec::new(), reply_rows: NonZeroU32::MIN, lesson_rows: NonZeroU32::MIN }
+    SeatState::Loaded {
+        optimizer: Vec::new(),
+        workspace: Vec::new(),
+        reply_rows: NonZeroU32::MIN,
+        lesson_rows: NonZeroU32::MIN,
+    }
 }
 
 fn lesson() -> Lesson {
-    Lesson { messages: vec![serde_json::json!({"role": "assistant", "content": "Topeka."})], tools: None }
+    Lesson {
+        messages: vec![serde_json::json!({"role": "assistant", "content": "Topeka."})],
+        tools: None,
+    }
 }
 
 /// A seat measured, loaded and seated, holding its three guards.
 fn seated(port: &Port) -> SeatRun<G> {
     let mut run = measured(port);
     let id = run.seat;
-    assert_eq!(run.hear(port, &Said::Seat { seat: id, state: SeatState::Measured { weights: Vec::new() } }), Some(Heard::LeaseWeights(Vec::new())));
-    run.load(port, g(guard().0), ROOM).expect("test: measured, so it loads");
-    assert!(matches!(run.hear(port, &Said::Seat { seat: id, state: loaded() }), Some(Heard::LeaseSeat { .. })));
-    run.seat(port, guard().0, g(guard().0), g(guard().0)).expect("test: loaded, so it seats");
     assert_eq!(
-        run.hear(port, &Said::Seat { seat: id, state: SeatState::Seated { optimizer: OptimizerStart::Cold } }),
-        Some(Heard::Seated { optimizer: OptimizerStart::Cold })
+        run.hear(
+            port,
+            &Said::Seat {
+                seat: id,
+                state: SeatState::Measured {
+                    weights: Vec::new()
+                }
+            }
+        ),
+        Some(Heard::LeaseWeights(Vec::new()))
+    );
+    run.load(port, g(guard().0), ROOM)
+        .expect("test: measured, so it loads");
+    assert!(matches!(
+        run.hear(
+            port,
+            &Said::Seat {
+                seat: id,
+                state: loaded()
+            }
+        ),
+        Some(Heard::LeaseSeat { .. })
+    ));
+    run.seat(port, guard().0, g(guard().0), g(guard().0))
+        .expect("test: loaded, so it seats");
+    assert_eq!(
+        run.hear(
+            port,
+            &Said::Seat {
+                seat: id,
+                state: SeatState::Seated {
+                    optimizer: OptimizerStart::Cold
+                }
+            }
+        ),
+        Some(Heard::Seated {
+            optimizer: OptimizerStart::Cold
+        })
     );
     assert_eq!(run.held(), 3, "the weights, optimizer and workspace leases");
     run
 }
 
 fn learned(steps: u64, loss: f64) -> StepOutcome {
-    StepOutcome::Learned { steps: NonZeroU64::new(steps).expect("test: at least one step"), loss: Some(loss) }
+    StepOutcome::Learned {
+        steps: NonZeroU64::new(steps).expect("test: at least one step"),
+        loss: Some(loss),
+    }
 }
 
 // what this catches: a trainer that moves the journal on a step's answer instead of a saved
@@ -124,30 +189,120 @@ fn progress_moves_the_journal_only_with_the_generation_that_holds_it() {
     let id = run.seat;
     let submission = Uuid::new_v4();
 
-    let step = run.learn(&port, Position { submission, learned: 0 }, lesson(), guard().0).expect("test: seated, none in flight");
+    let step = run
+        .learn(
+            &port,
+            Position {
+                submission,
+                learned: 0,
+            },
+            lesson(),
+            guard().0,
+        )
+        .expect("test: seated, none in flight");
     assert!(!run.ready(), "one lesson in flight at a time");
     assert_eq!(
-        run.hear(&port, &Said::Step { seat: id, step, outcome: learned(3, 0.5) }),
-        Some(Heard::Learned { position: Position { submission, learned: 0 }, steps: 3, loss: Some(0.5) })
+        run.hear(
+            &port,
+            &Said::Step {
+                seat: id,
+                step,
+                outcome: learned(3, 0.5)
+            }
+        ),
+        Some(Heard::Learned {
+            position: Position {
+                submission,
+                learned: 0
+            },
+            steps: 3,
+            loss: Some(0.5)
+        })
     );
-    assert_eq!(run.progress().get(&submission), Some(&1), "learned, volatile");
+    assert_eq!(
+        run.progress().get(&submission),
+        Some(&1),
+        "learned, volatile"
+    );
 
     let into = PathBuf::from("/gen/1");
-    assert!(run.checkpoint(&port, PathBuf::from("/gen/1"), Arc::from("binding")).expect("test: seated"));
-    let step = run.learn(&port, Position { submission, learned: 1 }, lesson(), guard().0).expect("test: seated");
-    run.hear(&port, &Said::Step { seat: id, step, outcome: learned(1, 0.4) });
+    assert!(run
+        .checkpoint(&port, PathBuf::from("/gen/1"), Arc::from("binding"))
+        .expect("test: seated"));
+    let step = run
+        .learn(
+            &port,
+            Position {
+                submission,
+                learned: 1,
+            },
+            lesson(),
+            guard().0,
+        )
+        .expect("test: seated");
+    run.hear(
+        &port,
+        &Said::Step {
+            seat: id,
+            step,
+            outcome: learned(1, 0.4),
+        },
+    );
 
     assert_eq!(
-        run.hear(&port, &Said::Generation { seat: id, outcome: GenerationOutcome::Saved { into: into.clone(), steps: 3 } }),
-        Some(Heard::Saved { into, steps: 3, positions: vec![Position { submission, learned: 1 }] }),
+        run.hear(
+            &port,
+            &Said::Generation {
+                seat: id,
+                outcome: GenerationOutcome::Saved {
+                    into: into.clone(),
+                    steps: 3
+                }
+            }
+        ),
+        Some(Heard::Saved {
+            into,
+            steps: 3,
+            positions: vec![Position {
+                submission,
+                learned: 1
+            }]
+        }),
         "the generation holds what was learned when it was told"
     );
-    assert_eq!(run.progress().get(&submission), Some(&2), "the lesson learned after the checkpoint stays volatile");
+    assert_eq!(
+        run.progress().get(&submission),
+        Some(&2),
+        "the lesson learned after the checkpoint stays volatile"
+    );
 
     run.release(&port).expect("test: open");
-    assert_eq!(run.hear(&port, &Said::Seat { seat: id, state: SeatState::Released }), Some(Heard::Released));
+    assert_eq!(
+        run.hear(
+            &port,
+            &Said::Seat {
+                seat: id,
+                state: SeatState::Released
+            }
+        ),
+        Some(Heard::Released)
+    );
     let told: Vec<Told> = port.told.lock().clone();
-    assert!(matches!(told.as_slice(), [Told::Measure(_), Told::Load(_), Told::Seat(_), Told::Learn(..), Told::Checkpoint(..), Told::Learn(..), Told::Release(_)]), "{told:?}");
+    assert!(
+        matches!(
+            told.as_slice(),
+            [
+                Told::Measure(_),
+                Told::Load(_),
+                Told::Seat(_),
+                Told::Learn(..),
+                Told::Checkpoint(..),
+                Told::Learn(..),
+                Told::Release(_)
+            ]
+        ),
+        "{told:?}"
+    );
 }
 
 // what this catches: a step answer for a lesson this seat did not tell (another seat's, or a stale
@@ -158,14 +313,72 @@ fn only_the_lesson_in_flight_is_answered() {
     let mut run = seated(&port);
     let id = run.seat;
     let submission = Uuid::new_v4();
-    let step = run.learn(&port, Position { submission, learned: 0 }, lesson(), guard().0).expect("test: seated");
-    assert!(matches!(run.learn(&port, Position { submission, learned: 1 }, lesson(), guard().0), Err(NotTold::OutOfOrder(_))));
+    let step = run
+        .learn(
+            &port,
+            Position {
+                submission,
+                learned: 0,
+            },
+            lesson(),
+            guard().0,
+        )
+        .expect("test: seated");
+    assert!(matches!(
+        run.learn(
+            &port,
+            Position {
+                submission,
+                learned: 1
+            },
+            lesson(),
+            guard().0
+        ),
+        Err(NotTold::OutOfOrder(_))
+    ));
 
     let other = SeatId(Uuid::new_v4());
-    assert_eq!(run.hear(&port, &Said::Step { seat: other, step, outcome: learned(1, 0.1) }), None, "another seat's answer");
-    assert_eq!(run.hear(&port, &Said::Step { seat: id, step: StepId(Uuid::new_v4()), outcome: learned(1, 0.1) }), None, "a step it never told");
+    assert_eq!(
+        run.hear(
+            &port,
+            &Said::Step {
+                seat: other,
+                step,
+                outcome: learned(1, 0.1)
+            }
+        ),
+        None,
+        "another seat's answer"
+    );
+    assert_eq!(
+        run.hear(
+            &port,
+            &Said::Step {
+                seat: id,
+                step: StepId(Uuid::new_v4()),
+                outcome: learned(1, 0.1)
+            }
+        ),
+        None,
+        "a step it never told"
+    );
     assert!(run.progress().is_empty());
-    assert_eq!(run.hear(&port, &Said::Step { seat: id, step, outcome: StepOutcome::Unchanged }), Some(Heard::Again { position: Position { submission, learned: 0 } }));
+    assert_eq!(
+        run.hear(
+            &port,
+            &Said::Step {
+                seat: id,
+                step,
+                outcome: StepOutcome::Unchanged
+            }
+        ),
+        Some(Heard::Again {
+            position: Position {
+                submission,
+                learned: 0
+            }
+        })
+    );
     assert!(run.ready(), "answered: the next lesson may be told");
 }
 
@@ -178,15 +391,70 @@ fn an_uncertain_step_drops_its_progress_and_lets_the_seat_go() {
         let mut run = seated(&port);
         let id = run.seat;
         let submission = Uuid::new_v4();
-        let step = run.learn(&port, Position { submission, learned: 0 }, lesson(), guard().0).expect("test: seated");
-        run.hear(&port, &Said::Step { seat: id, step, outcome: learned(1, 0.5) });
-        run.checkpoint(&port, PathBuf::from("/gen/1"), Arc::from("b")).expect("test: seated");
-        let step = run.learn(&port, Position { submission, learned: 1 }, lesson(), guard().0).expect("test: seated");
+        let step = run
+            .learn(
+                &port,
+                Position {
+                    submission,
+                    learned: 0,
+                },
+                lesson(),
+                guard().0,
+            )
+            .expect("test: seated");
+        run.hear(
+            &port,
+            &Said::Step {
+                seat: id,
+                step,
+                outcome: learned(1, 0.5),
+            },
+        );
+        run.checkpoint(&port, PathBuf::from("/gen/1"), Arc::from("b"))
+            .expect("test: seated");
+        let step = run
+            .learn(
+                &port,
+                Position {
+                    submission,
+                    learned: 1,
+                },
+                lesson(),
+                guard().0,
+            )
+            .expect("test: seated");
 
-        assert_eq!(run.hear(&port, &Said::Step { seat: id, step, outcome: outcome.clone() }), Some(Heard::Uncertain), "{outcome:?}");
+        assert_eq!(
+            run.hear(
+                &port,
+                &Said::Step {
+                    seat: id,
+                    step,
+                    outcome: outcome.clone()
+                }
+            ),
+            Some(Heard::Uncertain),
+            "{outcome:?}"
+        );
         assert!(run.progress().is_empty(), "nothing it learned is kept");
-        assert_eq!(run.hear(&port, &Said::Generation { seat: id, outcome: GenerationOutcome::Saved { into: "/gen/1".into(), steps: 1 } }), None, "its checkpoint is not committed");
-        assert!(matches!(port.told.lock().last(), Some(Told::Release(seat)) if *seat == id), "Release was told");
+        assert_eq!(
+            run.hear(
+                &port,
+                &Said::Generation {
+                    seat: id,
+                    outcome: GenerationOutcome::Saved {
+                        into: "/gen/1".into(),
+                        steps: 1
+                    }
+                }
+            ),
+            None,
+            "its checkpoint is not committed"
+        );
+        assert!(
+            matches!(port.told.lock().last(), Some(Told::Release(seat)) if *seat == id),
+            "Release was told"
+        );
     }
 }
 
@@ -198,16 +466,51 @@ fn a_refused_checkpoint_keeps_its_progress_volatile() {
     let mut run = seated(&port);
     let id = run.seat;
     let submission = Uuid::new_v4();
-    let step = run.learn(&port, Position { submission, learned: 4 }, lesson(), guard().0).expect("test: seated");
-    run.hear(&port, &Said::Step { seat: id, step, outcome: learned(1, 0.5) });
-    run.checkpoint(&port, PathBuf::from("/gen/1"), Arc::from("b")).expect("test: seated");
-    assert_eq!(
-        run.hear(&port, &Said::Generation { seat: id, outcome: GenerationOutcome::Refused { why: Arc::from("disk") } }),
-        Some(Heard::Unsaved { why: Arc::from("disk"), positions: vec![Position { submission, learned: 5 }] })
+    let step = run
+        .learn(
+            &port,
+            Position {
+                submission,
+                learned: 4,
+            },
+            lesson(),
+            guard().0,
+        )
+        .expect("test: seated");
+    run.hear(
+        &port,
+        &Said::Step {
+            seat: id,
+            step,
+            outcome: learned(1, 0.5),
+        },
     );
-    assert_eq!(run.progress().get(&submission), Some(&5), "still volatile, published by a later checkpoint");
+    run.checkpoint(&port, PathBuf::from("/gen/1"), Arc::from("b"))
+        .expect("test: seated");
+    assert_eq!(
+        run.hear(
+            &port,
+            &Said::Generation {
+                seat: id,
+                outcome: GenerationOutcome::Refused {
+                    why: Arc::from("disk")
+                }
+            }
+        ),
+        Some(Heard::Unsaved {
+            why: Arc::from("disk"),
+            positions: vec![Position {
+                submission,
+                learned: 5
+            }]
+        })
+    );
+    assert_eq!(
+        run.progress().get(&submission),
+        Some(&5),
+        "still volatile, published by a later checkpoint"
+    );
 }
-
 
 // what this catches (Codex on #6254): a quarantined seat's leases dropped while the engine has not
 // proved its memory released, so the authority lends bytes native code may still hold. Quarantined
@@ -220,13 +523,32 @@ fn a_quarantined_seat_keeps_its_leases_until_it_is_released() {
     let (weights, weights_dropped) = guard();
     run.guards.push(g(weights));
     assert_eq!(
-        run.hear(&port, &Said::Seat { seat: id, state: SeatState::Quarantined { why: Arc::from("restore unconfirmed") } }),
-        Some(Heard::Quarantined { why: Arc::from("restore unconfirmed") })
+        run.hear(
+            &port,
+            &Said::Seat {
+                seat: id,
+                state: SeatState::Quarantined {
+                    why: Arc::from("restore unconfirmed")
+                }
+            }
+        ),
+        Some(Heard::Quarantined {
+            why: Arc::from("restore unconfirmed")
+        })
     );
     assert_eq!(run.held(), 4, "quarantined: every lease is still held");
     assert!(!weights_dropped.load(Ordering::Relaxed));
     assert!(!run.ready(), "nothing more is learned into it");
-    assert_eq!(run.hear(&port, &Said::Seat { seat: id, state: SeatState::Released }), Some(Heard::Released));
+    assert_eq!(
+        run.hear(
+            &port,
+            &Said::Seat {
+                seat: id,
+                state: SeatState::Released
+            }
+        ),
+        Some(Heard::Released)
+    );
     assert_eq!(run.held(), 0, "released: the engine proved its memory free");
     assert!(weights_dropped.load(Ordering::Relaxed));
 }
@@ -239,25 +561,60 @@ fn guards_go_only_when_nothing_of_the_seat_remains() {
     let port = Port::default();
     let mut run = measured(&port);
     let (early, early_dropped) = guard();
-    assert!(matches!(run.load(&port, g(early), ROOM), Err(NotTold::OutOfOrder(_))), "loaded before its weights were measured");
-    assert!(early_dropped.load(Ordering::Relaxed), "the refused lease is dropped");
+    assert!(
+        matches!(run.load(&port, g(early), ROOM), Err(NotTold::OutOfOrder(_))),
+        "loaded before its weights were measured"
+    );
+    assert!(
+        early_dropped.load(Ordering::Relaxed),
+        "the refused lease is dropped"
+    );
 
     let id = run.seat;
-    run.hear(&port, &Said::Seat { seat: id, state: SeatState::Measured { weights: Vec::new() } });
+    run.hear(
+        &port,
+        &Said::Seat {
+            seat: id,
+            state: SeatState::Measured {
+                weights: Vec::new(),
+            },
+        },
+    );
     port.closed.store(true, Ordering::Relaxed);
     let (weights, weights_dropped) = guard();
-    assert!(matches!(run.load(&port, g(weights), ROOM), Err(NotTold::NoEngine)));
-    assert!(weights_dropped.load(Ordering::Relaxed), "no engine: the weights lease is dropped, nothing was allocated");
+    assert!(matches!(
+        run.load(&port, g(weights), ROOM),
+        Err(NotTold::NoEngine)
+    ));
+    assert!(
+        weights_dropped.load(Ordering::Relaxed),
+        "no engine: the weights lease is dropped, nothing was allocated"
+    );
 
     port.closed.store(false, Ordering::Relaxed);
     let (weights, weights_dropped) = guard();
-    run.load(&port, g(weights), ROOM).expect("test: measured, open");
+    run.load(&port, g(weights), ROOM)
+        .expect("test: measured, open");
     assert_eq!(run.held(), 1);
     assert_eq!(
-        run.hear(&port, &Said::Seat { seat: id, state: SeatState::Refused { why: Arc::from("geometry") } }),
-        Some(Heard::NotSeated { why: Arc::from("geometry") })
+        run.hear(
+            &port,
+            &Said::Seat {
+                seat: id,
+                state: SeatState::Refused {
+                    why: Arc::from("geometry")
+                }
+            }
+        ),
+        Some(Heard::NotSeated {
+            why: Arc::from("geometry")
+        })
     );
-    assert_eq!(run.held(), 0, "refused: the engine holds nothing, so neither does the trainer");
+    assert_eq!(
+        run.held(),
+        0,
+        "refused: the engine holds nothing, so neither does the trainer"
+    );
     assert!(weights_dropped.load(Ordering::Relaxed));
 }
 
@@ -270,17 +627,50 @@ fn an_undelivered_release_keeps_the_seats_guards() {
     let port = Port::default();
     let mut run = seated(&port);
     let id = run.seat;
-    let step = run.learn(&port, Position { submission: Uuid::new_v4(), learned: 0 }, lesson(), guard().0).expect("test: seated");
+    let step = run
+        .learn(
+            &port,
+            Position {
+                submission: Uuid::new_v4(),
+                learned: 0,
+            },
+            lesson(),
+            guard().0,
+        )
+        .expect("test: seated");
     port.closed.store(true, Ordering::Relaxed);
-    assert_eq!(run.hear(&port, &Said::Step { seat: id, step, outcome: StepOutcome::Uncertain { steps: 1 } }), Some(Heard::Uncertain));
-    assert_eq!(run.held(), 3, "no engine took the Release: nothing proves the shadow gone");
+    assert_eq!(
+        run.hear(
+            &port,
+            &Said::Step {
+                seat: id,
+                step,
+                outcome: StepOutcome::Uncertain { steps: 1 }
+            }
+        ),
+        Some(Heard::Uncertain)
+    );
+    assert_eq!(
+        run.held(),
+        3,
+        "no engine took the Release: nothing proves the shadow gone"
+    );
     assert!(!run.ready());
 
     port.closed.store(false, Ordering::Relaxed);
     run.release(&port).expect("test: the engine is back");
     assert!(matches!(port.told.lock().last(), Some(Told::Release(seat)) if *seat == id));
     assert_eq!(run.held(), 3, "told, not yet answered");
-    assert_eq!(run.hear(&port, &Said::Seat { seat: id, state: SeatState::Released }), Some(Heard::Released));
+    assert_eq!(
+        run.hear(
+            &port,
+            &Said::Seat {
+                seat: id,
+                state: SeatState::Released
+            }
+        ),
+        Some(Heard::Released)
+    );
     assert_eq!(run.held(), 0);
 }
 
@@ -293,15 +683,73 @@ fn a_checkpoint_waits_for_the_lesson_in_flight() {
     let mut run = seated(&port);
     let id = run.seat;
     let submission = Uuid::new_v4();
-    let step = run.learn(&port, Position { submission, learned: 0 }, lesson(), guard().0).expect("test: seated");
-    run.hear(&port, &Said::Step { seat: id, step, outcome: learned(1, 0.5) });
-    let step = run.learn(&port, Position { submission, learned: 1 }, lesson(), guard().0).expect("test: seated");
-    assert!(matches!(run.checkpoint(&port, PathBuf::from("/gen/1"), Arc::from("b")), Err(NotTold::OutOfOrder(_))), "a lesson is in flight");
-    run.hear(&port, &Said::Step { seat: id, step, outcome: learned(1, 0.4) });
-    assert!(run.checkpoint(&port, PathBuf::from("/gen/1"), Arc::from("b")).expect("test: answered"));
+    let step = run
+        .learn(
+            &port,
+            Position {
+                submission,
+                learned: 0,
+            },
+            lesson(),
+            guard().0,
+        )
+        .expect("test: seated");
+    run.hear(
+        &port,
+        &Said::Step {
+            seat: id,
+            step,
+            outcome: learned(1, 0.5),
+        },
+    );
+    let step = run
+        .learn(
+            &port,
+            Position {
+                submission,
+                learned: 1,
+            },
+            lesson(),
+            guard().0,
+        )
+        .expect("test: seated");
+    assert!(
+        matches!(
+            run.checkpoint(&port, PathBuf::from("/gen/1"), Arc::from("b")),
+            Err(NotTold::OutOfOrder(_))
+        ),
+        "a lesson is in flight"
+    );
+    run.hear(
+        &port,
+        &Said::Step {
+            seat: id,
+            step,
+            outcome: learned(1, 0.4),
+        },
+    );
+    assert!(run
+        .checkpoint(&port, PathBuf::from("/gen/1"), Arc::from("b"))
+        .expect("test: answered"));
     assert_eq!(
-        run.hear(&port, &Said::Generation { seat: id, outcome: GenerationOutcome::Saved { into: PathBuf::from("/gen/1"), steps: 2 } }),
-        Some(Heard::Saved { into: PathBuf::from("/gen/1"), steps: 2, positions: vec![Position { submission, learned: 2 }] }),
+        run.hear(
+            &port,
+            &Said::Generation {
+                seat: id,
+                outcome: GenerationOutcome::Saved {
+                    into: PathBuf::from("/gen/1"),
+                    steps: 2
+                }
+            }
+        ),
+        Some(Heard::Saved {
+            into: PathBuf::from("/gen/1"),
+            steps: 2,
+            positions: vec![Position {
+                submission,
+                learned: 2
+            }]
+        }),
         "the generation's positions are the frontier of the weights it saved"
     );
 }
@@ -315,19 +763,58 @@ fn a_kept_seat_command_leaves_the_seat_where_it_was() {
     let port = Port::default();
     let mut run = measured(&port);
     let id = run.seat;
-    run.hear(&port, &Said::Seat { seat: id, state: SeatState::Measured { weights: Vec::new() } });
+    run.hear(
+        &port,
+        &Said::Seat {
+            seat: id,
+            state: SeatState::Measured {
+                weights: Vec::new(),
+            },
+        },
+    );
     run.load(&port, g(guard().0), ROOM).expect("test: measured");
-    run.hear(&port, &Said::Seat { seat: id, state: loaded() });
-    run.seat(&port, guard().0, g(guard().0), g(guard().0)).expect("test: loaded");
+    run.hear(
+        &port,
+        &Said::Seat {
+            seat: id,
+            state: loaded(),
+        },
+    );
+    run.seat(&port, guard().0, g(guard().0), g(guard().0))
+        .expect("test: loaded");
 
     assert_eq!(
-        run.hear(&port, &Said::Seat { seat: id, state: SeatState::Kept { why: Arc::from("retain refused") } }),
-        Some(Heard::Kept { why: Arc::from("retain refused") })
+        run.hear(
+            &port,
+            &Said::Seat {
+                seat: id,
+                state: SeatState::Kept {
+                    why: Arc::from("retain refused")
+                }
+            }
+        ),
+        Some(Heard::Kept {
+            why: Arc::from("retain refused")
+        })
     );
     assert_eq!(run.held(), 3, "kept: every guard still held");
     assert!(!run.ready(), "not seated");
-    run.seat(&port, guard().0, g(guard().0), g(guard().0)).expect("test: back to loaded, so it seats again");
-    assert_eq!(run.hear(&port, &Said::Seat { seat: id, state: SeatState::Seated { optimizer: OptimizerStart::Cold } }), Some(Heard::Seated { optimizer: OptimizerStart::Cold }));
+    run.seat(&port, guard().0, g(guard().0), g(guard().0))
+        .expect("test: back to loaded, so it seats again");
+    assert_eq!(
+        run.hear(
+            &port,
+            &Said::Seat {
+                seat: id,
+                state: SeatState::Seated {
+                    optimizer: OptimizerStart::Cold
+                }
+            }
+        ),
+        Some(Heard::Seated {
+            optimizer: OptimizerStart::Cold
+        })
+    );
     assert!(run.ready());
 }
 
@@ -341,27 +828,104 @@ fn a_lesson_too_long_commits_what_was_learned_before_the_seat_is_measured_again(
     let mut run = seated(&port);
     let id = run.seat;
     let submission = Uuid::new_v4();
-    let a = run.learn(&port, Position { submission, learned: 0 }, lesson(), guard().0).expect("test: seated");
-    run.hear(&port, &Said::Step { seat: id, step: a, outcome: learned(1, 0.5) });
-    let b = run.learn(&port, Position { submission, learned: 1 }, lesson(), guard().0).expect("test: seated");
+    let a = run
+        .learn(
+            &port,
+            Position {
+                submission,
+                learned: 0,
+            },
+            lesson(),
+            guard().0,
+        )
+        .expect("test: seated");
+    run.hear(
+        &port,
+        &Said::Step {
+            seat: id,
+            step: a,
+            outcome: learned(1, 0.5),
+        },
+    );
+    let b = run
+        .learn(
+            &port,
+            Position {
+                submission,
+                learned: 1,
+            },
+            lesson(),
+            guard().0,
+        )
+        .expect("test: seated");
     let need = NonZeroU32::new(4_096).expect("test: nonzero");
     assert_eq!(
-        run.hear(&port, &Said::Step { seat: id, step: b, outcome: StepOutcome::TooLong { need } }),
-        Some(Heard::TooLong { position: Position { submission, learned: 1 }, need })
+        run.hear(
+            &port,
+            &Said::Step {
+                seat: id,
+                step: b,
+                outcome: StepOutcome::TooLong { need }
+            }
+        ),
+        Some(Heard::TooLong {
+            position: Position {
+                submission,
+                learned: 1
+            },
+            need
+        })
     );
-    assert_eq!(run.progress().get(&submission), Some(&1), "A is learned and still volatile; B is not");
-
-    assert!(run.checkpoint(&port, PathBuf::from("/gen/1"), Arc::from("b")).expect("test: B is answered, the seat is ready"));
     assert_eq!(
-        run.hear(&port, &Said::Generation { seat: id, outcome: GenerationOutcome::Saved { into: PathBuf::from("/gen/1"), steps: 1 } }),
-        Some(Heard::Saved { into: PathBuf::from("/gen/1"), steps: 1, positions: vec![Position { submission, learned: 1 }] }),
+        run.progress().get(&submission),
+        Some(&1),
+        "A is learned and still volatile; B is not"
+    );
+
+    assert!(run
+        .checkpoint(&port, PathBuf::from("/gen/1"), Arc::from("b"))
+        .expect("test: B is answered, the seat is ready"));
+    assert_eq!(
+        run.hear(
+            &port,
+            &Said::Generation {
+                seat: id,
+                outcome: GenerationOutcome::Saved {
+                    into: PathBuf::from("/gen/1"),
+                    steps: 1
+                }
+            }
+        ),
+        Some(Heard::Saved {
+            into: PathBuf::from("/gen/1"),
+            steps: 1,
+            positions: vec![Position {
+                submission,
+                learned: 1
+            }]
+        }),
         "A is committed exactly once"
     );
-    assert!(run.progress().is_empty(), "nothing volatile is left to replay");
+    assert!(
+        run.progress().is_empty(),
+        "nothing volatile is left to replay"
+    );
     run.release(&port).expect("test: open");
-    assert_eq!(run.hear(&port, &Said::Seat { seat: id, state: SeatState::Released }), Some(Heard::Released));
+    assert_eq!(
+        run.hear(
+            &port,
+            &Said::Seat {
+                seat: id,
+                state: SeatState::Released
+            }
+        ),
+        Some(Heard::Released)
+    );
 
     let resized = seated(&port);
-    assert!(resized.progress().is_empty(), "the new seat starts cold, with B (position 1) still pending");
+    assert!(
+        resized.progress().is_empty(),
+        "the new seat starts cold, with B (position 1) still pending"
+    );
     assert_ne!(resized.seat, id);
 }

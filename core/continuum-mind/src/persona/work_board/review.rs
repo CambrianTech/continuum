@@ -109,15 +109,26 @@ fn unavailable(room: &airc_lib::Room, why: String) -> PolicyRead {
 /// declares no review policy (the caller keeps its round fallback until every room's
 /// recipe declares one). An unreadable binding is `None` here too, never a guessed gate:
 /// this is the finish gate, unchanged by #5017 (credit no longer reads it as admission).
-pub(crate) async fn room_review(airc: &std::sync::Arc<Airc>, card_id: WorkCardId) -> Option<RoomReview> {
+pub(crate) async fn room_review(
+    airc: &std::sync::Arc<Airc>,
+    card_id: WorkCardId,
+) -> Option<RoomReview> {
     let (room, card) = super::horizon::card_in_subscribed_rooms(airc, card_id).await?;
     let PolicyRead::Declared(policy) = room_policy(airc, &room).await else {
         return None;
     };
     let board = airc.work_board_in(&room).await.ok()?;
     let state = match card.latest_submission() {
-        Some(latest) => derive(latest, board.submission_reviews_for(latest.submission_id), &policy, &minds()),
-        None => ReviewState::Awaiting { passes: 0, required: policy.required },
+        Some(latest) => derive(
+            latest,
+            board.submission_reviews_for(latest.submission_id),
+            &policy,
+            &minds(),
+        ),
+        None => ReviewState::Awaiting {
+            passes: 0,
+            required: policy.required,
+        },
     };
     Some(RoomReview { policy, state })
 }

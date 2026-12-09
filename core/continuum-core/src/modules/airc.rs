@@ -1,9 +1,8 @@
 //! ServiceModule adapter for Rust-native AIRC commands.
 
 use crate::airc::{
-    AircEventTransport, AircQueueClient,
-    CliAircQueueClient, DaemonAircEventTransport, InMemoryAircRealtimeStore,
-    StoreAircEventTransport, TokioAircCommandRunner,
+    AircEventTransport, AircQueueClient, CliAircQueueClient, DaemonAircEventTransport,
+    InMemoryAircRealtimeStore, StoreAircEventTransport, TokioAircCommandRunner,
 };
 // `default_socket_path_in` retained for back-compat callers; deprecated,
 // see `crate::airc::daemon_endpoint` module docs.
@@ -291,8 +290,11 @@ mod from_discovery_tests {
             peer_id: peer,
         };
 
-        let module = AircModule::from_discovery(&discovery, &crate::persona::self_peer::ScopeRegistry::default())
-            .expect("test: a fresh scope registry takes any peer");
+        let module = AircModule::from_discovery(
+            &discovery,
+            &crate::persona::self_peer::ScopeRegistry::default(),
+        )
+        .expect("test: a fresh scope registry takes any peer");
 
         assert_eq!(
             module.daemon_socket(),
@@ -337,8 +339,11 @@ mod from_discovery_tests {
             },
         };
 
-        let module = AircModule::from_discovery(&discovery, &crate::persona::self_peer::ScopeRegistry::default())
-            .expect("test: a fresh scope registry takes any peer");
+        let module = AircModule::from_discovery(
+            &discovery,
+            &crate::persona::self_peer::ScopeRegistry::default(),
+        )
+        .expect("test: a fresh scope registry takes any peer");
 
         assert_eq!(
             module.daemon_socket(),
@@ -369,8 +374,11 @@ mod from_discovery_tests {
             },
         };
 
-        let module = AircModule::from_discovery(&discovery, &crate::persona::self_peer::ScopeRegistry::default())
-            .expect("test: a fresh scope registry takes any peer");
+        let module = AircModule::from_discovery(
+            &discovery,
+            &crate::persona::self_peer::ScopeRegistry::default(),
+        )
+        .expect("test: a fresh scope registry takes any peer");
 
         assert_eq!(
             module.daemon_socket(),
@@ -391,8 +399,11 @@ mod from_discovery_tests {
             reason: DiscoveryFailure::AutoInstallDisabled,
         };
 
-        let module = AircModule::from_discovery(&discovery, &crate::persona::self_peer::ScopeRegistry::default())
-            .expect("test: a fresh scope registry takes any peer");
+        let module = AircModule::from_discovery(
+            &discovery,
+            &crate::persona::self_peer::ScopeRegistry::default(),
+        )
+        .expect("test: a fresh scope registry takes any peer");
 
         assert_eq!(module.daemon_socket(), None);
         assert_eq!(module.default_room(), None);
@@ -434,7 +445,10 @@ mod from_discovery_tests {
             ),
         ];
         for (discovery, expect_socket_some) in cases {
-            let module = AircModule::from_discovery(&discovery, &crate::persona::self_peer::ScopeRegistry::default())
+            let module = AircModule::from_discovery(
+                &discovery,
+                &crate::persona::self_peer::ScopeRegistry::default(),
+            )
             .expect("test: a fresh scope registry takes any peer");
             assert_eq!(
                 module.daemon_socket().is_some(),

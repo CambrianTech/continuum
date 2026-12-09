@@ -5,8 +5,8 @@
 
 use crate::Qos;
 use std::future::Future;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
 /// What a full stage does with a new input. Signals and reliable inputs are different types
@@ -37,7 +37,10 @@ pub trait Stage: Send + 'static {
     /// `inputs`, a buffer the worker keeps and swaps with the intake's (a double buffer: nothing is
     /// allocated per wake). The default handles them one by one; a stage that batches (one write
     /// for many tokens) overrides it.
-    fn handle_all(&mut self, inputs: &mut std::collections::VecDeque<Self::Input>) -> impl Future<Output = ()> + Send
+    fn handle_all(
+        &mut self,
+        inputs: &mut std::collections::VecDeque<Self::Input>,
+    ) -> impl Future<Output = ()> + Send
     where
         Self: Sized,
     {
@@ -96,7 +99,10 @@ struct Batch<T> {
 
 impl<T> Default for Batch<T> {
     fn default() -> Self {
-        Self { ready: Default::default(), retired: Vec::new() }
+        Self {
+            ready: Default::default(),
+            retired: Vec::new(),
+        }
     }
 }
 
@@ -122,14 +128,21 @@ pub struct StageInput<T> {
 impl<T> Clone for StageInput<T> {
     fn clone(&self) -> Self {
         self.inbox.producers.fetch_add(1, Ordering::Relaxed);
-        Self { inbox: Arc::clone(&self.inbox) }
+        Self {
+            inbox: Arc::clone(&self.inbox),
+        }
     }
 }
 
 impl<T> StageInput<T> {
     /// How many inputs wait in its intake now: a fact its scheduler reads, never a size it sets.
     pub fn waiting(&self) -> usize {
-        self.inbox.pending.lock().unwrap_or_else(|e| e.into_inner()).ready.len() // a poisoned slot still holds plain data: keep serving it
+        self.inbox
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ready
+            .len() // a poisoned slot still holds plain data: keep serving it
     }
 
     /// Put `item` in the pending slot and signal, without waiting. A `Reliable` stage whose slot is
@@ -237,7 +250,10 @@ impl<T> Inbox<T> {
 }
 
 /// Start a worker of `capacity` and give its producers and lifecycle owner distinct handles.
-pub fn spawn_stage<S: Stage>(mut stage: S, capacity: Capacity) -> (StageInput<S::Input>, StageWorker<S::Input>) {
+pub fn spawn_stage<S: Stage>(
+    mut stage: S,
+    capacity: Capacity,
+) -> (StageInput<S::Input>, StageWorker<S::Input>) {
     let inbox = Arc::new(Inbox {
         producers: AtomicUsize::new(1),
         pending: Mutex::new(Batch::default()),
@@ -247,7 +263,9 @@ pub fn spawn_stage<S: Stage>(mut stage: S, capacity: Capacity) -> (StageInput<S:
         stopped: AtomicBool::new(false),
         overflow: S::OVERFLOW,
     });
-    let input = StageInput { inbox: Arc::clone(&inbox) };
+    let input = StageInput {
+        inbox: Arc::clone(&inbox),
+    };
     let worker_inbox = Arc::clone(&inbox);
     let stops = StopsOnExit(Arc::clone(&inbox));
     let task = tokio::spawn(async move {
@@ -264,7 +282,8 @@ pub fn spawn_stage<S: Stage>(mut stage: S, capacity: Capacity) -> (StageInput<S:
             let closed = {
                 let mut pending = inbox.pending.lock().unwrap_or_else(|e| e.into_inner()); // a poisoned slot still holds plain data, as in push
                 std::mem::swap(&mut *pending, &mut next);
-                inbox.stopped.load(Ordering::Acquire) || inbox.producers.load(Ordering::Acquire) == 0
+                inbox.stopped.load(Ordering::Acquire)
+                    || inbox.producers.load(Ordering::Acquire) == 0
             };
             if !next.ready.is_empty() {
                 inbox.space.notify_waiters();
@@ -277,7 +296,13 @@ pub fn spawn_stage<S: Stage>(mut stage: S, capacity: Capacity) -> (StageInput<S:
             }
         }
     });
-    (input, StageWorker { inbox: worker_inbox, task })
+    (
+        input,
+        StageWorker {
+            inbox: worker_inbox,
+            task,
+        },
+    )
 }
 
 struct StopsOnExit<T>(Arc<Inbox<T>>);

@@ -23,7 +23,10 @@ use crate::sdk_codegen::Ctx;
 /// How the pull request's commits land on its base.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubMergeMethod.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubMergeMethod.ts"
+)]
 pub enum GithubMergeMethod {
     #[default]
     Squash,
@@ -42,7 +45,10 @@ impl GithubMergeMethod {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubPrMergeParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubPrMergeParams.ts"
+)]
 pub struct GithubPrMergeParams {
     /// `owner/name`; omit for your workspace's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -59,13 +65,19 @@ pub struct GithubPrMergeParams {
 
 impl GithubPrMergeParams {
     pub fn address(&self) -> PrAddress<'_> {
-        PrAddress { repo: self.repo.as_deref(), number: self.number }
+        PrAddress {
+            repo: self.repo.as_deref(),
+            number: self.number,
+        }
     }
 }
 
 /// The board card's passing review that let a linked pull request merge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubMergeReview.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubMergeReview.ts"
+)]
 pub struct GithubMergeReview {
     #[ts(type = "string")]
     pub card: Uuid,
@@ -74,7 +86,10 @@ pub struct GithubMergeReview {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubPrMergeResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubPrMergeResult.ts"
+)]
 pub struct GithubPrMergeResult {
     #[ts(type = "number")]
     pub number: u64,
@@ -88,18 +103,43 @@ pub struct GithubPrMergeResult {
 }
 
 /// What the caller's boards say about merging `pr` at its head.
-async fn linked_review(state: &CodeState, ctx: &Ctx, pr: &PrAtHead) -> Result<LinkedReview, MergeRefusal> {
+async fn linked_review(
+    state: &CodeState,
+    ctx: &Ctx,
+    pr: &PrAtHead,
+) -> Result<LinkedReview, MergeRefusal> {
     let number = pr.number;
-    let repo = pr.repo().ok_or_else(|| MergeRefusal::UnnamedRepository { number, url: pr.url.to_owned() })?;
-    let reader = state.card_boards.get().ok_or(MergeRefusal::BoardsUnread { number, unread: BoardsUnread::NotBound })?;
-    let boards = reader.boards(ctx).await.map_err(|unread| MergeRefusal::BoardsUnread { number, unread })?;
-    Ok(verdict_at_head(&linked_cards(&boards, &repo, number), &pr.head))
+    let repo = pr.repo().ok_or_else(|| MergeRefusal::UnnamedRepository {
+        number,
+        url: pr.url.to_owned(),
+    })?;
+    let reader = state.card_boards.get().ok_or(MergeRefusal::BoardsUnread {
+        number,
+        unread: BoardsUnread::NotBound,
+    })?;
+    let boards = reader
+        .boards(ctx)
+        .await
+        .map_err(|unread| MergeRefusal::BoardsUnread { number, unread })?;
+    Ok(verdict_at_head(
+        &linked_cards(&boards, &repo, number),
+        &pr.head,
+    ))
 }
 
 /// Merge `pr`, judged at its head, from `root`: `gh pr merge`, pinned to that head.
-async fn land(root: &Path, request: &GithubPrMergeParams, pr: &PrAtHead, method: GithubMergeMethod) -> Result<(), super::GhRunError> {
+async fn land(
+    root: &Path,
+    request: &GithubPrMergeParams,
+    pr: &PrAtHead,
+    method: GithubMergeMethod,
+) -> Result<(), super::GhRunError> {
     let mut args = request.address().gh_args(&["pr", "merge"]);
-    args.extend([method.flag().to_string(), "--match-head-commit".to_string(), pr.head.to_string()]);
+    args.extend([
+        method.flag().to_string(),
+        "--match-head-commit".to_string(),
+        pr.head.to_string(),
+    ]);
     run_gh_owned(root, &args, None).await.map(drop)
 }
 

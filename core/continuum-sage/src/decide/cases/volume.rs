@@ -50,18 +50,32 @@ impl UseCase for Placement {
     fn envelope(situation: &Situation, admissible: &mut Vec<Action>) -> Gate<Action> {
         let named = &situation.volumes[..situation.volumes.len().min(usize::from(Slot::MAX))];
         let room = |volume: &&Volume| volume.free_bytes >= situation.bytes;
-        let fastest = named.iter().filter(room).filter_map(|volume| volume.rate.value()).reduce(f64::max);
+        let fastest = named
+            .iter()
+            .filter(room)
+            .filter_map(|volume| volume.rate.value())
+            .reduce(f64::max);
         for (slot, volume) in named.iter().enumerate() {
-            let fast_enough = !situation.hot || matches!((volume.rate.value(), fastest), (Some(rate), Some(fastest)) if rate >= fastest) || volume.rate.value().is_none();
+            let fast_enough = !situation.hot
+                || matches!((volume.rate.value(), fastest), (Some(rate), Some(fastest)) if rate >= fastest)
+                || volume.rate.value().is_none();
             if room(&volume) && fast_enough {
                 admissible.push(Action::On(slot as Slot));
             }
         }
         if admissible.is_empty() {
             let Some(roomiest) = named.iter().map(|volume| volume.free_bytes).max() else {
-                return Gate::Defer(Deferred { condition: "a volume to place on", have: 0.0, need: 1.0 });
+                return Gate::Defer(Deferred {
+                    condition: "a volume to place on",
+                    have: 0.0,
+                    need: 1.0,
+                });
             };
-            return Gate::Defer(Deferred { condition: "free bytes on the roomiest volume", have: roomiest as f64, need: situation.bytes as f64 });
+            return Gate::Defer(Deferred {
+                condition: "free bytes on the roomiest volume",
+                have: roomiest as f64,
+                need: situation.bytes as f64,
+            });
         }
         Gate::Choose
     }
@@ -73,6 +87,10 @@ impl UseCase for Placement {
     }
 
     fn empty() -> Situation {
-        Situation { bytes: 0, hot: false, volumes: Vec::new() }
+        Situation {
+            bytes: 0,
+            hot: false,
+            volumes: Vec::new(),
+        }
     }
 }

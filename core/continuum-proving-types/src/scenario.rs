@@ -92,7 +92,12 @@ pub struct Override {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", content = "value", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "type",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum OverrideValue {
     Int(i64),
     Bool(bool),
@@ -101,7 +106,12 @@ pub enum OverrideValue {
 /// A metric the live health line, the 15-minute read and every run report alike
 /// (THE-PROVING-GROUND 5), plus the mechanisms the known-bad suite fails on (4a).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "metric", content = "of", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "metric",
+    content = "of",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum Metric {
     // per mind
     Acts,
@@ -169,7 +179,11 @@ pub enum ScenarioKind {
     Scenario {},
     /// A live incident: the prover must report `fails` as failing under the incident's policy, or
     /// it has either broken or shown the incident is no longer bad (10.4: a reviewer decides).
-    KnownBad { incident: Slug, policy: GitSha, fails: PassCriterion },
+    KnownBad {
+        incident: Slug,
+        policy: GitSha,
+        fails: PassCriterion,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,7 +236,10 @@ mod tests {
         ] {
             let mut v = known_bad();
             v["pass"][0]["criterion"] = picked.clone();
-            assert!(serde_json::from_value::<Scenario>(v).is_err(), "{picked} parsed");
+            assert!(
+                serde_json::from_value::<Scenario>(v).is_err(),
+                "{picked} parsed"
+            );
         }
     }
 
@@ -231,9 +248,18 @@ mod tests {
     #[test]
     fn nothing_rides_beside_a_metric_or_a_kind() {
         for (path, planted) in [
-            (&["pass", "0", "metric"][..], serde_json::json!({ "metric": "acts", "note": "the words" })),
-            (&["pass", "0", "metric"][..], serde_json::json!({ "metric": "acts", "of": "the words" })),
-            (&["kind"][..], serde_json::json!({ "kind": "scenario", "note": "the words" })),
+            (
+                &["pass", "0", "metric"][..],
+                serde_json::json!({ "metric": "acts", "note": "the words" }),
+            ),
+            (
+                &["pass", "0", "metric"][..],
+                serde_json::json!({ "metric": "acts", "of": "the words" }),
+            ),
+            (
+                &["kind"][..],
+                serde_json::json!({ "kind": "scenario", "note": "the words" }),
+            ),
         ] {
             let mut v = known_bad();
             let mut at = &mut v;
@@ -244,7 +270,10 @@ mod tests {
                 };
             }
             *at = planted.clone();
-            assert!(serde_json::from_value::<Scenario>(v).is_err(), "{planted} parsed");
+            assert!(
+                serde_json::from_value::<Scenario>(v).is_err(),
+                "{planted} parsed"
+            );
         }
     }
 }

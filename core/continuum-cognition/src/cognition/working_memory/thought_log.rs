@@ -36,14 +36,23 @@ pub enum ThoughtBody {
     /// Her whole thought in RAM; `saved` names its saved whole once the memory owner wrote it.
     Resident { text: String, saved: Option<String> },
     /// Shed from RAM to its saved whole, `chars` long: what her view prices it at without reading it.
-    Shed { handle: String, chars: std::num::NonZeroUsize },
+    Shed {
+        handle: String,
+        chars: std::num::NonZeroUsize,
+    },
 }
 
 impl ThoughtRecord {
     /// A thought as she produced it: resident whole, its summary level built now.
     pub fn new(occurrence: u64, text: String, at_ms: u64) -> Self {
-        let summary = continuum_context::levels::summarize(&text, continuum_context::levels::Shape::Output);
-        Self { occurrence, body: ThoughtBody::Resident { text, saved: None }, summary, at_ms }
+        let summary =
+            continuum_context::levels::summarize(&text, continuum_context::levels::Shape::Output);
+        Self {
+            occurrence,
+            body: ThoughtBody::Resident { text, saved: None },
+            summary,
+            at_ms,
+        }
     }
 
     /// The whole thought while it is in RAM.
@@ -95,7 +104,11 @@ pub struct UnreadableThought {
 
 impl std::fmt::Display for UnreadableThought {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "thought {} names neither its text nor a saved whole with its length", self.occurrence)
+        write!(
+            f,
+            "thought {} names neither its text nor a saved whole with its length",
+            self.occurrence
+        )
     }
 }
 
@@ -103,30 +116,60 @@ impl TryFrom<ThoughtWire> for ThoughtRecord {
     type Error = UnreadableThought;
 
     fn try_from(wire: ThoughtWire) -> Result<Self, Self::Error> {
-        let ThoughtWire { occurrence, text, summary, handle, stored_chars, at_ms } = wire;
-        let body = match (text, handle, stored_chars.and_then(std::num::NonZeroUsize::new)) {
+        let ThoughtWire {
+            occurrence,
+            text,
+            summary,
+            handle,
+            stored_chars,
+            at_ms,
+        } = wire;
+        let body = match (
+            text,
+            handle,
+            stored_chars.and_then(std::num::NonZeroUsize::new),
+        ) {
             (Some(text), saved, _) => ThoughtBody::Resident { text, saved },
             (None, Some(handle), Some(chars)) => ThoughtBody::Shed { handle, chars },
             (None, _, _) => return Err(UnreadableThought { occurrence }),
         };
-        Ok(Self { occurrence, body, summary, at_ms })
+        Ok(Self {
+            occurrence,
+            body,
+            summary,
+            at_ms,
+        })
     }
 }
 
 impl From<ThoughtRecord> for ThoughtWire {
     fn from(record: ThoughtRecord) -> Self {
-        let ThoughtRecord { occurrence, body, summary, at_ms } = record;
+        let ThoughtRecord {
+            occurrence,
+            body,
+            summary,
+            at_ms,
+        } = record;
         let (text, handle, stored_chars) = match body {
             ThoughtBody::Resident { text, saved } => (Some(text), saved, None),
             ThoughtBody::Shed { handle, chars } => (None, Some(handle), Some(chars.get())),
         };
-        Self { occurrence, text, summary, handle, stored_chars, at_ms }
+        Self {
+            occurrence,
+            text,
+            summary,
+            handle,
+            stored_chars,
+            at_ms,
+        }
     }
 }
 
 /// Her checkpointed thoughts: each that decodes, an unreadable one dropped with a probe naming it
 /// (nothing of it could be shown), never failing the checkpoint it rides in.
-pub(super) fn readable<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<ThoughtRecord>, D::Error> {
+pub(super) fn readable<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<ThoughtRecord>, D::Error> {
     let wires = <Vec<ThoughtWire> as serde::Deserialize>::deserialize(deserializer)?;
     Ok(wires
         .into_iter()
@@ -162,16 +205,27 @@ impl Resident for ThoughtRecord {
     }
 
     fn resident_bytes(&self) -> u64 {
-        [self.text(), self.summary.as_deref()].into_iter().flatten().map(|text| text.len() as u64).sum()
+        [self.text(), self.summary.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(|text| text.len() as u64)
+            .sum()
     }
 
     /// Only a saved, non-empty thought sheds: its whole must be reloadable at the length it had.
     fn shed_body(&mut self) {
-        let ThoughtBody::Resident { text, saved: Some(handle) } = &self.body else {
+        let ThoughtBody::Resident {
+            text,
+            saved: Some(handle),
+        } = &self.body
+        else {
             return;
         };
         if let Some(chars) = std::num::NonZeroUsize::new(text.chars().count()) {
-            self.body = ThoughtBody::Shed { handle: handle.clone(), chars };
+            self.body = ThoughtBody::Shed {
+                handle: handle.clone(),
+                chars,
+            };
         }
     }
 }
@@ -200,13 +254,25 @@ impl ThoughtLog {
     /// thought a start folded) whose whole is saved: it renders only inside her fold block, and its
     /// saved whole reopens it. A thought whose body is in RAM alone, and her work in hand (`kept`),
     /// stay. Returns the keys that left, for her view to forget. Nothing when the edge is not here.
-    pub fn drain_through(&mut self, key_of: impl Fn(u64) -> String, edge: &str, kept: &std::collections::HashSet<super::ThoughtOccurrence>) -> std::collections::HashSet<String> {
+    pub fn drain_through(
+        &mut self,
+        key_of: impl Fn(u64) -> String,
+        edge: &str,
+        kept: &std::collections::HashSet<super::ThoughtOccurrence>,
+    ) -> std::collections::HashSet<String> {
         let mut released = std::collections::HashSet::new();
-        let Some(edge) = self.records.iter().find(|record| key_of(record.occurrence) == edge).map(|record| record.occurrence) else {
+        let Some(edge) = self
+            .records
+            .iter()
+            .find(|record| key_of(record.occurrence) == edge)
+            .map(|record| record.occurrence)
+        else {
             return released;
         };
         self.records.retain(|record| {
-            let leaves = record.occurrence <= edge && record.saved_handle().is_some() && !kept.contains(&super::ThoughtOccurrence(record.occurrence));
+            let leaves = record.occurrence <= edge
+                && record.saved_handle().is_some()
+                && !kept.contains(&super::ThoughtOccurrence(record.occurrence));
             if leaves {
                 released.insert(key_of(record.occurrence));
             }
@@ -221,7 +287,10 @@ impl ThoughtLog {
     }
 
     pub fn get_mut(&mut self, occurrence: u64) -> Option<&mut ThoughtRecord> {
-        let index = self.records.binary_search_by_key(&occurrence, |record| record.occurrence).ok()?;
+        let index = self
+            .records
+            .binary_search_by_key(&occurrence, |record| record.occurrence)
+            .ok()?;
         self.records.get_mut(index)
     }
 
@@ -233,12 +302,19 @@ impl ThoughtLog {
     /// Her resident thoughts with no saved whole yet, other than her newest: what the memory owner
     /// saves before it can shed one (the newest is never shed, so it is never saved for that).
     pub fn unsaved(&self) -> Vec<(u64, String)> {
-        let newest = self.records.iter().rev().find(|record| record.text().is_some()).map(|record| record.occurrence);
+        let newest = self
+            .records
+            .iter()
+            .rev()
+            .find(|record| record.text().is_some())
+            .map(|record| record.occurrence);
         self.records
             .iter()
             .filter(|record| Some(record.occurrence) != newest)
             .filter_map(|record| match &record.body {
-                ThoughtBody::Resident { text, saved: None } => Some((record.occurrence, text.clone())),
+                ThoughtBody::Resident { text, saved: None } => {
+                    Some((record.occurrence, text.clone()))
+                }
                 ThoughtBody::Resident { saved: Some(_), .. } | ThoughtBody::Shed { .. } => None,
             })
             .collect()

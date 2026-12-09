@@ -39,10 +39,32 @@ pub struct SwallowedErrors;
 /// followed by `.unwrap_or*` at all, so a name here that is also a plain-value method elsewhere
 /// (`to_string`) is only ever the `Result` one at such a site.
 const RESULT_CALLS: &[&str] = &[
-    "ok", "parse", "read_to_string", "read_to_end", "read_dir", "read", "metadata", "symlink_metadata",
-    "canonicalize", "from_str", "from_slice", "from_reader", "from_value", "from_utf8", "to_string",
-    "to_string_pretty", "to_vec", "var", "duration_since", "elapsed", "modified", "output", "status",
-    "current_dir", "join", "decode",
+    "ok",
+    "parse",
+    "read_to_string",
+    "read_to_end",
+    "read_dir",
+    "read",
+    "metadata",
+    "symlink_metadata",
+    "canonicalize",
+    "from_str",
+    "from_slice",
+    "from_reader",
+    "from_value",
+    "from_utf8",
+    "to_string",
+    "to_string_pretty",
+    "to_vec",
+    "var",
+    "duration_since",
+    "elapsed",
+    "modified",
+    "output",
+    "status",
+    "current_dir",
+    "join",
+    "decode",
 ];
 
 /// The shape a site has, which is also its message.
@@ -75,11 +97,22 @@ pub fn swallows(src: &str) -> Vec<(usize, Swallow)> {
     for at in 0..code.len() {
         let found = if is_dot_call(code, at, "ok") && code.get(at + 4).is_some_and(|t| t.is(';')) {
             discarding_statement(code, at).then_some(Swallow::OkStatement)
-        } else if code[at].is_ident("let") && code.get(at + 1).is_some_and(|t| t.is_ident("_")) && is_assign(code, at + 2) {
+        } else if code[at].is_ident("let")
+            && code.get(at + 1).is_some_and(|t| t.is_ident("_"))
+            && is_assign(code, at + 2)
+        {
             let_underscore_call(code, at + 3).then_some(Swallow::LetUnderscore)
-        } else if code[at].is_ident("Err") && catch_all_pattern(code, at + 1) && !code.get(at.wrapping_sub(1)).is_some_and(|t| t.is_ident("let")) {
+        } else if code[at].is_ident("Err")
+            && catch_all_pattern(code, at + 1)
+            && !code
+                .get(at.wrapping_sub(1))
+                .is_some_and(|t| t.is_ident("let"))
+        {
             empty_arm(code, at + 4).then_some(Swallow::EmptyErrArm)
-        } else if code[at].is_ident("if") && code.get(at + 1).is_some_and(|t| t.is_ident("let")) && code.get(at + 2).is_some_and(|t| t.is_ident("Err")) {
+        } else if code[at].is_ident("if")
+            && code.get(at + 1).is_some_and(|t| t.is_ident("let"))
+            && code.get(at + 2).is_some_and(|t| t.is_ident("Err"))
+        {
             empty_if_let_body(code, at + 3).then_some(Swallow::EmptyIfLetErr)
         } else if code[at].is('.') {
             result_fallback(code, at).then_some(Swallow::ResultFallback)
@@ -107,8 +140,13 @@ fn is_assign(code: &[Token], at: usize) -> bool {
     if !t.is('=') {
         return false;
     }
-    let next_joins = code.get(at + 1).is_some_and(|n| (n.is('=') || n.is('>')) && n.line == t.line);
-    let prev_joins = at > 0 && ["=", "!", "<", ">"].iter().any(|c| code[at - 1].kind == Kind::Punct && code[at - 1].text == *c);
+    let next_joins = code
+        .get(at + 1)
+        .is_some_and(|n| (n.is('=') || n.is('>')) && n.line == t.line);
+    let prev_joins = at > 0
+        && ["=", "!", "<", ">"]
+            .iter()
+            .any(|c| code[at - 1].kind == Kind::Punct && code[at - 1].text == *c);
     !next_joins && !prev_joins
 }
 
@@ -147,7 +185,11 @@ fn let_underscore_call(code: &[Token], from: usize) -> bool {
         if t.is(';') {
             return at > from && (code[at - 1].is(')') || code[at - 1].is_ident("await"));
         }
-        at = if t.is('(') || t.is('[') || t.is('{') { matching_close(code, at) + 1 } else { at + 1 };
+        at = if t.is('(') || t.is('[') || t.is('{') {
+            matching_close(code, at) + 1
+        } else {
+            at + 1
+        };
     }
     false
 }
@@ -156,14 +198,24 @@ fn let_underscore_call(code: &[Token], from: usize) -> bool {
 /// A named variant (`Err(RecvError::Lagged(_)) => {}`) is a decision on a typed value, which is
 /// exactly the handling this rule asks for, so it is not a site.
 fn catch_all_pattern(code: &[Token], open: usize) -> bool {
-    let binding = code.get(open + 1).is_some_and(|t| t.kind == Kind::Ident && t.text.starts_with(|c: char| c == '_' || c.is_ascii_lowercase()));
-    code.get(open).is_some_and(|t| t.is('(')) && binding && code.get(open + 2).is_some_and(|t| t.is(')'))
+    let binding = code.get(open + 1).is_some_and(|t| {
+        t.kind == Kind::Ident
+            && t.text
+                .starts_with(|c: char| c == '_' || c.is_ascii_lowercase())
+    });
+    code.get(open).is_some_and(|t| t.is('('))
+        && binding
+        && code.get(open + 2).is_some_and(|t| t.is(')'))
 }
 
 /// Whether the tokens at `at` are `=> {}` or `=> ()`.
 fn empty_arm(code: &[Token], at: usize) -> bool {
-    let arrow = code.get(at).is_some_and(|t| t.is('=')) && code.get(at + 1).is_some_and(|t| t.is('>'));
-    let empty = |open: char, close: char| code.get(at + 2).is_some_and(|t| t.is(open)) && code.get(at + 3).is_some_and(|t| t.is(close));
+    let arrow =
+        code.get(at).is_some_and(|t| t.is('=')) && code.get(at + 1).is_some_and(|t| t.is('>'));
+    let empty = |open: char, close: char| {
+        code.get(at + 2).is_some_and(|t| t.is(open))
+            && code.get(at + 3).is_some_and(|t| t.is(close))
+    };
     arrow && (empty('{', '}') || empty('(', ')'))
 }
 
@@ -182,14 +234,20 @@ fn empty_if_let_body(code: &[Token], pattern: usize) -> bool {
         if t.is('{') {
             return code.get(at + 1).is_some_and(|n| n.is('}'));
         }
-        at = if t.is('(') || t.is('[') { matching_close(code, at) + 1 } else { at + 1 };
+        at = if t.is('(') || t.is('[') {
+            matching_close(code, at) + 1
+        } else {
+            at + 1
+        };
     }
     false
 }
 
 /// Whether the `.` at `dot` starts a fallback that hides a failed `Result`.
 fn result_fallback(code: &[Token], dot: usize) -> bool {
-    let Some(method) = code.get(dot + 1) else { return false };
+    let Some(method) = code.get(dot + 1) else {
+        return false;
+    };
     if !code.get(dot + 2).is_some_and(|t| t.is('(')) {
         return false;
     }
@@ -215,7 +273,9 @@ fn literal_argument(code: &[Token], open: usize) -> bool {
     if code.get(at).is_some_and(|t| t.is('-')) {
         at += 1;
     }
-    let literal = code.get(at).is_some_and(|t| t.kind == Kind::Literal || t.is_ident("true") || t.is_ident("false"));
+    let literal = code
+        .get(at)
+        .is_some_and(|t| t.kind == Kind::Literal || t.is_ident("true") || t.is_ident("false"));
     literal && code.get(at + 1).is_some_and(|t| t.is(')'))
 }
 
@@ -225,13 +285,19 @@ fn receiver_returns_result(code: &[Token], close: usize) -> bool {
     if !code[close].is(')') {
         return false;
     }
-    let Some(open) = matching_open(code, close) else { return false };
+    let Some(open) = matching_open(code, close) else {
+        return false;
+    };
     let mut name = open.wrapping_sub(1);
     if code.get(name).is_some_and(|t| t.is('>')) {
-        let Some(generic) = matching_open(code, name) else { return false };
+        let Some(generic) = matching_open(code, name) else {
+            return false;
+        };
         name = generic.wrapping_sub(3); // `::` is two tokens before the `<`
     }
-    code.get(name).is_some_and(|t| t.kind == Kind::Ident && (RESULT_CALLS.contains(&t.text) || t.text.starts_with("try_")))
+    code.get(name).is_some_and(|t| {
+        t.kind == Kind::Ident && (RESULT_CALLS.contains(&t.text) || t.text.starts_with("try_"))
+    })
 }
 
 impl SourceRule for SwallowedErrors {
@@ -247,7 +313,11 @@ impl SourceRule for SwallowedErrors {
                 rule: "swallowed_errors",
                 file: file.repo.clone(),
                 line,
-                source: format!("{}: {}", shape.what(), lines.get(line - 1).map_or("", |l| l.trim())), // map_or: a token's line is always inside its file
+                source: format!(
+                    "{}: {}",
+                    shape.what(),
+                    lines.get(line - 1).map_or("", |l| l.trim())
+                ), // map_or: a token's line is always inside its file
             })
             .collect()
     }
@@ -290,19 +360,58 @@ mod tests {
     // offender is a site), across lines and through comments, which are never an exemption.
     #[test]
     fn every_swallow_shape_is_a_site_and_a_comment_excuses_none() {
-        assert_eq!(shapes("fn f() { tx.send(x).ok(); }"), [Swallow::OkStatement]);
-        assert_eq!(shapes("fn f() { std::fs::remove_file(p)\n    .ok(); // best effort\n}"), [Swallow::OkStatement]);
-        assert_eq!(shapes("fn f() { let _ = tx.send(x); }"), [Swallow::LetUnderscore]);
-        assert_eq!(shapes("fn f() { let _ = writeln!(out, \"x\"); }"), [Swallow::LetUnderscore]);
-        assert_eq!(shapes("async fn f() { let _ = h.await; }"), [Swallow::LetUnderscore]);
-        assert_eq!(shapes("match r { Ok(v) => v, Err(_) => {} }"), [Swallow::EmptyErrArm]);
-        assert_eq!(shapes("match r { Ok(v) => v, Err(e) => (), }"), [Swallow::EmptyErrArm]);
-        assert_eq!(shapes("fn f() { if let Err(_) = save(x) {} }"), [Swallow::EmptyIfLetErr]);
-        assert_eq!(shapes("let n = s.parse::<u32>().unwrap_or(0);"), [Swallow::ResultFallback]);
-        assert_eq!(shapes("let t = fs::read_to_string(p).unwrap_or_default();"), [Swallow::ResultFallback]);
-        assert_eq!(shapes("let v = r.ok().unwrap_or(false);"), [Swallow::ResultFallback]);
-        assert_eq!(shapes("let v = r.try_into().unwrap_or(-1);"), [Swallow::ResultFallback]);
-        assert_eq!(shapes("let v = load().unwrap_or_else(|_| Vec::new());"), [Swallow::ResultFallback]);
+        assert_eq!(
+            shapes("fn f() { tx.send(x).ok(); }"),
+            [Swallow::OkStatement]
+        );
+        assert_eq!(
+            shapes("fn f() { std::fs::remove_file(p)\n    .ok(); // best effort\n}"),
+            [Swallow::OkStatement]
+        );
+        assert_eq!(
+            shapes("fn f() { let _ = tx.send(x); }"),
+            [Swallow::LetUnderscore]
+        );
+        assert_eq!(
+            shapes("fn f() { let _ = writeln!(out, \"x\"); }"),
+            [Swallow::LetUnderscore]
+        );
+        assert_eq!(
+            shapes("async fn f() { let _ = h.await; }"),
+            [Swallow::LetUnderscore]
+        );
+        assert_eq!(
+            shapes("match r { Ok(v) => v, Err(_) => {} }"),
+            [Swallow::EmptyErrArm]
+        );
+        assert_eq!(
+            shapes("match r { Ok(v) => v, Err(e) => (), }"),
+            [Swallow::EmptyErrArm]
+        );
+        assert_eq!(
+            shapes("fn f() { if let Err(_) = save(x) {} }"),
+            [Swallow::EmptyIfLetErr]
+        );
+        assert_eq!(
+            shapes("let n = s.parse::<u32>().unwrap_or(0);"),
+            [Swallow::ResultFallback]
+        );
+        assert_eq!(
+            shapes("let t = fs::read_to_string(p).unwrap_or_default();"),
+            [Swallow::ResultFallback]
+        );
+        assert_eq!(
+            shapes("let v = r.ok().unwrap_or(false);"),
+            [Swallow::ResultFallback]
+        );
+        assert_eq!(
+            shapes("let v = r.try_into().unwrap_or(-1);"),
+            [Swallow::ResultFallback]
+        );
+        assert_eq!(
+            shapes("let v = load().unwrap_or_else(|_| Vec::new());"),
+            [Swallow::ResultFallback]
+        );
     }
 
     // what this catches: the predicate flagging what handles or keeps a value, which would make
@@ -311,17 +420,44 @@ mod tests {
     fn handled_bound_and_option_fallbacks_are_not_sites() {
         assert!(shapes("let x = r.ok();").is_empty(), "bound");
         assert!(shapes("fn f() { self.v = r.ok(); }").is_empty(), "assigned");
-        assert!(shapes("fn f() -> Option<u8> { return r.ok(); }").is_empty(), "returned");
-        assert!(shapes("fn f() -> Option<u8> { r.ok() }").is_empty(), "the block's value");
-        assert!(shapes("let _guard = lock.lock();").is_empty(), "a named guard is kept alive");
+        assert!(
+            shapes("fn f() -> Option<u8> { return r.ok(); }").is_empty(),
+            "returned"
+        );
+        assert!(
+            shapes("fn f() -> Option<u8> { r.ok() }").is_empty(),
+            "the block's value"
+        );
+        assert!(
+            shapes("let _guard = lock.lock();").is_empty(),
+            "a named guard is kept alive"
+        );
         assert!(shapes("let _ = value;").is_empty(), "not a call");
         assert!(shapes("let _ = run()?;").is_empty(), "propagated");
-        assert!(shapes("match r { Err(e) => return Err(e.into()), Ok(v) => v }").is_empty(), "handled");
-        assert!(shapes("if let Err(e) = save(x) { report(e); }").is_empty(), "handled");
-        assert!(shapes("match r { Err(RecvError::Lagged(_)) => {} Ok(v) => v }").is_empty(), "a typed variant decided on");
-        assert!(shapes("let n = map.get(k).copied().unwrap_or(0);").is_empty(), "an Option's absence");
-        assert!(shapes("let n = s.parse::<u32>().unwrap_or(limit);").is_empty(), "not a literal");
-        assert!(shapes("let v = opt.unwrap_or_else(|| 3);").is_empty(), "Option's closure");
+        assert!(
+            shapes("match r { Err(e) => return Err(e.into()), Ok(v) => v }").is_empty(),
+            "handled"
+        );
+        assert!(
+            shapes("if let Err(e) = save(x) { report(e); }").is_empty(),
+            "handled"
+        );
+        assert!(
+            shapes("match r { Err(RecvError::Lagged(_)) => {} Ok(v) => v }").is_empty(),
+            "a typed variant decided on"
+        );
+        assert!(
+            shapes("let n = map.get(k).copied().unwrap_or(0);").is_empty(),
+            "an Option's absence"
+        );
+        assert!(
+            shapes("let n = s.parse::<u32>().unwrap_or(limit);").is_empty(),
+            "not a literal"
+        );
+        assert!(
+            shapes("let v = opt.unwrap_or_else(|| 3);").is_empty(),
+            "Option's closure"
+        );
         assert!(shapes("let s = \"x.ok();\";").is_empty(), "inside a string");
     }
 }

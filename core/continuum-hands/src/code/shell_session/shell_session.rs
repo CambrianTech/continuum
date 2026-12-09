@@ -144,7 +144,11 @@ impl ShellSession {
         // Auto-GC: move completed executions to history before starting new one
         self.gc();
 
-        let target = match self.env.get("CARGO_TARGET_DIR").filter(|value| !value.is_empty()) {
+        let target = match self
+            .env
+            .get("CARGO_TARGET_DIR")
+            .filter(|value| !value.is_empty())
+        {
             Some(target) => crate::paths::cargo::resolve_target(Path::new(target), &self.cwd),
             None => crate::paths::cargo::target_dir(&self.cwd)?,
         };
@@ -190,48 +194,80 @@ impl ShellSession {
 
         // This task can outlive the command. Release must reach the existing
         // shell kill path before waiting for the task's process/output lifetime.
-        let admission = crate::identity::hands_gate::current().map(|lease| Arc::new(lease.process_custody()));
+        let admission =
+            crate::identity::hands_gate::current().map(|lease| Arc::new(lease.process_custody()));
         rt_handle.spawn(async move {
-            let result = crate::identity::hands_gate::admitted(admission, crate::identity::hands_gate::scoped_admitted(async {
-            let cargo_grant = match crate::system_resources::disk_reporters::admit_cargo_target(&target, &cwd, confinement.as_ref()).await {
-                Ok(grant) => grant,
-                Err(error) => {
-                    if let Ok(mut state) = state.lock() {
-                        state.status = ShellExecutionStatus::Failed;
-                        state.stderr_lines.push(format!("Cargo cache ownership: {error}"));
-                        state.finished_at = Some(continuum_base::time::EpochMs::now().millis());
-                        state.process_ended = true; // admission refused before any child existed
-                        state.output_notify.notify_one();
-                    }
-                    return;
-                }
-            };
-            let Some(admission) = crate::identity::hands_gate::current() else {
-                if let Ok(mut state) = state.lock() {
-                    state.status = ShellExecutionStatus::Failed;
-                    state.stderr_lines.push("Shell has no process custody admission".into());
-                    state.process_ended = true;
-                    state.finished_at = Some(continuum_base::time::EpochMs::now().millis());
-                    state.output_notify.notify_one();
-                }
-                return;
-            };
-            let mut custody = ShellCargoCustody { state: state.clone(), admission, kept: cargo_grant.kept(), completed: false };
-            // A resident's identity and credential, read for THIS command: the credential is
-            // never held in the session between commands.
-            let identity = actor.as_ref().map(resident_env).unwrap_or_default(); // unwrap_or_default: the operator's command carries no resident identity
-            run_shell_command(
-                state.clone(),
-                &cmd_str, &cwd, &env, timeout_ms,
-                ChildSpec { confinement: confinement.as_ref(), who: &who, cargo_grant: cargo_grant.grant(), identity: &identity },
+            let result = crate::identity::hands_gate::admitted(
+                admission,
+                crate::identity::hands_gate::scoped_admitted(async {
+                    let cargo_grant =
+                        match crate::system_resources::disk_reporters::admit_cargo_target(
+                            &target,
+                            &cwd,
+                            confinement.as_ref(),
+                        )
+                        .await
+                        {
+                            Ok(grant) => grant,
+                            Err(error) => {
+                                if let Ok(mut state) = state.lock() {
+                                    state.status = ShellExecutionStatus::Failed;
+                                    state
+                                        .stderr_lines
+                                        .push(format!("Cargo cache ownership: {error}"));
+                                    state.finished_at =
+                                        Some(continuum_base::time::EpochMs::now().millis());
+                                    state.process_ended = true; // admission refused before any child existed
+                                    state.output_notify.notify_one();
+                                }
+                                return;
+                            }
+                        };
+                    let Some(admission) = crate::identity::hands_gate::current() else {
+                        if let Ok(mut state) = state.lock() {
+                            state.status = ShellExecutionStatus::Failed;
+                            state
+                                .stderr_lines
+                                .push("Shell has no process custody admission".into());
+                            state.process_ended = true;
+                            state.finished_at = Some(continuum_base::time::EpochMs::now().millis());
+                            state.output_notify.notify_one();
+                        }
+                        return;
+                    };
+                    let mut custody = ShellCargoCustody {
+                        state: state.clone(),
+                        admission,
+                        kept: cargo_grant.kept(),
+                        completed: false,
+                    };
+                    // A resident's identity and credential, read for THIS command: the credential is
+                    // never held in the session between commands.
+                    let identity = actor.as_ref().map(resident_env).unwrap_or_default(); // unwrap_or_default: the operator's command carries no resident identity
+                    run_shell_command(
+                        state.clone(),
+                        &cmd_str,
+                        &cwd,
+                        &env,
+                        timeout_ms,
+                        ChildSpec {
+                            confinement: confinement.as_ref(),
+                            who: &who,
+                            cargo_grant: cargo_grant.grant(),
+                            identity: &identity,
+                        },
+                    )
+                    .await;
+                    custody.completed = true;
+                }),
             )
             .await;
-            custody.completed = true;
-            })).await;
             if let Err(error) = result {
                 if let Ok(mut state) = state.lock() {
                     state.status = ShellExecutionStatus::Failed;
-                    state.stderr_lines.push(format!("Shell process admission: {error}"));
+                    state
+                        .stderr_lines
+                        .push(format!("Shell process admission: {error}"));
                     state.finished_at = Some(continuum_base::time::EpochMs::now().millis());
                     state.process_ended = true;
                     state.output_notify.notify_one();
@@ -309,7 +345,8 @@ impl ShellSession {
     /// This lets cross-workspace lookup report eviction rather than an unknown ID.
     pub fn execution_ids(&self) -> impl Iterator<Item = &str> {
         self.executions.keys().map(String::as_str).chain(
-            self.history.iter()
+            self.history
+                .iter()
                 .filter(|entry| !self.executions.contains_key(&entry.execution_id))
                 .map(|entry| entry.execution_id.as_str()),
         )
@@ -317,11 +354,18 @@ impl ShellSession {
 
     /// Resolve a full execution ID or unique hex prefix in this session only.
     /// Used to await completion without holding the DashMap lock.
-    pub fn get_execution_state(&self, execution_id: &str) -> Result<Arc<Mutex<ExecutionState>>, String> {
+    pub fn get_execution_state(
+        &self,
+        execution_id: &str,
+    ) -> Result<Arc<Mutex<ExecutionState>>, String> {
         if let Some(state) = self.executions.get(execution_id) {
             return Ok(state.clone());
         }
-        if self.history.iter().any(|entry| entry.execution_id == execution_id) {
+        if self
+            .history
+            .iter()
+            .any(|entry| entry.execution_id == execution_id)
+        {
             return Err(format!("Output for completed shell execution '{execution_id}' was evicted by the session retention limit; exit/timing metadata remains in shell history"));
         }
         let candidates = self
@@ -331,7 +375,9 @@ impl ShellSession {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|corrupt| corrupt.to_string())?;
         let id = execution_in(execution_id, candidates).map_err(|refused| refused.to_string())?;
-        self.executions.get(&id.key()).cloned()
+        self.executions
+            .get(&id.key())
+            .cloned()
             .ok_or_else(|| format!("No execution '{execution_id}' in this shell session"))
     }
 
@@ -390,7 +436,8 @@ impl ShellSession {
             "code",
             "shell",
             "Killed execution {}: {}",
-            ExecutionId::parse_stored(execution_id).map_or_else(|_| execution_id.to_owned(), ExecutionId::shown), // map_or_else: a key that is not an id is logged as given
+            ExecutionId::parse_stored(execution_id)
+                .map_or_else(|_| execution_id.to_owned(), ExecutionId::shown), // map_or_else: a key that is not an id is logged as given
             state.command
         );
         Ok(())
@@ -408,19 +455,31 @@ impl ShellSession {
     }
 
     pub(super) fn retain_completed(&mut self, max_entries: usize, max_output_bytes: usize) {
-        let indexed: std::collections::HashSet<&str> = self.history.iter()
-            .map(|entry| entry.execution_id.as_str()).collect();
-        let completed: Vec<ShellHistoryEntry> = self.executions.iter()
+        let indexed: std::collections::HashSet<&str> = self
+            .history
+            .iter()
+            .map(|entry| entry.execution_id.as_str())
+            .collect();
+        let completed: Vec<ShellHistoryEntry> = self
+            .executions
+            .iter()
             .filter_map(|(id, state)| {
-                if indexed.contains(id.as_str()) { return None; }
+                if indexed.contains(id.as_str()) {
+                    return None;
+                }
                 let state = state.lock().ok()?;
-                if state.status == ShellExecutionStatus::Running { return None; }
+                if state.status == ShellExecutionStatus::Running {
+                    return None;
+                }
                 Some(ShellHistoryEntry {
-                    execution_id: state.id.clone(), command: state.command.clone(),
-                    exit_code: state.exit_code, started_at: state.started_at,
+                    execution_id: state.id.clone(),
+                    command: state.command.clone(),
+                    exit_code: state.exit_code,
+                    started_at: state.started_at,
                     finished_at: state.finished_at,
                 })
-            }).collect();
+            })
+            .collect();
         // HashMap order must not choose which completed receipt is oldest.
         self.history.extend(completed);
         self.history.sort_by(|a, b| {
@@ -438,13 +497,24 @@ impl ShellSession {
         let mut retained_bytes = 0usize;
         let mut exhausted = false;
         for entry in self.history.iter().rev() {
-            let Some(state) = self.executions.get(&entry.execution_id) else { continue; };
-            let Ok(state) = state.lock() else { continue; };
-            if state.status == ShellExecutionStatus::Running { continue; }
-            let bytes = state.stdout_lines.iter().chain(&state.stderr_lines)
+            let Some(state) = self.executions.get(&entry.execution_id) else {
+                continue;
+            };
+            let Ok(state) = state.lock() else {
+                continue;
+            };
+            if state.status == ShellExecutionStatus::Running {
+                continue;
+            }
+            let bytes = state
+                .stdout_lines
+                .iter()
+                .chain(&state.stderr_lines)
                 .fold(0usize, |sum, line| sum.saturating_add(line.capacity()))
-                .saturating_add((state.stdout_lines.capacity() + state.stderr_lines.capacity())
-                    .saturating_mul(std::mem::size_of::<String>()));
+                .saturating_add(
+                    (state.stdout_lines.capacity() + state.stderr_lines.capacity())
+                        .saturating_mul(std::mem::size_of::<String>()),
+                );
             drop(state);
             if exhausted || bytes > max_output_bytes.saturating_sub(retained_bytes) {
                 exhausted = true;

@@ -105,7 +105,9 @@ impl ServingDaemonModule {
                 (model.id.clone(), built.unwrap_or_else(|why| { continuum_base::probe!(target: "continuum_core::modules::serving_daemon", class = "serving.moe.geometry_unreadable", model = model.id.as_str(), why = %why, "MoE geometry unreadable: served dense, no expert placement"); None })) // unwrap_or_else: probed here; dense is the one placement that needs no geometry
             });
         }
-        let (_, Some(ctx)) = guard.as_mut()? else { return None };
+        let (_, Some(ctx)) = guard.as_mut()? else {
+            return None;
+        };
         let outcome = ctx
             .pager
             .tick_layer_placement(budget, ctx.n_experts_per_layer, ctx.n_layers);

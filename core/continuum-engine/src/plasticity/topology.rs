@@ -340,5 +340,4 @@ mod tests {
         let result = load_topology(Path::new("/nonexistent/path/topology.json"));
         assert!(result.is_err());
     }
-
 }

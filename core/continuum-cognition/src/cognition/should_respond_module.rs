@@ -121,9 +121,9 @@ impl ServiceModule for ShouldRespondModule {
 mod tests {
     use super::*;
     use crate::ai::heuristic_adapter::HeuristicInferenceAdapter;
-    use crate::cognition::persona_workspace::PersonaBrainConfig;
     use crate::cognition::admission_state::AdmissionState;
     use crate::cognition::engram::{ChatMessageRef, Engram, EngramKind, EngramOrigin, TrustState};
+    use crate::cognition::persona_workspace::PersonaBrainConfig;
     use crate::cognition::recall_metadata::{RecallMetadata, RecallMetadataRegistry};
     use crate::runtime::service_module::CommandResult;
 

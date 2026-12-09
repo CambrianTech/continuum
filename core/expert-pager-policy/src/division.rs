@@ -26,8 +26,8 @@ pub struct ResidentTier {
 #[derive(Debug, Clone, Copy)]
 pub struct HardwareBudget {
     pub vram_total_bytes: u64,
-    pub kv_bytes: u64,               // KV cache reservation
-    pub compute_reserve_bytes: u64,  // graph scratch + activations headroom
+    pub kv_bytes: u64,              // KV cache reservation
+    pub compute_reserve_bytes: u64, // graph scratch + activations headroom
 }
 
 impl HardwareBudget {
@@ -44,8 +44,8 @@ impl HardwareBudget {
 /// The per-model MoE shape that turns a cache size into a fetch cost.
 #[derive(Debug, Clone, Copy)]
 pub struct MoeShape {
-    pub expert_bytes: u64,       // one expert record (all matrices packed), e.g. 8_093_696 for K3
-    pub experts_per_token: u64,  // routed activations per decode token (≈ top_k * n_moe_layers)
+    pub expert_bytes: u64, // one expert record (all matrices packed), e.g. 8_093_696 for K3
+    pub experts_per_token: u64, // routed activations per decode token (≈ top_k * n_moe_layers)
 }
 
 /// Coverage(cache_slots) = fraction of a token's experts already resident, as a piecewise-linear
@@ -94,7 +94,11 @@ impl CoverageModel {
         for &cur in &self.points[1..] {
             if slots < cur.0 {
                 let span = (cur.0 - prev.0) as f64;
-                let t = if span > 0.0 { (slots - prev.0) as f64 / span } else { 0.0 };
+                let t = if span > 0.0 {
+                    (slots - prev.0) as f64 / span
+                } else {
+                    0.0
+                };
                 return prev.1 + t * (cur.1 - prev.1);
             }
             prev = cur;
@@ -106,9 +110,9 @@ impl CoverageModel {
 /// A candidate way to divide the card.
 #[derive(Debug, Clone)]
 pub struct DivisionConfig {
-    pub tier_idx: usize,            // index into the tier catalog
-    pub device_budget_bytes: u64,  // expert cache budget this tier frees
-    pub cache_slots: u64,          // device_budget_bytes / expert_bytes
+    pub tier_idx: usize,          // index into the tier catalog
+    pub device_budget_bytes: u64, // expert cache budget this tier frees
+    pub cache_slots: u64,         // device_budget_bytes / expert_bytes
 }
 
 /// Predicted decode tok/s for a division, computed OFFLINE (no serve). This is the warm-start prior.
@@ -129,7 +133,11 @@ pub fn predict_tok_s(
     let coverage = model.coverage(cfg.cache_slots);
     let h2d_bytes = (1.0 - coverage) * shape.experts_per_token as f64 * shape.expert_bytes as f64;
     let t_token = (h2d_bytes / pcie_h2d_bps.max(1.0)) + compute_floor_s.max(0.0);
-    if t_token > 0.0 { 1.0 / t_token } else { 0.0 }
+    if t_token > 0.0 {
+        1.0 / t_token
+    } else {
+        0.0
+    }
 }
 
 /// Enumerate the feasible divisions over a tier catalog: each tier that fits VRAM yields one config
@@ -146,7 +154,11 @@ pub fn feasible_divisions(
         if budget == 0 || slots == 0 {
             continue; // this tier leaves no room for a cache — not a useful division
         }
-        out.push(DivisionConfig { tier_idx: i, device_budget_bytes: budget, cache_slots: slots });
+        out.push(DivisionConfig {
+            tier_idx: i,
+            device_budget_bytes: budget,
+            cache_slots: slots,
+        });
     }
     out
 }
@@ -161,7 +173,7 @@ const REWARD_ALPHA: f64 = 0.4;
 #[derive(Debug, Clone)]
 pub struct DivisionBandit {
     configs: Vec<DivisionConfig>,
-    value: Vec<f64>,     // current tok/s estimate per arm (prior, then EMA of measured)
+    value: Vec<f64>, // current tok/s estimate per arm (prior, then EMA of measured)
     measured: Vec<bool>, // has this arm been served at least once?
 }
 
@@ -180,7 +192,11 @@ impl DivisionBandit {
             .map(|c| predict_tok_s(c, model, shape, pcie_h2d_bps, compute_floor_s))
             .collect();
         let measured = vec![false; configs.len()];
-        Self { configs, value, measured }
+        Self {
+            configs,
+            value,
+            measured,
+        }
     }
 
     /// The division to serve now: argmax current value (predicted-or-measured). Ties → lowest index.
@@ -198,7 +214,8 @@ impl DivisionBandit {
     pub fn observe(&mut self, tier_idx: usize, measured_tok_s: f64) {
         if let Some(pos) = self.configs.iter().position(|c| c.tier_idx == tier_idx) {
             if self.measured[pos] {
-                self.value[pos] = (1.0 - REWARD_ALPHA) * self.value[pos] + REWARD_ALPHA * measured_tok_s;
+                self.value[pos] =
+                    (1.0 - REWARD_ALPHA) * self.value[pos] + REWARD_ALPHA * measured_tok_s;
             } else {
                 self.value[pos] = measured_tok_s; // prior → truth on first real serve
                 self.measured[pos] = true;
@@ -207,10 +224,17 @@ impl DivisionBandit {
     }
 
     pub fn predicted_value(&self, tier_idx: usize) -> Option<f64> {
-        self.configs.iter().position(|c| c.tier_idx == tier_idx).map(|p| self.value[p])
+        self.configs
+            .iter()
+            .position(|c| c.tier_idx == tier_idx)
+            .map(|p| self.value[p])
     }
-    pub fn len(&self) -> usize { self.configs.len() }
-    pub fn is_empty(&self) -> bool { self.configs.is_empty() }
+    pub fn len(&self) -> usize {
+        self.configs.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.configs.is_empty()
+    }
 }
 
 #[cfg(test)]
@@ -218,7 +242,10 @@ mod tests {
     use super::*;
 
     fn k3_shape() -> MoeShape {
-        MoeShape { expert_bytes: 8_093_696, experts_per_token: 1472 }
+        MoeShape {
+            expert_bytes: 8_093_696,
+            experts_per_token: 1472,
+        }
     }
 
     /// what this catches: the coverage model interpolates between measured points, saturates past the
@@ -251,11 +278,22 @@ mod tests {
         let model = CoverageModel::k3_measured();
         let shape = k3_shape();
         let (bps, floor) = (25.0e9, 0.010); // ~25 GB/s H2D, 10 ms compute floor
-        let small = DivisionConfig { tier_idx: 0, device_budget_bytes: 500 * shape.expert_bytes, cache_slots: 500 };
-        let big   = DivisionConfig { tier_idx: 1, device_budget_bytes: 2000 * shape.expert_bytes, cache_slots: 2000 };
+        let small = DivisionConfig {
+            tier_idx: 0,
+            device_budget_bytes: 500 * shape.expert_bytes,
+            cache_slots: 500,
+        };
+        let big = DivisionConfig {
+            tier_idx: 1,
+            device_budget_bytes: 2000 * shape.expert_bytes,
+            cache_slots: 2000,
+        };
         let t_small = predict_tok_s(&small, &model, &shape, bps, floor);
-        let t_big   = predict_tok_s(&big, &model, &shape, bps, floor);
-        assert!(t_big > t_small, "more cache must predict faster: {t_big} !> {t_small}");
+        let t_big = predict_tok_s(&big, &model, &shape, bps, floor);
+        assert!(
+            t_big > t_small,
+            "more cache must predict faster: {t_big} !> {t_small}"
+        );
     }
 
     /// what this catches: a tier whose resident overflows VRAM is dropped (no negative/huge budget),
@@ -269,9 +307,18 @@ mod tests {
         };
         let shape = k3_shape();
         let tiers = vec![
-            ResidentTier { label: "q6_K".into(), resident_bytes: 33 * 1024 * 1024 * 1024 }, // overflows 32GB
-            ResidentTier { label: "q4_K".into(), resident_bytes: 25 * 1024 * 1024 * 1024 }, // fits
-            ResidentTier { label: "q3_K".into(), resident_bytes: 16 * 1024 * 1024 * 1024 }, // fits, more cache
+            ResidentTier {
+                label: "q6_K".into(),
+                resident_bytes: 33 * 1024 * 1024 * 1024,
+            }, // overflows 32GB
+            ResidentTier {
+                label: "q4_K".into(),
+                resident_bytes: 25 * 1024 * 1024 * 1024,
+            }, // fits
+            ResidentTier {
+                label: "q3_K".into(),
+                resident_bytes: 16 * 1024 * 1024 * 1024,
+            }, // fits, more cache
         ];
         let divs = feasible_divisions(&tiers, &hw, &shape);
         assert_eq!(divs.len(), 2, "q6_K overflows and must be dropped");
@@ -294,8 +341,14 @@ mod tests {
         let shape = k3_shape();
         let model = CoverageModel::k3_measured();
         let tiers = vec![
-            ResidentTier { label: "q4_K".into(), resident_bytes: 25 * 1024 * 1024 * 1024 },
-            ResidentTier { label: "q3_K".into(), resident_bytes: 16 * 1024 * 1024 * 1024 },
+            ResidentTier {
+                label: "q4_K".into(),
+                resident_bytes: 25 * 1024 * 1024 * 1024,
+            },
+            ResidentTier {
+                label: "q3_K".into(),
+                resident_bytes: 16 * 1024 * 1024 * 1024,
+            },
         ];
         let divs = feasible_divisions(&tiers, &hw, &shape);
         let mut bandit = DivisionBandit::warm_start(divs, &model, &shape, 25.0e9, 0.010);
@@ -304,12 +357,19 @@ mod tests {
         assert_eq!(bandit.choose().unwrap().tier_idx, 1);
         // now REALITY says q4_K (idx 0) actually served much faster (e.g. q3_K crushed quality/thrashed)
         bandit.observe(0, 5.0);
-        assert_eq!(bandit.choose().unwrap().tier_idx, 0, "measured reward must override the prior");
+        assert_eq!(
+            bandit.choose().unwrap().tier_idx,
+            0,
+            "measured reward must override the prior"
+        );
         // a second measurement EMAs, not replaces
         let before = bandit.predicted_value(0).unwrap();
         bandit.observe(0, 1.0);
         let after = bandit.predicted_value(0).unwrap();
-        assert!(after < before && after > 1.0, "EMA blend: {after} between prior 5.0 and new 1.0");
+        assert!(
+            after < before && after > 1.0,
+            "EMA blend: {after} between prior 5.0 and new 1.0"
+        );
     }
 
     /// what this catches: the RL division bandit, fed the REAL measured V4-Flash residency curve
@@ -326,20 +386,39 @@ mod tests {
         // cache), so budget/slots are placeholders and the MEASURED reward — not the coverage prior —
         // drives the choice. Flat prior (empty coverage model → equal warm-start) makes that explicit.
         let divs = vec![
-            DivisionConfig { tier_idx: 0, device_budget_bytes: 0, cache_slots: 0 }, // ncpu=48, 0 resident
-            DivisionConfig { tier_idx: 1, device_budget_bytes: 0, cache_slots: 0 }, // ncpu=40, 8 resident
-            DivisionConfig { tier_idx: 2, device_budget_bytes: 0, cache_slots: 0 }, // ncpu=34, 14 resident
+            DivisionConfig {
+                tier_idx: 0,
+                device_budget_bytes: 0,
+                cache_slots: 0,
+            }, // ncpu=48, 0 resident
+            DivisionConfig {
+                tier_idx: 1,
+                device_budget_bytes: 0,
+                cache_slots: 0,
+            }, // ncpu=40, 8 resident
+            DivisionConfig {
+                tier_idx: 2,
+                device_budget_bytes: 0,
+                cache_slots: 0,
+            }, // ncpu=34, 14 resident
         ];
         let flat = CoverageModel::new(vec![]);
-        let shape = MoeShape { expert_bytes: 1, experts_per_token: 1 };
+        let shape = MoeShape {
+            expert_bytes: 1,
+            experts_per_token: 1,
+        };
         let mut bandit = DivisionBandit::warm_start(divs, &flat, &shape, 25.0e9, 0.010);
         assert_eq!(bandit.len(), 3);
         // feed the REAL measured decode tok/s (BigMama 5090, this session)
         bandit.observe(0, 1.39); // 0 resident (all experts stream from NVMe)
         bandit.observe(1, 1.69); // 8 resident  — the knee
         bandit.observe(2, 1.68); // 14 resident — saturated, no gain over 8 at +11 GB VRAM
-        // the bandit converges on the KNEE (idx 1), not the max-residency arm (idx 2)
-        assert_eq!(bandit.choose().unwrap().tier_idx, 1, "must learn the saturation knee, not max residency");
+                                 // the bandit converges on the KNEE (idx 1), not the max-residency arm (idx 2)
+        assert_eq!(
+            bandit.choose().unwrap().tier_idx,
+            1,
+            "must learn the saturation knee, not max residency"
+        );
         // strictly better than the all-stream baseline
         assert!(bandit.predicted_value(1).unwrap() > bandit.predicted_value(0).unwrap());
         // saturation: MORE residency (idx 2) is NOT better than the knee (idx 1)
@@ -360,21 +439,43 @@ mod tests {
         // measured slot count so a naive coverage prior WOULD rank 22GB highest — the measured reward
         // must override that and land on 12GB (the plateau knee, max tok/s at min VRAM).
         let divs = vec![
-            DivisionConfig { tier_idx: 0, device_budget_bytes: 6 << 30, cache_slots: 992 },  // undersized
-            DivisionConfig { tier_idx: 1, device_budget_bytes: 12 << 30, cache_slots: 1985 }, // knee
-            DivisionConfig { tier_idx: 2, device_budget_bytes: 22 << 30, cache_slots: 3630 }, // oversized
+            DivisionConfig {
+                tier_idx: 0,
+                device_budget_bytes: 6 << 30,
+                cache_slots: 992,
+            }, // undersized
+            DivisionConfig {
+                tier_idx: 1,
+                device_budget_bytes: 12 << 30,
+                cache_slots: 1985,
+            }, // knee
+            DivisionConfig {
+                tier_idx: 2,
+                device_budget_bytes: 22 << 30,
+                cache_slots: 3630,
+            }, // oversized
         ];
         // The monotonic prior (k3 curve) ranks the biggest cache first — set up the wrong belief...
         let model = CoverageModel::k3_measured();
-        let shape = MoeShape { expert_bytes: 2_163_200, experts_per_token: 774 };
+        let shape = MoeShape {
+            expert_bytes: 2_163_200,
+            experts_per_token: 774,
+        };
         let mut bandit = DivisionBandit::warm_start(divs, &model, &shape, 25.0e9, 0.010);
-        assert_eq!(bandit.predicted_value(2).unwrap() >= bandit.predicted_value(1).unwrap(), true,
-                   "prior should (wrongly) favor the biggest cache before measurement");
+        assert_eq!(
+            bandit.predicted_value(2).unwrap() >= bandit.predicted_value(1).unwrap(),
+            true,
+            "prior should (wrongly) favor the biggest cache before measurement"
+        );
         // ...then MEASUREMENT corrects it to the real non-monotonic curve.
         bandit.observe(0, 1.80);
         bandit.observe(1, 3.10);
         bandit.observe(2, 2.96);
-        assert_eq!(bandit.choose().unwrap().tier_idx, 1, "bandit must land on the 12GB plateau knee");
+        assert_eq!(
+            bandit.choose().unwrap().tier_idx,
+            1,
+            "bandit must land on the 12GB plateau knee"
+        );
         // oversizing (22GB) is NOT better than the knee — so the governor frees the difference
         assert!(bandit.predicted_value(2).unwrap() <= bandit.predicted_value(1).unwrap());
         // undersizing (6GB, evict-churn) is clearly worse despite also showing 100% hit on warm tokens

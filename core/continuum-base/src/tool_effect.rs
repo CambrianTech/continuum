@@ -50,8 +50,14 @@ mod tests {
         assert_eq!(ToolEffect::of_calls([Observes, Observes]), Some(Observes));
         assert_eq!(ToolEffect::of_calls([Observes, Changes]), Some(Changes));
         assert_eq!(ToolEffect::of_calls([Undeclared, Changes]), Some(Changes));
-        assert_eq!(ToolEffect::of_calls([Observes, Undeclared]), Some(Undeclared));
-        assert_eq!(ToolEffect::of_calls([Reopens, Undeclared]), Some(Undeclared));
+        assert_eq!(
+            ToolEffect::of_calls([Observes, Undeclared]),
+            Some(Undeclared)
+        );
+        assert_eq!(
+            ToolEffect::of_calls([Reopens, Undeclared]),
+            Some(Undeclared)
+        );
         assert_eq!(ToolEffect::of_calls([Observes, Reopens]), Some(Reopens));
         assert_eq!(ToolEffect::of_calls([]), None);
     }

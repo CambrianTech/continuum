@@ -8,23 +8,27 @@ use std::time::Duration;
 // The production admission policy must let the owned restore finish and admit
 // subsequent useful generation instead of abandoning it on that prediction.
 #[tokio::test]
-async fn healthy_restore_outlives_generation_prediction() -> Result<(), Box<dyn std::error::Error>> {
+async fn healthy_restore_outlives_generation_prediction() -> Result<(), Box<dyn std::error::Error>>
+{
     use axum::{extract::Path, routing::post, Json, Router};
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
-    let app = Router::new().route("/slots/{slot}", post({
-        let entered = entered.clone();
-        let release = release.clone();
-        move |Path(slot): Path<u32>, Json(body): Json<serde_json::Value>| {
+    let app = Router::new().route(
+        "/slots/{slot}",
+        post({
             let entered = entered.clone();
             let release = release.clone();
-            async move {
-                entered.notify_one();
-                release.notified().await;
-                Json(json!({"id_slot": slot, "filename": body["filename"], "n_restored": 42}))
+            move |Path(slot): Path<u32>, Json(body): Json<serde_json::Value>| {
+                let entered = entered.clone();
+                let release = release.clone();
+                async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    Json(json!({"id_slot": slot, "filename": body["filename"], "n_restored": 42}))
+                }
             }
-        }
-    }));
+        }),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let root = format!("http://{}", listener.local_addr()?);
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
@@ -33,8 +37,16 @@ async fn healthy_restore_outlives_generation_prediction() -> Result<(), Box<dyn 
     pool.note_saved(key);
     let sem = crate::inference::slots::DecodeBound::with_permits(1);
     let client = reqwest::Client::new();
-    let mut admitting = Box::pin(admit_turn(&sem, crate::inference::slots::SlotClass::Turn, Some(key), Some(pool.clone()),
-        &client, &root, 100, AdmissionPatience::for_turn()));
+    let mut admitting = Box::pin(admit_turn(
+        &sem,
+        crate::inference::slots::SlotClass::Turn,
+        Some(key),
+        Some(pool.clone()),
+        &client,
+        &root,
+        100,
+        AdmissionPatience::for_turn(),
+    ));
     tokio::select! {
         result = &mut admitting => return Err(format!("admitted before restore: {:?}", result.err()).into()),
         _ = entered.notified() => {}
@@ -51,9 +63,20 @@ async fn healthy_restore_outlives_generation_prediction() -> Result<(), Box<dyn 
     admitted.generation_completed();
     drop(admitted);
     drop(admitting);
-    let subsequent = tokio::time::timeout(Duration::from_secs(5),
-        admit_turn(&sem, crate::inference::slots::SlotClass::Turn, Some(key), Some(pool), &client, &root,
-            100, AdmissionPatience::for_turn())).await??;
+    let subsequent = tokio::time::timeout(
+        Duration::from_secs(5),
+        admit_turn(
+            &sem,
+            crate::inference::slots::SlotClass::Turn,
+            Some(key),
+            Some(pool),
+            &client,
+            &root,
+            100,
+            AdmissionPatience::for_turn(),
+        ),
+    )
+    .await??;
     assert!(subsequent.page_confirmed);
     drop(subsequent);
     assert_eq!(sem.available_permits(), 1);
@@ -118,7 +141,8 @@ async fn abandoned_context_switch_finishes_save_without_starting_restore() {
     let sem = crate::inference::slots::DecodeBound::with_permits(1);
     let client = reqwest::Client::new();
     let mut resident = admit_turn(
-        &sem, crate::inference::slots::SlotClass::Turn,
+        &sem,
+        crate::inference::slots::SlotClass::Turn,
         Some(old),
         Some(pool.clone()),
         &client,
@@ -132,7 +156,8 @@ async fn abandoned_context_switch_finishes_save_without_starting_restore() {
     drop(resident);
     pool.note_saved(next);
     let mut admitting = Box::pin(admit_turn(
-        &sem, crate::inference::slots::SlotClass::Turn,
+        &sem,
+        crate::inference::slots::SlotClass::Turn,
         Some(next),
         Some(pool.clone()),
         &client,
@@ -155,7 +180,10 @@ async fn abandoned_context_switch_finishes_save_without_starting_restore() {
         .expect("test: abandoned switch released after save")
         .expect("test: physical slot");
     assert_eq!(calls.lock().expect("test: calls").as_slice(), &["save"]);
-    assert!(pool.confirms(&old), "completed save remains eligible for its owner");
+    assert!(
+        pool.confirms(&old),
+        "completed save remains eligible for its owner"
+    );
     // The save left her KV in the slot and no restore started: she resumes it in place,
     // never restoring her page over it (Benchy, M5 ed142f14c).
     assert_eq!(
@@ -212,7 +240,8 @@ async fn abandoned_restore_retains_slot_lane_and_generation_until_terminal_recei
             let sem = crate::inference::slots::DecodeBound::with_permits(1);
             let client = reqwest::Client::new();
             let mut admitting = Box::pin(admit_turn(
-                &sem, crate::inference::slots::SlotClass::Turn,
+                &sem,
+                crate::inference::slots::SlotClass::Turn,
                 Some(key),
                 Some(pool.clone()),
                 &client,
@@ -239,7 +268,10 @@ async fn abandoned_restore_retains_slot_lane_and_generation_until_terminal_recei
                 tokio::time::resume();
             }
             drop(admitting);
-            assert!(MindTurn::try_begin(key).is_none(), "paging retains the mind gate");
+            assert!(
+                MindTurn::try_begin(key).is_none(),
+                "paging retains the mind gate"
+            );
             assert_eq!(
                 sem.available_permits(),
                 0,
@@ -322,7 +354,10 @@ async fn paging_progress_watchdog_covers_the_complete_response_body() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
     let client = reqwest::Client::new();
     let mut probes = 0;
-    let unwatched = PageLiveness::new(Box::new(|| None), super::super::page_liveness::Condemnation::Never);
+    let unwatched = PageLiveness::new(
+        Box::new(|| None),
+        super::super::page_liveness::Condemnation::Never,
+    );
     let receipt = bounded_page_receipt(
         client.post(format!("{root}/slots/0")),
         Duration::from_millis(20),
@@ -376,7 +411,8 @@ async fn paging_owner_panic_releases_guards_and_quarantines_uncertain_io() {
     let sem = crate::inference::slots::DecodeBound::with_permits(1);
     let client = reqwest::Client::new();
     let admission = admit_turn(
-        &sem, crate::inference::slots::SlotClass::Turn,
+        &sem,
+        crate::inference::slots::SlotClass::Turn,
         Some(key),
         Some(pool.clone()),
         &client,

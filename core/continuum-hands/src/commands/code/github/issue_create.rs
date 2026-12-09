@@ -11,7 +11,10 @@ use crate::modules::code::CodeState;
 use crate::sdk_codegen::CommandError;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubIssueCreateParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubIssueCreateParams.ts"
+)]
 pub struct GithubIssueCreateParams {
     /// The issue title.
     pub title: String,
@@ -24,7 +27,10 @@ pub struct GithubIssueCreateParams {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubIssueCreateResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubIssueCreateResult.ts"
+)]
 pub struct GithubIssueCreateResult {
     /// The URL of the opened issue.
     pub url: String,
@@ -74,7 +80,14 @@ mod tests {
         ));
         let cmd = CodeGithubIssueCreate { state };
         let err = cmd
-            .run(&Ctx::default(), GithubIssueCreateParams { title: "".into(), body: "x".into(), ..Default::default() })
+            .run(
+                &Ctx::default(),
+                GithubIssueCreateParams {
+                    title: "".into(),
+                    body: "x".into(),
+                    ..Default::default()
+                },
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, CommandError::Invalid(_)));

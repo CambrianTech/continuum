@@ -45,7 +45,11 @@ pub enum PublishError {
     Transport { transport: String, detail: String },
     /// A destination served a bundle whose identity differs from the one staged: the
     /// publication is not proven (read-back is the proof, never an upload's exit status).
-    DigestMismatch { transport: String, staged: String, served: String },
+    DigestMismatch {
+        transport: String,
+        staged: String,
+        served: String,
+    },
     /// Whether the destination holds the bundle could not be determined (auth, network,
     /// timeout, an unreadable fetch). Nothing is overwritten on a guess: the caller retries or
     /// reports it, never re-uploads over a copy it could not judge (Codex, Cormac on #4529).
@@ -88,7 +92,10 @@ pub use continuum_base::repo_id::{InvalidRepoId, RepoId};
 
 impl From<InvalidRepoId> for PublishError {
     fn from(e: InvalidRepoId) -> Self {
-        Self::InvalidRepoId { repo_id: e.repo_id, reason: e.reason }
+        Self::InvalidRepoId {
+            repo_id: e.repo_id,
+            reason: e.reason,
+        }
     }
 }
 
@@ -269,7 +276,10 @@ mod tests {
         // (the id's shapes are pinned in continuum-base beside `RepoId`).
         let mut bad = good_inputs();
         bad.repo_id = "noSlash".to_string();
-        assert!(matches!(PublishRequest::build(&bad, |_| true), Err(PublishError::InvalidRepoId { .. })));
+        assert!(matches!(
+            PublishRequest::build(&bad, |_| true),
+            Err(PublishError::InvalidRepoId { .. })
+        ));
     }
 
     // what this catches: the market boundary must REFUSE a layer that didn't beat

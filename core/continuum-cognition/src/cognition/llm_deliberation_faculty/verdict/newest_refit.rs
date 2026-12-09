@@ -47,7 +47,8 @@ impl LlmDeliberationFaculty {
         // The higher of the two prices for her newest result alone: the averaged ratio may already
         // charge it more. Every other part keeps the averaged price: the excess was charged to the
         // result, so it never reprices her framing, tools or view (Codex, Sahar 2026-11-08 19:48).
-        let newest = newest_result_price(refused, requested).filter(|price| denser(*price, calibration));
+        let newest =
+            newest_result_price(refused, requested).filter(|price| denser(*price, calibration));
         let refit = self.prompt_view_priced(ws, fit_window, calibration, newest, visual);
         if !refit.newest_result_reduced {
             return None;
@@ -93,15 +94,25 @@ impl LlmDeliberationFaculty {
 /// Her newest result priced by the refusal: the engine's count less every other part of the
 /// refused request at its estimate, over the result's own estimate. `None` without a result, or
 /// when the count leaves it nothing (the estimate already covered it).
-fn newest_result_price(refused: &DeliberationPromptView, requested: u32) -> Option<PromptCalibration> {
-    let others = refused.estimated_prompt_tokens.saturating_sub(refused.newest_result_tokens);
+fn newest_result_price(
+    refused: &DeliberationPromptView,
+    requested: u32,
+) -> Option<PromptCalibration> {
+    let others = refused
+        .estimated_prompt_tokens
+        .saturating_sub(refused.newest_result_tokens);
     let measured = u32::try_from((requested as usize).saturating_sub(others)).ok()?;
-    PromptCalibration::observed(refused.newest_result_tokens, measured, Some(refused.input_identity))
+    PromptCalibration::observed(
+        refused.newest_result_tokens,
+        measured,
+        Some(refused.input_identity),
+    )
 }
 
 /// Whether `a` prices every estimated token higher than `b` (ratios compared exactly, in u128).
 fn denser(a: PromptCalibration, b: PromptCalibration) -> bool {
-    u128::from(a.measured.get()) * b.estimated.get() as u128 > u128::from(b.measured.get()) * a.estimated.get() as u128
+    u128::from(a.measured.get()) * b.estimated.get() as u128
+        > u128::from(b.measured.get()) * a.estimated.get() as u128
 }
 
 #[cfg(test)]
@@ -117,19 +128,37 @@ mod tests {
     #[test]
     fn newest_result_refit_does_not_reprice_unrelated_sources() {
         let memory = Arc::new(WorkingMemory::new(8));
-        let whole = (0..12_000).map(|i| format!("result line {i}: retained evidence\n")).collect::<String>();
-        memory.record_receipt_typed(&[], &whole, None,
-            ResultCustody::Whole { handle: "sahar-refit-evidence".into() });
+        let whole = (0..12_000)
+            .map(|i| format!("result line {i}: retained evidence\n"))
+            .collect::<String>();
+        memory.record_receipt_typed(
+            &[],
+            &whole,
+            None,
+            ResultCustody::Whole {
+                handle: "sahar-refit-evidence".into(),
+            },
+        );
         let window = 187_136;
         let faculty = LlmDeliberationFaculty::new(
-            Uuid::new_v4(), "Sahar", "You are Sahar.",
+            Uuid::new_v4(),
+            "Sahar",
+            "You are Sahar.",
             Arc::new(HeuristicInferenceAdapter::new()),
-        ).with_context_window(window).with_working_memory(memory);
+        )
+        .with_context_window(window)
+        .with_working_memory(memory);
         let workspace = Workspace::new("Inspect the retained evidence.");
         let first = faculty.prompt_view_with_visual_feedback(
-            &workspace, window, PromptCalibration::default(), None,
+            &workspace,
+            window,
+            PromptCalibration::default(),
+            None,
         );
-        assert!(!first.newest_result_reduced, "fixture begins with a whole result");
+        assert!(
+            !first.newest_result_reduced,
+            "fixture begins with a whole result"
+        );
         assert!(first.newest_result_tokens > 0);
         // The shared price and the refusal's count are chosen independently (Codex on #5889): a
         // shared density derived from this same count would leave the newest result priced at the
@@ -137,28 +166,49 @@ mod tests {
         // price is 1.5 + 0.5 x (whole / newest), denser than the shared one, and 2x pages it.
         let requested = (first.estimated_prompt_tokens * 2) as u32;
         let Some(average) = PromptCalibration::observed(
-            first.estimated_prompt_tokens, (first.estimated_prompt_tokens * 3 / 2) as u32, Some(first.input_identity),
-        ) else { panic!("fixture has positive counts"); };
+            first.estimated_prompt_tokens,
+            (first.estimated_prompt_tokens * 3 / 2) as u32,
+            Some(first.input_identity),
+        ) else {
+            panic!("fixture has positive counts");
+        };
         let Some(refit) = faculty.refit_newest_after_refusal(
             &workspace, window, average, None, &first, requested, window,
-        ) else { panic!("denser newest result must be paged"); };
-        assert_eq!(refit.pricing.density(), average.density(),
-            "the result-only surcharge must not replace the shared prompt price");
+        ) else {
+            panic!("denser newest result must be paged");
+        };
+        assert_eq!(
+            refit.pricing.density(),
+            average.density(),
+            "the result-only surcharge must not replace the shared prompt price"
+        );
         // The behaviour, not just the field: against a control at the same shared price with no
         // result-only price, every unrelated claim is charged the same and only her newest
         // result's claim grows (Codex on #5889: a price that never reaches the charge is inert).
         let control = faculty.prompt_view_priced(&workspace, window, average, None, None);
         let claim = |view: &DeliberationPromptView, source: &str| {
-            view.allocation.as_ref().and_then(|receipt| receipt.claims.iter().find(|c| c.source == source)).map(|c| (c.floor, c.want))
+            view.allocation
+                .as_ref()
+                .and_then(|receipt| receipt.claims.iter().find(|c| c.source == source))
+                .map(|c| (c.floor, c.want))
         };
         use continuum_context::allocation::id as claim_id;
         for unrelated in [claim_id::FRAMING, claim_id::TOOLS] {
-            assert_eq!(claim(&refit, unrelated), claim(&control, unrelated), "{unrelated} keeps the shared price");
+            assert_eq!(
+                claim(&refit, unrelated),
+                claim(&control, unrelated),
+                "{unrelated} keeps the shared price"
+            );
         }
         // Its least page (the floor): its whole is past the window in both views, so its want is
         // capped at the window alike, but the floor is the page charged at each price.
-        let floor = |view: &DeliberationPromptView| claim(view, claim_id::NEWEST).map(|(floor, _)| floor);
-        assert!(floor(&refit) > floor(&control),
-            "her newest result alone is charged the refusal's surcharge: {:?} vs {:?}", floor(&refit), floor(&control));
+        let floor =
+            |view: &DeliberationPromptView| claim(view, claim_id::NEWEST).map(|(floor, _)| floor);
+        assert!(
+            floor(&refit) > floor(&control),
+            "her newest result alone is charged the refusal's surcharge: {:?} vs {:?}",
+            floor(&refit),
+            floor(&control)
+        );
     }
 }

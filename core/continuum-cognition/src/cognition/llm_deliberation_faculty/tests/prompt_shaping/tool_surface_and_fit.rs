@@ -51,11 +51,15 @@ fn mixed_thread_attributes_self_to_assistant_and_peers_to_user() {
         _ => String::new(),
     };
     assert!(
-        view.messages.iter().any(|m| text_of(m).starts_with("[Conversational Presence]\n")),
+        view.messages
+            .iter()
+            .any(|m| text_of(m).starts_with("[Conversational Presence]\n")),
         "the presence contract stands in her view as its block"
     );
     assert!(
-        view.messages.iter().any(|m| text_of(m).contains("[In force this turn: Conversational Presence")),
+        view.messages
+            .iter()
+            .any(|m| text_of(m).contains("[In force this turn: Conversational Presence")),
         "the live line names the contract in force"
     );
     assert!(
@@ -122,31 +126,58 @@ fn fit_receipt_names_what_it_dropped_and_when_it_emptied_the_history() {
         grounding_at: 0,
         history,
         stimulus: Some(stimulus.clone()),
-        latest_result: Vec::new(), action_statement: None, pricing: PromptCalibration::default(),
+        latest_result: Vec::new(),
+        action_statement: None,
+        pricing: PromptCalibration::default(),
     };
     let required = prompt(Vec::new()).required_tokens();
-    let total: usize = history.iter().map(LlmDeliberationFaculty::message_cost).sum();
+    let total: usize = history
+        .iter()
+        .map(LlmDeliberationFaculty::message_cost)
+        .sum();
 
     // Room for everything: nothing dropped, the receipt says so.
-    let roomy = faculty.fit_messages(prompt(history.clone()), required + total).expect("fits");
+    let roomy = faculty
+        .fit_messages(prompt(history.clone()), required + total)
+        .expect("fits");
     assert_eq!(roomy.receipt.dropped_messages, 0);
     assert_eq!(roomy.receipt.kept_messages, 12);
     assert!(!roomy.receipt.emptied());
 
     // A budget that holds the stimulus and a little history: some dropped, some kept.
-    let tight = faculty.fit_messages(prompt(history.clone()), required + total / 2).expect("fits");
-    assert!(tight.receipt.dropped_messages > 0 && tight.receipt.kept_messages > 0, "{:?}", tight.receipt);
-    assert_eq!(tight.receipt.dropped_messages + tight.receipt.kept_messages, 12);
-    assert!(tight.receipt.dropped_tokens >= total - total / 2, "exactly what the budget needs, in whole messages: {:?}", tight.receipt);
+    let tight = faculty
+        .fit_messages(prompt(history.clone()), required + total / 2)
+        .expect("fits");
+    assert!(
+        tight.receipt.dropped_messages > 0 && tight.receipt.kept_messages > 0,
+        "{:?}",
+        tight.receipt
+    );
+    assert_eq!(
+        tight.receipt.dropped_messages + tight.receipt.kept_messages,
+        12
+    );
+    assert!(
+        tight.receipt.dropped_tokens >= total - total / 2,
+        "exactly what the budget needs, in whole messages: {:?}",
+        tight.receipt
+    );
 
     // A budget that holds only the stimulus: the whole history goes, and the
     // receipt says emptied (the turn Kimi could not see).
-    let starved = faculty.fit_messages(prompt(history.clone()), required).expect("the stimulus fits");
+    let starved = faculty
+        .fit_messages(prompt(history.clone()), required)
+        .expect("the stimulus fits");
     assert!(starved.receipt.emptied(), "{:?}", starved.receipt);
     assert_eq!(starved.receipt.dropped_tokens, total);
     assert_eq!(starved.receipt.history_budget, 0);
-    assert!(starved.messages.iter().any(|m| m.content_text() == stimulus.content_text()),
-        "the stimulus itself is never optional");
+    assert!(
+        starved
+            .messages
+            .iter()
+            .any(|m| m.content_text() == stimulus.content_text()),
+        "the stimulus itself is never optional"
+    );
 }
 
 // what this catches: a fit that cuts mid-message, keeps more than its budget, opens on an answer
@@ -175,7 +206,9 @@ fn fit_drops_whole_oldest_messages_and_opens_on_a_cluster_opener() {
                     grounding_at: 0,
                     history: msgs[..n].to_vec(),
                     stimulus: None,
-                    latest_result: Vec::new(), action_statement: None, pricing: PromptCalibration::default(),
+                    latest_result: Vec::new(),
+                    action_statement: None,
+                    pricing: PromptCalibration::default(),
                 },
                 budget,
             )
@@ -183,11 +216,17 @@ fn fit_drops_whole_oldest_messages_and_opens_on_a_cluster_opener() {
             .messages;
         assert!(!fit.is_empty());
         let kept = PromptCalibration::default().estimate_all(&fit);
-        assert!(kept <= budget, "act {n}: kept {kept} over its budget {budget}");
+        assert!(
+            kept <= budget,
+            "act {n}: kept {kept} over its budget {budget}"
+        );
         let dropped = n - fit.len();
         if dropped > 0 {
             let one_more = LlmDeliberationFaculty::message_cost(&msgs[dropped - 1]);
-            assert!(kept + one_more > budget, "act {n}: the oldest dropped message would have fit");
+            assert!(
+                kept + one_more > budget,
+                "act {n}: the oldest dropped message would have fit"
+            );
         }
         last_fit = fit;
     }
@@ -221,7 +260,9 @@ fn fit_drops_whole_oldest_messages_and_opens_on_a_cluster_opener() {
                 grounding_at: 0,
                 history: clustered,
                 stimulus: None,
-                latest_result: Vec::new(), action_statement: None, pricing: PromptCalibration::default(),
+                latest_result: Vec::new(),
+                action_statement: None,
+                pricing: PromptCalibration::default(),
             },
             budget,
         )
@@ -250,10 +291,11 @@ fn fit_drops_whole_oldest_messages_and_opens_on_a_cluster_opener() {
             ChatMessage::text("user", "current situation ".repeat(20)),
         ],
         stimulus: None,
-        latest_result: Vec::new(), action_statement: None, pricing: PromptCalibration::default(),
+        latest_result: Vec::new(),
+        action_statement: None,
+        pricing: PromptCalibration::default(),
     };
-    let ambient_cost =
-        LlmDeliberationFaculty::message_cost(ambient().history.last().unwrap());
+    let ambient_cost = LlmDeliberationFaculty::message_cost(ambient().history.last().unwrap());
     let fitted = faculty
         .fit_messages(ambient(), ambient_cost)
         .unwrap()
@@ -273,22 +315,35 @@ fn the_pinned_result_rides_last_and_nothing_rides_after_the_ask() {
     let prompt = |result: bool| PromptMessages {
         streams: Default::default(),
         result_pointers: Vec::new(),
-        input_identity: [0; 32], grounding_at: 0,
+        input_identity: [0; 32],
+        grounding_at: 0,
         history: vec![ChatMessage::text("user", "[work turn] fix the bug")],
         stimulus: Some(ChatMessage::text("user", "the ask")),
-        latest_result: result.then(|| ChatMessage::text("user", "Full result of your most recent action")).into_iter().collect(), action_statement: None, pricing: PromptCalibration::default(),
+        latest_result: result
+            .then(|| ChatMessage::text("user", "Full result of your most recent action"))
+            .into_iter()
+            .collect(),
+        action_statement: None,
+        pricing: PromptCalibration::default(),
     };
     let order = |result: bool| -> Vec<String> {
-        faculty.fit_messages(prompt(result), 100_000).expect("test: fits").messages.iter()
-            .map(|m| m.content_text().lines().next().unwrap_or("").to_string()).collect()
+        faculty
+            .fit_messages(prompt(result), 100_000)
+            .expect("test: fits")
+            .messages
+            .iter()
+            .map(|m| m.content_text().lines().next().unwrap_or("").to_string())
+            .collect()
     };
-    assert_eq!(order(true), vec![
-        "[work turn] fix the bug", "the ask",
-        "Full result of your most recent action",
-    ]);
-    assert_eq!(order(false), vec![
-        "[work turn] fix the bug", "the ask",
-    ]);
+    assert_eq!(
+        order(true),
+        vec![
+            "[work turn] fix the bug",
+            "the ask",
+            "Full result of your most recent action",
+        ]
+    );
+    assert_eq!(order(false), vec!["[work turn] fix the bug", "the ask",]);
 }
 
 // Regression for #4290: a follow-up must not erase protection for the act it asks about.
@@ -297,18 +352,28 @@ fn continuity_followup_keeps_completed_action_evidence() {
     let history = vec![
         ChatMessage::text("user", "Write the requested file."),
         ChatMessage::text("assistant", "calling code/write: completed.py"),
-        ChatMessage::text("user", "Full result of code/write: file written successfully."),
+        ChatMessage::text(
+            "user",
+            "Full result of code/write: file written successfully.",
+        ),
         ChatMessage::text("user", "Now review the file you just wrote."),
     ];
     let expected = PromptCalibration::default().estimate_all(&history);
     let prompt = PromptMessages {
         streams: Default::default(),
         result_pointers: Vec::new(),
-        input_identity: [0; 32], grounding_at: 0,
-        history, stimulus: None, latest_result: Vec::new(), action_statement: None, pricing: PromptCalibration::default(),
+        input_identity: [0; 32],
+        grounding_at: 0,
+        history,
+        stimulus: None,
+        latest_result: Vec::new(),
+        action_statement: None,
+        pricing: PromptCalibration::default(),
     };
-    assert!(prompt.recent_move_evidence().tokens >= expected,
-        "a new follow-up cannot make the preceding action and result disposable");
+    assert!(
+        prompt.recent_move_evidence().tokens >= expected,
+        "a new follow-up cannot make the preceding action and result disposable"
+    );
 }
 
 // Regression for #4290: insufficient capacity must refuse, not silently forget a completed act.
@@ -319,17 +384,26 @@ fn continuity_insufficient_capacity_refuses_instead_of_dropping_evidence() {
     let prompt = PromptMessages {
         streams: Default::default(),
         result_pointers: Vec::new(),
-        input_identity: [0; 32], grounding_at: 0,
+        input_identity: [0; 32],
+        grounding_at: 0,
         history: vec![
             ChatMessage::text("user", "Write the requested file. ".repeat(30)),
             ChatMessage::text("assistant", "calling code/write: completed.py ".repeat(30)),
-            ChatMessage::text("user", "Full result of code/write: file written successfully."),
+            ChatMessage::text(
+                "user",
+                "Full result of code/write: file written successfully.",
+            ),
         ],
-        stimulus: None, latest_result: Vec::new(), action_statement: None, pricing: PromptCalibration::default(),
+        stimulus: None,
+        latest_result: Vec::new(),
+        action_statement: None,
+        pricing: PromptCalibration::default(),
     };
     let insufficient = prompt.recent_move_evidence().tokens - 1;
-    assert!(faculty.fit_messages(prompt, insufficient).is_err(),
-        "required action/result continuity must not become optional when it exceeds capacity");
+    assert!(
+        faculty.fit_messages(prompt, insufficient).is_err(),
+        "required action/result continuity must not become optional when it exceeds capacity"
+    );
 }
 
 // what this catches: a faculty bound with `model: None` (the normal boot binding)
@@ -341,8 +415,11 @@ fn a_binding_without_a_model_name_carries_the_adapters_served_model() {
     let served = adapter.default_model().to_owned();
     assert!(!served.is_empty(), "the fixture adapter names a model");
     let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "T", "You are T.", adapter);
-    assert_eq!(faculty.binding.load().model.as_deref(), Some(served.as_str()),
-        "a bound faculty always names the model it is bound to");
+    assert_eq!(
+        faculty.binding.load().model.as_deref(),
+        Some(served.as_str()),
+        "a bound faculty always names the model it is bound to"
+    );
 }
 
 // what this catches: her hands re-sized every act (a surface that moves mid-epoch rewrites the
@@ -353,19 +430,28 @@ fn a_binding_without_a_model_name_carries_the_adapters_served_model() {
 /// Asha with tools assigned. Her surface is built from the live native registry
 /// (`rebuild_tool_surface`), not these specs, whose role is only to give her a tool set.
 fn asha_with_hands() -> LlmDeliberationFaculty {
-    let raw: Vec<NativeToolSpec> = ["code/read", "work/state", "chat/send", "commands/list", "room/join", "code/git/status", "work/submit", "web/fetch"]
-        .iter()
-        .map(|n| NativeToolSpec {
-            name: (*n).to_string(),
-            description: format!("{n}: does what its name says"),
-            input_schema: crate::ai::types::ToolInputSchema {
-                schema_type: "object".to_string(),
-                properties: serde_json::json!({}),
-                required: None,
-                definitions: None,
-            },
-        })
-        .collect();
+    let raw: Vec<NativeToolSpec> = [
+        "code/read",
+        "work/state",
+        "chat/send",
+        "commands/list",
+        "room/join",
+        "code/git/status",
+        "work/submit",
+        "web/fetch",
+    ]
+    .iter()
+    .map(|n| NativeToolSpec {
+        name: (*n).to_string(),
+        description: format!("{n}: does what its name says"),
+        input_schema: crate::ai::types::ToolInputSchema {
+            schema_type: "object".to_string(),
+            properties: serde_json::json!({}),
+            required: None,
+            definitions: None,
+        },
+    })
+    .collect();
     let adapter: Arc<dyn AIProviderAdapter> = Arc::new(HeuristicInferenceAdapter::new());
     LlmDeliberationFaculty::new(Uuid::new_v4(), "Asha", "You are Asha.", adapter).with_tools(raw)
 }
@@ -386,7 +472,9 @@ fn declaring_one_hand(faculty: &LlmDeliberationFaculty) -> Workspace {
         .iter()
         .zip(surface.registry())
         .find(|(name, spec)| {
-            !name.starts_with("commands/") && !name.starts_with("focus/") && surface.hands().iter().any(|hand| hand.name == spec.name)
+            !name.starts_with("commands/")
+                && !name.starts_with("focus/")
+                && surface.hands().iter().any(|hand| hand.name == spec.name)
         })
         .map(|(name, _)| name.clone())
         .expect("her hands hold a verb besides the discovery pair and focus");
@@ -394,23 +482,48 @@ fn declaring_one_hand(faculty: &LlmDeliberationFaculty) -> Workspace {
 }
 
 fn view_epoch(faculty: &LlmDeliberationFaculty) -> Option<u64> {
-    faculty.context_view.lock().as_ref().map(|view| view.epoch_id())
+    faculty
+        .context_view
+        .lock()
+        .as_ref()
+        .map(|view| view.epoch_id())
 }
 
 /// Her hands as the act's one allocation chooses them within `window`, beside her framing alone:
 /// the path `prompt_view` takes, without the rest of a prompt.
-fn tools_within(faculty: &LlmDeliberationFaculty, ws: &Workspace, window: u32) -> (crate::cognition::llm_deliberation_faculty::prompt::ToolsChoice, continuum_context::allocation::ActPlan) {
+fn tools_within(
+    faculty: &LlmDeliberationFaculty,
+    ws: &Workspace,
+    window: u32,
+) -> (
+    crate::cognition::llm_deliberation_faculty::prompt::ToolsChoice,
+    continuum_context::allocation::ActPlan,
+) {
     use continuum_context::allocation::{allocate, id, ActClaims, Head, Span};
     use continuum_context::ladder::Leveled;
     let charge = |tokens: usize| tokens as u32;
     let offer = faculty.tools_offer(ws, &charge);
-    let held_menu = faculty.tools_epoch.lock().as_ref().map(|held| held.menu().clone());
+    let held_menu = faculty
+        .tools_epoch
+        .lock()
+        .as_ref()
+        .map(|held| held.menu().clone());
     let framing = faculty.framing_offer(ws, false, offer.names(), held_menu.as_ref(), &charge);
-    let reply = continuum_context::flex::FlexClaim { source_id: id::REPLY.to_owned(), priority: 8, floor_tokens: 0, min_tokens: 0, max_tokens: 0, required: true };
+    let reply = continuum_context::flex::FlexClaim {
+        source_id: id::REPLY.to_owned(),
+        priority: 8,
+        floor_tokens: 0,
+        min_tokens: 0,
+        max_tokens: 0,
+        required: true,
+    };
     let act = allocate(
         window,
         ActClaims {
-            framing: Head { held: framing.held.clone(), ..Head::free(framing.leveled.clone()) },
+            framing: Head {
+                held: framing.held.clone(),
+                ..Head::free(framing.leveled.clone())
+            },
             required: Leveled::default(),
             newest: continuum_context::allocation::Newest::Absent,
             tools: offer.head(),
@@ -423,7 +536,10 @@ fn tools_within(faculty: &LlmDeliberationFaculty, ws: &Workspace, window: u32) -
             trained: continuum_context::allocation::TrainedContext::Unreported,
         },
     );
-    (faculty.granted_tools(ws, offer, &framing, &act, &charge), act)
+    (
+        faculty.granted_tools(ws, offer, &framing, &act, &charge),
+        act,
+    )
 }
 
 #[test]
@@ -432,9 +548,19 @@ fn an_epoch_keeps_the_tool_level_its_allocation_bought() {
     let ws = Workspace::new("what changed on the board?");
     let first = faculty.prompt_view_within(&ws, 200_000);
     assert!(first.capacity_error.is_none(), "{:?}", first.capacity_error);
-    assert_eq!(first.tools.tokens, first.tools.demand_tokens(), "an ample window shows every verb of her hands whole");
-    assert!(first.tools.tokens <= faculty.tool_surface().hands_tokens(), "her on-demand verbs stay out");
-    assert!(first.tools_grant >= first.tools.tokens, "the selection stays within its grant");
+    assert_eq!(
+        first.tools.tokens,
+        first.tools.demand_tokens(),
+        "an ample window shows every verb of her hands whole"
+    );
+    assert!(
+        first.tools.tokens <= faculty.tool_surface().hands_tokens(),
+        "her on-demand verbs stay out"
+    );
+    assert!(
+        first.tools_grant >= first.tools.tokens,
+        "the selection stays within its grant"
+    );
     let second = faculty.prompt_view_within(&ws, 200_000);
     assert_eq!(
         serde_json::to_string(&second.tools.specs).expect("schemas"),
@@ -455,13 +581,31 @@ fn an_epoch_sends_one_tool_set_whatever_its_acts_affordances() {
     let first = faculty.prompt_view_within(&ws, 200_000);
     assert!(first.capacity_error.is_none(), "{:?}", first.capacity_error);
     let epoch = view_epoch(&faculty);
-    let alone = faculty.tool_surface().select(&declared.room_affordances, &[]);
-    assert_ne!(wire(&alone), wire(&first.tools), "precondition: these affordances alone choose another set");
+    let alone = faculty
+        .tool_surface()
+        .select(&declared.room_affordances, &[]);
+    assert_ne!(
+        wire(&alone),
+        wire(&first.tools),
+        "precondition: these affordances alone choose another set"
+    );
     let second = faculty.prompt_view_within(&declared, 200_000);
     let third = faculty.prompt_view_within(&ws, 200_000);
-    assert_eq!(view_epoch(&faculty), epoch, "precondition: no act turned the view over");
-    assert_eq!(wire(&second.tools), wire(&first.tools), "an affordance that changes mid-epoch waits for the next start");
-    assert_eq!(wire(&third.tools), wire(&first.tools), "the epoch's set holds across every act");
+    assert_eq!(
+        view_epoch(&faculty),
+        epoch,
+        "precondition: no act turned the view over"
+    );
+    assert_eq!(
+        wire(&second.tools),
+        wire(&first.tools),
+        "an affordance that changes mid-epoch waits for the next start"
+    );
+    assert_eq!(
+        wire(&third.tools),
+        wire(&first.tools),
+        "the epoch's set holds across every act"
+    );
 }
 
 // what this catches: a view turnover that re-selects her tools (the M5, 2026-10-31 on 526bbe418:
@@ -476,16 +620,38 @@ fn a_view_turnover_keeps_her_tool_set() {
     let ws = Workspace::new("what changed on the board?");
     let declared = declaring_one_hand(&faculty);
     let first = faculty.prompt_view_within(&ws, 200_000);
-    let alone = faculty.tool_surface().select(&declared.room_affordances, &[]);
-    assert_ne!(wire(&alone), wire(&first.tools), "precondition: these affordances alone choose another set");
+    let alone = faculty
+        .tool_surface()
+        .select(&declared.room_affordances, &[]);
+    assert_ne!(
+        wire(&alone),
+        wire(&first.tools),
+        "precondition: these affordances alone choose another set"
+    );
     let (choice, _) = tools_within(&faculty, &declared, 200_000);
     // The fit turns her view over in this act (what `fit_view` does when it outgrows its grant).
     let none: [&dyn Source<crate::cognition::context_streams::ContextMessage>; 0] = [];
-    faculty.context_view.lock().as_mut().expect("a view").turn_over(&continuum_context::cost::Chars, Vec::new(), &none, |_| Vec::new()).expect("no sources, no grants");
+    faculty
+        .context_view
+        .lock()
+        .as_mut()
+        .expect("a view")
+        .turn_over(&continuum_context::cost::Chars, Vec::new(), &none, |_| {
+            Vec::new()
+        })
+        .expect("no sources, no grants");
     let (sent, _) = faculty.retain_tools(choice, false, true);
-    assert_eq!(wire(&sent), wire(&first.tools), "the turnover act sends the set she held");
+    assert_eq!(
+        wire(&sent),
+        wire(&first.tools),
+        "the turnover act sends the set she held"
+    );
     let next = faculty.prompt_view_within(&declared, 200_000);
-    assert_eq!(wire(&next.tools), wire(&first.tools), "and so does every act after it");
+    assert_eq!(
+        wire(&next.tools),
+        wire(&first.tools),
+        "and so does every act after it"
+    );
 }
 
 // what this catches (card c4905d7f; Benchy on the M5, 2026-11-29: 131,083 tokens re-prefilled at a
@@ -496,24 +662,59 @@ fn a_view_turnover_keeps_her_tool_set() {
 fn a_proposed_gene_set_waits_for_her_view_to_turn_over() {
     use crate::cognition::genome_slot::Proposed;
     use crate::genome::composer::{Composed, Phenotype};
-    let gene = |path: &str| crate::ai::types::ActiveAdapterRequest { name: path.into(), path: path.into(), domain: String::new(), scale: 1.0 };
+    let gene = |path: &str| crate::ai::types::ActiveAdapterRequest {
+        name: path.into(),
+        path: path.into(),
+        domain: String::new(),
+        scale: 1.0,
+    };
     let room = crate::identity::ActivityRoom::mint();
     let ws_of = |turns: usize| {
-        let turns = (0..turns).map(|i| BurstTurn::attributed(i % 2 == 1, "Peer", format!("history_{i} ").repeat(100), Some(i as u64))).collect();
+        let turns = (0..turns)
+            .map(|i| {
+                BurstTurn::attributed(
+                    i % 2 == 1,
+                    "Peer",
+                    format!("history_{i} ").repeat(100),
+                    Some(i as u64),
+                )
+            })
+            .collect();
         Workspace::new(crate::cognition::workspace::Burst::from_turns(room, turns))
     };
     let faculty = asha_with_hands();
     faculty.genome.page_in(Arc::new(vec![gene("held")]));
     let first = faculty.prompt_view_within(&ws_of(120), 200_000);
-    assert!(first.capacity_error.is_none(), "precondition: the first act starts her view");
-    let proposal = Composed { proposed: Phenotype { genes: vec![gene("routed")] }, held: Some(Phenotype { genes: vec![gene("held")] }) };
+    assert!(
+        first.capacity_error.is_none(),
+        "precondition: the first act starts her view"
+    );
+    let proposal = Composed {
+        proposed: Phenotype {
+            genes: vec![gene("routed")],
+        },
+        held: Some(Phenotype {
+            genes: vec![gene("held")],
+        }),
+    };
     assert_eq!(faculty.genome.propose(proposal), Proposed::Deferred);
     faculty.prompt_view_within(&ws_of(121), 200_000);
-    assert_eq!(*faculty.genome.applied(), vec![gene("held")], "an act that appends sends the held set");
+    assert_eq!(
+        *faculty.genome.applied(),
+        vec![gene("held")],
+        "an act that appends sends the held set"
+    );
     let window = faculty.messages_unfitted(&ws_of(122), None).tokens() as u32 / 2;
     let turned = faculty.prompt_view_within(&ws_of(122), window);
-    assert!(turned.capacity_error.is_none(), "precondition: the smaller window turns her view over, it does not refuse");
-    assert_eq!(*faculty.genome.applied(), vec![gene("routed")], "the act whose view turned over adopts the proposal");
+    assert!(
+        turned.capacity_error.is_none(),
+        "precondition: the smaller window turns her view over, it does not refuse"
+    );
+    assert_eq!(
+        *faculty.genome.applied(),
+        vec![gene("routed")],
+        "the act whose view turned over adopts the proposal"
+    );
 }
 
 // what this catches: a held set sent past a window that can no longer hold it (an over-budget
@@ -530,7 +731,10 @@ fn a_window_that_cannot_hold_the_epochs_levels_collapses_them_and_they_rise_agai
     let first = faculty.prompt_view_within(&ws, 200_000);
     let names = faculty.tool_surface().names_of(&first.tools);
     let (probe, _) = tools_within(&faculty, &ws, 200_000);
-    assert_eq!(probe.sent.tokens, first.tools.tokens, "precondition: an ample window holds her verbs whole");
+    assert_eq!(
+        probe.sent.tokens, first.tools.tokens,
+        "precondition: an ample window holds her verbs whole"
+    );
     let floor = {
         let charge = |tokens: usize| tokens as u32;
         let offer = faculty.tools_offer(&ws, &charge);
@@ -538,17 +742,43 @@ fn a_window_that_cannot_hold_the_epochs_levels_collapses_them_and_they_rise_agai
         offer.head().leveled.hard_limit() + framing.leveled.want()
     };
     let (small, act) = tools_within(&faculty, &ws, floor);
-    assert!(act.lost(continuum_context::allocation::id::TOOLS), "the held whole levels were lost, loudly");
-    assert!(act.irreducible_shortfall().is_none(), "nothing refuses: every verb fits at its pointer");
-    assert!(small.sent.tokens < first.tools.tokens, "her verbs collapsed: {} of {}", small.sent.tokens, first.tools.tokens);
-    assert_eq!(faculty.tool_surface().names_of(&small.sent), names, "every verb is still sent, in its place");
+    assert!(
+        act.lost(continuum_context::allocation::id::TOOLS),
+        "the held whole levels were lost, loudly"
+    );
+    assert!(
+        act.irreducible_shortfall().is_none(),
+        "nothing refuses: every verb fits at its pointer"
+    );
+    assert!(
+        small.sent.tokens < first.tools.tokens,
+        "her verbs collapsed: {} of {}",
+        small.sent.tokens,
+        first.tools.tokens
+    );
+    assert_eq!(
+        faculty.tool_surface().names_of(&small.sent),
+        names,
+        "every verb is still sent, in its place"
+    );
     let (sent, _) = faculty.retain_tools(small, false, false);
     let held = faculty.prompt_view_within(&ws, 200_000);
-    assert_eq!(wire(&held.tools), wire(&sent), "the head holds its collapsed levels mid-epoch");
+    assert_eq!(
+        wire(&held.tools),
+        wire(&sent),
+        "the head holds its collapsed levels mid-epoch"
+    );
     let (roomy, _) = tools_within(&faculty, &ws, 200_000);
-    assert!(roomy.next.is_some(), "a roomy window reports the rise for her head's next epoch");
+    assert!(
+        roomy.next.is_some(),
+        "a roomy window reports the rise for her head's next epoch"
+    );
     let (risen, _) = faculty.retain_tools(roomy, false, true);
-    assert_eq!(wire(&risen), wire(&first.tools), "a funded start raises her verbs whole again");
+    assert_eq!(
+        wire(&risen),
+        wire(&first.tools),
+        "a funded start raises her verbs whole again"
+    );
 }
 
 // what this catches: a held card's transition rewriting her tool head mid-epoch. The served
@@ -559,8 +789,8 @@ fn a_window_that_cannot_hold_the_epochs_levels_collapses_them_and_they_rise_agai
 // callable at once; the act that starts her view's next epoch adopts the set her moves select.
 #[test]
 fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then() {
-    use continuum_context::source::Source;
     use crate::cognition::work_preconditions::{fixture_card, Held, FIXTURE_NOW_MS};
+    use continuum_context::source::Source;
     let faculty = asha_with_hands();
     // A room that declares one verb: her head is that verb and the discovery pair, smaller than her hands.
     let ws = declaring_one_hand(&faculty);
@@ -578,27 +808,71 @@ fn a_moves_change_waits_for_her_views_next_start_and_rides_the_tail_until_then()
         .find(|(name, spec)| {
             surface.hands().iter().any(|hand| hand.name == spec.name)
                 && !head.contains(name)
-                && surface.names_of(&surface.select(&ws.room_affordances, std::slice::from_ref(*name))).contains(name)
+                && surface
+                    .names_of(&surface.select(&ws.room_affordances, std::slice::from_ref(*name)))
+                    .contains(name)
         })
         .map(|(name, _)| &*Box::leak(name.clone().into_boxed_str())) // a held card's moves are static names
         .expect("precondition: a verb of her hands outside her head that a move selects");
     let her = airc_core::PeerId::from_uuid(Uuid::from_u128(1));
-    let mut held = Held::of(fixture_card(airc_work::CardState::InProgress, Some(her), None, "fix the thing"), her, FIXTURE_NOW_MS, 1).expect("test: she holds it");
+    let mut held = Held::of(
+        fixture_card(
+            airc_work::CardState::InProgress,
+            Some(her),
+            None,
+            "fix the thing",
+        ),
+        her,
+        FIXTURE_NOW_MS,
+        1,
+    )
+    .expect("test: she holds it");
     held.in_hand = vec![verb];
-    let moved = declaring_one_hand(&faculty).held_work(crate::cognition::workspace::HeldWork { holds: vec![held], ..Default::default() });
-    let wire_name = surface.retained(&[verb.to_string()], first.tools.reason, 0).specs.expect("test: her surface has tools")[0].name.clone(); // JUSTIFIED: test fixture
+    let moved = declaring_one_hand(&faculty).held_work(crate::cognition::workspace::HeldWork {
+        holds: vec![held],
+        ..Default::default()
+    });
+    let wire_name = surface
+        .retained(&[verb.to_string()], first.tools.reason, 0)
+        .specs
+        .expect("test: her surface has tools")[0]
+        .name
+        .clone(); // JUSTIFIED: test fixture
 
     let second = faculty.prompt_view_within(&moved, 200_000);
-    assert_eq!(view_epoch(&faculty), epoch, "precondition: no act turned the view over");
-    assert_eq!(wire(&second.tools), wire(&first.tools), "her head holds mid-epoch");
-    assert!(second.tools.tail.iter().any(|spec| spec.name == wire_name), "the move's verb rides the tail, callable now: {:?}", second.tools.tail);
+    assert_eq!(
+        view_epoch(&faculty),
+        epoch,
+        "precondition: no act turned the view over"
+    );
+    assert_eq!(
+        wire(&second.tools),
+        wire(&first.tools),
+        "her head holds mid-epoch"
+    );
+    assert!(
+        second.tools.tail.iter().any(|spec| spec.name == wire_name),
+        "the move's verb rides the tail, callable now: {:?}",
+        second.tools.tail
+    );
 
     // The act that starts her view's next epoch adopts the set her moves select.
     let (choice, _) = tools_within(&faculty, &moved, 200_000);
     let none: [&dyn Source<crate::cognition::context_streams::ContextMessage>; 0] = [];
-    faculty.context_view.lock().as_mut().expect("a view").turn_over(&continuum_context::cost::Chars, Vec::new(), &none, |_| Vec::new()).expect("no sources, no grants");
+    faculty
+        .context_view
+        .lock()
+        .as_mut()
+        .expect("a view")
+        .turn_over(&continuum_context::cost::Chars, Vec::new(), &none, |_| {
+            Vec::new()
+        })
+        .expect("no sources, no grants");
     let (adopted, _) = faculty.retain_tools(choice, false, true);
-    assert!(surface.names_of(&adopted).iter().any(|name| name == verb), "the start adopts the set her moves select");
+    assert!(
+        surface.names_of(&adopted).iter().any(|name| name == verb),
+        "the start adopts the set her moves select"
+    );
     let next = faculty.prompt_view_within(&moved, 200_000);
     assert_eq!(wire(&next.tools), wire(&adopted), "and holds it");
 }
@@ -617,14 +891,35 @@ fn the_request_and_its_clone_carry_her_head_without_copying_it() {
     let shared = Arc::clone(&head);
     let binding = faculty.binding.load_full();
     let reserve = view.completion_reserve;
-    let request = faculty.build_request_within(&binding, reserve, view.messages, Some(shared), view.system, None, Some(ws.room_id), TurnKind::Pass);
+    let request = faculty.build_request_within(
+        &binding,
+        reserve,
+        view.messages,
+        Some(shared),
+        view.system,
+        None,
+        Some(ws.room_id),
+        TurnKind::Pass,
+    );
     let template_clone = request.clone();
     let (Some(sent), Some(cloned)) = (request.tools.as_ref(), template_clone.tools.as_ref()) else {
         panic!("the request carries her head"); // JUSTIFIED: test fixture
     };
-    assert!(Arc::ptr_eq(sent, &head), "the request points at the view's schemas");
-    assert!(Arc::ptr_eq(cloned, &head), "the template's per-act clone shares them");
+    assert!(
+        Arc::ptr_eq(sent, &head),
+        "the request points at the view's schemas"
+    );
+    assert!(
+        Arc::ptr_eq(cloned, &head),
+        "the template's per-act clone shares them"
+    );
     let owned: Vec<NativeToolSpec> = head.to_vec();
-    let (shared_wire, owned_wire) = (serde_json::to_string(sent).expect("schemas"), serde_json::to_string(&owned).expect("schemas"));
-    assert_eq!(shared_wire, owned_wire, "the wire bytes are the schemas', whoever holds them");
+    let (shared_wire, owned_wire) = (
+        serde_json::to_string(sent).expect("schemas"),
+        serde_json::to_string(&owned).expect("schemas"),
+    );
+    assert_eq!(
+        shared_wire, owned_wire,
+        "the wire bytes are the schemas', whoever holds them"
+    );
 }

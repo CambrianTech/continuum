@@ -28,7 +28,11 @@ const LOOP: [&str; 4] = [id::REQUIRED, id::LAST_MOVE, id::NEWEST, id::HISTORY];
 
 /// What the plan holds for her prompt: every grant but the reply's.
 pub fn kept(plan: &ActPlan) -> u32 {
-    plan.claims().iter().filter(|claim| claim.source_id != id::REPLY).map(|claim| plan.granted(&claim.source_id)).fold(0u32, u32::saturating_add)
+    plan.claims()
+        .iter()
+        .filter(|claim| claim.source_id != id::REPLY)
+        .map(|claim| plan.granted(&claim.source_id))
+        .fold(0u32, u32::saturating_add)
 }
 
 /// One resident's epoch between acts.
@@ -78,7 +82,11 @@ impl Epoch {
         let planned = (plan.granted(id::FRAMING), plan.granted(id::TOOLS));
         let (mut turnover, mut view_resident) = (false, 0u32);
         let mut held = HashMap::new();
-        for claim in plan.claims().iter().filter(|claim| claim.source_id.starts_with(id::VIEW)) {
+        for claim in plan
+            .claims()
+            .iter()
+            .filter(|claim| claim.source_id.starts_with(id::VIEW))
+        {
             let granted = plan.granted(&claim.source_id);
             if let Some(&basis) = self.held.get(&claim.source_id) {
                 turnover |= granted < basis;
@@ -86,7 +94,10 @@ impl Epoch {
             }
             held.insert(claim.source_id.clone(), granted);
         }
-        let looped = LOOP.iter().map(|part| plan.granted(part)).fold(0u32, u32::saturating_add);
+        let looped = LOOP
+            .iter()
+            .map(|part| plan.granted(part))
+            .fold(0u32, u32::saturating_add);
         let carried = match self.turn {
             Some((key, before)) if key == ask => before.min(looped),
             _ => 0,
@@ -105,24 +116,39 @@ impl Epoch {
         let resident = match (warm, turnover) {
             (false, _) => 0,
             (true, true) => head_tokens,
-            (true, false) => head_tokens.saturating_add(view_resident).saturating_add(carried),
+            (true, false) => head_tokens
+                .saturating_add(view_resident)
+                .saturating_add(carried),
         };
         self.held = held;
         self.heads = Some(heads);
         self.turn = Some((ask, looped));
-        Step { kept, turnover, fresh: kept.saturating_sub(resident) }
+        Step {
+            kept,
+            turnover,
+            fresh: kept.saturating_sub(resident),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use continuum_context::allocation::{allocate, Head, Leveled, Newest, Rungs, Span, TrainedContext, ViewClaim};
+    use continuum_context::allocation::{
+        allocate, Head, Leveled, Newest, Rungs, Span, TrainedContext, ViewClaim,
+    };
     use continuum_context::flex::FlexClaim;
     use continuum_context::price::ContextPrice;
 
     fn claim(source_id: &str, floor: u32, want: u32, required: bool) -> FlexClaim {
-        FlexClaim { source_id: source_id.into(), priority: 5, floor_tokens: floor, min_tokens: floor, max_tokens: want, required }
+        FlexClaim {
+            source_id: source_id.into(),
+            priority: 5,
+            floor_tokens: floor,
+            min_tokens: floor,
+            max_tokens: want,
+            required,
+        }
     }
 
     /// One act: a 50-token system prompt and ask, a 100-token reply, and one view source wanting
@@ -136,7 +162,11 @@ mod tests {
             tools: Head::free(Leveled::default()),
             grounding: Leveled::default(),
             last_move: Leveled::default(),
-            history: Span { floor: 0, min: 0, want: 0 },
+            history: Span {
+                floor: 0,
+                min: 0,
+                want: 0,
+            },
             reply: claim(id::REPLY, 100, 100, true),
             view: vec![ViewClaim::from(claim("view/chat", 100, view, false))],
             price: ContextPrice::Unmeasured,
@@ -156,16 +186,30 @@ mod tests {
 
         let mut grown = act(1_200);
         assert_eq!(epoch.hold(&mut grown), 1_000);
-        assert_eq!(grown.view[0].claim.min_tokens, 1_000, "the view's basis is what the epoch sent");
+        assert_eq!(
+            grown.view[0].claim.min_tokens, 1_000,
+            "the view's basis is what the epoch sent"
+        );
         let warm = epoch.record(&allocate(10_000, grown), 1, u32::MAX);
         assert!(!warm.turnover);
-        assert_eq!(warm.fresh, warm.kept - 50 - 1_000 - 50, "a warm act prefills only its tail");
+        assert_eq!(
+            warm.fresh,
+            warm.kept - 50 - 1_000 - 50,
+            "a warm act prefills only its tail"
+        );
 
         let mut tight = act(1_200);
         epoch.hold(&mut tight);
         let over = epoch.record(&allocate(700, tight), 1, u32::MAX);
-        assert!(over.turnover, "a window below the basis turns the epoch over");
-        assert_eq!(over.fresh, over.kept - 50, "a turnover re-prefills everything after the heads");
+        assert!(
+            over.turnover,
+            "a window below the basis turns the epoch over"
+        );
+        assert_eq!(
+            over.fresh,
+            over.kept - 50,
+            "a turnover re-prefills everything after the heads"
+        );
     }
 
     // what this catches: a window that grows inside an epoch changing the plan's head grants and
@@ -176,10 +220,17 @@ mod tests {
         let mut epoch = Epoch::default();
         let first = epoch.record(&allocate(10_000, act(1_000)), 1, u32::MAX);
         // The next plan grants her framing more (as a grown window does); her epoch has not turned.
-        let mut grown = ActClaims { framing: Head::free(Leveled::one(Rungs::whole(80))), ..act(1_200) };
+        let mut grown = ActClaims {
+            framing: Head::free(Leveled::one(Rungs::whole(80))),
+            ..act(1_200)
+        };
         epoch.hold(&mut grown);
         let next = epoch.record(&allocate(10_000, grown), 1, u32::MAX);
         assert!(!next.turnover);
-        assert!(next.fresh < next.kept, "her frozen head and sent view stay resident: first kept {}, next {next:?}", first.kept);
+        assert!(
+            next.fresh < next.kept,
+            "her frozen head and sent view stay resident: first kept {}, next {next:?}",
+            first.kept
+        );
     }
 }

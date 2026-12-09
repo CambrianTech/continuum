@@ -104,9 +104,7 @@ impl SaliencePolicy {
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 fn wall_clock() -> Clock {
-    Arc::new(|| {
-        continuum_base::time::EpochMs::now().millis()
-    })
+    Arc::new(|| continuum_base::time::EpochMs::now().millis())
 }
 
 /// Adapts an [`Arc<dyn RagSource>`] to the [`Faculty`] trait. Perception tier
@@ -173,7 +171,6 @@ impl RagSourceFaculty {
         self.clock = clock;
         self
     }
-
 }
 
 #[async_trait]

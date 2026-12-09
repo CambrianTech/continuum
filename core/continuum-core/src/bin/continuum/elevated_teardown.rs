@@ -103,8 +103,7 @@ impl HeldTerminate {
         let mut len = buf.len() as u32;
         // SAFETY: `self.handle` is live and was opened with QUERY_LIMITED_INFORMATION;
         // `buf` outlives the call and `len` carries its capacity in UTF-16 units.
-        let ok =
-            unsafe { QueryFullProcessImageNameW(self.handle, 0, buf.as_mut_ptr(), &mut len) };
+        let ok = unsafe { QueryFullProcessImageNameW(self.handle, 0, buf.as_mut_ptr(), &mut len) };
         if ok == 0 {
             return Err(format!(
                 "QueryFullProcessImageName(pid {}) failed: {}",
@@ -245,4 +244,3 @@ pub(crate) async fn request_elevated_teardown(pid: i32, install_dir: &str) -> Re
     // that is exiting perfectly normally and call it a survivor.
     Ok(())
 }
-

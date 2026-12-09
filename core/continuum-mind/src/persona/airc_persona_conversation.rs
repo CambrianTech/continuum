@@ -42,14 +42,15 @@
 //! persona at boot, before any of them have necessarily attached to
 //! their rooms yet.
 
-use continuum_base::time::EpochMs;
+use crate::cognition::conversation::{
+    IncomingMessage, PersonaConversation, CATCH_UP_PAGE, INBOX_CAPACITY,
+};
 use crate::persona::airc_citizen::AircCitizen;
-use crate::cognition::conversation::{IncomingMessage, PersonaConversation, CATCH_UP_PAGE, INBOX_CAPACITY};
 use airc_core::TranscriptEvent;
 use async_trait::async_trait;
+use continuum_base::time::EpochMs;
 use std::sync::Arc;
 use uuid::Uuid;
-
 
 #[cfg(test)]
 use super::durable_history::event_from_row; // the tests build store rows into events

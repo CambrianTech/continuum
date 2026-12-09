@@ -91,8 +91,12 @@ pub struct CaptureResult {
 /// path can register it with the `PressureBroker` for eviction (single source for
 /// the path). Fails loud with no home dir [[fallbacks-are-illegal-fail-loud]].
 pub fn capture_root() -> std::io::Result<PathBuf> {
-    let home = crate::paths::continuum_home()
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, format!("no continuum home, cannot store captures: {e}")))?;
+    let home = crate::paths::continuum_home().map_err(|e| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("no continuum home, cannot store captures: {e}"),
+        )
+    })?;
     Ok(home.join("captures"))
 }
 

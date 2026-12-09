@@ -68,7 +68,11 @@ pub trait CapacitySource: Send + Sync {
     fn sample(&self) -> PhysicalSample {
         let observed = super::observed::Observed::now();
         // a source with no monitor behind it has no view of what this process holds
-        PhysicalSample { used: self.used_bytes(), ours: Reading::Unavailable, observed }
+        PhysicalSample {
+            used: self.used_bytes(),
+            ours: Reading::Unavailable,
+            observed,
+        }
     }
 
     /// The kind whose physical bytes this one draws on, when the two share one backing (unified
@@ -135,8 +139,16 @@ impl CapacitySource for GpuCapacitySource {
         // the monitor's cached frame with the instant its probe started, and what this process held in that
         // same tick; no reading yet is observed never, so it cannot clear a landing
         match self.monitor.frame() {
-            Some(frame) => PhysicalSample { used: self.monitor.total_bytes().saturating_sub(frame.free), ours: frame.ours, observed: frame.observed },
-            None => PhysicalSample { used: 0, ours: Reading::Unavailable, observed: Observed::NEVER },
+            Some(frame) => PhysicalSample {
+                used: self.monitor.total_bytes().saturating_sub(frame.free),
+                ours: frame.ours,
+                observed: frame.observed,
+            },
+            None => PhysicalSample {
+                used: 0,
+                ours: Reading::Unavailable,
+                observed: Observed::NEVER,
+            },
         }
     }
 }
@@ -201,8 +213,15 @@ impl LiveHostMemory {
         let observed = Observed::now();
         let sample = crate::system_resources::memory_pressure::sample_host_memory();
         // the boot sample reads no footprint, so what this process holds is not known from it
-        let last_known = (sample.available > 0).then_some(HostFrame { free: sample.available, ours: Reading::Unavailable, observed });
-        Self { total: sample.total, last_known: std::sync::Mutex::new(last_known) }
+        let last_known = (sample.available > 0).then_some(HostFrame {
+            free: sample.available,
+            ours: Reading::Unavailable,
+            observed,
+        });
+        Self {
+            total: sample.total,
+            last_known: std::sync::Mutex::new(last_known),
+        }
     }
 
     /// A direct host sample — the SAME `host_statistics64` read `MemoryPressureMonitor`
@@ -214,7 +233,11 @@ impl LiveHostMemory {
         let observed = Observed::now();
         match crate::system_resources::memory_pressure::sample_host_memory().available {
             0 => None,
-            free => Some(HostFrame { free, ours: Reading::from(continuum_host::process_usage::footprint(std::process::id())), observed }),
+            free => Some(HostFrame {
+                free,
+                ours: Reading::from(continuum_host::process_usage::footprint(std::process::id())),
+                observed,
+            }),
         }
     }
 
@@ -222,7 +245,10 @@ impl LiveHostMemory {
     /// a slower poll that began before a cached direct sample never replaces it in the answer (Codex on
     /// #6321 at 79984e8d3).
     fn remember(&self, frame: HostFrame) -> HostFrame {
-        let mut last = self.last_known.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // a panic mid-copy leaves a whole HostFrame: still a reading
+        let mut last = self
+            .last_known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner); // a panic mid-copy leaves a whole HostFrame: still a reading
         match *last {
             Some(seen) if seen.observed > frame.observed => seen,
             _ => {
@@ -250,7 +276,10 @@ impl HostMemoryReader for LiveHostMemory {
         }
         // Stale is FAR better than fabricated-empty: a slightly old number keeps the
         // governor conservative, whereas 0-used invites it to over-grant a full machine.
-        *self.last_known.lock().unwrap_or_else(std::sync::PoisonError::into_inner) // see remember
+        *self
+            .last_known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) // see remember
     }
 }
 
@@ -322,8 +351,16 @@ impl<R: HostMemoryReader> CapacitySource for HostRamCapacitySource<R> {
 /// footprint) are counted once, on the pool.
 fn host_sample<R: HostMemoryReader>(host: &R) -> PhysicalSample {
     match host.frame() {
-        Some(frame) => PhysicalSample { used: host.total_bytes().saturating_sub(frame.free), ours: frame.ours, observed: frame.observed },
-        None => PhysicalSample { used: 0, ours: Reading::Unavailable, observed: Observed::NEVER },
+        Some(frame) => PhysicalSample {
+            used: host.total_bytes().saturating_sub(frame.free),
+            ours: frame.ours,
+            observed: frame.observed,
+        },
+        None => PhysicalSample {
+            used: 0,
+            ours: Reading::Unavailable,
+            observed: Observed::NEVER,
+        },
     }
 }
 
@@ -374,7 +411,10 @@ pub struct UnifiedMemoryPool<R: HostMemoryReader> {
 
 impl<R: HostMemoryReader> UnifiedMemoryPool<R> {
     pub fn new(host: R, gpu_working_set_hint: u64) -> Self {
-        Self { host, gpu_working_set_hint }
+        Self {
+            host,
+            gpu_working_set_hint,
+        }
     }
 
     fn pool_ceiling(&self) -> u64 {
@@ -519,7 +559,11 @@ mod tests {
         mon.set_process_bytes(8_000); // our resident
         mon.set_free_bytes(15_000); // 24_000 total − 9_000 used, of which 8_000 ours
         let src = GpuCapacitySource::new(mon.clone());
-        assert_eq!(src.ceiling_bytes(), 24_000, "the ceiling is the device total");
+        assert_eq!(
+            src.ceiling_bytes(),
+            24_000,
+            "the ceiling is the device total"
+        );
         // used is everything resident: total(24_000) − free(15_000) = 9_000
         assert_eq!(src.used_bytes(), 9_000);
 
@@ -570,7 +614,11 @@ mod tests {
                 self.total
             }
             fn frame(&self) -> Option<HostFrame> {
-                self.available.map(|free| HostFrame { free, ours: Reading::Unavailable, observed: Observed::from_nanos(1) })
+                self.available.map(|free| HostFrame {
+                    free,
+                    ours: Reading::Unavailable,
+                    observed: Observed::from_nanos(1),
+                })
             }
         }
 
@@ -580,12 +628,30 @@ mod tests {
         // answering in its place, so the reader sees the older free (and its ours) though the newer frame is held
         #[test]
         fn an_older_frame_arriving_late_never_replaces_the_newer_one_in_the_answer() {
-            let host = LiveHostMemory { total: 64 * GIB, last_known: std::sync::Mutex::new(None) };
-            let newer = HostFrame { free: 8 * GIB, ours: Reading::Measured(3 * GIB), observed: Observed::from_nanos(9) };
-            let older = HostFrame { free: 30 * GIB, ours: Reading::Measured(1 * GIB), observed: Observed::from_nanos(4) };
+            let host = LiveHostMemory {
+                total: 64 * GIB,
+                last_known: std::sync::Mutex::new(None),
+            };
+            let newer = HostFrame {
+                free: 8 * GIB,
+                ours: Reading::Measured(3 * GIB),
+                observed: Observed::from_nanos(9),
+            };
+            let older = HostFrame {
+                free: 30 * GIB,
+                ours: Reading::Measured(1 * GIB),
+                observed: Observed::from_nanos(4),
+            };
             assert_eq!(host.remember(newer), newer);
-            assert_eq!(host.remember(older), newer, "the older frame's free, ours and instant all yield to the newer");
-            assert_eq!(*host.last_known.lock().expect("test: unpoisoned"), Some(newer));
+            assert_eq!(
+                host.remember(older),
+                newer,
+                "the older frame's free, ours and instant all yield to the newer"
+            );
+            assert_eq!(
+                *host.last_known.lock().expect("test: unpoisoned"),
+                Some(newer)
+            );
         }
 
         // what this catches (Codex on #6124 at 20a9ba11): the M5's host frame is the memory monitor's 2 s cached
@@ -605,14 +671,38 @@ mod tests {
                 }
             }
             let taken = Observed::from_nanos(4);
-            let host = HostFrame { free: 40 * GIB, ours: Reading::Measured(8 * GIB), observed: taken };
-            let frame = PhysicalSample { used: 24 * GIB, ours: Reading::Measured(8 * GIB), observed: taken };
+            let host = HostFrame {
+                free: 40 * GIB,
+                ours: Reading::Measured(8 * GIB),
+                observed: taken,
+            };
+            let frame = PhysicalSample {
+                used: 24 * GIB,
+                ours: Reading::Measured(8 * GIB),
+                observed: taken,
+            };
             for view in Arc::new(UnifiedMemoryPool::new(Frame(Some(host)), 48 * GIB)).views() {
-                assert_eq!(view.sample(), frame, "{:?}: the frame's own instant and ours", view.kind());
+                assert_eq!(
+                    view.sample(),
+                    frame,
+                    "{:?}: the frame's own instant and ours",
+                    view.kind()
+                );
             }
-            assert_eq!(HostRamCapacitySource::new(Frame(Some(host))).sample(), frame);
+            assert_eq!(
+                HostRamCapacitySource::new(Frame(Some(host))).sample(),
+                frame
+            );
             let none = HostRamCapacitySource::new(Frame(None)).sample();
-            assert_eq!(none, PhysicalSample { used: 0, ours: Reading::Unavailable, observed: Observed::NEVER }, "no frame clears nothing");
+            assert_eq!(
+                none,
+                PhysicalSample {
+                    used: 0,
+                    ours: Reading::Unavailable,
+                    observed: Observed::NEVER
+                },
+                "no frame clears nothing"
+            );
         }
 
         // what this catches: the RAM axis reporting a ceiling of 0, which is what made
@@ -620,7 +710,10 @@ mod tests {
         // did not exist (#56). A ceiling must be the machine's measured RAM.
         #[test]
         fn ceiling_is_the_measured_physical_ram() {
-            let src = HostRamCapacitySource::new(FakeHost { total: 64 * GIB, available: Some(40 * GIB) });
+            let src = HostRamCapacitySource::new(FakeHost {
+                total: 64 * GIB,
+                available: Some(40 * GIB),
+            });
             assert_eq!(src.kind(), ResourceKind::Ram);
             assert_eq!(src.ceiling_bytes(), 64 * GIB);
             // used is EVERYONE's bytes, ours and the OS's alike — total − available.
@@ -637,7 +730,10 @@ mod tests {
         // construction rather than read from the (still-empty) monitor snapshot.
         #[test]
         fn an_unpolled_monitor_does_not_report_the_machine_as_full() {
-            let src = HostRamCapacitySource::new(FakeHost { total: 64 * GIB, available: None });
+            let src = HostRamCapacitySource::new(FakeHost {
+                total: 64 * GIB,
+                available: None,
+            });
             assert_eq!(
                 src.ceiling_bytes(),
                 64 * GIB,
@@ -676,7 +772,10 @@ mod tests {
                 views: &[Arc<dyn CapacitySource>],
                 kind: ResourceKind,
             ) -> &Arc<dyn CapacitySource> {
-                views.iter().find(|v| v.kind() == kind).expect("view exists")
+                views
+                    .iter()
+                    .find(|v| v.kind() == kind)
+                    .expect("view exists")
             }
 
             // what this catches: THE DEFECT, with the numbers it was found with. Before this
@@ -699,7 +798,10 @@ mod tests {
                 // with nothing granted that is ceiling − used.
                 let ram_avail = ram.ceiling_bytes().saturating_sub(ram.used_bytes());
                 let vram_avail = vram.ceiling_bytes().saturating_sub(vram.used_bytes());
-                assert_eq!(ram_avail, M5_AVAILABLE, "RAM offers exactly the host's measured free bytes");
+                assert_eq!(
+                    ram_avail, M5_AVAILABLE,
+                    "RAM offers exactly the host's measured free bytes"
+                );
                 assert_eq!(
                     vram_avail, 0,
                     "the 16.9 GB phantom: VRAM must not offer bytes the pool does not have"
@@ -760,7 +862,10 @@ mod tests {
                 ));
                 for view in pool.views() {
                     assert_eq!(view.used_bytes(), 0, "unknown is not 'all spoken for'");
-                    assert!(view.ceiling_bytes() > 0, "the ceiling must not wait on a poll");
+                    assert!(
+                        view.ceiling_bytes() > 0,
+                        "the ceiling must not wait on a poll"
+                    );
                 }
             }
         }

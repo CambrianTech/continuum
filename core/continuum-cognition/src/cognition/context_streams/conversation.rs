@@ -37,7 +37,10 @@ impl Conversation {
     /// The turn that arrived during this act, as her view renders it whole.
     pub(crate) fn arrived(&self) -> Option<ContextMessage> {
         let key = self.arrived.as_deref()?;
-        self.turns.iter().find(|turn| turn.key == key).map(|turn| ContextMessage::new(turn.role, turn.line.clone()))
+        self.turns
+            .iter()
+            .find(|turn| turn.key == key)
+            .map(|turn| ContextMessage::new(turn.role, turn.line.clone()))
     }
 }
 
@@ -58,9 +61,14 @@ impl Source<ContextMessage> for Conversation {
             .iter()
             .map(|turn| {
                 let id = element(self.persona, Producer::Turn, turn.key.as_bytes());
-                let cause = previous.replace(id).map_or(Cause::Root(Origin::External), Cause::Of);
+                let cause = previous
+                    .replace(id)
+                    .map_or(Cause::Root(Origin::External), Cause::Of);
                 let full = ContextMessage::new(turn.role, turn.line.clone());
-                let pointer = turn.pointer.clone().map(|text| ContextMessage::new(turn.role, text));
+                let pointer = turn
+                    .pointer
+                    .clone()
+                    .map(|text| ContextMessage::new(turn.role, text));
                 // Collapsed, a turn leaves her view: the room's history holds it, and the
                 // `[context]` fact says how many turns the room offered. A one-line pointer would
                 // weigh about what a short turn does, saving nothing. The room-update index keeps

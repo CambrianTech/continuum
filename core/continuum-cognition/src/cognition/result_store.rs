@@ -23,8 +23,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use regex::Regex;
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
+use regex::Regex;
 use uuid::Uuid;
 
 use crate::ai::types::ResultCustody;
@@ -50,8 +50,9 @@ enum LiveHolder {
     Pin(u64),
 }
 
-fn live_handles(
-) -> &'static parking_lot::Mutex<std::collections::HashMap<LiveHolder, std::collections::HashSet<String>>> {
+fn live_handles() -> &'static parking_lot::Mutex<
+    std::collections::HashMap<LiveHolder, std::collections::HashSet<String>>,
+> {
     LIVE_HANDLES.get_or_init(Default::default)
 }
 
@@ -84,7 +85,9 @@ pub struct LivePin(LiveHolder);
 impl LivePin {
     pub fn new() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        LivePin(LiveHolder::Pin(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
+        LivePin(LiveHolder::Pin(
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        ))
     }
 
     /// Save the result whole and hand it back whole with its handle: custody only, no size
@@ -113,11 +116,21 @@ impl LivePin {
 
     /// THE save: content-addressed, pinned before it is written, unpinned again if the write
     /// fails (only an entry this save added; an identical result this pin already holds stays).
-    fn save_in(&self, store: &ClassWriter, persona_id: Uuid, content: &str) -> std::io::Result<SpillRef> {
+    fn save_in(
+        &self,
+        store: &ClassWriter,
+        persona_id: Uuid,
+        content: &str,
+    ) -> std::io::Result<SpillRef> {
         let handle = handle_of(content);
         let entered = self.hold(&handle);
         match write_in(store, persona_id, &handle, content) {
-            Ok(path) => Ok(SpillRef { bytes: content.len(), lines: content.lines().count(), handle, path }),
+            Ok(path) => Ok(SpillRef {
+                bytes: content.len(),
+                lines: content.lines().count(),
+                handle,
+                path,
+            }),
             Err(e) => {
                 if entered {
                     if let Some(set) = live_handles().lock().get_mut(&self.0) {
@@ -131,7 +144,11 @@ impl LivePin {
 
     /// Enter `handle` into this pin's live set; whether it was newly entered.
     fn hold(&self, handle: &str) -> bool {
-        live_handles().lock().entry(self.0).or_default().insert(handle.to_owned())
+        live_handles()
+            .lock()
+            .entry(self.0)
+            .or_default()
+            .insert(handle.to_owned())
     }
 }
 
@@ -158,7 +175,9 @@ pub(crate) fn retain_handleless<'a>(
 ) -> LivePin {
     let pin = LivePin::new();
     match store() {
-        Ok(store) => retain_handleless_with(|text| retain_in(&store, persona_id, text, &pin), results),
+        Ok(store) => {
+            retain_handleless_with(|text| retain_in(&store, persona_id, text, &pin), results)
+        }
         Err(e) => retain_handleless_with(|text| unretained(text, &e), results),
     }
     pin
@@ -185,7 +204,11 @@ pub fn is_live(path: &Path) -> bool {
     let Some(handle) = path.file_stem().and_then(|s| s.to_str()) else {
         return false;
     };
-    live_handles().lock().values().any(|set| set.contains(handle)) || checkpoint_protects(path, handle)
+    live_handles()
+        .lock()
+        .values()
+        .any(|set| set.contains(handle))
+        || checkpoint_protects(path, handle)
 }
 
 /// Evict one spill file unless a mind points at it: the pool's remover. Liveness in memory and
@@ -206,9 +229,20 @@ fn evict_unless_live_with(
     // A staging file is a save in flight (`ClassWriter::publish_new` stages beside its target),
     // which no content address names yet, or one a crashed life left. Written in this life, it may
     // be mid-save: protected. Older than this life's first save, it is a leftover: evicted.
-    if path.file_name().is_some_and(continuum_host::durable::is_staging_name) {
-        let this_life = LIFE_START.get().is_some_and(|start| fs::metadata(path).and_then(|meta| meta.modified()).is_ok_and(|written| written >= *start));
-        return if this_life { Removal::Protected } else { fs::remove_file(path).into() };
+    if path
+        .file_name()
+        .is_some_and(continuum_host::durable::is_staging_name)
+    {
+        let this_life = LIFE_START.get().is_some_and(|start| {
+            fs::metadata(path)
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|written| written >= *start)
+        });
+        return if this_life {
+            Removal::Protected
+        } else {
+            fs::remove_file(path).into()
+        };
     }
     let Some(handle) = path.file_stem().and_then(|s| s.to_str()) else {
         return fs::remove_file(path).into();
@@ -287,7 +321,12 @@ static LIFE_START: std::sync::OnceLock<std::time::SystemTime> = std::sync::OnceL
 pub fn spill_root() -> std::io::Result<PathBuf> {
     continuum_kernel::system_resources::disk_reporters::tracked_dir(CLASS)
         .map(|dir| dir.path().to_path_buf())
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("disk class {CLASS} is not registered")))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("disk class {CLASS} is not registered"),
+            )
+        })
 }
 
 /// How a tool result reached a mind: the two custody states, and the only text it is handed at
@@ -378,7 +417,12 @@ fn file_name(handle: &str) -> PathBuf {
 /// Publish `content` under `handle` in `persona_id`'s directory of the class, once: an object
 /// already there is reused only after its bytes are verified and its fence completed, never
 /// replaced.
-fn write_in(store: &ClassWriter, persona_id: Uuid, handle: &str, content: &str) -> std::io::Result<PathBuf> {
+fn write_in(
+    store: &ClassWriter,
+    persona_id: Uuid,
+    handle: &str,
+    content: &str,
+) -> std::io::Result<PathBuf> {
     let mine = store.owned_by(persona_id);
     let name = file_name(handle);
     let path = mine.path(&name)?;
@@ -390,14 +434,18 @@ fn write_in(store: &ClassWriter, persona_id: Uuid, handle: &str, content: &str) 
         // Another publisher may have installed the same immutable object. Verify bytes before
         // reusing it; never treat a publication error alone as evidence that the output was
         // retained.
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => match existing_matches(&name, &path, content.as_bytes()) {
-            Ok(true) => Ok(path),
-            Ok(false) => Err(error),
-            Err(verification) => Err(std::io::Error::new(
-                error.kind(),
-                format!("publication failed: {error}; existing object verification: {verification}"),
-            )),
-        },
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            match existing_matches(&name, &path, content.as_bytes()) {
+                Ok(true) => Ok(path),
+                Ok(false) => Err(error),
+                Err(verification) => Err(std::io::Error::new(
+                    error.kind(),
+                    format!(
+                        "publication failed: {error}; existing object verification: {verification}"
+                    ),
+                )),
+            }
+        }
         Err(error) => Err(error),
     }
 }
@@ -444,14 +492,27 @@ fn existing_matches(name: &Path, path: &Path, expected: &[u8]) -> std::io::Resul
     }
     // The fence of a name another publisher placed, completed in its own held directory (the
     // durable owner's), before the bytes are trusted as retained.
-    let dir = path.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} has no directory", path.display())))?;
+    let dir = path.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} has no directory", path.display()),
+        )
+    })?;
     continuum_host::durable::fence_existing(&continuum_host::confine::open_root(dir)?, name)?;
     Ok(true)
 }
 
-fn whole_or_handle_in(store: &ClassWriter, full: String, persona_id: Uuid, pin: &LivePin) -> Fitted {
+fn whole_or_handle_in(
+    store: &ClassWriter,
+    full: String,
+    persona_id: Uuid,
+    pin: &LivePin,
+) -> Fitted {
     match pin.save_in(store, persona_id, &full) {
-        Ok(r) => Fitted::Complete { text: full, handle: r.handle },
+        Ok(r) => Fitted::Complete {
+            text: full,
+            handle: r.handle,
+        },
         Err(e) => unsaved_whole(full, &e),
     }
 }
@@ -464,9 +525,16 @@ fn whole_or_handle_in(store: &ClassWriter, full: String, persona_id: Uuid, pin: 
 /// goes on as compact JSON.
 pub fn result_text(value: &serde_json::Value) -> String {
     let compact = value.to_string();
-    let Some(object) = value.as_object() else { return structured_lines(value).unwrap_or(compact) }; // unwrap_or: a value with no structure is its own compact line
-    let body = object.iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s))).max_by_key(|(_, s)| s.len());
-    let Some((body_key, body)) = body.filter(|(_, body)| body.len() * 2 >= compact.len() && body.contains('\n')) else {
+    let Some(object) = value.as_object() else {
+        return structured_lines(value).unwrap_or(compact);
+    }; // unwrap_or: a value with no structure is its own compact line
+    let body = object
+        .iter()
+        .filter_map(|(k, v)| v.as_str().map(|s| (k, s)))
+        .max_by_key(|(_, s)| s.len());
+    let Some((body_key, body)) =
+        body.filter(|(_, body)| body.len() * 2 >= compact.len() && body.contains('\n'))
+    else {
         return structured_lines(value).unwrap_or(compact); // unwrap_or: a value with no structure is its own compact line
     };
     let mut head = serde_json::Map::new();
@@ -475,7 +543,10 @@ pub fn result_text(value: &serde_json::Value) -> String {
             head.insert(k.clone(), v.clone());
         }
     }
-    head.insert(body_key.clone(), serde_json::Value::String(format!("<{} lines below>", body.lines().count())));
+    head.insert(
+        body_key.clone(),
+        serde_json::Value::String(format!("<{} lines below>", body.lines().count())),
+    );
     format!("{}\n{body}", serde_json::Value::Object(head))
 }
 
@@ -488,16 +559,18 @@ pub fn result_text(value: &serde_json::Value) -> String {
 pub fn result_scalars(shown: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
     let (opening, rest) = shown.split_once('\n').unwrap_or((shown, "")); // unwrap_or: a one-line result is all opening
     let after_pointer = rest.split('\n').next();
-    std::iter::once(opening).chain(after_pointer).find_map(|line| {
-        let line = line.trim_start();
-        if !line.starts_with('{') {
-            return None;
-        }
-        match serde_json::from_str::<serde_json::Value>(line) {
-            Ok(serde_json::Value::Object(map)) => Some(map),
-            _ => None,
-        }
-    })
+    std::iter::once(opening)
+        .chain(after_pointer)
+        .find_map(|line| {
+            let line = line.trim_start();
+            if !line.starts_with('{') {
+                return None;
+            }
+            match serde_json::from_str::<serde_json::Value>(line) {
+                Ok(serde_json::Value::Object(map)) => Some(map),
+                _ => None,
+            }
+        })
 }
 
 /// A value that holds structure, one field and one element per line: an object's fields each on a
@@ -550,7 +623,8 @@ fn unsaved_whole(full: String, error: &std::io::Error) -> Fitted {
 }
 
 fn resolve_in(store: &ClassWriter, persona_id: Uuid, handle: &str) -> std::io::Result<PathBuf> {
-    let id = OutputId::parse(handle).map_err(|refused| std::io::Error::new(std::io::ErrorKind::InvalidInput, refused))?;
+    let id = OutputId::parse(handle)
+        .map_err(|refused| std::io::Error::new(std::io::ErrorKind::InvalidInput, refused))?;
     resolve_id_in(store, persona_id, &id)
 }
 
@@ -614,7 +688,9 @@ impl TailFit {
 
     fn shed(&mut self, room: usize) {
         while self.bytes > room {
-            let Some((_, row)) = self.rows.pop_front() else { break };
+            let Some((_, row)) = self.rows.pop_front() else {
+                break;
+            };
             self.bytes -= row;
         }
     }
@@ -646,14 +722,22 @@ pub enum Allowance {
 
 impl Allowance {
     fn chars(self) -> usize {
-        match self { Allowance::Whole => usize::MAX, Allowance::Chars(chars) => chars } // Whole: no cap of the read's own; the file bounds it
+        match self {
+            Allowance::Whole => usize::MAX,
+            Allowance::Chars(chars) => chars,
+        } // Whole: no cap of the read's own; the file bounds it
     }
 }
 
 /// Read a retained byte extent without consuming a shared cursor. `allowance` bounds
 /// the encoded result, including base64 expansion if the extent is not UTF-8.
 /// No byte is discarded: `next_byte_offset` names the next unread source byte.
-pub fn read_extent(path: &Path, offset: u64, length: Option<usize>, allowance: Allowance) -> Result<ByteExtent, String> {
+pub fn read_extent(
+    path: &Path,
+    offset: u64,
+    length: Option<usize>,
+    allowance: Allowance,
+) -> Result<ByteExtent, String> {
     let budget = allowance.chars();
     use base64::Engine;
     let file = fs::File::open(path).map_err(|e| format!("open saved output: {e}"))?;
@@ -736,9 +820,24 @@ pub fn investigate_file(
 ) -> Result<Investigation, String> {
     let file = fs::File::open(path).map_err(|e| format!("open saved output: {e}"))?;
     let end = file.metadata().map_err(|e| e.to_string())?.len();
-    let cursor = || std::io::BufReader::new(ExtentReader { file: &file, offset: 0, end });
+    let cursor = || {
+        std::io::BufReader::new(ExtentReader {
+            file: &file,
+            offset: 0,
+            end,
+        })
+    };
     let max_matches = max_matches.unwrap_or(usize::MAX); // unwrap_or: none asked for = every match
-    investigate_readers(cursor(), cursor(), cursor(), pattern, context_lines, range, max_matches, allowance.chars())
+    investigate_readers(
+        cursor(),
+        cursor(),
+        cursor(),
+        pattern,
+        context_lines,
+        range,
+        max_matches,
+        allowance.chars(),
+    )
 }
 
 // Independent positioned cursors over ONE opened file, never try_clone + seek.
@@ -856,7 +955,12 @@ fn investigate_readers<R: std::io::BufRead>(
             }
         }
         if tail {
-            tail_fit.push(line.number, line.offset, (count.offset - line.offset) as usize, budget);
+            tail_fit.push(
+                line.number,
+                line.offset,
+                (count.offset - line.offset) as usize,
+                budget,
+            );
         }
     }
     let total_lines = count.line;
@@ -884,8 +988,13 @@ fn investigate_readers<R: std::io::BufRead>(
     let mut next_byte_offset = first_unselected;
     let mut result_truncated = first_unselected.is_some();
     let tail_from = if tail {
-        let header = |lines: usize| format!("(no pattern or range given — showing the newest {lines} of {total_lines} lines; grep with a `pattern` like \"error\" or \"panic\" to find a specific failure)\n");
-        let from = match tail_fit.fit(budget.saturating_sub(header(tail_fit.lines()).len()), total_lines) {
+        let header = |lines: usize| {
+            format!("(no pattern or range given — showing the newest {lines} of {total_lines} lines; grep with a `pattern` like \"error\" or \"panic\" to find a specific failure)\n")
+        };
+        let from = match tail_fit.fit(
+            budget.saturating_sub(header(tail_fit.lines()).len()),
+            total_lines,
+        ) {
             Tail::From(number) => {
                 rendered = header(tail_fit.lines());
                 number
@@ -986,10 +1095,15 @@ fn investigate(
 #[cfg(test)]
 pub(crate) fn prepare_store_fixture() {
     static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
-    let runtime = RUNTIME.get_or_init(|| tokio::runtime::Runtime::new().expect("test: the store fixture's runtime"));
+    let runtime = RUNTIME
+        .get_or_init(|| tokio::runtime::Runtime::new().expect("test: the store fixture's runtime"));
     std::thread::scope(|scope| {
         scope
-            .spawn(|| runtime.block_on(continuum_kernel::system_resources::disk_reporters::prepare_writer_fixture()))
+            .spawn(|| {
+                runtime.block_on(
+                    continuum_kernel::system_resources::disk_reporters::prepare_writer_fixture(),
+                )
+            })
             .join()
             .expect("test: the store fixture prepares");
     });

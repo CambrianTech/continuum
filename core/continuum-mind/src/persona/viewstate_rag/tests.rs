@@ -56,11 +56,8 @@ fn ctx() -> RagContext {
 // 2026-09-04). Name, kind and role stay; presence is the live view's job.
 #[test]
 fn the_roster_line_carries_no_liveness_flag() {
-    let mut slot = continuum_positron::chat::test_roster_slot(
-        Uuid::from_u128(7),
-        "Anwen",
-        SenderKind::Agent,
-    );
+    let mut slot =
+        continuum_positron::chat::test_roster_slot(Uuid::from_u128(7), "Anwen", SenderKind::Agent);
     slot.availability = Some("busy".to_string());
     let view = RosterViewState {
         room_id: Uuid::from_u128(0xaa),
@@ -134,10 +131,7 @@ fn a_viewer_absent_from_the_roster_marks_nobody() {
     };
     let units = RagRenderable::units(&view, Uuid::from_u128(0xdead));
     assert_eq!(units.len(), 2);
-    assert!(
-        !units.iter().any(|u| u.full.contains("YOU")),
-        "{units:?}"
-    );
+    assert!(!units.iter().any(|u| u.full.contains("YOU")), "{units:?}");
 }
 
 /// what this catches: THE defect. A peer present in the room must reach the
@@ -167,7 +161,12 @@ async fn every_member_is_delivered_keyed_by_peer_id() {
     let source: ViewStateRagSource<RosterViewState> =
         ViewStateRagSource::per_room(roster_registry(&["Anwen", "Asha", "Anon"]));
     let delivery = source.deliver(&ctx()).await;
-    assert_eq!(delivery.items.len(), 3, "no member is dropped: {:?}", delivery.items);
+    assert_eq!(
+        delivery.items.len(),
+        3,
+        "no member is dropped: {:?}",
+        delivery.items
+    );
     assert!(!delivery.truncated);
     let keys: Vec<_> = delivery.items.iter().map(|i| i.key.clone()).collect();
     for id in 1..=3u128 {
@@ -192,8 +191,17 @@ async fn every_member_is_delivered_keyed_by_peer_id() {
         .collect();
     assert_eq!(admitted.len(), delivery.items.len());
     for (id, name) in [(1, "Anwen"), (2, "Asha"), (3, "Anon")] {
-        if delivery.items.iter().any(|item| item.content.starts_with(name)) {
-            assert_eq!(admitted.get(&Uuid::from_u128(id).to_string()).map(String::as_str), Some(name));
+        if delivery
+            .items
+            .iter()
+            .any(|item| item.content.starts_with(name))
+        {
+            assert_eq!(
+                admitted
+                    .get(&Uuid::from_u128(id).to_string())
+                    .map(String::as_str),
+                Some(name)
+            );
         }
     }
     let wake = crate::cognition::conversation::workspace_turns::build_workspace_turns(
@@ -226,7 +234,10 @@ async fn every_member_is_delivered_keyed_by_peer_id() {
         "Native identity",
         None,
     );
-    assert!(turns.len() >= 3, "all transcript events survive attribution");
+    assert!(
+        turns.len() >= 3,
+        "all transcript events survive attribution"
+    );
     for (index, turn) in turns.iter().take(3).enumerate() {
         let peer = Uuid::from_u128(index as u128 + 1).to_string();
         assert_eq!(turn.is_self, peer == own);
@@ -279,11 +290,8 @@ async fn the_roster_follows_the_turn_into_a_room_that_is_not_the_first_one() {
         }));
 
     let source: ViewStateRagSource<RosterViewState> = ViewStateRagSource::per_room(rooms);
-    let in_other =
-        RagContext::for_persona_in_room(Uuid::from_u128(0x9), 0, Uuid::from_u128(OTHER));
-    let delivery = source
-        .deliver(&in_other)
-        .await;
+    let in_other = RagContext::for_persona_in_room(Uuid::from_u128(0x9), 0, Uuid::from_u128(OTHER));
+    let delivery = source.deliver(&in_other).await;
     let rendered = delivery
         .items
         .iter()
@@ -318,9 +326,7 @@ async fn reading_a_room_that_was_never_projected_does_not_create_one() {
     for n in 0..5u128 {
         let elsewhere =
             RagContext::for_persona_in_room(Uuid::from_u128(0x9), 0, Uuid::from_u128(0xd0 + n));
-        let delivery = source
-            .deliver(&elsewhere)
-            .await;
+        let delivery = source.deliver(&elsewhere).await;
         assert!(delivery.items.is_empty(), "an unprojected room has no view");
     }
     assert_eq!(
@@ -359,7 +365,6 @@ async fn an_empty_view_renders_no_block_rather_than_an_empty_header() {
     assert!(!delivery.truncated);
 }
 
-
 // what this catches (OUTLIER B for the one collapse contract, `continuum_context::nav`): a view
 // unlike a card list (people, their presence) collapsing by code of its own. The roster declares
 // only its shape (attached members are her room; paged-out members are the "away" group by when
@@ -370,27 +375,62 @@ async fn an_empty_view_renders_no_block_rather_than_an_empty_header() {
 fn the_roster_declares_only_its_shape_and_collapses_like_every_view() {
     let me = Uuid::from_u128(1);
     let slot = |n: u128, name: &str, active: bool| {
-        let mut slot = continuum_positron::chat::test_roster_slot(Uuid::from_u128(n), name, SenderKind::Agent);
+        let mut slot =
+            continuum_positron::chat::test_roster_slot(Uuid::from_u128(n), name, SenderKind::Agent);
         slot.active = active;
         slot.last_seen_ms = n as u64;
         slot
     };
     let mut roster = vec![slot(1, "Benchy", true), slot(2, "Atlas", true)];
     roster.extend((3..12).map(|n| slot(n, &format!("Sleeper{n:02}"), false)));
-    let view = RosterViewState { room_id: Uuid::from_u128(ROOM), roster };
+    let view = RosterViewState {
+        room_id: Uuid::from_u128(ROOM),
+        roster,
+    };
     let items = rag_items(RagRenderable::units(&view, me));
-    let node = items.iter().find(|i| i.key == "nav:away").expect("the away group folds"); // expect: nine paged-out members
+    let node = items
+        .iter()
+        .find(|i| i.key == "nav:away")
+        .expect("the away group folds"); // expect: nine paged-out members
     let standing = continuum_context::nav::standing(9);
-    assert_eq!(node.content, format!("▸ away ({}) → `room/members`", 9 - standing));
+    assert_eq!(
+        node.content,
+        format!("▸ away ({}) → `room/members`", 9 - standing)
+    );
     assert!(node.tally(), "a node's count moves as its group does");
-    let shown: Vec<&str> = items.iter().filter(|i| !i.key.starts_with("nav:")).map(|i| i.content.as_str()).collect();
+    let shown: Vec<&str> = items
+        .iter()
+        .filter(|i| !i.key.starts_with("nav:"))
+        .map(|i| i.content.as_str())
+        .collect();
     assert_eq!(shown.len(), 2 + standing, "{shown:?}");
-    assert!(shown.iter().any(|t| t.starts_with("Benchy") && t.contains("YOU")) && shown.iter().any(|t| t.starts_with("Atlas")));
-    assert!(shown.iter().any(|t| t.starts_with("Sleeper11")) && !shown.iter().any(|t| t.starts_with("Sleeper03")), "the most recently seen stand: {shown:?}");
+    assert!(
+        shown
+            .iter()
+            .any(|t| t.starts_with("Benchy") && t.contains("YOU"))
+            && shown.iter().any(|t| t.starts_with("Atlas"))
+    );
+    assert!(
+        shown.iter().any(|t| t.starts_with("Sleeper11"))
+            && !shown.iter().any(|t| t.starts_with("Sleeper03")),
+        "the most recently seen stand: {shown:?}"
+    );
 
     let mut changed = view.clone();
     changed.roster[1].role_label = Some("reviewer".into());
     let after = rag_items(RagRenderable::units(&changed, me));
-    let differing: Vec<&str> = after.iter().filter(|a| !items.iter().any(|b| b.key == a.key && b.content == a.content)).map(|a| a.key.as_str()).collect();
-    assert_eq!(differing, [Uuid::from_u128(2).to_string()], "one member changed, one keyed item changed");
+    let differing: Vec<&str> = after
+        .iter()
+        .filter(|a| {
+            !items
+                .iter()
+                .any(|b| b.key == a.key && b.content == a.content)
+        })
+        .map(|a| a.key.as_str())
+        .collect();
+    assert_eq!(
+        differing,
+        [Uuid::from_u128(2).to_string()],
+        "one member changed, one keyed item changed"
+    );
 }

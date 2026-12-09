@@ -85,8 +85,8 @@ use continuum_positron::{
     RosterViewState, SenderKind, StateBuilder, Substrate,
 };
 
-use crate::experience::{Experience, ExperienceSource, Member, RecipeExperienceSource, Standing};
 use crate::cognition::mind_events::{PersonaActUpdate, CHAT_HEARD, PERSONA_ACT};
+use crate::experience::{Experience, ExperienceSource, Member, RecipeExperienceSource, Standing};
 use crate::persona::roster_slot::provisional_sender_name;
 use crate::runtime::MessageBus;
 

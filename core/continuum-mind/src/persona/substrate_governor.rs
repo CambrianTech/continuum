@@ -92,10 +92,10 @@
 //! - `PersonaCognitionRegion` + the multi-tower inference router (command→handle→event).
 //! - R5: the speciation (sleep-phase consolidation / genome-learning) region.
 
+use parking_lot::Mutex;
 use std::any::Any;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use parking_lot::Mutex;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -815,7 +815,11 @@ mod tests {
         // 2 due × ¼ = 0.5 → ceil 1; 1 due × ¼ = 0.25 → ceil 1.
         assert_eq!(pressure_budget(PressureLevel::Critical, 2), Some(1));
         assert_eq!(pressure_budget(PressureLevel::Critical, 1), Some(1));
-        for level in [PressureLevel::Warning, PressureLevel::High, PressureLevel::Critical] {
+        for level in [
+            PressureLevel::Warning,
+            PressureLevel::High,
+            PressureLevel::Critical,
+        ] {
             for due in 1..=64 {
                 assert!(
                     pressure_budget(level, due).is_some_and(|budget| budget >= 1),

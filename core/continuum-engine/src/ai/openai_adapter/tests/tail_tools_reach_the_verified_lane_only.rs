@@ -12,7 +12,9 @@ fn gateway(base: &str) -> OpenAICompatibleAdapter {
         provider_id: crate::inference::llama_server::PROVIDER_ID.into(),
         base_url: base.into(),
         tail_tools: true,
-        capabilities: [crate::model_registry::Capability::ToolUse].into_iter().collect(),
+        capabilities: [crate::model_registry::Capability::ToolUse]
+            .into_iter()
+            .collect(),
         ..test_adapter().config
     })
 }
@@ -40,16 +42,43 @@ fn tail_tools_are_decided_for_the_engine_the_request_reaches() {
     let adapter = gateway(MAIN);
     let base = adapter.endpoints();
     let main = adapter.route_for("mind", &base, &snap, true);
-    assert!(main.tail_tools && main.base.root() == OpenAiBase::new(MAIN).root(), "the main lane, verified");
+    assert!(
+        main.tail_tools && main.base.root() == OpenAiBase::new(MAIN).root(),
+        "the main lane, verified"
+    );
     let eyes = adapter.route_for("eyes", &base, &snap, true);
-    assert!(!eyes.tail_tools && eyes.base.root() == OpenAiBase::new(SIDECAR).root(), "routed to the unverified sidecar");
-    assert!(!adapter.route_for("mind", &base, &snap, false).tail_tools, "the main lane's build is not verified");
+    assert!(
+        !eyes.tail_tools && eyes.base.root() == OpenAiBase::new(SIDECAR).root(),
+        "routed to the unverified sidecar"
+    );
+    assert!(
+        !adapter.route_for("mind", &base, &snap, false).tail_tools,
+        "the main lane's build is not verified"
+    );
     let dedicated = gateway(MAIN).with_dedicated_lane();
-    assert!(!dedicated.route_for("mind", &dedicated.endpoints(), &snap, true).tail_tools, "a dedicated lane");
+    assert!(
+        !dedicated
+            .route_for("mind", &dedicated.endpoints(), &snap, true)
+            .tail_tools,
+        "a dedicated lane"
+    );
     let other = gateway("http://127.0.0.1:9999/v1");
-    assert!(!other.route_for("mind", &other.endpoints(), &snap, true).tail_tools, "another server");
-    let cloud = OpenAICompatibleAdapter::new(OpenAICompatibleConfig { base_url: MAIN.into(), ..test_adapter().config });
-    assert!(!cloud.route_for("mind", &cloud.endpoints(), &snap, true).tail_tools, "outside the fork-gateway family");
+    assert!(
+        !other
+            .route_for("mind", &other.endpoints(), &snap, true)
+            .tail_tools,
+        "another server"
+    );
+    let cloud = OpenAICompatibleAdapter::new(OpenAICompatibleConfig {
+        base_url: MAIN.into(),
+        ..test_adapter().config
+    });
+    assert!(
+        !cloud
+            .route_for("mind", &cloud.endpoints(), &snap, true)
+            .tail_tools,
+        "outside the fork-gateway family"
+    );
 }
 
 // what this catches (Codex on #5491): a TRANSITION between selection and send. Her head was built
@@ -61,11 +90,21 @@ fn a_route_that_moves_between_selection_and_send_refuses_the_tail_never_drops_it
     let adapter = gateway(MAIN);
     let base = adapter.endpoints();
     let at_selection = adapter.route_for("eyes", &base, &serving("eyes", false), true);
-    assert!(at_selection.tail_tools, "selected while the main lane served her model");
+    assert!(
+        at_selection.tail_tools,
+        "selected while the main lane served her model"
+    );
 
     let at_send = adapter.route_for("eyes", &base, &serving("mind", true), true);
-    assert_eq!(at_send.base.root(), OpenAiBase::new(SIDECAR).root(), "the send goes to the sidecar now");
-    assert!(!at_send.tail_tools, "and the gate comes from the same snapshot as that URL");
+    assert_eq!(
+        at_send.base.root(),
+        OpenAiBase::new(SIDECAR).root(),
+        "the send goes to the sidecar now"
+    );
+    assert!(
+        !at_send.tail_tools,
+        "and the gate comes from the same snapshot as that URL"
+    );
 
     let spec = |name: &str| crate::ai::types::NativeToolSpec {
         name: name.to_owned(),
@@ -83,7 +122,25 @@ fn a_route_that_moves_between_selection_and_send_refuses_the_tail_never_drops_it
         ..Default::default()
     };
     let mut body = serde_json::json!({ "model": "eyes" });
-    let sent = crate::inference::request_body::finish_body(&adapter.config, &request, "eyes", at_send.tail_tools, crate::ai::types::Think::ModelDefault, &mut body);
-    assert_eq!(sent, Err(InferenceError::TailToolsUnreachable { model: "eyes".into() }));
-    assert!(!InferenceError::TailToolsUnreachable { model: "eyes".into() }.is_retryable_unchanged(), "rebuilt, never resent as is");
+    let sent = crate::inference::request_body::finish_body(
+        &adapter.config,
+        &request,
+        "eyes",
+        at_send.tail_tools,
+        crate::ai::types::Think::ModelDefault,
+        &mut body,
+    );
+    assert_eq!(
+        sent,
+        Err(InferenceError::TailToolsUnreachable {
+            model: "eyes".into()
+        })
+    );
+    assert!(
+        !InferenceError::TailToolsUnreachable {
+            model: "eyes".into()
+        }
+        .is_retryable_unchanged(),
+        "rebuilt, never resent as is"
+    );
 }

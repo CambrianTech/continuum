@@ -40,8 +40,8 @@ pub mod need;
 pub mod newest;
 pub mod priced;
 pub mod search;
-pub use need::{ActNeed, BeyondTrained, NeedWindow, TrainedContext};
 use crate::price::ContextPrice;
+pub use need::{ActNeed, BeyondTrained, NeedWindow, TrainedContext};
 pub use newest::{Newest, NewestShown};
 pub use priced::Priced;
 use search::{overflow, search, Group, Searched};
@@ -95,15 +95,25 @@ pub struct Head {
 impl Head {
     /// A head part no epoch holds yet.
     pub fn free(leveled: Leveled) -> Self {
-        Self { leveled, held: None, consumer: Consumer::Context }
+        Self {
+            leveled,
+            held: None,
+            consumer: Consumer::Context,
+        }
     }
 
     /// The held levels while they still name one level of each item.
     fn holding(&self) -> Option<Choice> {
         let rungs = self.held.as_ref()?;
         let fits = rungs.len() == self.leveled.items().len()
-            && rungs.iter().zip(self.leveled.items()).all(|(&rung, item)| rung < item.costs().len());
-        fits.then(|| Choice { cost: self.leveled.cost_of(rungs), rungs: rungs.clone() })
+            && rungs
+                .iter()
+                .zip(self.leveled.items())
+                .all(|(&rung, item)| rung < item.costs().len());
+        fits.then(|| Choice {
+            cost: self.leveled.cost_of(rungs),
+            rungs: rungs.clone(),
+        })
     }
 }
 
@@ -123,7 +133,11 @@ pub struct ViewClaim {
 impl From<FlexClaim> for ViewClaim {
     /// A source she reads.
     fn from(claim: FlexClaim) -> Self {
-        Self { claim, consumer: Consumer::Context, arrived: 0 }
+        Self {
+            claim,
+            consumer: Consumer::Context,
+            arrived: 0,
+        }
     }
 }
 
@@ -243,7 +257,11 @@ struct Part<'a> {
 
 impl Part<'_> {
     fn group(&self) -> Group {
-        Group { id: self.id.to_owned(), priority: self.priority, options: self.options.iter().map(|o| o.cost).collect() }
+        Group {
+            id: self.id.to_owned(),
+            priority: self.priority,
+            options: self.options.iter().map(|o| o.cost).collect(),
+        }
     }
 }
 
@@ -267,7 +285,10 @@ pub fn first_guess(window: u32, groups: &[Group], continuous: &[FlexClaim]) -> V
         .iter()
         .map(|g| {
             let grant = plan.granted(&g.id);
-            g.options.iter().position(|&cost| cost <= grant).unwrap_or(g.options.len() - 1) // unwrap_or: below every option is its hard limit
+            g.options
+                .iter()
+                .position(|&cost| cost <= grant)
+                .unwrap_or(g.options.len() - 1) // unwrap_or: below every option is its hard limit
         })
         .collect()
 }
@@ -281,7 +302,15 @@ pub fn allocate(window: u32, claims: ActClaims) -> ActPlan {
 /// Every hard limit of `claims` that the search never reduces: framing, the required input, her
 /// tools and her last move at their hard limits, and her view's required floors.
 fn hard_limits(claims: &ActClaims) -> u32 {
-    let view_floors = floors(&claims.view.iter().map(|view| &view.claim).filter(|claim| claim.required).cloned().collect::<Vec<_>>());
+    let view_floors = floors(
+        &claims
+            .view
+            .iter()
+            .map(|view| &view.claim)
+            .filter(|claim| claim.required)
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
     claims
         .framing
         .leveled
@@ -298,8 +327,14 @@ fn hard_limits(claims: &ActClaims) -> u32 {
 /// pages around it. One that cannot fit leaves its source at its floor (the index of what arrived
 /// names where it is), never a floor past the window.
 fn hold_arrived(window: u32, claims: &mut ActClaims) {
-    let mut held = hard_limits(claims).saturating_add(claims.newest.least()).saturating_add(claims.reply.floor_tokens);
-    for view in claims.view.iter_mut().filter(|view| view.arrived > 0 && view.claim.required) {
+    let mut held = hard_limits(claims)
+        .saturating_add(claims.newest.least())
+        .saturating_add(claims.reply.floor_tokens);
+    for view in claims
+        .view
+        .iter_mut()
+        .filter(|view| view.arrived > 0 && view.claim.required)
+    {
         let with = held.saturating_add(view.arrived);
         if with <= window {
             view.claim.floor_tokens = view.claim.floor_tokens.saturating_add(view.arrived);
@@ -318,7 +353,19 @@ fn hold_arrived(window: u32, claims: &mut ActClaims) {
 fn plan_at(window: u32, mut claims: ActClaims) -> ActPlan {
     hold_arrived(window, &mut claims);
     let hard = hard_limits(&claims);
-    let ActClaims { framing, required, newest, tools, grounding, last_move, history, reply, view, price: _, trained: _ } = claims;
+    let ActClaims {
+        framing,
+        required,
+        newest,
+        tools,
+        grounding,
+        last_move,
+        history,
+        reply,
+        view,
+        price: _,
+        trained: _,
+    } = claims;
     // Her newest result is irreducible at its WHOLE: chosen before the search, against every other
     // part at its HARD LIMIT (the reply's measured need included), so the detail above any part's
     // hard limit and every optional part collapse before it (goal 7; Cormac on #5779). Only past
@@ -328,7 +375,10 @@ fn plan_at(window: u32, mut claims: ActClaims) -> ActPlan {
     // trade her answer for more of what she already has a handle to.
     let left = window.saturating_sub(hard.saturating_add(reply.floor_tokens));
     // Her grounding keeps its handles beside a page: enrichment at its least, never her result's room.
-    let page_room = window.saturating_sub(hard.saturating_add(reply.max_tokens.max(reply.floor_tokens)).saturating_add(grounding.hard_limit()));
+    let page_room = window.saturating_sub(
+        hard.saturating_add(reply.max_tokens.max(reply.floor_tokens))
+            .saturating_add(grounding.hard_limit()),
+    );
     let (mut newest_shown, mut newest_cost) = newest.shown(left, page_room);
     let paged = matches!(newest_shown, NewestShown::Page { .. });
     // A page needs no particular size, but a head level that changes re-prefills her whole prompt
@@ -342,7 +392,13 @@ fn plan_at(window: u32, mut claims: ActClaims) -> ActPlan {
         for (keep, head) in keeps_held.iter_mut().zip([&framing, &tools]) {
             let Some(held) = head.holding() else { continue };
             let held_above = held.cost.saturating_sub(head.leveled.hard_limit());
-            if hard.saturating_add(reply.floor_tokens).saturating_add(newest.least()).saturating_add(above).saturating_add(held_above) <= window {
+            if hard
+                .saturating_add(reply.floor_tokens)
+                .saturating_add(newest.least())
+                .saturating_add(above)
+                .saturating_add(held_above)
+                <= window
+            {
                 *keep = true;
                 above = above.saturating_add(held_above);
             }
@@ -361,16 +417,41 @@ fn plan_at(window: u32, mut claims: ActClaims) -> ActPlan {
     let mut continuous = vec![span(id::HISTORY, HISTORY_PRIORITY, history, false)];
     continuous.extend(view.into_iter().map(|view| view.claim));
     continuous.push(reply);
-    let whole = |id: &'static str, leveled: &Leveled| Group { id: id.to_owned(), priority: FIXED_PRIORITY, options: vec![leveled.want()] };
-    let singles = [whole(id::REQUIRED, &required), whole(id::LAST_MOVE, &last_move), Group { id: id::NEWEST.to_owned(), priority: FIXED_PRIORITY, options: vec![newest_cost] }];
+    let whole = |id: &'static str, leveled: &Leveled| Group {
+        id: id.to_owned(),
+        priority: FIXED_PRIORITY,
+        options: vec![leveled.want()],
+    };
+    let singles = [
+        whole(id::REQUIRED, &required),
+        whole(id::LAST_MOVE, &last_move),
+        Group {
+            id: id::NEWEST.to_owned(),
+            priority: FIXED_PRIORITY,
+            options: vec![newest_cost],
+        },
+    ];
     // A head part offers only its held levels while they fit beside every other hard limit (a level
     // change at the head re-prefills the whole prompt); else every reduction, and the loss is said.
-    let grounding_fits = hard.saturating_add(newest_cost).saturating_add(reply_floor).saturating_add(grounding.hard_limit()) <= window;
+    let grounding_fits = hard
+        .saturating_add(newest_cost)
+        .saturating_add(reply_floor)
+        .saturating_add(grounding.hard_limit())
+        <= window;
     let parts_with = |hold: bool| -> (Vec<Part<'_>>, Vec<&'static str>) {
         let mut lost = Vec::new();
         let mut parts = Vec::new();
-        for ((id, priority, head), keep) in [(id::FRAMING, FIXED_PRIORITY, &framing), (id::TOOLS, TOOLS_PRIORITY, &tools)].into_iter().zip(keeps_held) {
-            let others = hard.saturating_sub(head.leveled.hard_limit()).saturating_add(newest_cost).saturating_add(reply_need.min(window));
+        for ((id, priority, head), keep) in [
+            (id::FRAMING, FIXED_PRIORITY, &framing),
+            (id::TOOLS, TOOLS_PRIORITY, &tools),
+        ]
+        .into_iter()
+        .zip(keeps_held)
+        {
+            let others = hard
+                .saturating_sub(head.leveled.hard_limit())
+                .saturating_add(newest_cost)
+                .saturating_add(reply_need.min(window));
             // While her newest result pages, a head keeps its held level when it fits beside her
             // least page (above); else it sits at its hard limit, loudly: every other token above a
             // hard limit is one her result wants (goal 7, card 8a12dcd1).
@@ -386,7 +467,12 @@ fn plan_at(window: u32, mut claims: ActClaims) -> ActPlan {
                     }
                     None => vec![least],
                 };
-                parts.push(Part { id, priority, leveled: &head.leveled, options });
+                parts.push(Part {
+                    id,
+                    priority,
+                    leveled: &head.leveled,
+                    options,
+                });
                 continue;
             }
             let options = match head.holding().filter(|_| hold) {
@@ -397,13 +483,22 @@ fn plan_at(window: u32, mut claims: ActClaims) -> ActPlan {
                 }
                 None => head.leveled.options(),
             };
-            parts.push(Part { id, priority, leveled: &head.leveled, options });
+            parts.push(Part {
+                id,
+                priority,
+                leveled: &head.leveled,
+                options,
+            });
         }
         // Grounding is enrichment: below its handles it leaves the turn (the empty choice), never
         // a reason to refuse one.
         // While her newest result pages, it sits at its handles (the page left their room), or
         // leaves when even they do not fit.
-        let mut options = if paged { vec![grounding.at_limit()] } else { grounding.options() };
+        let mut options = if paged {
+            vec![grounding.at_limit()]
+        } else {
+            grounding.options()
+        };
         // It leaves only when its handles cannot fit beside every hard limit, her newest result as
         // shown and her reply's floor: a turn is never short for it, and nothing that
         // merely wants more takes the activity's wall away (standing grounding's last level is its
@@ -411,57 +506,133 @@ fn plan_at(window: u32, mut claims: ActClaims) -> ActPlan {
         if grounding.hard_limit() > 0 && !grounding_fits {
             options.push(Choice::default());
         }
-        parts.push(Part { id: id::GROUNDING, priority: GROUNDING_PRIORITY, leveled: &grounding, options });
+        parts.push(Part {
+            id: id::GROUNDING,
+            priority: GROUNDING_PRIORITY,
+            leveled: &grounding,
+            options,
+        });
         (parts, lost)
     };
-    let groups_of = |parts: &[Part<'_>]| -> Vec<Group> { parts.iter().map(Part::group).chain(singles.iter().cloned()).collect() };
+    let groups_of = |parts: &[Part<'_>]| -> Vec<Group> {
+        parts
+            .iter()
+            .map(Part::group)
+            .chain(singles.iter().cloned())
+            .collect()
+    };
     // The search sees the reply at its measured need only: its growth above it takes what the
     // levels leave and never collapses another part, so a pass and the act after it (whose replies
     // differ in priority and want) choose the same levels and start her view alike.
     let searched_claims: Vec<FlexClaim> = continuous
         .iter()
-        .map(|claim| if claim.source_id == id::REPLY { FlexClaim { max_tokens: claim.floor_tokens, ..claim.clone() } } else { claim.clone() })
+        .map(|claim| {
+            if claim.source_id == id::REPLY {
+                FlexClaim {
+                    max_tokens: claim.floor_tokens,
+                    ..claim.clone()
+                }
+            } else {
+                claim.clone()
+            }
+        })
         .collect();
     let (parts, lost) = parts_with(true);
     let groups = groups_of(&parts);
-    let searched = search(window, &groups, &searched_claims, first_guess(window, &groups, &searched_claims)).ok();
+    let searched = search(
+        window,
+        &groups,
+        &searched_claims,
+        first_guess(window, &groups, &searched_claims),
+    )
+    .ok();
     // Every hard limit together does not fit: each part at its hard limit and the shortfall typed
     // (`irreducible_shortfall`); never a part dropped or budget minted.
-    let picks: Vec<usize> = searched.as_ref().map_or_else(|| groups.iter().map(|g| g.options.len() - 1).collect(), |found| found.picks.clone()); // map_or_else: no search answer is every part at its hard limit
-    let mut chosen: Vec<(&'static str, Choice)> = parts.iter().zip(&picks).map(|(part, &pick)| (part.id, part.options[pick].clone())).collect();
+    let picks: Vec<usize> = searched.as_ref().map_or_else(
+        || groups.iter().map(|g| g.options.len() - 1).collect(),
+        |found| found.picks.clone(),
+    ); // map_or_else: no search answer is every part at its hard limit
+    let mut chosen: Vec<(&'static str, Choice)> = parts
+        .iter()
+        .zip(&picks)
+        .map(|(part, &pick)| (part.id, part.options[pick].clone()))
+        .collect();
     // The grounding rides the tail after her view, so it may trade with her reply's real priority
     // and want: searched again with the head fixed at the levels just chosen.
     if searched.is_some() {
         let head_fixed: Vec<Group> = groups
             .iter()
             .zip(&picks)
-            .map(|(g, &pick)| if g.id == id::GROUNDING { g.clone() } else { Group { options: vec![g.options[pick]], ..g.clone() } })
+            .map(|(g, &pick)| {
+                if g.id == id::GROUNDING {
+                    g.clone()
+                } else {
+                    Group {
+                        options: vec![g.options[pick]],
+                        ..g.clone()
+                    }
+                }
+            })
             .collect();
-        if let (Ok(found), Some(at)) = (search(window, &head_fixed, &continuous, first_guess(window, &head_fixed, &continuous)), parts.iter().position(|part| part.id == id::GROUNDING)) {
+        if let (Ok(found), Some(at)) = (
+            search(
+                window,
+                &head_fixed,
+                &continuous,
+                first_guess(window, &head_fixed, &continuous),
+            ),
+            parts.iter().position(|part| part.id == id::GROUNDING),
+        ) {
             chosen[at] = (id::GROUNDING, parts[at].options[found.picks[at]].clone());
         }
     }
     // Both ways: what the search would show a held head part at unheld. It rises at the next start
     // of her head's epoch, never mid-epoch.
-    let held_any = parts.iter().any(|part| part.options.len() == 1 && part.leveled.options().len() > 1);
+    let held_any = parts
+        .iter()
+        .any(|part| part.options.len() == 1 && part.leveled.options().len() > 1);
     let rise = if held_any {
         let (free, _) = parts_with(false);
-        { let free_groups = groups_of(&free); search(window, &free_groups, &searched_claims, first_guess(window, &free_groups, &searched_claims)) }.map_or_else(|_| Vec::new(), |found| { // map_or_else: unheld fits no better, nothing rises
-            free.iter()
-                .zip(&found.picks)
-                .filter(|(part, _)| part.id != id::GROUNDING)
-                .filter_map(|(part, &pick)| {
-                    let option = &part.options[pick];
-                    let held = chosen.iter().find(|(id, _)| *id == part.id).map(|(_, c)| c.cost)?;
-                    (option.cost > held).then(|| (part.id, option.clone()))
-                })
-                .collect()
-        })
+        {
+            let free_groups = groups_of(&free);
+            search(
+                window,
+                &free_groups,
+                &searched_claims,
+                first_guess(window, &free_groups, &searched_claims),
+            )
+        }
+        .map_or_else(
+            |_| Vec::new(),
+            |found| {
+                // map_or_else: unheld fits no better, nothing rises
+                free.iter()
+                    .zip(&found.picks)
+                    .filter(|(part, _)| part.id != id::GROUNDING)
+                    .filter_map(|(part, &pick)| {
+                        let option = &part.options[pick];
+                        let held = chosen
+                            .iter()
+                            .find(|(id, _)| *id == part.id)
+                            .map(|(_, c)| c.cost)?;
+                        (option.cost > held).then(|| (part.id, option.clone()))
+                    })
+                    .collect()
+            },
+        )
     } else {
         Vec::new()
     };
-    let cost_of = |id: &str| chosen.iter().find(|(c, _)| *c == id).map_or(0, |(_, choice)| choice.cost); // map_or: every leveled part is chosen
-    let mut all = vec![fixed(id::FRAMING, cost_of(id::FRAMING)), fixed(id::REQUIRED, required.want())];
+    let cost_of = |id: &str| {
+        chosen
+            .iter()
+            .find(|(c, _)| *c == id)
+            .map_or(0, |(_, choice)| choice.cost)
+    }; // map_or: every leveled part is chosen
+    let mut all = vec![
+        fixed(id::FRAMING, cost_of(id::FRAMING)),
+        fixed(id::REQUIRED, required.want()),
+    ];
     // An act with no result makes no newest claim.
     if !newest.is_absent() {
         all.push(fixed(id::NEWEST, newest_cost));
@@ -469,24 +640,44 @@ fn plan_at(window: u32, mut claims: ActClaims) -> ActPlan {
     all.push(fixed(id::TOOLS, cost_of(id::TOOLS)));
     all.push(fixed(id::LAST_MOVE, last_move.want()));
     // Grounding is enrichment: its chosen levels are its claim, never a reason to refuse a turn.
-    all.push(FlexClaim { required: false, priority: GROUNDING_PRIORITY, ..fixed(id::GROUNDING, cost_of(id::GROUNDING)) });
+    all.push(FlexClaim {
+        required: false,
+        priority: GROUNDING_PRIORITY,
+        ..fixed(id::GROUNDING, cost_of(id::GROUNDING))
+    });
     all.extend(continuous.iter().cloned());
     let plan = flex_allocate(window, &all);
     // Each hard limit as it binds: the leveled parts at their limits, the required continuous
     // floors, the reply at its uncapped need.
-    let mut limits: Vec<Group> = groups.iter().map(|g| Group { options: vec![g.options.last().copied().unwrap_or(0)], ..g.clone() }).collect(); // unwrap_or: a group always has an option
+    let mut limits: Vec<Group> = groups
+        .iter()
+        .map(|g| Group {
+            options: vec![g.options.last().copied().unwrap_or(0)],
+            ..g.clone()
+        })
+        .collect(); // unwrap_or: a group always has an option
     for (part, group) in parts.iter().zip(limits.iter_mut()) {
-        group.options = vec![if part.id == id::GROUNDING { 0 } else { part.leveled.hard_limit() }];
+        group.options = vec![if part.id == id::GROUNDING {
+            0
+        } else {
+            part.leveled.hard_limit()
+        }];
     }
     // Her newest result binds at its whole while it is whole (irreducible at full), and at its
     // least page once it pages: a page is never a reason to grow her window to the page itself.
-    if let (NewestShown::Page { .. }, Some(group)) = (newest_shown, limits.iter_mut().find(|g| g.id == id::NEWEST)) {
+    if let (NewestShown::Page { .. }, Some(group)) =
+        (newest_shown, limits.iter_mut().find(|g| g.id == id::NEWEST))
+    {
         group.options = vec![newest.least()];
     }
     limits.extend(continuous.iter().filter(|c| c.required).map(|c| Group {
         id: c.source_id.clone(),
         priority: c.priority,
-        options: vec![if c.source_id == id::REPLY { reply_need } else { c.floor_tokens }],
+        options: vec![if c.source_id == id::REPLY {
+            reply_need
+        } else {
+            c.floor_tokens
+        }],
     }));
     let hard_limits = vec![
         (id::FRAMING, framing.leveled.hard_limit()),
@@ -496,7 +687,20 @@ fn plan_at(window: u32, mut claims: ActClaims) -> ActPlan {
         (id::LAST_MOVE, last_move.hard_limit()),
         (id::GROUNDING, 0),
     ];
-    ActPlan { window, plan, claims: all, newest_shown, limits, hard_limits, chosen, lost, rise, searched, priced: Priced::Unmeasured, need: ActNeed::Unpriced }
+    ActPlan {
+        window,
+        plan,
+        claims: all,
+        newest_shown,
+        limits,
+        hard_limits,
+        chosen,
+        lost,
+        rise,
+        searched,
+        priced: Priced::Unmeasured,
+        need: ActNeed::Unpriced,
+    }
 }
 
 impl ActPlan {
@@ -517,7 +721,9 @@ impl ActPlan {
 
     /// The reply's claim as allocated (its floor capped).
     pub fn reply(&self) -> Option<&FlexClaim> {
-        self.claims.iter().find(|claim| claim.source_id == id::REPLY)
+        self.claims
+            .iter()
+            .find(|claim| claim.source_id == id::REPLY)
     }
 
     /// The sum of her view's sources' grants.
@@ -549,11 +755,14 @@ impl ActPlan {
     /// budget): the protected part is what the plan actually granted her required view sources, up
     /// to their floors; only the rest is reduced by the reply's want.
     pub fn start_room(&self) -> u32 {
-        let reply_short = self
-            .reply()
-            .map_or(0, |reply| reply.max_tokens.saturating_sub(self.granted(id::REPLY))); // map_or: no reply claimed wants nothing more
+        let reply_short = self.reply().map_or(0, |reply| {
+            reply.max_tokens.saturating_sub(self.granted(id::REPLY))
+        }); // map_or: no reply claimed wants nothing more
         let protected = self.granted_required_view_floors();
-        let growth = self.view_granted().saturating_add(self.room()).saturating_sub(protected);
+        let growth = self
+            .view_granted()
+            .saturating_add(self.room())
+            .saturating_sub(protected);
         protected.saturating_add(growth.saturating_sub(reply_short))
     }
 
@@ -574,7 +783,10 @@ impl ActPlan {
         self.plan
             .allocations
             .iter()
-            .filter(|a| a.allocated_tokens < a.requested_floor && a.state != AllocationState::UnderProvisioned)
+            .filter(|a| {
+                a.allocated_tokens < a.requested_floor
+                    && a.state != AllocationState::UnderProvisioned
+            })
             .filter_map(|a| a.source_id.strip_prefix(id::VIEW))
             .collect()
     }
@@ -583,7 +795,11 @@ impl ActPlan {
     /// or at its least page once it pages, each verb at its pointer, her last move, her view's required floors), charged:
     /// what no reduction goes below.
     pub fn irreducible(&self) -> u32 {
-        self.limits.iter().filter(|g| g.id != id::REPLY).flat_map(|g| g.options.first().copied()).fold(0, u32::saturating_add)
+        self.limits
+            .iter()
+            .filter(|g| g.id != id::REPLY)
+            .flat_map(|g| g.options.first().copied())
+            .fold(0, u32::saturating_add)
     }
 
     /// `Some` when every hard limit with the reply's MEASURED need (uncapped) exceeds the window:
@@ -604,13 +820,19 @@ impl ActPlan {
     /// The levels the allocation chose for the leveled part `id` (framing, tools, grounding): one
     /// rung per item, or no rungs when it left the turn.
     pub fn chosen(&self, id: &str) -> Option<&Choice> {
-        self.chosen.iter().find(|(part, _)| *part == id).map(|(_, choice)| choice)
+        self.chosen
+            .iter()
+            .find(|(part, _)| *part == id)
+            .map(|(_, choice)| choice)
     }
 
     /// The leveled part `id`'s hard limit: what it shows at its least (grounding leaves the turn).
     /// `None` for a part that is not leveled (history, the reply, a view source).
     pub fn hard_limit(&self, id: &str) -> Option<u32> {
-        self.hard_limits.iter().find(|(part, _)| *part == id).map(|(_, limit)| *limit)
+        self.hard_limits
+            .iter()
+            .find(|(part, _)| *part == id)
+            .map(|(_, limit)| *limit)
     }
 
     /// Whether the head part `id`'s held levels were lost this act (the window could not hold them).
@@ -620,7 +842,10 @@ impl ActPlan {
 
     /// The levels the held head part `id` rises to at the next start of her head's epoch.
     pub fn rise(&self, id: &str) -> Option<&Choice> {
-        self.rise.iter().find(|(part, _)| *part == id).map(|(_, choice)| choice)
+        self.rise
+            .iter()
+            .find(|(part, _)| *part == id)
+            .map(|(_, choice)| choice)
     }
 }
 
@@ -672,9 +897,16 @@ impl StartRefused {
 /// its grant. No source ever exceeds its grant.
 pub fn start_shares(start: u32, sources: &[StartSource]) -> Result<Vec<u32>, StartRefused> {
     if let Some(s) = sources.iter().find(|s| s.required && s.grant < s.floor) {
-        return Err(StartRefused::Underfunded { floor: s.floor, grant: s.grant });
+        return Err(StartRefused::Underfunded {
+            floor: s.floor,
+            grant: s.grant,
+        });
     }
-    let required: u32 = sources.iter().filter(|s| s.required).map(|s| s.floor).fold(0, u32::saturating_add);
+    let required: u32 = sources
+        .iter()
+        .filter(|s| s.required)
+        .map(|s| s.floor)
+        .fold(0, u32::saturating_add);
     if required > start {
         return Err(StartRefused::OverRoom { required, start });
     }
@@ -702,7 +934,11 @@ pub fn start_shares(start: u32, sources: &[StartSource]) -> Result<Vec<u32>, Sta
     // conversation 1 char short of her newest turn on an act and not on the pass before it
     // (`reply_priority_grows_the_reply_not_at_history_or_required_input`, 2026-11-06).
     for &i in order.iter().filter(|&&i| !sources[i].fixed) {
-        let more = sources[i].newest.min(sources[i].grant).saturating_sub(shares[i]).min(left);
+        let more = sources[i]
+            .newest
+            .min(sources[i].grant)
+            .saturating_sub(shares[i])
+            .min(left);
         shares[i] += more;
         left -= more;
     }

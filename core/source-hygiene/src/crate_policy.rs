@@ -26,7 +26,10 @@ impl std::fmt::Display for PolicyError {
 impl std::error::Error for PolicyError {}
 
 fn error(manifest: &Path, reason: impl Into<String>) -> PolicyError {
-    PolicyError { manifest: manifest.to_path_buf(), reason: reason.into() }
+    PolicyError {
+        manifest: manifest.to_path_buf(),
+        reason: reason.into(),
+    }
 }
 
 /// The exceptions under `[workspace.metadata.ci]`, by package name.
@@ -52,7 +55,10 @@ pub struct Member {
 }
 
 fn strip_comments(text: &str) -> String {
-    text.lines().map(|line| line.split('#').next().unwrap_or("")).collect::<Vec<_>>().join("\n") // unwrap_or: split always yields one piece
+    text.lines()
+        .map(|line| line.split('#').next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n") // unwrap_or: split always yields one piece
 }
 
 /// The quoted strings of the first `key = [ ... ]` found in `body`.
@@ -60,12 +66,25 @@ fn array(body: &str, key: &str) -> Option<Vec<String>> {
     let mut from = 0;
     while let Some(at) = body[from..].find(key) {
         let start = from + at;
-        let before_ok = body[..start].chars().next_back().map_or(true, |c| !(c.is_alphanumeric() || c == '_' || c == '-'));
+        let before_ok = body[..start]
+            .chars()
+            .next_back()
+            .map_or(true, |c| !(c.is_alphanumeric() || c == '_' || c == '-'));
         let rest = body[start + key.len()..].trim_start();
         if before_ok {
-            if let Some(list) = rest.strip_prefix('=').map(str::trim_start).and_then(|r| r.strip_prefix('[')) {
+            if let Some(list) = rest
+                .strip_prefix('=')
+                .map(str::trim_start)
+                .and_then(|r| r.strip_prefix('['))
+            {
                 let list = &list[..list.find(']')?];
-                return Some(list.split('"').skip(1).step_by(2).map(str::to_string).collect());
+                return Some(
+                    list.split('"')
+                        .skip(1)
+                        .step_by(2)
+                        .map(str::to_string)
+                        .collect(),
+                );
             }
         }
         from = start + key.len();
@@ -96,7 +115,12 @@ pub fn parse_policy(manifest: &Path, root_manifest: &str) -> Result<Policy, Poli
     let get = |key: &str| {
         array(&body, key)
             .map(|names| names.into_iter().collect::<BTreeSet<_>>())
-            .ok_or_else(|| error(manifest, format!("no `{key}` under [workspace.metadata.ci]")))
+            .ok_or_else(|| {
+                error(
+                    manifest,
+                    format!("no `{key}` under [workspace.metadata.ci]"),
+                )
+            })
     };
     let (by_nature, pending) = (get("by_nature")?, get("pending")?);
     Ok(Policy {
@@ -115,7 +139,8 @@ pub fn parse_policy(manifest: &Path, root_manifest: &str) -> Result<Policy, Poli
 pub fn has_lib(repo: &Path, dir: &str) -> bool {
     let crate_dir = repo.join("core").join(dir);
     crate_dir.join("src/lib.rs").is_file()
-        || std::fs::read_to_string(crate_dir.join("Cargo.toml")).is_ok_and(|m| m.lines().any(|l| l.trim() == "[lib]"))
+        || std::fs::read_to_string(crate_dir.join("Cargo.toml"))
+            .is_ok_and(|m| m.lines().any(|l| l.trim() == "[lib]"))
 }
 
 /// A crate manifest's `[package] name`.
@@ -137,10 +162,16 @@ pub fn read_members(repo: &Path) -> Result<Vec<Member>, PolicyError> {
     for dir in members.iter().filter_map(|m| m.strip_prefix("core/")) {
         let path = repo.join("core").join(dir).join("Cargo.toml");
         let name = package_name(&read(&path)?).ok_or_else(|| error(&path, "no package name"))?;
-        out.push(Member { name, dir: dir.to_string() });
+        out.push(Member {
+            name,
+            dir: dir.to_string(),
+        });
     }
     if out.is_empty() {
-        return Err(error(&root_path, "no core/ members read: the parse no longer matches the manifest"));
+        return Err(error(
+            &root_path,
+            "no core/ members read: the parse no longer matches the manifest",
+        ));
     }
     Ok(out)
 }
@@ -150,14 +181,22 @@ pub fn read_members(repo: &Path) -> Result<Vec<Member>, PolicyError> {
 /// may predate `[workspace.metadata.ci]`.
 pub fn checkout_policy() -> Result<Policy, PolicyError> {
     let root = crate::checkout_root()
-        .ok_or_else(|| error(Path::new(env!("CARGO_MANIFEST_DIR")), "no workspace root above this crate"))?
+        .ok_or_else(|| {
+            error(
+                Path::new(env!("CARGO_MANIFEST_DIR")),
+                "no workspace root above this crate",
+            )
+        })?
         .join("Cargo.toml");
     let text = std::fs::read_to_string(&root).map_err(|e| error(&root, e.to_string()))?;
     parse_policy(&root, &text)
 }
 
 fn kept<'a>(members: &'a [Member], skip: &[&BTreeSet<String>]) -> Vec<&'a Member> {
-    members.iter().filter(|m| skip.iter().all(|set| !set.contains(&m.name))).collect()
+    members
+        .iter()
+        .filter(|m| skip.iter().all(|set| !set.contains(&m.name)))
+        .collect()
 }
 
 /// Crates the CI matrix tests.
@@ -172,7 +211,10 @@ pub fn audited<'a>(members: &'a [Member], policy: &Policy) -> Vec<&'a Member> {
 
 /// Audited crates whose files are prefixed with their name (`continuum-base/time/mod.rs`).
 pub fn split<'a>(members: &'a [Member], policy: &Policy) -> Vec<&'a Member> {
-    audited(members, policy).into_iter().filter(|m| policy.split_prefixed.contains(&m.name)).collect()
+    audited(members, policy)
+        .into_iter()
+        .filter(|m| policy.split_prefixed.contains(&m.name))
+        .collect()
 }
 
 /// Audited crates cut out of `continuum-core` that keep core's module names (files unprefixed).
@@ -190,10 +232,16 @@ pub fn warned<'a>(members: &'a [Member], policy: &Policy) -> Vec<&'a Member> {
 
 /// The audited tree's members under this checkout's policy, read once for the whole run.
 pub(crate) fn workspace() -> Result<&'static (Vec<Member>, Policy), PolicyError> {
-    static CACHE: std::sync::OnceLock<Result<(Vec<Member>, Policy), PolicyError>> = std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<Result<(Vec<Member>, Policy), PolicyError>> =
+        std::sync::OnceLock::new();
     CACHE
         .get_or_init(|| {
-            let repo = crate::repo_root().ok_or_else(|| error(Path::new("Cargo.toml"), "no repository root above the audited crate"))?;
+            let repo = crate::repo_root().ok_or_else(|| {
+                error(
+                    Path::new("Cargo.toml"),
+                    "no repository root above the audited crate",
+                )
+            })?;
             Ok((read_members(&repo)?, checkout_policy()?))
         })
         .as_ref()
@@ -215,10 +263,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(dir.join("Cargo.toml"), ROOT).unwrap_or_else(|e| panic!("{e}"));
-        for (d, name) in [("continuum-core", "continuum-core"), ("continuum-base", "continuum-base"), ("continuum-host", "continuum-host"), ("continuum-new", "continuum-new"), ("llama", "llama")] {
+        for (d, name) in [
+            ("continuum-core", "continuum-core"),
+            ("continuum-base", "continuum-base"),
+            ("continuum-host", "continuum-host"),
+            ("continuum-new", "continuum-new"),
+            ("llama", "llama"),
+        ] {
             let crate_dir = dir.join("core").join(d);
             std::fs::create_dir_all(&crate_dir).unwrap_or_else(|e| panic!("{e}"));
-            std::fs::write(crate_dir.join("Cargo.toml"), format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n")).unwrap_or_else(|e| panic!("{e}"));
+            std::fs::write(
+                crate_dir.join("Cargo.toml"),
+                format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
         }
         dir
     }
@@ -234,11 +292,25 @@ mod tests {
         let repo = fixture();
         let members = read_members(&repo).unwrap_or_else(|e| panic!("{e}"));
         let policy = parse_policy(Path::new("Cargo.toml"), ROOT).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(names(tested(&members, &policy)), ["continuum-core", "continuum-base", "continuum-host", "continuum-new"]);
-        assert_eq!(names(audited(&members, &policy)), ["continuum-core", "continuum-base", "continuum-new"]);
+        assert_eq!(
+            names(tested(&members, &policy)),
+            [
+                "continuum-core",
+                "continuum-base",
+                "continuum-host",
+                "continuum-new"
+            ]
+        );
+        assert_eq!(
+            names(audited(&members, &policy)),
+            ["continuum-core", "continuum-base", "continuum-new"]
+        );
         assert_eq!(names(split(&members, &policy)), ["continuum-base"]);
         assert_eq!(names(modules(&members, &policy)), ["continuum-new"]);
-        assert_eq!(names(warned(&members, &policy)), ["continuum-core", "continuum-new"]);
+        assert_eq!(
+            names(warned(&members, &policy)),
+            ["continuum-core", "continuum-new"]
+        );
         let _ = std::fs::remove_dir_all(&repo);
     }
 
@@ -248,12 +320,21 @@ mod tests {
     #[test]
     fn an_audited_tree_without_the_policy_section_is_judged_by_the_checkouts_rules() {
         let repo = fixture();
-        let old_root = ROOT.split("[workspace.metadata.ci]").next().unwrap_or_default();
+        let old_root = ROOT
+            .split("[workspace.metadata.ci]")
+            .next()
+            .unwrap_or_default();
         std::fs::write(repo.join("Cargo.toml"), old_root).unwrap_or_else(|e| panic!("{e}"));
-        assert!(parse_policy(&repo.join("Cargo.toml"), old_root).is_err(), "the tree itself has no policy");
+        assert!(
+            parse_policy(&repo.join("Cargo.toml"), old_root).is_err(),
+            "the tree itself has no policy"
+        );
         let members = read_members(&repo).unwrap_or_else(|e| panic!("{e}"));
         let policy = checkout_policy().unwrap_or_else(|e| panic!("{e}"));
-        assert!(!names(modules(&members, &policy)).is_empty() || !names(tested(&members, &policy)).is_empty());
+        assert!(
+            !names(modules(&members, &policy)).is_empty()
+                || !names(tested(&members, &policy)).is_empty()
+        );
         let _ = std::fs::remove_dir_all(&repo);
     }
 
@@ -261,8 +342,18 @@ mod tests {
     // auditing and counting everything.
     #[test]
     fn a_missing_policy_key_is_an_error() {
-        let err = parse_policy(Path::new("x/Cargo.toml"), "[workspace]\nmembers = []\n").err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(err.contains("x/Cargo.toml") && err.contains("by_nature"), "{err}");
-        assert!(parse_policy(Path::new("Cargo.toml"), &ROOT.replace("unaudited", "unaudit")).is_err());
+        let err = parse_policy(Path::new("x/Cargo.toml"), "[workspace]\nmembers = []\n")
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            err.contains("x/Cargo.toml") && err.contains("by_nature"),
+            "{err}"
+        );
+        assert!(parse_policy(
+            Path::new("Cargo.toml"),
+            &ROOT.replace("unaudited", "unaudit")
+        )
+        .is_err());
     }
 }

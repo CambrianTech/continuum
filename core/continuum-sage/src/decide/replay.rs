@@ -20,7 +20,10 @@ pub struct Replayed<U: UseCase> {
 /// handed to it in the order the live decider saw them: a decision when it was issued, an outcome when
 /// it arrived, and only for an action the replayed policy also chose, so a policy that learns sees the
 /// same sequence it would have seen live. The producer and the executor are not involved.
-pub fn replay<'r, U: UseCase>(records: impl IntoIterator<Item = &'r Record<U>>, policy: &mut dyn Policy<U>) -> Vec<Replayed<U>> {
+pub fn replay<'r, U: UseCase>(
+    records: impl IntoIterator<Item = &'r Record<U>>,
+    policy: &mut dyn Policy<U>,
+) -> Vec<Replayed<U>> {
     let records: Vec<&Record<U>> = records.into_iter().collect();
     let mut events: Vec<(u64, bool, usize)> = Vec::with_capacity(records.len() * 2);
     for (index, record) in records.iter().enumerate() {
@@ -31,7 +34,15 @@ pub fn replay<'r, U: UseCase>(records: impl IntoIterator<Item = &'r Record<U>>, 
     }
     events.sort_unstable();
     let mut admissible = Vec::new();
-    let mut replayed: Vec<Replayed<U>> = records.iter().map(|record| Replayed { id: record.id, recorded: record.action(), chosen: None, outcome: None }).collect();
+    let mut replayed: Vec<Replayed<U>> = records
+        .iter()
+        .map(|record| Replayed {
+            id: record.id,
+            recorded: record.action(),
+            chosen: None,
+            outcome: None,
+        })
+        .collect();
     for (_, is_outcome, index) in events {
         let record = records[index];
         if is_outcome {
@@ -45,7 +56,10 @@ pub fn replay<'r, U: UseCase>(records: impl IntoIterator<Item = &'r Record<U>>, 
         replayed[index].chosen = match U::envelope(&record.situation, &mut admissible) {
             Gate::Forced(action) => Some(action),
             Gate::Defer(_) => None,
-            Gate::Choose => admissible.get(policy.choose(&record.situation, &admissible).index).or(admissible.first()).copied(),
+            Gate::Choose => admissible
+                .get(policy.choose(&record.situation, &admissible).index)
+                .or(admissible.first())
+                .copied(),
         };
     }
     replayed

@@ -107,7 +107,9 @@ pub fn generations(writer: &ClassWriter) -> io::Result<Vec<u64>> {
 
 /// The generations open logs are appending to, by their frames file: the pool never evicts one.
 fn live() -> &'static std::sync::Mutex<std::collections::HashSet<std::sync::Arc<std::path::Path>>> {
-    static LIVE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<std::sync::Arc<std::path::Path>>>> = std::sync::OnceLock::new();
+    static LIVE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashSet<std::sync::Arc<std::path::Path>>>,
+    > = std::sync::OnceLock::new();
     LIVE.get_or_init(Default::default)
 }
 
@@ -157,8 +159,21 @@ impl CaptureLog {
         let frames = writer.append(&frames_of(generation))?;
         let index = writer.append(&index_of(generation))?;
         let held: std::sync::Arc<std::path::Path> = writer.path(&frames_of(generation))?.into();
-        live().lock().map_err(|_| io::Error::other("the live capture set was poisoned"))?.insert(std::sync::Arc::clone(&held));
-        Ok(Self { writer, generation, frames, index, offset: 0, entries: 0, scratch: Vec::new(), held, damaged: false })
+        live()
+            .lock()
+            .map_err(|_| io::Error::other("the live capture set was poisoned"))?
+            .insert(std::sync::Arc::clone(&held));
+        Ok(Self {
+            writer,
+            generation,
+            frames,
+            index,
+            offset: 0,
+            entries: 0,
+            scratch: Vec::new(),
+            held,
+            damaged: false,
+        })
     }
 
     pub fn generation(&self) -> u64 {
@@ -166,33 +181,64 @@ impl CaptureLog {
     }
 
     /// Append one frame and its index entry; the frame first, so a crash leaves only an unindexed tail.
-    pub fn append(&mut self, kind: FrameKind, header: &impl Serialize, runs: &[&[u8]], captured_at_ms: u64) -> Result<Cursor, LogError> {
+    pub fn append(
+        &mut self,
+        kind: FrameKind,
+        header: &impl Serialize,
+        runs: &[&[u8]],
+        captured_at_ms: u64,
+    ) -> Result<Cursor, LogError> {
         let header = rmp_serde::to_vec(header).map_err(FrameError::from)?;
-        self.append_parts(frame::Parts { kind, header: &header, runs }, captured_at_ms)
+        self.append_parts(
+            frame::Parts {
+                kind,
+                header: &header,
+                runs,
+            },
+            captured_at_ms,
+        )
     }
 
     /// [`Self::append`] for parts whose header their producer already encoded.
-    pub fn append_parts(&mut self, parts: frame::Parts<'_>, captured_at_ms: u64) -> Result<Cursor, LogError> {
+    pub fn append_parts(
+        &mut self,
+        parts: frame::Parts<'_>,
+        captured_at_ms: u64,
+    ) -> Result<Cursor, LogError> {
         let kind = parts.kind;
         self.scratch.clear();
         frame::encode_parts(&mut self.scratch, parts)?;
-        let length = u32::try_from(self.scratch.len()).map_err(|_| LogError::TooLong(self.scratch.len()))?;
+        let length =
+            u32::try_from(self.scratch.len()).map_err(|_| LogError::TooLong(self.scratch.len()))?;
         if self.damaged {
             return Err(LogError::Damaged);
         }
         let started = std::time::Instant::now();
-        if let Err(error) = self.frames.write_all(&self.scratch).and_then(|()| self.frames.flush()) {
+        if let Err(error) = self
+            .frames
+            .write_all(&self.scratch)
+            .and_then(|()| self.frames.flush())
+        {
             self.damaged = true;
             return Err(error.into());
         }
         let write_us = started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32; // a write over ~71 minutes saturates the field
-        let entry = Entry { offset: self.offset, length, kind: kind as u8, captured_at_ms, write_us };
+        let entry = Entry {
+            offset: self.offset,
+            length,
+            kind: kind as u8,
+            captured_at_ms,
+            write_us,
+        };
         if let Err(error) = self.write_index(&entry) {
             self.damaged = true;
             return Err(error.into());
         }
         self.offset += u64::from(length);
-        let cursor = Cursor { generation: self.generation, entry: self.entries };
+        let cursor = Cursor {
+            generation: self.generation,
+            entry: self.entries,
+        };
         self.entries += 1;
         Ok(cursor)
     }
@@ -201,7 +247,10 @@ impl CaptureLog {
     fn write_index(&mut self, entry: &Entry) -> io::Result<()> {
         #[cfg(test)]
         if FAIL_NEXT_INDEX.with(|fail| fail.replace(false)) {
-            return Err(io::Error::new(io::ErrorKind::StorageFull, "test: the index write failed as a full disk would"));
+            return Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "test: the index write failed as a full disk would",
+            ));
         }
         self.index.write_all(&entry.bytes())?;
         self.index.flush()
@@ -216,7 +265,11 @@ impl CaptureLog {
 /// How many whole index entries `generation` holds now, read from its index's length alone.
 pub fn entry_count(writer: &ClassWriter, generation: u64) -> io::Result<u32> {
     let bytes = std::fs::metadata(writer.path(&index_of(generation))?)?.len();
-    u32::try_from(bytes / ENTRY as u64).map_err(|_| io::Error::other(format!("generation {generation} holds more index entries than a cursor can name")))
+    u32::try_from(bytes / ENTRY as u64).map_err(|_| {
+        io::Error::other(format!(
+            "generation {generation} holds more index entries than a cursor can name"
+        ))
+    })
 }
 
 /// A generation's index entries, in order; a trailing partial entry (a crash mid-write) is not one.
@@ -239,7 +292,11 @@ pub fn entries_from(writer: &ClassWriter, generation: u64, from: u32) -> io::Res
 }
 
 /// The kind and header bytes of the frame `entry` locates, read without its runs.
-pub fn frame_head(writer: &ClassWriter, generation: u64, entry: &Entry) -> Result<(FrameKind, Vec<u8>), LogError> {
+pub fn frame_head(
+    writer: &ClassWriter,
+    generation: u64,
+    entry: &Entry,
+) -> Result<(FrameKind, Vec<u8>), LogError> {
     let mut file = File::open(writer.path(&frames_of(generation))?)?;
     file.seek(SeekFrom::Start(entry.offset))?;
     let mut fixed = [0u8; frame::HEAD_PREFIX];
@@ -272,7 +329,8 @@ pub struct CaptureRecord {
 
 /// Every registered open-log set, by weak handle (`OpenLogs::shared`).
 fn registry() -> &'static parking_lot::Mutex<Vec<std::sync::Weak<OpenLogs>>> {
-    static REGISTRY: std::sync::OnceLock<parking_lot::Mutex<Vec<std::sync::Weak<OpenLogs>>>> = std::sync::OnceLock::new();
+    static REGISTRY: std::sync::OnceLock<parking_lot::Mutex<Vec<std::sync::Weak<OpenLogs>>>> =
+        std::sync::OnceLock::new();
     REGISTRY.get_or_init(Default::default)
 }
 
@@ -282,7 +340,11 @@ fn registry() -> &'static parking_lot::Mutex<Vec<std::sync::Weak<OpenLogs>>> {
 pub fn roll_open() -> usize {
     let mut registered = registry().lock();
     registered.retain(|logs| logs.strong_count() > 0);
-    registered.iter().filter_map(std::sync::Weak::upgrade).map(|logs| logs.roll()).sum()
+    registered
+        .iter()
+        .filter_map(std::sync::Weak::upgrade)
+        .map(|logs| logs.roll())
+        .sum()
 }
 
 /// Each owner's open log, opened on its first record: the one place records are appended, shared
@@ -314,10 +376,19 @@ impl OpenLogs {
         let mut logs = self.0.lock();
         let log = match logs.entry(record.owner) {
             std::collections::hash_map::Entry::Occupied(open) => open.into_mut(),
-            std::collections::hash_map::Entry::Vacant(slot) => slot.insert(CaptureLog::open(class.owned_by(record.owner))?),
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(CaptureLog::open(class.owned_by(record.owner))?)
+            }
         };
         let runs: Vec<&[u8]> = record.runs.iter().map(AsRef::as_ref).collect();
-        let appended = log.append_parts(frame::Parts { kind: record.kind, header: &record.header, runs: &runs }, record.captured_at_ms);
+        let appended = log.append_parts(
+            frame::Parts {
+                kind: record.kind,
+                header: &record.header,
+                runs: &runs,
+            },
+            record.captured_at_ms,
+        );
         if appended.is_err() {
             // a failed append damages its generation: retire it, and the owner's next record opens the next
             logs.remove(&record.owner);
@@ -327,16 +398,27 @@ impl OpenLogs {
 }
 
 /// Every indexed frame of every generation, oldest first, handed to `each` with its cursor.
-pub fn scan(writer: &ClassWriter, mut each: impl FnMut(Cursor, frame::FrameRef<'_>)) -> Result<(), LogError> {
+pub fn scan(
+    writer: &ClassWriter,
+    mut each: impl FnMut(Cursor, frame::FrameRef<'_>),
+) -> Result<(), LogError> {
     for generation in generations(writer)? {
         let mut all = Vec::new();
         File::open(writer.path(&frames_of(generation))?)?.read_to_end(&mut all)?;
         for (i, entry) in entries(writer, generation)?.iter().enumerate() {
             let start = entry.offset as usize;
             let end = start + entry.length as usize;
-            let Some(bytes) = all.get(start..end) else { break }; // an indexed frame past the file's end: a torn generation stops here
+            let Some(bytes) = all.get(start..end) else {
+                break;
+            }; // an indexed frame past the file's end: a torn generation stops here
             let (frame, _) = frame::decode(bytes)?;
-            each(Cursor { generation, entry: i as u32 }, frame);
+            each(
+                Cursor {
+                    generation,
+                    entry: i as u32,
+                },
+                frame,
+            );
         }
     }
     Ok(())
@@ -353,7 +435,9 @@ mod tests {
     }
 
     fn writer(dir: &std::path::Path) -> ClassWriter {
-        TrackedDir::new("captures-test", dir.to_path_buf()).writer().owned_by(uuid::Uuid::nil())
+        TrackedDir::new("captures-test", dir.to_path_buf())
+            .writer()
+            .owned_by(uuid::Uuid::nil())
     }
 
     // what this catches (Codex on #6236): a frame written whose index append then failed (a full
@@ -361,22 +445,45 @@ mod tests {
     // orphaned bytes and reads back as the frame that failed; and an owner that cannot record again
     // once space returns.
     #[test]
-    fn an_append_that_fails_midway_retires_its_generation_and_the_next_frame_reads_back_as_itself() {
+    fn an_append_that_fails_midway_retires_its_generation_and_the_next_frame_reads_back_as_itself()
+    {
         let dir = tempfile::tempdir().expect("test: dir");
         let class = TrackedDir::new("captures-test", dir.path().to_path_buf()).writer();
         let owner = uuid::Uuid::new_v4();
         let logs = OpenLogs::default();
-        let record = |kind| CaptureRecord { owner, kind, header: vec![0x90], runs: vec![std::sync::Arc::from(&b"bytes"[..])], captured_at_ms: 1 };
+        let record = |kind| CaptureRecord {
+            owner,
+            kind,
+            header: vec![0x90],
+            runs: vec![std::sync::Arc::from(&b"bytes"[..])],
+            captured_at_ms: 1,
+        };
 
-        logs.append(&class, &record(FrameKind::Submitted)).expect("test: the first frame");
+        logs.append(&class, &record(FrameKind::Submitted))
+            .expect("test: the first frame");
         FAIL_NEXT_INDEX.with(|fail| fail.set(true));
-        assert!(logs.append(&class, &record(FrameKind::Terminal)).is_err(), "its index append failed");
-        logs.append(&class, &record(FrameKind::Incomplete)).expect("test: space is back, the owner records again");
+        assert!(
+            logs.append(&class, &record(FrameKind::Terminal)).is_err(),
+            "its index append failed"
+        );
+        logs.append(&class, &record(FrameKind::Incomplete))
+            .expect("test: space is back, the owner records again");
 
         let mut kinds = Vec::new();
-        scan(&class.owned_by(owner), |_, frame| kinds.push(frame.kind)).expect("test: the owner's log reads");
-        assert_eq!(kinds, vec![FrameKind::Submitted, FrameKind::Incomplete], "the failed frame is not history, and the next reads back as itself");
-        assert_eq!(generations(&class.owned_by(owner)).expect("test: generations").len(), 2, "the damaged generation retired; the next began");
+        scan(&class.owned_by(owner), |_, frame| kinds.push(frame.kind))
+            .expect("test: the owner's log reads");
+        assert_eq!(
+            kinds,
+            vec![FrameKind::Submitted, FrameKind::Incomplete],
+            "the failed frame is not history, and the next reads back as itself"
+        );
+        assert_eq!(
+            generations(&class.owned_by(owner))
+                .expect("test: generations")
+                .len(),
+            2,
+            "the damaged generation retired; the next began"
+        );
     }
 
     // what this catches: a frame read back through its index that is not the frame written (an
@@ -387,26 +494,98 @@ mod tests {
     fn frames_read_back_through_their_index_across_generations_and_a_torn_tail_is_not_history() {
         let dir = tempfile::tempdir().expect("test: dir");
         let mut log = CaptureLog::open(writer(dir.path())).expect("test: open");
-        let a = log.append(FrameKind::Submitted, &Head { request_id: "a".into() }, &[b"the prompt"], 10).expect("test: a");
-        let b = log.append(FrameKind::Terminal, &Head { request_id: "a".into() }, &[b"the answer", b"the stream"], 11).expect("test: b");
-        assert_eq!((a, b), (Cursor { generation: 0, entry: 0 }, Cursor { generation: 0, entry: 1 }));
+        let a = log
+            .append(
+                FrameKind::Submitted,
+                &Head {
+                    request_id: "a".into(),
+                },
+                &[b"the prompt"],
+                10,
+            )
+            .expect("test: a");
+        let b = log
+            .append(
+                FrameKind::Terminal,
+                &Head {
+                    request_id: "a".into(),
+                },
+                &[b"the answer", b"the stream"],
+                11,
+            )
+            .expect("test: b");
+        assert_eq!(
+            (a, b),
+            (
+                Cursor {
+                    generation: 0,
+                    entry: 0
+                },
+                Cursor {
+                    generation: 0,
+                    entry: 1
+                }
+            )
+        );
         drop(log);
         let mut next = CaptureLog::open(writer(dir.path())).expect("test: reopen");
-        assert_eq!(next.generation(), 1, "a reopened log starts the next generation, never appends over the last");
-        let c = next.append(FrameKind::Submitted, &Head { request_id: "c".into() }, &[], 12).expect("test: c");
+        assert_eq!(
+            next.generation(),
+            1,
+            "a reopened log starts the next generation, never appends over the last"
+        );
+        let c = next
+            .append(
+                FrameKind::Submitted,
+                &Head {
+                    request_id: "c".into(),
+                },
+                &[],
+                12,
+            )
+            .expect("test: c");
 
-        let b_entry = entries(&writer(dir.path()), b.generation).expect("test: entries")[b.entry as usize];
+        let b_entry =
+            entries(&writer(dir.path()), b.generation).expect("test: entries")[b.entry as usize];
         let bytes = frame_at(&writer(dir.path()), b.generation, &b_entry).expect("test: b's bytes");
         let (frame, _) = frame::decode(&bytes).expect("test: b decodes");
-        assert_eq!((frame.kind, frame.runs.clone()), (FrameKind::Terminal, vec![&b"the answer"[..], &b"the stream"[..]]));
+        assert_eq!(
+            (frame.kind, frame.runs.clone()),
+            (
+                FrameKind::Terminal,
+                vec![&b"the answer"[..], &b"the stream"[..]]
+            )
+        );
 
         // a crash mid-index-write: a partial entry after the last whole one is not an entry
         next.index.write_all(&[1, 2, 3]).expect("test: torn entry");
         // a crash between frame and index: frame bytes with no entry are not history
-        next.frames.write_all(b"unindexed tail").expect("test: unindexed");
+        next.frames
+            .write_all(b"unindexed tail")
+            .expect("test: unindexed");
         let mut seen = Vec::new();
-        scan(&writer(dir.path()), |cursor, frame| seen.push((cursor, frame.header::<Head>().expect("test: header").request_id))).expect("test: scan");
-        assert_eq!(seen, vec![(a, "a".to_string()), (b, "a".to_string()), (c, "c".to_string())], "every indexed frame, oldest first, nothing else");
-        assert_eq!(entries(&writer(dir.path()), 1).expect("test: entries").len(), 1, "the torn entry is not counted");
+        scan(&writer(dir.path()), |cursor, frame| {
+            seen.push((
+                cursor,
+                frame.header::<Head>().expect("test: header").request_id,
+            ))
+        })
+        .expect("test: scan");
+        assert_eq!(
+            seen,
+            vec![
+                (a, "a".to_string()),
+                (b, "a".to_string()),
+                (c, "c".to_string())
+            ],
+            "every indexed frame, oldest first, nothing else"
+        );
+        assert_eq!(
+            entries(&writer(dir.path()), 1)
+                .expect("test: entries")
+                .len(),
+            1,
+            "the torn entry is not counted"
+        );
     }
 }

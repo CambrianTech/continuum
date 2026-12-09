@@ -422,7 +422,11 @@ fn build_generate_params(
 }
 
 /// Keep operational failure metadata without echoing model reasoning or raw responses.
-fn generation_text<'a>(response_value: &'a serde_json::Value, model: &str, provider: &str) -> Result<std::borrow::Cow<'a, str>, String> {
+fn generation_text<'a>(
+    response_value: &'a serde_json::Value,
+    model: &str,
+    provider: &str,
+) -> Result<std::borrow::Cow<'a, str>, String> {
     // ai/generate's wire format serializes FinishReason via Display
     // (`modules/ai_provider.rs::response_to_json`); the sentinel string
     // matches `crate::ai::types::FinishReason::Error`'s Display impl.
@@ -574,8 +578,16 @@ mod tests {
                 Some(crate::inference::request_body::VISION_DESCRIPTION_PURPOSE),
                 "dispatched as a description"
             );
-            assert_eq!(params["think"], 0, "a description never thinks: its caller says so");
-            assert_eq!(serde_json::from_value::<crate::ai::types::ThinkBudget>(params["think"].clone()).ok(), Some(crate::ai::types::ThinkBudget(0)), "ai/generate reads it as its think term");
+            assert_eq!(
+                params["think"], 0,
+                "a description never thinks: its caller says so"
+            );
+            assert_eq!(
+                serde_json::from_value::<crate::ai::types::ThinkBudget>(params["think"].clone())
+                    .ok(),
+                Some(crate::ai::types::ThinkBudget(0)),
+                "ai/generate reads it as its think term"
+            );
         }
     }
 
@@ -624,13 +636,17 @@ mod tests {
             serde_json::json!({"finishReason":"length", "text":"", "reasoning":"private"}),
             serde_json::json!({"finishReason":"stop", "text":"  "}),
         ] {
-            let error = generation_text(&payload, "vision-model", "provider").expect_err("generation failed");
+            let error = generation_text(&payload, "vision-model", "provider")
+                .expect_err("generation failed");
             assert!(error.contains("Model selection succeeded"));
             assert!(!error.contains("private"));
             assert!(!error.contains("partial output"));
         }
         let good = serde_json::json!({"finishReason":"stop", "text":"A heading and link."});
-        assert_eq!(generation_text(&good, "vision-model", "provider").unwrap(), "A heading and link.");
+        assert_eq!(
+            generation_text(&good, "vision-model", "provider").unwrap(),
+            "A heading and link."
+        );
         // A nonempty length-limited response must not become a complete cached
         // observation, and private reasoning must never enter that observation.
         let partial = serde_json::json!({"finishReason":"length", "text":"A small line", "reasoning":"private"});

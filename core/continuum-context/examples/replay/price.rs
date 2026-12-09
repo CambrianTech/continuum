@@ -43,7 +43,13 @@ pub fn sample(row: &Value) -> Option<ActSample> {
 fn line(name: &str, unit: &str, line: &Line) {
     println!(
         "  {name}: {:.5} (+-{:.5}) + {:.4e} (+-{:.1e}) x context {unit}  [{} acts, context {}..{}]",
-        line.intercept, line.intercept_se, line.slope, line.slope_se, line.acts, line.context.0, line.context.1
+        line.intercept,
+        line.intercept_se,
+        line.slope,
+        line.slope_se,
+        line.acts,
+        line.context.0,
+        line.context.1
     );
 }
 
@@ -64,27 +70,44 @@ pub fn main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         match arg.as_str() {
             "--since" => window.since_ms = Some(utc("--since", args.next())?),
             "--until" => window.until_ms = Some(utc("--until", args.next())?),
-            flag if flag.starts_with("--") => return Err(format!("--act-price does not take {flag}").into()),
+            flag if flag.starts_with("--") => {
+                return Err(format!("--act-price does not take {flag}").into())
+            }
             _ => paths.push(arg),
         }
     }
-    let paths = if paths.is_empty() { default_paths(window.since_ms)? } else { paths };
+    let paths = if paths.is_empty() {
+        default_paths(window.since_ms)?
+    } else {
+        paths
+    };
     let rows = captures::load(&paths, window)?;
     // Every completed act inside the window, by model; one terminal row per request (the newest).
     let mut by_model: BTreeMap<String, Vec<ActSample>> = BTreeMap::new();
     for row in rows.terminal.values() {
-        if !row["captured_at_ms"].as_u64().is_some_and(|at_ms| window.holds(at_ms)) {
+        if !row["captured_at_ms"]
+            .as_u64()
+            .is_some_and(|at_ms| window.holds(at_ms))
+        {
             continue;
         }
         if let (Some(act), Some(model)) = (sample(row), row["response"]["model"].as_str()) {
             by_model.entry(model.to_owned()).or_default().push(act);
         }
     }
-    println!("act price: {} capture files, {} models", paths.len(), by_model.len());
+    println!(
+        "act price: {} capture files, {} models",
+        paths.len(),
+        by_model.len()
+    );
     for (model, acts) in &by_model {
         let mut fit = ActTimeFit::default();
         acts.iter().for_each(|act| fit.observe(act));
-        println!("\n{model}: {} completed acts, {:.0} output tokens per act", fit.acts(), acts.iter().map(|a| f64::from(a.output)).sum::<f64>() / f64::from(fit.acts().max(1)));
+        println!(
+            "\n{model}: {} completed acts, {:.0} output tokens per act",
+            fit.acts(),
+            acts.iter().map(|a| f64::from(a.output)).sum::<f64>() / f64::from(fit.acts().max(1))
+        );
         let ContextPrice::Measured(time) = fit.price() else {
             println!("  unmeasured: too few acts, or no spread in context, to fit every line");
             continue;

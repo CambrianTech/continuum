@@ -69,7 +69,9 @@ pub struct Seen<K> {
 
 impl<K> Default for Seen<K> {
     fn default() -> Self {
-        Self { met: HashMap::new() }
+        Self {
+            met: HashMap::new(),
+        }
     }
 }
 

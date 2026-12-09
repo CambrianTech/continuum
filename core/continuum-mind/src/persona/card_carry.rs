@@ -12,7 +12,8 @@ use std::time::Duration;
 /// each sweep is a board read per resident and two or three git reads per held card.
 pub const CARRY_SWEEP: Duration = Duration::from_secs(300);
 
-static WAKE: std::sync::LazyLock<tokio::sync::Notify> = std::sync::LazyLock::new(tokio::sync::Notify::new);
+static WAKE: std::sync::LazyLock<tokio::sync::Notify> =
+    std::sync::LazyLock::new(tokio::sync::Notify::new);
 
 /// Ask the carry owner to sweep now (coalesced: many requests before it runs are one sweep).
 pub fn request() {
@@ -26,21 +27,37 @@ pub async fn wait_for_request() {
 
 /// One pass over every live resident's held cards.
 pub async fn sweep() -> usize {
-    let Some(registry) = crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global() else {
+    let Some(registry) =
+        crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global()
+    else {
         return 0;
     };
     let now_ms = continuum_base::time::EpochMs::now().millis();
     let mut carried = 0;
     for persona in registry.live_personas() {
-        let Some(runtime) = registry.get(persona) else { continue };
-        let Ok(held) = crate::persona::held_work::AircWorkReader::active_claims(runtime.as_ref()).await else {
+        let Some(runtime) = registry.get(persona) else {
+            continue;
+        };
+        let Ok(held) =
+            crate::persona::held_work::AircWorkReader::active_claims(runtime.as_ref()).await
+        else {
             continue;
         };
         let name = runtime.agent_name().to_string();
-        for card in held.iter().filter(|c| crate::cognition::card_holder::hold_of(c, now_ms) == crate::cognition::card_holder::Hold::Held) {
+        for card in held.iter().filter(|c| {
+            crate::cognition::card_holder::hold_of(c, now_ms)
+                == crate::cognition::card_holder::Hold::Held
+        }) {
             let Some(claim) = card.claim_id else { continue };
-            let Some(root) = crate::persona::card_checkout::checkout_path_for(&persona, card) else { continue };
-            let context = crate::identity::hands_context::HandsContext::for_claim(persona, card.card_id.as_uuid(), claim.as_uuid());
+            let Some(root) = crate::persona::card_checkout::checkout_path_for(&persona, card)
+            else {
+                continue;
+            };
+            let context = crate::identity::hands_context::HandsContext::for_claim(
+                persona,
+                card.card_id.as_uuid(),
+                claim.as_uuid(),
+            );
             let lease = match crate::identity::hands_gate::admit(context) {
                 Ok(lease) => Arc::new(lease),
                 Err(why) => {
@@ -48,7 +65,16 @@ pub async fn sweep() -> usize {
                     continue;
                 }
             };
-            if crate::persona::workspace_transfer::carry_committed(lease, persona, &name, root, card.card_id.as_uuid()).await.is_some() {
+            if crate::persona::workspace_transfer::carry_committed(
+                lease,
+                persona,
+                &name,
+                root,
+                card.card_id.as_uuid(),
+            )
+            .await
+            .is_some()
+            {
                 carried += 1;
             }
         }

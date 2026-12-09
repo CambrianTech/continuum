@@ -22,11 +22,24 @@ use serde_json::Value;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ArgError {
     Missing(&'static str),
-    WrongType { expected: String },
-    WrongValue { expected: String },
-    WrongLength { len: usize, expected: String },
-    UnknownVariant { variant: String, expected: &'static [&'static str] },
-    UnknownField { field: String, expected: &'static [&'static str] },
+    WrongType {
+        expected: String,
+    },
+    WrongValue {
+        expected: String,
+    },
+    WrongLength {
+        len: usize,
+        expected: String,
+    },
+    UnknownVariant {
+        variant: String,
+        expected: &'static [&'static str],
+    },
+    UnknownField {
+        field: String,
+        expected: &'static [&'static str],
+    },
     Duplicate(&'static str),
     Decoder(String),
 }
@@ -44,19 +57,32 @@ impl de::Error for ArgError {
         ArgError::Decoder(msg.to_string())
     }
     fn invalid_type(_unexpected: de::Unexpected<'_>, expected: &dyn de::Expected) -> Self {
-        ArgError::WrongType { expected: expected.to_string() }
+        ArgError::WrongType {
+            expected: expected.to_string(),
+        }
     }
     fn invalid_value(_unexpected: de::Unexpected<'_>, expected: &dyn de::Expected) -> Self {
-        ArgError::WrongValue { expected: expected.to_string() }
+        ArgError::WrongValue {
+            expected: expected.to_string(),
+        }
     }
     fn invalid_length(len: usize, expected: &dyn de::Expected) -> Self {
-        ArgError::WrongLength { len, expected: expected.to_string() }
+        ArgError::WrongLength {
+            len,
+            expected: expected.to_string(),
+        }
     }
     fn unknown_variant(variant: &str, expected: &'static [&'static str]) -> Self {
-        ArgError::UnknownVariant { variant: variant.to_string(), expected }
+        ArgError::UnknownVariant {
+            variant: variant.to_string(),
+            expected,
+        }
     }
     fn unknown_field(field: &str, expected: &'static [&'static str]) -> Self {
-        ArgError::UnknownField { field: field.to_string(), expected }
+        ArgError::UnknownField {
+            field: field.to_string(),
+            expected,
+        }
     }
     fn missing_field(field: &'static str) -> Self {
         ArgError::Missing(field)
@@ -80,7 +106,10 @@ fn every_key(_: &str) -> bool {
 
 impl<'de> JsonArgs<'de> {
     pub(crate) fn new(value: &'de Value) -> Self {
-        Self { value, keep: every_key }
+        Self {
+            value,
+            keep: every_key,
+        }
     }
 
     pub(crate) fn keeping(value: &'de Value, keep: fn(&str) -> bool) -> Self {
@@ -123,7 +152,10 @@ impl<'de> de::Deserializer<'de> for JsonArgs<'de> {
             }
             Value::Object(map) => {
                 let keep = self.keep;
-                let entries = map.iter().filter(move |(k, _)| keep(k)).map(|(k, v)| (BorrowedKey(k), JsonArgs::new(v)));
+                let entries = map
+                    .iter()
+                    .filter(move |(k, _)| keep(k))
+                    .map(|(k, v)| (BorrowedKey(k), JsonArgs::new(v)));
                 let mut access = MapDeserializer::new(entries);
                 let value = visitor.visit_map(&mut access)?;
                 access.end()?;
@@ -139,7 +171,11 @@ impl<'de> de::Deserializer<'de> for JsonArgs<'de> {
         }
     }
 
-    fn deserialize_newtype_struct<V: Visitor<'de>>(self, _name: &'static str, visitor: V) -> Result<V::Value, ArgError> {
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, ArgError> {
         visitor.visit_newtype_struct(self)
     }
 
@@ -153,9 +189,15 @@ impl<'de> de::Deserializer<'de> for JsonArgs<'de> {
             Value::String(s) => visitor.visit_enum(BorrowedStrDeserializer::new(s)),
             Value::Object(map) => match (map.len(), map.iter().next()) {
                 (1, Some((variant, value))) => visitor.visit_enum(VariantArgs { variant, value }),
-                _ => Err(de::Error::invalid_type(self.unexpected(), &"a variant name or a one-key object")),
+                _ => Err(de::Error::invalid_type(
+                    self.unexpected(),
+                    &"a variant name or a one-key object",
+                )),
             },
-            _ => Err(de::Error::invalid_type(self.unexpected(), &"a variant name or a one-key object")),
+            _ => Err(de::Error::invalid_type(
+                self.unexpected(),
+                &"a variant name or a one-key object",
+            )),
         }
     }
 
@@ -199,7 +241,10 @@ impl<'de> VariantAccess<'de> for VariantArgs<'de> {
     fn unit_variant(self) -> Result<(), ArgError> {
         match self.value {
             Value::Null => Ok(()),
-            _ => Err(de::Error::invalid_type(JsonArgs::new(self.value).unexpected(), &"a unit variant")),
+            _ => Err(de::Error::invalid_type(
+                JsonArgs::new(self.value).unexpected(),
+                &"a unit variant",
+            )),
         }
     }
     fn newtype_variant_seed<S: DeserializeSeed<'de>>(self, seed: S) -> Result<S::Value, ArgError> {
@@ -208,7 +253,11 @@ impl<'de> VariantAccess<'de> for VariantArgs<'de> {
     fn tuple_variant<V: Visitor<'de>>(self, _len: usize, visitor: V) -> Result<V::Value, ArgError> {
         de::Deserializer::deserialize_any(JsonArgs::new(self.value), visitor)
     }
-    fn struct_variant<V: Visitor<'de>>(self, _fields: &'static [&'static str], visitor: V) -> Result<V::Value, ArgError> {
+    fn struct_variant<V: Visitor<'de>>(
+        self,
+        _fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, ArgError> {
         de::Deserializer::deserialize_any(JsonArgs::new(self.value), visitor)
     }
 }

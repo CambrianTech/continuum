@@ -40,7 +40,9 @@
 //! to the model's trained context (inside the measured contexts): a peak found there is her need,
 //! censored by her grant. A window no larger than what she must hold is censored at that least.
 
-use super::{hard_limits, id, plan_at, ActClaims, ActNeed, ActPlan, Consumer, Head, TrainedContext};
+use super::{
+    hard_limits, id, plan_at, ActClaims, ActNeed, ActPlan, Consumer, Head, TrainedContext,
+};
 use crate::price::{ActTime, ContextPrice};
 
 /// What the time price of context decided for one act.
@@ -80,12 +82,19 @@ pub enum Priced {
 fn choosable(claims: &ActClaims) -> ActClaims {
     let head = |head: &Head| match head.held {
         Some(_) => head.clone(),
-        None => Head { leveled: head.consumer.choosable(&head.leveled), ..head.clone() },
+        None => Head {
+            leveled: head.consumer.choosable(&head.leveled),
+            ..head.clone()
+        },
     };
     let mut priced = claims.clone();
     priced.framing = head(&claims.framing);
     priced.tools = head(&claims.tools);
-    for view in priced.view.iter_mut().filter(|view| view.consumer == Consumer::Actionable) {
+    for view in priced
+        .view
+        .iter_mut()
+        .filter(|view| view.consumer == Consumer::Actionable)
+    {
         view.claim.floor_tokens = view.claim.max_tokens.max(view.claim.floor_tokens);
         view.claim.min_tokens = view.claim.floor_tokens;
         view.claim.required = true;
@@ -97,11 +106,15 @@ fn choosable(claims: &ActClaims) -> ActClaims {
 /// head levels in place of her head's hard limits, her newest result whole, and her reply's
 /// measured need.
 fn least(claims: &ActClaims) -> u32 {
-    let held_above = |head: &Head| head.holding().map_or(0, |held| held.cost.saturating_sub(head.leveled.hard_limit())); // map_or: a head no epoch holds adds nothing above its hard limit
-    // Her live view's sent content (each source's flex basis above its floor): computed once and
-    // resident, so it adds no prefill to her act; a price that held less turned her epoch over and
-    // re-prefilled all of it (the M5, 2026-11-10: views granted 7.5k-13.5k of 41k-49k windows, an
-    // epoch every second act, her act time measured on those re-prefills priced the window down).
+    let held_above = |head: &Head| {
+        head.holding().map_or(0, |held| {
+            held.cost.saturating_sub(head.leveled.hard_limit())
+        })
+    }; // map_or: a head no epoch holds adds nothing above its hard limit
+       // Her live view's sent content (each source's flex basis above its floor): computed once and
+       // resident, so it adds no prefill to her act; a price that held less turned her epoch over and
+       // re-prefilled all of it (the M5, 2026-11-10: views granted 7.5k-13.5k of 41k-49k windows, an
+       // epoch every second act, her act time measured on those re-prefills priced the window down).
     let view_held = view_sent(claims);
     hard_limits(claims)
         .saturating_add(held_above(&claims.framing))
@@ -128,8 +141,16 @@ fn view_sent(claims: &ActClaims) -> u32 {
         .iter()
         .map(|view| {
             let claim = &view.claim;
-            let counted = if claim.required { claim.floor_tokens } else { 0 };
-            if claim.min_tokens > claim.floor_tokens { claim.min_tokens.saturating_sub(counted) } else { 0 }
+            let counted = if claim.required {
+                claim.floor_tokens
+            } else {
+                0
+            };
+            if claim.min_tokens > claim.floor_tokens {
+                claim.min_tokens.saturating_sub(counted)
+            } else {
+                0
+            }
         })
         .fold(0u32, u32::saturating_add)
 }
@@ -188,7 +209,11 @@ pub(super) fn hold(window: u32, claims: ActClaims) -> ActPlan {
     if floor >= window {
         // What she must hold fills her grant: her need is at least it.
         let need = ActNeed::at(floor, true, trained).grown(view_sent(&claims), trained);
-        return ActPlan { priced: Priced::WindowBinds, need, ..plan_at(window, claims) };
+        return ActPlan {
+            priced: Priced::WindowBinds,
+            need,
+            ..plan_at(window, claims)
+        };
     }
     let measured = time.measured();
     let served = plan_at(window, claims.clone());
@@ -206,8 +231,13 @@ pub(super) fn hold(window: u32, claims: ActClaims) -> ActPlan {
     // spread of everything measured was a step that could jump to the whole window (Benchy, the M5,
     // 2026-11-26 01:48Z: measured 9,952..159,015, a trial of 262,144).
     let grows = time.fresh.at(f64::from(measured.1)).max(0.0) as u32;
-    let step = measured.1.saturating_add(grows.max(claims.reply.max_tokens));
-    let outside = ActPlan { priced: Priced::OutsideMeasured { measured }, ..plan_at(window.min(step.max(floor)), claims.clone()) };
+    let step = measured
+        .1
+        .saturating_add(grows.max(claims.reply.max_tokens));
+    let outside = ActPlan {
+        priced: Priced::OutsideMeasured { measured },
+        ..plan_at(window.min(step.max(floor)), claims.clone())
+    };
     if lo > hi {
         // What her view already sent lies past every context measured: holding it cannot be
         // priced, and serving the whole window let it grow to the ceiling (the M5, 2026-11-11). Her
@@ -219,12 +249,18 @@ pub(super) fn hold(window: u32, claims: ActClaims) -> ActPlan {
         }
         return outside;
     }
-    let Some(least_value) = plan_at(floor, priced_claims.clone()).searched.map(|found| found.value) else {
+    let Some(least_value) = plan_at(floor, priced_claims.clone())
+        .searched
+        .map(|found| found.value)
+    else {
         return outside;
     };
     let probe = |w: u32| {
         let plan = plan_at(w, priced_claims.clone());
-        (rate(&plan, least_value, &time).unwrap_or(f64::NEG_INFINITY), plan) // unwrap_or: a window with no rate (outside the measured contexts) is never the peak
+        (
+            rate(&plan, least_value, &time).unwrap_or(f64::NEG_INFINITY),
+            plan,
+        ) // unwrap_or: a window with no rate (outside the measured contexts) is never the peak
     };
     // The served window is a candidate too wherever it is measured: the answer is then never
     // below the window as before.
@@ -249,16 +285,41 @@ pub(super) fn hold(window: u32, claims: ActClaims) -> ActPlan {
     if held_context(&plan).saturating_add(2) >= measured.1 && window > plan.window {
         let trial = window.min(step);
         if trial > plan.window {
-            let need = need_past(window, &plan, best, beyond(window, &time, &claims), &probe, trained).grown(view_sent(&claims), trained);
+            let need = need_past(
+                window,
+                &plan,
+                best,
+                beyond(window, &time, &claims),
+                &probe,
+                trained,
+            )
+            .grown(view_sent(&claims), trained);
             let tried = plan_at(trial, priced_claims);
-            return ActPlan { priced: Priced::Trial { held: trial, measured }, need, limits: served.limits, hard_limits: served.hard_limits, ..tried };
+            return ActPlan {
+                priced: Priced::Trial {
+                    held: trial,
+                    measured,
+                },
+                need,
+                limits: served.limits,
+                hard_limits: served.hard_limits,
+                ..tried
+            };
         }
     }
     // Her need carries her view's growth: a reserve as large as what it already sent, as her
     // view's start leaves one, so her next acts append into a granted window instead of turning
     // her epoch over (the M5, 2026-11-10: Aris granted ~45k with her view at its edge, an epoch
     // every second act, while the grants used 109k-168k of a 524k pool).
-    let need = need_past(window, &plan, best, beyond(window, &time, &claims), &probe, trained).grown(view_sent(&claims), trained);
+    let need = need_past(
+        window,
+        &plan,
+        best,
+        beyond(window, &time, &claims),
+        &probe,
+        trained,
+    )
+    .grown(view_sent(&claims), trained);
     let priced = Priced::Held {
         held: plan.window,
         seconds: time.seconds(f64::from(held_context(&plan))),
@@ -268,7 +329,13 @@ pub(super) fn hold(window: u32, claims: ActClaims) -> ActPlan {
     };
     // The hard limits a receipt and her irreducible window read are her claims' own, never the
     // price's floor.
-    ActPlan { priced, need, limits: served.limits, hard_limits: served.hard_limits, ..plan }
+    ActPlan {
+        priced,
+        need,
+        limits: served.limits,
+        hard_limits: served.hard_limits,
+        ..plan
+    }
 }
 
 /// The windows past `window` her need may reach: above the served window, up to the largest
@@ -279,7 +346,9 @@ fn beyond(window: u32, time: &ActTime, claims: &ActClaims) -> Option<(u32, u32)>
     let TrainedContext::Reported(trained) = claims.trained else {
         return None;
     };
-    let high = trained.get().min(time.measured().1.saturating_add(claims.reply.max_tokens));
+    let high = trained
+        .get()
+        .min(time.measured().1.saturating_add(claims.reply.max_tokens));
     (high > window).then_some((window.saturating_add(1), high))
 }
 

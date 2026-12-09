@@ -101,7 +101,8 @@ impl ReplyAdmission for LearningMemory {
             // a refusal names which bound refused: no measured row for this buffer, a graph past the row
             // measured for it, or a lease no longer covering it
             continuum_base::probe!(class = "learning.workspace.refused", buffer = ?buffer.name(), required, held,
-                measured = ?measured, covered, "a reply's workspace was refused before it grew"); // measured: None when no row was measured for this buffer
+                measured = ?measured, covered, "a reply's workspace was refused before it grew");
+            // measured: None when no row was measured for this buffer
         }
         admitted
     }
@@ -154,11 +155,29 @@ mod tests {
     // measured 3,911,758,624), and growth past her row or past a lapsed lease admitted.
     #[test]
     fn only_growth_past_what_the_buffer_holds_is_checked_against_her_seat() {
-        assert!(admits(1_795_324_768, 4_617_194_784, Some(3_911_758_624), true), "a graph within the buffer");
-        assert!(admits(1_795_324_768, 4_617_194_784, None, false), "within the buffer, no row or lease is spent");
-        assert!(admits(3_000, 1_000, Some(3_000), true), "growth within her row, covered");
-        assert!(!admits(3_001, 1_000, Some(3_000), true), "growth past her row");
-        assert!(!admits(3_000, 1_000, Some(3_000), false), "growth past a lapsed lease");
-        assert!(!admits(3_000, 1_000, None, true), "growth on a buffer she has no row for");
+        assert!(
+            admits(1_795_324_768, 4_617_194_784, Some(3_911_758_624), true),
+            "a graph within the buffer"
+        );
+        assert!(
+            admits(1_795_324_768, 4_617_194_784, None, false),
+            "within the buffer, no row or lease is spent"
+        );
+        assert!(
+            admits(3_000, 1_000, Some(3_000), true),
+            "growth within her row, covered"
+        );
+        assert!(
+            !admits(3_001, 1_000, Some(3_000), true),
+            "growth past her row"
+        );
+        assert!(
+            !admits(3_000, 1_000, Some(3_000), false),
+            "growth past a lapsed lease"
+        );
+        assert!(
+            !admits(3_000, 1_000, None, true),
+            "growth on a buffer she has no row for"
+        );
     }
 }

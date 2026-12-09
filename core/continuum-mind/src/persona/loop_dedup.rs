@@ -187,7 +187,9 @@ pub fn dedup_loop_filler(deliveries: &[RagDelivery]) -> Vec<RagDelivery> {
             }
             kept.push(item.clone());
         }
-        let tokens_used = kept.iter().fold(0u32, |sum, item| sum.saturating_add(item.tokens));
+        let tokens_used = kept
+            .iter()
+            .fold(0u32, |sum, item| sum.saturating_add(item.tokens));
         out.push(RagDelivery {
             items: kept,
             tokens_used,

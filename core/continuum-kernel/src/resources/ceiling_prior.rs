@@ -115,8 +115,8 @@ pub fn decide(evidence: CeilingEvidence) -> FootprintReading {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::footprint_source::Provenance;
+    use super::*;
 
     const DEVICE: u64 = 64 * 1024 * 1024 * 1024;
 
@@ -130,13 +130,22 @@ mod tests {
             last_good: None,
             device_total_bytes: Some(DEVICE),
         });
-        let bytes = r.usable_bytes().expect("a cold ceiling must still be usable");
-        assert!(bytes > 0, "the whole bug: a cold ceiling must never be zero");
+        let bytes = r
+            .usable_bytes()
+            .expect("a cold ceiling must still be usable");
+        assert!(
+            bytes > 0,
+            "the whole bug: a cold ceiling must never be zero"
+        );
         assert!(
             bytes <= DEVICE,
             "a prior must sit under the device's real size, never over it"
         );
-        assert_eq!(r.provenance, Provenance::Estimated, "and it must SAY it is a guess");
+        assert_eq!(
+            r.provenance,
+            Provenance::Estimated,
+            "and it must SAY it is a guess"
+        );
     }
 
     // what this catches: a prior outranking a real measurement. Evidence order is the

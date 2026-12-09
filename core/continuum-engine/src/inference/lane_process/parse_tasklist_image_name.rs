@@ -146,7 +146,10 @@ impl LaneVerdict {
     pub fn evidence(&self) -> String {
         match self {
             LaneVerdict::Healthy { attempt } => format!("healthy (answered on attempt {attempt})"),
-            LaneVerdict::Busy { cpu_pct, last_error } => format!(
+            LaneVerdict::Busy {
+                cpu_pct,
+                last_error,
+            } => format!(
                 "busy (every probe missed within {LANE_PROBE_ATTEMPTS} × {LANE_PROBE_BOUND_S} s: \
                  {last_error}; cpu {cpu_pct:.0}% — decoding, adopted)"
             ),
@@ -160,7 +163,11 @@ impl LaneVerdict {
 /// miss without activity is a wedge (DEAD); `None` activity (the process could not be
 /// sampled) counts as frozen — an absence never exonerates a lane, and this is the
 /// deterministic direction the old single-probe check already took.
-pub fn verdict_from(answered_on: Option<u32>, cpu_pct: Option<f32>, last_error: &str) -> LaneVerdict {
+pub fn verdict_from(
+    answered_on: Option<u32>,
+    cpu_pct: Option<f32>,
+    last_error: &str,
+) -> LaneVerdict {
     if let Some(attempt) = answered_on {
         return LaneVerdict::Healthy { attempt };
     }
@@ -170,10 +177,14 @@ pub fn verdict_from(answered_on: Option<u32>, cpu_pct: Option<f32>, last_error: 
             last_error: last_error.to_string(),
         },
         Some(pct) => LaneVerdict::Dead {
-            reason: format!("every probe missed ({last_error}) and the process is frozen (cpu {pct:.1}%)"),
+            reason: format!(
+                "every probe missed ({last_error}) and the process is frozen (cpu {pct:.1}%)"
+            ),
         },
         None => LaneVerdict::Dead {
-            reason: format!("every probe missed ({last_error}) and the process could not be sampled"),
+            reason: format!(
+                "every probe missed ({last_error}) and the process could not be sampled"
+            ),
         },
     }
 }
@@ -223,7 +234,9 @@ pub fn cpu_pct_of(pid: u32) -> Option<f32> {
     let mut sys = System::new();
     let kind = ProcessRefreshKind::nothing().with_cpu();
     sys.refresh_processes_specifics(ProcessesToUpdate::Some(&wanted), true, kind);
-    std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(std::time::Duration::from_millis(500)));
+    std::thread::sleep(
+        sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(std::time::Duration::from_millis(500)),
+    );
     sys.refresh_processes_specifics(ProcessesToUpdate::Some(&wanted), true, kind);
     sys.process(wanted[0]).map(|p| p.cpu_usage())
 }
@@ -241,7 +254,9 @@ pub fn lane_verdict(pid: u32) -> LaneVerdict {
         };
     }
     let Some(argv) = command_args(pid) else {
-        return LaneVerdict::Dead { reason: "argv unreadable".to_string() };
+        return LaneVerdict::Dead {
+            reason: "argv unreadable".to_string(),
+        };
     };
     let port = {
         let mut it = argv.iter();
@@ -259,7 +274,9 @@ pub fn lane_verdict(pid: u32) -> LaneVerdict {
         found
     };
     let Some(port) = port else {
-        return LaneVerdict::Dead { reason: "no --port on its command line".to_string() };
+        return LaneVerdict::Dead {
+            reason: "no --port on its command line".to_string(),
+        };
     };
     match probe_health_bounded(port, LANE_PROBE_ATTEMPTS, LANE_PROBE_BOUND_S) {
         Ok(attempt) => verdict_from(Some(attempt), None, ""),
@@ -336,7 +353,9 @@ pub struct LaunchKv {
 impl LaunchKv {
     /// f16 is the engine's default, so "no flag" and "f16" are the same launch.
     pub fn cache_type_or_default(&self) -> &str {
-        self.cache_type.as_deref().unwrap_or(crate::inference::kv_cache_plan::F16) // unwrap_or: no flag = the engine's f16 default, a value not an absence
+        self.cache_type
+            .as_deref()
+            .unwrap_or(crate::inference::kv_cache_plan::F16) // unwrap_or: no flag = the engine's f16 default, a value not an absence
     }
 }
 
@@ -366,5 +385,9 @@ pub fn launch_kv_in(argv: &[String]) -> LaunchKv {
             flash_attn = v != "off";
         }
     }
-    LaunchKv { cache_type, flash_attn, cache_ram_mib: cache_ram_mib_in(argv) }
+    LaunchKv {
+        cache_type,
+        flash_attn,
+        cache_ram_mib: cache_ram_mib_in(argv),
+    }
 }

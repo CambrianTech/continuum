@@ -18,10 +18,16 @@ use crate::lexer::{constant_product, is_bare_literal, numeric_const};
 use crate::{sites, SourceFile, SourceRule, Violation};
 
 /// The allocator: the one place sizes are computed.
-const ALLOCATOR: &[&str] = &["core/continuum-context/src/flex.rs", "core/continuum-context/src/flex/"];
+const ALLOCATOR: &[&str] = &[
+    "core/continuum-context/src/flex.rs",
+    "core/continuum-context/src/flex/",
+];
 
 /// The turn's one allocation: the only caller of the allocator for a mind's prompt.
-const TURN_ALLOCATION: &[&str] = &["core/continuum-context/src/allocation.rs", "core/continuum-context/src/allocation/"];
+const TURN_ALLOCATION: &[&str] = &[
+    "core/continuum-context/src/allocation.rs",
+    "core/continuum-context/src/allocation/",
+];
 
 /// Where text is rendered for a mind to read; a head cut there loses her newest end.
 const MIND_TEXT: &[&str] = &[
@@ -38,15 +44,61 @@ const MIND_TEXT: &[&str] = &[
 
 /// Module directories whose text reaches a mind wherever their crate is (`head_cuts`' coverage,
 /// kept whole: modules/voice_reply_speaker.rs cut spoken text by its head, Codex on #5609).
-const MIND_TEXT_MODULES: &[&str] =
-    &["cognition/", "persona/", "genome/", "rag/", "modules/", "airc/", "positron/", "experience/", "recipe/"];
+const MIND_TEXT_MODULES: &[&str] = &[
+    "cognition/",
+    "persona/",
+    "genome/",
+    "rag/",
+    "modules/",
+    "airc/",
+    "positron/",
+    "experience/",
+    "recipe/",
+];
 
 /// Name fragments that say a constant sizes something.
 const SIZE_WORDS: &[&str] = &[
-    "CAP", "MAX", "MIN_", "FLOOR", "CEILING", "LIMIT", "BOUND", "BUDGET", "QUOTA", "RESERVE", "ALLOWANCE",
-    "HEADROOM", "KEEP", "RETAIN", "ENTRIES", "WINDOW", "CONTEXT", "CTX", "TOKEN", "PROMPT", "CHARS", "BYTES",
-    "KIB", "MIB", "GIB", "FRACTION", "SHARE", "DIVISOR", "RATIO", "PCT", "PERCENT", "LANES", "SLOTS", "LINES",
-    "ROWS", "ITEMS", "SIZE", "LEN", "DEPTH", "GENERATIONS", "STEPS",
+    "CAP",
+    "MAX",
+    "MIN_",
+    "FLOOR",
+    "CEILING",
+    "LIMIT",
+    "BOUND",
+    "BUDGET",
+    "QUOTA",
+    "RESERVE",
+    "ALLOWANCE",
+    "HEADROOM",
+    "KEEP",
+    "RETAIN",
+    "ENTRIES",
+    "WINDOW",
+    "CONTEXT",
+    "CTX",
+    "TOKEN",
+    "PROMPT",
+    "CHARS",
+    "BYTES",
+    "KIB",
+    "MIB",
+    "GIB",
+    "FRACTION",
+    "SHARE",
+    "DIVISOR",
+    "RATIO",
+    "PCT",
+    "PERCENT",
+    "LANES",
+    "SLOTS",
+    "LINES",
+    "ROWS",
+    "ITEMS",
+    "SIZE",
+    "LEN",
+    "DEPTH",
+    "GENERATIONS",
+    "STEPS",
 ];
 
 /// Calls that size against `ContextBudget`'s fractions of the window, or allocate outside
@@ -73,10 +125,20 @@ const BUDGET_FRACTIONS: &[&str] = &[
 ];
 
 /// Calls into the allocator; allowed only in the turn's allocation.
-const ALLOCATOR_CALLS: &[&str] = &["flex_allocate(", "budget_claim(", "FlexboxRagBudgetAdapter::new(", "adapter.allocate("];
+const ALLOCATOR_CALLS: &[&str] = &[
+    "flex_allocate(",
+    "budget_claim(",
+    "FlexboxRagBudgetAdapter::new(",
+    "adapter.allocate(",
+];
 
 /// Calls that keep the START of text and drop its end.
-const HEAD_KEEPERS: &[&str] = &[".chars().take(", "head_to_tokens(", "truncate_chars(", ".lines().next()"];
+const HEAD_KEEPERS: &[&str] = &[
+    ".chars().take(",
+    "head_to_tokens(",
+    "truncate_chars(",
+    ".lines().next()",
+];
 
 /// Calls whose literal argument is a ceiling on a count or a length.
 const LITERAL_CEILINGS: &[&str] = &[".take(", ".truncate(", "[..", "channel(", "bounded("];
@@ -93,8 +155,13 @@ impl SourceRule for SelfSized {
             return Vec::new();
         }
         let turn_allocation = owned_by(file, TURN_ALLOCATION);
-        let mind_text = owned_by(file, MIND_TEXT) || MIND_TEXT_MODULES.iter().any(|module| file.rel.starts_with(module));
-        sites(file, self.name(), |code| shape(code, turn_allocation, mind_text))
+        let mind_text = owned_by(file, MIND_TEXT)
+            || MIND_TEXT_MODULES
+                .iter()
+                .any(|module| file.rel.starts_with(module));
+        sites(file, self.name(), |code| {
+            shape(code, turn_allocation, mind_text)
+        })
     }
 }
 
@@ -115,7 +182,9 @@ fn shape(code: &str, turn_allocation: bool, mind_text: bool) -> Option<String> {
     }
     if !turn_allocation {
         if let Some(call) = ALLOCATOR_CALLS.iter().find(|c| code.contains(**c)) {
-            return Some(format!("an allocation outside the turn's one allocation via `{call}`"));
+            return Some(format!(
+                "an allocation outside the turn's one allocation via `{call}`"
+            ));
         }
     }
     if mind_text {
@@ -148,9 +217,14 @@ fn names_a_size_in(code: &str) -> bool {
 fn literal_after(code: &str, call: &str) -> bool {
     let direct = code.match_indices(call).any(|(at, _)| {
         !(call == "channel(" && code[..at].ends_with("watch::"))
-            && code[at + call.len()..].trim_start().starts_with(|c: char| c.is_ascii_digit())
+            && code[at + call.len()..]
+                .trim_start()
+                .starts_with(|c: char| c.is_ascii_digit())
     });
-    direct || call.strip_suffix('(').is_some_and(|name| turbofish_literal(code, &format!("{name}::<")))
+    direct
+        || call
+            .strip_suffix('(')
+            .is_some_and(|name| turbofish_literal(code, &format!("{name}::<")))
 }
 
 /// `channel::<T>(256)`: a literal capacity after a turbofish (never `watch::channel::<T>(0)`,
@@ -161,7 +235,11 @@ fn turbofish_literal(code: &str, call: &str) -> bool {
             return false;
         }
         let rest = &code[at + call.len()..];
-        rest.find(">(").is_some_and(|close| rest[close + 2..].trim_start().starts_with(|c: char| c.is_ascii_digit()))
+        rest.find(">(").is_some_and(|close| {
+            rest[close + 2..]
+                .trim_start()
+                .starts_with(|c: char| c.is_ascii_digit())
+        })
     })
 }
 
@@ -169,8 +247,12 @@ fn turbofish_literal(code: &str, call: &str) -> bool {
 fn literal_clamp_ceiling(code: &str) -> bool {
     code.match_indices(".clamp(").any(|(at, _)| {
         let args = &code[at + ".clamp(".len()..];
-        let Some(close) = args.find(')') else { return false };
-        let Some((_, upper)) = args[..close].rsplit_once(',') else { return false };
+        let Some(close) = args.find(')') else {
+            return false;
+        };
+        let Some((_, upper)) = args[..close].rsplit_once(',') else {
+            return false;
+        };
         upper.trim_start().starts_with(|c: char| c.is_ascii_digit())
     })
 }

@@ -24,12 +24,21 @@ pub fn install() {
     ext::install_card_room(card_room);
     ext::install_held_work(held_work);
     crate::cognition::dream_consolidation::install_resident_review_boundaries(|persona| {
-        crate::persona::training_producer::reviewed::boundaries::ReviewBoundaryStore::resident(persona)
-            .map(|store| Arc::new(store) as Arc<dyn crate::cognition::dream_consolidation::ReviewBoundaryLedger>)
+        crate::persona::training_producer::reviewed::boundaries::ReviewBoundaryStore::resident(
+            persona,
+        )
+        .map(|store| {
+            Arc::new(store) as Arc<dyn crate::cognition::dream_consolidation::ReviewBoundaryLedger>
+        })
     });
     ext::install_lived_turn_settled(crate::cognition::experience::record_lived_turn);
     ext::install_pinned_workspace_map(|persona, root| {
-        Arc::new(crate::persona::workspace_map_source::WorkspaceMapSource::for_pinned_root(persona, root.to_path_buf()))
+        Arc::new(
+            crate::persona::workspace_map_source::WorkspaceMapSource::for_pinned_root(
+                persona,
+                root.to_path_buf(),
+            ),
+        )
     });
 }
 
@@ -50,9 +59,12 @@ fn room_voice(persona: Uuid, room: Uuid, text: String) -> SlotFuture<Option<Resu
 fn card_room(persona: Uuid, card: Uuid) -> SlotFuture<Option<Uuid>> {
     Box::pin(async move {
         let runtime = PersonaAircRuntimeRegistry::try_global()?.get(persona)?;
-        crate::persona::work_board::horizon::room_holding_card(runtime.airc(), airc_lib::WorkCardId::from_uuid(card))
-            .await
-            .map(|room| room.channel.as_uuid())
+        crate::persona::work_board::horizon::room_holding_card(
+            runtime.airc(),
+            airc_lib::WorkCardId::from_uuid(card),
+        )
+        .await
+        .map(|room| room.channel.as_uuid())
     })
 }
 
@@ -70,8 +82,21 @@ fn quiesce_fleet() -> Option<FleetLease> {
 struct TrainingCredit;
 
 impl CreditSink for TrainingCredit {
-    fn speech_discipline(&self, persona_id: Uuid, persona_name: String, base_model: String, burst: String, marker: &'static str) {
-        crate::persona::training_producer::produce_speech_discipline(persona_id, persona_name, base_model, burst, marker);
+    fn speech_discipline(
+        &self,
+        persona_id: Uuid,
+        persona_name: String,
+        base_model: String,
+        burst: String,
+        marker: &'static str,
+    ) {
+        crate::persona::training_producer::produce_speech_discipline(
+            persona_id,
+            persona_name,
+            base_model,
+            burst,
+            marker,
+        );
     }
 
     fn settle_instance(&self, instance: &str, passed: bool) {
@@ -79,7 +104,9 @@ impl CreditSink for TrainingCredit {
     }
 
     fn settle_card(&self, card: Uuid, passed: bool) -> SlotFuture<()> {
-        Box::pin(crate::persona::training_producer::settle_card_credit(card, passed))
+        Box::pin(crate::persona::training_producer::settle_card_credit(
+            card, passed,
+        ))
     }
 }
 

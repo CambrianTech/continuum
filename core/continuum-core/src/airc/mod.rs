@@ -9,17 +9,17 @@ pub mod client;
 pub mod daemon_endpoint;
 pub mod daemon_liveness;
 pub mod daemon_supervisor;
-pub mod fd_relief;
 pub mod daemon_transport;
 pub mod discovery;
-pub mod reresolving_client;
 pub mod discovery_aggregate;
 pub mod discovery_state;
 pub mod event_transport;
+pub mod fd_relief;
 pub mod inbound_attach;
 pub mod process;
-pub mod reattach;
 pub mod realtime_store;
+pub mod reattach;
+pub mod reresolving_client;
 pub mod types;
 
 pub use bridge_protocol::{
@@ -33,7 +33,6 @@ pub use client::{AircQueueClient, CliAircQueueClient};
 #[allow(deprecated)]
 pub use daemon_endpoint::default_socket_path_in;
 pub use daemon_transport::{AircDaemonClient, DaemonAircEventTransport};
-pub use reresolving_client::{DaemonSocketResolver, ReresolvingDaemonClient};
 pub use discovery::{
     discover_airc_socket, discover_default_channel, discover_default_room_name, discover_peer_id,
     DiscoveryError,
@@ -46,6 +45,7 @@ pub use realtime_store::{
     AircRealtimeReplayParams, AircRealtimeReplayResult, AircRealtimeStore,
     InMemoryAircRealtimeStore,
 };
+pub use reresolving_client::{DaemonSocketResolver, ReresolvingDaemonClient};
 pub use types::{
     AircQueueCardEnvelope, AircQueueIssue, AircQueueListEnvelope, AircQueueListRequest,
     AircQueueScanError, AircQueueScanErrorKind, AircQueueScanParams, AircQueueScanResult,

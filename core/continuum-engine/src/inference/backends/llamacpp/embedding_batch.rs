@@ -31,7 +31,8 @@ impl EmbedWindow {
 }
 
 /// Why a model with no trained context embeds nothing.
-pub(crate) const NO_TRAINED_CONTEXT: &str = "embedding model reports no trained context: no window can be planned";
+pub(crate) const NO_TRAINED_CONTEXT: &str =
+    "embedding model reports no trained context: no window can be planned";
 
 /// One request's sequences, each one's plan, and the window that embeds the widest piece.
 pub(crate) struct EmbeddingBatch {
@@ -53,7 +54,8 @@ impl EmbeddingBatch {
         if sequences.iter().any(Vec::is_empty) {
             return Err("embedding tokenization produced an empty sequence".into());
         }
-        let limit = usize::try_from(window.tokens()).map_err(|_| "embedding window exceeds native representation")?;
+        let limit = usize::try_from(window.tokens())
+            .map_err(|_| "embedding window exceeds native representation")?;
         // The special tokens are read only when a text needs windows: a batch of texts that fit
         // never depends on how a tokenizer treats an empty string (Codex on #5901).
         let specials = if sequences.iter().any(|tokens| tokens.len() > limit) {
@@ -63,11 +65,18 @@ impl EmbeddingBatch {
         };
         let plans = plan(&sequences, &specials, limit)?;
         let widest = widest(&sequences, &plans).ok_or("empty embedding request")?;
-        let widest = u32::try_from(widest).map_err(|_| "embedding sequence length exceeds native representation")?;
-        Ok(Self { sequences, plans, widest })
+        let widest = u32::try_from(widest)
+            .map_err(|_| "embedding sequence length exceeds native representation")?;
+        Ok(Self {
+            sequences,
+            plans,
+            widest,
+        })
     }
 
-    pub(crate) fn width(&self) -> u32 { self.widest }
+    pub(crate) fn width(&self) -> u32 {
+        self.widest
+    }
 
     /// Embed every piece in one context sized to the widest; KV is cleared between pieces.
     pub(crate) fn embed(self, model: &Model) -> Result<Vec<Vec<f32>>, String> {
@@ -79,9 +88,14 @@ impl EmbeddingBatch {
     }
 }
 
-
 pub(super) fn pooled_params(width: u32) -> llama::ContextParams {
-    llama::ContextParams { pooling_type: llama::PoolingType::Last, n_ctx: width, n_batch: width, n_ubatch: width, ..Default::default() }
+    llama::ContextParams {
+        pooling_type: llama::PoolingType::Last,
+        n_ctx: width,
+        n_batch: width,
+        n_ubatch: width,
+        ..Default::default()
+    }
 }
 
 /// How one tokenized text is embedded.
@@ -92,7 +106,10 @@ enum Plan {
     /// It does not (card 57ef2a06: BigMama's 38,603-token example at a 32,768 context errored the
     /// whole batch): every window of its text, each framed by the model's special tokens as the
     /// whole text is, never its head alone.
-    Windows { frame: Frame, windows: Vec<std::ops::Range<usize>> },
+    Windows {
+        frame: Frame,
+        windows: Vec<std::ops::Range<usize>>,
+    },
 }
 
 /// The special tokens a tokenizer adds around every text (what it returns for ""), split into the
@@ -112,8 +129,15 @@ impl Frame {
     fn around(specials: &[i32], tokens: &[i32]) -> Option<Self> {
         (0..=specials.len())
             .rev()
-            .find(|&k| tokens.len() >= specials.len() && tokens.starts_with(&specials[..k]) && tokens.ends_with(&specials[k..]))
-            .map(|k| Self { head: specials[..k].to_vec(), tail: specials[k..].to_vec() })
+            .find(|&k| {
+                tokens.len() >= specials.len()
+                    && tokens.starts_with(&specials[..k])
+                    && tokens.ends_with(&specials[k..])
+            })
+            .map(|k| Self {
+                head: specials[..k].to_vec(),
+                tail: specials[k..].to_vec(),
+            })
     }
 
     fn len(&self) -> usize {
@@ -128,7 +152,11 @@ fn widest(sequences: &[Vec<i32>], plans: &[Plan]) -> Option<usize> {
         .zip(sequences)
         .map(|(plan, tokens)| match plan {
             Plan::Direct => tokens.len(),
-            Plan::Windows { frame, windows } => windows.iter().map(|w| frame.len() + w.len()).max().unwrap_or(0), // unwrap_or: plan() never returns an empty window list
+            Plan::Windows { frame, windows } => windows
+                .iter()
+                .map(|w| frame.len() + w.len())
+                .max()
+                .unwrap_or(0), // unwrap_or: plan() never returns an empty window list
         })
         .max()
 }
@@ -184,7 +212,12 @@ fn embed_plans(
 /// The text-token windows of a `len`-token sequence framed by `head` special tokens before its
 /// text and `tail` after, each fitting `limit` with the frame carried: one window when it fits,
 /// else contiguous windows covering every text token once.
-fn windows(len: usize, head: usize, tail: usize, limit: usize) -> Result<Vec<std::ops::Range<usize>>, String> {
+fn windows(
+    len: usize,
+    head: usize,
+    tail: usize,
+    limit: usize,
+) -> Result<Vec<std::ops::Range<usize>>, String> {
     let frame = head + tail;
     let span = limit.checked_sub(frame).filter(|span| *span > 0).ok_or_else(|| {
         format!("embedding model context {limit} cannot hold its own {frame} special tokens and any text")
@@ -194,7 +227,10 @@ fn windows(len: usize, head: usize, tail: usize, limit: usize) -> Result<Vec<std
         return Err("embedding sequence holds no text within its special tokens".into());
     }
     let end = text.end;
-    Ok(text.step_by(span).map(|start| start..(start + span).min(end)).collect())
+    Ok(text
+        .step_by(span)
+        .map(|start| start..(start + span).min(end))
+        .collect())
 }
 
 /// The vector a text's windows stand for together: their mean weighted by the text tokens each
@@ -204,7 +240,11 @@ fn weighted_mean(pieces: &[(Vec<f32>, usize)]) -> Result<Vec<f32>, String> {
     let mut sum = vec![0.0f32; first.len()];
     for (vector, weight) in pieces {
         if vector.len() != sum.len() {
-            return Err(format!("embedding windows disagree on dimension: {} vs {}", vector.len(), sum.len()));
+            return Err(format!(
+                "embedding windows disagree on dimension: {} vs {}",
+                vector.len(),
+                sum.len()
+            ));
         }
         for (s, x) in sum.iter_mut().zip(vector) {
             *s += x * *weight as f32;
@@ -221,12 +261,16 @@ fn weighted_mean(pieces: &[(Vec<f32>, usize)]) -> Result<Vec<f32>, String> {
 mod tests {
     use super::*;
 
-
     /// The batch `tokenize` builds from these tokens at `limit`, without a model.
     fn planned(sequences: Vec<Vec<i32>>, specials: &[i32], limit: usize) -> EmbeddingBatch {
         let plans = plan(&sequences, specials, limit).expect("test: plans");
-        let widest = u32::try_from(widest(&sequences, &plans).expect("test: texts")).expect("test: fits u32");
-        EmbeddingBatch { sequences, plans, widest }
+        let widest = u32::try_from(widest(&sequences, &plans).expect("test: texts"))
+            .expect("test: fits u32");
+        EmbeddingBatch {
+            sequences,
+            plans,
+            widest,
+        }
     }
 
     // what this catches (dyno, the M5 on canary 958ea3056, 2026-11-14 03:35Z): an embed context
@@ -247,9 +291,23 @@ mod tests {
             Plan::Windows { windows, .. } => windows.clone(),
             Plan::Direct => Vec::new(), // fails the sum below: a 19,456-token text must be windowed
         };
-        assert_eq!(pieces.iter().map(|w| w.len()).sum::<usize>(), 19_456 - 1, "every text token once");
-        assert_eq!(EmbedWindow::for_model(512).expect("test: small model").tokens(), 512, "a smaller trained context is the window");
-        assert_eq!(EmbedWindow::for_model(0), None, "no trained context: no window");
+        assert_eq!(
+            pieces.iter().map(|w| w.len()).sum::<usize>(),
+            19_456 - 1,
+            "every text token once"
+        );
+        assert_eq!(
+            EmbedWindow::for_model(512)
+                .expect("test: small model")
+                .tokens(),
+            512,
+            "a smaller trained context is the window"
+        );
+        assert_eq!(
+            EmbedWindow::for_model(0),
+            None,
+            "no trained context: no window"
+        );
     }
 
     // what this catches (card 57ef2a06): a text longer than the model's context clipped to its
@@ -258,15 +316,42 @@ mod tests {
     // window.
     #[test]
     fn windows_cover_every_text_token_once_within_the_context() {
-        assert_eq!(windows(100, 1, 0, 32_768).expect("test: fits"), vec![1..100]);
+        assert_eq!(
+            windows(100, 1, 0, 32_768).expect("test: fits"),
+            vec![1..100]
+        );
         let long = windows(38_603, 1, 0, 32_768).expect("test: plans");
-        assert_eq!(long, vec![1..32_768, 32_768..38_603], "the BigMama example: two windows, nothing dropped");
-        assert!(long.iter().all(|w| 1 + w.len() <= 32_768), "each window fits with its prefix");
-        assert_eq!(long.iter().map(|w| w.len()).sum::<usize>(), 38_603 - 1, "every text token once");
-        assert_eq!(windows(11, 0, 1, 4).expect("test: a tail frame"), vec![0..3, 3..6, 6..9, 9..10], "the tail token is never a text token");
-        assert!(windows(10, 4, 0, 4).is_err(), "a context that cannot hold its frame and text refuses");
-        assert!(windows(10, 2, 2, 4).is_err(), "head and tail both count against the context");
-        assert!(windows(1, 1, 0, 8).is_err(), "a sequence of only its frame holds no text");
+        assert_eq!(
+            long,
+            vec![1..32_768, 32_768..38_603],
+            "the BigMama example: two windows, nothing dropped"
+        );
+        assert!(
+            long.iter().all(|w| 1 + w.len() <= 32_768),
+            "each window fits with its prefix"
+        );
+        assert_eq!(
+            long.iter().map(|w| w.len()).sum::<usize>(),
+            38_603 - 1,
+            "every text token once"
+        );
+        assert_eq!(
+            windows(11, 0, 1, 4).expect("test: a tail frame"),
+            vec![0..3, 3..6, 6..9, 9..10],
+            "the tail token is never a text token"
+        );
+        assert!(
+            windows(10, 4, 0, 4).is_err(),
+            "a context that cannot hold its frame and text refuses"
+        );
+        assert!(
+            windows(10, 2, 2, 4).is_err(),
+            "head and tail both count against the context"
+        );
+        assert!(
+            windows(1, 1, 0, 8).is_err(),
+            "a sequence of only its frame holds no text"
+        );
     }
 
     // what this catches (Qwen3-Embedding-0.6B-Q8_0.gguf on the M5: add_bos_token false,
@@ -278,18 +363,46 @@ mod tests {
         const EOS: i32 = 151_643;
         let long: Vec<i32> = (2..12).chain(std::iter::once(EOS)).collect(); // 10 text tokens, then EOS
         let plans = plan(&[long.clone()], &[EOS], 4).expect("test: a tail frame plans");
-        let frame = Frame { head: Vec::new(), tail: vec![EOS] };
-        assert_eq!(plans[0], Plan::Windows { frame, windows: vec![0..3, 3..6, 6..9, 9..10] });
+        let frame = Frame {
+            head: Vec::new(),
+            tail: vec![EOS],
+        };
+        assert_eq!(
+            plans[0],
+            Plan::Windows {
+                frame,
+                windows: vec![0..3, 3..6, 6..9, 9..10]
+            }
+        );
         let mut pieces = Vec::new();
         embed_plans(&[long], &plans, |piece| {
             pieces.push(piece.to_vec());
             Ok(vec![1.0, piece.len() as f32])
         })
         .expect("test: embeds");
-        assert!(pieces.iter().all(|p| p.len() <= 4 && p.last() == Some(&EOS)), "each window fits and ends with EOS: {pieces:?}");
-        let text: Vec<i32> = pieces.iter().flat_map(|p| p[..p.len() - 1].to_vec()).collect();
-        assert_eq!(text, (2..12).collect::<Vec<i32>>(), "every text token once, in order");
-        assert_eq!(Frame::around(&[1, EOS], &[1, 5, EOS]), Some(Frame { head: vec![1], tail: vec![EOS] }), "a head and a tail");
+        assert!(
+            pieces
+                .iter()
+                .all(|p| p.len() <= 4 && p.last() == Some(&EOS)),
+            "each window fits and ends with EOS: {pieces:?}"
+        );
+        let text: Vec<i32> = pieces
+            .iter()
+            .flat_map(|p| p[..p.len() - 1].to_vec())
+            .collect();
+        assert_eq!(
+            text,
+            (2..12).collect::<Vec<i32>>(),
+            "every text token once, in order"
+        );
+        assert_eq!(
+            Frame::around(&[1, EOS], &[1, 5, EOS]),
+            Some(Frame {
+                head: vec![1],
+                tail: vec![EOS]
+            }),
+            "a head and a tail"
+        );
     }
 
     // what this catches: windows combined unweighted (a short tail outweighs most of the text) or
@@ -297,13 +410,32 @@ mod tests {
     #[test]
     fn windows_combine_by_their_token_share_into_a_unit_vector() {
         let one = weighted_mean(&[(vec![0.6, 0.8], 7)]).expect("test: one window");
-        assert!((one[0] - 0.6).abs() < 1e-6 && (one[1] - 0.8).abs() < 1e-6, "{one:?}");
-        let two = weighted_mean(&[(vec![1.0, 0.0], 3), (vec![0.0, 1.0], 1)]).expect("test: two windows");
-        assert!(two[0] > two[1] * 2.9 && two[0] < two[1] * 3.1, "3:1 by tokens: {two:?}");
-        assert!(((two[0] * two[0] + two[1] * two[1]).sqrt() - 1.0).abs() < 1e-6, "unit length");
-        assert!(weighted_mean(&[(vec![1.0], 1), (vec![1.0, 0.0], 1)]).is_err(), "dimensions must agree");
-        assert!(weighted_mean(&[(vec![1.0, 0.0], 2), (vec![-1.0, 0.0], 2)]).is_err(), "windows that cancel are refused, never normalized to NaN");
-        assert!(weighted_mean(&[]).is_err(), "a text with no window has no vector");
+        assert!(
+            (one[0] - 0.6).abs() < 1e-6 && (one[1] - 0.8).abs() < 1e-6,
+            "{one:?}"
+        );
+        let two =
+            weighted_mean(&[(vec![1.0, 0.0], 3), (vec![0.0, 1.0], 1)]).expect("test: two windows");
+        assert!(
+            two[0] > two[1] * 2.9 && two[0] < two[1] * 3.1,
+            "3:1 by tokens: {two:?}"
+        );
+        assert!(
+            ((two[0] * two[0] + two[1] * two[1]).sqrt() - 1.0).abs() < 1e-6,
+            "unit length"
+        );
+        assert!(
+            weighted_mean(&[(vec![1.0], 1), (vec![1.0, 0.0], 1)]).is_err(),
+            "dimensions must agree"
+        );
+        assert!(
+            weighted_mean(&[(vec![1.0, 0.0], 2), (vec![-1.0, 0.0], 2)]).is_err(),
+            "windows that cancel are refused, never normalized to NaN"
+        );
+        assert!(
+            weighted_mean(&[]).is_err(),
+            "a text with no window has no vector"
+        );
     }
 
     // what this catches (Codex on #5901): a text that fits re-encoded through the window combiner
@@ -315,7 +447,10 @@ mod tests {
         // A deterministic stand-in for the model: a non-normalized vector from the tokens, so any
         // re-normalization of a direct text would show as a difference.
         let fake = |tokens: &[i32]| -> Result<Vec<f32>, String> {
-            Ok(vec![tokens.len() as f32, tokens.iter().map(|t| *t as f32).sum::<f32>() + 0.1])
+            Ok(vec![
+                tokens.len() as f32,
+                tokens.iter().map(|t| *t as f32).sum::<f32>() + 0.1,
+            ])
         };
         let short = vec![1, 5, 9];
         let prefix_only = vec![1];
@@ -323,14 +458,38 @@ mod tests {
         let sequences = vec![short.clone(), long.clone(), prefix_only.clone()];
         let plans = plan(&sequences, &[1], 8).expect("test: plans");
         assert_eq!(plans[0], Plan::Direct);
-        assert_eq!(plans[1], Plan::Windows { frame: Frame { head: vec![1], tail: Vec::new() }, windows: vec![1..8, 8..11] }, "only the over-limit text is windowed");
-        assert_eq!(plans[2], Plan::Direct, "a prefix-only sequence that fits is embedded as before, never refused");
+        assert_eq!(
+            plans[1],
+            Plan::Windows {
+                frame: Frame {
+                    head: vec![1],
+                    tail: Vec::new()
+                },
+                windows: vec![1..8, 8..11]
+            },
+            "only the over-limit text is windowed"
+        );
+        assert_eq!(
+            plans[2],
+            Plan::Direct,
+            "a prefix-only sequence that fits is embedded as before, never refused"
+        );
         let out = embed_plans(&sequences, &plans, fake).expect("test: embeds");
         assert_eq!(out.len(), 3, "one output per input");
-        assert_eq!(out[0], fake(&short).expect("test: fake"), "a fitting text is exactly embed(its tokens)");
+        assert_eq!(
+            out[0],
+            fake(&short).expect("test: fake"),
+            "a fitting text is exactly embed(its tokens)"
+        );
         assert_eq!(out[2], fake(&prefix_only).expect("test: fake"));
-        assert!(((out[1][0] * out[1][0] + out[1][1] * out[1][1]).sqrt() - 1.0).abs() < 1e-6, "the windowed text is a unit vector");
-        assert!(plan(&[vec![7; 20]], &[1], 8).is_err(), "a long text not framed by the special tokens refuses");
+        assert!(
+            ((out[1][0] * out[1][0] + out[1][1] * out[1][1]).sqrt() - 1.0).abs() < 1e-6,
+            "the windowed text is a unit vector"
+        );
+        assert!(
+            plan(&[vec![7; 20]], &[1], 8).is_err(),
+            "a long text not framed by the special tokens refuses"
+        );
     }
 
     // what this catches (Codex on 57ef2a06): the last, short window of a long text weighted like a
@@ -339,8 +498,16 @@ mod tests {
     fn the_short_final_window_weighs_only_its_own_tokens() {
         let plan = windows(38_603, 1, 0, 32_768).expect("test: plans");
         let weights: Vec<usize> = plan.iter().map(|w| w.len()).collect();
-        assert_eq!(weights, vec![32_767, 5_835], "each window weighs the text tokens it holds");
-        let mean = weighted_mean(&[(vec![1.0, 0.0], weights[0]), (vec![0.0, 1.0], weights[1])]).expect("test: combine");
-        assert!(mean[0] / mean[1] > 5.6 && mean[0] / mean[1] < 5.62, "the head dominates by its token share: {mean:?}");
+        assert_eq!(
+            weights,
+            vec![32_767, 5_835],
+            "each window weighs the text tokens it holds"
+        );
+        let mean = weighted_mean(&[(vec![1.0, 0.0], weights[0]), (vec![0.0, 1.0], weights[1])])
+            .expect("test: combine");
+        assert!(
+            mean[0] / mean[1] > 5.6 && mean[0] / mean[1] < 5.62,
+            "the head dominates by its token share: {mean:?}"
+        );
     }
 }

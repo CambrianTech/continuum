@@ -508,15 +508,24 @@ mod tests {
         // Registry-declared Local provider id → local, regardless of name.
         assert!(is_local_provider("llamacpp-local", "anything"));
         // Registry-declared Cloud provider → not local.
-        assert!(!is_local_provider("anthropic", "claude-sonnet-4-5-20250929"));
+        assert!(!is_local_provider(
+            "anthropic",
+            "claude-sonnet-4-5-20250929"
+        ));
         // A registry-known model resolves through its OWNING provider's kind
         // even when the candidate's provider string is unresolvable.
-        assert!(is_local_provider("", "continuum-ai/qwen3.5-4b-code-forged-GGUF"));
+        assert!(is_local_provider(
+            "",
+            "continuum-ai/qwen3.5-4b-code-forged-GGUF"
+        ));
         // The allocation-layer vocabulary (#73 retires) and our artifact
         // namespace still schedule local.
         assert!(is_local_provider("local", "x"));
         assert!(is_local_provider("dmr", "x"));
-        assert!(is_local_provider("cloudish", "continuum-ai/some-forged-artifact"));
+        assert!(is_local_provider(
+            "cloudish",
+            "continuum-ai/some-forged-artifact"
+        ));
     }
 
     fn request() -> RecipeTurnBatchRequest {

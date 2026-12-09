@@ -71,7 +71,10 @@ impl AIProviderAdapter for OpenAICompatibleAdapter {
         }
         let client = self.client.clone();
         // The endpoint's own permits: a pooled server's one aggregate bound (card 23069702).
-        let concurrency = crate::inference::slots::directory().endpoint(&root).concurrency().bound();
+        let concurrency = crate::inference::slots::directory()
+            .endpoint(&root)
+            .concurrency()
+            .bound();
         tokio::spawn(async move {
             let _ = crate::inference::turn_admission::warm_ahead(
                 concurrency,
@@ -150,7 +153,10 @@ impl AIProviderAdapter for OpenAICompatibleAdapter {
     /// The serving lane's measured template overhead, for a request that reaches it: the same
     /// lane authority as [`Self::live_served_window`] (a dedicated lane or a non-resident config
     /// reaches another server, unmeasured here).
-    fn template_overhead(&self, model: &str) -> crate::inference::llama_server::TemplateMeasurement {
+    fn template_overhead(
+        &self,
+        model: &str,
+    ) -> crate::inference::llama_server::TemplateMeasurement {
         if self.dedicated_lane || !self.config.single_resident_model {
             return crate::inference::llama_server::TemplateMeasurement::Unmeasured;
         }
@@ -208,7 +214,11 @@ impl AIProviderAdapter for OpenAICompatibleAdapter {
     }
 
     fn model_metadata(&self, model_id: &str) -> Option<ModelInfo> {
-        self.config.models.iter().find(|model| model.id == model_id).cloned()
+        self.config
+            .models
+            .iter()
+            .find(|model| model.id == model_id)
+            .cloned()
     }
 
     async fn initialize(&mut self) -> Result<(), String> {
@@ -265,7 +275,10 @@ impl AIProviderAdapter for OpenAICompatibleAdapter {
         request: TextGenerationRequest,
         dispatched: crate::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, String> {
-        crate::ai::stream_sinks::drain_generation(|sink| self.generate_stream(request, sink, dispatched)).await
+        crate::ai::stream_sinks::drain_generation(|sink| {
+            self.generate_stream(request, sink, dispatched)
+        })
+        .await
     }
 
     /// Streaming-first generation: each token reaches `sink` the INSTANT the

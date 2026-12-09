@@ -5,18 +5,18 @@ use std::sync::Arc;
 use airc_core::{PeerId, TranscriptEvent};
 use continuum_base::time::EpochMs;
 use continuum_flow::dataflow::{Event, Publisher};
-use continuum_sage::component::{Ctx, Key, Component, Wiring};
 use continuum_flow::Qos;
+use continuum_sage::component::{Component, Ctx, Key, Wiring};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-use crate::cognition::room::feed::{Arrival, Fed};
-use crate::cognition::room::thread::{Threaded, THREADED};
+use super::Calling;
 use crate::cognition::attention::{AttentionDial, Continuation};
 use crate::cognition::conversation::persona_identity::PersonaIdentity;
 use crate::cognition::conversation::salience::{BoardChange, SpeechLine};
-use super::Calling;
 use crate::cognition::conversation::Wake;
+use crate::cognition::room::feed::{Arrival, Fed};
+use crate::cognition::room::thread::{Threaded, THREADED};
 use crate::persona::mind_state::{ActivityCursor, MindStateError};
 use crate::persona::perception_region::PerceptionRegion;
 
@@ -32,7 +32,11 @@ pub enum Sensed {
     /// Her turn took in `room` through `cursor`.
     Perceived { room: Uuid, cursor: ActivityCursor },
     /// Her act: what she works on next. Saved to her mind state in `dir`; the outcome is answered.
-    Continuation { continuation: Option<Continuation>, dir: std::path::PathBuf, saved: oneshot::Sender<Result<(), MindStateError>> },
+    Continuation {
+        continuation: Option<Continuation>,
+        dir: std::path::PathBuf,
+        saved: oneshot::Sender<Result<(), MindStateError>>,
+    },
     /// Her act: how wide her door is.
     Dial(AttentionDial),
     /// She started a turn for this wake: it stops calling.
@@ -91,7 +95,11 @@ impl Component for Senses {
             }
             Sensed::Admit(admission) => self.admission = Some(admission),
             Sensed::Perceived { room, cursor } => self.region.perceived(room, &cursor, now),
-            Sensed::Continuation { continuation, dir, saved } => {
+            Sensed::Continuation {
+                continuation,
+                dir,
+                saved,
+            } => {
                 self.region.set_continuation(continuation, now);
                 self.served_due = None;
                 let outcome = self.region.save(&dir, now);
@@ -126,7 +134,11 @@ impl Senses {
         }
         match &arrival.fed {
             Fed::Speech => {
-                self.region.observe_speech(room, SpeechLine::from_event_for(event, &self.identity), now);
+                self.region.observe_speech(
+                    room,
+                    SpeechLine::from_event_for(event, &self.identity),
+                    now,
+                );
             }
             Fed::Board(change) => {
                 // Her own act's echo is hers, not news (the same rule as her words).
@@ -164,7 +176,11 @@ impl Senses {
         }
         self.due_at = due;
         match due {
-            Some(due) => ctx.after(Key::ONE, std::time::Duration::from_millis(due - now), Sensed::Due),
+            Some(due) => ctx.after(
+                Key::ONE,
+                std::time::Duration::from_millis(due - now),
+                Sensed::Due,
+            ),
             None => ctx.cancel(Key::ONE),
         }
     }
@@ -177,14 +193,23 @@ impl Senses {
             return Some(Wake::Resume);
         }
         match self.region.wake_for(now) {
-            Some(Wake::Continuation) if self.served_due.is_some() && self.served_due == self.region.continuation_due_ms() => None,
+            Some(Wake::Continuation)
+                if self.served_due.is_some()
+                    && self.served_due == self.region.continuation_due_ms() =>
+            {
+                None
+            }
             other => other,
         }
     }
 
     /// Every activity loud enough to have woken her that she has not perceived yet.
     fn pending(&self) -> std::collections::BTreeSet<Uuid> {
-        self.region.activities().into_iter().filter(|activity| self.region.is_pending(*activity)).collect()
+        self.region
+            .activities()
+            .into_iter()
+            .filter(|activity| self.region.is_pending(*activity))
+            .collect()
     }
 
     /// Publish her awareness strip, when what she perceives moved (its clock alone is not a move).
@@ -202,7 +227,10 @@ impl Senses {
 
     /// Publish what calls her, when it changed.
     fn publish(&mut self, now: u64, ctx: &Ctx<Self>) {
-        let calling = Calling { wake: self.calling(now), pending: self.pending() };
+        let calling = Calling {
+            wake: self.calling(now),
+            pending: self.pending(),
+        };
         if calling == self.published {
             return;
         }

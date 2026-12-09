@@ -38,13 +38,19 @@ impl ActingProvider for TestActing {
 /// (`AllowAllPolicy`: the substrate and a `Local` caller are the owner, every other source
 /// resolves no trust). The one place a hands test gets trust, as production does: from the
 /// executor's policy.
-pub(crate) fn state_with_default_policy(rt: tokio::runtime::Handle) -> Arc<crate::modules::code::CodeState> {
+pub(crate) fn state_with_default_policy(
+    rt: tokio::runtime::Handle,
+) -> Arc<crate::modules::code::CodeState> {
     let state = Arc::new(crate::modules::code::CodeState::new(
         Arc::new(dashmap::DashMap::new()),
         Arc::new(dashmap::DashMap::new()),
         rt,
         Arc::new(crate::test_acting::TestActing),
     ));
-    state.executor.install(Arc::new(crate::runtime::CommandExecutor::new(Arc::new(crate::runtime::ModuleRegistry::new()))));
+    state
+        .executor
+        .install(Arc::new(crate::runtime::CommandExecutor::new(Arc::new(
+            crate::runtime::ModuleRegistry::new(),
+        ))));
     state
 }

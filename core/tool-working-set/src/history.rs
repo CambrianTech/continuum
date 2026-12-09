@@ -50,6 +50,10 @@ impl History<'_> {
     /// The text of her `count` most recent acts, newest last.
     pub fn recent_text(&self, count: usize) -> String {
         let from = self.calls.len().saturating_sub(count);
-        self.calls[from..].iter().map(|call| call.text.as_str()).collect::<Vec<_>>().join("\n")
+        self.calls[from..]
+            .iter()
+            .map(|call| call.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }

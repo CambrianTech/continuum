@@ -35,7 +35,9 @@ pub struct BackendReceipt {
 }
 
 /// GPU device-line prefixes llama.cpp's backends register under.
-const GPU_DEVICE_PREFIXES: &[&str] = &["MTL", "CUDA", "ROCm", "HIP", "Vulkan", "SYCL", "OpenCL", "CANN"];
+const GPU_DEVICE_PREFIXES: &[&str] = &[
+    "MTL", "CUDA", "ROCm", "HIP", "Vulkan", "SYCL", "OpenCL", "CANN",
+];
 
 /// Drop llama.cpp's log timestamp (`0.00.020.970 `: digits and dots, then a space) so
 /// device and error lines parse the same whether they came through the logger or not.
@@ -64,14 +66,15 @@ pub fn parse_list_devices(out: &str) -> BackendReceipt {
         // The server's log lines carry a leading timestamp (`0.00.020.970 E load_backend: …`,
         // BigMama's exact bytes, review of #3730); the error marker is found, not anchored.
         if let Some(i) = line.find("E load_backend:") {
-            r.load_errors.push(line[i + "E load_backend:".len()..].trim().to_string());
+            r.load_errors
+                .push(line[i + "E load_backend:".len()..].trim().to_string());
             continue;
         }
         if let Some((name, _rest)) = line.split_once(':') {
             let name = name.trim();
-            let is_gpu = GPU_DEVICE_PREFIXES
-                .iter()
-                .any(|p| name.starts_with(p) && name[p.len()..].chars().all(|c| c.is_ascii_digit()));
+            let is_gpu = GPU_DEVICE_PREFIXES.iter().any(|p| {
+                name.starts_with(p) && name[p.len()..].chars().all(|c| c.is_ascii_digit())
+            });
             if is_gpu {
                 r.gpu_devices.push(line.to_string());
             }
@@ -170,7 +173,10 @@ mod tests {
         assert_eq!(r.load_errors.len(), 2);
         match backend_verdict("llama-server.exe", Some(&r), false) {
             BackendVerdict::Refused { reason } => {
-                assert!(reason.contains("ggml-cuda.dll"), "the refusal quotes the server's own error: {reason}");
+                assert!(
+                    reason.contains("ggml-cuda.dll"),
+                    "the refusal quotes the server's own error: {reason}"
+                );
                 assert!(reason.contains("GGML_CUDA=ON"));
             }
             other => panic!("a GPU host with no GPU backend must be refused, got {other:?}"),
@@ -181,11 +187,23 @@ mod tests {
     // lane is a refusal — never a silent move to the CPU (M5 2026-10: 27B at 5.7 tok/s).
     #[test]
     fn cuda_line_is_cuda_and_a_hung_probe_is_refused_never_cpu() {
-        let r = parse_list_devices("Available devices:\n  CUDA0: NVIDIA GeForce RTX 5090 (32607 MiB, 31900 MiB free)\n");
-        assert_eq!(backend_verdict("x", Some(&r), false).backend_label(), "cuda");
+        let r = parse_list_devices(
+            "Available devices:\n  CUDA0: NVIDIA GeForce RTX 5090 (32607 MiB, 31900 MiB free)\n",
+        );
+        assert_eq!(
+            backend_verdict("x", Some(&r), false).backend_label(),
+            "cuda"
+        );
         let hung = backend_verdict("x", None, false);
-        assert!(matches!(hung, BackendVerdict::Refused { ref reason } if reason.contains("never falls back to the CPU")), "{hung:?}");
-        assert_eq!(backend_verdict("x", None, true), BackendVerdict::CpuByPlan, "a planned CPU lane is unaffected");
+        assert!(
+            matches!(hung, BackendVerdict::Refused { ref reason } if reason.contains("never falls back to the CPU")),
+            "{hung:?}"
+        );
+        assert_eq!(
+            backend_verdict("x", None, true),
+            BackendVerdict::CpuByPlan,
+            "a planned CPU lane is unaffected"
+        );
     }
 
     // what this catches: a timestamped device line still reads as a device.
@@ -200,7 +218,10 @@ mod tests {
     #[test]
     fn a_silent_cpu_only_build_is_refused_too() {
         let r = parse_list_devices("Available devices:\n  CPU: (0 MiB, 0 MiB free)\n");
-        assert!(matches!(backend_verdict("x", Some(&r), false), BackendVerdict::Refused { .. }));
+        assert!(matches!(
+            backend_verdict("x", Some(&r), false),
+            BackendVerdict::Refused { .. }
+        ));
     }
     // what this catches: a host whose plan places lanes on the CPU (Metal OFF on an
     // Intel-GPU Mac, #3729) must never be refused for a GPU-less server — the first
@@ -208,8 +229,17 @@ mod tests {
     #[test]
     fn a_cpu_placement_accepts_a_gpu_less_server_by_plan() {
         let r = parse_list_devices("Available devices:\n  CPU: (0 MiB, 0 MiB free)\n  BLAS: Accelerate (0 MiB, 0 MiB free)\n");
-        assert_eq!(backend_verdict("llama-server", Some(&r), true), BackendVerdict::CpuByPlan);
-        assert_eq!(backend_verdict("llama-server", None, true), BackendVerdict::CpuByPlan);
-        assert_eq!(backend_verdict("llama-server", Some(&r), true).backend_label(), "cpu");
+        assert_eq!(
+            backend_verdict("llama-server", Some(&r), true),
+            BackendVerdict::CpuByPlan
+        );
+        assert_eq!(
+            backend_verdict("llama-server", None, true),
+            BackendVerdict::CpuByPlan
+        );
+        assert_eq!(
+            backend_verdict("llama-server", Some(&r), true).backend_label(),
+            "cpu"
+        );
     }
 }

@@ -23,18 +23,33 @@ fn a_path_or_a_symbol_where_the_tool_name_goes_is_named_as_the_slip_it_is() {
     assert!(out.contains("is a PATH, not a tool"), "{out}");
     // The verbs render as her tool list offers them (`VerbRef`), so the call is one she can make.
     // Rendered from typed params (`CallForm`), so the path is JSON-escaped and the call decodes.
-    assert!(out.contains(&format!("`code_read({})`", serde_json::json!({ "file_path": path }))), "{out}");
-    assert!(!out.contains("commands/help"), "the manual is not the lesson here: {out}");
+    assert!(
+        out.contains(&format!(
+            "`code_read({})`",
+            serde_json::json!({ "file_path": path })
+        )),
+        "{out}"
+    );
+    assert!(
+        !out.contains("commands/help"),
+        "the manual is not the lesson here: {out}"
+    );
     // Fixture 2 (20:0xZ): a probe field name from the code she was reading. It
     // shares the word `budget` with a real verb, so did-you-mean has a candidate
     // (`system/memory-budget`) — the receipt keeps that list AND names the slip.
     let out = persona_tool_error("msg_budget", unknown("msg_budget"));
     assert!(out.contains("Closest:"), "{out}");
-    assert!(out.contains("If `msg_budget` is not a verb you meant but a symbol"), "{out}");
+    assert!(
+        out.contains("If `msg_budget` is not a verb you meant but a symbol"),
+        "{out}"
+    );
     assert!(out.contains("`code_edit`"), "{out}");
     // A bare word near NOTHING gets the slip alone.
     let out = persona_tool_error("frobnitz", unknown("frobnitz"));
-    assert!(out.contains("`frobnitz` is not a tool, and is not near one"), "{out}");
+    assert!(
+        out.contains("`frobnitz` is not a tool, and is not near one"),
+        "{out}"
+    );
     // A slashed miss never gets the symbol note — it is a verb shape.
     assert!(!persona_tool_error("cargo/check", unknown("cargo/check")).contains("a symbol from"));
     // A repo-relative file and a home path are paths too, whatever the separators.
@@ -43,8 +58,14 @@ fn a_path_or_a_symbol_where_the_tool_name_goes_is_named_as_the_slip_it_is() {
     // A NEAR miss is still a typo and keeps its did-you-mean lesson — the slip arm
     // must not swallow it (`cargo/check` → `code/cargo/check`, same as before).
     let out = persona_tool_error("cargo/check", unknown("cargo/check"));
-    assert!(out.contains("Closest:") && out.contains("`code/cargo/check`"), "{out}");
-    assert!(!out.contains("is a PATH") && !out.contains("not near one"), "{out}");
+    assert!(
+        out.contains("Closest:") && out.contains("`code/cargo/check`"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("is a PATH") && !out.contains("not near one"),
+        "{out}"
+    );
 }
 
 /// what this catches: a command that never opted in changing behaviour at the
@@ -59,7 +80,13 @@ async fn an_unprojected_command_is_untouched_at_the_executor() {
         input: json!({}),
     }];
     let out = exec
-        .execute_native_batch(&crate::ai::types::CallBatch::classify(calls.iter().cloned(), crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished)), &ctx())
+        .execute_native_batch(
+            &crate::ai::types::CallBatch::classify(
+                calls.iter().cloned(),
+                crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+            ),
+            &ctx(),
+        )
         .await
         .expect("batch ok");
     assert_eq!(out.results[0].is_error, None);
@@ -162,4 +189,3 @@ fn unknown_command_feedback_is_persona_actionable_not_dev_noise() {
         "must name what she tried: {out}"
     );
 }
-

@@ -40,7 +40,11 @@ pub struct GridRosterFact {
 
 impl GridRosterFact {
     fn from_heard(h: RosterHeard) -> Option<Self> {
-        (h.residents > 0).then_some(Self { peers: h.peers, residents: h.residents, heard_at_ms: h.newest_heard_at_ms })
+        (h.residents > 0).then_some(Self {
+            peers: h.peers,
+            residents: h.residents,
+            heard_at_ms: h.newest_heard_at_ms,
+        })
     }
 }
 
@@ -84,7 +88,10 @@ pub fn save_to(path: &Path, fact: &GridRosterFact) {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-        std::fs::write(&tmp, serde_json::to_vec_pretty(fact).map_err(std::io::Error::other)?)?;
+        std::fs::write(
+            &tmp,
+            serde_json::to_vec_pretty(fact).map_err(std::io::Error::other)?,
+        )?;
         std::fs::rename(&tmp, path)
     })();
     if let Err(e) = result {
@@ -99,7 +106,11 @@ pub fn save_to(path: &Path, fact: &GridRosterFact) {
 
 /// Pure: the team elsewhere, if any. A live reading wins; otherwise the memory holds
 /// within [`GRID_ROSTER_MEMORY_MS`]; past that, nobody.
-pub fn team_elsewhere(live: RosterHeard, remembered: Option<GridRosterFact>, now_ms: u64) -> Option<GridRosterFact> {
+pub fn team_elsewhere(
+    live: RosterHeard,
+    remembered: Option<GridRosterFact>,
+    now_ms: u64,
+) -> Option<GridRosterFact> {
     if let Some(f) = GridRosterFact::from_heard(live) {
         return Some(f);
     }
@@ -108,7 +119,11 @@ pub fn team_elsewhere(live: RosterHeard, remembered: Option<GridRosterFact>, now
 
 /// The node's view: the global ledger plus the memory under `home`. A live hearing
 /// is written down (only when it is newer than what is remembered).
-pub fn team_elsewhere_at(home: &Path, own_peer: Option<Uuid>, now_ms: u64) -> Option<GridRosterFact> {
+pub fn team_elsewhere_at(
+    home: &Path,
+    own_peer: Option<Uuid>,
+    now_ms: u64,
+) -> Option<GridRosterFact> {
     let live = crate::capacity::gossip::global_ledger().residents_elsewhere(own_peer, now_ms);
     let path = path_under(home);
     let remembered = load_from(&path);
@@ -130,14 +145,33 @@ mod tests {
     #[test]
     fn a_live_team_wins_a_remembered_team_holds_and_an_old_one_expires() {
         let now = GRID_ROSTER_MEMORY_MS * 3;
-        let live = RosterHeard { peers: 1, residents: 16, newest_heard_at_ms: now - 1_000 };
-        let old = GridRosterFact { peers: 2, residents: 5, heard_at_ms: now - 2 * GRID_ROSTER_MEMORY_MS };
+        let live = RosterHeard {
+            peers: 1,
+            residents: 16,
+            newest_heard_at_ms: now - 1_000,
+        };
+        let old = GridRosterFact {
+            peers: 2,
+            residents: 5,
+            heard_at_ms: now - 2 * GRID_ROSTER_MEMORY_MS,
+        };
         assert_eq!(
             team_elsewhere(live, Some(old), now),
-            Some(GridRosterFact { peers: 1, residents: 16, heard_at_ms: now - 1_000 })
+            Some(GridRosterFact {
+                peers: 1,
+                residents: 16,
+                heard_at_ms: now - 1_000
+            })
         );
-        let rebooting = GridRosterFact { peers: 1, residents: 16, heard_at_ms: now - 10 * 60 * 1000 };
-        assert_eq!(team_elsewhere(RosterHeard::default(), Some(rebooting), now), Some(rebooting));
+        let rebooting = GridRosterFact {
+            peers: 1,
+            residents: 16,
+            heard_at_ms: now - 10 * 60 * 1000,
+        };
+        assert_eq!(
+            team_elsewhere(RosterHeard::default(), Some(rebooting), now),
+            Some(rebooting)
+        );
         assert_eq!(team_elsewhere(RosterHeard::default(), Some(old), now), None);
         assert_eq!(team_elsewhere(RosterHeard::default(), None, now), None);
     }
@@ -149,7 +183,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = path_under(dir.path());
         assert_eq!(load_from(&path), None);
-        let fact = GridRosterFact { peers: 1, residents: 16, heard_at_ms: 42 };
+        let fact = GridRosterFact {
+            peers: 1,
+            residents: 16,
+            heard_at_ms: 42,
+        };
         save_to(&path, &fact);
         assert_eq!(load_from(&path), Some(fact));
         std::fs::write(&path, b"{not json").unwrap();

@@ -91,7 +91,9 @@ use serde::de::DeserializeOwned;
 
 use continuum_positron::Substrate;
 
-use crate::cognition::rag_budget::{room_scope_allows, RagContext, RagDelivery, RagItem, RagSource};
+use crate::cognition::rag_budget::{
+    room_scope_allows, RagContext, RagDelivery, RagItem, RagSource,
+};
 
 /// One subject of a view as the view declares it: its typed key, its renderings and what it is to
 /// her (`continuum_context::nav::Entry`), with its provenance as metadata. A kind declares only this
@@ -338,14 +340,23 @@ impl<V: RagRenderable> RagSource for ViewStateRagSource<V> {
 /// (`continuum_context::nav::collapse`), each unit converted once. Shared by every ViewState
 /// source, the board, the wall and the required roster: none collapses on its own.
 pub(crate) fn rag_items(units: Vec<RagRenderUnit>) -> Vec<RagItem> {
-    continuum_context::nav::collapse(units).into_iter().map(rag_item).collect()
+    continuum_context::nav::collapse(units)
+        .into_iter()
+        .map(rag_item)
+        .collect()
 }
 
-fn rag_item(unit: continuum_context::nav::Unit<serde_json::Map<String, serde_json::Value>>) -> RagItem {
+fn rag_item(
+    unit: continuum_context::nav::Unit<serde_json::Map<String, serde_json::Value>>,
+) -> RagItem {
     use continuum_context::nav::Origin;
     let metadata = match unit.origin {
         Origin::Entry(metadata) => metadata,
-        Origin::Node { group, count, expand } => {
+        Origin::Node {
+            group,
+            count,
+            expand,
+        } => {
             let mut node = serde_json::Map::new();
             node.insert("kind".into(), serde_json::json!("nav"));
             node.insert("group".into(), serde_json::json!(group));
@@ -368,7 +379,6 @@ fn rag_item(unit: continuum_context::nav::Unit<serde_json::Map<String, serde_jso
 /// The roster describes ONE room, so it is room-scoped and can only be built
 /// through `per_room`. See [`RoomScopedView`].
 impl RoomScopedView for continuum_positron::RosterViewState {}
-
 
 mod roster;
 mod who_is_here;

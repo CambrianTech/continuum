@@ -192,9 +192,7 @@ impl ChannelDigestBuilder {
         // hid a write inside a builder and could mark a page read that the budget
         // then dropped.
         if bookmark == 0 && elements.len() > FIRST_READ_PAGE {
-            let page_start = elements[elements.len() - FIRST_READ_PAGE]
-                .event()
-                .lamport;
+            let page_start = elements[elements.len() - FIRST_READ_PAGE].event().lamport;
             // Everything strictly older than the page start counts as already seen.
             bookmark = page_start.saturating_sub(1);
         }
@@ -487,7 +485,10 @@ mod tests {
             .advance_read_cursor(persona, room.as_uuid(), &older)
             .await
             .unwrap();
-        assert_eq!(reader.read_cursor(persona, room.as_uuid()).await.unwrap(), 5);
+        assert_eq!(
+            reader.read_cursor(persona, room.as_uuid()).await.unwrap(),
+            5
+        );
     }
 
     // what this catches: the digest is PER-CHANNEL — events from another room are

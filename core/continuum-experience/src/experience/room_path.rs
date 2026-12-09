@@ -13,7 +13,11 @@ use ts_rs::TS;
 /// One path in the room tree: segments of `a-z 0-9 - _` joined by `/`, lower-cased.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
 #[serde(try_from = "String", into = "String")]
-#[ts(export, export_to = "../../../protocol/typescript/experience/RoomPath.ts", type = "string")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/experience/RoomPath.ts",
+    type = "string"
+)]
 pub struct RoomPath(String);
 
 /// Why a string is not a room path.
@@ -29,7 +33,8 @@ pub enum RoomPathError {
 
 /// The namespace a nested room's channel key is derived in: the same path is the same room on
 /// every node.
-const ROOM_TREE_NAMESPACE: uuid::Uuid = uuid::Uuid::from_u128(0x5c0e_7a1d_95b4_4f6e_9d21_0a7b_3c8e_d104);
+const ROOM_TREE_NAMESPACE: uuid::Uuid =
+    uuid::Uuid::from_u128(0x5c0e_7a1d_95b4_4f6e_9d21_0a7b_3c8e_d104);
 
 impl RoomPath {
     /// Parse a path (`academy/benchmarks/run-1`, with or without `airc://room:` or surrounding
@@ -45,8 +50,14 @@ impl RoomPath {
             if segment.is_empty() {
                 return Err(RoomPathError::EmptySegment { path: path.clone() });
             }
-            if let Some(found) = segment.chars().find(|c| !(c.is_ascii_alphanumeric() || *c == '-' || *c == '_')) {
-                return Err(RoomPathError::InvalidChar { path: path.clone(), found });
+            if let Some(found) = segment
+                .chars()
+                .find(|c| !(c.is_ascii_alphanumeric() || *c == '-' || *c == '_'))
+            {
+                return Err(RoomPathError::InvalidChar {
+                    path: path.clone(),
+                    found,
+                });
             }
         }
         Ok(Self(path))
@@ -65,7 +76,9 @@ impl RoomPath {
     /// `academy/benchmarks/run-1`); empty for a top-level room.
     pub fn ancestors(&self) -> Vec<RoomPath> {
         let segments: Vec<&str> = self.0.split('/').collect();
-        (1..segments.len()).map(|depth| Self(segments[..depth].join("/"))).collect()
+        (1..segments.len())
+            .map(|depth| Self(segments[..depth].join("/")))
+            .collect()
     }
 
     /// The room's URI, per GRID-ADDRESSING-AND-ROUTING.md.
@@ -87,7 +100,9 @@ impl RoomPath {
         match self.0.rsplit_once('/') {
             None => self.0.clone(),
             Some((_, leaf)) => {
-                let key = uuid::Uuid::new_v5(&ROOM_TREE_NAMESPACE, self.0.as_bytes()).simple().to_string();
+                let key = uuid::Uuid::new_v5(&ROOM_TREE_NAMESPACE, self.0.as_bytes())
+                    .simple()
+                    .to_string();
                 format!("{leaf}-{}", &key[..KEY_HEX])
             }
         }
@@ -129,13 +144,39 @@ mod tests {
         let run = RoomPath::parse("airc://room:Academy/Benchmarks/run-1/").expect("a path");
         assert_eq!(run.as_str(), "academy/benchmarks/run-1");
         assert_eq!(run.uri(), "airc://room:academy/benchmarks/run-1");
-        assert_eq!(run.ancestors().iter().map(RoomPath::as_str).collect::<Vec<_>>(), vec!["academy", "academy/benchmarks"]);
-        assert_eq!(RoomPath::parse("academy").expect("a path").channel_key(), "academy", "a top-level room keeps its name");
+        assert_eq!(
+            run.ancestors()
+                .iter()
+                .map(RoomPath::as_str)
+                .collect::<Vec<_>>(),
+            vec!["academy", "academy/benchmarks"]
+        );
+        assert_eq!(
+            RoomPath::parse("academy").expect("a path").channel_key(),
+            "academy",
+            "a top-level room keeps its name"
+        );
         let elsewhere = RoomPath::parse("projects/demo/run-1").expect("a path");
-        assert!(run.channel_key().starts_with("run-1-") && run.channel_key() != elsewhere.channel_key());
-        assert_eq!(run.channel_key(), RoomPath::parse("academy/benchmarks/run-1").expect("a path").channel_key(), "the same path is the same room");
-        assert_eq!(RoomPath::parse("a//b"), Err(RoomPathError::EmptySegment { path: "a//b".into() }));
-        assert!(matches!(RoomPath::parse("a/b.c"), Err(RoomPathError::InvalidChar { found: '.', .. })));
+        assert!(
+            run.channel_key().starts_with("run-1-") && run.channel_key() != elsewhere.channel_key()
+        );
+        assert_eq!(
+            run.channel_key(),
+            RoomPath::parse("academy/benchmarks/run-1")
+                .expect("a path")
+                .channel_key(),
+            "the same path is the same room"
+        );
+        assert_eq!(
+            RoomPath::parse("a//b"),
+            Err(RoomPathError::EmptySegment {
+                path: "a//b".into()
+            })
+        );
+        assert!(matches!(
+            RoomPath::parse("a/b.c"),
+            Err(RoomPathError::InvalidChar { found: '.', .. })
+        ));
         assert_eq!(RoomPath::parse("/"), Err(RoomPathError::Empty));
     }
 }

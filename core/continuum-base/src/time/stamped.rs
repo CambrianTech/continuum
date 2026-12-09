@@ -14,6 +14,9 @@ pub struct Stamped<T> {
 impl<T> Stamped<T> {
     /// `fact`, said now.
     pub fn now(fact: T) -> Self {
-        Self { said_ms: EpochMs::now().millis(), fact }
+        Self {
+            said_ms: EpochMs::now().millis(),
+            fact,
+        }
     }
 }

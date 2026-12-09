@@ -230,7 +230,10 @@ async fn test_vector_cache_invalidation() {
     let home = tempfile::tempdir().unwrap();
     let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
     let db_path = "@node".to_string();
-    let alias = module.state.resolve_handle(&db_path).expect("resolve isolated node store");
+    let alias = module
+        .state
+        .resolve_handle(&db_path)
+        .expect("resolve isolated node store");
     assert_ne!(db_path, alias);
 
     // Create schema
@@ -325,49 +328,161 @@ async fn test_vector_cache_invalidation() {
     }
     // Each acknowledged mutation must retire the warmed corpus before the next search.
     for operation in ["delete", "batch", "truncate", "clear"] {
-        module.state.vector_search(&db_path, "test_cache", vec![1.0; 384], 10, 0.0, true).await.expect("warm before create");
-        let created = module.state.create_record(
-            &alias, "test_cache".into(), Some("mutation-target".into()),
-            json!({"embedding": vec![1.0; 384]}),
-        ).await.expect("create through mutation owner");
+        module
+            .state
+            .vector_search(&db_path, "test_cache", vec![1.0; 384], 10, 0.0, true)
+            .await
+            .expect("warm before create");
+        let created = module
+            .state
+            .create_record(
+                &alias,
+                "test_cache".into(),
+                Some("mutation-target".into()),
+                json!({"embedding": vec![1.0; 384]}),
+            )
+            .await
+            .expect("create through mutation owner");
         assert!(created.success, "{created:?}");
-        let warm = module.state.vector_search(
-            &db_path, "test_cache", vec![1.0; 384], 10, 0.0, true,
-        ).await.expect("warm corpus");
+        let warm = module
+            .state
+            .vector_search(&db_path, "test_cache", vec![1.0; 384], 10, 0.0, true)
+            .await
+            .expect("warm corpus");
         assert!(warm.results.iter().any(|hit| hit.id == "mutation-target"));
-        let alias_stats = module.state.vector_stats(&alias, "test_cache").await.expect("alias stats");
+        let alias_stats = module
+            .state
+            .vector_stats(&alias, "test_cache")
+            .await
+            .expect("alias stats");
         assert_eq!(alias_stats.cached_vectors, warm.corpus_size);
-        assert!(module.state.invalidate_vector_cache(&alias, "test_cache").await.expect("alias invalidation").cache_invalidated);
-        assert_eq!(module.state.vector_stats(&db_path, "test_cache").await.expect("sentinel stats").cached_vectors, 0);
-        module.state.vector_search(&db_path, "test_cache", vec![1.0; 384], 10, 0.0, true).await.expect("warm before index");
-        assert!(module.state.index_vector(&alias, "test_cache", "mutation-target".into(), vec![1.0; 384]).await.expect("alias index").success);
-        assert_eq!(module.state.vector_stats(&db_path, "test_cache").await.expect("indexed stats").cached_vectors, 0);
-        module.state.vector_search(&db_path, "test_cache", vec![1.0; 384], 10, 0.0, true).await.expect("warm before update");
-        let updated = module.state.update_record(&alias, "test_cache".into(), "mutation-target".into(),
-            json!({"embedding": vec![-1.0; 384]}), false).await.expect("update embedding");
+        assert!(
+            module
+                .state
+                .invalidate_vector_cache(&alias, "test_cache")
+                .await
+                .expect("alias invalidation")
+                .cache_invalidated
+        );
+        assert_eq!(
+            module
+                .state
+                .vector_stats(&db_path, "test_cache")
+                .await
+                .expect("sentinel stats")
+                .cached_vectors,
+            0
+        );
+        module
+            .state
+            .vector_search(&db_path, "test_cache", vec![1.0; 384], 10, 0.0, true)
+            .await
+            .expect("warm before index");
+        assert!(
+            module
+                .state
+                .index_vector(
+                    &alias,
+                    "test_cache",
+                    "mutation-target".into(),
+                    vec![1.0; 384]
+                )
+                .await
+                .expect("alias index")
+                .success
+        );
+        assert_eq!(
+            module
+                .state
+                .vector_stats(&db_path, "test_cache")
+                .await
+                .expect("indexed stats")
+                .cached_vectors,
+            0
+        );
+        module
+            .state
+            .vector_search(&db_path, "test_cache", vec![1.0; 384], 10, 0.0, true)
+            .await
+            .expect("warm before update");
+        let updated = module
+            .state
+            .update_record(
+                &alias,
+                "test_cache".into(),
+                "mutation-target".into(),
+                json!({"embedding": vec![-1.0; 384]}),
+                false,
+            )
+            .await
+            .expect("update embedding");
         assert!(updated.success);
-        let changed = module.state.vector_search(&db_path, "test_cache", vec![1.0; 384], 10, 0.5, true)
-            .await.expect("search updated corpus");
-        assert!(changed.results.iter().all(|hit| hit.id != "mutation-target"));
+        let changed = module
+            .state
+            .vector_search(&db_path, "test_cache", vec![1.0; 384], 10, 0.5, true)
+            .await
+            .expect("search updated corpus");
+        assert!(changed
+            .results
+            .iter()
+            .all(|hit| hit.id != "mutation-target"));
         match operation {
             "batch" => {
-                let result = module.state.batch_operations(&alias, vec![crate::orm::types::BatchOperation {
-                    operation_type: crate::orm::types::BatchOperationType::Delete,
-                    collection: "test_cache".into(), id: Some("mutation-target".into()), data: None,
-                }]).await.expect("batch delete");
+                let result = module
+                    .state
+                    .batch_operations(
+                        &alias,
+                        vec![crate::orm::types::BatchOperation {
+                            operation_type: crate::orm::types::BatchOperationType::Delete,
+                            collection: "test_cache".into(),
+                            id: Some("mutation-target".into()),
+                            data: None,
+                        }],
+                    )
+                    .await
+                    .expect("batch delete");
                 assert!(result.success, "{result:?}");
             }
-            "delete" => assert!(module.state.delete_record(&alias, "test_cache".into(), "mutation-target".into()).await.expect("delete").success),
-            "truncate" => assert!(module.state.truncate_collection(&alias, "test_cache").await.expect("truncate").success),
-            "clear" => assert!(module.state.clear_all_collections(&alias).await.expect("clear").success),
+            "delete" => assert!(
+                module
+                    .state
+                    .delete_record(&alias, "test_cache".into(), "mutation-target".into())
+                    .await
+                    .expect("delete")
+                    .success
+            ),
+            "truncate" => assert!(
+                module
+                    .state
+                    .truncate_collection(&alias, "test_cache")
+                    .await
+                    .expect("truncate")
+                    .success
+            ),
+            "clear" => assert!(
+                module
+                    .state
+                    .clear_all_collections(&alias)
+                    .await
+                    .expect("clear")
+                    .success
+            ),
             _ => unreachable!("fixture operation"),
         }
-        let after = module.state.vector_search(
-            &db_path, "test_cache", vec![1.0; 384], 10, 0.0, true,
-        ).await.expect("search after acknowledged mutation");
+        let after = module
+            .state
+            .vector_search(&db_path, "test_cache", vec![1.0; 384], 10, 0.0, true)
+            .await
+            .expect("search after acknowledged mutation");
         assert!(after.results.iter().all(|hit| hit.id != "mutation-target"));
-        let expected = if matches!(operation, "truncate" | "clear") { 0 } else { warm.corpus_size - 1 };
-        assert_eq!(after.corpus_size, expected, "{operation} must refresh the corpus");
+        let expected = if matches!(operation, "truncate" | "clear") {
+            0
+        } else {
+            warm.corpus_size - 1
+        };
+        assert_eq!(
+            after.corpus_size, expected,
+            "{operation} must refresh the corpus"
+        );
     }
-
 }

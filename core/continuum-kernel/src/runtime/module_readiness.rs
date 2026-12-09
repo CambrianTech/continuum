@@ -25,7 +25,10 @@ use ts_rs::TS;
 /// and is admitted when it returns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(tag = "basis", rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/runtime/InitDeadline.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/runtime/InitDeadline.ts"
+)]
 pub enum InitDeadline {
     /// RFC 6298's timeout over this node's boots: the smoothed slowest healthy init plus four
     /// times its mean deviation (the saved `module-init` record, folded by every boot, a late
@@ -55,13 +58,20 @@ impl InitDeadline {
 
     /// The bound for a node with no record yet.
     pub fn unmeasured() -> Self {
-        InitDeadline::Unmeasured { backstop_ms: Self::UNMEASURED_BACKSTOP.as_millis() as u64 }
+        InitDeadline::Unmeasured {
+            backstop_ms: Self::UNMEASURED_BACKSTOP.as_millis() as u64,
+        }
     }
 
     /// A measured bound of exactly `ms`, for a test that needs a short deadline.
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn fixture(ms: u64, slowest_module: &str) -> Self {
-        InitDeadline::Measured { ms, smoothed_ms: ms, deviation_ms: 0, slowest_module: slowest_module.to_string() }
+        InitDeadline::Measured {
+            ms,
+            smoothed_ms: ms,
+            deviation_ms: 0,
+            slowest_module: slowest_module.to_string(),
+        }
     }
 
     pub fn duration(&self) -> Duration {
@@ -75,13 +85,21 @@ impl InitDeadline {
 impl std::fmt::Display for InitDeadline {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            InitDeadline::Measured { ms, smoothed_ms, deviation_ms, slowest_module } => write!(
+            InitDeadline::Measured {
+                ms,
+                smoothed_ms,
+                deviation_ms,
+                slowest_module,
+            } => write!(
                 f,
                 "{ms} ms (RFC 6298 over this node's boots: smoothed slowest healthy init \
                  {smoothed_ms} ms + 4 x deviation {deviation_ms} ms; last slowest {slowest_module})"
             ),
             InitDeadline::Unmeasured { backstop_ms } => {
-                write!(f, "{backstop_ms} ms backstop: no init record on this node yet")
+                write!(
+                    f,
+                    "{backstop_ms} ms backstop: no init record on this node yet"
+                )
             }
         }
     }
@@ -90,7 +108,10 @@ impl std::fmt::Display for InitDeadline {
 /// Why a module is degraded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/runtime/DegradedReason.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/runtime/DegradedReason.ts"
+)]
 pub enum DegradedReason {
     /// `initialize` had not returned when the deadline passed. It is still running.
     InitDeadline { deadline: InitDeadline },
@@ -109,7 +130,10 @@ impl std::fmt::Display for DegradedReason {
 /// One module's initialization state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(tag = "state", rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/runtime/ModuleState.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/runtime/ModuleState.ts"
+)]
 pub enum ModuleState {
     /// `initialize` is running and its deadline has not passed. A command for it waits, bounded
     /// by the deadline.
@@ -139,7 +163,10 @@ impl ModuleState {
 
 /// One row of the readiness report (`health-check`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/runtime/ModuleReadinessRow.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/runtime/ModuleReadinessRow.ts"
+)]
 pub struct ModuleReadinessRow {
     pub module: String,
     pub state: ModuleState,
@@ -153,7 +180,10 @@ pub enum ModuleUnavailable {
          returns; the rest of the core is serving. Next: retry later, or run `health-check` to \
          read each module's state"
     )]
-    Degraded { module: String, reason: DegradedReason },
+    Degraded {
+        module: String,
+        reason: DegradedReason,
+    },
 }
 
 /// The table. One per registry, shared by `Arc`.
@@ -206,7 +236,10 @@ impl ModuleReadiness {
                     return Ok(())
                 }
                 Some(ModuleState::Degraded { reason }) => {
-                    return Err(ModuleUnavailable::Degraded { module: module.to_string(), reason })
+                    return Err(ModuleUnavailable::Degraded {
+                        module: module.to_string(),
+                        reason,
+                    })
                 }
                 Some(ModuleState::Initializing) => changed.await,
             }
@@ -218,7 +251,10 @@ impl ModuleReadiness {
         let mut rows: Vec<ModuleReadinessRow> = self
             .states
             .iter()
-            .map(|e| ModuleReadinessRow { module: e.key().to_string(), state: e.value().clone() })
+            .map(|e| ModuleReadinessRow {
+                module: e.key().to_string(),
+                state: e.value().clone(),
+            })
             .collect();
         rows.sort_by(|a, b| a.module.cmp(&b.module));
         rows

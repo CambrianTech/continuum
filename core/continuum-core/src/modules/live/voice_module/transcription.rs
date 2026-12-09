@@ -97,14 +97,17 @@ impl VoiceModule {
         })))
     }
 
-    pub(super) async fn cmd_transcribe_with_adapter(&self, p: &Params<'_>) -> Result<CommandResult, String> {
+    pub(super) async fn cmd_transcribe_with_adapter(
+        &self,
+        p: &Params<'_>,
+    ) -> Result<CommandResult, String> {
         let _timer = TimingGuard::new("module", "voice_transcribe_with_adapter");
         let audio = p.str("audio")?;
         let language = p.str_opt("language");
         let adapter_name = p.str("adapter")?;
 
-        use crate::live::audio::stt;
         use crate::live::audio::pcm::i16_to_f32;
+        use crate::live::audio::stt;
         use base64::Engine;
 
         let bytes = base64::engine::general_purpose::STANDARD
@@ -208,7 +211,10 @@ impl VoiceModule {
         })))
     }
 
-    pub(super) async fn cmd_poll_transcriptions(&self, p: &Params<'_>) -> Result<CommandResult, String> {
+    pub(super) async fn cmd_poll_transcriptions(
+        &self,
+        p: &Params<'_>,
+    ) -> Result<CommandResult, String> {
         let _timer = TimingGuard::new("module", "voice_poll_transcriptions");
         let call_id = p
             .str_opt("call_id")

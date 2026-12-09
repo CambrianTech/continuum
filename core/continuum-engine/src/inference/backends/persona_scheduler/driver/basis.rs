@@ -37,14 +37,26 @@ impl std::fmt::Debug for Basis {
 impl Basis {
     /// The basis a turn runs under, and its adapters as the engine applies them.
     pub(super) fn of(turn: &[(Gene, Arc<LoraAdapter>)]) -> (Self, Genes) {
-        let adapters: Genes = turn.iter().map(|(gene, adapter)| (Arc::clone(adapter), gene.scale)).collect::<Vec<_>>().into();
-        let basis = Self { genes: signature(turn.iter().map(|(gene, _)| gene)), sources: turn.iter().map(|(gene, _)| gene.clone()).collect(), adapters: Some(Arc::clone(&adapters)) };
+        let adapters: Genes = turn
+            .iter()
+            .map(|(gene, adapter)| (Arc::clone(adapter), gene.scale))
+            .collect::<Vec<_>>()
+            .into();
+        let basis = Self {
+            genes: signature(turn.iter().map(|(gene, _)| gene)),
+            sources: turn.iter().map(|(gene, _)| gene.clone()).collect(),
+            adapters: Some(Arc::clone(&adapters)),
+        };
         (basis, adapters)
     }
 
     /// The basis of a mind resumed from disk: her genes' identity and the genes themselves, no adapters.
     pub(super) fn resumed(genes: String, sources: Vec<Gene>) -> Self {
-        Self { genes, sources: sources.into(), adapters: None }
+        Self {
+            genes,
+            sources: sources.into(),
+            adapters: None,
+        }
     }
 
     /// The adapters to prefill her prefix under: hers, the base model when she has none, or `None` when
@@ -70,7 +82,13 @@ impl Basis {
         }
         let mut adapters = Vec::with_capacity(self.sources.len());
         for gene in self.sources.iter() {
-            let adapter = model.load_lora(&gene.path).map_err(|why| format!("her gene {} could not be loaded again from {}: {why}", gene.id, gene.path.display()))?;
+            let adapter = model.load_lora(&gene.path).map_err(|why| {
+                format!(
+                    "her gene {} could not be loaded again from {}: {why}",
+                    gene.id,
+                    gene.path.display()
+                )
+            })?;
             adapters.push((Arc::new(adapter), gene.scale));
         }
         let genes: Genes = adapters.into();
@@ -97,10 +115,24 @@ impl Basis {
         self.applied_in(holder, crate::inference::applied_basis::Sayings::node())
     }
 
-    fn applied_in(self, holder: Holder, sayings: &crate::inference::applied_basis::Sayings) -> Self {
+    fn applied_in(
+        self,
+        holder: Holder,
+        sayings: &crate::inference::applied_basis::Sayings,
+    ) -> Self {
         if let Holder::Resident(persona) = holder {
-            let genes = self.sources.iter().map(|gene| crate::inference::applied_basis::AppliedGene { path: gene.path.clone(), scale: gene.scale }).collect();
-            sayings.say(persona, crate::inference::applied_basis::AppliedBasis { genes });
+            let genes = self
+                .sources
+                .iter()
+                .map(|gene| crate::inference::applied_basis::AppliedGene {
+                    path: gene.path.clone(),
+                    scale: gene.scale,
+                })
+                .collect();
+            sayings.say(
+                persona,
+                crate::inference::applied_basis::AppliedBasis { genes },
+            );
         }
         self
     }
@@ -124,8 +156,16 @@ mod tests {
         let resident = uuid::Uuid::new_v4();
         let _ = Basis::default().applied_in(Holder::Resident(resident), &sayings);
         let _ = Basis::default().applied_in(Holder::Resident(resident), &sayings);
-        assert_eq!(sayings.writers(), 1, "a resident claims one writer, however often she is said");
+        assert_eq!(
+            sayings.writers(),
+            1,
+            "a resident claims one writer, however often she is said"
+        );
         sayings.begin(&[]);
-        assert_eq!(sayings.writers(), 1, "a driver start says her cold on the writer she has");
+        assert_eq!(
+            sayings.writers(),
+            1,
+            "a driver start says her cold on the writer she has"
+        );
     }
 }

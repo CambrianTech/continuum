@@ -7,7 +7,11 @@ use super::*;
 /// recentHistory[]}` + `rustResponse` (a `PersonaResponse` enum, so a spoken
 /// turn is `{"kind":"spoke","text":...}`). History items are attributed to
 /// `assistant` when the sender is this persona, else `user`.
-pub(super) fn turn_to_example(turn: &Value, include_system: bool, include_history: bool) -> Option<Value> {
+pub(super) fn turn_to_example(
+    turn: &Value,
+    include_system: bool,
+    include_history: bool,
+) -> Option<Value> {
     let req = turn.get("rustRequest")?;
     let resp = turn.get("rustResponse")?;
 
@@ -21,7 +25,10 @@ pub(super) fn turn_to_example(turn: &Value, include_system: bool, include_histor
         return None;
     }
 
-    let persona_name = turn.get("personaName").and_then(|v| v.as_str()).filter(|name| !name.is_empty());
+    let persona_name = turn
+        .get("personaName")
+        .and_then(|v| v.as_str())
+        .filter(|name| !name.is_empty());
     let mut messages: Vec<Value> = Vec::new();
 
     if include_system {
@@ -91,22 +98,33 @@ pub(super) fn capture_to_example(
     if assistant.is_empty() {
         return None;
     }
-    let acted = crate::ai::json_in_prompt_tools::parse_tool_call(assistant).is_some() || response.has_tool_calls();
+    let acted = crate::ai::json_in_prompt_tools::parse_tool_call(assistant).is_some()
+        || response.has_tool_calls();
     let skill_axis = if acted { "operational" } else { "domain" };
     let mut messages: Vec<Value> = Vec::new();
-    if let Some(sys) = request.system_prompt.as_deref().map(str::trim).filter(|sys| include_system && !sys.is_empty()) {
+    if let Some(sys) = request
+        .system_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|sys| include_system && !sys.is_empty())
+    {
         messages.push(json!({ "role": "system", "content": sys }));
     }
     for message in &request.messages {
         // a text turn is a pair's context; a multimodal or tool-protocol part is not prose to learn
-        let crate::ai::types::MessageContent::Text(content) = &message.content else { continue };
+        let crate::ai::types::MessageContent::Text(content) = &message.content else {
+            continue;
+        };
         let content = content.trim();
         if !content.is_empty() {
             messages.push(json!({ "role": message.role, "content": content }));
         }
     }
     // Need at least one non-system (burst) message → an actual (context → reply) pair.
-    if messages.iter().all(|m| m.get("role").and_then(|r| r.as_str()) == Some("system")) {
+    if messages
+        .iter()
+        .all(|m| m.get("role").and_then(|r| r.as_str()) == Some("system"))
+    {
         return None;
     }
     messages.push(json!({ "role": "assistant", "content": assistant }));
@@ -122,5 +140,6 @@ pub(super) fn write_jsonl(path: &Path, examples: &[Value]) -> Result<(), String>
         bytes.push(b'\n');
     }
     // whole or not at all: a reader never trains on half a split
-    continuum_host::durable::write_replace(path, &bytes).map_err(|e| format!("Failed to write {}: {e}", path.display()))
+    continuum_host::durable::write_replace(path, &bytes)
+        .map_err(|e| format!("Failed to write {}: {e}", path.display()))
 }

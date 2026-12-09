@@ -21,7 +21,10 @@ impl Listener {
         // WSL2/Docker container, the host's client as uid 1000). The path is one the caller can
         // already see, the same reach as anything in /tmp.
         std::fs::set_permissions(endpoint.socket_path, std::fs::Permissions::from_mode(0o666))?;
-        Ok(Self { inner, path: endpoint.socket_path.to_path_buf() })
+        Ok(Self {
+            inner,
+            path: endpoint.socket_path.to_path_buf(),
+        })
     }
 
     pub(super) fn accept(&self) -> io::Result<Stream> {

@@ -117,7 +117,11 @@ impl std::fmt::Display for WallCursor {
 impl std::str::FromStr for WallCursor {
     type Err = CommandError;
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
-        let bad = || CommandError::Invalid(format!("after '{raw}' is not a wall cursor: pass a page's `next` unchanged"));
+        let bad = || {
+            CommandError::Invalid(format!(
+                "after '{raw}' is not a wall cursor: pass a page's `next` unchanged"
+            ))
+        };
         let (ms, id) = raw.trim().split_once(':').ok_or_else(bad)?;
         Ok(Self {
             published_at_ms: ms.parse().map_err(|_| bad())?,
@@ -168,7 +172,10 @@ fn page(
     let take = limit.map_or(DEFAULT_LIMIT, |l| (l as usize).clamp(1, MAX_LIMIT));
     let end = (start + take).min(posts.len());
     Ok(Page {
-        posts: posts[start..end].iter().map(PersonaWallPost::from).collect(),
+        posts: posts[start..end]
+            .iter()
+            .map(PersonaWallPost::from)
+            .collect(),
         next: (end < posts.len()).then(|| WallCursor::from(&posts[end - 1])),
     })
 }
@@ -236,10 +243,23 @@ mod tests {
         let parsed: WallCursor = cursor.to_string().parse().expect("round trip");
         assert_eq!(parsed, cursor);
         let rest = page(&wall, Some(cursor), None).expect("second page");
-        assert_eq!(rest.posts.iter().map(|p| p.body.as_str()).collect::<Vec<_>>(), ["post 6", "post 7"]);
+        assert_eq!(
+            rest.posts
+                .iter()
+                .map(|p| p.body.as_str())
+                .collect::<Vec<_>>(),
+            ["post 6", "post 7"]
+        );
         assert_eq!(rest.next, None, "the last page ends the walk");
-        assert_eq!(page(&wall, None, Some(0)).expect("page").posts.len(), 1, "limit 0 clamps to 1");
-        assert!("12".parse::<WallCursor>().is_err(), "an old numeric offset is refused, not misread");
+        assert_eq!(
+            page(&wall, None, Some(0)).expect("page").posts.len(),
+            1,
+            "limit 0 clamps to 1"
+        );
+        assert!(
+            "12".parse::<WallCursor>().is_err(),
+            "an old numeric offset is refused, not misread"
+        );
     }
 
     // what this catches (Codex on #4560): the cursor's post superseded between calls,
@@ -250,12 +270,23 @@ mod tests {
     fn a_superseded_cursor_is_refused_never_guessed_past() {
         let mut wall: Vec<_> = (1..=3).map(post).collect();
         wall[1].published_at_ms = wall[0].published_at_ms;
-        let cursor = page(&wall, None, Some(1)).expect("page").next.expect("more");
-        let edited: Vec<_> = wall.iter().filter(|p| p.post_id != cursor.post_id).cloned().collect();
+        let cursor = page(&wall, None, Some(1))
+            .expect("page")
+            .next
+            .expect("more");
+        let edited: Vec<_> = wall
+            .iter()
+            .filter(|p| p.post_id != cursor.post_id)
+            .cloned()
+            .collect();
         let refused = page(&edited, Some(cursor), Some(10)).expect_err("stale cursor");
         assert!(refused.to_string().contains("without `after`"), "{refused}");
         let restarted = page(&edited, None, Some(10)).expect("restart");
-        assert_eq!(restarted.posts.first().map(|p| p.body.as_str()), Some("post 2"), "the tied post is still there");
+        assert_eq!(
+            restarted.posts.first().map(|p| p.body.as_str()),
+            Some("post 2"),
+            "the tied post is still there"
+        );
     }
 
     // what this catches (Cormac on #4560): `next` and `supersedes` serialised as null

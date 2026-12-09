@@ -26,7 +26,10 @@ pub(super) struct Suspension {
 /// How an admitted turn left the engine.
 pub(super) enum Ending {
     /// She answered: EOG, a stop sequence, or max_tokens.
-    Answered { tokens_generated: usize, end: super::super::TurnEnd },
+    Answered {
+        tokens_generated: usize,
+        end: super::super::TurnEnd,
+    },
     /// A step was refused or failed, or her caller hung up.
     Refused(TurnError),
     /// The engine is stopping: what her blocks computed stays hers.
@@ -52,33 +55,65 @@ impl Driver<'_, '_> {
     /// terminal record (its turn row when answered, else `persona.engine.refused`), its one-off
     /// mind released, and its caller told.
     pub(super) fn end(&mut self, turn: Turn, ending: Ending) {
-        if let Some(r) = &turn.req.request { crate::inference::llama_server::engine_ended(crate::inference::llama_server::GenerationKey::of(r.as_str())); }
+        if let Some(r) = &turn.req.request {
+            crate::inference::llama_server::engine_ended(
+                crate::inference::llama_server::GenerationKey::of(r.as_str()),
+            );
+        }
         let event = match ending {
-            Ending::Answered { tokens_generated, end } => {
-                self.record.send(record::Fact::Turn(Self::row(&turn, tokens_generated)));
+            Ending::Answered {
+                tokens_generated,
+                end,
+            } => {
+                self.record
+                    .send(record::Fact::Turn(Self::row(&turn, tokens_generated)));
                 TokenEvent::Done(Self::facts(&turn, tokens_generated, end))
             }
             unanswered => {
                 let reason = unanswered.reason();
-                self.transition(&turn, transition::At::Refused { since_admit_ms: record::whole_ms(turn.submitted.elapsed()), reason: reason.clone() });
+                self.transition(
+                    &turn,
+                    transition::At::Refused {
+                        since_admit_ms: record::whole_ms(turn.submitted.elapsed()),
+                        reason: reason.clone(),
+                    },
+                );
                 TokenEvent::Error(reason)
             }
         };
         self.finish_one_off(&turn);
-        self.emit.send(emit::Out::End { answer: turn.answer, event });
+        self.emit.send(emit::Out::End {
+            answer: turn.answer,
+            event,
+        });
     }
 
     /// Acknowledge a stop: its native suspend result as it is, with what the records of the turns it
     /// ended can be said to be.
     pub(super) fn acknowledge(&mut self, stop: Stop, stages_on: &tokio::runtime::Handle) {
         let records = self.settle_records(stages_on);
-        let Suspension { preserved, retained } = stop.suspension;
-        report(stop.reply, Suspended { records, preserved, retained });
+        let Suspension {
+            preserved,
+            retained,
+        } = stop.suspension;
+        report(
+            stop.reply,
+            Suspended {
+                records,
+                preserved,
+                retained,
+            },
+        );
     }
 
     /// Settle what a stop must not lose before it is acknowledged, or the loop ends ([`settle`]).
     pub(super) fn settle_records(&mut self, stages_on: &tokio::runtime::Handle) -> Records {
-        stages_on.block_on(settle(&mut self.emit, &mut self.record, record::Fact::Barrier, &mut self.log_failures))
+        stages_on.block_on(settle(
+            &mut self.emit,
+            &mut self.record,
+            record::Fact::Barrier,
+            &mut self.log_failures,
+        ))
     }
 
     /// Every submission handle was dropped: every admitted turn ends, its records are settled, and
@@ -97,7 +132,10 @@ impl Driver<'_, '_> {
 
 /// Give `emit` to a task that hands over everything it holds, in order, then drops it, which ends
 /// its stage once that stage has handled the rest.
-pub(super) fn hand_off<E: Send + 'static>(mut emit: Outbox<E>, on: &tokio::runtime::Handle) -> tokio::task::JoinHandle<()> {
+pub(super) fn hand_off<E: Send + 'static>(
+    mut emit: Outbox<E>,
+    on: &tokio::runtime::Handle,
+) -> tokio::task::JoinHandle<()> {
     on.spawn(async move { emit.drain().await })
 }
 
@@ -109,7 +147,10 @@ pub(super) fn hand_off<E: Send + 'static>(mut emit: Outbox<E>, on: &tokio::runti
 pub(in super::super) async fn finish<E, R>(
     emit: continuum_flow::StageWorker<E>,
     record: continuum_flow::StageWorker<R>,
-) -> (Result<(), tokio::task::JoinError>, Result<(), tokio::task::JoinError>) {
+) -> (
+    Result<(), tokio::task::JoinError>,
+    Result<(), tokio::task::JoinError>,
+) {
     tokio::join!(emit.join(), record.join())
 }
 
@@ -129,9 +170,14 @@ pub(super) async fn settle<E, R>(
     record.drain().await;
     if answered.await.is_ok() {
         let now = Reading::now();
-        Records::Processed { write_failures: now.since(std::mem::replace(seen, now)) }
+        Records::Processed {
+            write_failures: now.since(std::mem::replace(seen, now)),
+        }
     } else {
-        continuum_base::probe!(class = "persona.engine.records_unconfirmed", "the record stage ended before confirming a stop's last records");
+        continuum_base::probe!(
+            class = "persona.engine.records_unconfirmed",
+            "the record stage ended before confirming a stop's last records"
+        );
         Records::Unconfirmed
     }
 }

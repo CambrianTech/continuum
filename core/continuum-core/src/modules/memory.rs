@@ -14,8 +14,7 @@
 //! derived cache. Same late-bound-executor shape as `ChatModule` (task #224).
 
 use crate::runtime::{
-    CommandExecutor, CommandResult, ModuleConfig, ModuleContext, ModulePriority,
-    ServiceModule,
+    CommandExecutor, CommandResult, ModuleConfig, ModuleContext, ModulePriority, ServiceModule,
 };
 use async_trait::async_trait;
 use serde_json::Value;

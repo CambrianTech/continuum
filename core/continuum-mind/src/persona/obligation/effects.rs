@@ -37,14 +37,20 @@ impl Failures {
 
     /// `Some(remaining ms)` while a backoff is in force: refuse now, try the store later.
     pub fn backing_off(&self) -> Option<u64> {
-        let remaining = self.until_ms.load(Ordering::Relaxed).saturating_sub(continuum_base::time::EpochMs::now().millis());
+        let remaining = self
+            .until_ms
+            .load(Ordering::Relaxed)
+            .saturating_sub(continuum_base::time::EpochMs::now().millis());
         (remaining > 0).then_some(remaining)
     }
 
     pub fn failed(&self, persona: &str, step: &'static str, turn: Uuid) {
         let streak = self.streak.fetch_add(1, Ordering::Relaxed) + 1;
         let wait = (1u64 << streak.saturating_sub(1).min(u64::BITS - 1)).min(BACKOFF_CAP_SECS);
-        self.until_ms.store(continuum_base::time::EpochMs::now().millis() + wait * 1000, Ordering::Relaxed);
+        self.until_ms.store(
+            continuum_base::time::EpochMs::now().millis() + wait * 1000,
+            Ordering::Relaxed,
+        );
         continuum_base::probe!(
             class = "persona.obligation.unconfirmed",
             persona = %persona,
@@ -68,8 +74,19 @@ pub struct ObligationMark {
 }
 
 impl ObligationMark {
-    pub fn new(conn: Arc<Connection<crate::runtime::InProcessTransport>>, persona_name: &str, turn: Uuid, failures: Arc<Failures>) -> Self {
-        Self { conn, persona_name: persona_name.to_string(), turn, failures, recorded: Mutex::new(None) }
+    pub fn new(
+        conn: Arc<Connection<crate::runtime::InProcessTransport>>,
+        persona_name: &str,
+        turn: Uuid,
+        failures: Arc<Failures>,
+    ) -> Self {
+        Self {
+            conn,
+            persona_name: persona_name.to_string(),
+            turn,
+            failures,
+            recorded: Mutex::new(None),
+        }
     }
 }
 
@@ -81,7 +98,10 @@ impl EffectMark for ObligationMark {
 
     async fn before(&self, effect: &Effect) -> Result<(), String> {
         if let Some(remaining) = self.failures.backing_off() {
-            return Err(format!("the obligation store failed recently; not retried for another {}s", remaining.div_ceil(1000)));
+            return Err(format!(
+                "the obligation store failed recently; not retried for another {}s",
+                remaining.div_ceil(1000)
+            ));
         }
         let (first_at, mut all) = self
             .recorded
@@ -90,7 +110,15 @@ impl EffectMark for ObligationMark {
             .clone()
             .unwrap_or_else(|| (continuum_base::time::EpochMs::now().millis(), Vec::new())); // unwrap_or_else: the first effect of the turn starts its record now
         all.push(RecordedEffect::from(effect));
-        match mark_effect(self.conn.as_ref(), &self.persona_name, self.turn, first_at, &all).await {
+        match mark_effect(
+            self.conn.as_ref(),
+            &self.persona_name,
+            self.turn,
+            first_at,
+            &all,
+        )
+        .await
+        {
             Ok(()) => {
                 // The in-memory record moves only after the store confirmed it.
                 *self.recorded.lock().unwrap_or_else(|p| p.into_inner()) = Some((first_at, all)); // poisoned: plain data, overwritten whole
@@ -118,10 +146,19 @@ mod tests {
         assert!(failures.backing_off().is_none(), "a fresh store is tried");
         failures.failed("p", "mark", Uuid::nil());
         let first = failures.backing_off().expect("one failure backs off"); // expect: the invariant under test
-        assert!(first <= 1_000, "the first backoff is one second, not more: {first}");
+        assert!(
+            first <= 1_000,
+            "the first backoff is one second, not more: {first}"
+        );
         failures.failed("p", "mark", Uuid::nil());
-        assert!(failures.backing_off().expect("still backing off") > 1_000, "it doubles"); // expect: the invariant under test
+        assert!(
+            failures.backing_off().expect("still backing off") > 1_000,
+            "it doubles"
+        ); // expect: the invariant under test
         failures.succeeded();
-        assert!(failures.backing_off().is_none(), "a success clears the backoff");
+        assert!(
+            failures.backing_off().is_none(),
+            "a success clears the backoff"
+        );
     }
 }

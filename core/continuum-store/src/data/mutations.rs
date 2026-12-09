@@ -1,7 +1,7 @@
 //! Public storage mutations and their vector-corpus invalidation boundary.
 //! Acknowledged writes detach the backend corpus. Detached writes after caller
 //! cancellation and direct adapter writes still require their own invalidation.
-use super::{DataState, require_public_collection, require_record_fields};
+use super::{require_public_collection, require_record_fields, DataState};
 use crate::orm::types::{BatchOperation, DataRecord, RecordMetadata, StorageResult, UUID};
 use serde_json::{json, Value};
 
@@ -160,5 +160,4 @@ impl DataState {
         self.vector_cache.invalidate_scope(&scope);
         Ok(result)
     }
-
 }

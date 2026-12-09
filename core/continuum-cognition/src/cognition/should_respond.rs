@@ -5,11 +5,11 @@
 //! around slot coordination and logging; Rust owns the cognition decision
 //! contract, prompt construction, model call, and response parsing.
 
-use continuum_base::time::EpochMs;
+use crate::ai::adapter::global_registry;
 use crate::ai::adapter::InferenceDevice;
 use crate::ai::types::{DispatchTerms, ResponseFormat, Think, ThinkBudget};
 use crate::ai::{ChatMessage, MessageContent, TextGenerationRequest, TextGenerationResponse};
-use crate::ai::adapter::global_registry;
+use continuum_base::time::EpochMs;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
@@ -242,7 +242,10 @@ pub async fn evaluate_gating(
 
     // No think: today's behaviour (its JSON format closed the think), now stated by the one owner.
     let response: TextGenerationResponse = adapter
-        .generate_under(gen_request, DispatchTerms::thinking(Think::Budget(ThinkBudget(0))))
+        .generate_under(
+            gen_request,
+            DispatchTerms::thinking(Think::Budget(ThinkBudget(0))),
+        )
         .await
         .map_err(|e| ShouldRespondError::Generation(e.to_string()))?;
 

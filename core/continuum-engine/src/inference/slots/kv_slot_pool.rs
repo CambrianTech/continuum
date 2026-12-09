@@ -29,9 +29,9 @@ impl KvSlotPool {
             // later drop-in behind this same closure seam.
             eviction_priority: Arc::new(|view, lease: &Arc<KvSlotLease>| {
                 let tokens = lease.tail_tokens.load(Ordering::Relaxed).max(1);
-                let now_ms = continuum_base::time::EpochMs::read().map_or(view.last_access_at, continuum_base::time::EpochMs::millis); // engine has no view of a just-inserted key: fall back to its own stamp
-                let stale_hours =
-                    now_ms.saturating_sub(view.last_access_at) / (3600 * 1000);
+                let now_ms = continuum_base::time::EpochMs::read()
+                    .map_or(view.last_access_at, continuum_base::time::EpochMs::millis); // engine has no view of a just-inserted key: fall back to its own stamp
+                let stale_hours = now_ms.saturating_sub(view.last_access_at) / (3600 * 1000);
                 // Halved per idle hour until nothing is left: the shift's only bound is the width of
                 // the count, past which a page is fully discounted.
                 let cost = match stale_hours < u64::from(u64::BITS) {
@@ -80,7 +80,11 @@ impl KvSlotPool {
     /// [`Self::attach_ledger`] without its first write: the snapshot is returned for whoever
     /// publishes this pool to write, so a pool settled and then not published (it lost the
     /// install race) never writes over the published pool's ledger.
-    pub(super) fn settle_ledger(&self, ledger: SavedLedger, load: bool) -> (usize, Option<LedgerSnapshot>) {
+    pub(super) fn settle_ledger(
+        &self,
+        ledger: SavedLedger,
+        load: bool,
+    ) -> (usize, Option<LedgerSnapshot>) {
         // A ledger that restores nothing has already named why (`LedgerUnread`, probed by `load`).
         let loaded = match load.then(|| ledger.load()) {
             Some(Ok(loaded)) => loaded,
@@ -222,7 +226,12 @@ impl KvSlotPool {
             // The slot that physically still holds this page's KV (evicted from the pool
             // but not yet overwritten, or resumed from the same engine's ledger) is taken
             // back when free: its next turn reuses that KV in place instead of restoring.
-            let warm = self.holders.lock().iter().find(|(_, k)| **k == key).map(|(slot, _)| *slot);
+            let warm = self
+                .holders
+                .lock()
+                .iter()
+                .find(|(_, k)| **k == key)
+                .map(|(slot, _)| *slot);
             let res = self
                 .pool
                 .load_or_share(key, move |_| async move {
@@ -297,15 +306,24 @@ impl KvSlotPool {
             .acquire_owned()
             .await
             .map_err(|_| "physical KV slot admission closed".to_string())?;
-        continuum_base::probe!(class = "inference.slot.permit_waited", slot = slot as u64, ms = started.elapsed().as_millis() as u64,
-            "a turn waited for its physical slot's operation permit");
+        continuum_base::probe!(
+            class = "inference.slot.permit_waited",
+            slot = slot as u64,
+            ms = started.elapsed().as_millis() as u64,
+            "a turn waited for its physical slot's operation permit"
+        );
         Ok(self.operation_permit(slot, permit))
     }
 
     /// The slot's permit when it is free right now, without queueing: a caller holding other
     /// gates checks first and, when the slot is busy, drops what it holds before it waits.
     pub(crate) fn try_acquire_slot(&self, slot: u32) -> Option<SlotPermit> {
-        let permit = self.operations.get(slot as usize)?.clone().try_acquire_owned().ok()?;
+        let permit = self
+            .operations
+            .get(slot as usize)?
+            .clone()
+            .try_acquire_owned()
+            .ok()?;
         Some(self.operation_permit(slot, permit))
     }
 
@@ -317,7 +335,10 @@ impl KvSlotPool {
     /// two such waiters (her learning step and a dream consolidation) passed it between them while
     /// each one's retry found it taken: 35,000 lane grants a second on the M5, 2026-11-13 (card 6742aad1).
     pub(crate) fn busy_until_release(&self, slot: u32) -> Result<Option<SlotRelease>, String> {
-        let operation = self.operations.get(slot as usize).ok_or("unknown physical KV slot")?;
+        let operation = self
+            .operations
+            .get(slot as usize)
+            .ok_or("unknown physical KV slot")?;
         let mut release = Box::pin(Arc::clone(self.release_signal(slot)).notified_owned());
         release.as_mut().enable();
         Ok((operation.available_permits() == 0).then_some(release))
@@ -326,11 +347,18 @@ impl KvSlotPool {
     /// A scratch release wakes only scratch's waiters, never citizen admission:
     /// scratch is excluded from the citizen free list and cannot satisfy those waiters.
     fn release_signal(&self, slot: u32) -> &Arc<tokio::sync::Notify> {
-        if Some(slot) == self.scratch { &self.scratch_released } else { &self.released }
+        if Some(slot) == self.scratch {
+            &self.scratch_released
+        } else {
+            &self.released
+        }
     }
 
     fn operation_permit(&self, slot: u32, permit: tokio::sync::OwnedSemaphorePermit) -> SlotPermit {
-        SlotPermit { _permit: permit, released: Arc::clone(self.release_signal(slot)) }
+        SlotPermit {
+            _permit: permit,
+            released: Arc::clone(self.release_signal(slot)),
+        }
     }
 
     /// The signal a slot release raises; see [`Self::released`] on the struct.
@@ -365,13 +393,19 @@ impl KvSlotPool {
         let paged: std::collections::HashSet<PageKey> = self.saved.lock().clone();
         // One save per page: a mind attributed nowhere whose sequences sit in several slots is
         // saved from her confirmed one before an unconfirmed one.
-        let mut cut: std::collections::HashMap<PageKey, (u32, HeldSequence)> = std::collections::HashMap::new();
+        let mut cut: std::collections::HashMap<PageKey, (u32, HeldSequence)> =
+            std::collections::HashMap::new();
         for (slot, key, held) in self.sequences.lock().held() {
             let worth_saving = match held {
-                HeldSequence::Confirmed { at_least_her_page } => at_least_her_page || !paged.contains(&key),
+                HeldSequence::Confirmed { at_least_her_page } => {
+                    at_least_her_page || !paged.contains(&key)
+                }
                 HeldSequence::Unconfirmed => !paged.contains(&key),
             };
-            if !worth_saving || attributed.contains_key(&slot) || attributed.values().any(|k| *k == key) {
+            if !worth_saving
+                || attributed.contains_key(&slot)
+                || attributed.values().any(|k| *k == key)
+            {
                 continue;
             }
             let confirmed = |h: &HeldSequence| matches!(h, HeldSequence::Confirmed { .. });
@@ -382,7 +416,10 @@ impl KvSlotPool {
                 }
             }
         }
-        let mut residents: Vec<(u32, PageKey)> = attributed.into_iter().chain(cut.into_iter().map(|(key, (slot, _))| (slot, key))).collect();
+        let mut residents: Vec<(u32, PageKey)> = attributed
+            .into_iter()
+            .chain(cut.into_iter().map(|(key, (slot, _))| (slot, key)))
+            .collect();
         residents.sort_unstable_by_key(|(slot, _)| *slot);
         residents
     }
@@ -503,12 +540,22 @@ impl KvSlotPool {
         let generation = self.ledger_generation.fetch_add(1, Ordering::Relaxed) + 1;
         // Minds only: a fork dies with the core that ran it, so a restart could only pin its
         // pages on disk. In memory a fork's page is restorable like any other.
-        let mut minds: Vec<Uuid> = saved.iter().filter_map(|k| k.as_mind()).map(|m| m.persona()).collect();
+        let mut minds: Vec<Uuid> = saved
+            .iter()
+            .filter_map(|k| k.as_mind())
+            .map(|m| m.persona())
+            .collect();
         minds.sort_unstable();
-        let mut residents: Vec<(u32, Uuid)> =
-            holders.iter().filter_map(|(slot, k)| k.as_mind().map(|m| (*slot, m.persona()))).collect();
+        let mut residents: Vec<(u32, Uuid)> = holders
+            .iter()
+            .filter_map(|(slot, k)| k.as_mind().map(|m| (*slot, m.persona())))
+            .collect();
         residents.sort_unstable();
-        Some(LedgerSnapshot { generation, minds, residents })
+        Some(LedgerSnapshot {
+            generation,
+            minds,
+            residents,
+        })
     }
 
     /// [`Self::ledger_snapshot`] of the state right now, for a change that held neither lock.
@@ -592,7 +639,10 @@ pub(super) enum Engine {
     Adopted(Arc<KvSlotPool>),
     /// An engine this core launched. `generation` is the latest started (loading, serving or
     /// exited); `serving` is what serves until the next verified ready replaces it.
-    Owned { generation: EngineGeneration, serving: Serving },
+    Owned {
+        generation: EngineGeneration,
+        serving: Serving,
+    },
 }
 
 /// What serves an owned endpoint.
@@ -619,8 +669,14 @@ impl Engine {
             Engine::Unprobed => Probed::NotAsked,
             Engine::Unsupported => Probed::Absent(PropsAbsent),
             Engine::Adopted(pool) => Probed::Known(pool),
-            Engine::Owned { serving: Serving::Install(install), .. } => Probed::Known(install.pool),
-            Engine::Owned { serving: Serving::Before(before), .. } => before,
+            Engine::Owned {
+                serving: Serving::Install(install),
+                ..
+            } => Probed::Known(install.pool),
+            Engine::Owned {
+                serving: Serving::Before(before),
+                ..
+            } => before,
         }
     }
 }
@@ -637,14 +693,18 @@ impl EndpointState {
     /// The last verified owned install.
     pub(super) fn owned(&self) -> Option<&OwnedInstall> {
         match &self.engine {
-            Engine::Owned { serving: Serving::Install(install), .. } => Some(install),
+            Engine::Owned {
+                serving: Serving::Install(install),
+                ..
+            } => Some(install),
             _ => None,
         }
     }
 
     /// The owned install of exactly `generation`, if that is what is installed.
     pub(super) fn owned_by(&self, generation: Uuid) -> Option<&OwnedInstall> {
-        self.owned().filter(|install| install.generation == generation)
+        self.owned()
+            .filter(|install| install.generation == generation)
     }
 
     /// The pool serving this endpoint, as far as it was probed: never probed asks, latched
@@ -655,8 +715,14 @@ impl EndpointState {
             Engine::Unprobed => Probed::NotAsked,
             Engine::Unsupported => Probed::Absent(&PropsAbsent),
             Engine::Adopted(pool) => Probed::Known(pool),
-            Engine::Owned { serving: Serving::Install(install), .. } => Probed::Known(&install.pool),
-            Engine::Owned { serving: Serving::Before(before), .. } => before.as_ref(),
+            Engine::Owned {
+                serving: Serving::Install(install),
+                ..
+            } => Probed::Known(&install.pool),
+            Engine::Owned {
+                serving: Serving::Before(before),
+                ..
+            } => before.as_ref(),
         }
     }
 
@@ -675,7 +741,10 @@ impl EndpointState {
             Engine::Owned { serving, .. } => serving,
             previous => Serving::Before(previous.into_pool()),
         };
-        self.engine = Engine::Owned { generation, serving };
+        self.engine = Engine::Owned {
+            generation,
+            serving,
+        };
     }
 
     /// Replace the serving pool, keeping any started generation: a test's stand-in for a
@@ -683,7 +752,10 @@ impl EndpointState {
     #[cfg(test)]
     pub(super) fn set_pool(&mut self, pool: PoolProbe) {
         self.engine = match std::mem::replace(&mut self.engine, Engine::Unprobed) {
-            Engine::Owned { generation, .. } => Engine::Owned { generation, serving: Serving::Before(pool) },
+            Engine::Owned { generation, .. } => Engine::Owned {
+                generation,
+                serving: Serving::Before(pool),
+            },
             _ => match pool {
                 Probed::NotAsked => Engine::Unprobed,
                 Probed::Absent(PropsAbsent) => Engine::Unsupported,
@@ -736,8 +808,13 @@ impl EndpointAdmission {
     /// The response must name this owned engine's launch alias. The read lease
     /// prevents replacement while this evidence is checked; a discovered or
     /// remote endpoint without a launch contract cannot certify local service.
-    pub(crate) fn served_geometry(&self, response_model: &str) -> Option<crate::inference::served_window_store::ServedGeometry> {
-        self.endpoint.served_geometry().filter(|g| g.model_id == response_model)
+    pub(crate) fn served_geometry(
+        &self,
+        response_model: &str,
+    ) -> Option<crate::inference::served_window_store::ServedGeometry> {
+        self.endpoint
+            .served_geometry()
+            .filter(|g| g.model_id == response_model)
     }
 
     /// Called while this generation's read lease still prevents replacement.
@@ -755,7 +832,10 @@ impl EndpointAdmission {
 }
 
 impl EndpointSlots {
-    pub(crate) fn retain_paging(&self, operation: impl std::future::Future<Output = ()> + Send + 'static) {
+    pub(crate) fn retain_paging(
+        &self,
+        operation: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
         let mut tasks = self.paging_tasks.lock();
         while tasks.try_join_next().is_some() {}
         // The endpoint owns the task, and the task owns the admission reader:
@@ -766,19 +846,28 @@ impl EndpointSlots {
     /// The model this endpoint's engine was launched with, ready or not: a page switch in a
     /// relaunch's drain still waits on that engine's batches.
     pub(crate) fn launched_model(&self) -> Option<String> {
-        self.state.lock().owned().map(|owned| owned.contract.model_id.clone())
+        self.state
+            .lock()
+            .owned()
+            .map(|owned| owned.contract.model_id.clone())
     }
 
     pub fn served_geometry(&self) -> Option<crate::inference::served_window_store::ServedGeometry> {
         let state = self.state.lock();
         let generation = state.generation()?;
         let contract = &state.owned()?.contract;
-        if generation.has_exited() || !*state.ready.borrow() || contract.context == 0 || contract.slots == 0 {
+        if generation.has_exited()
+            || !*state.ready.borrow()
+            || contract.context == 0
+            || contract.slots == 0
+        {
             return None;
         }
         Some(crate::inference::served_window_store::ServedGeometry {
-            model_id: contract.model_id.clone(), generation: generation.id,
-            per_slot_window: contract.context, lanes: contract.slots,
+            model_id: contract.model_id.clone(),
+            generation: generation.id,
+            per_slot_window: contract.context,
+            lanes: contract.slots,
         })
     }
 }
@@ -822,8 +911,7 @@ impl ResidentCheckpoint<'_> {
         }
         let state = self.transition.endpoint.state.lock();
         if state.paging_uncertain
-            || !state.generation()
-                .is_some_and(|g| g.same_engine(expected))
+            || !state.generation().is_some_and(|g| g.same_engine(expected))
             || !state
                 .owned_by(expected.id)
                 .is_some_and(|owned| Arc::ptr_eq(&owned.pool, &self.pool))

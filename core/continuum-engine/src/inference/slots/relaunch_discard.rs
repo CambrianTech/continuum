@@ -99,7 +99,11 @@ impl DiscardLog {
     /// (awaiting or settled) keeps its first capture, so a re-entered retirement never
     /// records twice.
     fn await_exit(&mut self, generation: Uuid, capture: Capture) {
-        if self.watch.as_ref().is_some_and(|(watched, _)| *watched == generation) {
+        if self
+            .watch
+            .as_ref()
+            .is_some_and(|(watched, _)| *watched == generation)
+        {
             return;
         }
         self.watch = Some((generation, Watch::Awaiting(capture)));
@@ -144,7 +148,10 @@ impl PendingDiscard {
 
     /// An owned engine: record once `generation`'s exit is observed, now if it already was.
     pub(crate) fn on_exit_of(self, generation: &EngineGeneration) {
-        self.endpoint.discarded.lock().await_exit(generation.id, self.capture);
+        self.endpoint
+            .discarded
+            .lock()
+            .await_exit(generation.id, self.capture);
         if generation.has_exited() {
             self.endpoint.relaunch_exit_observed(generation.id);
         }
@@ -152,9 +159,20 @@ impl PendingDiscard {
 
     /// A test's capture of `keys` without a pool.
     #[cfg(test)]
-    pub(crate) fn for_test(endpoint: Arc<EndpointSlots>, keys: Vec<PageKey>, reason: DiscardReason) -> Self {
+    pub(crate) fn for_test(
+        endpoint: Arc<EndpointSlots>,
+        keys: Vec<PageKey>,
+        reason: DiscardReason,
+    ) -> Self {
         let retain = keys.len();
-        Self { endpoint, capture: Capture { keys, retain, reason } }
+        Self {
+            endpoint,
+            capture: Capture {
+                keys,
+                retain,
+                reason,
+            },
+        }
     }
 }
 
@@ -165,7 +183,11 @@ impl KvSlotPool {
         // Lock order: `saved`, then `holders` (see `ledger_snapshot`).
         let saved = self.saved.lock();
         let holders = self.holders.lock();
-        holders.values().filter(|key| key.as_mind().is_some() && !saved.contains(key)).copied().collect()
+        holders
+            .values()
+            .filter(|key| key.as_mind().is_some() && !saved.contains(key))
+            .copied()
+            .collect()
     }
 }
 
@@ -179,7 +201,14 @@ impl EndpointSlots {
             // Never probed or without paging: no pool seated a resident, so none is lost.
             Probed::NotAsked | Probed::Absent(_) => (Vec::new(), 0),
         };
-        PendingDiscard { endpoint: Arc::clone(self), capture: Capture { keys, retain, reason } }
+        PendingDiscard {
+            endpoint: Arc::clone(self),
+            capture: Capture {
+                keys,
+                retain,
+                reason,
+            },
+        }
     }
 
     /// An owned generation's exit was observed: record what its relaunch captured, if any.

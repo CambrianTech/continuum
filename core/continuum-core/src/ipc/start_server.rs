@@ -38,14 +38,24 @@ mod ws_ingress;
 pub(crate) fn install_kernel_extensions() {
     crate::runtime::dispatch_hook::install(Arc::new(crate::code::hands::HandsAdmission));
     crate::persona::cognition_extensions::install();
-    crate::runtime::dispatch_hook::install(Arc::new(crate::persona::cognition_pulse::CardWorkPulse));
-    crate::runtime::extensions::install_command_name_resolver(crate::ai::tool_dialect::resolve_wire_name);
-    crate::runtime::extensions::install_settle_before_stop(Arc::new(crate::cognition::turn_ingress::TurnsSettle));
+    crate::runtime::dispatch_hook::install(Arc::new(
+        crate::persona::cognition_pulse::CardWorkPulse,
+    ));
+    crate::runtime::extensions::install_command_name_resolver(
+        crate::ai::tool_dialect::resolve_wire_name,
+    );
+    crate::runtime::extensions::install_settle_before_stop(Arc::new(
+        crate::cognition::turn_ingress::TurnsSettle,
+    ));
     // After the turns, so the page IO they started settles before the stop saves.
-    crate::runtime::extensions::install_settle_before_stop(Arc::new(crate::inference::slots::PageIoSettle));
+    crate::runtime::extensions::install_settle_before_stop(Arc::new(
+        crate::inference::slots::PageIoSettle,
+    ));
     crate::runtime::extensions::install_turns_in_flight(crate::cognition::turn_ingress::in_flight);
     crate::persona::command_inbound_pump::install_command_handler(|airc, executor, grants| {
-        crate::ipc::command_ingress::CommandRequestHandler::with_grant_authorizer(airc, executor, grants)
+        crate::ipc::command_ingress::CommandRequestHandler::with_grant_authorizer(
+            airc, executor, grants,
+        )
     });
     crate::persona::card_checkout::install_card_stager(|home, peer, card| {
         Box::pin(async move {
@@ -55,10 +65,16 @@ pub(crate) fn install_kernel_extensions() {
     crate::inference::governed_budget::install(|daemon| {
         crate::modules::serving_daemon::governed_host_budget(daemon).usable_bytes
     });
-    crate::inference::resource_admission::install_directed_pending(crate::cognition::directed_pending::any_pending);
+    crate::inference::resource_admission::install_directed_pending(
+        crate::cognition::directed_pending::any_pending,
+    );
     crate::runtime::extensions::install_roster(|| {
-        crate::persona::PersonaAircRuntimeRegistry::try_global()
-            .map(|reg| reg.roster_snapshot().into_iter().map(|(_, id)| id).collect())
+        crate::persona::PersonaAircRuntimeRegistry::try_global().map(|reg| {
+            reg.roster_snapshot()
+                .into_iter()
+                .map(|(_, id)| id)
+                .collect()
+        })
     });
 }
 
@@ -73,7 +89,11 @@ pub fn start_server(
     trainer_tx: tokio::sync::oneshot::Sender<crate::modules::training_trigger::trainer::Trainer>,
 ) -> std::io::Result<()> {
     install_kernel_extensions();
-    continuum_base::probe!(class = "boot.step", step = "kernel_extensions_installed", "kernel extensions installed; the socket path and the model registry are next");
+    continuum_base::probe!(
+        class = "boot.step",
+        step = "kernel_extensions_installed",
+        "kernel extensions installed; the socket path and the model registry are next"
+    );
     let phase_started =
         model_registry_boot::prepare_socket_and_load_model_registry(socket_path, boot_mode)?;
 
@@ -99,22 +119,26 @@ pub fn start_server(
     {
         // the capture writer it starts runs its worker on this runtime
         let _rt_guard = rt_handle.enter();
-        pressure_broker_wiring::register_pressure_broker(&runtime, &resource_daemon, &disk_pressure_monitor, &pressure_monitor);
+        pressure_broker_wiring::register_pressure_broker(
+            &runtime,
+            &resource_daemon,
+            &disk_pressure_monitor,
+            &pressure_monitor,
+        );
     }
     inference_modules::register_inference_modules(&runtime);
 
     // The trainer resolves every submission's base on the same live catalog `models/*` mutates, so a
     // model pulled after boot is learnable at once (card 2948758f).
     let trainer_models = Arc::clone(&model_catalog);
-    let cognition_modules::CognitionHandles {
-        channel_registries,
-    } = cognition_modules::register_cognition_and_memory_modules(
-        &runtime,
-        &gpu_manager,
-        &memory_manager,
-        model_catalog,
-        &serving_daemon,
-    );
+    let cognition_modules::CognitionHandles { channel_registries } =
+        cognition_modules::register_cognition_and_memory_modules(
+            &runtime,
+            &gpu_manager,
+            &memory_manager,
+            model_catalog,
+            &serving_daemon,
+        );
 
     let call_plane = live_call::start_live_call_plane(&rt_handle);
     let audio_pool = live_call::register_voice_module(
@@ -196,15 +220,17 @@ pub fn start_server(
             daemon_socket,
             discovered_default_room,
         );
-        persona_supervisor_executor_ready_tx = Some(persona_hosting::start_persona_host(
-            &runtime,
-            &serving_daemon,
-            &instance_manager,
-            &airc_interceptor_cell,
-            &rt_handle,
-            &mut stretch_mark,
-        )
-        .map_err(std::io::Error::other)?);
+        persona_supervisor_executor_ready_tx = Some(
+            persona_hosting::start_persona_host(
+                &runtime,
+                &serving_daemon,
+                &instance_manager,
+                &airc_interceptor_cell,
+                &rt_handle,
+                &mut stretch_mark,
+            )
+            .map_err(std::io::Error::other)?,
+        );
     } else {
         // A.2: by this point the mode-driven gate above has already
         // returned `Err` if persona hosting was required and discovery
@@ -238,7 +264,8 @@ pub fn start_server(
             trainer_tx,
         );
     }
-    let grid_state = closing_modules::register_closing_modules(&runtime, &gpu_manager, &code_state)?;
+    let grid_state =
+        closing_modules::register_closing_modules(&runtime, &gpu_manager, &code_state)?;
 
     // The executor is installed before initialize: every module's slot is late-bound, and a
     // command a module's initialize dispatches is admitted by the readiness table like any other.
@@ -253,14 +280,16 @@ pub fn start_server(
     // module can wedge boot. Everything after this until the bind is the pre-bind window the
     // 300 s boot deadline in main.rs still guards (construction, the registered-set check, the
     // bind itself); a module's initialize is no longer in it.
-    let runtime_start::InitializeStarted { phase_started: init_started, settle } =
-        runtime_start::verify_and_begin_initialize(
-            &runtime,
-            &rt_handle,
-            &discovery,
-            boot_mode,
-            phase_started,
-        )?;
+    let runtime_start::InitializeStarted {
+        phase_started: init_started,
+        settle,
+    } = runtime_start::verify_and_begin_initialize(
+        &runtime,
+        &rt_handle,
+        &discovery,
+        boot_mode,
+        phase_started,
+    )?;
 
     let listener = listeners::bind_ipc_listener(socket_path, init_started)?;
     listeners::announce_ipc_ready(socket_path);

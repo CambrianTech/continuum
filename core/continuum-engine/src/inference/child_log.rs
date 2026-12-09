@@ -86,7 +86,12 @@ impl LineWatch for () {
 /// say so once — losing log lines is survivable, stalling serving is not.
 ///
 /// `watch` sees each line as it passes. Pass `Box::new(())` when there is nothing to ask.
-pub fn drain_capped(stderr: tokio::process::ChildStderr, path: PathBuf, pid: Option<u32>, watch: Box<dyn LineWatch>) {
+pub fn drain_capped(
+    stderr: tokio::process::ChildStderr,
+    path: PathBuf,
+    pid: Option<u32>,
+    watch: Box<dyn LineWatch>,
+) {
     let clock = start_clock(pid);
     tokio::spawn(async move {
         let result = pump(stderr, &path, watch, Arc::clone(&clock)).await;
@@ -105,7 +110,11 @@ pub fn drain_capped(stderr: tokio::process::ChildStderr, path: PathBuf, pid: Opt
 /// The engine's own stderr log for the lane on `port`: the one path its spawn drains into, its
 /// failure tail is read from, and its stall evidence is written beside.
 pub fn llama_server_log(port: u16) -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".continuum").join("logs").join(format!("llama-server-{port}.log")))
+    dirs::home_dir().map(|h| {
+        h.join(".continuum")
+            .join("logs")
+            .join(format!("llama-server-{port}.log"))
+    })
 }
 
 /// When each child last wrote a line its sink drained (Unix ms), by the child's pid. A fresh
@@ -113,7 +122,8 @@ pub fn llama_server_log(port: u16) -> Option<PathBuf> {
 /// engine this process does not drain (adopted across a core restart) reads as unknown rather
 /// than as some other child's silence (Codex on #5528). The stall evidence reads it before the
 /// engine is condemned (card 3913621a).
-static LAST_LINE_MS: LazyLock<parking_lot::Mutex<HashMap<u32, Arc<AtomicU64>>>> = LazyLock::new(Default::default);
+static LAST_LINE_MS: LazyLock<parking_lot::Mutex<HashMap<u32, Arc<AtomicU64>>>> =
+    LazyLock::new(Default::default);
 
 /// How long child `pid` has written nothing, in ms: since its last line, or since its sink
 /// started when it has written none. Kept by this process's own sink of the child, or by its
@@ -121,12 +131,18 @@ static LAST_LINE_MS: LazyLock<parking_lot::Mutex<HashMap<u32, Arc<AtomicU64>>>> 
 /// `None` when neither holds a clock for `pid`.
 pub fn silent_ms(pid: u32) -> Option<u64> {
     let last = LAST_LINE_MS.lock().get(&pid)?.load(Ordering::Relaxed);
-    Some(continuum_base::time::EpochMs::now().millis().saturating_sub(last))
+    Some(
+        continuum_base::time::EpochMs::now()
+            .millis()
+            .saturating_sub(last),
+    )
 }
 
 /// A fresh clock for child `pid`'s sink, replacing any earlier child's that held the number.
 pub(super) fn start_clock(pid: Option<u32>) -> Arc<AtomicU64> {
-    let clock = Arc::new(AtomicU64::new(continuum_base::time::EpochMs::now().millis()));
+    let clock = Arc::new(AtomicU64::new(
+        continuum_base::time::EpochMs::now().millis(),
+    ));
     if let Some(pid) = pid {
         LAST_LINE_MS.lock().insert(pid, Arc::clone(&clock));
     }
@@ -138,7 +154,10 @@ pub(super) fn start_clock(pid: Option<u32>) -> Arc<AtomicU64> {
 pub(super) fn retire_clock(pid: Option<u32>, clock: &Arc<AtomicU64>) {
     let Some(pid) = pid else { return };
     let mut clocks = LAST_LINE_MS.lock();
-    if clocks.get(&pid).is_some_and(|held| Arc::ptr_eq(held, clock)) {
+    if clocks
+        .get(&pid)
+        .is_some_and(|held| Arc::ptr_eq(held, clock))
+    {
         clocks.remove(&pid);
     }
 }
@@ -152,7 +171,11 @@ const REOPEN_AFTER_LINES: u64 = 1024;
 /// as full, so the next line rotates: the cap holds even for a file reopened after a failure
 /// (Codex on #5532).
 async fn open_counted(path: &Path) -> io::Result<(tokio::fs::File, u64)> {
-    let file = tokio::fs::OpenOptions::new().create(true).append(true).open(path).await?;
+    let file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .await?;
     let held = file.metadata().await.map_or(MAX_BYTES, |m| m.len()); // map_or: an unreadable length is treated as full, never as empty
     Ok((file, held))
 }
@@ -185,11 +208,14 @@ pub(crate) async fn pump<R: tokio::io::AsyncRead + Unpin>(
         if reader.read_until(b'\n', &mut raw).await? == 0 {
             break;
         }
-        last_line.store(continuum_base::time::EpochMs::now().millis(), Ordering::Relaxed);
+        last_line.store(
+            continuum_base::time::EpochMs::now().millis(),
+            Ordering::Relaxed,
+        );
         let line = String::from_utf8_lossy(raw.strip_suffix(b"\n").unwrap_or(&raw)); // unwrap_or: the child's last line may end without a newline
-        // Observe BEFORE writing: a fault the observer exists to catch must still be
-        // caught when the disk is full — which is exactly the state the 2026-08-05 wedge
-        // drove the machine into. Detection must not depend on the sink succeeding.
+                                                                                     // Observe BEFORE writing: a fault the observer exists to catch must still be
+                                                                                     // caught when the disk is full — which is exactly the state the 2026-08-05 wedge
+                                                                                     // drove the machine into. Detection must not depend on the sink succeeding.
         watch.observe(&line);
         if file.is_none() {
             discarded += 1;
@@ -226,7 +252,12 @@ pub(crate) async fn pump<R: tokio::io::AsyncRead + Unpin>(
 }
 
 /// Write one line, rotating first when it would pass [`MAX_BYTES`].
-async fn write_line(file: &mut Option<tokio::fs::File>, path: &Path, line: &str, written: &mut u64) -> io::Result<()> {
+async fn write_line(
+    file: &mut Option<tokio::fs::File>,
+    path: &Path,
+    line: &str,
+    written: &mut u64,
+) -> io::Result<()> {
     let bytes = line.len() as u64 + 1;
     if *written + bytes > MAX_BYTES {
         if let Some(mut old) = file.take() {
@@ -237,7 +268,9 @@ async fn write_line(file: &mut Option<tokio::fs::File>, path: &Path, line: &str,
         *file = Some(fresh);
         *written = held;
     }
-    let Some(live) = file.as_mut() else { return Err(io::Error::other("no open log file")) };
+    let Some(live) = file.as_mut() else {
+        return Err(io::Error::other("no open log file"));
+    };
     live.write_all(line.as_bytes()).await?;
     live.write_all(b"\n").await?;
     *written += bytes;
@@ -300,7 +333,10 @@ mod tests {
             .expect("the child is never blocked on a full pipe")
             .expect("the child is reaped");
         assert!(status.success());
-        assert!(drained.await.expect("the drain task").is_ok(), "the drain ends when the child does");
+        assert!(
+            drained.await.expect("the drain task").is_ok(),
+            "the drain ends when the child does"
+        );
         assert!(!path.exists());
     }
 
@@ -330,10 +366,18 @@ mod tests {
         std::fs::create_dir_all(&logs).expect("the log directory appears");
         std::fs::write(&path, vec![b'x'; (MAX_BYTES - 64) as usize]).expect("a near-full log");
         child.wait().await.expect("the child is reaped");
-        drained.await.expect("the drain task").expect("the drain ends cleanly");
+        drained
+            .await
+            .expect("the drain task")
+            .expect("the drain ends cleanly");
         let live = std::fs::metadata(&path).expect("the live log").len();
-        let rotated = std::fs::metadata(path.with_extension("log.1")).expect("the reopen rotated").len();
-        assert!(live <= MAX_BYTES && rotated <= MAX_BYTES, "live {live}, rotated {rotated}, cap {MAX_BYTES}");
+        let rotated = std::fs::metadata(path.with_extension("log.1"))
+            .expect("the reopen rotated")
+            .len();
+        assert!(
+            live <= MAX_BYTES && rotated <= MAX_BYTES,
+            "live {live}, rotated {rotated}, cap {MAX_BYTES}"
+        );
     }
 
     // what this catches (card a6481313): a line that is not UTF-8 ending the drain. It is logged
@@ -344,11 +388,16 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("engine.log");
         let (mut child, stderr) = noisy_child(3);
-        pump(stderr, &path, Box::new(()), Arc::new(AtomicU64::new(0))).await.expect("the drain ends cleanly");
+        pump(stderr, &path, Box::new(()), Arc::new(AtomicU64::new(0)))
+            .await
+            .expect("the drain ends cleanly");
         child.wait().await.expect("the child is reaped");
         let logged = std::fs::read_to_string(&path).expect("the log");
         assert_eq!(logged.lines().count(), 3, "{logged}");
-        assert!(logged.contains('\u{fffd}') && logged.contains("line 2"), "{logged}");
+        assert!(
+            logged.contains('\u{fffd}') && logged.contains("line 2"),
+            "{logged}"
+        );
     }
 
     // what this catches (Codex on #5528): a new engine inheriting its predecessor's stderr
@@ -360,13 +409,27 @@ mod tests {
         assert_eq!(silent_ms(pid), None, "no sink for this pid, no clock");
         start_clock(Some(pid)).store(1, Ordering::Relaxed); // the old child: silent since 1970
         assert!(silent_ms(pid).is_some_and(|ms| ms > 1_000_000));
-        let old = LAST_LINE_MS.lock().get(&pid).cloned().expect("the old clock");
+        let old = LAST_LINE_MS
+            .lock()
+            .get(&pid)
+            .cloned()
+            .expect("the old clock");
         let fresh = start_clock(Some(pid));
-        assert!(silent_ms(pid).is_some_and(|ms| ms < 60_000), "the new child's clock starts now");
+        assert!(
+            silent_ms(pid).is_some_and(|ms| ms < 60_000),
+            "the new child's clock starts now"
+        );
         retire_clock(Some(pid), &old);
-        assert!(silent_ms(pid).is_some(), "the old sink ending never removes its replacement's clock");
+        assert!(
+            silent_ms(pid).is_some(),
+            "the old sink ending never removes its replacement's clock"
+        );
         retire_clock(Some(pid), &fresh);
-        assert_eq!(silent_ms(pid), None, "a sink that ends retires its own clock");
+        assert_eq!(
+            silent_ms(pid),
+            None,
+            "a sink that ends retires its own clock"
+        );
     }
 
     // what this catches: THE outage. A writer that never stops must not be able to grow the

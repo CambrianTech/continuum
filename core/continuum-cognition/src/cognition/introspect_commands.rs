@@ -146,17 +146,25 @@ pub struct CognitionPromptParams {
 /// frames (not written yet, or retained away) is not found, anything else is the store's.
 pub(crate) fn playback_refusal(error: super::prompt_capture::PlaybackError) -> CommandError {
     match error {
-        super::prompt_capture::PlaybackError::BadCursor(_) => CommandError::Invalid(error.to_string()),
-        super::prompt_capture::PlaybackError::NotCaptured(_) => CommandError::NotFound(error.to_string()),
-        super::prompt_capture::PlaybackError::Log(_) | super::prompt_capture::PlaybackError::Frame(_) | super::prompt_capture::PlaybackError::Undecodable { .. } => {
+        super::prompt_capture::PlaybackError::BadCursor(_) => {
+            CommandError::Invalid(error.to_string())
+        }
+        super::prompt_capture::PlaybackError::NotCaptured(_) => {
+            CommandError::NotFound(error.to_string())
+        }
+        super::prompt_capture::PlaybackError::Log(_)
+        | super::prompt_capture::PlaybackError::Frame(_)
+        | super::prompt_capture::PlaybackError::Undecodable { .. } => {
             CommandError::Internal(error.to_string())
         }
     }
 }
 
 /// The prompt-captures class, or the command's refusal when the node has none.
-pub(crate) fn prompt_class() -> Result<continuum_kernel::system_resources::disk_reporters::ClassWriter, CommandError> {
-    crate::cognition::capture::prompt_class().map_err(|error| CommandError::Internal(format!("prompt captures: {error}")))
+pub(crate) fn prompt_class(
+) -> Result<continuum_kernel::system_resources::disk_reporters::ClassWriter, CommandError> {
+    crate::cognition::capture::prompt_class()
+        .map_err(|error| CommandError::Internal(format!("prompt captures: {error}")))
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -189,9 +197,15 @@ impl ActionCommand for CognitionPrompt {
         _ctx: &Ctx,
         p: CognitionPromptParams,
     ) -> Result<CognitionPromptResult, CommandError> {
-        let limit = std::num::NonZeroUsize::new(p.limit as usize).ok_or_else(|| CommandError::Invalid("limit must be at least one call".into()))?;
-        let persona = uuid::Uuid::parse_str(p.persona_id.as_str())
-            .map_err(|_| CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::not_an_id("persona_id", p.persona_id.as_str(), "persona")))?;
+        let limit = std::num::NonZeroUsize::new(p.limit as usize)
+            .ok_or_else(|| CommandError::Invalid("limit must be at least one call".into()))?;
+        let persona = uuid::Uuid::parse_str(p.persona_id.as_str()).map_err(|_| {
+            CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::not_an_id(
+                "persona_id",
+                p.persona_id.as_str(),
+                "persona",
+            ))
+        })?;
         let class = prompt_class()?;
         tokio::task::spawn_blocking(move || {
             let records = super::prompt_capture::Playback::of(&class, persona)
@@ -200,7 +214,7 @@ impl ActionCommand for CognitionPrompt {
                 .iter()
                 .map(serde_json::to_string) // the cognition/prompt IPC contract returns each call as a JSON string
                 .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| CommandError::Internal(error.to_string()))?;
+                .map_err(|error| CommandError::Internal(error.to_string()))?;
             Ok(CognitionPromptResult {
                 persona_id: p.persona_id,
                 count: records.len() as u32,
@@ -330,18 +344,35 @@ impl ActionCommand for CognitionPlayback {
     type Params = CognitionPlaybackParams;
     type Output = CognitionPlaybackResult;
     async fn run(&self, _ctx: &Ctx, p: Self::Params) -> Result<Self::Output, CommandError> {
-        let persona = uuid::Uuid::parse_str(p.persona_id.as_str())
-            .map_err(|_| CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::not_an_id("persona_id", p.persona_id.as_str(), "persona")))?;
+        let persona = uuid::Uuid::parse_str(p.persona_id.as_str()).map_err(|_| {
+            CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::not_an_id(
+                "persona_id",
+                p.persona_id.as_str(),
+                "persona",
+            ))
+        })?;
         let class = prompt_class()?;
         tokio::task::spawn_blocking(move || {
             let playback = super::prompt_capture::Playback::of(&class, persona);
             let (page, detail) = match p.selected {
-                Some(selected) => (None, Some(playback.detail(&selected).map_err(playback_refusal)?)),
+                Some(selected) => (
+                    None,
+                    Some(playback.detail(&selected).map_err(playback_refusal)?),
+                ),
                 None => {
                     let limit = std::num::NonZeroUsize::new(p.limit.unwrap_or(20) as usize) // Public command default page
-                        .ok_or_else(|| CommandError::Invalid("limit must be at least one call".into()))?;
+                        .ok_or_else(|| {
+                            CommandError::Invalid("limit must be at least one call".into())
+                        })?;
                     let newer = p.newer.unwrap_or(false); // unwrap_or: an omitted direction opens the current tail or pages toward older entries
-                    (Some(playback.page(p.cursor.as_deref(), newer, limit).map_err(playback_refusal)?), None)
+                    (
+                        Some(
+                            playback
+                                .page(p.cursor.as_deref(), newer, limit)
+                                .map_err(playback_refusal)?,
+                        ),
+                        None,
+                    )
                 }
             };
             Ok(CognitionPlaybackResult { page, detail })

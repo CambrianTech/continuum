@@ -13,8 +13,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::cognition::result_store::output_id::OutputId;
 use crate::cognition::result_store;
+use crate::cognition::result_store::output_id::OutputId;
 use crate::cognition::result_store::reopen::ToolOutputParams;
 use crate::cognition::working_memory::{ActOutputRefusal, ActRef};
 use crate::sdk_codegen::{ActionCommand, CommandError, Ctx, ProjectsOutcome, ToolVerdict, VerbRef};
@@ -151,10 +151,12 @@ impl ActionCommand for ToolOutput {
         }
         // Disk scanning belongs off the async executor. The same spill owner handles
         // both views; no second content registry or private whole-file retrieval path.
-        tokio::task::spawn_blocking(move || read_saved(&path, handle, params, range, result_store::Allowance::Whole))
-            .await
-            .map_err(|e| CommandError::Invalid(format!("saved output reader failed: {e}")))?
-            .map_err(CommandError::Invalid)
+        tokio::task::spawn_blocking(move || {
+            read_saved(&path, handle, params, range, result_store::Allowance::Whole)
+        })
+        .await
+        .map_err(|e| CommandError::Invalid(format!("saved output reader failed: {e}")))?
+        .map_err(CommandError::Invalid)
     }
 }
 crate::register_stateless_command!(ToolOutput);
@@ -165,17 +167,20 @@ continuum_kernel::register_outcome!(ToolOutput);
 /// surface. Text that reopens something renders a [`Reopen`](result_store::reopen::Reopen), which carries it.
 pub const TOOL_OUTPUT: VerbRef<ToolOutput> = VerbRef::always();
 
-
 /// The saved output a reopen's result is a VIEW of: a command that declares `ToolEffect::Reopens`
 /// names its source in its result, and that source is the call's custody, never a new save. Saving
 /// the rendered selection minted a handle to a search, and her search of that handle matched her own
 /// earlier search instead of the log (Codex's capture on the 5090, windows-df8: `tool/output` her
 /// most frequent call while nothing got written). `None` for every other command: its result is saved.
 pub(crate) fn reopened_source(canonical: &str, value: &serde_json::Value) -> Option<String> {
-    if crate::sdk_codegen::ext::effect_of(canonical) != continuum_base::tool_effect::ToolEffect::Reopens {
+    if crate::sdk_codegen::ext::effect_of(canonical)
+        != continuum_base::tool_effect::ToolEffect::Reopens
+    {
         return None;
     }
-    ToolOutputResult::deserialize(value).ok().map(|result| result.handle.into())
+    ToolOutputResult::deserialize(value)
+        .ok()
+        .map(|result| result.handle.into())
 }
 
 /// A read that brought nothing back is a failure she sees as one, like `grep` exiting 1: a
@@ -192,7 +197,10 @@ impl ProjectsOutcome for ToolOutput {
 fn line_range(start: Option<usize>, end: Option<usize>) -> Option<result_store::LineRange> {
     match (start, end) {
         (None, None) => None,
-        (start, end) => Some(result_store::LineRange { start: start.unwrap_or(1), end }), // unwrap_or: a missing start is the first line
+        (start, end) => Some(result_store::LineRange {
+            start: start.unwrap_or(1),
+            end,
+        }), // unwrap_or: a missing start is the first line
     }
 }
 
@@ -206,14 +214,20 @@ fn named_output(
     act_handle: impl FnOnce(ActRef) -> Result<Result<String, ActOutputRefusal>, CommandError>,
 ) -> Result<OutputId, CommandError> {
     // Her record's handles were minted by the spill: one that is not an id is the substrate's fault.
-    let recorded = |handle: String| OutputId::parse(&handle).map_err(|fault| CommandError::Internal(fault.to_string()));
+    let recorded = |handle: String| {
+        OutputId::parse(&handle).map_err(|fault| CommandError::Internal(fault.to_string()))
+    };
     match (handle, act) {
         (Some(handle), None) => Ok(handle),
         (None, Some(act)) => recorded(act_handle(ActRef::Numbered(act))?.map_err(act_refused)?),
         (None, None) => recorded(act_handle(ActRef::NewestSaved)?.map_err(act_refused)?),
         (Some(output), Some(act)) => match act_handle(ActRef::Numbered(act))? {
             Ok(same) if output.as_str() == same => Ok(output),
-            act_output => Err(act_refused(ActOutputRefusal::Disagree { act, output, act_output: act_output.ok() })),
+            act_output => Err(act_refused(ActOutputRefusal::Disagree {
+                act,
+                output,
+                act_output: act_output.ok(),
+            })),
         },
     }
 }
@@ -223,20 +237,32 @@ fn named_output(
 fn act_refused(refusal: ActOutputRefusal) -> CommandError {
     use crate::sdk_codegen::{NextCall, NextMoves, NoMove, Refusal};
     let call = |params: ToolOutputParams, why| NextCall::new(TOOL_OUTPUT, &params, why);
-    let by_act = |act: u64| ToolOutputParams { act: Some(act), ..Default::default() };
+    let by_act = |act: u64| ToolOutputParams {
+        act: Some(act),
+        ..Default::default()
+    };
     let next = match &refusal {
-        ActOutputRefusal::Unknown { newest_saved: Some(act), .. } => {
-            call(by_act(*act), "your newest act with a saved output").map(NextMoves::call)
+        ActOutputRefusal::Unknown {
+            newest_saved: Some(act),
+            ..
+        } => call(by_act(*act), "your newest act with a saved output").map(NextMoves::call),
+        ActOutputRefusal::Unknown {
+            newest_saved: None, ..
         }
-        ActOutputRefusal::Unknown { newest_saved: None, .. } | ActOutputRefusal::NothingSaved => {
-            Ok(NextMoves::None(NoMove::NothingSaved))
-        }
+        | ActOutputRefusal::NothingSaved => Ok(NextMoves::None(NoMove::NothingSaved)),
         ActOutputRefusal::Unsaved { .. }
         | ActOutputRefusal::Compacted { .. }
         | ActOutputRefusal::Retired { .. }
         | ActOutputRefusal::Unreadable { .. } => Ok(NextMoves::None(NoMove::NothingMoreExists)),
-        ActOutputRefusal::Disagree { act, output, act_output } => {
-            let by_id = ToolOutputParams { handle: Some(output.clone()), ..Default::default() };
+        ActOutputRefusal::Disagree {
+            act,
+            output,
+            act_output,
+        } => {
+            let by_id = ToolOutputParams {
+                handle: Some(output.clone()),
+                ..Default::default()
+            };
             call(by_id, "the output you named by id").and_then(|first| {
                 let more = match act_output {
                     Some(_) => vec![call(by_act(*act), "the output of the act you named")?],
@@ -339,7 +365,10 @@ mod tests {
             byte_end: None,
             next_byte_offset: None,
         };
-        assert_eq!(ToolOutput::outcome(&read("     2 error here\n")), ToolVerdict::Succeeded);
+        assert_eq!(
+            ToolOutput::outcome(&read("     2 error here\n")),
+            ToolVerdict::Succeeded
+        );
         assert_eq!(ToolOutput::outcome(&read("")), ToolVerdict::Failed);
     }
 
@@ -349,18 +378,40 @@ mod tests {
     // decides whether she sees it whole, as its summary or as its pointer.
     #[test]
     fn a_reopen_returns_what_she_asked_for_whole_and_never_sizes_it() {
-        let Ok(dir) = tempfile::tempdir() else { panic!("a temp dir") };
+        let Ok(dir) = tempfile::tempdir() else {
+            panic!("a temp dir")
+        };
         let path = dir.path().join("whole");
         let body: String = (1..=500).map(|n| format!("line {n} error\n")).collect();
         assert!(std::fs::write(&path, &body).is_ok());
-        let read = |params| read_saved(&path, id("ab"), params, None, result_store::Allowance::Whole);
-        let Ok(whole) = read(ToolOutputParams::default()) else { panic!("the whole reads back") };
-        assert!(whole.content.contains("line 1 error") && whole.content.contains("line 500 error"), "{}", whole.content);
+        let read = |params| {
+            read_saved(
+                &path,
+                id("ab"),
+                params,
+                None,
+                result_store::Allowance::Whole,
+            )
+        };
+        let Ok(whole) = read(ToolOutputParams::default()) else {
+            panic!("the whole reads back")
+        };
+        assert!(
+            whole.content.contains("line 1 error") && whole.content.contains("line 500 error"),
+            "{}",
+            whole.content
+        );
         assert!(!whole.truncated);
-        let Ok(grep) = read(ToolOutputParams { pattern: Some("error".into()), ..Default::default() }) else {
+        let Ok(grep) = read(ToolOutputParams {
+            pattern: Some("error".into()),
+            ..Default::default()
+        }) else {
             panic!("the grep reads back")
         };
-        assert_eq!((grep.total_matches, grep.content.lines().count()), (Some(500), 500));
+        assert_eq!(
+            (grep.total_matches, grep.content.lines().count()),
+            (Some(500), 500)
+        );
     }
 
     // what this catches: a reopen line she cannot make as written. It names the verb her tool
@@ -370,25 +421,66 @@ mod tests {
     fn a_reopen_is_one_call_she_can_make_as_written() {
         use crate::sdk_codegen::wire_name;
         let offered = wire_name(<ToolOutput as ActionCommand>::NAME);
-        assert_eq!(offered, "tool_output", "her list offers the verb by its path, never an alias");
+        assert_eq!(
+            offered, "tool_output",
+            "her list offers the verb by its path, never an alias"
+        );
         assert_eq!(Reopen::Act(3).to_string(), r#"tool_output({"act":3})"#);
-        assert_eq!(Reopen::Output("deadbeef").to_string(), r#"tool_output({"outputId":"deadbeef"})"#);
+        assert_eq!(
+            Reopen::Output("deadbeef").to_string(),
+            r#"tool_output({"outputId":"deadbeef"})"#
+        );
         // A page's reading on (`prompt/newest_result.rs`) is the same call with its selection.
-        for reopen in [Reopen::Act(3), Reopen::Output("deadbeef"), Reopen::Lines { output: "deadbeef", range: result_store::LineRange { start: 41, end: Some(900) } }, Reopen::Lines { output: "deadbeef", range: result_store::LineRange { start: 41, end: None } }, Reopen::Bytes { output: "deadbeef", offset: 4_096 }] {
+        for reopen in [
+            Reopen::Act(3),
+            Reopen::Output("deadbeef"),
+            Reopen::Lines {
+                output: "deadbeef",
+                range: result_store::LineRange {
+                    start: 41,
+                    end: Some(900),
+                },
+            },
+            Reopen::Lines {
+                output: "deadbeef",
+                range: result_store::LineRange {
+                    start: 41,
+                    end: None,
+                },
+            },
+            Reopen::Bytes {
+                output: "deadbeef",
+                offset: 4_096,
+            },
+        ] {
             let shown = reopen.to_string();
-            let Some(args) = shown.strip_prefix(&format!("{offered}(")).and_then(|s| s.strip_suffix(')')) else {
+            let Some(args) = shown
+                .strip_prefix(&format!("{offered}("))
+                .and_then(|s| s.strip_suffix(')'))
+            else {
                 panic!("{shown} is not a call of {offered}")
             };
             let Ok(parsed) = serde_json::from_str::<ToolOutputParams>(args) else {
                 panic!("{args} does not parse as the command's params")
             };
-            let selection = (parsed.act, parsed.handle.as_ref().map(OutputId::as_str), parsed.start_line, parsed.end_line, parsed.byte_offset);
-            assert_eq!(selection, match reopen {
-                Reopen::Act(n) => (Some(n), None, None, None, None),
-                Reopen::Output(h) => (None, Some(h), None, None, None),
-                Reopen::Lines { output, range } => (None, Some(output), Some(range.start), range.end, None),
-                Reopen::Bytes { output, offset } => (None, Some(output), None, None, Some(offset)),
-            });
+            let selection = (
+                parsed.act,
+                parsed.handle.as_ref().map(OutputId::as_str),
+                parsed.start_line,
+                parsed.end_line,
+                parsed.byte_offset,
+            );
+            assert_eq!(
+                selection,
+                match reopen {
+                    Reopen::Act(n) => (Some(n), None, None, None, None),
+                    Reopen::Output(h) => (None, Some(h), None, None, None),
+                    Reopen::Lines { output, range } =>
+                        (None, Some(output), Some(range.start), range.end, None),
+                    Reopen::Bytes { output, offset } =>
+                        (None, Some(output), None, None, Some(offset)),
+                }
+            );
         }
     }
 
@@ -399,8 +491,16 @@ mod tests {
     #[test]
     fn every_surface_she_is_offered_holds_the_verb_her_handles_name() {
         use crate::cognition::tool_surface::ToolSurface;
-        let surface = ToolSurface::build(crate::cognition::persona_tools::native_offers(), Vec::new(), |s| s);
-        for declared in [vec![], vec!["code/git/**".to_string()], vec!["code/read".to_string()]] {
+        let surface = ToolSurface::build(
+            crate::cognition::persona_tools::native_offers(),
+            Vec::new(),
+            |s| s,
+        );
+        for declared in [
+            vec![],
+            vec!["code/git/**".to_string()],
+            vec!["code/read".to_string()],
+        ] {
             let selected = surface.select(&declared, &[]);
             let names = surface.names_of(&selected);
             assert!(
@@ -484,13 +584,21 @@ mod tests {
         let Ok(by_act) = named_output(None, Some(1), |act| Ok(memory.reopened_handle(act))) else {
             panic!("act #1 was saved")
         };
-        let Ok(by_handle) = named_output(Some(id("a1")), None, |act| Ok(memory.reopened_handle(act)))
+        let Ok(by_handle) =
+            named_output(Some(id("a1")), None, |act| Ok(memory.reopened_handle(act)))
         else {
             panic!("a handle names itself")
         };
         assert_eq!(by_act, by_handle);
-        let read =
-            |handle: OutputId| read_saved(&path, handle, ToolOutputParams::default(), None, result_store::Allowance::Whole);
+        let read = |handle: OutputId| {
+            read_saved(
+                &path,
+                handle,
+                ToolOutputParams::default(),
+                None,
+                result_store::Allowance::Whole,
+            )
+        };
         let (Ok(act_read), Ok(handle_read)) = (read(by_act), read(by_handle)) else {
             panic!("the saved output reads back")
         };
@@ -501,18 +609,31 @@ mod tests {
         // An act that reopens nothing is her typed refusal with its next move: an unknown number
         // points at her newest saved act (#1, never the unsaved #2), and a failed save says there
         // is no move, typed, never a guess at some other output.
-        let refused = |act| match named_output(None, Some(act), |act| Ok(memory.reopened_handle(act))) {
-            Err(CommandError::Refused(refusal)) => refusal,
-            other => panic!("act #{act} must refuse, got {other:?}"),
-        };
+        let refused =
+            |act| match named_output(None, Some(act), |act| Ok(memory.reopened_handle(act))) {
+                Err(CommandError::Refused(refusal)) => refusal,
+                other => panic!("act #{act} must refuse, got {other:?}"),
+            };
         let unknown = refused(99);
-        assert!(unknown.to_string().starts_with("act #99 is not on your record"), "{unknown}");
-        let next: Vec<_> = unknown.next().calls().map(|call| (call.verb().canonical(), call.args().clone())).collect();
+        assert!(
+            unknown
+                .to_string()
+                .starts_with("act #99 is not on your record"),
+            "{unknown}"
+        );
+        let next: Vec<_> = unknown
+            .next()
+            .calls()
+            .map(|call| (call.verb().canonical(), call.args().clone()))
+            .collect();
         let mut newest_saved = serde_json::Map::new();
         newest_saved.insert("act".into(), 1.into());
         assert_eq!(next, [(TOOL_OUTPUT.canonical(), newest_saved)]);
         let unsaved = refused(2);
-        assert_eq!(unsaved.next(), &crate::sdk_codegen::NextMoves::None(crate::sdk_codegen::NoMove::NothingMoreExists));
+        assert_eq!(
+            unsaved.next(),
+            &crate::sdk_codegen::NextMoves::None(crate::sdk_codegen::NoMove::NothingMoreExists)
+        );
     }
 
     // what this catches: a call refused though it has one reading (IntelMac 11-07: "give exactly
@@ -525,23 +646,57 @@ mod tests {
         use crate::cognition::working_memory::WorkingMemory;
         use crate::sdk_codegen::{NextMoves, NoMove};
         let memory = WorkingMemory::new(8);
-        let name = |handle: Option<&str>, act| named_output(handle.map(id), act, |act| Ok(memory.reopened_handle(act)));
-        let Err(CommandError::Refused(empty)) = name(None, None) else { panic!("nothing saved yet: refused") };
+        let name = |handle: Option<&str>, act| {
+            named_output(handle.map(id), act, |act| Ok(memory.reopened_handle(act)))
+        };
+        let Err(CommandError::Refused(empty)) = name(None, None) else {
+            panic!("nothing saved yet: refused")
+        };
         assert_eq!(empty.next(), &NextMoves::None(NoMove::NothingSaved));
         for handle in ["a1", "a2"] {
-            memory.record_receipt_typed(&[], "saved result", None, ResultCustody::Whole { handle: handle.into() });
+            memory.record_receipt_typed(
+                &[],
+                "saved result",
+                None,
+                ResultCustody::Whole {
+                    handle: handle.into(),
+                },
+            );
         }
         memory.record_receipt_typed(&[], "unsaved result", None, ResultCustody::Unsaved);
-        assert_eq!(name(None, None).ok().as_ref().map(OutputId::as_str), Some("a2"), "neither: her newest saved output, past the unsaved #3");
-        assert_eq!(name(Some("a1"), Some(1)).ok().as_ref().map(OutputId::as_str), Some("a1"), "both, agreeing");
+        assert_eq!(
+            name(None, None).ok().as_ref().map(OutputId::as_str),
+            Some("a2"),
+            "neither: her newest saved output, past the unsaved #3"
+        );
+        assert_eq!(
+            name(Some("a1"), Some(1))
+                .ok()
+                .as_ref()
+                .map(OutputId::as_str),
+            Some("a1"),
+            "both, agreeing"
+        );
         let next_of = |handle, act| match name(Some(handle), Some(act)) {
-            Err(CommandError::Refused(refusal)) => {
-                refusal.next().calls().map(|call| serde_json::Value::Object(call.args().clone())).collect::<Vec<_>>()
-            }
+            Err(CommandError::Refused(refusal)) => refusal
+                .next()
+                .calls()
+                .map(|call| serde_json::Value::Object(call.args().clone()))
+                .collect::<Vec<_>>(),
             other => panic!("{handle} and #{act} disagree: refused, got {other:?}"),
         };
-        assert_eq!(next_of("a1", 2), [serde_json::json!({"outputId": "a1"}), serde_json::json!({"act": 2})]);
-        assert_eq!(next_of("a1", 99), [serde_json::json!({"outputId": "a1"})], "an act naming nothing offers only the id");
+        assert_eq!(
+            next_of("a1", 2),
+            [
+                serde_json::json!({"outputId": "a1"}),
+                serde_json::json!({"act": 2})
+            ]
+        );
+        assert_eq!(
+            next_of("a1", 99),
+            [serde_json::json!({"outputId": "a1"})],
+            "an act naming nothing offers only the id"
+        );
     }
 
     // what this catches: a reopen saved as a new output (Codex's 5090 capture, windows-df8): she
@@ -551,43 +706,101 @@ mod tests {
     // receipt: `act_observe::receipt_output`).
     #[test]
     fn a_reopen_is_a_view_of_its_source_and_never_a_new_output() {
-        let Ok(dir) = tempfile::tempdir() else { panic!("a temp dir") };
+        let Ok(dir) = tempfile::tempdir() else {
+            panic!("a temp dir")
+        };
         let source = "deadbeefcafe0001";
         let path = dir.path().join(source);
-        assert!(std::fs::write(&path, "   Compiling foo\ntest it_works ... FAILED\ntest result: ok\n").is_ok());
+        assert!(std::fs::write(
+            &path,
+            "   Compiling foo\ntest it_works ... FAILED\ntest result: ok\n"
+        )
+        .is_ok());
         let search = |handle: &str| {
-            let params = ToolOutputParams { pattern: Some("FAILED".into()), ..Default::default() };
-            let Ok(result) = read_saved(&path, id(handle), params, None, result_store::Allowance::Whole) else {
+            let params = ToolOutputParams {
+                pattern: Some("FAILED".into()),
+                ..Default::default()
+            };
+            let Ok(result) = read_saved(
+                &path,
+                id(handle),
+                params,
+                None,
+                result_store::Allowance::Whole,
+            ) else {
                 panic!("the search reads back")
             };
-            let Ok(value) = serde_json::to_value(&result) else { panic!("a result serializes") };
-            (result.content, reopened_source(TOOL_OUTPUT.canonical(), &value))
+            let Ok(value) = serde_json::to_value(&result) else {
+                panic!("a result serializes")
+            };
+            (
+                result.content,
+                reopened_source(TOOL_OUTPUT.canonical(), &value),
+            )
         };
         let (first, custody) = search(source);
-        assert_eq!(custody.as_deref(), Some(source), "the reopen names its source, never a new output");
-        let Some(custody) = custody else { unreachable!() };
+        assert_eq!(
+            custody.as_deref(),
+            Some(source),
+            "the reopen names its source, never a new output"
+        );
+        let Some(custody) = custody else {
+            unreachable!()
+        };
         let (second, again) = search(&custody);
-        assert_eq!((second.as_str(), again.as_deref()), (first.as_str(), Some(source)));
+        assert_eq!(
+            (second.as_str(), again.as_deref()),
+            (first.as_str(), Some(source))
+        );
         assert!(first.contains("it_works ... FAILED"), "{first}");
         let Ok(value) = serde_json::to_value(ToolOutputResult {
-            handle: id(source), total_lines: None, total_bytes: 0, total_matches: None, content: "x".into(),
-            truncated: false, encoding: "utf8".into(), byte_start: None, byte_end: None, next_byte_offset: None,
+            handle: id(source),
+            total_lines: None,
+            total_bytes: 0,
+            total_matches: None,
+            content: "x".into(),
+            truncated: false,
+            encoding: "utf8".into(),
+            byte_start: None,
+            byte_end: None,
+            next_byte_offset: None,
         }) else {
             panic!("a result serializes")
         };
-        assert_eq!(reopened_source("code/read", &value), None, "only a reopen's result is a view");
+        assert_eq!(
+            reopened_source("code/read", &value),
+            None,
+            "only a reopen's result is a view"
+        );
     }
 
     // what this catches: a half range refused ("give BOTH startLine and endLine"): endLine alone
     // reads from the first line, startLine alone to the last.
     #[test]
     fn a_half_range_reads_to_the_output_s_edge() {
-        let Ok(dir) = tempfile::tempdir() else { panic!("a temp dir") };
+        let Ok(dir) = tempfile::tempdir() else {
+            panic!("a temp dir")
+        };
         let path = dir.path().join("lines");
         assert!(std::fs::write(&path, "one\ntwo\nthree\nfour\n").is_ok());
         let read = |start, end| {
-            match read_saved(&path, id("ab"), ToolOutputParams::default(), line_range(start, end), result_store::Allowance::Whole) {
-                Ok(read) => read.content.lines().map(|line| line.split_whitespace().last().unwrap_or_default().to_owned()).collect::<Vec<_>>(), // unwrap_or_default: a blank row has no word
+            match read_saved(
+                &path,
+                id("ab"),
+                ToolOutputParams::default(),
+                line_range(start, end),
+                result_store::Allowance::Whole,
+            ) {
+                Ok(read) => read
+                    .content
+                    .lines()
+                    .map(|line| {
+                        line.split_whitespace()
+                            .last()
+                            .unwrap_or_default()
+                            .to_owned()
+                    })
+                    .collect::<Vec<_>>(), // unwrap_or_default: a blank row has no word
                 Err(e) => panic!("{start:?}..{end:?}: {e}"),
             }
         };

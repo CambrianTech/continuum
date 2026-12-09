@@ -85,7 +85,10 @@ impl IncomingMessage {
     pub fn render_room_update(&self) -> String {
         format!(
             "[Room message received during this turn; room {}; peer {}; event {}]\n{}",
-            self.room_id, self.peer_id, self.event_id, self.render_content()
+            self.room_id,
+            self.peer_id,
+            self.event_id,
+            self.render_content()
         )
     }
 }
@@ -131,7 +134,6 @@ pub trait PersonaConversation: Send + Sync {
         self.high_water_mark(limit).await
     }
 
-
     /// Yield the next inbound message, or `Ok(None)` when the
     /// stream is exhausted (daemon disconnected, peer gone). On
     /// transient errors (stream lag, transport hiccup) the impl
@@ -175,7 +177,10 @@ pub trait PersonaConversation: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wake {
     /// An activity's delta is loud enough for her dial.
-    Perceive { activity: Uuid, salience: salience::Salience },
+    Perceive {
+        activity: Uuid,
+        salience: salience::Salience,
+    },
     /// The time she expected something by has passed.
     Continuation,
     /// First wake after a restart: continue what she was doing.

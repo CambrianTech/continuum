@@ -15,10 +15,10 @@
 //! Place in: models/moonshine/tiny/ or models/moonshine/base/
 
 use super::{STTError, SpeechToText, TranscriptResult, TranscriptSegment};
-use continuum_base::audio_constants::AUDIO_SAMPLE_RATE;
 use crate::live::audio::reloadable::ReloadableModel;
 use crate::{clog_info, clog_warn};
 use async_trait::async_trait;
+use continuum_base::audio_constants::AUDIO_SAMPLE_RATE;
 use ndarray::{Array2, ArrayD, IxDyn};
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
@@ -315,10 +315,8 @@ impl MoonshineStt {
         // ── Step 2: Encode ─ features → hidden states ────────────────────
         let features_tensor = Tensor::from_array(features_array)
             .map_err(|e| STTError::InferenceFailed(format!("Encoder input tensor: {e}")))?;
-        let seqlen_tensor = Tensor::from_array(
-            ndarray::Array1::from_vec(vec![seq_len]).into_dyn(),
-        )
-        .map_err(|e| STTError::InferenceFailed(format!("Encoder seqlen tensor: {e}")))?;
+        let seqlen_tensor = Tensor::from_array(ndarray::Array1::from_vec(vec![seq_len]).into_dyn())
+            .map_err(|e| STTError::InferenceFailed(format!("Encoder seqlen tensor: {e}")))?;
         let mut encoder_session = model.encoder.lock();
         let encoder_out = encoder_session
             .run(ort::inputs![features_tensor, seqlen_tensor])
@@ -354,11 +352,8 @@ impl MoonshineStt {
         // Bind by declared input NAME (args_0 token, args_1 encoder, args_2 T)
         // — never positional, so the contract the model declares is the one
         // we satisfy (the fragile zip is why this went unnoticed).
-        let uncached_vals: Vec<Value> = vec![
-            token_tensor.into(),
-            enc_tensor.into(),
-            seqlen_tensor.into(),
-        ];
+        let uncached_vals: Vec<Value> =
+            vec![token_tensor.into(), enc_tensor.into(), seqlen_tensor.into()];
         let uncached_named: Vec<(String, Value)> = uncached_session
             .inputs()
             .iter()
@@ -410,9 +405,10 @@ impl MoonshineStt {
             // tensors). The positional zip omitted this and slid a float KV
             // into the int32 position slot — the 'expected int32' error.
             let pos = generated_tokens.len() as i32;
-            let pos_val: Value = Tensor::from_array(ndarray::Array1::from_vec(vec![pos]).into_dyn())
-                .map(|v| v.into())
-                .map_err(|e| STTError::InferenceFailed(format!("Position value: {e}")))?;
+            let pos_val: Value =
+                Tensor::from_array(ndarray::Array1::from_vec(vec![pos]).into_dyn())
+                    .map(|v| v.into())
+                    .map_err(|e| STTError::InferenceFailed(format!("Position value: {e}")))?;
 
             let mut input_values: Vec<Value> = Vec::with_capacity(3 + kv_cache.len());
             input_values.push(token_val);
@@ -631,7 +627,8 @@ mod tests {
         std::fs::write(
             dir.path().join("tokens.txt"),
             "<unk>\t0\n<s>\t1\n</s>\t2\n▁Hello\t3\n▁world 4\n!\t5\n",
-        ).unwrap();
+        )
+        .unwrap();
         let vocab = MoonshineStt::load_vocab(dir.path()).unwrap();
 
         let tokens = vec![3, 4, 5];

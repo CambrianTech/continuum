@@ -17,7 +17,10 @@ use crate::system_metrics::MetricSeriesView;
 /// The serving header line — folded from the daemon's `ServingSnapshot`
 /// (the process's own truth, never a recomputed plan value).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/positron/ServingHeaderView.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/positron/ServingHeaderView.ts"
+)]
 pub struct ServingHeaderView {
     /// Model id currently served. `None` = nothing live (honest empty) —
     /// omitted from the wire so the TS optional (`model?: string`) is true.
@@ -40,7 +43,10 @@ pub struct ServingHeaderView {
 
 /// One bandit arm's belief — the learned-decay dial the pager serves with.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/positron/ServingArmView.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/positron/ServingArmView.ts"
+)]
 pub struct ServingArmView {
     /// The arm's decay constant as its display label ("0.99", "0.30"…).
     pub label: String,
@@ -53,7 +59,10 @@ pub struct ServingArmView {
 /// One pager event card — the discrete moments of the control loop, rendered
 /// as activity cards (room = the activity's full event stream doctrine).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/positron/ServingEventCard.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/positron/ServingEventCard.ts"
+)]
 pub struct ServingEventCard {
     /// Decode-token index the event fired at.
     #[ts(type = "number")]
@@ -66,7 +75,10 @@ pub struct ServingEventCard {
 
 /// The serving glass box — what the SERVING panel draws.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/positron/ServingViewState.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/positron/ServingViewState.ts"
+)]
 pub struct ServingViewState {
     /// The serving header. `None` before the daemon has ever published —
     /// honest unknown, never a fabricated "ready".

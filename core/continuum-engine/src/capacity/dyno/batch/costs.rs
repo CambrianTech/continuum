@@ -46,7 +46,10 @@ pub(crate) fn least_squares(rows: &[(Vec<f64>, f64, f64)]) -> Option<Vec<f64>> {
 
 /// The median of |predicted - observed| / observed.
 pub(crate) fn median_relative_residual(pairs: impl Iterator<Item = (f64, f64)>) -> f64 {
-    let mut r: Vec<f64> = pairs.filter(|(_, o)| *o > 0.0).map(|(p, o)| (p - o).abs() / o).collect();
+    let mut r: Vec<f64> = pairs
+        .filter(|(_, o)| *o > 0.0)
+        .map(|(p, o)| (p - o).abs() / o)
+        .collect();
     r.sort_by(f64::total_cmp);
     r.get(r.len() / 2).copied().unwrap_or(f64::NAN) // unwrap_or: no observation, no residual
 }
@@ -72,43 +75,81 @@ impl Costs {
             let (t, d) = (f64::from(t) / 1000.0, f64::from(d) / 1000.0);
             vec![1.0, d, t, t * d]
         };
-        let rows: Vec<(Vec<f64>, f64, f64)> = chunks.iter().map(|c| (row(c.1, c.2), c.0, 1.0)).collect();
+        let rows: Vec<(Vec<f64>, f64, f64)> =
+            chunks.iter().map(|c| (row(c.1, c.2), c.0, 1.0)).collect();
         let p = least_squares(&rows).expect("evidence: the solo chunks determine the fit");
         let prefill = [p[0], p[1], p[2], p[3]];
-        let at = |t: u32, d: u32| row(t, d).iter().zip(prefill).map(|(x, c)| x * c).sum::<f64>();
+        let at = |t: u32, d: u32| {
+            row(t, d)
+                .iter()
+                .zip(prefill)
+                .map(|(x, c)| x * c)
+                .sum::<f64>()
+        };
         let prefill_residual = median_relative_residual(chunks.iter().map(|c| (at(c.1, c.2), c.0)));
         let windows = &e.m5_decode_windows.value;
         let step = |w: &(f64, u32, u32, u64, f64)| w.4 * w.0 / f64::from(w.1);
         // Median per (decoders, 50k summed-depth) group, weighted by its count: a window that
         // straddles an unprinted stall would drag a mean fit (the per-window tail is long).
-        let mut groups: std::collections::BTreeMap<(u32, u64), Vec<f64>> = std::collections::BTreeMap::new();
+        let mut groups: std::collections::BTreeMap<(u32, u64), Vec<f64>> =
+            std::collections::BTreeMap::new();
         for w in windows {
             groups.entry((w.2, w.3 / 50_000)).or_default().push(step(w));
         }
-        let rows: Vec<(Vec<f64>, f64, f64)> = groups.values().filter(|v| v.len() >= 10).map(|v| {
-            let mut v = v.clone();
-            v.sort_by(f64::total_cmp);
-            (v.len(), v[v.len() / 2])
-        }).zip(groups.iter().filter(|(_, v)| v.len() >= 10).map(|(k, _)| *k))
-            .map(|((n, median), (decoders, bucket))| (vec![1.0, f64::from(decoders), (bucket * 50 + 25) as f64], median, n as f64))
+        let rows: Vec<(Vec<f64>, f64, f64)> = groups
+            .values()
+            .filter(|v| v.len() >= 10)
+            .map(|v| {
+                let mut v = v.clone();
+                v.sort_by(f64::total_cmp);
+                (v.len(), v[v.len() / 2])
+            })
+            .zip(
+                groups
+                    .iter()
+                    .filter(|(_, v)| v.len() >= 10)
+                    .map(|(k, _)| *k),
+            )
+            .map(|((n, median), (decoders, bucket))| {
+                (
+                    vec![1.0, f64::from(decoders), (bucket * 50 + 25) as f64],
+                    median,
+                    n as f64,
+                )
+            })
             .collect();
         let d = least_squares(&rows).expect("evidence: the decode groups determine a plane");
         let decode = [d[0], d[1], d[2]];
-        let decode_residual = median_relative_residual(windows.iter().map(|w| (decode[0] + decode[1] * f64::from(w.2) + decode[2] * w.3 as f64 / 1000.0, step(w))));
-        Self { prefill, decode, prefill_residual, decode_residual, rates: e.m5_batch_rates.value.clone() }
+        let decode_residual = median_relative_residual(windows.iter().map(|w| {
+            (
+                decode[0] + decode[1] * f64::from(w.2) + decode[2] * w.3 as f64 / 1000.0,
+                step(w),
+            )
+        }));
+        Self {
+            prefill,
+            decode,
+            prefill_residual,
+            decode_residual,
+            rates: e.m5_batch_rates.value.clone(),
+        }
     }
 
     /// Seconds for one slot's chunk of `tokens` starting at `depth`.
     pub(crate) fn prompt_s(&self, tokens: u32, depth: u64) -> f64 {
         let (t, d) = (f64::from(tokens) / 1000.0, depth as f64 / 1000.0);
-        (self.prefill[0] + self.prefill[1] * d + t * (self.prefill[2] + self.prefill[3] * d)).max(0.0)
+        (self.prefill[0] + self.prefill[1] * d + t * (self.prefill[2] + self.prefill[3] * d))
+            .max(0.0)
     }
 
     /// Seconds for one decode step of `decoders` over summed depth `depth`.
     pub(crate) fn decode_s(&self, decoders: usize, depth: u64) -> f64 {
         match decoders {
             0 => 0.0,
-            n => (self.decode[0] + self.decode[1] * n as f64 + self.decode[2] * depth as f64 / 1000.0).max(0.0),
+            n => (self.decode[0]
+                + self.decode[1] * n as f64
+                + self.decode[2] * depth as f64 / 1000.0)
+                .max(0.0),
         }
     }
 
@@ -118,9 +159,19 @@ impl Costs {
     pub(crate) fn knee(&self) -> Knee {
         let one = ServiceCurve::new(self.rates.one_decoder.clone());
         let more = ServiceCurve::new(self.rates.two_or_more_decoders.clone());
-        let band = one.points().iter()
-            .filter_map(|(n, a)| more.points().iter().find(|(m, _)| m == n).map(|(_, b)| (a - b).abs()))
+        let band = one
+            .points()
+            .iter()
+            .filter_map(|(n, a)| {
+                more.points()
+                    .iter()
+                    .find(|(m, _)| m == n)
+                    .map(|(_, b)| (a - b).abs())
+            })
             .fold(0.0, f64::max);
-        derive_knee(&ServiceCurve::new(self.rates.no_decoder.clone()), NoiseBand::Measured(band))
+        derive_knee(
+            &ServiceCurve::new(self.rates.no_decoder.clone()),
+            NoiseBand::Measured(band),
+        )
     }
 }

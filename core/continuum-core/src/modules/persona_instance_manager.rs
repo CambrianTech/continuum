@@ -45,7 +45,9 @@ impl ServiceModule for PersonaInstanceManagerService {
             Ok(storage) => storage.adapter("main").await,
             Err(e) => Err(e),
         };
-        if let crate::persona::instance_manager::DormancyBoot::Loaded { dormant } = self.0.load_dormancy(adapter).await {
+        if let crate::persona::instance_manager::DormancyBoot::Loaded { dormant } =
+            self.0.load_dormancy(adapter).await
+        {
             continuum_base::probe!(
                 class = "persona.dormancy.loaded",
                 dormant = dormant as u64,
@@ -116,14 +118,19 @@ impl ServiceModule for PersonaInstanceManagerService {
                 // ONE walk of the boards she stands in: everything she OWNS, whole. The seam
                 // renewal takes the live holds from it; the handoff record takes the rest
                 // (her cards in Review, the reviews she owes) — card 49b5e806, Kimi's #4.
-                let owned =
-                    match crate::persona::work_board::board_index::scoped_board_owned_by(rt.airc().as_ref())
-                        .await
-                    {
-                        Ok(owned) => owned,
-                        Err(_) => continue,
-                    };
-                crate::cognition::handoff::note_owned(rt.airc().peer_id().as_uuid(), &owned, now_ms);
+                let owned = match crate::persona::work_board::board_index::scoped_board_owned_by(
+                    rt.airc().as_ref(),
+                )
+                .await
+                {
+                    Ok(owned) => owned,
+                    Err(_) => continue,
+                };
+                crate::cognition::handoff::note_owned(
+                    rt.airc().peer_id().as_uuid(),
+                    &owned,
+                    now_ms,
+                );
                 let held = crate::cognition::card_holder::held_of_owned(owned, now_ms);
                 for (room, card) in held {
                     let Some(claim_id) = card.claim_id else {
@@ -252,11 +259,20 @@ mod tests {
         let boot = module.0.load_dormancy(Err("store down".to_string())).await;
         assert_eq!(
             boot,
-            crate::persona::instance_manager::DormancyBoot::Unavailable { error: "store down".to_string() }
+            crate::persona::instance_manager::DormancyBoot::Unavailable {
+                error: "store down".to_string()
+            }
         );
-        assert!(!module.0.dormancy.is_installed(), "no ledger: the draw fails closed");
+        assert!(
+            !module.0.dormancy.is_installed(),
+            "no ledger: the draw fails closed"
+        );
         let names: Vec<&str> = module.commands().iter().map(|c| c.name()).collect();
-        for verb in ["persona/spawn", "persona/instances/despawn", "persona/instances/wake"] {
+        for verb in [
+            "persona/spawn",
+            "persona/instances/despawn",
+            "persona/instances/wake",
+        ] {
             assert!(names.contains(&verb), "{verb} still served: {names:?}");
         }
     }

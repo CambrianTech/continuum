@@ -35,18 +35,30 @@ async fn consecutive_acts_in_one_activity_send_byte_identical_tool_schemas() {
     held_review.workspace_deliverable = true;
     let wire = |ws: &Workspace| {
         let selected = faculty.prompt_view(ws).tools;
-        (selected.reason, serde_json::to_string(&selected.specs).expect("specs serialize"))
+        (
+            selected.reason,
+            serde_json::to_string(&selected.specs).expect("specs serialize"),
+        )
     };
     let first = wire(&message);
     assert_eq!(first.0, SurfaceReason::Hands);
-    for (kind, ws) in [("work", &work), ("initiative", &initiative), ("held review", &held_review), ("message", &message)] {
+    for (kind, ws) in [
+        ("work", &work),
+        ("initiative", &initiative),
+        ("held review", &held_review),
+        ("message", &message),
+    ] {
         for who in [Audience::Interactive, Audience::Unattended] {
             let act = audience::with(who, async { wire(ws) }).await;
             assert_eq!(act, first, "a {who:?} {kind} act changed the tool schemas");
         }
     }
     for must in ["code_edit", "code_shell", "commands_list", "commands_help"] {
-        assert!(first.1.contains(&format!("\"{must}\"")), "{must} rides natively: {}", first.1);
+        assert!(
+            first.1.contains(&format!("\"{must}\"")),
+            "{must} rides natively: {}",
+            first.1
+        );
     }
     // An on-demand verb (concluding an activity) is one commands/help away, not a schema every act.
     // The reviewer's verbs are in hand when her held card puts them there (a review card she
@@ -54,7 +66,11 @@ async fn consecutive_acts_in_one_activity_send_byte_identical_tool_schemas() {
     // as core hands: offered on every card, residents called work/review on their own card 22
     // times and work/submission on cards with nothing submitted 27 times (the M5, 2026-11-07).
     for absent in ["activity_archive", "work_review", "work_submission"] {
-        assert!(!first.1.contains(&format!("\"{absent}\"")), "{absent} stays one commands/help away: {}", first.1);
+        assert!(
+            !first.1.contains(&format!("\"{absent}\"")),
+            "{absent} stays one commands/help away: {}",
+            first.1
+        );
     }
 }
 
@@ -81,9 +97,14 @@ fn a_room_that_declares_affordances_selects_exactly_those_plus_the_discovery_pai
         .filter(|(_, spec)| offered.iter().any(|o| o.name == spec.name))
         .map(|(raw, _)| raw.as_str())
         .collect();
-    assert!(!names.contains(&"focus/continue"), "an on-demand verb rides no prompt unlearned: {names:?}");
     assert!(
-        persona_tools::native_offers().iter().any(|o| o.spec.name == "focus/continue" && o.disclosure.in_hands()),
+        !names.contains(&"focus/continue"),
+        "an on-demand verb rides no prompt unlearned: {names:?}"
+    );
+    assert!(
+        persona_tools::native_offers()
+            .iter()
+            .any(|o| o.spec.name == "focus/continue" && o.disclosure.in_hands()),
         "and stays among her hands, one commands/help away"
     );
     for must in ["web/fetch", "web/search", "commands/list", "commands/help"] {
@@ -113,13 +134,25 @@ fn a_room_that_declares_nothing_offers_her_hands_on_every_turn() {
     let mut work = Workspace::new("fix the failing test");
     work.workspace_deliverable = true;
     for ws in [Workspace::new("anything open?"), work] {
-        assert!(ws.room_affordances.is_empty(), "the ordinary room declares none");
+        assert!(
+            ws.room_affordances.is_empty(),
+            "the ordinary room declares none"
+        );
         let selected = faculty.prompt_view(&ws).tools;
         assert_eq!(selected.reason, SurfaceReason::Hands);
         let core = core_hands(&persona_tools::native_offers());
-        let sent: Vec<&str> = selected.specs.as_deref().into_iter().flatten().map(|s| s.name.as_str()).collect();
+        let sent: Vec<&str> = selected
+            .specs
+            .as_deref()
+            .into_iter()
+            .flatten()
+            .map(|s| s.name.as_str())
+            .collect();
         assert_eq!(sent.len(), core.len(), "her core hands, no more: {sent:?}");
-        assert!(sent.len() < faculty.tool_surface().hands().len(), "her on-demand verbs stay out: {sent:?}");
+        assert!(
+            sent.len() < faculty.tool_surface().hands().len(),
+            "her on-demand verbs stay out: {sent:?}"
+        );
     }
 }
 
@@ -138,9 +171,22 @@ fn the_real_registry_declares_her_own_work_as_core_hands() {
     if offers.is_empty() {
         return; // no registry in this test build: nothing to assert against
     }
-    let declared = |name: &str| offers.iter().find(|o| o.spec.name == name).map(|o| o.disclosure);
-    for verb in ["commands/list", "commands/help", persona_tools::VERDICT_YIELD_TURN] {
-        assert_eq!(declared(verb), Some(Disclosure::Always), "{verb} rides every surface");
+    let declared = |name: &str| {
+        offers
+            .iter()
+            .find(|o| o.spec.name == name)
+            .map(|o| o.disclosure)
+    };
+    for verb in [
+        "commands/list",
+        "commands/help",
+        persona_tools::VERDICT_YIELD_TURN,
+    ] {
+        assert_eq!(
+            declared(verb),
+            Some(Disclosure::Always),
+            "{verb} rides every surface"
+        );
     }
     // The EXACT set, not a lower bound: a native command declares nothing and is `Core`, so a new
     // one would grow her core hands, and with them the smallest window that admits her, with no
@@ -154,11 +200,30 @@ fn the_real_registry_declares_her_own_work_as_core_hands() {
     assert_eq!(
         core,
         [
-            "code/edit", "code/git/add", "code/git/commit", "code/git/diff", "code/git/push",
-            "code/git/status", "code/github/pr-comment", "code/github/pr-create", "code/list",
-            "code/read", "code/run", "code/search", "code/shell", "code/tree",
-            "code/write", "work/claim", "work/create", "work/get", "work/heartbeat", "work/list",
-            "work/note", "work/release", "work/state", "work/submit",
+            "code/edit",
+            "code/git/add",
+            "code/git/commit",
+            "code/git/diff",
+            "code/git/push",
+            "code/git/status",
+            "code/github/pr-comment",
+            "code/github/pr-create",
+            "code/list",
+            "code/read",
+            "code/run",
+            "code/search",
+            "code/shell",
+            "code/tree",
+            "code/write",
+            "work/claim",
+            "work/create",
+            "work/get",
+            "work/heartbeat",
+            "work/list",
+            "work/note",
+            "work/release",
+            "work/state",
+            "work/submit",
         ],
         "her core hands are exactly these; a new native command declares where it sits"
     );
@@ -166,7 +231,10 @@ fn the_real_registry_declares_her_own_work_as_core_hands() {
     // A command's end is pushed to her [tasks], so a read of a running one is withheld (#5939).
     assert_eq!(declared("code/shell-poll"), Some(Disclosure::Withheld));
     let hands = hands_surface(&offers);
-    assert!(hands.len() > core_hands(&offers).len(), "some of her hands are on demand");
+    assert!(
+        hands.len() > core_hands(&offers).len(),
+        "some of her hands are on demand"
+    );
 }
 
 // what this catches: a rule that binds nothing must never bind to NOTHING. A
@@ -179,10 +247,25 @@ fn a_room_whose_affordances_match_no_native_verb_falls_back_never_to_nothing() {
     let mut ws = Workspace::new("chase the recruiter");
     ws.room_affordances = vec!["mail/send".to_string()];
     let selected = faculty.prompt_view(&ws).tools;
-    assert_eq!(selected.reason, SurfaceReason::Hands, "fell through to her core hands");
-    let core = faculty_on(65_536).prompt_view(&Workspace::new("anything open?")).tools;
-    assert_eq!(selected.specs, core.specs, "the same core hands an ordinary room sends");
-    assert!(selected.specs.as_deref().is_some_and(|specs| !specs.is_empty()), "never nothing");
+    assert_eq!(
+        selected.reason,
+        SurfaceReason::Hands,
+        "fell through to her core hands"
+    );
+    let core = faculty_on(65_536)
+        .prompt_view(&Workspace::new("anything open?"))
+        .tools;
+    assert_eq!(
+        selected.specs, core.specs,
+        "the same core hands an ordinary room sends"
+    );
+    assert!(
+        selected
+            .specs
+            .as_deref()
+            .is_some_and(|specs| !specs.is_empty()),
+        "never nothing"
+    );
 }
 
 // what this catches: the shipped benchmark recipe is now the RULE for every

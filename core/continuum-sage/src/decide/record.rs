@@ -64,7 +64,9 @@ impl<A: Copy> Verdict<A> {
     /// The action taken, when one was.
     pub fn action(&self) -> Option<A> {
         match *self {
-            Self::Forced(action) | Self::Chosen { action, .. } | Self::Refused { action, .. } => Some(action),
+            Self::Forced(action) | Self::Chosen { action, .. } | Self::Refused { action, .. } => {
+                Some(action)
+            }
             Self::Vacant | Self::Deferred(_) => None,
         }
     }
@@ -72,7 +74,20 @@ impl<A: Copy> Verdict<A> {
 
 impl<U: UseCase> Record<U> {
     fn vacant() -> Self {
-        Self { id: DecisionId(0), issued: 0, closed: None, read: Vec::new(), situation: U::empty(), policy: PolicyId { name: "", parameters: 0 }, verdict: Verdict::Vacant, outcome: None, violation: None } // cold: a ring slot is built once, at the decider's construction
+        Self {
+            id: DecisionId(0),
+            issued: 0,
+            closed: None,
+            read: Vec::new(),
+            situation: U::empty(),
+            policy: PolicyId {
+                name: "",
+                parameters: 0,
+            },
+            verdict: Verdict::Vacant,
+            outcome: None,
+            violation: None,
+        } // cold: a ring slot is built once, at the decider's construction
     }
 
     /// The action taken, when one was.
@@ -94,7 +109,13 @@ pub struct Decider<U: UseCase> {
 impl<U: UseCase> Decider<U> {
     /// `capacity`: how many records it keeps, declared (a view's window, charged like any memory).
     pub fn new(policy: Box<dyn Policy<U>>, capacity: NonZeroUsize) -> Self {
-        Self { policy, admissible: Vec::new(), ring: (0..capacity.get()).map(|_| Record::vacant()).collect(), next: 0, clock: 0 } // cold: the decider is built once; its buffers are reused at every decision
+        Self {
+            policy,
+            admissible: Vec::new(),
+            ring: (0..capacity.get()).map(|_| Record::vacant()).collect(),
+            next: 0,
+            clock: 0,
+        } // cold: the decider is built once; its buffers are reused at every decision
     }
 
     pub fn policy(&self) -> PolicyId {
@@ -121,7 +142,11 @@ impl<U: UseCase> Decider<U> {
     }
 
     /// Decide in `situation`, which was built from the revisions in `read`.
-    pub fn decide(&mut self, situation: &U::Situation, read: &[InputRevision]) -> Decided<U::Action> {
+    pub fn decide(
+        &mut self,
+        situation: &U::Situation,
+        read: &[InputRevision],
+    ) -> Decided<U::Action> {
         let id = DecisionId(self.next);
         // The slot this decision would reuse still holds an open one: never overwrite it (its late
         // outcome would vanish before its constraint is checked and the policy learns). Nothing is
@@ -141,13 +166,29 @@ impl<U: UseCase> Decider<U> {
             Gate::Choose => {
                 let choice = self.policy.choose(situation, &self.admissible);
                 match (self.admissible.get(choice.index), self.admissible.first()) {
-                    (Some(&action), _) => Verdict::Chosen { action, expected: choice.expected },
+                    (Some(&action), _) => Verdict::Chosen {
+                        action,
+                        expected: choice.expected,
+                    },
                     (None, Some(&first)) => {
-                        continuum_base::probe!(class = "sage.decide.refused", use_case = U::NAME, policy = policy.name, index = choice.index, "a policy chose past its admissible actions; the first was taken");
-                        Verdict::Refused { action: first, index: choice.index }
+                        continuum_base::probe!(
+                            class = "sage.decide.refused",
+                            use_case = U::NAME,
+                            policy = policy.name,
+                            index = choice.index,
+                            "a policy chose past its admissible actions; the first was taken"
+                        );
+                        Verdict::Refused {
+                            action: first,
+                            index: choice.index,
+                        }
                     }
                     // `Choose` with nothing written breaks the envelope's contract: deferred, named.
-                    (None, None) => Verdict::Deferred(Deferred { condition: "admissible actions an envelope wrote for Choose", have: 0.0, need: 1.0 }),
+                    (None, None) => Verdict::Deferred(Deferred {
+                        condition: "admissible actions an envelope wrote for Choose",
+                        have: 0.0,
+                        need: 1.0,
+                    }),
                 }
             }
         };
@@ -165,8 +206,17 @@ impl<U: UseCase> Decider<U> {
         slot.violation = None;
         match verdict {
             Verdict::Deferred(why) => Decided::Defer(id, why),
-            Verdict::Forced(action) | Verdict::Chosen { action, .. } | Verdict::Refused { action, .. } => Decided::Act(id, action),
-            Verdict::Vacant => Decided::Defer(id, Deferred { condition: "a decision that was never made", have: 0.0, need: 1.0 }),
+            Verdict::Forced(action)
+            | Verdict::Chosen { action, .. }
+            | Verdict::Refused { action, .. } => Decided::Act(id, action),
+            Verdict::Vacant => Decided::Defer(
+                id,
+                Deferred {
+                    condition: "a decision that was never made",
+                    have: 0.0,
+                    need: 1.0,
+                },
+            ),
         }
     }
 
@@ -182,7 +232,14 @@ impl<U: UseCase> Decider<U> {
         slot.closed = Some(self.clock);
         slot.violation = U::constraint(&outcome);
         if let Some(violation) = &slot.violation {
-            continuum_base::probe!(class = "sage.decide.violated", use_case = U::NAME, constraint = violation.constraint, measured = violation.measured, limit = violation.limit, "an outcome broke its use case's constraint");
+            continuum_base::probe!(
+                class = "sage.decide.violated",
+                use_case = U::NAME,
+                constraint = violation.constraint,
+                measured = violation.measured,
+                limit = violation.limit,
+                "an outcome broke its use case's constraint"
+            );
         }
         slot.outcome = Some(outcome);
         self.policy.learn(slot);
@@ -192,7 +249,8 @@ impl<U: UseCase> Decider<U> {
     /// The records it holds, in the order they were decided.
     pub fn records(&self) -> impl Iterator<Item = &Record<U>> {
         let first = self.next.saturating_sub(self.ring.len() as u64);
-        (first..self.next).map(|id| &self.ring[self.slot(DecisionId(id))]).filter(move |record| record.id.0 >= first)
+        (first..self.next)
+            .map(|id| &self.ring[self.slot(DecisionId(id))])
+            .filter(move |record| record.id.0 >= first)
     }
 }
-

@@ -6,26 +6,47 @@ use continuum_base::capture::{Missing, Ring};
 
 use super::*;
 
-const ENGINE: EngineIncarnation = EngineIncarnation { pid: 7, started_s: 1_762_300_000, port: 8_085 };
+const ENGINE: EngineIncarnation = EngineIncarnation {
+    pid: 7,
+    started_s: 1_762_300_000,
+    port: 8_085,
+};
 const HER: &str = "00000000-0000-0000-0000-000000000001";
 
 /// A fake engine serving `frames` as one SSE stream, then closing it.
 async fn engine(frames: Vec<String>) -> (String, tokio::task::JoinHandle<std::io::Result<()>>) {
-    let body = frames.into_iter().map(|frame| format!("data: {frame}\n\n")).collect::<String>();
+    let body = frames
+        .into_iter()
+        .map(|frame| format!("data: {frame}\n\n"))
+        .collect::<String>();
     let app = axum::Router::new().route(
         "/engine/steps",
         axum::routing::get(move || {
             let body = body.clone();
-            async move { ([("content-type", "text/event-stream")], format!(":\n\n{body}")) }
+            async move {
+                (
+                    [("content-type", "text/event-stream")],
+                    format!(":\n\n{body}"),
+                )
+            }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: bind"); // test: loopback
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test: bind"); // test: loopback
     let root = format!("http://{}", listener.local_addr().expect("test: addr")); // test: a bound socket has one
-    (root, tokio::spawn(async move { axum::serve(listener, app).await }))
+    (
+        root,
+        tokio::spawn(async move { axum::serve(listener, app).await }),
+    )
 }
 
 fn source(root: &str) -> StepSource<'_> {
-    StepSource { root, engine: ENGINE, capacity: NonZeroUsize::new(64).expect("test: a literal above zero") } // test: literal
+    StepSource {
+        root,
+        engine: ENGINE,
+        capacity: NonZeroUsize::new(64).expect("test: a literal above zero"),
+    } // test: literal
 }
 
 fn ring() -> Ring<WorkloadEvent> {
@@ -49,11 +70,21 @@ async fn a_step_stream_lands_as_typed_events_in_the_order_and_spacing_they_happe
     assert!(matches!(end, StepStreamEnd::Closed), "{end:?}");
     let interval = sink.drain();
     assert_eq!(interval.missing, Missing::default());
-    let kinds: Vec<_> = interval.events.iter().map(|s| std::mem::discriminant(&s.event)).collect();
+    let kinds: Vec<_> = interval
+        .events
+        .iter()
+        .map(|s| std::mem::discriminant(&s.event))
+        .collect();
     assert_eq!(kinds.len(), 4);
-    assert!(matches!(interval.events[2].event, WorkloadEvent::StepBegan { ref chosen, .. } if chosen == &vec![SequenceId(5)]));
+    assert!(
+        matches!(interval.events[2].event, WorkloadEvent::StepBegan { ref chosen, .. } if chosen == &vec![SequenceId(5)])
+    );
     let gap = interval.events[3].at.since_origin() - interval.events[2].at.since_origin();
-    assert_eq!(gap, Duration::from_millis(5), "the engine's 5 ms between begin and end survives the mapping");
+    assert_eq!(
+        gap,
+        Duration::from_millis(5),
+        "the engine's 5 ms between begin and end survives the mapping"
+    );
     server.abort();
 }
 
@@ -71,7 +102,11 @@ async fn engine_side_loss_and_a_sequence_gap_void_the_interval() {
     let sink = ring();
     record_steps(&reqwest::Client::new(), source(&root), &sink).await;
     let interval = sink.drain();
-    assert_eq!(interval.missing.dropped, 3 + 2, "three the engine named, two skipped sequence numbers");
+    assert_eq!(
+        interval.missing.dropped,
+        3 + 2,
+        "three the engine named, two skipped sequence numbers"
+    );
     assert!(interval.complete().is_err());
     server.abort();
 }
@@ -79,7 +114,10 @@ async fn engine_side_loss_and_a_sequence_gap_void_the_interval() {
 // what this catches: a stream that never states its clock origin mapped against a guessed one.
 #[tokio::test]
 async fn a_stream_without_its_origin_ends_unread() {
-    let (root, server) = engine(vec![r#"{"kind":"began","seq":0,"at_us":10,"step":1,"chosen":[]}"#.to_string()]).await;
+    let (root, server) = engine(vec![
+        r#"{"kind":"began","seq":0,"at_us":10,"step":1,"chosen":[]}"#.to_string(),
+    ])
+    .await;
     let end = record_steps(&reqwest::Client::new(), source(&root), &ring()).await;
     assert!(matches!(end, StepStreamEnd::NoOrigin), "{end:?}");
     server.abort();

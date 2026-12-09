@@ -90,7 +90,10 @@ impl std::fmt::Display for CommandError {
         match self {
             CommandError::Arguments(refusal) => write!(f, "[{}] {refusal}", self.category()),
             CommandError::Refused(refusal) => write!(f, "[{}] {refusal}", self.category()),
-            CommandError::Invalid(m) | CommandError::NotFound(m) | CommandError::Denied(m) | CommandError::Internal(m) => {
+            CommandError::Invalid(m)
+            | CommandError::NotFound(m)
+            | CommandError::Denied(m)
+            | CommandError::Internal(m) => {
                 write!(f, "[{}] {m}", self.category())
             }
         }
@@ -116,14 +119,20 @@ impl CommandFailure {
             CommandError::Refused(refusal) => Some(Box::new(refusal.to_wire())),
             _ => None,
         };
-        Self { message: format!("{name}: {error}"), refusal }
+        Self {
+            message: format!("{name}: {error}"),
+            refusal,
+        }
     }
 }
 
 /// A failure with nothing typed behind it (a decode, a gate, a panic): its sentence alone.
 impl From<String> for CommandFailure {
     fn from(message: String) -> Self {
-        Self { message, refusal: None }
+        Self {
+            message,
+            refusal: None,
+        }
     }
 }
 
@@ -189,9 +198,15 @@ impl Ctx {
     /// error naming what's missing — so the author writes `ctx.handle()?`
     /// instead of an `ok_or_else(...)` per command.
     pub fn handle(&self) -> Result<HandleRef, CommandError> {
-        self.handle
-            .clone()
-            .ok_or_else(|| CommandError::Arguments(ArgumentsRefusal::field("handle", FieldProblem::Missing { sent: None, sent_as: None })))
+        self.handle.clone().ok_or_else(|| {
+            CommandError::Arguments(ArgumentsRefusal::field(
+                "handle",
+                FieldProblem::Missing {
+                    sent: None,
+                    sent_as: None,
+                },
+            ))
+        })
     }
 }
 
@@ -265,7 +280,9 @@ where
     <H::Spec as CommandSpec>::Params: DeserializeOwned,
     <H::Spec as CommandSpec>::Result: Serialize,
 {
-    dispatch_with_caller(handler, params, None).await.map_err(String::from)
+    dispatch_with_caller(handler, params, None)
+        .await
+        .map_err(String::from)
 }
 
 /// Like [`dispatch`], but threads the authenticated `caller` into [`Ctx`] so the
@@ -291,7 +308,8 @@ where
     let decode = CommandRequest::<<H::Spec as CommandSpec>::Params>::decode;
     let decoded = match super::command_descriptor(name) {
         Some(descriptor) => {
-            accepted_shape::decode_accepting(name, &descriptor.params_schema, &params, decode).map(|(req, _)| req)
+            accepted_shape::decode_accepting(name, &descriptor.params_schema, &params, decode)
+                .map(|(req, _)| req)
         }
         None => decode(&params),
     };
@@ -327,7 +345,8 @@ where
                      Enveloped or stop minting"
                 )));
             }
-            CommandResult::json(&outcome.output).map_err(|e| CommandFailure::from(format!("{name}: [internal] {e}")))
+            CommandResult::json(&outcome.output)
+                .map_err(|e| CommandFailure::from(format!("{name}: [internal] {e}")))
         }
     }
 }
@@ -436,9 +455,19 @@ pub mod tests {
     #[async_trait]
     impl CommandHandler for ProvenanceHandler {
         type Spec = ProvenanceSpec;
-        async fn execute(&self, ctx: &Ctx, _p: EchoParams) -> Result<Outcome<EchoResult>, CommandError> {
-            let issuing = ctx.caller.as_ref().and_then(|c| c.issuing_generation.clone());
-            Ok(EchoResult { echoed: format!("{issuing:?}") }.into())
+        async fn execute(
+            &self,
+            ctx: &Ctx,
+            _p: EchoParams,
+        ) -> Result<Outcome<EchoResult>, CommandError> {
+            let issuing = ctx
+                .caller
+                .as_ref()
+                .and_then(|c| c.issuing_generation.clone());
+            Ok(EchoResult {
+                echoed: format!("{issuing:?}"),
+            }
+            .into())
         }
     }
 
@@ -465,9 +494,14 @@ pub mod tests {
             "issuing_generation": "forged",
             "caller": {"issuingGeneration": "forged"},
         });
-        let her = crate::routing::CallerIdentity::local_persona(crate::identity::PeerId::from_uuid(Uuid::new_v4()));
+        let her = crate::routing::CallerIdentity::local_persona(
+            crate::identity::PeerId::from_uuid(Uuid::new_v4()),
+        );
         assert_eq!(provenance_seen(forged.clone(), None).await, "None");
-        assert_eq!(provenance_seen(forged.clone(), Some(her.clone())).await, "None");
+        assert_eq!(
+            provenance_seen(forged.clone(), Some(her.clone())).await,
+            "None"
+        );
         assert_eq!(
             provenance_seen(forged, Some(her.issued_by("real".into()))).await,
             "Some(\"real\")",
@@ -569,6 +603,9 @@ pub mod tests {
             err.starts_with("test/echo-bare: [arguments]"),
             "named + categorized: {err}"
         );
-        assert!(err.contains("`text` must be a string"), "names the field and its type: {err}");
+        assert!(
+            err.contains("`text` must be a string"),
+            "names the field and its type: {err}"
+        );
     }
 }

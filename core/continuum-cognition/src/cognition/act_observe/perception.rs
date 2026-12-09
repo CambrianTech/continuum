@@ -42,25 +42,31 @@ pub(super) fn batch_evidence(
         return None;
     }
     let latest = &recent[recent.len() - calls.len()..];
-    calls.iter().map(|call| {
-        let act = latest.iter().find(|act| act.call.id == call.id)?;
-        // Missing/full-result-spilled evidence and unfinished operations cannot
-        // establish an unchanged completed observation. They reset the streak.
-        if !matches!(act.status, super::observation::ActStatus::Executed)
-            || act.output.result.custody.is_pointer()
-            || act.output.verdict.running()
-            || matches!(act.output.verdict, crate::sdk_codegen::ActVerdict::Undecodable)
-        {
-            return None;
-        }
-        Some(BatchActEvidence {
-            name: call.name.clone(),
-            input: call.input.clone(),
-            content: act.output.result.content.clone(),
-            error: act.output.result.is_error,
-            verdict: act.output.verdict,
+    calls
+        .iter()
+        .map(|call| {
+            let act = latest.iter().find(|act| act.call.id == call.id)?;
+            // Missing/full-result-spilled evidence and unfinished operations cannot
+            // establish an unchanged completed observation. They reset the streak.
+            if !matches!(act.status, super::observation::ActStatus::Executed)
+                || act.output.result.custody.is_pointer()
+                || act.output.verdict.running()
+                || matches!(
+                    act.output.verdict,
+                    crate::sdk_codegen::ActVerdict::Undecodable
+                )
+            {
+                return None;
+            }
+            Some(BatchActEvidence {
+                name: call.name.clone(),
+                input: call.input.clone(),
+                content: act.output.result.content.clone(),
+                error: act.output.result.is_error,
+                verdict: act.output.verdict,
+            })
         })
-    }).collect()
+        .collect()
 }
 
 /// The typed acts inside a slice of working-memory entries, oldest → newest —
@@ -168,9 +174,9 @@ pub fn wrote_without_observation(recent: &[WmEntry]) -> bool {
     let Some(m) = acts.iter().rposition(|act| act.mutated_workspace()) else {
         return false;
     };
-    !acts[m + 1..].iter().any(|act| {
-        act.completed_successfully() && act.output.verb.observes()
-    })
+    !acts[m + 1..]
+        .iter()
+        .any(|act| act.completed_successfully() && act.output.verb.observes())
 }
 
 /// The caller knows whether settlement has already appended its boundary.
@@ -191,7 +197,10 @@ pub(super) fn mutated_workspace(recent: &[WmEntry], phase: ConcernPhase) -> bool
     recent[start..end].iter().any(|entry| {
         matches!(entry.kind, WmKind::Receipt { .. })
             && (entry.disk_change == super::disk_change::DiskChange::Changed
-                || entry.acts.iter().any(super::observation::Observation::mutated_workspace))
+                || entry
+                    .acts
+                    .iter()
+                    .any(super::observation::Observation::mutated_workspace))
     })
 }
 
@@ -262,7 +271,9 @@ mod tests {
         transport_error.output.result.is_error = Some(true);
         entries.push(receipt(vec![transport_error]));
         let mut refused = act("code/edit", Some("current.rs"));
-        refused.status = ActStatus::Errored { message: "not executed".into() };
+        refused.status = ActStatus::Errored {
+            message: "not executed".into(),
+        };
         entries.push(receipt(vec![refused]));
         assert!(!mutated_workspace(&entries, ConcernPhase::Ongoing));
         assert!(!wrote_without_observation(&entries));
@@ -271,7 +282,10 @@ mod tests {
         let mut failed_read = act("code/read", Some("current.rs"));
         failed_read.output.result.is_error = Some(true);
         entries.push(receipt(vec![failed_read]));
-        assert!(wrote_without_observation(&entries), "failed read does not observe the edit");
+        assert!(
+            wrote_without_observation(&entries),
+            "failed read does not observe the edit"
+        );
         assert!(mutated_workspace(&entries, ConcernPhase::Ongoing));
         entries.push(settle());
         assert!(mutated_workspace(&entries, ConcernPhase::JustSettled));
@@ -282,12 +296,31 @@ mod tests {
     #[test]
     fn measured_shell_change_survives_receipt_checkpoint_and_settlement() {
         use super::super::disk_change::{checkout_fingerprint, DiskChange};
-        use crate::cognition::working_memory::WorkingMemory;
         use crate::ai::types::ResultCustody;
+        use crate::cognition::working_memory::WorkingMemory;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        for args in [vec!["init", "-q"], vec!["-c", "user.name=test", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "base"]] {
-            assert!(std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap().status.success());
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "base",
+            ],
+        ] {
+            assert!(std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success());
         }
         let before = checkout_fingerprint(root);
         assert!(before.is_some());
@@ -296,19 +329,43 @@ mod tests {
         let disk = DiskChange::between(before, checkout_fingerprint(root));
         assert_eq!(disk, DiskChange::Changed);
         let wm = WorkingMemory::new(32);
-        wm.record_receipt_measured(&[act("code/shell", None)], "shell completed", None, ResultCustody::Unsaved, disk);
-        assert!(mutated_workspace(&wm.recent_entries(), ConcernPhase::Ongoing));
+        wm.record_receipt_measured(
+            &[act("code/shell", None)],
+            "shell completed",
+            None,
+            ResultCustody::Unsaved,
+            disk,
+        );
+        assert!(mutated_workspace(
+            &wm.recent_entries(),
+            ConcernPhase::Ongoing
+        ));
         let snap = serde_json::to_value(wm.snapshot()).unwrap();
         let restored = WorkingMemory::new(32);
         restored.restore(serde_json::from_value(snap).unwrap());
-        assert!(mutated_workspace(&restored.recent_entries(), ConcernPhase::Ongoing));
+        assert!(mutated_workspace(
+            &restored.recent_entries(),
+            ConcernPhase::Ongoing
+        ));
         restored.record_settlement("done", None);
-        assert!(mutated_workspace(&restored.recent_entries(), ConcernPhase::JustSettled));
-        restored.record_receipt_typed(&[act("code/read", None)], "read completed", None, ResultCustody::Unsaved);
-        assert!(!mutated_workspace(&restored.recent_entries(), ConcernPhase::Ongoing));
+        assert!(mutated_workspace(
+            &restored.recent_entries(),
+            ConcernPhase::JustSettled
+        ));
+        restored.record_receipt_typed(
+            &[act("code/read", None)],
+            "read completed",
+            None,
+            ResultCustody::Unsaved,
+        );
+        assert!(!mutated_workspace(
+            &restored.recent_entries(),
+            ConcernPhase::Ongoing
+        ));
         let legacy: WmEntry = serde_json::from_value(serde_json::json!({
             "kind": {"Receipt": {"n": 1}}, "text": "legacy", "acts": []
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(legacy.disk_change, DiskChange::Unknown);
     }
 

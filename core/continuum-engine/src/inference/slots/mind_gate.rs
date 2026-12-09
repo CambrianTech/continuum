@@ -25,7 +25,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::PageKey;
 
-static GATES: LazyLock<Mutex<HashMap<PageKey, Weak<Semaphore>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static GATES: LazyLock<Mutex<HashMap<PageKey, Weak<Semaphore>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The right to run one act of a mind. Dropping it lets the next queued act of that mind run.
 pub(crate) struct MindTurn {
@@ -33,10 +34,13 @@ pub(crate) struct MindTurn {
     _custody: tokio::sync::OwnedRwLockReadGuard<()>,
 }
 
-static CUSTODY: LazyLock<Mutex<HashMap<uuid::Uuid, Weak<tokio::sync::RwLock<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static CUSTODY: LazyLock<Mutex<HashMap<uuid::Uuid, Weak<tokio::sync::RwLock<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 fn custody(persona: uuid::Uuid) -> Arc<tokio::sync::RwLock<()>> {
     let mut owners = CUSTODY.lock();
-    if let Some(owner) = owners.get(&persona).and_then(Weak::upgrade) { return owner; }
+    if let Some(owner) = owners.get(&persona).and_then(Weak::upgrade) {
+        return owner;
+    }
     owners.retain(|_, owner| owner.strong_count() > 0);
     let owner = Arc::new(tokio::sync::RwLock::new(()));
     owners.insert(persona, Arc::downgrade(&owner));
@@ -59,14 +63,22 @@ impl MindTurn {
     /// Wait for `key`'s running act (and every act queued before this one) to finish.
     /// A transferring grant parks on the existing grant watch, holding no physical custody.
     pub(crate) async fn begin(key: PageKey) -> Result<MindTurn, String> {
-        Self::begin_waiting(key, crate::capacity::mind_window::grants_waiter,
-            || crate::capacity::window_grant::is_grant_retiring(key.persona())).await
+        Self::begin_waiting(key, crate::capacity::mind_window::grants_waiter, || {
+            crate::capacity::window_grant::is_grant_retiring(key.persona())
+        })
+        .await
     }
 
-    async fn begin_waiting<S, W, B>(key: PageKey, subscribe: S, blocked: B) -> Result<MindTurn, String>
+    async fn begin_waiting<S, W, B>(
+        key: PageKey,
+        subscribe: S,
+        blocked: B,
+    ) -> Result<MindTurn, String>
     where
         S: Fn() -> Result<W, crate::capacity::mind_window::GrantsUnavailable>,
-        W: std::future::Future<Output = Result<(), crate::capacity::mind_window::GrantsUnavailable>>,
+        W: std::future::Future<
+            Output = Result<(), crate::capacity::mind_window::GrantsUnavailable>,
+        >,
         B: Fn() -> bool,
     {
         let started = std::time::Instant::now();
@@ -75,18 +87,26 @@ impl MindTurn {
             let next = subscribe();
             if !blocked() {
                 let read = custody(key.persona()).read_owned().await;
-                let permit = gate(key).acquire_owned().await.map_err(|_| format!("the act gate of {key} was closed"))?;
+                let permit = gate(key)
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| format!("the act gate of {key} was closed"))?;
                 if !blocked() {
                     // timed: her act gate (one act per mind, page custody) told apart from the
                     // admission waits after it on the same act (Codex, BigMama R21)
                     continuum_base::probe!(class = "inference.mind_gate.waited", page = %key, ms = started.elapsed().as_millis() as u64,
                         "her act took her mind gate");
-                    return Ok(MindTurn { _permit: permit, _custody: read });
+                    return Ok(MindTurn {
+                        _permit: permit,
+                        _custody: read,
+                    });
                 }
                 drop(permit);
                 drop(read);
             }
-            next.map_err(|e| e.to_string())?.await.map_err(|e| e.to_string())?;
+            next.map_err(|e| e.to_string())?
+                .await
+                .map_err(|e| e.to_string())?;
         }
     }
 
@@ -99,8 +119,13 @@ impl MindTurn {
     /// warm-ahead: a mind mid-act already has her KV in a slot).
     pub(crate) fn try_begin(key: PageKey) -> Option<MindTurn> {
         let read = custody(key.persona()).try_read_owned().ok()?;
-        if crate::capacity::window_grant::is_grant_retiring(key.persona()) { return None; }
-        gate(key).try_acquire_owned().ok().map(|permit| MindTurn { _permit: permit, _custody: read })
+        if crate::capacity::window_grant::is_grant_retiring(key.persona()) {
+            return None;
+        }
+        gate(key).try_acquire_owned().ok().map(|permit| MindTurn {
+            _permit: permit,
+            _custody: read,
+        })
     }
 }
 
@@ -114,20 +139,47 @@ mod tests {
         let key = PageKey::mind(persona).expect("mind");
         let blocked = AtomicBool::new(true);
         let (tx, rx) = tokio::sync::watch::channel(0u8);
-        let begin = MindTurn::begin_waiting(key, || {
-            let mut rx = rx.clone();
-            rx.borrow_and_update();
-            Ok(async move { rx.changed().await.map_err(|_| crate::capacity::mind_window::GrantsUnavailable) })
-        }, || blocked.load(Ordering::SeqCst));
+        let begin = MindTurn::begin_waiting(
+            key,
+            || {
+                let mut rx = rx.clone();
+                rx.borrow_and_update();
+                Ok(async move {
+                    rx.changed()
+                        .await
+                        .map_err(|_| crate::capacity::mind_window::GrantsUnavailable)
+                })
+            },
+            || blocked.load(Ordering::SeqCst),
+        );
         tokio::pin!(begin);
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(10), &mut begin).await.is_err());
-        let physical = tokio::time::timeout(std::time::Duration::from_secs(1), MindTurn::reclaim(persona)).await.expect("waiting turn holds no read custody");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(10), &mut begin)
+                .await
+                .is_err()
+        );
+        let physical = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            MindTurn::reclaim(persona),
+        )
+        .await
+        .expect("waiting turn holds no read custody");
         drop(physical);
         tx.send(1).expect("publication");
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(10), &mut begin).await.is_err(), "still blocked after unrelated publication");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(10), &mut begin)
+                .await
+                .is_err(),
+            "still blocked after unrelated publication"
+        );
         blocked.store(false, Ordering::SeqCst);
         tx.send(2).expect("grant returned");
-        assert!(tokio::time::timeout(std::time::Duration::from_secs(1), begin).await.expect("wake").is_ok());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), begin)
+                .await
+                .expect("wake")
+                .is_ok()
+        );
     }
     #[tokio::test]
     async fn reclaim_drains_forks_and_bars_new_page_users_without_stopping_other_minds() {
@@ -136,11 +188,20 @@ mod tests {
         let active = MindTurn::begin(fork).await.expect("active fork");
         let reclaim = MindTurn::reclaim(persona);
         tokio::pin!(reclaim);
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(10), &mut reclaim).await.is_err());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(10), &mut reclaim)
+                .await
+                .is_err()
+        );
         let other = PageKey::mind(uuid::Uuid::new_v4()).expect("other mind");
-        assert!(MindTurn::try_begin(other).is_some(), "unrelated residents keep running");
+        assert!(
+            MindTurn::try_begin(other).is_some(),
+            "unrelated residents keep running"
+        );
         drop(active);
-        let reclaimed = tokio::time::timeout(std::time::Duration::from_secs(1), reclaim).await.expect("writer progresses");
+        let reclaimed = tokio::time::timeout(std::time::Duration::from_secs(1), reclaim)
+            .await
+            .expect("writer progresses");
         assert!(MindTurn::try_begin(fork).is_none());
         assert!(MindTurn::try_begin(PageKey::mind(persona).expect("mind")).is_none());
         drop(reclaimed);
@@ -158,5 +219,7 @@ pub struct ActForTest {
 #[cfg(any(test, feature = "test-fixtures"))]
 pub async fn begin_act_for_test(persona: uuid::Uuid) -> ActForTest {
     let key = PageKey::mind(persona).expect("test: a mind"); // test fixture: a fresh persona id is never nil
-    ActForTest { _act: MindTurn::begin(key).await.expect("test: her act begins") } // test fixture
+    ActForTest {
+        _act: MindTurn::begin(key).await.expect("test: her act begins"),
+    } // test fixture
 }

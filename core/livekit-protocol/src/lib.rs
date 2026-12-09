@@ -12,7 +12,10 @@
 //!
 //! This crate has ZERO heavy dependencies (no ort, no livekit, no webrtc-sys).
 //! Both sides depend on it for shared types only.
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 use serde::{Deserialize, Serialize};
 
@@ -199,10 +202,7 @@ pub enum BridgeEvent {
     },
 
     /// Human participant disconnected from the LiveKit room.
-    ParticipantLeft {
-        call_id: String,
-        identity: String,
-    },
+    ParticipantLeft { call_id: String, identity: String },
 
     /// Agent successfully connected to room.
     AgentConnected {
@@ -219,15 +219,10 @@ pub enum BridgeEvent {
     },
 
     /// STT listener ready for a call.
-    ListenerReady {
-        call_id: String,
-    },
+    ListenerReady { call_id: String },
 
     /// LiveKit room closed/disconnected.
-    RoomDisconnected {
-        call_id: String,
-        reason: String,
-    },
+    RoomDisconnected { call_id: String, reason: String },
 
     /// Ambient audio source created.
     AmbientCreated {
@@ -245,14 +240,10 @@ pub enum BridgeEvent {
     },
 
     /// Room snapshot response.
-    RoomSnapshot {
-        json: String,
-    },
+    RoomSnapshot { json: String },
 
     /// Participant snapshot response.
-    ParticipantSnapshot {
-        json: String,
-    },
+    ParticipantSnapshot { json: String },
 }
 
 // =============================================================================

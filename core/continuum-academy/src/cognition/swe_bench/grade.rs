@@ -190,7 +190,8 @@ pub async fn grade(instance: &SweInstance, model_patch: Option<&str>) -> SweVerd
                     " The pristine run produced NO output at all — the harness never \
                      executed (a missing interpreter, a refused invocation, a run that \
                      died before writing a byte), which is a different fault from a suite \
-                     that ran and failed.".to_string()
+                     that ran and failed."
+                        .to_string()
                 } else {
                     format!("\n\nPRISTINE RUN OUTPUT (tail):\n{tail}")
                 }
@@ -218,23 +219,21 @@ pub async fn grade(instance: &SweInstance, model_patch: Option<&str>) -> SweVerd
     // tail of unrelated warnings, twice (2026-09-12, astral-sh__ruff-15309: `.args` for
     // `.arguments.args`; the holder re-read her diff for a regression that did not exist).
     // The compiler's own first error leads; the regression story is not told about a build.
-    verdict.failure_excerpt = match build_failure_excerpt(&p2p_report)
-        .or_else(|| build_failure_excerpt(&f2p_report))
-    {
-        Some(compile) => Some(format!(
-            "DOES NOT COMPILE — the test build failed, so no test ran; nothing here is a \
+    verdict.failure_excerpt =
+        match build_failure_excerpt(&p2p_report).or_else(|| build_failure_excerpt(&f2p_report)) {
+            Some(compile) => Some(format!(
+                "DOES NOT COMPILE — the test build failed, so no test ran; nothing here is a \
              regression or a wrong answer yet. Fix the build first. Compiler:\n{compile}"
-        )),
-        None => compose_failure_excerpt(
-            &p2p_broken,
-            &p2p_report,
-            verdict.f2p_passed < verdict.f2p_total,
-            &f2p_report,
-        ),
-    };
-    verdict.resolved = verdict.f2p_passed == verdict.f2p_total
-        && p2p_broken.is_empty()
-        && verdict.f2p_total > 0;
+            )),
+            None => compose_failure_excerpt(
+                &p2p_broken,
+                &p2p_report,
+                verdict.f2p_passed < verdict.f2p_total,
+                &f2p_report,
+            ),
+        };
+    verdict.resolved =
+        verdict.f2p_passed == verdict.f2p_total && p2p_broken.is_empty() && verdict.f2p_total > 0;
     verdict
 }
 

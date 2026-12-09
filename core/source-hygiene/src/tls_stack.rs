@@ -16,13 +16,26 @@
 //! (Cormac on #5513, reproduced offline with a crate missing).
 
 /// The OpenSSL family: none of these may be reached by the default build on any target.
-pub const FORBIDDEN: &[&str] = &["openssl", "openssl-sys", "native-tls", "hyper-tls", "tokio-native-tls"];
+pub const FORBIDDEN: &[&str] = &[
+    "openssl",
+    "openssl-sys",
+    "native-tls",
+    "hyper-tls",
+    "tokio-native-tls",
+];
 
 /// Which forbidden crates appear in `tree`: `cargo tree --prefix none -f {p}` output, one package
 /// per line as `name vX.Y.Z[ (path)]`.
 pub fn reached(tree: &str) -> Vec<&'static str> {
-    let packages: std::collections::BTreeSet<&str> = tree.lines().filter_map(|line| line.split_whitespace().next()).collect();
-    FORBIDDEN.iter().copied().filter(|name| packages.contains(name)).collect()
+    let packages: std::collections::BTreeSet<&str> = tree
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    FORBIDDEN
+        .iter()
+        .copied()
+        .filter(|name| packages.contains(name))
+        .collect()
 }
 
 #[cfg(test)]
@@ -43,7 +56,19 @@ mod tests {
     fn the_default_build_reaches_no_openssl() {
         let root = crate::repo_root().expect("the workspace root is above this crate");
         let out = std::process::Command::new(env!("CARGO"))
-            .args(["tree", "--workspace", "--target", "all", "-e", "normal,build", "--locked", "--prefix", "none", "-f", "{p}"])
+            .args([
+                "tree",
+                "--workspace",
+                "--target",
+                "all",
+                "-e",
+                "normal,build",
+                "--locked",
+                "--prefix",
+                "none",
+                "-f",
+                "{p}",
+            ])
             .current_dir(&root)
             .output()
             .expect("cargo runs");
@@ -51,7 +76,11 @@ mod tests {
         // graph spans every target, and a runner's cache holds only its own platform's crates
         // (CI 2026-10-31: `cxxbridge-cmd` missing offline), so cargo may fetch what the lock
         // names but never change it.
-        assert!(out.status.success(), "cargo tree failed, so the graph is unknown: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "cargo tree failed, so the graph is unknown: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let found = reached(&String::from_utf8_lossy(&out.stdout));
         assert!(
             found.is_empty(),

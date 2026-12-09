@@ -10,15 +10,25 @@ pub(super) struct ConvergenceAttempt<'a, C: LlamaServerControl + ?Sized> {
 
 impl<'a, C: LlamaServerControl + ?Sized> ConvergenceAttempt<'a, C> {
     pub(super) fn new(ctrl: &'a C, pair: Option<String>) -> Self {
-        Self { ctrl, before: ctrl.last_launch_generation(), pair }
+        Self {
+            ctrl,
+            before: ctrl.last_launch_generation(),
+            pair,
+        }
     }
 }
 
 impl<C: LlamaServerControl + ?Sized> Drop for ConvergenceAttempt<'_, C> {
     fn drop(&mut self) {
         let Some(pair) = self.pair.take() else { return };
-        let Some(after) = self.ctrl.last_launch_generation() else { return };
-        if !self.before.as_ref().is_some_and(|before| before.same_engine(&after)) {
+        let Some(after) = self.ctrl.last_launch_generation() else {
+            return;
+        };
+        if !self
+            .before
+            .as_ref()
+            .is_some_and(|before| before.same_engine(&after))
+        {
             *ENGINE_CONVERGE_TRIED.lock() = Some(pair);
         }
     }

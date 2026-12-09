@@ -171,12 +171,18 @@ mod tests {
             "roomId": uuid::Uuid::new_v4(), "beforeMessageId": anchor, "limit": 50,
         }))
         .expect("the web's chat/history params parse");
-        assert_eq!(p.page().ok(), Some(crate::persona::durable_history::RoomPage::Before(anchor)));
+        assert_eq!(
+            p.page().ok(),
+            Some(crate::persona::durable_history::RoomPage::Before(anchor))
+        );
         let down: ChatHistoryParams = serde_json::from_value(serde_json::json!({
             "roomId": uuid::Uuid::new_v4(), "afterMessageId": anchor,
         }))
         .expect("the page-down params parse");
-        assert_eq!(down.page().ok(), Some(crate::persona::durable_history::RoomPage::After(anchor)));
+        assert_eq!(
+            down.page().ok(),
+            Some(crate::persona::durable_history::RoomPage::After(anchor))
+        );
     }
 
     // what this catches: both cursors at once silently picking one direction. The

@@ -60,7 +60,9 @@ impl AircEventTransport for StoreAircEventTransport {
 mod tests {
     use super::*;
     use crate::airc::InMemoryAircRealtimeStore;
-    use crate::routing::airc_realtime::{AircRealtimeEnvelope, AircRealtimePayload, AircRealtimePayloadRef, AircRealtimeSchema};
+    use crate::routing::airc_realtime::{
+        AircRealtimeEnvelope, AircRealtimePayload, AircRealtimePayloadRef, AircRealtimeSchema,
+    };
     use serde_json::json;
     use uuid::Uuid;
 

@@ -22,18 +22,35 @@ impl HandoffAdmission {
         if !running_core_pids().into_iter().any(pid_alive) {
             return AdmissionClose::NoServing;
         }
-        let listed = match running_core_call("commands/list", serde_json::json!({ "filter": CLOSE }), "handoff admission close").await {
+        let listed = match running_core_call(
+            "commands/list",
+            serde_json::json!({ "filter": CLOSE }),
+            "handoff admission close",
+        )
+        .await
+        {
             Ok(listed) => listed,
             Err(why) => return AdmissionClose::Failed(why),
         };
         // only a well-formed listing that lacks the command is an older core (Codex on #5553)
         let Some(commands) = listed.get("commands").and_then(Value::as_array) else {
-            return AdmissionClose::Failed(format!("commands/list answered without a commands array: {listed}"));
+            return AdmissionClose::Failed(format!(
+                "commands/list answered without a commands array: {listed}"
+            ));
         };
-        if !commands.iter().any(|c| c.get("name").and_then(Value::as_str) == Some(CLOSE)) {
+        if !commands
+            .iter()
+            .any(|c| c.get("name").and_then(Value::as_str) == Some(CLOSE))
+        {
             return AdmissionClose::NotSupported;
         }
-        let reply = match running_core_call(CLOSE, serde_json::json!({ "ownerPid": std::process::id() }), "handoff admission close").await {
+        let reply = match running_core_call(
+            CLOSE,
+            serde_json::json!({ "ownerPid": std::process::id() }),
+            "handoff admission close",
+        )
+        .await
+        {
             Ok(reply) => reply,
             Err(why) => return AdmissionClose::Failed(why),
         };
@@ -45,12 +62,17 @@ impl HandoffAdmission {
                     }
                     AdmissionClose::Closed
                 }
-                None => AdmissionClose::Failed(format!("{CLOSE} answered closed with no token: {reply}")),
+                None => AdmissionClose::Failed(format!(
+                    "{CLOSE} answered closed with no token: {reply}"
+                )),
             },
             Some("busy") => AdmissionClose::Busy,
             Some("taken") => AdmissionClose::Failed(format!(
                 "another handoff (process {}) holds training admission closed",
-                reply.get("ownerPid").and_then(Value::as_u64).map_or_else(|| "unknown".to_string(), |pid| pid.to_string())
+                reply
+                    .get("ownerPid")
+                    .and_then(Value::as_u64)
+                    .map_or_else(|| "unknown".to_string(), |pid| pid.to_string())
             )),
             Some("no_serving") => AdmissionClose::NoServing,
             _ => AdmissionClose::Failed(format!("{CLOSE} answered something unknown: {reply}")),

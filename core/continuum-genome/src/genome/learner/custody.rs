@@ -15,7 +15,9 @@
 //! Custody is one per process ([`Custody::global`]), so it outlives any task that drives it.
 
 use crate::inference::engine_residency::Liveness;
-use crate::inference::llama_server::{LearningEngine, LedgerAnswer, LedgerEngine, ResidencyId, ResidencyRefusal};
+use crate::inference::llama_server::{
+    LearningEngine, LedgerAnswer, LedgerEngine, ResidencyId, ResidencyRefusal,
+};
 use crate::resources::LeaseGuard;
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -53,15 +55,36 @@ impl Custody {
 
     /// Take `leases` into custody for `residency`, registered with `engine` as incarnation
     /// `admitted`; the caller keeps only the claim.
-    pub(super) fn hold(self: &Arc<Self>, engine: &LearningEngine, admitted: &LedgerEngine, residency: ResidencyId, leases: Vec<LeaseGuard>) -> Claim {
-        self.entries.lock().insert(residency, Entry { engine: engine.clone(), admitted: admitted.clone(), _leases: leases, orphaned: false });
-        Claim { custody: Arc::clone(self), residency, released: false }
+    pub(super) fn hold(
+        self: &Arc<Self>,
+        engine: &LearningEngine,
+        admitted: &LedgerEngine,
+        residency: ResidencyId,
+        leases: Vec<LeaseGuard>,
+    ) -> Claim {
+        self.entries.lock().insert(
+            residency,
+            Entry {
+                engine: engine.clone(),
+                admitted: admitted.clone(),
+                _leases: leases,
+                orphaned: false,
+            },
+        );
+        Claim {
+            custody: Arc::clone(self),
+            residency,
+            released: false,
+        }
     }
 
     /// How many residencies are held, and how many of them nobody claims.
     pub fn held(&self) -> (usize, usize) {
         let entries = self.entries.lock();
-        (entries.len(), entries.values().filter(|entry| entry.orphaned).count())
+        (
+            entries.len(),
+            entries.values().filter(|entry| entry.orphaned).count(),
+        )
     }
 
     /// Settle every orphaned residency: unload whatever adapter the engine bound inside it, then
@@ -88,7 +111,10 @@ impl Custody {
     }
 
     fn entry(&self, residency: &ResidencyId) -> Option<(LearningEngine, LedgerEngine)> {
-        self.entries.lock().get(residency).map(|entry| (entry.engine.clone(), entry.admitted.clone()))
+        self.entries
+            .lock()
+            .get(residency)
+            .map(|entry| (entry.engine.clone(), entry.admitted.clone()))
     }
 }
 
@@ -96,7 +122,11 @@ impl Custody {
 /// ledger shows bound inside it, then release it. `Ok` only on proof the engine holds nothing there:
 /// a release (or an unknown residency) confirmed by the admitted incarnation, or that incarnation's
 /// process verifiably dead. An answer from any other incarnation at the address proves nothing.
-async fn settle(engine: &LearningEngine, admitted: &LedgerEngine, residency: &ResidencyId) -> Result<(), String> {
+async fn settle(
+    engine: &LearningEngine,
+    admitted: &LedgerEngine,
+    residency: &ResidencyId,
+) -> Result<(), String> {
     let unproven = |why: String| match engine.process().liveness() {
         Liveness::Dead => Ok(()), // the process that held the memory is gone, and the memory with it
         Liveness::Alive | Liveness::Unknown => Err(why),
@@ -104,7 +134,9 @@ async fn settle(engine: &LearningEngine, admitted: &LedgerEngine, residency: &Re
     let id = residency.to_string();
     let ledger = match engine.learn_ledger().await {
         Ok(LedgerAnswer::Ledger(ledger)) => ledger,
-        Ok(LedgerAnswer::NoLedger) => return unproven("the engine at that address has no learning ledger".into()),
+        Ok(LedgerAnswer::NoLedger) => {
+            return unproven("the engine at that address has no learning ledger".into())
+        }
         Err(error) => return unproven(format!("the ledger did not answer: {error}")),
     };
     if &ledger.engine != admitted {
@@ -112,19 +144,35 @@ async fn settle(engine: &LearningEngine, admitted: &LedgerEngine, residency: &Re
     }
     // the unload and the release name the admitted incarnation: a relaunch between the read and
     // either mutation refuses stale_engine and changes nothing (the engine checks before any lookup)
-    if let Some(lora) = ledger.residencies.iter().find(|held| held.id == id).map(|held| held.lora_id).filter(|lora| *lora >= 0) {
-        engine.unseat(admitted, lora).await.map_err(|error| format!("unload of adapter {lora} refused: {error}"))?;
+    if let Some(lora) = ledger
+        .residencies
+        .iter()
+        .find(|held| held.id == id)
+        .map(|held| held.lora_id)
+        .filter(|lora| *lora >= 0)
+    {
+        engine
+            .unseat(admitted, lora)
+            .await
+            .map_err(|error| format!("unload of adapter {lora} refused: {error}"))?;
     }
     match engine.release_residency(admitted, &id).await {
         Ok(LedgerAnswer::Ledger(released)) if &released.ledger.engine != admitted => {
-            unproven(format!("the release was answered by another incarnation ({:?})", released.ledger.engine))
+            unproven(format!(
+                "the release was answered by another incarnation ({:?})",
+                released.ledger.engine
+            ))
         }
         Ok(LedgerAnswer::Ledger(released)) => match released.refused {
             None | Some(ResidencyRefusal::UnknownResidency) => Ok(()),
-            Some(ResidencyRefusal::StaleEngine) => unproven("the release reached another incarnation, which changed nothing".into()),
+            Some(ResidencyRefusal::StaleEngine) => {
+                unproven("the release reached another incarnation, which changed nothing".into())
+            }
             Some(why) => Err(format!("residency {residency} release refused: {why:?}")),
         },
-        Ok(LedgerAnswer::NoLedger) => unproven("the engine at that address lost its learning ledger".into()),
+        Ok(LedgerAnswer::NoLedger) => {
+            unproven("the engine at that address lost its learning ledger".into())
+        }
         Err(error) => unproven(format!("residency {residency} release failed: {error}")),
     }
 }

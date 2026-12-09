@@ -68,9 +68,9 @@ use async_trait::async_trait;
 use parking_lot::Mutex;
 use tokio::sync::watch;
 
-use crate::inference::planning::MIN_SERVE_CTX;
 use crate::inference::lane_registry::LaneRecord;
 use crate::inference::llama_server::ServingSnapshot;
+use crate::inference::planning::MIN_SERVE_CTX;
 use crate::modules::serving_tier_down::{TierDownContext, TierDownPolicy};
 
 /// Size a lane inherited from a previous generation of this core — **a past form of
@@ -151,7 +151,10 @@ enum DeviceCreditState {
     #[default]
     NotDiscrete,
     /// A discrete-GPU lane: `bytes` is what the engine at `pid` reported, `None` unread.
-    Discrete { pid: Option<u32>, bytes: Option<u64> },
+    Discrete {
+        pid: Option<u32>,
+        bytes: Option<u64>,
+    },
 }
 
 /// How serving's credit is to be read for the live lane.
@@ -178,11 +181,15 @@ impl EngineDeviceCredit {
 
     /// The lane is no longer on a discrete GPU (it moved to the CPU): the host read applies.
     pub fn record_not_discrete(&self) {
-        *self.state.lock().unwrap_or_else(|p| p.into_inner()) = DeviceCreditState::NotDiscrete; // poisoned lock = a reading is still a reading; the next tick overwrites it
+        *self.state.lock().unwrap_or_else(|p| p.into_inner()) = DeviceCreditState::NotDiscrete;
+        // poisoned lock = a reading is still a reading; the next tick overwrites it
     }
 
     fn answer(&self, live_pid: Option<u32>) -> DeviceAnswer {
-        device_answer(*self.state.lock().unwrap_or_else(|p| p.into_inner()), live_pid) // poisoned lock = read the last reading, the next tick overwrites it
+        device_answer(
+            *self.state.lock().unwrap_or_else(|p| p.into_inner()),
+            live_pid,
+        ) // poisoned lock = read the last reading, the next tick overwrites it
     }
 }
 
@@ -191,10 +198,12 @@ impl EngineDeviceCredit {
 fn device_answer(state: DeviceCreditState, live_pid: Option<u32>) -> DeviceAnswer {
     match state {
         DeviceCreditState::NotDiscrete => DeviceAnswer::NotDiscrete,
-        DeviceCreditState::Discrete { pid, bytes } => DeviceAnswer::Discrete(match (pid, live_pid) {
-            (Some(read), Some(live)) if read == live => bytes.filter(|b| *b > 0),
-            _ => None,
-        }),
+        DeviceCreditState::Discrete { pid, bytes } => {
+            DeviceAnswer::Discrete(match (pid, live_pid) {
+                (Some(read), Some(live)) if read == live => bytes.filter(|b| *b > 0),
+                _ => None,
+            })
+        }
     }
 }
 
@@ -352,9 +361,14 @@ impl ServingConsumer {
     fn active_ready(&self) -> Option<(String, u32, u32, u32)> {
         let snap = self.serving.borrow();
         if snap.ready {
-            snap.active_model
-                .clone()
-                .map(|id| (id, snap.served_context_window, snap.lanes, snap.host_prompt_cache_mib))
+            snap.active_model.clone().map(|id| {
+                (
+                    id,
+                    snap.served_context_window,
+                    snap.lanes,
+                    snap.host_prompt_cache_mib,
+                )
+            })
         } else {
             None
         }
@@ -363,7 +377,10 @@ impl ServingConsumer {
     /// Add `id` to the suppress set (COW insert), so the daemon's reconcile
     /// unloads it. Idempotent — re-suppressing an already-suppressed id is a
     /// no-op the daemon ignores.
-    fn suppress_model(&self, id: &str) -> Result<(), super::serving_daemon::IntentRevisionExhausted> {
+    fn suppress_model(
+        &self,
+        id: &str,
+    ) -> Result<(), super::serving_daemon::IntentRevisionExhausted> {
         self.intent.set_suppressed(id, true, false).map(|_| ())
     }
 
@@ -385,7 +402,8 @@ impl ServingConsumer {
 /// unreadable, file gone) leave the anonymous half alone, said once.
 fn live_lane_resident(pid: u32) -> Option<u64> {
     use crate::inference::lane_footprint::{anon_footprint_of, model_file_bytes_of};
-    static WEIGHTS_UNREADABLE_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static WEIGHTS_UNREADABLE_SAID: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
     let anon = anon_footprint_of(pid)?;
     match model_file_bytes_of(pid) {
         Some(weights) => Some(anon.saturating_add(weights)),
@@ -518,7 +536,8 @@ impl ResourceConsumer for ServingConsumer {
         // an unchanged shape on the M5, 14:46:51Z.
         let consumed = self.decayed_at_verified_ms.load(Ordering::Relaxed);
         if verified > consumed && planned.is_some() && active.is_some() {
-            self.decayed_at_verified_ms.store(verified, Ordering::Relaxed);
+            self.decayed_at_verified_ms
+                .store(verified, Ordering::Relaxed);
             self.held_high_water.store(planned_bytes, Ordering::Relaxed);
         } else if planned_bytes > self.held_high_water.load(Ordering::Relaxed) {
             self.held_high_water.store(planned_bytes, Ordering::Relaxed);
@@ -541,8 +560,9 @@ impl ResourceConsumer for ServingConsumer {
         let detail = match &planned {
             Some((b, d)) if *b >= held => d.clone(),
             Some((_, d)) => format!("{d} — reporting prior residency, not yet confirmed released"),
-            None => "prior residency held while no lane is ready (loading or relaunching)"
-                .to_string(),
+            None => {
+                "prior residency held while no lane is ready (loading or relaunching)".to_string()
+            }
         };
         vec![ConsumerFootprint {
             kind: self.pool_kind,

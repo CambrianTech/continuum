@@ -14,7 +14,9 @@ use serde_json::value::RawValue;
 /// type and why). The value is read as its exact source text first (`RawValue`), never as a
 /// `serde_json::Value`: a view's element ids are u128, which a `Value` cannot hold ("number out of
 /// range"), so a `Value` intermediate would refuse every valid view (Codex on #5659, executed test).
-pub(crate) fn or_none<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<Option<T>, D::Error> {
+pub(crate) fn or_none<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
     let Some(raw) = Option::<Box<RawValue>>::deserialize(deserializer)? else {
         return Ok(None);
     };

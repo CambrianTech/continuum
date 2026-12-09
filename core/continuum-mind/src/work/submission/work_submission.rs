@@ -5,7 +5,8 @@ impl ActionCommand for WorkSubmission {
     const NAME: &'static str = "work/submission";
     // In hand when her held card puts it there (a review card, or her card once it carries a
     // submission: `work_preconditions::in_hand`), one `commands/help` away otherwise.
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::OnDemand;
     const NATIVE: bool = true;
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str = "Read submission_id. Task: work/get. Publish: work/submit.";
@@ -14,8 +15,15 @@ impl ActionCommand for WorkSubmission {
 
     async fn run(&self, ctx: &Ctx, p: WorkSubmissionParams) -> Result<Self::Output, CommandError> {
         let runtime = persona_runtime(&self.registry, ctx, "work/submission")?;
-        let evidence_request = EvidenceRequest::from_params(p.evidence_rows, p.evidence_offset, p.evidence_limit);
-        let room = room_of_card(runtime.airc(), p.room.as_deref(), &p.card_id, "work/submission").await?;
+        let evidence_request =
+            EvidenceRequest::from_params(p.evidence_rows, p.evidence_offset, p.evidence_limit);
+        let room = room_of_card(
+            runtime.airc(),
+            p.room.as_deref(),
+            &p.card_id,
+            "work/submission",
+        )
+        .await?;
         let board = runtime
             .airc()
             .work_board_in(&room)
@@ -27,7 +35,11 @@ impl ActionCommand for WorkSubmission {
         let snapshot = board.snapshot();
         let card_uuid = resolve_shown(
             &p.card_id,
-            &snapshot.cards.iter().map(|c| c.card_id.as_uuid()).collect::<Vec<_>>(),
+            &snapshot
+                .cards
+                .iter()
+                .map(|c| c.card_id.as_uuid())
+                .collect::<Vec<_>>(),
             "card",
         )?;
         let card = board.card(WorkCardId::from_uuid(card_uuid)).ok_or_else(|| {
@@ -44,9 +56,25 @@ impl ActionCommand for WorkSubmission {
         let (submitted, card) = match p.submission_id.read(&board, card) {
             Ok(SubmissionRead::Found { submission, on }) => (submission, on),
             Ok(SubmissionRead::NoneYet { on }) => {
-                return Err(submission_refused(SubmissionRefusal::NoneYet { card: on.card_id }, &p.submission_id, card.card_id, on, actor, now_ms))
+                return Err(submission_refused(
+                    SubmissionRefusal::NoneYet { card: on.card_id },
+                    &p.submission_id,
+                    card.card_id,
+                    on,
+                    actor,
+                    now_ms,
+                ))
             }
-            Err(unread) => return Err(submission_refused(SubmissionRefusal::Unread(unread), &p.submission_id, card.card_id, card, actor, now_ms)),
+            Err(unread) => {
+                return Err(submission_refused(
+                    SubmissionRefusal::Unread(unread),
+                    &p.submission_id,
+                    card.card_id,
+                    card,
+                    actor,
+                    now_ms,
+                ))
+            }
         };
         let submission_uuid = submitted.submission_id.as_uuid();
         let card_uuid = card.card_id.as_uuid();
@@ -92,7 +120,8 @@ impl ActionCommand for WorkSubmission {
             .filter(|r| r.card_id == submitted.card_id)
             .map(WorkReviewResult::from)
             .collect();
-        let (patch, patch_error) = match crate::media::artifact::read_text_blob(&submitted.artifact) {
+        let (patch, patch_error) = match crate::media::artifact::read_text_blob(&submitted.artifact)
+        {
             Ok(text) => (Some(text), None),
             Err(why) => (None, Some(why)),
         };
@@ -110,7 +139,14 @@ impl ActionCommand for WorkSubmission {
                 artifact: (&submitted.artifact).into(),
                 submitted_at_ms: submitted.submitted_at_ms,
                 bound_staged_revision_id: credit.as_ref().and_then(|c| c.staged_revision_id),
-                next: next_after_submission(Some(submission_uuid), state, crate::recipe::benchmark_catalog::graded_at_submit(&card.title), submission_review_handoff(&board, card.card_id, Some(submitted.submission_id)), card.pull_request.as_ref()).unwrap_or_default(), // unwrap_or_default: Some(..) in, so always Some
+                next: next_after_submission(
+                    Some(submission_uuid),
+                    state,
+                    crate::recipe::benchmark_catalog::graded_at_submit(&card.title),
+                    submission_review_handoff(&board, card.card_id, Some(submitted.submission_id)),
+                    card.pull_request.as_ref(),
+                )
+                .unwrap_or_default(), // unwrap_or_default: Some(..) in, so always Some
             },
             claim_id: submitted.claim_id.as_uuid(),
             base_sha: submitted.base_sha.to_string(),

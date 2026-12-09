@@ -5,7 +5,10 @@
 //!
 //! [`capture`] reads a node's prompt captures into each mind's acts; [`contract`] checks consecutive
 //! acts and counts the ways a step goes missing.
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 pub mod capture;
 pub mod contract;

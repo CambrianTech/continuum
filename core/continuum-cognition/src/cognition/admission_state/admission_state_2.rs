@@ -1,7 +1,6 @@
 use super::*;
 
 impl AdmissionState {
-
     /// Algorithm 4 recall. Returns the top `limit` engrams ranked by
     /// `salience × recency-decay`, after applying decay to bring each
     /// engram's salience up to `now_ms`. Records a recall hit on the
@@ -227,7 +226,6 @@ impl AdmissionState {
             .cloned()
             .collect()
     }
-
 }
 
 /// Discriminator over `EngramOrigin` variants. Used by `recall_by_origin_kind`

@@ -38,9 +38,11 @@ pub mod router;
 pub mod transport;
 pub mod transports;
 
-use continuum_base::time::EpochMs;
-use crate::runtime::{CommandResult, CommandSchema, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
+use crate::runtime::{
+    CommandResult, CommandSchema, ModuleConfig, ModuleContext, ModulePriority, ServiceModule,
+};
 use audit::AuditLog;
+use continuum_base::time::EpochMs;
 use dashmap::DashMap;
 use frame::GridFrame;
 use node::NodeCapability;
@@ -101,7 +103,12 @@ pub struct GridModule {
 }
 
 impl GridModule {
-    pub fn new(grid_dir: PathBuf, local_has_gpu: bool, local_vram_mb: u64, local_build: LocalBuild) -> Self {
+    pub fn new(
+        grid_dir: PathBuf,
+        local_has_gpu: bool,
+        local_vram_mb: u64,
+        local_build: LocalBuild,
+    ) -> Self {
         let registry = Arc::new(NodeRegistry::new(&grid_dir));
         let router = GridRouter::new(local_has_gpu, local_vram_mb);
         let audit = Arc::new(AuditLog::new(&grid_dir));
@@ -341,7 +348,9 @@ impl ServiceModule for GridModule {
                     if let node::TransportAddress::Tailscale { ip, .. } = addr {
                         // Skip blocked nodes
                         if let Some(existing) = self.state.registry.get(ip) {
-                            if existing.trust_level == crate::routing::trust_level::TrustLevel::Blocked {
+                            if existing.trust_level
+                                == crate::routing::trust_level::TrustLevel::Blocked
+                            {
                                 continue;
                             }
                         }
@@ -363,8 +372,14 @@ impl ServiceModule for GridModule {
         // fold flags silence and drift ONCE per transition — a probe and one line in
         // the org room — so "a node ran a nine-day-old core" is said by the substrate,
         // not noticed by whoever happens to be reading.
-        for (peer_uuid, offer, heard_at_ms) in crate::capacity::gossip::global_ledger().heard_offers_with_age() {
-            self.state.registry.note_peer_beacon(&crate::identity::PeerId::from_uuid(peer_uuid), &offer, heard_at_ms);
+        for (peer_uuid, offer, heard_at_ms) in
+            crate::capacity::gossip::global_ledger().heard_offers_with_age()
+        {
+            self.state.registry.note_peer_beacon(
+                &crate::identity::PeerId::from_uuid(peer_uuid),
+                &offer,
+                heard_at_ms,
+            );
         }
         let transitions = self.state.registry.fold_liveness(
             EpochMs::now().millis(),
@@ -380,41 +395,47 @@ impl ServiceModule for GridModule {
             // speaks in, each with its own transport id — the operator id alone once
             // missed the M5's project-scope self and it spilled minds to itself
             // (card 2500d2f1); `is_this_node` is the one resolver over every id it wears.
-            let peers: Vec<crate::persona::placement_switch::PeerOffer> = crate::capacity::gossip::global_ledger()
-                .foreign_offers_with_age()
-                .into_iter()
-                .filter(|(p, _, _)| !crate::persona::self_peer::is_this_node(*p))
-                .map(|(peer, offer, heard_at_ms)| crate::persona::placement_switch::PeerOffer {
-                    peer,
-                    served_model: offer.served_model.clone(),
-                    lanes: offer.lanes,
-                    residents: offer.residents,
-                    beacon_age_ms: now.saturating_sub(heard_at_ms),
-                    free_slots_live: offer.free_slots_live,
-                    lane_wait_p50_ms: offer.lane_wait_p50_ms,
-                    lane_wait_samples: offer.lane_wait_samples,
-                    // 0 = an older core's beacon: unknown width, not a refusal.
-                    served_context_window: (offer.served_context_window > 0).then_some(offer.served_context_window),
-                })
-                .collect();
+            let peers: Vec<crate::persona::placement_switch::PeerOffer> =
+                crate::capacity::gossip::global_ledger()
+                    .foreign_offers_with_age()
+                    .into_iter()
+                    .filter(|(p, _, _)| !crate::persona::self_peer::is_this_node(*p))
+                    .map(
+                        |(peer, offer, heard_at_ms)| crate::persona::placement_switch::PeerOffer {
+                            peer,
+                            served_model: offer.served_model.clone(),
+                            lanes: offer.lanes,
+                            residents: offer.residents,
+                            beacon_age_ms: now.saturating_sub(heard_at_ms),
+                            free_slots_live: offer.free_slots_live,
+                            lane_wait_p50_ms: offer.lane_wait_p50_ms,
+                            lane_wait_samples: offer.lane_wait_samples,
+                            // 0 = an older core's beacon: unknown width, not a refusal.
+                            served_context_window: (offer.served_context_window > 0)
+                                .then_some(offer.served_context_window),
+                        },
+                    )
+                    .collect();
             let serving = crate::inference::llama_server::current_serving();
             let rank_of = |id: &str| -> Option<u8> {
-                crate::model_registry::global().model(id).and_then(|m| m.serving.measured_capability)
+                crate::model_registry::global()
+                    .model(id)
+                    .and_then(|m| m.serving.measured_capability)
             };
             let local = crate::persona::placement_switch::LocalShape {
                 lane_wait_p50_ms: {
-                    let (p50, samples) = crate::inference::resource_admission::local_lane_wait_p50_ms();
+                    let (p50, samples) =
+                        crate::inference::resource_admission::local_lane_wait_p50_ms();
                     (samples > 0).then_some(p50)
                 },
-                resident: crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global()
-                    .map(|r| r.live_personas().len() as u32)
-                    .unwrap_or(0), // JUSTIFIED unwrap_or: no registry = no residents = nothing to place
+                resident:
+                    crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global()
+                        .map(|r| r.live_personas().len() as u32)
+                        .unwrap_or(0), // JUSTIFIED unwrap_or: no registry = no residents = nothing to place
                 lanes: serving.lanes,
-                rank: serving
-                    .active_model
-                    .as_deref()
-                    .and_then(rank_of)
-                    .unwrap_or(crate::inference::planning::serving_plan::footprint::UNMEASURED_RANK_CAP), // JUSTIFIED unwrap_or: an unmeasured local model ranks at the planner's proxy cap, the number the planner itself uses
+                rank: serving.active_model.as_deref().and_then(rank_of).unwrap_or(
+                    crate::inference::planning::serving_plan::footprint::UNMEASURED_RANK_CAP,
+                ), // JUSTIFIED unwrap_or: an unmeasured local model ranks at the planner's proxy cap, the number the planner itself uses
             };
             for line in placement::follow_the_fleet(now, peers, local, &rank_of).await {
                 say_in_org_room(&line).await;
@@ -445,7 +466,8 @@ impl ServiceModule for GridModule {
         for (peer_uuid, offer) in crate::capacity::gossip::global_ledger().heard_offers() {
             // A RAM-only beacon (gpu_total_bytes 0) is a CPU node: no Compute
             // capability, never a fabricated 1 MiB of VRAM (card deb26770).
-            let vram_mb = (offer.gpu_total_bytes > 0).then(|| offer.gpu_total_bytes / (1024 * 1024));
+            let vram_mb =
+                (offer.gpu_total_bytes > 0).then(|| offer.gpu_total_bytes / (1024 * 1024));
             if self
                 .state
                 .registry
@@ -485,7 +507,9 @@ impl ServiceModule for GridModule {
                             _ => {
                                 // Unreachable — only remove auto-discovered (default trust) nodes.
                                 // Owner/Trusted nodes stay but age out of online_nodes().
-                                if node.trust_level == crate::routing::trust_level::TrustLevel::default() {
+                                if node.trust_level
+                                    == crate::routing::trust_level::TrustLevel::default()
+                                {
                                     registry.remove(&node.node_id);
                                     eprintln!(
                                         "[grid] Removed unreachable node {} ({})",
@@ -552,7 +576,10 @@ const FLEET_SILENT_AFTER_MS: u64 = 6 * 60 * 60 * 1000;
 /// to Kimi on the 5090, as her own node, and she spent turns on it (2026-10-04). The
 /// short name (before the first dot: `MacBookPro.lan` -> `MacBookPro`) leads the line.
 fn signed_by_this_node(host: Option<&str>, line: &str) -> String {
-    match host.and_then(|h| h.split('.').next()).filter(|h| !h.is_empty()) {
+    match host
+        .and_then(|h| h.split('.').next())
+        .filter(|h| !h.is_empty())
+    {
         Some(short) => format!("[{short}] {line}"),
         None => format!("[unnamed node] {line}"),
     }
@@ -563,7 +590,10 @@ fn signed_by_this_node(host: Option<&str>, line: &str) -> String {
 /// online or no org room = the probe alone carries the transition; never a panic,
 /// never a retry loop.
 pub async fn say_in_org_room(line: &str) {
-    let line = signed_by_this_node(continuum_kernel::system_resources::process_tree::host_name(), line);
+    let line = signed_by_this_node(
+        continuum_kernel::system_resources::process_tree::host_name(),
+        line,
+    );
     let line = line.as_str();
     // EVERY leg that can lose the line names itself (card 11b66313): this used to
     // return silently three ways, and the org room was derived from the core process's
@@ -604,7 +634,11 @@ pub async fn say_in_org_room(line: &str) {
             return;
         }
     };
-    let Some(room) = set.all().map(|sub| sub.as_room()).find(|r| r.name == org.as_str()) else {
+    let Some(room) = set
+        .all()
+        .map(|sub| sub.as_room())
+        .find(|r| r.name == org.as_str())
+    else {
         continuum_base::probe!(
             class = "fleet.node.line_not_posted",
             leg = "not_subscribed",
@@ -613,7 +647,10 @@ pub async fn say_in_org_room(line: &str) {
         );
         return;
     };
-    if let Err(e) = crate::persona::airc_citizen::publish_telemetry_in_room(&airc, room.channel.as_uuid(), line).await {
+    if let Err(e) =
+        crate::persona::airc_citizen::publish_telemetry_in_room(&airc, room.channel.as_uuid(), line)
+            .await
+    {
         continuum_base::probe!(
             class = "fleet.node.line_not_posted",
             leg = "publish",

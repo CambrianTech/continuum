@@ -1,5 +1,8 @@
 use super::*;
-use crate::allocation::{allocate, ActNeed, Head, Leveled, NeedWindow, Newest, NewestShown, Rungs, Span, TrainedContext, ViewClaim};
+use crate::allocation::{
+    allocate, ActNeed, Head, Leveled, NeedWindow, Newest, NewestShown, Rungs, Span, TrainedContext,
+    ViewClaim,
+};
 use crate::flex::FlexClaim;
 use crate::price::{Curve, Line};
 
@@ -7,7 +10,14 @@ use crate::price::{Curve, Line};
 const MEASURED: (u32, u32) = (10_840, 145_858);
 
 fn line(intercept: f64, slope: f64, context: (u32, u32)) -> Line {
-    Line { intercept, slope, slope_se: 0.0, intercept_se: 0.0, acts: 1_124, context }
+    Line {
+        intercept,
+        slope,
+        slope_se: 0.0,
+        intercept_se: 0.0,
+        acts: 1_124,
+        context,
+    }
 }
 
 /// The M5's measured act time (Qwen3.6-35B-A3B, 1,124 acts): ~3.5 s per 1k tokens held at 30k,
@@ -36,8 +46,19 @@ const VERBS: u32 = 20;
 const VERB: [u32; 3] = [450, 120, 15];
 
 fn source(name: &str, priority: u8, floor: u32, want: u32, consumer: Consumer) -> ViewClaim {
-    let claim = FlexClaim { source_id: format!("{}{name}", id::VIEW), priority, floor_tokens: floor, min_tokens: floor, max_tokens: want, required: true };
-    ViewClaim { claim, consumer, arrived: 0 }
+    let claim = FlexClaim {
+        source_id: format!("{}{name}", id::VIEW),
+        priority,
+        floor_tokens: floor,
+        min_tokens: floor,
+        max_tokens: want,
+        required: true,
+    };
+    ViewClaim {
+        claim,
+        consumer,
+        arrived: 0,
+    }
 }
 
 /// An act whose view wants far more than it needs (a conversation of 300k, results of 100k),
@@ -47,11 +68,25 @@ fn act(newest: Newest, price: ContextPrice) -> ActClaims {
         framing: Head::free(Leveled::one(Rungs::whole(4_000))),
         required: Leveled::one(Rungs::whole(500)),
         newest,
-        tools: Head { consumer: Consumer::Actionable, ..Head::free(Leveled::new((0..VERBS).map(|_| item(&VERB)).collect())) },
+        tools: Head {
+            consumer: Consumer::Actionable,
+            ..Head::free(Leveled::new((0..VERBS).map(|_| item(&VERB)).collect()))
+        },
         grounding: Leveled::one(item(&[3_000, 400])),
         last_move: Leveled::one(Rungs::whole(1_200)),
-        history: Span { floor: 0, min: 0, want: 8_000 },
-        reply: FlexClaim { source_id: id::REPLY.to_owned(), priority: 10, floor_tokens: 2_000, min_tokens: 2_000, max_tokens: 8_000, required: true },
+        history: Span {
+            floor: 0,
+            min: 0,
+            want: 8_000,
+        },
+        reply: FlexClaim {
+            source_id: id::REPLY.to_owned(),
+            priority: 10,
+            floor_tokens: 2_000,
+            min_tokens: 2_000,
+            max_tokens: 8_000,
+            required: true,
+        },
         view: vec![
             source("held", 6, 80, 900, Consumer::Actionable),
             source("conversation", 5, 1_000, 300_000, Consumer::Context),
@@ -73,18 +108,60 @@ fn held(plan: &ActPlan) -> u32 {
 #[test]
 fn a_large_window_is_not_filled_when_its_tokens_cost_more_than_they_add() {
     let window = 755_456;
-    let filled = allocate(window, act(Newest::Pageable { whole: 6_000, least: 600 }, ContextPrice::Unmeasured));
+    let filled = allocate(
+        window,
+        act(
+            Newest::Pageable {
+                whole: 6_000,
+                least: 600,
+            },
+            ContextPrice::Unmeasured,
+        ),
+    );
     assert_eq!(filled.priced, Priced::Unmeasured);
-    assert!(held(&filled) > 400_000, "unpriced, the view takes the window: {}", held(&filled));
-    let priced = allocate(window, act(Newest::Pageable { whole: 6_000, least: 600 }, m5()));
-    let Priced::Held { held: kept, at_window, measured, .. } = priced.priced else {
-        panic!("a measured act time on a large window holds a priced window: {:?}", priced.priced)
+    assert!(
+        held(&filled) > 400_000,
+        "unpriced, the view takes the window: {}",
+        held(&filled)
+    );
+    let priced = allocate(
+        window,
+        act(
+            Newest::Pageable {
+                whole: 6_000,
+                least: 600,
+            },
+            m5(),
+        ),
+    );
+    let Priced::Held {
+        held: kept,
+        at_window,
+        measured,
+        ..
+    } = priced.priced
+    else {
+        panic!(
+            "a measured act time on a large window holds a priced window: {:?}",
+            priced.priced
+        )
     };
     assert!(kept < 60_000, "held {kept} of {window}");
-    assert!(held(&priced) >= MEASURED.0 && measured == MEASURED, "inside the measured contexts: {}", held(&priced));
-    assert_eq!(at_window, None, "the served window holds far past the measured contexts: never priced by extrapolation");
+    assert!(
+        held(&priced) >= MEASURED.0 && measured == MEASURED,
+        "inside the measured contexts: {}",
+        held(&priced)
+    );
+    assert_eq!(
+        at_window, None,
+        "the served window holds far past the measured contexts: never priced by extrapolation"
+    );
     assert!(priced.view_granted() + priced.room() < filled.view_granted() + filled.room());
-    assert!(priced.view_granted() >= 3_600, "her view well above its floors (1,880): {}", priced.view_granted());
+    assert!(
+        priced.view_granted() >= 3_600,
+        "her view well above its floors (1,880): {}",
+        priced.view_granted()
+    );
 }
 
 // what this catches (the dyno on #5822: four in five priced windows fell below the smallest context
@@ -97,14 +174,57 @@ fn a_large_window_is_not_filled_when_its_tokens_cost_more_than_they_add() {
 fn the_price_never_chooses_outside_the_measured_contexts() {
     let window = 755_456;
     let high = (60_000, 145_858);
-    let priced = allocate(window, act(Newest::Pageable { whole: 6_000, least: 600 }, ContextPrice::Measured(m5_over(high))));
-    assert!(matches!(priced.priced, Priced::Held { .. }), "{:?}", priced.priced);
-    assert!(held(&priced) >= high.0, "never below the measured contexts: {}", held(&priced));
+    let priced = allocate(
+        window,
+        act(
+            Newest::Pageable {
+                whole: 6_000,
+                least: 600,
+            },
+            ContextPrice::Measured(m5_over(high)),
+        ),
+    );
+    assert!(
+        matches!(priced.priced, Priced::Held { .. }),
+        "{:?}",
+        priced.priced
+    );
+    assert!(
+        held(&priced) >= high.0,
+        "never below the measured contexts: {}",
+        held(&priced)
+    );
     let low = (5_000, 9_000);
-    let before = allocate(window, act(Newest::Pageable { whole: 6_000, least: 600 }, ContextPrice::Unmeasured));
-    let unmeasured_there = allocate(window, act(Newest::Pageable { whole: 6_000, least: 600 }, ContextPrice::Measured(m5_over(low))));
-    assert_eq!(unmeasured_there.priced, Priced::OutsideMeasured { measured: low });
-    assert!(unmeasured_there.window < before.window, "never the whole window: {} of {}", unmeasured_there.window, before.window);
+    let before = allocate(
+        window,
+        act(
+            Newest::Pageable {
+                whole: 6_000,
+                least: 600,
+            },
+            ContextPrice::Unmeasured,
+        ),
+    );
+    let unmeasured_there = allocate(
+        window,
+        act(
+            Newest::Pageable {
+                whole: 6_000,
+                least: 600,
+            },
+            ContextPrice::Measured(m5_over(low)),
+        ),
+    );
+    assert_eq!(
+        unmeasured_there.priced,
+        Priced::OutsideMeasured { measured: low }
+    );
+    assert!(
+        unmeasured_there.window < before.window,
+        "never the whole window: {} of {}",
+        unmeasured_there.window,
+        before.window
+    );
 }
 
 // what this catches (the dyno on #5822: the price took her tool schemas to their names, a help
@@ -114,31 +234,104 @@ fn the_price_never_chooses_outside_the_measured_contexts() {
 // hard-limit path.
 #[test]
 fn what_she_acts_through_is_never_priced_below_its_summary() {
-    let priced = allocate(755_456, act(Newest::Pageable { whole: 6_000, least: 600 }, m5()));
+    let priced = allocate(
+        755_456,
+        act(
+            Newest::Pageable {
+                whole: 6_000,
+                least: 600,
+            },
+            m5(),
+        ),
+    );
     let tools = priced.chosen(id::TOOLS).map_or(0, |choice| choice.cost); // map_or: tools are always chosen
-    assert!(tools >= VERBS * VERB[1], "every verb at least its summary: {tools}");
+    assert!(
+        tools >= VERBS * VERB[1],
+        "every verb at least its summary: {tools}"
+    );
     assert_eq!(priced.granted("view/held"), 900, "her held card whole");
-    assert_eq!(priced.hard_limit(id::TOOLS), Some(VERBS * VERB[2]), "her need reads the tools' own hard limit, never the price's floor");
+    assert_eq!(
+        priced.hard_limit(id::TOOLS),
+        Some(VERBS * VERB[2]),
+        "her need reads the tools' own hard limit, never the price's floor"
+    );
     // Every hard limit (verbs at their names), her newest result whole and her reply's need: 15,880;
     // with every verb at its summary and her held card whole: 18,800. A window between the two
     // plans as before, names and all.
     let tight = 18_500;
-    let before = allocate(tight, act(Newest::Pageable { whole: 6_000, least: 600 }, ContextPrice::Unmeasured));
-    let binds = allocate(tight, act(Newest::Pageable { whole: 6_000, least: 600 }, m5()));
+    let before = allocate(
+        tight,
+        act(
+            Newest::Pageable {
+                whole: 6_000,
+                least: 600,
+            },
+            ContextPrice::Unmeasured,
+        ),
+    );
+    let binds = allocate(
+        tight,
+        act(
+            Newest::Pageable {
+                whole: 6_000,
+                least: 600,
+            },
+            m5(),
+        ),
+    );
     assert_eq!(binds.priced, Priced::WindowBinds);
-    assert_eq!(ActPlan { priced: Priced::Unmeasured, need: ActNeed::Unpriced, ..binds }, before);
+    assert_eq!(
+        ActPlan {
+            priced: Priced::Unmeasured,
+            need: ActNeed::Unpriced,
+            ..binds
+        },
+        before
+    );
 }
 
 // what this catches: the price changing a plan whose window binds first. A window no larger than
 // what she must hold plans exactly as before; so does a window the price would fill anyway.
 #[test]
 fn a_small_window_plans_as_before() {
-    let at_least = least(&choosable(&act(Newest::Pageable { whole: 6_000, least: 600 }, m5())));
+    let at_least = least(&choosable(&act(
+        Newest::Pageable {
+            whole: 6_000,
+            least: 600,
+        },
+        m5(),
+    )));
     for window in [at_least / 2, at_least - 1, at_least] {
-        let before = allocate(window, act(Newest::Pageable { whole: 6_000, least: 600 }, ContextPrice::Unmeasured));
-        let priced = allocate(window, act(Newest::Pageable { whole: 6_000, least: 600 }, m5()));
+        let before = allocate(
+            window,
+            act(
+                Newest::Pageable {
+                    whole: 6_000,
+                    least: 600,
+                },
+                ContextPrice::Unmeasured,
+            ),
+        );
+        let priced = allocate(
+            window,
+            act(
+                Newest::Pageable {
+                    whole: 6_000,
+                    least: 600,
+                },
+                m5(),
+            ),
+        );
         assert_eq!(priced.priced, Priced::WindowBinds, "{window}");
-        assert_eq!(ActPlan { priced: Priced::Unmeasured, need: ActNeed::Unpriced, ..priced }, before, "{window}");
+        assert_eq!(
+            ActPlan {
+                priced: Priced::Unmeasured,
+                need: ActNeed::Unpriced,
+                ..priced
+            },
+            before,
+            "{window}"
+        );
     }
 }
 
@@ -147,12 +340,23 @@ fn a_small_window_plans_as_before() {
 // window holds it whole, beside her last move whole and her reply's need.
 #[test]
 fn her_newest_result_is_never_priced_out() {
-    let newest = Newest::Pageable { whole: 40_000, least: 400 };
+    let newest = Newest::Pageable {
+        whole: 40_000,
+        least: 400,
+    };
     for window in [70_000, 200_000, 755_456] {
         let plan = allocate(window, act(newest, m5()));
-        assert_eq!((plan.newest_shown(), plan.granted(id::NEWEST)), (NewestShown::Whole, 40_000), "{window}: {:?}", plan.priced);
+        assert_eq!(
+            (plan.newest_shown(), plan.granted(id::NEWEST)),
+            (NewestShown::Whole, 40_000),
+            "{window}: {:?}",
+            plan.priced
+        );
         assert_eq!(plan.granted(id::LAST_MOVE), 1_200, "{window}");
-        assert!(plan.granted(id::REPLY) >= 2_000, "{window}: her reply's need");
+        assert!(
+            plan.granted(id::REPLY) >= 2_000,
+            "{window}: her reply's need"
+        );
         assert!(plan.irreducible_shortfall().is_none(), "{window}");
     }
 }
@@ -161,27 +365,60 @@ fn her_newest_result_is_never_priced_out() {
 // The same act on a node where context costs a tenth as much holds more of it.
 #[test]
 fn a_cheaper_context_holds_more() {
-    let held_at = |price: ContextPrice| match allocate(755_456, act(Newest::Pageable { whole: 6_000, least: 600 }, price)).priced {
+    let held_at = |price: ContextPrice| match allocate(
+        755_456,
+        act(
+            Newest::Pageable {
+                whole: 6_000,
+                least: 600,
+            },
+            price,
+        ),
+    )
+    .priced
+    {
         Priced::Held { held, .. } => held,
         other => panic!("{other:?}"),
     };
     let m5_time = m5_over(MEASURED);
-    let tenth = |l: Line| Line { slope: l.slope / 10.0, ..l };
-    let cheap = ContextPrice::Measured(ActTime { decode: tenth(m5_time.decode), prefill: tenth(m5_time.prefill), fresh: tenth(m5_time.fresh), ..m5_time });
+    let tenth = |l: Line| Line {
+        slope: l.slope / 10.0,
+        ..l
+    };
+    let cheap = ContextPrice::Measured(ActTime {
+        decode: tenth(m5_time.decode),
+        prefill: tenth(m5_time.prefill),
+        fresh: tenth(m5_time.fresh),
+        ..m5_time
+    });
     let (dear, cheaper) = (held_at(m5()), held_at(cheap));
-    assert!(cheaper > dear, "a tenth of the price holds {cheaper}, the M5's {dear}");
+    assert!(
+        cheaper > dear,
+        "a tenth of the price holds {cheaper}, the M5's {dear}"
+    );
 }
 
 /// Qwen3.6-35B-A3B's trained context, the model the M5 serves.
 fn trained() -> TrainedContext {
-    TrainedContext::Reported(std::num::NonZeroU32::new(262_144).expect("test: nonzero")) // JUSTIFIED: test fixture
+    TrainedContext::Reported(std::num::NonZeroU32::new(262_144).expect("test: nonzero"))
+    // JUSTIFIED: test fixture
 }
 
 /// The act above on the M5's model, her view's conversation wanting `overflow` uncollapsed.
 fn overflowing(overflow: u32, price: ContextPrice) -> ActClaims {
-    let mut claims = act(Newest::Pageable { whole: 6_000, least: 600 }, price);
+    let mut claims = act(
+        Newest::Pageable {
+            whole: 6_000,
+            least: 600,
+        },
+        price,
+    );
     claims.trained = trained();
-    for view in claims.view.iter_mut().filter(|view| view.claim.source_id == format!("{}conversation", id::VIEW)) {
+    for view in claims
+        .view
+        .iter_mut()
+        .filter(|view| view.claim.source_id == format!("{}conversation", id::VIEW))
+    {
         view.claim.max_tokens = overflow;
     }
     claims
@@ -203,11 +440,30 @@ fn need_tokens(need: ActNeed) -> Option<u32> {
 fn a_900k_overflow_records_her_need_at_the_priced_point_never_above_the_trained_context() {
     let window = 262_144;
     let plan = allocate(window, overflowing(900_000, m5()));
-    let wanted: u32 = plan.claims().iter().map(|claim| claim.max_tokens).fold(0, u32::saturating_add);
-    assert!(wanted > 900_000, "the uncollapsed view the old need recorded: {wanted}");
-    let Priced::Held { held, .. } = plan.priced else { panic!("a measured act time holds a priced window: {:?}", plan.priced) };
-    assert_eq!(plan.need, ActNeed::Chosen(NeedWindow::within(held, trained()).expect("test: within")), "her need is the window the price chose"); // JUSTIFIED: test fixture
-    assert!(held < window, "the priced point is inside her grant: {held}");
+    let wanted: u32 = plan
+        .claims()
+        .iter()
+        .map(|claim| claim.max_tokens)
+        .fold(0, u32::saturating_add);
+    assert!(
+        wanted > 900_000,
+        "the uncollapsed view the old need recorded: {wanted}"
+    );
+    let Priced::Held { held, .. } = plan.priced else {
+        panic!(
+            "a measured act time holds a priced window: {:?}",
+            plan.priced
+        )
+    };
+    assert_eq!(
+        plan.need,
+        ActNeed::Chosen(NeedWindow::within(held, trained()).expect("test: within")),
+        "her need is the window the price chose"
+    ); // JUSTIFIED: test fixture
+    assert!(
+        held < window,
+        "the priced point is inside her grant: {held}"
+    );
 }
 
 // what this catches: a grant that censors her need recording the grant (her need could then never
@@ -217,15 +473,34 @@ fn a_900k_overflow_records_her_need_at_the_priced_point_never_above_the_trained_
 fn a_grant_below_the_priced_point_records_that_point_censored() {
     let free = allocate(262_144, overflowing(900_000, m5()));
     let point = need_tokens(free.need).expect("the free act has a priced need"); // JUSTIFIED: test fixture
-    // Between what she must hold and the priced point: the price wants more than her grant.
+                                                                                 // Between what she must hold and the priced point: the price wants more than her grant.
     let window = (least(&choosable(&overflowing(900_000, m5()))) + point) / 2;
     let censored = allocate(window, overflowing(900_000, m5()));
-    let ActNeed::Censored(need) = censored.need else { panic!("a grant below the priced point censors her need: {:?}", censored.need) };
-    assert!(need.tokens() > window && need.tokens() <= 262_144, "past her grant of {window}, inside the trained context: {}", need.tokens());
-    assert!(need.tokens().abs_diff(point) <= point / 50, "the same peak the free act chose ({point}): {}", need.tokens());
+    let ActNeed::Censored(need) = censored.need else {
+        panic!(
+            "a grant below the priced point censors her need: {:?}",
+            censored.need
+        )
+    };
+    assert!(
+        need.tokens() > window && need.tokens() <= 262_144,
+        "past her grant of {window}, inside the trained context: {}",
+        need.tokens()
+    );
+    assert!(
+        need.tokens().abs_diff(point) <= point / 50,
+        "the same peak the free act chose ({point}): {}",
+        need.tokens()
+    );
     let mut unreported = overflowing(900_000, m5());
     unreported.trained = TrainedContext::Unreported;
-    assert_eq!(allocate(window, unreported).need, ActNeed::Censored(NeedWindow::within(window, TrainedContext::Unreported).expect("test: within")), "an unreported model leaves her grant as the bound"); // JUSTIFIED: test fixture
+    assert_eq!(
+        allocate(window, unreported).need,
+        ActNeed::Censored(
+            NeedWindow::within(window, TrainedContext::Unreported).expect("test: within")
+        ),
+        "an unreported model leaves her grant as the bound"
+    ); // JUSTIFIED: test fixture
 }
 
 // what this catches: a need that no lane of the model can hold being recorded as a size, or a
@@ -233,12 +508,26 @@ fn a_grant_below_the_priced_point_records_that_point_censored() {
 // typed defect; an unmeasured act time records no need at all.
 #[test]
 fn a_need_past_the_trained_context_is_a_defect_and_an_unmeasured_price_records_none() {
-    let mut small = act(Newest::Pageable { whole: 6_000, least: 600 }, m5());
-    small.trained = TrainedContext::Reported(std::num::NonZeroU32::new(12_000).expect("test: nonzero")); // JUSTIFIED: test fixture
+    let mut small = act(
+        Newest::Pageable {
+            whole: 6_000,
+            least: 600,
+        },
+        m5(),
+    );
+    small.trained =
+        TrainedContext::Reported(std::num::NonZeroU32::new(12_000).expect("test: nonzero")); // JUSTIFIED: test fixture
     let binds = allocate(12_000, small);
     assert_eq!(binds.priced, Priced::WindowBinds);
-    assert!(matches!(binds.need, ActNeed::BeyondTrained(beyond) if beyond.needed > 12_000), "{:?}", binds.need);
-    assert_eq!(allocate(262_144, overflowing(900_000, ContextPrice::Unmeasured)).need, ActNeed::Unpriced);
+    assert!(
+        matches!(binds.need, ActNeed::BeyondTrained(beyond) if beyond.needed > 12_000),
+        "{:?}",
+        binds.need
+    );
+    assert_eq!(
+        allocate(262_144, overflowing(900_000, ContextPrice::Unmeasured)).need,
+        ActNeed::Unpriced
+    );
 }
 
 // what this catches (the M5, 2026-11-10): the price holding a window below what her live view
@@ -248,13 +537,37 @@ fn a_need_past_the_trained_context_is_a_defect_and_an_unmeasured_price_records_n
 #[test]
 fn the_price_never_holds_less_than_her_view_already_sent() {
     let window = 755_456;
-    let free = allocate(window, act(Newest::Pageable { whole: 6_000, least: 600 }, m5()));
-    let Priced::Held { held: free_held, .. } = free.priced else { panic!("fixture: priced {:?}", free.priced) };
-    let mut claims = act(Newest::Pageable { whole: 6_000, least: 600 }, m5());
+    let free = allocate(
+        window,
+        act(
+            Newest::Pageable {
+                whole: 6_000,
+                least: 600,
+            },
+            m5(),
+        ),
+    );
+    let Priced::Held {
+        held: free_held, ..
+    } = free.priced
+    else {
+        panic!("fixture: priced {:?}", free.priced)
+    };
+    let mut claims = act(
+        Newest::Pageable {
+            whole: 6_000,
+            least: 600,
+        },
+        m5(),
+    );
     let sent = free_held + 20_000;
     claims.view[1].claim.min_tokens = sent; // her conversation: what the engine already holds
     let plan = allocate(window, claims);
-    assert!(held(&plan) >= sent, "the price holds what she sent: {} < {sent}", held(&plan));
+    assert!(
+        held(&plan) >= sent,
+        "the price holds what she sent: {} < {sent}",
+        held(&plan)
+    );
 }
 
 // what this catches (the M5, 2026-11-10): her need recording only what this act holds, so her grant
@@ -263,8 +576,23 @@ fn the_price_never_holds_less_than_her_view_already_sent() {
 #[test]
 fn her_need_carries_her_views_growth() {
     let window = 755_456;
-    let bare = allocate(window, act(Newest::Pageable { whole: 6_000, least: 600 }, m5()));
-    let mut claims = act(Newest::Pageable { whole: 6_000, least: 600 }, m5());
+    let bare = allocate(
+        window,
+        act(
+            Newest::Pageable {
+                whole: 6_000,
+                least: 600,
+            },
+            m5(),
+        ),
+    );
+    let mut claims = act(
+        Newest::Pageable {
+            whole: 6_000,
+            least: 600,
+        },
+        m5(),
+    );
     let sent = 30_000;
     claims.view[1].claim.min_tokens = claims.view[1].claim.floor_tokens + sent;
     let grown = allocate(window, claims);
@@ -272,8 +600,13 @@ fn her_need_carries_her_views_growth() {
         ActNeed::Chosen(n) | ActNeed::Censored(n) => Some(n.tokens()),
         _ => None,
     };
-    let (Some(before), Some(after)) = (tokens(bare.need), tokens(grown.need)) else { panic!("fixture: priced needs {:?} {:?}", bare.need, grown.need) };
-    assert!(after >= before + sent, "her need grows by what she sent: {before} -> {after}");
+    let (Some(before), Some(after)) = (tokens(bare.need), tokens(grown.need)) else {
+        panic!("fixture: priced needs {:?} {:?}", bare.need, grown.need)
+    };
+    assert!(
+        after >= before + sent,
+        "her need grows by what she sent: {before} -> {after}"
+    );
 }
 
 // what this catches (the M5, 2026-11-11): a view whose held basis lies past every measured context
@@ -284,14 +617,28 @@ fn her_need_carries_her_views_growth() {
 fn a_view_held_past_the_measured_contexts_turns_over_into_them() {
     let window = 755_456;
     let measured = (10_000, 60_000);
-    let mut claims = act(Newest::Pageable { whole: 6_000, least: 600 }, ContextPrice::Measured(m5_over(measured)));
+    let mut claims = act(
+        Newest::Pageable {
+            whole: 6_000,
+            least: 600,
+        },
+        ContextPrice::Measured(m5_over(measured)),
+    );
     let sent = 100_000;
     let view = &mut claims.view[1].claim;
     view.min_tokens = view.floor_tokens + sent;
     view.max_tokens = view.max_tokens.max(view.min_tokens);
     let plan = allocate(window, claims);
-    assert!(matches!(plan.priced, Priced::Held { .. }), "priced, never served the whole window: {:?}", plan.priced);
-    assert!(held(&plan) < sent, "held inside the measured contexts, below what she sent: {}", held(&plan));
+    assert!(
+        matches!(plan.priced, Priced::Held { .. }),
+        "priced, never served the whole window: {:?}",
+        plan.priced
+    );
+    assert!(
+        held(&plan) < sent,
+        "held inside the measured contexts, below what she sent: {}",
+        held(&plan)
+    );
 }
 
 // what this catches (Aris on the M5, 2026-11-25 22:30Z: measured over 12,264..18,030 tokens, held
@@ -302,17 +649,63 @@ fn a_view_held_past_the_measured_contexts_turns_over_into_them() {
 #[test]
 fn a_choice_at_the_top_of_what_was_measured_tries_above_it() {
     let narrow = (12_264, 18_030);
-    let tried = allocate(66_209, act(Newest::Pageable { whole: 6_000, least: 600 }, ContextPrice::Measured(m5_over(narrow))));
-    let Priced::Trial { held: trial, measured } = tried.priced else { panic!("test: a choice at the top of 12k..18k tries above it, priced {:?}", tried.priced) };
+    let tried = allocate(
+        66_209,
+        act(
+            Newest::Pageable {
+                whole: 6_000,
+                least: 600,
+            },
+            ContextPrice::Measured(m5_over(narrow)),
+        ),
+    );
+    let Priced::Trial {
+        held: trial,
+        measured,
+    } = tried.priced
+    else {
+        panic!(
+            "test: a choice at the top of 12k..18k tries above it, priced {:?}",
+            tried.priced
+        )
+    };
     assert_eq!(measured, narrow);
-    assert!(trial > narrow.1 && trial <= 66_209, "past what was measured, within the window: {trial}");
+    assert!(
+        trial > narrow.1 && trial <= 66_209,
+        "past what was measured, within the window: {trial}"
+    );
     assert_eq!(tried.window, trial, "the act holds the trial window");
     // Benchy, the M5, 2026-11-26 01:48Z: measured 9,952..159,015 in a 262,144 window: a trial is one
     // step of her growth past the top, never the whole window
-    let benchy = allocate(262_144, act(Newest::Pageable { whole: 6_000, least: 600 }, ContextPrice::Measured(m5_over((9_952, 159_015)))));
+    let benchy = allocate(
+        262_144,
+        act(
+            Newest::Pageable {
+                whole: 6_000,
+                least: 600,
+            },
+            ContextPrice::Measured(m5_over((9_952, 159_015))),
+        ),
+    );
     if let Priced::Trial { held: step, .. } = benchy.priced {
-        assert!(step < 262_144, "one step of growth past 159,015, not the whole window: {step}");
+        assert!(
+            step < 262_144,
+            "one step of growth past 159,015, not the whole window: {step}"
+        );
     }
-    let wide = allocate(755_456, act(Newest::Pageable { whole: 6_000, least: 600 }, m5()));
-    assert!(matches!(wide.priced, Priced::Held { .. }), "a peak inside a wide measured range is held as before: {:?}", wide.priced);
+    let wide = allocate(
+        755_456,
+        act(
+            Newest::Pageable {
+                whole: 6_000,
+                least: 600,
+            },
+            m5(),
+        ),
+    );
+    assert!(
+        matches!(wide.priced, Priced::Held { .. }),
+        "a peak inside a wide measured range is held as before: {:?}",
+        wide.priced
+    );
 }

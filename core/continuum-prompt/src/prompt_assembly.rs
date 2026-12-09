@@ -124,10 +124,16 @@ pub const WORKING_PRESENCE_BLOCK: &str = "\n\n[Working Presence]\n\
 /// Bare inflections of the reserved token a small model produces in its place. Whole
 /// message only — see [`looks_like_silence_token`].
 const SILENCE_INFLECTIONS: [&str; 8] = [
-    "passed", "passing", "silence", "silent",
+    "passed",
+    "passing",
+    "silence",
+    "silent",
     // the yield forms (a 5090 citizen posted "yield_turn" bare, 2026-09-15 09:2xZ) and the
     // narrated stop ("I'm stopping now." — Delia, Intel Mac, 09:4xZ)
-    "yield", "yield_turn", "yielding", "i'm stopping now",
+    "yield",
+    "yield_turn",
+    "yielding",
+    "i'm stopping now",
 ];
 
 pub fn looks_like_silence_token(text: &str) -> bool {
@@ -145,8 +151,12 @@ pub fn looks_like_silence_token(text: &str) -> bool {
     // (2026-09-15: "Silence." from the 5090, "Passed" from the Intel Mac, each posted
     // to a room as a message and each re-waking every peer). Whole-message only,
     // decorated like the token; "Passed the command…" is still speech.
-    let bare = core.trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | '*' | '_' | '`' | '"' | '\''));
-    if SILENCE_INFLECTIONS.iter().any(|w| bare.eq_ignore_ascii_case(w)) {
+    let bare = core
+        .trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | '*' | '_' | '`' | '"' | '\''));
+    if SILENCE_INFLECTIONS
+        .iter()
+        .any(|w| bare.eq_ignore_ascii_case(w))
+    {
         return true;
     }
     // A bare PASS on the FINAL line also counts (glass-boxed live 2026-07-09: Asha
@@ -413,7 +423,10 @@ pub fn assemble(input: &PromptAssemblyInput) -> AssembledPrompt {
     };
 
     let system_tokens = estimate_prompt_tokens(&system_prompt) as usize;
-    let msg_tokens: usize = messages.iter().map(|m| estimate_prompt_tokens(&m.content) as usize).sum();
+    let msg_tokens: usize = messages
+        .iter()
+        .map(|m| estimate_prompt_tokens(&m.content) as usize)
+        .sum();
     let estimated_tokens = system_tokens + msg_tokens;
 
     // RTOS probe: prompt-assembly seam. Per docs/architecture/

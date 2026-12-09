@@ -117,7 +117,10 @@ const LOOSE_IDS: &[LooseId] = &[
 ];
 
 fn rs_files() -> Vec<(String, String)> {
-    super::source_tree::crate_sources().into_iter().map(|f| (f.rel, f.text)).collect()
+    super::source_tree::crate_sources()
+        .into_iter()
+        .map(|f| (f.rel, f.text))
+        .collect()
 }
 
 /// `  pub persona_id: String,` / `  room_id: Option<String>,` — field decls only.
@@ -134,7 +137,9 @@ fn loose_id_fields(src: &str) -> Vec<&'static str> {
         // widened a field must not hide it from this guard
         let line = match line.strip_prefix("pub") {
             Some(rest) if rest.starts_with(' ') => rest.trim_start(),
-            Some(rest) if rest.starts_with('(') => rest.find(')').map_or(line, |end| rest[end + 1..].trim_start()),
+            Some(rest) if rest.starts_with('(') => rest
+                .find(')')
+                .map_or(line, |end| rest[end + 1..].trim_start()),
             _ => line,
         };
         for name in ID_NAMES {
@@ -210,7 +215,9 @@ fn loose_id_params(src: &str) -> Vec<&'static str> {
         // widened a field must not hide it from this guard
         let line = match line.strip_prefix("pub") {
             Some(rest) if rest.starts_with(' ') => rest.trim_start(),
-            Some(rest) if rest.starts_with('(') => rest.find(')').map_or(line, |end| rest[end + 1..].trim_start()),
+            Some(rest) if rest.starts_with('(') => rest
+                .find(')')
+                .map_or(line, |end| rest[end + 1..].trim_start()),
             _ => line,
         };
         for name in ID_NAMES {

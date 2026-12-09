@@ -38,7 +38,10 @@ mod experience {
             if file.rel == "cognition/extensions.rs" {
                 continue;
             }
-            if file.production().contains("extensions::lived_turn_settled(") {
+            if file
+                .production()
+                .contains("extensions::lived_turn_settled(")
+            {
                 callers.push(file.rel.clone());
             }
         }

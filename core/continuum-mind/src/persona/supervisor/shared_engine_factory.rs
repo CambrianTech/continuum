@@ -27,12 +27,14 @@ pub async fn node_engine_adapter() -> Result<Arc<dyn AIProviderAdapter>, String>
     if let Some(adapter) = engine.adapter() {
         return Ok(adapter);
     }
-    crate::inference::llama_server::await_ready_serving(crate::inference::llama_server::DEFAULT_SERVING_WAIT)
-        .await
-        .ok_or("serving brought up no ready model: a persona cannot upstart without one")?;
-    engine
-        .adapter()
-        .ok_or_else(|| "serving reports ready but published no engine (serving invariant violated)".to_string())
+    crate::inference::llama_server::await_ready_serving(
+        crate::inference::llama_server::DEFAULT_SERVING_WAIT,
+    )
+    .await
+    .ok_or("serving brought up no ready model: a persona cannot upstart without one")?;
+    engine.adapter().ok_or_else(|| {
+        "serving reports ready but published no engine (serving invariant violated)".to_string()
+    })
 }
 
 #[async_trait]

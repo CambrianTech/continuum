@@ -17,7 +17,6 @@
 //! [[proctored-exam-session-dependable-benchmark]] [[serving-mode-follows-activity-ludicrous-to-dream]]
 //! [[benchmark-window-must-be-big-not-a-clamped-prompt]] [[lane-admission-planner-scenario-driven]]
 
-
 use crate::inference::serving_holds::ServingLudicrousHold;
 use crate::resources::placement::{plan_placement, LaneDemand, Placement, ResidentLane};
 
@@ -254,10 +253,7 @@ mod tests {
         // isolate demand falls back to a co-tenant share): grows Ludicrous.
         let ctx =
             ExamServingContext::acquire(28 * GIB, &resident, &exam_demand("devstral-24b")).await;
-        assert!(
-            ctx.holds(),
-            "a shared-lane exam holds the grown lane"
-        );
+        assert!(ctx.holds(), "a shared-lane exam holds the grown lane");
         assert!(
             serving_ludicrous_active(),
             "Ludicrous (Performance) is declared for the exam"

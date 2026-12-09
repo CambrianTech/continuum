@@ -139,10 +139,8 @@ fn every_service_module_is_registered_or_declares_why_not() {
     // Keyed by the OWNING file: a test module moved to a sibling `tests.rs` is
     // still its owner's own file, never a reference from outside it. Comments are
     // dropped so a doc line can never stand in for real wiring.
-    let code: Vec<(std::path::PathBuf, String)> = files
-        .iter()
-        .map(|f| (f.owner(), f.code()))
-        .collect();
+    let code: Vec<(std::path::PathBuf, String)> =
+        files.iter().map(|f| (f.owner(), f.code())).collect();
 
     // (module name, defining file) for every `impl ServiceModule for X`.
     const NEEDLE: &str = "impl ServiceModule for ";
@@ -230,7 +228,11 @@ fn every_service_module_is_registered_or_declares_why_not() {
 // whose config still declares it in production code. Card 39a5c0f6.
 fn every_required_module_spec_names_a_declared_module() {
     let files = crate::test_env::source_tree::crate_sources();
-    assert!(files.len() > 100, "source scan found only {} files: the walk is broken", files.len());
+    assert!(
+        files.len() > 100,
+        "source scan found only {} files: the walk is broken",
+        files.len()
+    );
 
     // The `name: "..."` of every `ModuleConfig { .. }` literal in production code (comments and
     // test modules dropped by `code()`): the names a boot can actually register.
@@ -248,7 +250,11 @@ fn every_required_module_spec_names_a_declared_module() {
             }
         }
     }
-    assert!(declared.len() > 50, "found only {} module config names: the scan regressed", declared.len());
+    assert!(
+        declared.len() > 50,
+        "found only {} module config names: the scan regressed",
+        declared.len()
+    );
 
     let missing: Vec<&str> = crate::runtime::runtime::MODULES
         .iter()

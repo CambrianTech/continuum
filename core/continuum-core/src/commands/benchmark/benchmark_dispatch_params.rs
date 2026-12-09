@@ -75,21 +75,21 @@ pub(crate) fn dispatch_swe_card_body(
     )
 }
 
-    pub(crate) enum CardWork {
-        /// Gym: write a solution file; DoD is a compile/test shell (named in the body).
-        Gym,
-        /// SWE: the pulled instance. The CLAIM stages it into the claimer's
-        /// workspace/swe/<instance> (`card_staging`).
-        Swe {
-            instance: Box<crate::cognition::swe_bench::SweInstance>,
-        },
-    }
+pub(crate) enum CardWork {
+    /// Gym: write a solution file; DoD is a compile/test shell (named in the body).
+    Gym,
+    /// SWE: the pulled instance. The CLAIM stages it into the claimer's
+    /// workspace/swe/<instance> (`card_staging`).
+    Swe {
+        instance: Box<crate::cognition::swe_bench::SweInstance>,
+    },
+}
 
-    pub(crate) struct PreparedCard {
-        pub(crate) title: String,
-        pub(crate) body: String,
-        pub(crate) work: CardWork,
-    }
+pub(crate) struct PreparedCard {
+    pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) work: CardWork,
+}
 
 /// What one dispatch SELECTS from a suite. Pure data, so the same selection can be
 /// replayed: `(suite, seed, sample)` is the replication contract the score is
@@ -153,8 +153,7 @@ pub(crate) async fn prepare_cards(
                 instances.swap(i, j);
             }
             instances.truncate(n);
-            let list: Vec<&str> =
-                instances.iter().map(|i| i.instance_id.as_str()).collect();
+            let list: Vec<&str> = instances.iter().map(|i| i.instance_id.as_str()).collect();
             tracing::info!(
                 probe_class = "benchmark.dispatch.sample",
                 dataset,
@@ -214,4 +213,3 @@ pub(crate) async fn prepare_cards(
     };
     Ok(prepared)
 }
-

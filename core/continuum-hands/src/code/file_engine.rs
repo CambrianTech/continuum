@@ -14,7 +14,9 @@ use uuid::Uuid;
 
 use super::change_graph::ChangeGraph;
 use super::diff_engine::compute_bidirectional_diff;
-use super::path_security::{clean_path_arg, CleanedPathArg, PathSecurity, PathSecurityError, ReadScope};
+use super::path_security::{
+    clean_path_arg, CleanedPathArg, PathSecurity, PathSecurityError, ReadScope,
+};
 use super::types::*;
 
 /// Per-persona file engine with workspace scoping and change tracking.
@@ -134,7 +136,6 @@ impl FileEngine {
     pub fn write_policy(&self) -> WritePolicy {
         self.write_policy
     }
-
 }
 
 mod apply;

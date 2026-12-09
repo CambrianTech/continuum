@@ -133,7 +133,9 @@ fn message_row(
         timestamp: now_iso(line.occurred_at_ms),
         content,
         reply_to_id: reply_to,
-        metadata: Some(MessageMetadata { source: MessageSource::User }),
+        metadata: Some(MessageMetadata {
+            source: MessageSource::User,
+        }),
         status: ChatStatus::Sent,
     };
     Ok(BatchOperation {
@@ -250,7 +252,12 @@ impl ChatModule {
         content: Value,
         extra: Vec<BatchOperation>,
     ) -> Result<(), String> {
-        let mut operations = vec![message_row(line, BatchOperationType::Create, reply_to, content)?];
+        let mut operations = vec![message_row(
+            line,
+            BatchOperationType::Create,
+            reply_to,
+            content,
+        )?];
         operations.extend(extra);
         self.run_batch(operations).await.map(|_| ())
     }

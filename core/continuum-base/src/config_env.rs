@@ -32,7 +32,9 @@ const DEFAULT_HEADROOM: f64 = 0.8;
 /// f04a437f). With no home, or a refused one, there is no file to read; the core's boot then
 /// refuses with the reason.
 pub fn config_path() -> Option<PathBuf> {
-    crate::home::continuum_home().ok().map(|home| home.join("config.env"))
+    crate::home::continuum_home()
+        .ok()
+        .map(|home| home.join("config.env"))
 }
 
 /// Read one key's value, fresh from disk. `None` if the file or key is absent.
@@ -245,8 +247,12 @@ mod tests {
         let key = format!("CONTINUUM_CONFIG_ENV_APPLY_TEST_{}", std::process::id());
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("config.env");
-        std::fs::write(&path, format!("# comment\n{key}=first\n{key}=\"second\"\n")).expect("write");
-        assert!(std::env::var(&key).is_err(), "not in the launcher's environment");
+        std::fs::write(&path, format!("# comment\n{key}=first\n{key}=\"second\"\n"))
+            .expect("write");
+        assert!(
+            std::env::var(&key).is_err(),
+            "not in the launcher's environment"
+        );
         assert_eq!(super::apply_from(&path), 2);
         assert_eq!(std::env::var(&key).as_deref(), Ok("second"));
         // SAFETY: test-local key, removed by the test that set it.
@@ -283,11 +289,7 @@ mod tests {
     fn read_all_reproduces_source_semantics_for_a_child_process() {
         let p = tmp_config();
         fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(
-            &p,
-            "# comment\n\nA=1\nB='two'\nA=3\n  C=\"three\"  \n",
-        )
-        .unwrap();
+        fs::write(&p, "# comment\n\nA=1\nB='two'\nA=3\n  C=\"three\"  \n").unwrap();
 
         let all = read_all_from(&p);
         assert_eq!(
@@ -303,7 +305,11 @@ mod tests {
 
         // The projection must agree with the parser it is built from: applying `all` in order
         // leaves A=3, and that is exactly what a single-key read reports.
-        assert_eq!(read_from(&p, "A").as_deref(), Some("3"), "last assignment wins");
+        assert_eq!(
+            read_from(&p, "A").as_deref(),
+            Some("3"),
+            "last assignment wins"
+        );
         assert_eq!(read_from(&p, "B").as_deref(), Some("two"));
         assert_eq!(read_from(&p, "missing"), None);
     }

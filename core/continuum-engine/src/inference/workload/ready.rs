@@ -67,7 +67,10 @@ pub enum ReplayError {
     /// A sequence arriving while it is still live.
     ArrivedTwice { sequence: SequenceKey },
     /// A step ending that never began, or beginning twice.
-    UnknownStep { engine: EngineIncarnation, step: StepId },
+    UnknownStep {
+        engine: EngineIncarnation,
+        step: StepId,
+    },
 }
 
 impl std::fmt::Display for ReplayError {
@@ -127,17 +130,29 @@ impl Replay {
     pub fn feed(&mut self, interval: &CompleteInterval<WorkloadEvent>) -> Result<(), ReplayError> {
         match self.next {
             None if interval.index() != 0 || interval.from() != At::ORIGIN => {
-                return Err(ReplayError::MissingStart { index: interval.index(), from: interval.from() });
+                return Err(ReplayError::MissingStart {
+                    index: interval.index(),
+                    from: interval.from(),
+                });
             }
             None => {}
             Some((capture, _, _)) if capture != interval.capture() => {
-                return Err(ReplayError::OtherCapture { expected: capture, got: interval.capture() });
+                return Err(ReplayError::OtherCapture {
+                    expected: capture,
+                    got: interval.capture(),
+                });
             }
             Some((_, expected, _)) if interval.index() != expected => {
-                return Err(ReplayError::Gap { expected, got: interval.index() });
+                return Err(ReplayError::Gap {
+                    expected,
+                    got: interval.index(),
+                });
             }
             Some((_, _, starts)) if interval.from() != starts => {
-                return Err(ReplayError::Discontinuous { expected: starts, got: interval.from() });
+                return Err(ReplayError::Discontinuous {
+                    expected: starts,
+                    got: interval.from(),
+                });
             }
             Some(_) => {}
         }
@@ -145,39 +160,79 @@ impl Replay {
         for stamped in interval.events() {
             let at = stamped.at;
             match &stamped.event {
-                WorkloadEvent::Sequence { engine, sequence, mind, change } => self.change((*engine, *sequence), *mind, *change, at)?,
-                WorkloadEvent::StepBegan { engine, step, chosen } => {
+                WorkloadEvent::Sequence {
+                    engine,
+                    sequence,
+                    mind,
+                    change,
+                } => self.change((*engine, *sequence), *mind, *change, at)?,
+                WorkloadEvent::StepBegan {
+                    engine,
+                    step,
+                    chosen,
+                } => {
                     let ready: Vec<SequenceKey> = self
                         .live
                         .iter()
-                        .filter(|(key, l)| key.0 == *engine && matches!(l.standing, Standing::Waiting(_)))
+                        .filter(|(key, l)| {
+                            key.0 == *engine && matches!(l.standing, Standing::Waiting(_))
+                        })
                         .map(|(key, _)| *key)
                         .collect();
                     let mut ran = Vec::with_capacity(chosen.len());
                     for sequence in chosen {
                         let key = (*engine, *sequence);
-                        let Some(seq) = self.live.get_mut(&key) else { return Err(ReplayError::UnknownSequence { sequence: key }) };
+                        let Some(seq) = self.live.get_mut(&key) else {
+                            return Err(ReplayError::UnknownSequence { sequence: key });
+                        };
                         if let Standing::Waiting(since) = seq.standing {
                             charge(&mut self.out, seq.mind, elapsed(since, at));
                         }
                         seq.standing = Standing::Running;
                         ran.push(key);
                     }
-                    if self.steps.insert((*engine, *step), OpenStep { began: at, ready, ran }).is_some() {
-                        return Err(ReplayError::UnknownStep { engine: *engine, step: *step });
+                    if self
+                        .steps
+                        .insert(
+                            (*engine, *step),
+                            OpenStep {
+                                began: at,
+                                ready,
+                                ran,
+                            },
+                        )
+                        .is_some()
+                    {
+                        return Err(ReplayError::UnknownStep {
+                            engine: *engine,
+                            step: *step,
+                        });
                     }
                 }
                 WorkloadEvent::StepEnded { engine, step, .. } => {
                     let Some(open) = self.steps.remove(&(*engine, *step)) else {
-                        return Err(ReplayError::UnknownStep { engine: *engine, step: *step });
+                        return Err(ReplayError::UnknownStep {
+                            engine: *engine,
+                            step: *step,
+                        });
                     };
                     for key in &open.ran {
                         // a sequence that completed, cancelled or blocked inside the step stays as it is
-                        if let Some(seq) = self.live.get_mut(key).filter(|seq| seq.standing == Standing::Running) {
+                        if let Some(seq) = self
+                            .live
+                            .get_mut(key)
+                            .filter(|seq| seq.standing == Standing::Running)
+                        {
                             seq.standing = Standing::Waiting(at);
                         }
                     }
-                    self.out.steps.push(StepView { engine: *engine, began: open.began, ended: at, ready: open.ready, ran: open.ran });
+                    self.out.steps.push(StepView {
+                        engine: *engine,
+                        began: open.began,
+                        ended: at,
+                        ready: open.ready,
+                        ran: open.ran,
+                    });
                 }
             }
         }
@@ -185,15 +240,30 @@ impl Replay {
         Ok(())
     }
 
-    fn change(&mut self, key: SequenceKey, mind: OwnerId, change: SequenceChange, at: At) -> Result<(), ReplayError> {
+    fn change(
+        &mut self,
+        key: SequenceKey,
+        mind: OwnerId,
+        change: SequenceChange,
+        at: At,
+    ) -> Result<(), ReplayError> {
         if let SequenceChange::Arrived { .. } = change {
             if self.live.contains_key(&key) {
                 return Err(ReplayError::ArrivedTwice { sequence: key });
             }
-            self.live.insert(key, Live { mind, arrived: at, standing: Standing::Arrived });
+            self.live.insert(
+                key,
+                Live {
+                    mind,
+                    arrived: at,
+                    standing: Standing::Arrived,
+                },
+            );
             return Ok(());
         }
-        let Some(seq) = self.live.get_mut(&key) else { return Err(ReplayError::UnknownSequence { sequence: key }) };
+        let Some(seq) = self.live.get_mut(&key) else {
+            return Err(ReplayError::UnknownSequence { sequence: key });
+        };
         let waited = match seq.standing {
             Standing::Waiting(since) => Some(elapsed(since, at)),
             _ => None,
@@ -223,7 +293,9 @@ impl Replay {
                     progress.act_time += elapsed(arrived, at);
                 }
             }
-            SequenceChange::PagedOut { .. } | SequenceChange::PagedIn { .. } | SequenceChange::Arrived { .. } => {}
+            SequenceChange::PagedOut { .. }
+            | SequenceChange::PagedIn { .. }
+            | SequenceChange::Arrived { .. } => {}
         }
         Ok(())
     }

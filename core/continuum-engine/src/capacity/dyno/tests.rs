@@ -13,7 +13,8 @@ mod accounting {
     use super::*;
 
     fn footprint(day: &Recorded) -> crate::inference::planning::serving_plan::ModelFootprint {
-        day.qwen36_on_m5().expect("test: the recorded weights are nonzero")
+        day.qwen36_on_m5()
+            .expect("test: the recorded weights are nonzero")
     }
 
     // what this catches: a launch pool the device cannot physically hold. Every pool the same
@@ -25,7 +26,11 @@ mod accounting {
         let day = recorded();
         let footprint = footprint(&day);
         for &pool in &day.launch_pools_same_build.value {
-            let engine = EngineResidency { footprint: &footprint, kv_tokens: u64::from(pool), sequences: day.m5_sequences.value };
+            let engine = EngineResidency {
+                footprint: &footprint,
+                kv_tokens: u64::from(pool),
+                sequences: day.m5_sequences.value,
+            };
             let accounting = Conservation::of(day.m5_device_bytes.value, &[engine]);
             assert!(accounting.holds(), "pool {pool}: {accounting:?}");
         }
@@ -40,11 +45,19 @@ mod accounting {
         let day = recorded();
         let footprint = footprint(&day);
         let cold_boot = day.cold_boot.value;
-        let PreviousEngine::StillAttributed { wired_bytes } = cold_boot.reading.previous_engine else {
+        let PreviousEngine::StillAttributed { wired_bytes } = cold_boot.reading.previous_engine
+        else {
             panic!("test: the recorded cold boot read the old engine still wired");
         };
-        assert_eq!(wired_bytes, footprint.weights_bytes, "test: the wired predecessor is the same model's weights");
-        let predecessor = EngineResidency { footprint: &footprint, kv_tokens: 0, sequences: 0 };
+        assert_eq!(
+            wired_bytes, footprint.weights_bytes,
+            "test: the wired predecessor is the same model's weights"
+        );
+        let predecessor = EngineResidency {
+            footprint: &footprint,
+            kv_tokens: 0,
+            sequences: 0,
+        };
         let successor = EngineResidency {
             footprint: &footprint,
             kv_tokens: u64::from(cold_boot.launched_pool),
@@ -52,8 +65,16 @@ mod accounting {
         };
         let both = Conservation::of(day.m5_device_bytes.value, &[predecessor, successor]);
         assert!(both.holds(), "{both:?}");
-        assert_eq!(both.resident_bytes, predecessor.bytes() + successor.bytes(), "each engine counted once");
-        assert_eq!(predecessor.bytes(), day.qwen36_weights_bytes.value, "a wired engine with no pool counts its weights only");
+        assert_eq!(
+            both.resident_bytes,
+            predecessor.bytes() + successor.bytes(),
+            "each engine counted once"
+        );
+        assert_eq!(
+            predecessor.bytes(),
+            day.qwen36_weights_bytes.value,
+            "a wired engine with no pool counts its weights only"
+        );
     }
 
     // what this catches: an accounting that can never fail. The trained window on every sequence
@@ -90,7 +111,15 @@ mod grants {
             RecordedNeed::Exact(n) => Observed::Exact(t(n)).within(pool),
             RecordedNeed::AtLeast(n) => Observed::AtLeast { at_least: t(n) }.within(pool),
         };
-        Demand { mind: resident.mind, need, target: need, wish: need, in_flight, settled: true, ceiling: pool }
+        Demand {
+            mind: resident.mind,
+            need,
+            target: need,
+            wish: need,
+            in_flight,
+            settled: true,
+            ceiling: pool,
+        }
     }
 
     /// The SUPERSEDED composition (before #5793): the bare demand policy regranted on every tick
@@ -109,13 +138,24 @@ mod grants {
         let cadence = day.aiko_turns.value;
         let turns_ended = |tick: u64| tick * tick_ms / cadence.act_ms();
         let mut held = BTreeMap::from([(holder, grant.held)]);
-        let mut played = Played { first_served_after_turns: BTreeMap::new(), last_grants: BTreeMap::new(), holder_turns: 0 };
+        let mut played = Played {
+            first_served_after_turns: BTreeMap::new(),
+            last_grants: BTreeMap::new(),
+            holder_turns: 0,
+        };
         for tick in 1..=cadence.window_ms / tick_ms {
-            let demands: Vec<Demand<u32>> = grant.residents.iter().map(|r| demand(r, pool, r.mind == holder)).collect();
+            let demands: Vec<Demand<u32>> = grant
+                .residents
+                .iter()
+                .map(|r| demand(r, pool, r.mind == holder))
+                .collect();
             let grants = DemandFollowing.grant(&demands, &held, pool);
             for d in demands.iter().filter(|d| d.mind != holder) {
                 if grants.get(&d.mind).is_some_and(|&g| g >= d.need.get()) {
-                    played.first_served_after_turns.entry(d.mind).or_insert(turns_ended(tick));
+                    played
+                        .first_served_after_turns
+                        .entry(d.mind)
+                        .or_insert(turns_ended(tick));
                 }
             }
             played.holder_turns = turns_ended(tick);
@@ -135,7 +175,12 @@ mod grants {
     /// delivers its receipts (scripted).
     fn assert_every_waiter_served_within_the_bound(day: &Recorded, replay: &Replay) {
         let world = &replay.world;
-        assert!(world.violations.is_empty(), "violations {:?}\n{}", world.violations, world.log.join("\n"));
+        assert!(
+            world.violations.is_empty(),
+            "violations {:?}\n{}",
+            world.violations,
+            world.log.join("\n")
+        );
         let grant = &day.whole_pool_grant.value;
         let waiters = (0..world.len()).filter(|i| *i != replay.holder);
         for (k, waiter) in waiters.enumerate() {
@@ -175,7 +220,11 @@ mod grants {
     fn a_turn_that_completes_and_restarts_between_ticks_still_yields_to_the_waiter() {
         let day = recorded();
         for receipt_after_ticks in [1, 2, 7] {
-            let replay = replay(&day, Restart::BetweenTicks, receipt_after_ticks * day.grant_tick_ms.value);
+            let replay = replay(
+                &day,
+                Restart::BetweenTicks,
+                receipt_after_ticks * day.grant_tick_ms.value,
+            );
             assert_every_waiter_served_within_the_bound(&day, &replay);
         }
     }
@@ -190,9 +239,15 @@ mod grants {
         let day = recorded();
         let played = play_superseded(&day);
         let grant = &day.whole_pool_grant.value;
-        assert_eq!(played.last_grants, BTreeMap::from([(grant.holder, grant.held)]));
+        assert_eq!(
+            played.last_grants,
+            BTreeMap::from([(grant.holder, grant.held)])
+        );
         assert!(played.first_served_after_turns.is_empty());
-        assert_eq!(played.holder_turns, day.aiko_turns.value.acts, "every recorded completion passed unserved");
+        assert_eq!(
+            played.holder_turns, day.aiko_turns.value.acts,
+            "every recorded completion passed unserved"
+        );
     }
 }
 
@@ -252,8 +307,9 @@ mod censored_demand {
     const FULL_DETAIL: u32 = 67_828;
     /// Her `delib.turn.demand` per act, 20:42-21:44Z, as her collapsed view measured it.
     const RECORDED: [u32; 30] = [
-        49_943, 54_914, 59_643, 67_828, 47_165, 35_046, 39_144, 25_870, 34_135, 37_960, 36_960, 34_219, 34_709, 37_668, 36_287,
-        15_592, 15_592, 34_508, 34_508, 37_283, 41_123, 41_123, 54_885, 44_309, 45_891, 47_018, 45_128, 40_944, 49_415, 54_792,
+        49_943, 54_914, 59_643, 67_828, 47_165, 35_046, 39_144, 25_870, 34_135, 37_960, 36_960,
+        34_219, 34_709, 37_668, 36_287, 15_592, 15_592, 34_508, 34_508, 37_283, 41_123, 41_123,
+        54_885, 44_309, 45_891, 47_018, 45_128, 40_944, 49_415, 54_792,
     ];
 
     /// Her wish ring as the working set keeps it (`working_set::requirement_tokens`: the upper
@@ -277,7 +333,8 @@ mod censored_demand {
             let mut sorted = self.demands.clone();
             sorted.sort_unstable();
             let typical = sorted[sorted.len() / 2];
-            self.overflow.map_or(typical, |overflow| typical.max(overflow)) // map_or: a turn that fit leaves her typical turn
+            self.overflow
+                .map_or(typical, |overflow| typical.max(overflow)) // map_or: a turn that fit leaves her typical turn
         }
     }
 
@@ -286,8 +343,16 @@ mod censored_demand {
         let aris = uuid::Uuid::from_u128(0x8044b75b);
         let need = Observed::AtLeast { at_least: t(BOUND) }.over(Some(t(FLOOR)));
         let requirement = LaneRequirement::wished(aris, t(ring.wish()), SENT_HEADROOM).held(need);
-        let demand = Demand::of(&requirement, t(TRAINED), POOL, false).expect("test: a held requirement is a demand"); // expect: wished and held, so measured
-        let grants = DemandFollowing.grant(&[Demand { settled: true, ..demand }], &BTreeMap::from([(aris, held)]), POOL);
+        let demand = Demand::of(&requirement, t(TRAINED), POOL, false)
+            .expect("test: a held requirement is a demand"); // expect: wished and held, so measured
+        let grants = DemandFollowing.grant(
+            &[Demand {
+                settled: true,
+                ..demand
+            }],
+            &BTreeMap::from([(aris, held)]),
+            POOL,
+        );
         grants[&aris]
     }
 
@@ -311,8 +376,15 @@ mod censored_demand {
     fn measured_from_her_collapsed_view_her_window_falls_and_she_overflows() {
         let (grants, overflows) = play(FIRST_GRANT, &mut Ring::default(), |_, act| RECORDED[act]);
         let last = *grants.last().expect("test: a recorded act publishes"); // expect: RECORDED is nonempty
-        assert!(last < FIRST_GRANT && last < FULL_DETAIL, "her window fell below her whole act: {grants:?}");
-        assert!(overflows >= RECORDED.len() / 2, "{overflows} of {} acts overflowed: {grants:?}", RECORDED.len());
+        assert!(
+            last < FIRST_GRANT && last < FULL_DETAIL,
+            "her window fell below her whole act: {grants:?}"
+        );
+        assert!(
+            overflows >= RECORDED.len() / 2,
+            "{overflows} of {} acts overflowed: {grants:?}",
+            RECORDED.len()
+        );
     }
 
     // what this catches: the fix. Measured at full detail, no act overflows while the pool holds her
@@ -322,7 +394,10 @@ mod censored_demand {
         let (grants, overflows) = play(FIRST_GRANT, &mut Ring::default(), |_, _| FULL_DETAIL);
         assert_eq!(overflows, 0, "{grants:?}");
         assert!(grants.iter().all(|&g| g >= FULL_DETAIL), "{grants:?}");
-        assert!(grants.windows(2).all(|pair| pair[1] >= pair[0]), "no fall on an idle pool: {grants:?}");
+        assert!(
+            grants.windows(2).all(|pair| pair[1] >= pair[0]),
+            "no fall on an idle pool: {grants:?}"
+        );
     }
 
     // what this catches: the upward probe. From her recorded 43,807 with a ring her collapses filled
@@ -336,6 +411,9 @@ mod censored_demand {
         }
         let (grants, overflows) = play(43_807, &mut ring, |_, _| FULL_DETAIL);
         assert_eq!(overflows, 1, "{grants:?}");
-        assert!(grants[0] >= FULL_DETAIL, "the next publish holds what overflowed: {grants:?}");
+        assert!(
+            grants[0] >= FULL_DETAIL,
+            "the next publish holds what overflowed: {grants:?}"
+        );
     }
 }

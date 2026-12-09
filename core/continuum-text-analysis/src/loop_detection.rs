@@ -71,7 +71,6 @@ impl LoopDetector {
         let is_loop = duplicate_count >= RESPONSE_LOOP_THRESHOLD;
         (is_loop, duplicate_count)
     }
-
 }
 
 /// Normalize and truncate response text for comparison.

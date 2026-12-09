@@ -1,7 +1,6 @@
 use super::*;
 
 impl DataState {
-
     /// Backfill vectors - generate embeddings for records missing them
     ///
     /// Uses batch embedding generation for efficiency (10x faster than single).
@@ -191,7 +190,10 @@ impl DataState {
     /// - No IPC overhead per page (state is Rust-side)
     /// - Cursor-based pagination using last ID (faster than OFFSET for large datasets)
     /// - DashMap for concurrent query state (lock-free reads)
-    pub(super) async fn handle_query_open(&self, params: QueryOpenParams) -> Result<CommandResult, String> {
+    pub(super) async fn handle_query_open(
+        &self,
+        params: QueryOpenParams,
+    ) -> Result<CommandResult, String> {
         require_public_collection(&params.collection)?;
         require_query_fields(&params.filter, &params.sort, &None)?;
         use std::time::Instant;
@@ -649,7 +651,6 @@ impl DataState {
             None => Err("No previous connection to rollback to".into()),
         }
     }
-
 }
 
 // ── SDK contract: data/list (sdk_codegen) ──────────────────────────

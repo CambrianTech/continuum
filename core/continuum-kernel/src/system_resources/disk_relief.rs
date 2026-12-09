@@ -15,9 +15,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use continuum_sage::component::{node, Component, Ctx, Key, Owner, Source, Urgency, Wiring};
 use continuum_flow::dataflow::{Publisher, Snapshot, TopicName};
 use continuum_flow::Qos;
+use continuum_sage::component::{node, Component, Ctx, Key, Owner, Source, Urgency, Wiring};
 
 use super::disk_pressure::DiskPressureLevel;
 use super::drives::{drive_holding, DriveInfo};
@@ -44,7 +44,8 @@ pub struct Relief {
     pub freed: u64,
 }
 
-static POOLS: parking_lot::RwLock<Vec<Arc<dyn ResourcePool>>> = parking_lot::RwLock::new(Vec::new());
+static POOLS: parking_lot::RwLock<Vec<Arc<dyn ResourcePool>>> =
+    parking_lot::RwLock::new(Vec::new());
 
 /// A pool whose bytes live on a disk joins relief (a second registration under its name replaces it).
 pub fn register(pool: Arc<dyn ResourcePool>) {
@@ -71,8 +72,9 @@ pub fn relieve(drives: &[DriveInfo], pools: &[Arc<dyn ResourcePool>]) -> Vec<Rel
         let mut here: Vec<&Arc<dyn ResourcePool>> = pools
             .iter()
             .filter(|pool| {
-                pool.root()
-                    .is_some_and(|root| drive_holding(drives, &root).is_some_and(|holder| holder.mount == drive.mount))
+                pool.root().is_some_and(|root| {
+                    drive_holding(drives, &root).is_some_and(|holder| holder.mount == drive.mount)
+                })
             })
             .collect();
         // The most to give first: the fewest pools disturbed for the room.
@@ -87,11 +89,23 @@ pub fn relieve(drives: &[DriveInfo], pools: &[Arc<dyn ResourcePool>]) -> Vec<Rel
             }
             let asking = std::time::Instant::now();
             let gave = pool.evict_at_least(want - freed);
-            continuum_base::probe!(class = "disk.relief.asked", pool = pool.tier_name(), gave = gave, took_ms = asking.elapsed().as_millis() as u64, "relief asked one pool for room");
+            continuum_base::probe!(
+                class = "disk.relief.asked",
+                pool = pool.tier_name(),
+                gave = gave,
+                took_ms = asking.elapsed().as_millis() as u64,
+                "relief asked one pool for room"
+            );
             asked.push((pool.tier_name().to_owned(), gave));
             freed = freed.saturating_add(gave);
         }
-        reliefs.push(Relief { mount: drive.mount.clone(), level, want, asked, freed });
+        reliefs.push(Relief {
+            mount: drive.mount.clone(),
+            level,
+            want,
+            asked,
+            freed,
+        });
     }
     reliefs
 }
@@ -99,7 +113,11 @@ pub fn relieve(drives: &[DriveInfo], pools: &[Arc<dyn ResourcePool>]) -> Vec<Rel
 /// What wakes relief: a disk frame, or a pass it handed off coming back finished.
 pub enum Frame {
     Disk(Arc<Volumes>),
-    Relieved { reliefs: Vec<Relief>, available: HashMap<PathBuf, u64>, pools: Arc<[String]> },
+    Relieved {
+        reliefs: Vec<Relief>,
+        available: HashMap<PathBuf, u64>,
+        pools: Arc<[String]>,
+    },
 }
 
 impl From<Snapshot<Volumes>> for Frame {
@@ -147,7 +165,11 @@ impl Component for DiskRelief {
     async fn handle(&mut self, frame: Frame, ctx: &mut Ctx<Self>) {
         match frame {
             Frame::Disk(volumes) => self.frame(&volumes, ctx),
-            Frame::Relieved { reliefs, available, pools } => self.relieved(reliefs, available, pools, ctx),
+            Frame::Relieved {
+                reliefs,
+                available,
+                pools,
+            } => self.relieved(reliefs, available, pools, ctx),
         }
     }
 }
@@ -160,7 +182,10 @@ impl DiskRelief {
             return;
         }
         let pools: Vec<Arc<dyn ResourcePool>> = POOLS.read().clone();
-        let names: Arc<[String]> = pools.iter().map(|pool| pool.tier_name().to_owned()).collect();
+        let names: Arc<[String]> = pools
+            .iter()
+            .map(|pool| pool.tier_name().to_owned())
+            .collect();
         // A volume under pressure, unless the last pass on it came up short and nothing moved since.
         let drives: Vec<DriveInfo> = volumes
             .0
@@ -169,7 +194,11 @@ impl DiskRelief {
                 let used = d.total_bytes.saturating_sub(d.available_bytes) as f64;
                 d.total_bytes > 0 && used / d.total_bytes as f64 >= DiskPressureLevel::HIGH_AT
             })
-            .filter(|d| self.spent.get(&d.mount).is_none_or(|spent| spent.moved(d, &names)))
+            .filter(|d| {
+                self.spent
+                    .get(&d.mount)
+                    .is_none_or(|spent| spent.moved(d, &names))
+            })
             .cloned()
             .collect();
         if drives.is_empty() {
@@ -178,12 +207,28 @@ impl DiskRelief {
         }
         ctx.need(Urgency::Urgent);
         self.relieving = true;
-        let available: HashMap<PathBuf, u64> = drives.iter().map(|d| (d.mount.clone(), d.available_bytes)).collect();
-        ctx.off(move || relieve(&drives, &pools), move |reliefs| Frame::Relieved { reliefs, available, pools: names });
+        let available: HashMap<PathBuf, u64> = drives
+            .iter()
+            .map(|d| (d.mount.clone(), d.available_bytes))
+            .collect();
+        ctx.off(
+            move || relieve(&drives, &pools),
+            move |reliefs| Frame::Relieved {
+                reliefs,
+                available,
+                pools: names,
+            },
+        );
     }
 
     /// A handed-off pass came back: say what it freed, and remember a volume it could not bring back.
-    fn relieved(&mut self, reliefs: Vec<Relief>, available: HashMap<PathBuf, u64>, pools: Arc<[String]>, ctx: &mut Ctx<Self>) {
+    fn relieved(
+        &mut self,
+        reliefs: Vec<Relief>,
+        available: HashMap<PathBuf, u64>,
+        pools: Arc<[String]>,
+        ctx: &mut Ctx<Self>,
+    ) {
         self.relieving = false;
         for relief in &reliefs {
             continuum_base::probe!(
@@ -200,7 +245,13 @@ impl DiskRelief {
         for (mount, before) in available {
             match reliefs.iter().find(|relief| relief.mount == mount) {
                 Some(relief) if relief.freed < relief.want => {
-                    self.spent.insert(mount, Spent { available: before.saturating_add(relief.freed), pools: Arc::clone(&pools) });
+                    self.spent.insert(
+                        mount,
+                        Spent {
+                            available: before.saturating_add(relief.freed),
+                            pools: Arc::clone(&pools),
+                        },
+                    );
                 }
                 // Brought back below High, or no longer pressured by the time it ran.
                 _ => {
@@ -218,9 +269,17 @@ impl DiskRelief {
 pub fn start_on(node: &mut Owner) {
     match node.bus().publisher::<Vec<Relief>>(RELIEF, Key::ONE) {
         Ok(said) => {
-            node.start(DiskRelief { said, spent: HashMap::new(), relieving: false });
+            node.start(DiskRelief {
+                said,
+                spent: HashMap::new(),
+                relieving: false,
+            });
         }
-        Err(taken) => continuum_base::probe!(class = "disk.relief.not_started", topic = taken.0 .0, "disk relief's topic is claimed elsewhere; it does not run"),
+        Err(taken) => continuum_base::probe!(
+            class = "disk.relief.not_started",
+            topic = taken.0 .0,
+            "disk relief's topic is claimed elsewhere; it does not run"
+        ),
     }
 }
 
@@ -229,7 +288,11 @@ static FRAMES: OnceLock<Option<parking_lot::Mutex<Source<Volumes>>>> = OnceLock:
 
 /// The disk monitor's poll, said on the node's bus for relief to watch. Never waits.
 pub fn frame(drives: Vec<DriveInfo>) {
-    let Some(frames) = FRAMES.get_or_init(|| Source::on(node(), DISK, Key::ONE, "disk-monitor").ok().map(parking_lot::Mutex::new)) else {
+    let Some(frames) = FRAMES.get_or_init(|| {
+        Source::on(node(), DISK, Key::ONE, "disk-monitor")
+            .ok()
+            .map(parking_lot::Mutex::new)
+    }) else {
         return;
     };
     frames.lock().say(Volumes(drives));
@@ -277,7 +340,12 @@ mod tests {
     }
 
     fn held(name: &'static str, root: &str, bytes: u64) -> Arc<Held> {
-        Arc::new(Held { name, root: root.into(), bytes: AtomicU64::new(bytes), asked: AtomicU64::new(0) })
+        Arc::new(Held {
+            name,
+            root: root.into(),
+            bytes: AtomicU64::new(bytes),
+            asked: AtomicU64::new(0),
+        })
     }
 
     // what this catches: the M5 at 92% with every pool under its own budget and nothing asked
@@ -286,28 +354,61 @@ mod tests {
     // asks nothing.
     #[test]
     fn a_volume_at_high_asks_the_pools_on_it_for_the_room_back_below_warning() {
-        let drive = |mount: &str, total: u64, available: u64| DriveInfo { mount: mount.into(), total_bytes: total, available_bytes: available, role: DriveRole::System, kind: DriveKind::Flash };
+        let drive = |mount: &str, total: u64, available: u64| DriveInfo {
+            mount: mount.into(),
+            total_bytes: total,
+            available_bytes: available,
+            role: DriveRole::System,
+            kind: DriveKind::Flash,
+        };
         let drives = vec![drive("/", 1_000, 80), drive("/Volumes/cold", 1_000, 500)];
         let worktrees = held("worktrees", "/home/.continuum/worktrees", 150);
         let builds = held("build-output", "/home/.continuum/cache/cargo-target", 50);
         let archive = held("archive", "/Volumes/cold/models", 400);
-        let pools: Vec<Arc<dyn ResourcePool>> = vec![builds.clone(), worktrees.clone(), archive.clone()];
+        let pools: Vec<Arc<dyn ResourcePool>> =
+            vec![builds.clone(), worktrees.clone(), archive.clone()];
 
         let reliefs = relieve(&drives, &pools);
         assert_eq!(reliefs.len(), 1, "only the pressured volume");
         let relief = &reliefs[0];
-        assert_eq!((relief.level, relief.want), (DiskPressureLevel::High, 120), "920 used, 800 is Warning: 120 back");
-        assert_eq!(relief.asked, vec![("worktrees".to_owned(), 120)], "the pool with the most gives first, and is enough");
-        assert_eq!(builds.asked.load(Ordering::Relaxed), 0, "no pool is disturbed past the room needed");
-        assert_eq!(archive.asked.load(Ordering::Relaxed), 0, "a pool on another volume is never asked");
+        assert_eq!(
+            (relief.level, relief.want),
+            (DiskPressureLevel::High, 120),
+            "920 used, 800 is Warning: 120 back"
+        );
+        assert_eq!(
+            relief.asked,
+            vec![("worktrees".to_owned(), 120)],
+            "the pool with the most gives first, and is enough"
+        );
+        assert_eq!(
+            builds.asked.load(Ordering::Relaxed),
+            0,
+            "no pool is disturbed past the room needed"
+        );
+        assert_eq!(
+            archive.asked.load(Ordering::Relaxed),
+            0,
+            "a pool on another volume is never asked"
+        );
 
         let short = held("worktrees", "/home/.continuum/worktrees", 100);
         let pools: Vec<Arc<dyn ResourcePool>> = vec![short.clone(), builds.clone()];
         let relief = &relieve(&drives, &pools)[0];
-        assert_eq!(relief.asked, vec![("worktrees".to_owned(), 100), ("build-output".to_owned(), 20)], "the next pool gives the rest");
+        assert_eq!(
+            relief.asked,
+            vec![
+                ("worktrees".to_owned(), 100),
+                ("build-output".to_owned(), 20)
+            ],
+            "the next pool gives the rest"
+        );
         assert_eq!(relief.freed, 120);
 
-        assert!(relieve(&[drive("/", 1_000, 300)], &pools).is_empty(), "70% used asks nothing");
+        assert!(
+            relieve(&[drive("/", 1_000, 300)], &pools).is_empty(),
+            "70% used asks nothing"
+        );
     }
 
     // what this catches: the M5's relief loop (2026-11-23): every frame a 24 s pass asked every pool,
@@ -315,12 +416,36 @@ mod tests {
     // repeated only on news: the volume lost more room, or the pools changed.
     #[test]
     fn a_pass_that_came_up_short_waits_for_news() {
-        let drive = |available: u64| DriveInfo { mount: "/".into(), total_bytes: 1_000, available_bytes: available, role: DriveRole::System, kind: DriveKind::Flash };
-        let spent = Spent { available: 80, pools: Arc::from(["worktrees".to_owned()]) };
+        let drive = |available: u64| DriveInfo {
+            mount: "/".into(),
+            total_bytes: 1_000,
+            available_bytes: available,
+            role: DriveRole::System,
+            kind: DriveKind::Flash,
+        };
+        let spent = Spent {
+            available: 80,
+            pools: Arc::from(["worktrees".to_owned()]),
+        };
         let same = vec!["worktrees".to_owned()];
-        assert!(!spent.moved(&drive(80), &same), "nothing changed: no new pass");
-        assert!(!spent.moved(&drive(90), &same), "room came back by itself: still nothing to ask for");
-        assert!(spent.moved(&drive(70), &same), "the volume lost more room: a pool grew, ask again");
-        assert!(spent.moved(&drive(80), &["worktrees".to_owned(), "card-worktrees".to_owned()]), "a new pool can help: ask again");
+        assert!(
+            !spent.moved(&drive(80), &same),
+            "nothing changed: no new pass"
+        );
+        assert!(
+            !spent.moved(&drive(90), &same),
+            "room came back by itself: still nothing to ask for"
+        );
+        assert!(
+            spent.moved(&drive(70), &same),
+            "the volume lost more room: a pool grew, ask again"
+        );
+        assert!(
+            spent.moved(
+                &drive(80),
+                &["worktrees".to_owned(), "card-worktrees".to_owned()]
+            ),
+            "a new pool can help: ask again"
+        );
     }
 }

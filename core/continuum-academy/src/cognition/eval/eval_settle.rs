@@ -143,7 +143,10 @@ pub(super) async fn run_pass_team(
         // one a review/handoff loop makes MORE likely, not less).
         let (ok, grade) = if let Some(dod) = &t.dod_shell {
             let v = run_workspace_grade(
-                t.workspace_root.as_deref().or(workspace_root).map(std::path::Path::new),
+                t.workspace_root
+                    .as_deref()
+                    .or(workspace_root)
+                    .map(std::path::Path::new),
                 t,
                 dod,
             )

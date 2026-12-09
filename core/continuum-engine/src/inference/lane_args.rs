@@ -65,19 +65,29 @@ pub trait AsArg {
     fn as_arg(&self) -> String;
 }
 impl AsArg for &str {
-    fn as_arg(&self) -> String { (*self).to_string() }
+    fn as_arg(&self) -> String {
+        (*self).to_string()
+    }
 }
 impl AsArg for String {
-    fn as_arg(&self) -> String { self.clone() }
+    fn as_arg(&self) -> String {
+        self.clone()
+    }
 }
 impl AsArg for &Path {
-    fn as_arg(&self) -> String { self.to_string_lossy().into_owned() }
+    fn as_arg(&self) -> String {
+        self.to_string_lossy().into_owned()
+    }
 }
 impl AsArg for u16 {
-    fn as_arg(&self) -> String { self.to_string() }
+    fn as_arg(&self) -> String {
+        self.to_string()
+    }
 }
 impl AsArg for u32 {
-    fn as_arg(&self) -> String { self.to_string() }
+    fn as_arg(&self) -> String {
+        self.to_string()
+    }
 }
 
 /// Push a flag and its value together — the only way this module emits a valued flag,
@@ -112,7 +122,11 @@ impl LaneInvocation {
     /// engine build makes opt-in; the engine itself disables it before M5. An
     /// operator-exported value wins.
     pub(crate) fn use_metal_matrix_units(&mut self, inherited: bool) {
-        self.inherit_or_default_env("GGML_METAL_TENSOR_ENABLE", std::ffi::OsStr::new("1"), inherited);
+        self.inherit_or_default_env(
+            "GGML_METAL_TENSOR_ENABLE",
+            std::ffi::OsStr::new("1"),
+            inherited,
+        );
     }
 
     /// Preserve an operator's inherited override, otherwise assign the managed
@@ -200,7 +214,9 @@ pub const MIN_CHECKPOINT_STEP: u32 = 1024;
 /// window's end. Past the last one llama.cpp erases the OLDEST checkpoint, which is
 /// the one a turn's shared prefix needs, so a long prompt would re-prefill from 0.
 pub fn checkpoint_min_step(per_slot_ctx: u32) -> u32 {
-    per_slot_ctx.div_ceil(CTX_CHECKPOINTS).max(MIN_CHECKPOINT_STEP)
+    per_slot_ctx
+        .div_ceil(CTX_CHECKPOINTS)
+        .max(MIN_CHECKPOINT_STEP)
 }
 
 /// The absolute floor in MiB — not a sizing decision, just a refusal to pass
@@ -713,19 +729,28 @@ impl LaneInvocation {
 /// PURE: a lane's launched `--cache-ram` cannot hold even ONE measured saved state. Unknown
 /// (nothing measured, or an unrecorded launch size) is never true: no relaunch on a guess.
 pub fn launched_cache_holds_no_state(launched_mib: u32, measured_state: Option<u64>) -> bool {
-    measured_state.is_some_and(|state| launched_mib > 0 && u64::from(launched_mib) * 1024 * 1024 < state)
+    measured_state
+        .is_some_and(|state| launched_mib > 0 && u64::from(launched_mib) * 1024 * 1024 < state)
 }
 
 /// PURE: the adopt rail's cache check (card d7294f0b). The running lane's `--cache-ram`
 /// grant read off its argv; unknown (no argv, no flag) is never a reason to relaunch.
-pub fn cache_relaunch_owed(running_mib: Option<u32>, target_mib: u32, measured_state: Option<u64>) -> bool {
+pub fn cache_relaunch_owed(
+    running_mib: Option<u32>,
+    target_mib: u32,
+    measured_state: Option<u64>,
+) -> bool {
     running_mib.is_some_and(|launched| cache_relaunch_needed(launched, target_mib, measured_state))
 }
 
 /// PURE: whether a relaunch is owed for cache size: the launched cache holds no measured
 /// state AND the cache a relaunch would launch with holds one. Without the second half a
 /// host that cannot afford one state would relaunch every cooldown and gain nothing.
-pub fn cache_relaunch_needed(launched_mib: u32, would_launch_mib: u32, measured_state: Option<u64>) -> bool {
+pub fn cache_relaunch_needed(
+    launched_mib: u32,
+    would_launch_mib: u32,
+    measured_state: Option<u64>,
+) -> bool {
     launched_cache_holds_no_state(launched_mib, measured_state)
         && measured_state.is_some_and(|state| u64::from(would_launch_mib) * 1024 * 1024 >= state)
 }

@@ -11,8 +11,6 @@ pub(super) enum Polled {
     Membership,
 }
 
-
-
 /// Event ids remembered per room to tell "seen" from "dropped" (bounded).
 pub(super) const SEEN_RING: usize = 128;
 
@@ -50,10 +48,12 @@ impl MindFeed {
                 region.restore_private_continuation(private, now);
             }
         }
-        Some(Self { booted: Some(region), senses: None })
+        Some(Self {
+            booted: Some(region),
+            senses: None,
+        })
     }
 }
-
 
 /// Per room: a bounded ring of the EVENT IDS forwarded, so an event the rejoin replay and
 /// the feed both carry is admitted once. Neither lamport nor "max seen" can stand in for
@@ -96,19 +96,30 @@ impl AttentionEvent {
         {
             return None;
         }
-        let perception = match crate::cognition::conversation::room_event::room_work_from_event(&event) {
-            Ok(Some(work)) => Ok(IncomingMessage {
-                event_id: event.event_id.as_uuid(), lamport: event.lamport,
-                peer_id: event.peer_id.as_uuid(), room_id: event.room_id.as_uuid(),
-                text: String::new(), media: Vec::new(), work: Some(work),
-            }),
-            Ok(None) => perceptual_from_event(&event),
-            Err(reason) => Err(reason),
-        }.map(Arc::new);
+        let perception =
+            match crate::cognition::conversation::room_event::room_work_from_event(&event) {
+                Ok(Some(work)) => Ok(IncomingMessage {
+                    event_id: event.event_id.as_uuid(),
+                    lamport: event.lamport,
+                    peer_id: event.peer_id.as_uuid(),
+                    room_id: event.room_id.as_uuid(),
+                    text: String::new(),
+                    media: Vec::new(),
+                    work: Some(work),
+                }),
+                Ok(None) => perceptual_from_event(&event),
+                Err(reason) => Err(reason),
+            }
+            .map(Arc::new);
         // Decode faults remain observable at the consumer. Known non-perception
         // belongs to its existing durable/telemetry owner, not a citizen's queue.
         match perception {
-            Err("non_chat_schema" | "no_continuum_body_hint" | "work_presence" | "work_lease_renewal") => None,
+            Err(
+                "non_chat_schema"
+                | "no_continuum_body_hint"
+                | "work_presence"
+                | "work_lease_renewal",
+            ) => None,
             _ => Some(Self { event, perception }),
         }
     }
@@ -118,7 +129,9 @@ impl AttentionEvent {
 /// particular — the turn decides mentions) raises the citizen's directed-pending
 /// flag so a parked self-work lane wait yields to it.
 pub(super) fn signal_if_directed(own: uuid::Uuid, attention: &AttentionEvent) {
-    let Ok(message) = &attention.perception else { return; };
+    let Ok(message) = &attention.perception else {
+        return;
+    };
     let peer = message.peer_id;
     if peer == own || message.work.is_some() {
         return;
@@ -137,7 +150,10 @@ pub(super) fn signal_if_directed(own: uuid::Uuid, attention: &AttentionEvent) {
         .as_ref()
         .and_then(|r| r.get(own))
         .map(|rt| {
-            crate::cognition::conversation::persona_identity::PersonaIdentity::new(own, rt.agent_name().to_string())
+            crate::cognition::conversation::persona_identity::PersonaIdentity::new(
+                own,
+                rt.agent_name().to_string(),
+            )
         })
         .is_some_and(|me| me.mentions(&message.text));
     let sender_is_human = crate::cognition::room_directory::is_human_peer(peer);
@@ -186,9 +202,8 @@ pub struct AircPersonaConversation {
     /// every boot, 12 citizens heard for ~2 min, then the first turns started,
     /// nobody polled for minutes, the daemon's queue filled, the subscriber was
     /// marked lagged and never recovered — the live plane looked dead).
-    pub(super) inbox: Option<
-        tokio::sync::mpsc::Receiver<Result<AttentionEvent, airc_lib::LiveLag>>,
-    >,
+    pub(super) inbox:
+        Option<tokio::sync::mpsc::Receiver<Result<AttentionEvent, airc_lib::LiveLag>>>,
     /// The drain task behind `inbox`; aborted and replaced on every re-open.
     pub(super) pump: Option<tokio::task::JoinHandle<()>>,
     /// Per-room floors and seen rings, SHARED across pump restarts. A pump
@@ -282,7 +297,9 @@ impl AircPersonaConversation {
         if mind.senses.is_none() {
             if let Some(region) = mind.booted.take() {
                 // Her thread of a room reads its history through her own runtime.
-                let reader: Arc<dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader> = Arc::clone(&self.runtime) as _;
+                let reader: Arc<
+                    dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader,
+                > = Arc::clone(&self.runtime) as _;
                 match crate::persona::senses::start(persona, &agent_name, region, Some(reader)) {
                     Ok(senses) => mind.senses = Some(senses),
                     Err(taken) => {
@@ -304,7 +321,10 @@ impl AircPersonaConversation {
                 .unwrap_or_else(|| room.to_string()); // unwrap_or: an unnamed room is perceived under its id, never dropped
             named.push((*room, name));
         }
-        if !senses.tell(crate::persona::senses::Sensed::Joined(named)).await {
+        if !senses
+            .tell(crate::persona::senses::Sensed::Joined(named))
+            .await
+        {
             return None;
         }
         Some(tokio_stream::wrappers::ReceiverStream::new(rx).map(Ok))
@@ -370,7 +390,10 @@ impl AircPersonaConversation {
 
     /// Page the actual subscription snapshot, never a lazy default-room read.
     /// This also keeps a no-focus subscription from replaying another room.
-    pub(super) async fn page_subscribed_rooms(&self, limit: usize) -> Result<Vec<TranscriptEvent>, String> {
+    pub(super) async fn page_subscribed_rooms(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<TranscriptEvent>, String> {
         let rooms = self
             .rooms
             .as_ref()
@@ -419,7 +442,7 @@ impl AircPersonaConversation {
                 if let Ok(attention) = &item {
                     let ev = &attention.event;
                     let mut s = seen.lock().unwrap_or_else(|e| e.into_inner()); // poisoned lock = read the last state, same policy as every lock in this crate
-                    // The rejoin replay and the feed may carry one event: admit once.
+                                                                                // The rejoin replay and the feed may carry one event: admit once.
                     if s.was_seen(ev.room_id.as_uuid(), ev.event_id.as_uuid()) {
                         continue;
                     }

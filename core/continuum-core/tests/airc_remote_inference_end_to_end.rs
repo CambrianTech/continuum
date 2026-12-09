@@ -128,7 +128,10 @@ impl ServiceModule for TestInferenceModule {
     ) -> Result<CommandResult, String> {
         let request: TextGenerationRequest = serde_json::from_value(params)
             .map_err(|e| format!("TestInferenceModule: decode TextGenerationRequest: {e}"))?;
-        let response = self.adapter.generate_text(request, continuum_core::ai::adapter::Dispatched::fixture()).await?;
+        let response = self
+            .adapter
+            .generate_text(request, continuum_core::ai::adapter::Dispatched::fixture())
+            .await?;
         let value = serde_json::to_value(&response)
             .map_err(|e| format!("TestInferenceModule: serialize TextGenerationResponse: {e}"))?;
         Ok(CommandResult::Json(value))
@@ -173,7 +176,8 @@ impl AIProviderAdapter for AlwaysFailingAdapter {
     }
     async fn generate_text(
         &self,
-        _request: TextGenerationRequest, _dispatched: continuum_core::ai::adapter::Dispatched,
+        _request: TextGenerationRequest,
+        _dispatched: continuum_core::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, String> {
         Err(self.message.clone())
     }
@@ -278,7 +282,10 @@ async fn end_to_end_heuristic_dispatch_through_substrate_stack() {
 
     // Dispatch + assert.
     let response = adapter
-        .generate_text(request("hello grid"), continuum_core::ai::adapter::Dispatched::fixture())
+        .generate_text(
+            request("hello grid"),
+            continuum_core::ai::adapter::Dispatched::fixture(),
+        )
         .await
         .expect("end-to-end heuristic round-trip");
 
@@ -333,7 +340,10 @@ async fn end_to_end_peer_adapter_failure_surfaces_as_typed_error() {
     let adapter = AircRemoteInferenceAdapter::new(transport);
 
     let err = adapter
-        .generate_text(request("doomed"), continuum_core::ai::adapter::Dispatched::fixture())
+        .generate_text(
+            request("doomed"),
+            continuum_core::ai::adapter::Dispatched::fixture(),
+        )
         .await
         .expect_err("AlwaysFailingAdapter must surface as adapter-failure error");
 
@@ -387,7 +397,10 @@ async fn end_to_end_missing_module_returns_typed_error() {
     let adapter = AircRemoteInferenceAdapter::new(transport);
 
     let err = adapter
-        .generate_text(request("ping a void"), continuum_core::ai::adapter::Dispatched::fixture())
+        .generate_text(
+            request("ping a void"),
+            continuum_core::ai::adapter::Dispatched::fixture(),
+        )
         .await
         .expect_err("missing module must produce a typed error");
 

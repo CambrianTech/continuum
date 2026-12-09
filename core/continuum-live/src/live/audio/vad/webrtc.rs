@@ -124,7 +124,9 @@ impl VoiceActivityDetection for WebRtcVAD {
             })?;
             // Weight by real samples so a padded tail cannot outvote the
             // full frame (e.g. Silero's 512 = 480 + 32 samples).
-            if speech { speech_chunks += chunk.len(); }
+            if speech {
+                speech_chunks += chunk.len();
+            }
             total_chunks += chunk.len();
         }
         let is_speech = speech_chunks * 2 > total_chunks;

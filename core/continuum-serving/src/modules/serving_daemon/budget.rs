@@ -214,7 +214,9 @@ impl ServingDaemonModule {
         // via the drive mode below (which still reads system available for the fraction).
         let available = self.system.snapshot().memory.available_bytes;
         let pool = serving_pool_kind();
-        let read = self.resource_daemon.replacement_budget_snapshot(SERVING_CONSUMER_ID, pool);
+        let read = self
+            .resource_daemon
+            .replacement_budget_snapshot(SERVING_CONSUMER_ID, pool);
         // Whether this budget holds serving's own bytes, from the read that made it.
         let credit = OwnCredit::of_own_bytes(read.own_bytes);
         // A pool with a scanned capacity has MEASURED its budget, and a measured zero is the
@@ -226,7 +228,10 @@ impl ServingDaemonModule {
             (read.bytes, read.charged)
         } else {
             // A substitute ceiling carries no authority to credit live holders.
-            (governed_vram_ceiling_or_report(&self.resource_daemon, "host_budget"), Vec::new())
+            (
+                governed_vram_ceiling_or_report(&self.resource_daemon, "host_budget"),
+                Vec::new(),
+            )
         };
         // LUDICROUS override: a declared benchmark/exam intent floors the whole GPU
         // (Performance, fraction 0.96) — the biggest window the model+machine allow, past the

@@ -19,12 +19,12 @@ use crate::modules::vision::VisionCache;
 use crate::sdk_codegen::DynCommand;
 
 pub mod cache_evict;
-pub mod look;
 pub mod cache_stats;
 pub mod cache_warm;
 pub mod description_get;
 pub mod description_put;
 pub mod description_status;
+pub mod look;
 
 /// Build the dep-holding `vision/*` command objects over the shared
 /// [`VisionCache`] + the module's executor slot (vision/look re-enters the bus
@@ -35,7 +35,10 @@ pub fn command_objects(
     code: Arc<crate::modules::code::CodeState>,
 ) -> Vec<Arc<dyn DynCommand>> {
     vec![
-        Arc::new(look::VisionLook { executor_slot, code }),
+        Arc::new(look::VisionLook {
+            executor_slot,
+            code,
+        }),
         Arc::new(description_get::VisionDescriptionGet {
             cache: cache.clone(),
         }),

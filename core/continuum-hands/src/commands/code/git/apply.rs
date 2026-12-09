@@ -98,19 +98,31 @@ mod tests {
         for d in [&a, &b] {
             std::fs::create_dir_all(d).unwrap();
             std::fs::write(d.join("life.rs"), "fn main() {}\n").unwrap();
-            git_bridge::git_init_if_needed(d, &crate::code::git_actor::GitActor::citizen(uuid::Uuid::nil(), Some("Tester"))).await.expect("init");
+            git_bridge::git_init_if_needed(
+                d,
+                &crate::code::git_actor::GitActor::citizen(uuid::Uuid::nil(), Some("Tester")),
+            )
+            .await
+            .expect("init");
         }
         // Author edits + stages; diff of the staged change is the shared patch.
         std::fs::write(a.join("life.rs"), "fn main() { println!(\"glider\"); }\n").unwrap();
-        let patch = git_bridge::git_diff(&a, git_bridge::DiffScope::Unstaged).await.expect("diff").text;
+        let patch = git_bridge::git_diff(&a, git_bridge::DiffScope::Unstaged)
+            .await
+            .expect("diff")
+            .text;
         assert!(
             patch.contains("glider"),
             "patch carries the change: {patch}"
         );
 
         // Receiver checks, then applies.
-        git_bridge::git_apply(&b, &patch, true).await.expect("check passes");
-        git_bridge::git_apply(&b, &patch, false).await.expect("apply");
+        git_bridge::git_apply(&b, &patch, true)
+            .await
+            .expect("check passes");
+        git_bridge::git_apply(&b, &patch, false)
+            .await
+            .expect("apply");
         let got = std::fs::read_to_string(b.join("life.rs")).unwrap();
         assert!(
             got.contains("glider"),
@@ -118,7 +130,9 @@ mod tests {
         );
 
         // Garbage is rejected loudly, files untouched.
-        let err = git_bridge::git_apply(&b, "not a patch", false).await.unwrap_err();
+        let err = git_bridge::git_apply(&b, "not a patch", false)
+            .await
+            .unwrap_err();
         assert!(!err.is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }

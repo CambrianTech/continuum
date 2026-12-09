@@ -38,7 +38,9 @@ pub(crate) enum Shadow {
     /// release of the act `acts` before the turnover (the predictor's lead: the recorded turnovers
     /// were predictable, 8 grant overflows and 5 measured growth), then switched at the fence;
     /// the turnover act pays only what the shadow did not cover.
-    Ahead { acts: usize },
+    Ahead {
+        acts: usize,
+    },
     /// Append-only collapse: a turnover re-prefills only the new collapsed slice. Its size is not
     /// in the recording (the turnover probe carries start chars and item counts, not slice
     /// tokens), so this scores the bound where the slice costs nothing.
@@ -52,10 +54,16 @@ pub(crate) struct Pipeline {
 }
 
 impl Pipeline {
-    pub(crate) const TODAY: Self = Self { scope: Scope::AtGo, shadow: Shadow::Off };
+    pub(crate) const TODAY: Self = Self {
+        scope: Scope::AtGo,
+        shadow: Shadow::Off,
+    };
 
     pub(crate) const fn scope(scope: Scope) -> Self {
-        Self { scope, shadow: Shadow::Off }
+        Self {
+            scope,
+            shadow: Shadow::Off,
+        }
     }
 
     /// The act's fresh tokens under this scope.
@@ -64,7 +72,9 @@ impl Pipeline {
         match (self.scope, t.class, first) {
             (Scope::StablePrompts, TaskClass::Resident, _) => t.fresh - t.unstable.min(t.fresh),
             (Scope::ReadyBeforeGo, TaskClass::Resident, false) => t.stream.min(t.fresh),
-            _ if self.shadow == Shadow::CollapseSliceBound && t.class == TaskClass::Resident => t.fresh - t.turnover.min(t.fresh),
+            _ if self.shadow == Shadow::CollapseSliceBound && t.class == TaskClass::Resident => {
+                t.fresh - t.turnover.min(t.fresh)
+            }
             _ => t.fresh,
         }
     }
@@ -111,7 +121,17 @@ impl TaskOutcome {
     }
 
     fn unfinished() -> Self {
-        Self { arrival_s: f64::NAN, prefill_s: f64::NAN, first_service_wait_s: f64::NAN, decode_s: f64::NAN, longest_gap_s: f64::NAN, release_s: f64::NAN, before_go: 0, fresh: 0, shadowed: 0 }
+        Self {
+            arrival_s: f64::NAN,
+            prefill_s: f64::NAN,
+            first_service_wait_s: f64::NAN,
+            decode_s: f64::NAN,
+            longest_gap_s: f64::NAN,
+            release_s: f64::NAN,
+            before_go: 0,
+            fresh: 0,
+            shadowed: 0,
+        }
     }
 }
 
@@ -138,14 +158,36 @@ pub(crate) struct Run {
 enum Phase {
     Waiting,
     /// Her gap before act `next`: `total` tokens emitted uniformly over [start, end).
-    Gap { start_s: f64, end_s: f64, total: u32, done: u32, depth: u64 },
-    Restoring { until_s: f64 },
-    Prefill { left: u32, depth: u64, ready_s: f64, served: bool },
-    Generating { left: f64, depth: u64, since_s: f64, last_s: f64 },
+    Gap {
+        start_s: f64,
+        end_s: f64,
+        total: u32,
+        done: u32,
+        depth: u64,
+    },
+    Restoring {
+        until_s: f64,
+    },
+    Prefill {
+        left: u32,
+        depth: u64,
+        ready_s: f64,
+        served: bool,
+    },
+    Generating {
+        left: f64,
+        depth: u64,
+        since_s: f64,
+        last_s: f64,
+    },
 }
 
 fn gap_available(start_s: f64, end_s: f64, total: u32, now: f64) -> u32 {
-    let frac = if end_s > start_s { ((now - start_s) / (end_s - start_s)).clamp(0.0, 1.0) } else { 1.0 };
+    let frac = if end_s > start_s {
+        ((now - start_s) / (end_s - start_s)).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
     (f64::from(total) * frac).floor() as u32
 }
 
@@ -181,34 +223,76 @@ pub(crate) struct BetScore {
 }
 
 /// Today's replay: outcomes only.
-pub(crate) fn replay(hour: &Hour, costs: &Costs, scheduler: &mut dyn BatchScheduler) -> Vec<TaskOutcome> {
+pub(crate) fn replay(
+    hour: &Hour,
+    costs: &Costs,
+    scheduler: &mut dyn BatchScheduler,
+) -> Vec<TaskOutcome> {
     run(hour, costs, scheduler, Pipeline::TODAY).outcomes
 }
 
 /// Replay the hour's tasks, slot by slot, under `scheduler` and `pipeline`.
-pub(crate) fn run(hour: &Hour, costs: &Costs, scheduler: &mut dyn BatchScheduler, pipeline: Pipeline) -> Run {
+pub(crate) fn run(
+    hour: &Hour,
+    costs: &Costs,
+    scheduler: &mut dyn BatchScheduler,
+    pipeline: Pipeline,
+) -> Run {
     run_with_bets(hour, costs, scheduler, pipeline, &[]).0
 }
 
 /// As [`run`], with speculative bets executed in otherwise-idle device time.
-pub(crate) fn run_with_bets(hour: &Hour, costs: &Costs, scheduler: &mut dyn BatchScheduler, pipeline: Pipeline, bets: &[Bet]) -> (Run, BetScore) {
+pub(crate) fn run_with_bets(
+    hour: &Hour,
+    costs: &Costs,
+    scheduler: &mut dyn BatchScheduler,
+    pipeline: Pipeline,
+    bets: &[Bet],
+) -> (Run, BetScore) {
     let mut score = BetScore::default();
     let slots = hour.tasks.iter().map(|t| t.slot).max().map_or(0, |m| m + 1);
-    let queues: Vec<Vec<usize>> = (0..slots).map(|s| (0..hour.tasks.len()).filter(|i| hour.tasks[*i].slot == s).collect()).collect();
+    let queues: Vec<Vec<usize>> = (0..slots)
+        .map(|s| {
+            (0..hour.tasks.len())
+                .filter(|i| hour.tasks[*i].slot == s)
+                .collect()
+        })
+        .collect();
     let mut next = vec![0usize; slots];
     let mut phase: Vec<Phase> = vec![Phase::Waiting; slots];
-    let mut arrival: Vec<f64> = (0..slots).map(|s| if queues[s].is_empty() { f64::INFINITY } else { next_arrival(hour, &queues[s], 0, 0.0) }).collect();
+    let mut arrival: Vec<f64> = (0..slots)
+        .map(|s| {
+            if queues[s].is_empty() {
+                f64::INFINITY
+            } else {
+                next_arrival(hour, &queues[s], 0, 0.0)
+            }
+        })
+        .collect();
     let mut gap_s = vec![0.0f64; slots];
     let mut streamed = vec![0u32; slots];
     let mut outcomes: Vec<Option<TaskOutcome>> = vec![None; hour.tasks.len()];
     let mut current: Vec<Option<(usize, TaskOutcome)>> = vec![None; slots];
-    let mut run = Run { outcomes: Vec::new(), busy_s: 0.0, span_s: 0.0, idle_while_ready_s: 0.0, device_blocked_on_host_s: 0.0, host_blocked_on_device_s: 0.0, gap_prefill_s: 0.0, act_prefill_s: 0.0, shadow_prefill_s: 0.0 };
+    let mut run = Run {
+        outcomes: Vec::new(),
+        busy_s: 0.0,
+        span_s: 0.0,
+        idle_while_ready_s: 0.0,
+        device_blocked_on_host_s: 0.0,
+        host_blocked_on_device_s: 0.0,
+        gap_prefill_s: 0.0,
+        act_prefill_s: 0.0,
+        shadow_prefill_s: 0.0,
+    };
     // Per slot: the turnover task a shadow epoch is being built for, its tokens and those done.
     let mut shadow: Vec<Option<(usize, u32, u32)>> = vec![None; slots];
     // Device seconds a slot's current shadow has spent.
     let mut shadow_s = vec![0.0f64; slots];
     let arm = |queue: &[usize], from: usize, acts: usize| -> Option<(usize, u32, u32)> {
-        (from..queue.len()).take(acts).map(|k| queue[k]).find(|i| hour.tasks[*i].turnover > 0 && hour.tasks[*i].class == TaskClass::Resident)
+        (from..queue.len())
+            .take(acts)
+            .map(|k| queue[k])
+            .find(|i| hour.tasks[*i].turnover > 0 && hour.tasks[*i].class == TaskClass::Resident)
             .map(|i| (i, hour.tasks[i].turnover, 0))
     };
     if let Shadow::Ahead { acts } = pipeline.shadow {
@@ -239,7 +323,8 @@ pub(crate) fn run_with_bets(hour: &Hour, costs: &Costs, scheduler: &mut dyn Batc
                                 score.used_tokens += u64::from(used);
                                 score.spent_s += shadow_s[s];
                                 if d > 0 {
-                                    score.wasted_s += shadow_s[s] * f64::from(d - used) / f64::from(d);
+                                    score.wasted_s +=
+                                        shadow_s[s] * f64::from(d - used) / f64::from(d);
                                 }
                             }
                             shadow_s[s] = 0.0;
@@ -247,9 +332,21 @@ pub(crate) fn run_with_bets(hour: &Hour, costs: &Costs, scheduler: &mut dyn Batc
                         }
                         _ => 0,
                     };
-                    let o = TaskOutcome { arrival_s: arrival[s], prefill_s: 0.0, first_service_wait_s: 0.0, decode_s: 0.0, longest_gap_s: 0.0, release_s: f64::NAN, before_go: streamed[s].min(fresh - shadowed), fresh, shadowed };
+                    let o = TaskOutcome {
+                        arrival_s: arrival[s],
+                        prefill_s: 0.0,
+                        first_service_wait_s: 0.0,
+                        decode_s: 0.0,
+                        longest_gap_s: 0.0,
+                        release_s: f64::NAN,
+                        before_go: streamed[s].min(fresh - shadowed),
+                        fresh,
+                        shadowed,
+                    };
                     current[s] = Some((i, o));
-                    phase[s] = Phase::Restoring { until_s: arrival[s] + pipeline.restore_s(hour.tasks[i].restore_s, gap_s[s]) };
+                    phase[s] = Phase::Restoring {
+                        until_s: arrival[s] + pipeline.restore_s(hour.tasks[i].restore_s, gap_s[s]),
+                    };
                 }
             }
             if let Phase::Restoring { until_s } = phase[s] {
@@ -257,36 +354,99 @@ pub(crate) fn run_with_bets(hour: &Hour, costs: &Costs, scheduler: &mut dyn Batc
                     let (i, o) = current[s].expect("model: a restoring slot has a task");
                     let t = &hour.tasks[i];
                     let left = o.fresh.saturating_sub(o.before_go + o.shadowed).max(1);
-                    phase[s] = Phase::Prefill { left, depth: u64::from(t.cached) + u64::from(o.before_go), ready_s: until_s, served: false };
+                    phase[s] = Phase::Prefill {
+                        left,
+                        depth: u64::from(t.cached) + u64::from(o.before_go),
+                        ready_s: until_s,
+                        served: false,
+                    };
                     streamed[s] = 0;
                 }
             }
         }
-        let views: Vec<SlotView> = (0..slots).map(|s| {
-            let cold = current[s].is_some_and(|(i, _)| hour.tasks[i].cached == 0);
-            match phase[s] {
-                Phase::Prefill { left, depth, ready_s, .. } => SlotView { slot: s, prompt_left: left, depth, cold, generating: false, decode_left: 0.0, streamed: false, ready_s },
-                Phase::Generating { depth, left, .. } => SlotView { slot: s, prompt_left: 0, depth, cold, generating: true, decode_left: left, streamed: false, ready_s: 0.0 },
-                Phase::Gap { start_s, end_s, total, done: d, depth } => SlotView {
-                    slot: s, prompt_left: gap_available(start_s, end_s, total, now).saturating_sub(d), depth: depth + u64::from(d),
-                    cold: false, generating: false, decode_left: 0.0, streamed: true, ready_s: start_s,
-                },
-                _ => SlotView { slot: s, prompt_left: 0, depth: 0, cold, generating: false, decode_left: 0.0, streamed: false, ready_s: 0.0 },
-            }
-        }).collect();
+        let views: Vec<SlotView> = (0..slots)
+            .map(|s| {
+                let cold = current[s].is_some_and(|(i, _)| hour.tasks[i].cached == 0);
+                match phase[s] {
+                    Phase::Prefill {
+                        left,
+                        depth,
+                        ready_s,
+                        ..
+                    } => SlotView {
+                        slot: s,
+                        prompt_left: left,
+                        depth,
+                        cold,
+                        generating: false,
+                        decode_left: 0.0,
+                        streamed: false,
+                        ready_s,
+                    },
+                    Phase::Generating { depth, left, .. } => SlotView {
+                        slot: s,
+                        prompt_left: 0,
+                        depth,
+                        cold,
+                        generating: true,
+                        decode_left: left,
+                        streamed: false,
+                        ready_s: 0.0,
+                    },
+                    Phase::Gap {
+                        start_s,
+                        end_s,
+                        total,
+                        done: d,
+                        depth,
+                    } => SlotView {
+                        slot: s,
+                        prompt_left: gap_available(start_s, end_s, total, now).saturating_sub(d),
+                        depth: depth + u64::from(d),
+                        cold: false,
+                        generating: false,
+                        decode_left: 0.0,
+                        streamed: true,
+                        ready_s: start_s,
+                    },
+                    _ => SlotView {
+                        slot: s,
+                        prompt_left: 0,
+                        depth: 0,
+                        cold,
+                        generating: false,
+                        decode_left: 0.0,
+                        streamed: false,
+                        ready_s: 0.0,
+                    },
+                }
+            })
+            .collect();
         // Work the device may take now: anything handed to it, plus streamed output. A streamed
         // chunk below a full ubatch is taken only when the device would otherwise idle (it pays the
         // fitted per-chunk cost), or when its gap's output is complete.
-        let other = views.iter().any(|v| (v.prompt_left > 0 && !v.streamed) || v.generating);
+        let other = views
+            .iter()
+            .any(|v| (v.prompt_left > 0 && !v.streamed) || v.generating);
         let mut plan = Plan::default();
         if other || views.iter().any(|v| v.streamed && v.prompt_left > 0) {
-            let view = View { slots: &views, n_batch: hour.n_batch, offsets: &hour.checkpoint_offsets };
+            let view = View {
+                slots: &views,
+                n_batch: hour.n_batch,
+                offsets: &hour.checkpoint_offsets,
+            };
             plan = scheduler.plan(&view);
-            plan.prompt.retain(|(s, _)| !views[*s].streamed || !other || full_or_last(&phase[*s], hour.n_ubatch, now));
+            plan.prompt.retain(|(s, _)| {
+                !views[*s].streamed || !other || full_or_last(&phase[*s], hour.n_ubatch, now)
+            });
         }
         // the generating slots that decode this step: the policy's set, every one by default
-        let decoding = |s: usize| views[s].generating && plan.decode.as_ref().is_none_or(|set| set.contains(&s));
-        let (decoders, decode_depth) = (0..slots).filter(|s| decoding(*s)).fold((0usize, 0u64), |(n, d), s| (n + 1, d + views[s].depth));
+        let decoding = |s: usize| {
+            views[s].generating && plan.decode.as_ref().is_none_or(|set| set.contains(&s))
+        };
+        let (decoders, decode_depth) = (0..slots)
+            .filter(|s| decoding(*s))
+            .fold((0usize, 0u64), |(n, d), s| (n + 1, d + views[s].depth));
         let mut gap_part = 0.0;
         let mut act_part = 0.0;
         for (s, n) in &plan.prompt {
@@ -299,7 +459,8 @@ pub(crate) fn run_with_bets(hour: &Hour, costs: &Costs, scheduler: &mut dyn Batc
         let step = gap_part + act_part + costs.decode_s(decoders, decode_depth);
         if step <= 0.0 {
             // Otherwise-idle device time builds a shadow epoch, one frame at a time.
-            if let Some(s) = (0..slots).find(|s| shadow[*s].is_some_and(|(_, total, d)| d < total)) {
+            if let Some(s) = (0..slots).find(|s| shadow[*s].is_some_and(|(_, total, d)| d < total))
+            {
                 if let Some((target, total, d)) = shadow[s] {
                     let n = (total - d).min(hour.n_batch);
                     let cost = costs.prompt_s(n, u64::from(d));
@@ -312,32 +473,59 @@ pub(crate) fn run_with_bets(hour: &Hour, costs: &Costs, scheduler: &mut dyn Batc
                 }
             }
             // Idle: wake at the next arrival, restore end, gap end, or the next streamed token.
-            let wake = (0..slots).map(|s| match phase[s] {
-                Phase::Waiting if next[s] < queues[s].len() => arrival[s],
-                Phase::Restoring { until_s } => until_s,
-                Phase::Gap { start_s, end_s, total, .. } => {
-                    let emitted = gap_available(start_s, end_s, total, now);
-                    match total {
-                        0 => end_s,
-                        _ => (start_s + (end_s - start_s) * f64::from(emitted + 1) / f64::from(total)).min(end_s).max(now),
+            let wake = (0..slots)
+                .map(|s| match phase[s] {
+                    Phase::Waiting if next[s] < queues[s].len() => arrival[s],
+                    Phase::Restoring { until_s } => until_s,
+                    Phase::Gap {
+                        start_s,
+                        end_s,
+                        total,
+                        ..
+                    } => {
+                        let emitted = gap_available(start_s, end_s, total, now);
+                        match total {
+                            0 => end_s,
+                            _ => (start_s
+                                + (end_s - start_s) * f64::from(emitted + 1) / f64::from(total))
+                            .min(end_s)
+                            .max(now),
+                        }
                     }
-                }
-                _ => f64::INFINITY,
-            }).fold(f64::INFINITY, f64::min);
+                    _ => f64::INFINITY,
+                })
+                .fold(f64::INFINITY, f64::min);
             if !wake.is_finite() {
                 break;
             }
             let span = (wake - now).max(0.0);
-            let host = phase.iter().any(|p| matches!(p, Phase::Gap { .. } | Phase::Restoring { .. }))
-                || (0..slots).any(|s| matches!(phase[s], Phase::Waiting) && next[s] > 0 && next[s] < queues[s].len() && hour.tasks[queues[s][next[s]]].class == TaskClass::Resident);
+            let host = phase
+                .iter()
+                .any(|p| matches!(p, Phase::Gap { .. } | Phase::Restoring { .. }))
+                || (0..slots).any(|s| {
+                    matches!(phase[s], Phase::Waiting)
+                        && next[s] > 0
+                        && next[s] < queues[s].len()
+                        && hour.tasks[queues[s][next[s]]].class == TaskClass::Resident
+                });
             // Device-ready work under the pipeline's dependency rules: tokens already emitted into
             // a mind's context (a gap with output not yet prefilled; under today's scope the gap
             // output exists but is only handed over at the go), or a rendered act on page I/O.
             let ready = (0..slots).any(|s| match phase[s] {
-                Phase::Gap { start_s, end_s, total, done: d, .. } => gap_available(start_s, end_s, total, now) > d,
+                Phase::Gap {
+                    start_s,
+                    end_s,
+                    total,
+                    done: d,
+                    ..
+                } => gap_available(start_s, end_s, total, now) > d,
                 Phase::Restoring { .. } => true,
-                Phase::Waiting => next[s] > 0 && next[s] < queues[s].len()
-                    && hour.tasks[queues[s][next[s]]].class == TaskClass::Resident && hour.tasks[queues[s][next[s]]].stream > 0,
+                Phase::Waiting => {
+                    next[s] > 0
+                        && next[s] < queues[s].len()
+                        && hour.tasks[queues[s][next[s]]].class == TaskClass::Resident
+                        && hour.tasks[queues[s][next[s]]].stream > 0
+                }
                 _ => false,
             });
             if host {
@@ -349,7 +537,12 @@ pub(crate) fn run_with_bets(hour: &Hour, costs: &Costs, scheduler: &mut dyn Batc
             now = wake.max(now + 1e-9);
             continue;
         }
-        let waiting = views.iter().filter(|v| v.prompt_left > 0 && !v.streamed && !plan.prompt.iter().any(|(s, _)| *s == v.slot)).count();
+        let waiting = views
+            .iter()
+            .filter(|v| {
+                v.prompt_left > 0 && !v.streamed && !plan.prompt.iter().any(|(s, _)| *s == v.slot)
+            })
+            .count();
         run.host_blocked_on_device_s += step * waiting as f64;
         run.busy_s += step;
         run.gap_prefill_s += gap_part;
@@ -358,9 +551,30 @@ pub(crate) fn run_with_bets(hour: &Hour, costs: &Costs, scheduler: &mut dyn Batc
         scheduler.served(&plan, step);
         for &(s, n) in &plan.prompt {
             match phase[s] {
-                Phase::Gap { start_s, end_s, total, done: d, depth } => phase[s] = Phase::Gap { start_s, end_s, total, done: d + n, depth },
-                Phase::Prefill { left, depth, ready_s, served } => {
-                    let (i, o) = current[s].as_mut().expect("model: a prefilling slot has a task");
+                Phase::Gap {
+                    start_s,
+                    end_s,
+                    total,
+                    done: d,
+                    depth,
+                } => {
+                    phase[s] = Phase::Gap {
+                        start_s,
+                        end_s,
+                        total,
+                        done: d + n,
+                        depth,
+                    }
+                }
+                Phase::Prefill {
+                    left,
+                    depth,
+                    ready_s,
+                    served,
+                } => {
+                    let (i, o) = current[s]
+                        .as_mut()
+                        .expect("model: a prefilling slot has a task");
                     if !served {
                         o.first_service_wait_s = now - step - ready_s;
                     }
@@ -368,9 +582,19 @@ pub(crate) fn run_with_bets(hour: &Hour, costs: &Costs, scheduler: &mut dyn Batc
                     phase[s] = match left {
                         0 => {
                             o.prefill_s = now - ready_s;
-                            Phase::Generating { left: f64::from(hour.tasks[*i].decode.max(1)), depth, since_s: now, last_s: now }
+                            Phase::Generating {
+                                left: f64::from(hour.tasks[*i].decode.max(1)),
+                                depth,
+                                since_s: now,
+                                last_s: now,
+                            }
                         }
-                        _ => Phase::Prefill { left, depth, ready_s, served: true },
+                        _ => Phase::Prefill {
+                            left,
+                            depth,
+                            ready_s,
+                            served: true,
+                        },
                     };
                 }
                 _ => {}
@@ -380,7 +604,13 @@ pub(crate) fn run_with_bets(hour: &Hour, costs: &Costs, scheduler: &mut dyn Batc
             if !decoding(s) {
                 continue;
             }
-            if let Phase::Generating { left, depth, since_s, last_s } = phase[s] {
+            if let Phase::Generating {
+                left,
+                depth,
+                since_s,
+                last_s,
+            } = phase[s]
+            {
                 let (i, mut o) = current[s].expect("model: a generating slot has a task");
                 let accepted = hour.tasks[i].mean_len;
                 o.longest_gap_s = o.longest_gap_s.max(now - last_s);
@@ -407,12 +637,23 @@ pub(crate) fn run_with_bets(hour: &Hour, costs: &Costs, scheduler: &mut dyn Batc
                         let n = queues[s][next[s]];
                         let total = pipeline.streamable(hour, n);
                         if total > 0 {
-                            phase[s] = Phase::Gap { start_s: now, end_s: arrival[s], total, done: 0, depth: u64::from(hour.tasks[n].cached) };
+                            phase[s] = Phase::Gap {
+                                start_s: now,
+                                end_s: arrival[s],
+                                total,
+                                done: 0,
+                                depth: u64::from(hour.tasks[n].cached),
+                            };
                         }
                     }
                 } else {
                     current[s] = Some((i, o));
-                    phase[s] = Phase::Generating { left: left - accepted, depth: depth + accepted as u64, since_s, last_s: now };
+                    phase[s] = Phase::Generating {
+                        left: left - accepted,
+                        depth: depth + accepted as u64,
+                        since_s,
+                        last_s: now,
+                    };
                 }
             }
         }
@@ -425,14 +666,23 @@ pub(crate) fn run_with_bets(hour: &Hour, costs: &Costs, scheduler: &mut dyn Batc
         }
     }
     run.span_s = now;
-    run.outcomes = outcomes.into_iter().map(|o| o.unwrap_or_else(TaskOutcome::unfinished)).collect(); // unwrap_or_else: a stalled policy leaves tasks unfinished, reported as NaN
+    run.outcomes = outcomes
+        .into_iter()
+        .map(|o| o.unwrap_or_else(TaskOutcome::unfinished))
+        .collect(); // unwrap_or_else: a stalled policy leaves tasks unfinished, reported as NaN
     (run, score)
 }
 
 /// A streamed slot's available tokens form a full ubatch, or its gap is over (the rest of it).
 fn full_or_last(phase: &Phase, n_ubatch: u32, now: f64) -> bool {
     match *phase {
-        Phase::Gap { start_s, end_s, total, done, .. } => {
+        Phase::Gap {
+            start_s,
+            end_s,
+            total,
+            done,
+            ..
+        } => {
             let available = gap_available(start_s, end_s, total, now).saturating_sub(done);
             available >= n_ubatch || (now >= end_s && available > 0) || done + available == total
         }

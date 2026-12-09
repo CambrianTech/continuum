@@ -30,11 +30,14 @@ use airc_core::PeerId;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::cognition::attention::{AttentionDial, Continuation};
 use super::awareness::{self, ActivityLine, AwarenessSnapshot};
 use super::mind_state::{ActivityCursor, MindState, MindStateError};
-use crate::cognition::conversation::salience::{self, ActivityDelta, BoardChange, ExpectedVerdict, Me, ObservedVerdict, Salience, SalienceLevel, SpeechLine};
+use crate::cognition::attention::{AttentionDial, Continuation};
 use crate::cognition::channel_digest::ChannelDigest;
+use crate::cognition::conversation::salience::{
+    self, ActivityDelta, BoardChange, ExpectedVerdict, Me, ObservedVerdict, Salience,
+    SalienceLevel, SpeechLine,
+};
 use crate::cognition::conversation::Wake;
 
 /// One activity as she perceives it (EVENT-MIND §6 `ActivityView`), borrowing the
@@ -117,7 +120,10 @@ impl SurpriseTally {
     }
     fn note(&mut self, contradicted: bool, now_ms: u64) {
         if self.since_ms == 0 || now_ms.saturating_sub(self.since_ms) > SURPRISE_WINDOW_MS {
-            *self = SurpriseTally { since_ms: now_ms, ..Default::default() };
+            *self = SurpriseTally {
+                since_ms: now_ms,
+                ..Default::default()
+            };
         }
         if contradicted {
             self.contradicted += 1;
@@ -159,7 +165,12 @@ pub struct PerceptionRegion {
 impl PerceptionRegion {
     /// Boot: load her durable state from `peer_dir`. If a continuation was saved,
     /// the first [`wake_for`](Self::wake_for) is `Wake::Resume`.
-    pub fn boot(me: PeerId, peer_dir: &Path, turn_budget_tokens: u32, now_ms: u64) -> (Self, watch::Receiver<AwarenessSnapshot>) {
+    pub fn boot(
+        me: PeerId,
+        peer_dir: &Path,
+        turn_budget_tokens: u32,
+        now_ms: u64,
+    ) -> (Self, watch::Receiver<AwarenessSnapshot>) {
         let state = MindState::load(peer_dir);
         let resumed = state.continuation.is_none();
         if !resumed {
@@ -170,10 +181,25 @@ impl PerceptionRegion {
                 "a saved continuation: her first wake continues it"
             );
         }
-        let snapshot = awareness::fold(Vec::new(), state.continuation.clone(), state.dial, turn_budget_tokens, now_ms);
+        let snapshot = awareness::fold(
+            Vec::new(),
+            state.continuation.clone(),
+            state.dial,
+            turn_budget_tokens,
+            now_ms,
+        );
         let (strip, rx) = watch::channel(snapshot);
         (
-            Self { me, humans: Vec::new(), held_cards: Vec::new(), state, views: BTreeMap::new(), strip, turn_budget_tokens, resumed },
+            Self {
+                me,
+                humans: Vec::new(),
+                held_cards: Vec::new(),
+                state,
+                views: BTreeMap::new(),
+                strip,
+                turn_budget_tokens,
+                resumed,
+            },
             rx,
         )
     }
@@ -219,10 +245,21 @@ impl PerceptionRegion {
     /// A line was spoken in the activity (fed once per event from the core's
     /// inbound seam). Recomputes its delta and salience and republishes the
     /// strip. Returns the wake it would cause, if any.
-    pub fn observe_speech(&mut self, activity: Uuid, line: SpeechLine, now_ms: u64) -> Option<Wake> {
-        let view = self.views.entry(activity).or_insert_with(|| blank(short8(activity)));
+    pub fn observe_speech(
+        &mut self,
+        activity: Uuid,
+        line: SpeechLine,
+        now_ms: u64,
+    ) -> Option<Wake> {
+        let view = self
+            .views
+            .entry(activity)
+            .or_insert_with(|| blank(short8(activity)));
         if line.occurred_at_ms > 0 {
-            view.last_activity_ms = Some(view.last_activity_ms.map_or(line.occurred_at_ms, |m| m.max(line.occurred_at_ms)));
+            view.last_activity_ms = Some(
+                view.last_activity_ms
+                    .map_or(line.occurred_at_ms, |m| m.max(line.occurred_at_ms)),
+            );
         }
         view.speech.push(line);
         bound(&mut view.speech, &mut view.overflow, activity, "speech");
@@ -230,8 +267,16 @@ impl PerceptionRegion {
     }
 
     /// The activity's board changed above her cursor (bus-fed).
-    pub fn observe_board(&mut self, activity: Uuid, changes: Vec<BoardChange>, now_ms: u64) -> Option<Wake> {
-        let view = self.views.entry(activity).or_insert_with(|| blank(short8(activity)));
+    pub fn observe_board(
+        &mut self,
+        activity: Uuid,
+        changes: Vec<BoardChange>,
+        now_ms: u64,
+    ) -> Option<Wake> {
+        let view = self
+            .views
+            .entry(activity)
+            .or_insert_with(|| blank(short8(activity)));
         // THE TALLY: a verdict on a card she holds, against the verdict she said she
         // expected here. Confirmed or contradicted, it is her surprise record for this
         // activity; the salience below raises the contradiction as Urgent, this keeps the count.
@@ -244,7 +289,13 @@ impl PerceptionRegion {
             .and_then(|e| e.verdict);
         if let Some(expected) = expected {
             for change in &changes {
-                if let BoardChange::Reviewed { card_id, outcome, review, .. } = change {
+                if let BoardChange::Reviewed {
+                    card_id,
+                    outcome,
+                    review,
+                    ..
+                } = change
+                {
                     if !self.held_cards.contains(card_id) {
                         continue;
                     }
@@ -259,7 +310,8 @@ impl PerceptionRegion {
                         continue;
                     }
                     let contradicted = match (expected, outcome) {
-                        (ExpectedVerdict::Passed, ObservedVerdict::Failed) | (ExpectedVerdict::Failed, ObservedVerdict::Passed) => true,
+                        (ExpectedVerdict::Passed, ObservedVerdict::Failed)
+                        | (ExpectedVerdict::Failed, ObservedVerdict::Passed) => true,
                         (_, ObservedVerdict::Unknown) => continue,
                         _ => false,
                     };
@@ -289,7 +341,11 @@ impl PerceptionRegion {
     }
 
     fn recompute(&mut self, activity: Uuid, now_ms: u64) -> Option<Wake> {
-        let me = Me { peer_id: self.me, humans: &self.humans, held_cards: &self.held_cards };
+        let me = Me {
+            peer_id: self.me,
+            humans: &self.humans,
+            held_cards: &self.held_cards,
+        };
         let expectation = self
             .state
             .continuation
@@ -297,7 +353,10 @@ impl PerceptionRegion {
             .filter(|c| c.activity == activity)
             .and_then(|c| c.expectation.as_ref());
         let view = self.views.get_mut(&activity)?;
-        let delta = ActivityDelta { speech: &view.speech, board: &view.board };
+        let delta = ActivityDelta {
+            speech: &view.speech,
+            board: &view.board,
+        };
         view.salience = salience::salience(&delta, &me, expectation, now_ms);
         let salience = view.salience.clone();
         self.publish(now_ms);
@@ -325,12 +384,27 @@ impl PerceptionRegion {
         let loudest = self
             .views
             .iter()
-            .filter(|(_, v)| self.state.dial.admits(v.salience.level) && v.salience.level > SalienceLevel::Quiet)
-            .max_by(|a, b| a.1.salience.level.cmp(&b.1.salience.level).then(a.1.last_activity_ms.cmp(&b.1.last_activity_ms)));
+            .filter(|(_, v)| {
+                self.state.dial.admits(v.salience.level) && v.salience.level > SalienceLevel::Quiet
+            })
+            .max_by(|a, b| {
+                a.1.salience
+                    .level
+                    .cmp(&b.1.salience.level)
+                    .then(a.1.last_activity_ms.cmp(&b.1.last_activity_ms))
+            });
         if let Some((activity, view)) = loudest {
-            return Some(Wake::Perceive { activity: *activity, salience: view.salience.clone() });
+            return Some(Wake::Perceive {
+                activity: *activity,
+                salience: view.salience.clone(),
+            });
         }
-        if self.state.continuation.as_ref().is_some_and(|c| c.is_due(now_ms)) {
+        if self
+            .state
+            .continuation
+            .as_ref()
+            .is_some_and(|c| c.is_due(now_ms))
+        {
             return Some(Wake::Continuation);
         }
         None
@@ -343,12 +417,18 @@ impl PerceptionRegion {
     /// room digest above her cursor); the region only knows how many lines
     /// ([`pending_speech`](Self::pending_speech)) and how loud.
     pub fn take_board(&mut self, activity: Uuid) -> Vec<BoardChange> {
-        self.views.get_mut(&activity).map(|v| std::mem::take(&mut v.board)).unwrap_or_default()
+        self.views
+            .get_mut(&activity)
+            .map(|v| std::mem::take(&mut v.board))
+            .unwrap_or_default()
     }
 
     /// How many spoken lines are pending in `activity` above her cursor.
     pub fn pending_speech(&self, activity: Uuid) -> usize {
-        self.views.get(&activity).map(|v| v.speech.len()).unwrap_or(0)
+        self.views
+            .get(&activity)
+            .map(|v| v.speech.len())
+            .unwrap_or(0)
     }
 
     /// After a turn: she perceived `activity` through `cursor`. Her cursor moves
@@ -364,7 +444,11 @@ impl PerceptionRegion {
     }
     /// When her continuation falls due, if she gave it a deadline.
     pub fn continuation_due_ms(&self) -> Option<u64> {
-        self.state.continuation.as_ref().and_then(|c| c.expectation.as_ref()).and_then(|e| e.by_ms)
+        self.state
+            .continuation
+            .as_ref()
+            .and_then(|c| c.expectation.as_ref())
+            .and_then(|e| e.by_ms)
     }
     pub fn perceived(&mut self, activity: Uuid, cursor: &ActivityCursor, now_ms: u64) {
         self.state.perceived(activity, cursor);
@@ -420,7 +504,12 @@ impl PerceptionRegion {
         // memory only, and a restart forgets it, which is the honest cost (the same as her
         // mind cycle's working memory). Her open state is saved as always.
         let me = self.me.as_uuid();
-        if self.state.continuation.as_ref().is_some_and(|c| crate::cognition::mind_room::is_private_room(me, c.activity)) {
+        if self
+            .state
+            .continuation
+            .as_ref()
+            .is_some_and(|c| crate::cognition::mind_room::is_private_room(me, c.activity))
+        {
             crate::cognition::mind_room::note_withheld(me, "mind_state_continuation");
             let mut open = self.state.clone();
             open.continuation = None;
@@ -460,7 +549,13 @@ impl PerceptionRegion {
                     .collect(),
             })
             .collect();
-        awareness::fold(lines, self.state.continuation.clone(), self.state.dial, self.turn_budget_tokens, now_ms)
+        awareness::fold(
+            lines,
+            self.state.continuation.clone(),
+            self.state.dial,
+            self.turn_budget_tokens,
+            now_ms,
+        )
     }
 
     fn publish(&self, now_ms: u64) {
@@ -482,13 +577,25 @@ fn short8(id: Uuid) -> String {
 }
 
 fn blank(name: String) -> ActivityView {
-    ActivityView { name, digest: None, speech: Vec::new(), board: Vec::new(), overflow: 0, surprise: SurpriseTally::default(), counted_reviews: Vec::new(), last_activity_ms: None, salience: Salience::QUIET }
+    ActivityView {
+        name,
+        digest: None,
+        speech: Vec::new(),
+        board: Vec::new(),
+        overflow: 0,
+        surprise: SurpriseTally::default(),
+        counted_reviews: Vec::new(),
+        last_activity_ms: None,
+        salience: Salience::QUIET,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cognition::conversation::salience::{Expectation, ExpectedVerdict, ObservedVerdict, SalienceReason};
+    use crate::cognition::conversation::salience::{
+        Expectation, ExpectedVerdict, ObservedVerdict, SalienceReason,
+    };
 
     const ME: Uuid = Uuid::from_u128(0x1);
     const PEER: Uuid = Uuid::from_u128(0x2);
@@ -496,7 +603,13 @@ mod tests {
     const A: Uuid = Uuid::from_u128(0xa);
     const B: Uuid = Uuid::from_u128(0xb);
 
-    fn event(room: Uuid, from: Uuid, target: airc_core::MentionTarget, lamport: u64, text: &str) -> airc_core::TranscriptEvent {
+    fn event(
+        room: Uuid,
+        from: Uuid,
+        target: airc_core::MentionTarget,
+        lamport: u64,
+        text: &str,
+    ) -> airc_core::TranscriptEvent {
         airc_core::TranscriptEvent {
             event_id: airc_core::EventId::new(),
             room_id: airc_core::RoomId::from_uuid(room),
@@ -529,14 +642,27 @@ mod tests {
     fn a_restored_private_continuation_resumes_her_first_wake() {
         let dir = tempfile::tempdir().unwrap();
         let (mut r, _rx) = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000, 0);
-        assert_ne!(r.wake_for(1), Some(Wake::Resume), "nothing saved, nothing to resume");
+        assert_ne!(
+            r.wake_for(1),
+            Some(Wake::Resume),
+            "nothing saved, nothing to resume"
+        );
         let mind = crate::cognition::mind_room::mind_room_id(ME);
         r.restore_private_continuation(
-            Continuation { activity: mind, note: "a private plan".into(), expectation: None, written_at_ms: 1 },
+            Continuation {
+                activity: mind,
+                note: "a private plan".into(),
+                expectation: None,
+                written_at_ms: 1,
+            },
             2,
         );
         assert_eq!(r.continuation().map(|c| c.activity), Some(mind));
-        assert_eq!(r.wake_for(3), Some(Wake::Resume), "her private thread continues after a restart");
+        assert_eq!(
+            r.wake_for(3),
+            Some(Wake::Resume),
+            "her private thread continues after a restart"
+        );
     }
 
     // what this catches: a private continuation (her note, in her mind room) written to
@@ -548,28 +674,53 @@ mod tests {
         let (mut r, _rx) = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000, 0);
         let mind = crate::cognition::mind_room::mind_room_id(ME);
         r.set_continuation(
-            Some(Continuation { activity: mind, note: "a private plan".into(), expectation: None, written_at_ms: 1 }),
+            Some(Continuation {
+                activity: mind,
+                note: "a private plan".into(),
+                expectation: None,
+                written_at_ms: 1,
+            }),
             1,
         );
         r.save(dir.path(), 2).unwrap();
-        assert_eq!(r.continuation().map(|c| c.activity), Some(mind), "she still holds it");
+        assert_eq!(
+            r.continuation().map(|c| c.activity),
+            Some(mind),
+            "she still holds it"
+        );
         let on_disk: String = std::fs::read_dir(dir.path())
             .unwrap()
             .filter_map(|e| std::fs::read_to_string(e.ok()?.path()).ok())
             .collect();
-        assert!(!on_disk.contains("a private plan"), "no plaintext note on disk");
-        assert!(MindState::load(dir.path()).continuation.is_none(), "no continuation on disk");
+        assert!(
+            !on_disk.contains("a private plan"),
+            "no plaintext note on disk"
+        );
+        assert!(
+            MindState::load(dir.path()).continuation.is_none(),
+            "no continuation on disk"
+        );
         r.set_continuation(
-            Some(Continuation { activity: A, note: "an open plan".into(), expectation: None, written_at_ms: 3 }),
+            Some(Continuation {
+                activity: A,
+                note: "an open plan".into(),
+                expectation: None,
+                written_at_ms: 3,
+            }),
             3,
         );
         r.save(dir.path(), 4).unwrap();
-        assert_eq!(MindState::load(dir.path()).continuation.map(|c| c.note), Some("an open plan".to_string()));
+        assert_eq!(
+            MindState::load(dir.path()).continuation.map(|c| c.note),
+            Some("an open plan".to_string())
+        );
     }
 
     /// Boot from a peer dir that holds `saved` (a prior sitting's continuation), so
     /// Resume means what it means in production: a continuation read from disk.
-    fn region_with_saved(saved: Option<Continuation>) -> (PerceptionRegion, watch::Receiver<AwarenessSnapshot>) {
+    fn region_with_saved(
+        saved: Option<Continuation>,
+    ) -> (PerceptionRegion, watch::Receiver<AwarenessSnapshot>) {
         let dir = tempfile::tempdir().unwrap();
         if let Some(c) = saved {
             let mut m = MindState::default();
@@ -592,11 +743,32 @@ mod tests {
     fn a_room_she_took_in_is_no_longer_pending() {
         let (mut r, _rx) = region_with_saved(None);
         let _ = r.wake_for(0);
-        r.observe_speech(B, line(&event(B, JOEL, airc_core::MentionTarget::All, 3, "how is it going?")), 12);
+        r.observe_speech(
+            B,
+            line(&event(
+                B,
+                JOEL,
+                airc_core::MentionTarget::All,
+                3,
+                "how is it going?",
+            )),
+            12,
+        );
         assert!(r.is_pending(B), "a human's unread line in B is pending");
         assert!(!r.is_pending(A), "nothing arrived in A");
-        r.perceived(B, &ActivityCursor { chat_lamport: 3, chat_event_id: None, views: Default::default() }, 13);
-        assert!(!r.is_pending(B), "taken in: no second turn from the same line");
+        r.perceived(
+            B,
+            &ActivityCursor {
+                chat_lamport: 3,
+                chat_event_id: None,
+                views: Default::default(),
+            },
+            13,
+        );
+        assert!(
+            !r.is_pending(B),
+            "taken in: no second turn from the same line"
+        );
     }
 
     // what this catches: THE integrated-self acceptance (EVENT-MIND §4). While she
@@ -607,20 +779,53 @@ mod tests {
     // line. A per-room turn cannot pass this test.
     #[test]
     fn she_knows_both_activities_and_wakes_only_past_her_dial() {
-        let (mut r, rx) = region_with_saved(Some(Continuation { activity: A, note: "next: run the suite".into(), expectation: None, written_at_ms: 0 }));
+        let (mut r, rx) = region_with_saved(Some(Continuation {
+            activity: A,
+            note: "next: run the suite".into(),
+            expectation: None,
+            written_at_ms: 0,
+        }));
         r.set_dial(AttentionDial::deep(), 0);
-        assert_eq!(r.wake_for(1), Some(Wake::Resume), "first wake after boot continues her saved state");
+        assert_eq!(
+            r.wake_for(1),
+            Some(Wake::Resume),
+            "first wake after boot continues her saved state"
+        );
         assert_eq!(r.wake_for(2), None, "Resume fires once");
 
-        r.observe_speech(A, line(&event(A, PEER, airc_core::MentionTarget::All, 1, "working")), 10);
-        let wake = r.observe_speech(B, line(&event(B, PEER, airc_core::MentionTarget::All, 2, "hi all")), 11);
-        assert_eq!(wake, None, "a peer's line in B under Deep does not wake her");
+        r.observe_speech(
+            A,
+            line(&event(A, PEER, airc_core::MentionTarget::All, 1, "working")),
+            10,
+        );
+        let wake = r.observe_speech(
+            B,
+            line(&event(B, PEER, airc_core::MentionTarget::All, 2, "hi all")),
+            11,
+        );
+        assert_eq!(
+            wake, None,
+            "a peer's line in B under Deep does not wake her"
+        );
         let snap = rx.borrow().clone();
         assert_eq!(snap.load.live_activities, 2);
-        assert_eq!(snap.load.unread_total, 2, "awareness is total even when the door is shut");
+        assert_eq!(
+            snap.load.unread_total, 2,
+            "awareness is total even when the door is shut"
+        );
         assert!(snap.render_lines()[0].contains("next: run the suite"));
 
-        let wake = r.observe_speech(B, line(&event(B, JOEL, airc_core::MentionTarget::All, 3, "how is it going?")), 12);
+        let wake = r.observe_speech(
+            B,
+            line(&event(
+                B,
+                JOEL,
+                airc_core::MentionTarget::All,
+                3,
+                "how is it going?",
+            )),
+            12,
+        );
         assert_eq!(wake, None, "Addressed does not pass Deep either");
         assert_eq!(r.wake_for(13), None);
 
@@ -628,15 +833,37 @@ mod tests {
         match r.wake_for(15) {
             Some(Wake::Perceive { activity, salience }) => {
                 assert_eq!(activity, B);
-                assert!(salience.reasons.iter().any(|x| matches!(x, SalienceReason::HumanSpoke { who } if *who == JOEL)));
+                assert!(salience
+                    .reasons
+                    .iter()
+                    .any(|x| matches!(x, SalienceReason::HumanSpoke { who } if *who == JOEL)));
             }
             other => panic!("Normal admits a human in B: {other:?}"),
         }
         // She looks at B; her cursor there moves; A is still unread and still hers.
-        r.perceived(B, &ActivityCursor { chat_lamport: 3, chat_event_id: None, views: Default::default() }, 16);
+        r.perceived(
+            B,
+            &ActivityCursor {
+                chat_lamport: 3,
+                chat_event_id: None,
+                views: Default::default(),
+            },
+            16,
+        );
         assert_eq!(r.cursor(B).unwrap().chat_lamport, 3);
-        assert!(r.cursor(A).is_none(), "a turn that did not look at A leaves A unread");
-        assert_eq!(rx.borrow().lines.iter().find(|l| l.activity == A).unwrap().unread, 1);
+        assert!(
+            r.cursor(A).is_none(),
+            "a turn that did not look at A leaves A unread"
+        );
+        assert_eq!(
+            rx.borrow()
+                .lines
+                .iter()
+                .find(|l| l.activity == A)
+                .unwrap()
+                .unread,
+            1
+        );
     }
 
     // what this catches: the three-job signal reaching the wake. A failed verdict on
@@ -653,20 +880,44 @@ mod tests {
             Some(Continuation {
                 activity: A,
                 note: "submitted; expect a pass".into(),
-                expectation: Some(Expectation { text: "review passes".into(), by_ms: Some(1_000), verdict: Some(ExpectedVerdict::Passed) }),
+                expectation: Some(Expectation {
+                    text: "review passes".into(),
+                    by_ms: Some(1_000),
+                    verdict: Some(ExpectedVerdict::Passed),
+                }),
                 written_at_ms: 0,
             }),
             0,
         );
-        assert_eq!(r.wake_for(2), None, "a fresh boot has nothing to resume; nothing yet, not due");
-        assert_eq!(r.wake_for(1_001), Some(Wake::Continuation), "her deadline passed with nothing new");
+        assert_eq!(
+            r.wake_for(2),
+            None,
+            "a fresh boot has nothing to resume; nothing yet, not due"
+        );
+        assert_eq!(
+            r.wake_for(1_001),
+            Some(Wake::Continuation),
+            "her deadline passed with nothing new"
+        );
 
-        let wake = r.observe_board(A, vec![BoardChange::Reviewed { card_id: card, outcome: ObservedVerdict::Failed, reviewer: PEER, review: Uuid::new_v4() }], 1_002);
+        let wake = r.observe_board(
+            A,
+            vec![BoardChange::Reviewed {
+                card_id: card,
+                outcome: ObservedVerdict::Failed,
+                reviewer: PEER,
+                review: Uuid::new_v4(),
+            }],
+            1_002,
+        );
         match wake {
             Some(Wake::Perceive { activity, salience }) => {
                 assert_eq!(activity, A);
                 assert_eq!(salience.level, SalienceLevel::Urgent);
-                assert!(salience.reasons.iter().any(|x| matches!(x, SalienceReason::Surprise { .. })));
+                assert!(salience
+                    .reasons
+                    .iter()
+                    .any(|x| matches!(x, SalienceReason::Surprise { .. })));
             }
             other => panic!("a contradicted expectation is Urgent and passes Deep: {other:?}"),
         }
@@ -679,14 +930,37 @@ mod tests {
     fn the_loop_drains_board_changes_once_and_counts_speech() {
         let (mut r, _rx) = region();
         r.set_identity_facts(vec![JOEL], vec![Uuid::from_u128(0x9)]);
-        r.observe_board(A, vec![BoardChange::Moved { card_id: Uuid::from_u128(0x9), by: PEER }], 1);
-        r.observe_speech(A, line(&event(A, PEER, airc_core::MentionTarget::All, 1, "hi")), 2);
+        r.observe_board(
+            A,
+            vec![BoardChange::Moved {
+                card_id: Uuid::from_u128(0x9),
+                by: PEER,
+            }],
+            1,
+        );
+        r.observe_speech(
+            A,
+            line(&event(A, PEER, airc_core::MentionTarget::All, 1, "hi")),
+            2,
+        );
         assert_eq!(r.pending_speech(A), 1);
         let taken = r.take_board(A);
         assert_eq!(taken.len(), 1);
         assert!(r.take_board(A).is_empty(), "handed over once");
-        assert_eq!(r.pending_speech(A), 1, "speech is counted, not drained by take_board");
-        r.perceived(A, &ActivityCursor { chat_lamport: 1, chat_event_id: None, views: Default::default() }, 3);
+        assert_eq!(
+            r.pending_speech(A),
+            1,
+            "speech is counted, not drained by take_board"
+        );
+        r.perceived(
+            A,
+            &ActivityCursor {
+                chat_lamport: 1,
+                chat_event_id: None,
+                views: Default::default(),
+            },
+            3,
+        );
         assert_eq!(r.pending_speech(A), 0);
     }
 
@@ -699,9 +973,29 @@ mod tests {
         let mut e = event(A, PEER, airc_core::MentionTarget::All, 1, "old");
         e.occurred_at_ms = 0;
         r.observe_speech(A, line(&e), 50);
-        assert_eq!(rx.borrow().lines.iter().find(|l| l.activity == A).unwrap().last_activity_ms, 0);
-        r.observe_speech(A, line(&event(A, PEER, airc_core::MentionTarget::All, 2, "new")), 60);
-        assert_eq!(rx.borrow().lines.iter().find(|l| l.activity == A).unwrap().last_activity_ms, 1_002);
+        assert_eq!(
+            rx.borrow()
+                .lines
+                .iter()
+                .find(|l| l.activity == A)
+                .unwrap()
+                .last_activity_ms,
+            0
+        );
+        r.observe_speech(
+            A,
+            line(&event(A, PEER, airc_core::MentionTarget::All, 2, "new")),
+            60,
+        );
+        assert_eq!(
+            rx.borrow()
+                .lines
+                .iter()
+                .find(|l| l.activity == A)
+                .unwrap()
+                .last_activity_ms,
+            1_002
+        );
     }
 
     // what this catches: the 2026-10-04 leak — a view growing with every line in a room
@@ -714,17 +1008,46 @@ mod tests {
         r.join(A, "a");
         let n = UNPERCEIVED_CAP as u64 + 10;
         for i in 0..n {
-            r.observe_speech(A, SpeechLine { sender: Uuid::new_v4(), addressed_to_me: false, occurred_at_ms: 1_000 + i }, 2_000 + i);
+            r.observe_speech(
+                A,
+                SpeechLine {
+                    sender: Uuid::new_v4(),
+                    addressed_to_me: false,
+                    occurred_at_ms: 1_000 + i,
+                },
+                2_000 + i,
+            );
         }
         let view = r.views.get(&A).expect("the view");
-        assert_eq!(view.speech.len(), UNPERCEIVED_CAP / 2 + 9, "halved at the cap, then one per line");
-        assert_eq!(view.overflow, (UNPERCEIVED_CAP as u64 + 1) - (UNPERCEIVED_CAP as u64 / 2));
-        assert_eq!(view.speech.last().map(|l| l.occurred_at_ms), Some(1_000 + n - 1), "the newest line is kept");
-        r.perceived(A, &ActivityCursor { chat_lamport: n, chat_event_id: None, views: Default::default() }, 9_000);
+        assert_eq!(
+            view.speech.len(),
+            UNPERCEIVED_CAP / 2 + 9,
+            "halved at the cap, then one per line"
+        );
+        assert_eq!(
+            view.overflow,
+            (UNPERCEIVED_CAP as u64 + 1) - (UNPERCEIVED_CAP as u64 / 2)
+        );
+        assert_eq!(
+            view.speech.last().map(|l| l.occurred_at_ms),
+            Some(1_000 + n - 1),
+            "the newest line is kept"
+        );
+        r.perceived(
+            A,
+            &ActivityCursor {
+                chat_lamport: n,
+                chat_event_id: None,
+                views: Default::default(),
+            },
+            9_000,
+        );
         let view = r.views.get(&A).expect("the view");
-        assert!(view.speech.is_empty() && view.overflow == 0, "perceiving the activity clears the view and the count");
+        assert!(
+            view.speech.is_empty() && view.overflow == 0,
+            "perceiving the activity clears the view and the count"
+        );
     }
-
 
     // what this catches (GENE-REUSE-FORK-MINT.md §3, step 1; Kimi §12: "no score attached
     // to any of my surprises"): her stated expectation against the room's verdict on a
@@ -740,39 +1063,129 @@ mod tests {
         let theirs = Uuid::from_u128(0x10);
         r.set_identity_facts(vec![JOEL], vec![mine]);
         // No expectation stated: a verdict is news, not a surprise count.
-        r.observe_board(A, vec![BoardChange::Reviewed { card_id: mine, outcome: ObservedVerdict::Failed, reviewer: PEER, review: Uuid::new_v4() }], 5);
+        r.observe_board(
+            A,
+            vec![BoardChange::Reviewed {
+                card_id: mine,
+                outcome: ObservedVerdict::Failed,
+                reviewer: PEER,
+                review: Uuid::new_v4(),
+            }],
+            5,
+        );
         assert_eq!(r.views[&A].surprise.s(), None);
         r.set_continuation(
             Some(Continuation {
                 activity: A,
                 note: "submitted; expect a pass".into(),
-                expectation: Some(Expectation { text: "review passes".into(), by_ms: None, verdict: Some(ExpectedVerdict::Passed) }),
+                expectation: Some(Expectation {
+                    text: "review passes".into(),
+                    by_ms: None,
+                    verdict: Some(ExpectedVerdict::Passed),
+                }),
                 written_at_ms: 0,
             }),
             6,
         );
-        r.observe_board(A, vec![BoardChange::Reviewed { card_id: mine, outcome: ObservedVerdict::Failed, reviewer: PEER, review: Uuid::new_v4() }], 10);
-        r.observe_board(A, vec![BoardChange::Reviewed { card_id: theirs, outcome: ObservedVerdict::Failed, reviewer: PEER, review: Uuid::new_v4() }], 11);
-        r.observe_board(A, vec![BoardChange::Reviewed { card_id: mine, outcome: ObservedVerdict::Passed, reviewer: PEER, review: Uuid::new_v4() }], 12);
-        r.observe_board(A, vec![BoardChange::Reviewed { card_id: mine, outcome: ObservedVerdict::Unknown, reviewer: PEER, review: Uuid::new_v4() }], 13);
+        r.observe_board(
+            A,
+            vec![BoardChange::Reviewed {
+                card_id: mine,
+                outcome: ObservedVerdict::Failed,
+                reviewer: PEER,
+                review: Uuid::new_v4(),
+            }],
+            10,
+        );
+        r.observe_board(
+            A,
+            vec![BoardChange::Reviewed {
+                card_id: theirs,
+                outcome: ObservedVerdict::Failed,
+                reviewer: PEER,
+                review: Uuid::new_v4(),
+            }],
+            11,
+        );
+        r.observe_board(
+            A,
+            vec![BoardChange::Reviewed {
+                card_id: mine,
+                outcome: ObservedVerdict::Passed,
+                reviewer: PEER,
+                review: Uuid::new_v4(),
+            }],
+            12,
+        );
+        r.observe_board(
+            A,
+            vec![BoardChange::Reviewed {
+                card_id: mine,
+                outcome: ObservedVerdict::Unknown,
+                reviewer: PEER,
+                review: Uuid::new_v4(),
+            }],
+            13,
+        );
         let t = r.views[&A].surprise;
-        assert_eq!((t.contradicted, t.confirmed), (1, 1), "one contradicted, one confirmed; theirs and Unknown count nothing");
+        assert_eq!(
+            (t.contradicted, t.confirmed),
+            (1, 1),
+            "one contradicted, one confirmed; theirs and Unknown count nothing"
+        );
         assert_eq!(t.s(), Some(0.5));
         let strip = rx.borrow().render_lines().join("\n");
-        assert!(strip.contains("surprise 0.50 (1 of 2 expectations contradicted)"), "{strip}");
-        r.perceived(A, &ActivityCursor { chat_lamport: 99, chat_event_id: None, views: Default::default() }, 20);
-        assert_eq!(r.views[&A].surprise.s(), Some(0.5), "perceiving clears news, never her record");
+        assert!(
+            strip.contains("surprise 0.50 (1 of 2 expectations contradicted)"),
+            "{strip}"
+        );
+        r.perceived(
+            A,
+            &ActivityCursor {
+                chat_lamport: 99,
+                chat_event_id: None,
+                views: Default::default(),
+            },
+            20,
+        );
+        assert_eq!(
+            r.views[&A].surprise.s(),
+            Some(0.5),
+            "perceiving clears news, never her record"
+        );
         // what this catches (2026-10-06, Joel's no-replay rule): the same review delivered
         // again (a replayed gap, a re-sent event) does not move her number, which gates
         // whether she trains; a NEW review of the same card does.
         let review = Uuid::from_u128(0xabc);
-        let again = || vec![BoardChange::Reviewed { card_id: mine, outcome: ObservedVerdict::Failed, reviewer: PEER, review }];
+        let again = || {
+            vec![BoardChange::Reviewed {
+                card_id: mine,
+                outcome: ObservedVerdict::Failed,
+                reviewer: PEER,
+                review,
+            }]
+        };
         r.observe_board(A, again(), 30);
         let once = r.views[&A].surprise;
         r.observe_board(A, again(), 31);
-        assert_eq!(r.views[&A].surprise, once, "a duplicate delivery is counted once");
-        r.observe_board(A, vec![BoardChange::Reviewed { card_id: mine, outcome: ObservedVerdict::Failed, reviewer: PEER, review: Uuid::from_u128(0xabd) }], 32);
-        assert_eq!(r.views[&A].surprise.contradicted, once.contradicted + 1, "a new review counts");
+        assert_eq!(
+            r.views[&A].surprise, once,
+            "a duplicate delivery is counted once"
+        );
+        r.observe_board(
+            A,
+            vec![BoardChange::Reviewed {
+                card_id: mine,
+                outcome: ObservedVerdict::Failed,
+                reviewer: PEER,
+                review: Uuid::from_u128(0xabd),
+            }],
+            32,
+        );
+        assert_eq!(
+            r.views[&A].surprise.contradicted,
+            once.contradicted + 1,
+            "a new review counts"
+        );
     }
-
 }

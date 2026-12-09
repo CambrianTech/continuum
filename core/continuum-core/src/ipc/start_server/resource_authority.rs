@@ -108,7 +108,8 @@ pub(super) fn build_model_catalog_and_resource_daemon(
                     crate::gpu::monitor::MemoryMode::Unified => Some(monitor.total_bytes()),
                     // Discrete: the axes really are separate pools. Unchanged.
                     crate::gpu::monitor::MemoryMode::Discrete => {
-                        capacity_sources.push(Arc::new(crate::resources::GpuCapacitySource::new(monitor)));
+                        capacity_sources
+                            .push(Arc::new(crate::resources::GpuCapacitySource::new(monitor)));
                         None
                     }
                 };

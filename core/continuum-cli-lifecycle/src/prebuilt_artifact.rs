@@ -38,7 +38,8 @@ pub const REQUIRED_BINS: [&str; 4] = [
 /// running build is not a deploy: the node keeps its core, and CI built nothing for it.
 /// `core-binaries.yml`'s push `paths` must cover every entry (pinned by a test below), or a
 /// change here would ship with no artifact behind it.
-pub static BUILD_INPUTS: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| include_str!("../build-inputs.txt").lines().collect());
+pub static BUILD_INPUTS: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| include_str!("../build-inputs.txt").lines().collect());
 
 /// `git log` arguments naming `tip`'s BUILD KEY: the newest commit at or before `tip` that
 /// touched a [`BUILD_INPUTS`] path. The core binary is a function of those inputs, so every
@@ -182,20 +183,30 @@ pub fn archive_expanded_bytes(details: &str) -> Result<u64, String> {
     for line in details.lines() {
         let fields: Vec<_> = line.split_whitespace().collect();
         let mode = fields.first().ok_or("empty archive member detail")?;
-        if !mode.starts_with(['-', 'd']) { return Err("unsupported archive member type".into()); }
+        if !mode.starts_with(['-', 'd']) {
+            return Err("unsupported archive member type".into());
+        }
         // GNU: mode owner/group bytes ISO-date time path.
         // BSD: mode links owner group bytes month day time-or-year path.
         let size = if fields.len() >= 6 && fields[1].contains('/') {
             fields[2]
         } else if fields.len() >= 9 && fields[1].parse::<u64>().is_ok() {
             fields[4]
-        } else { return Err("unrecognized archive member size layout".into()); };
-        let size = size.parse::<u64>().map_err(|_| "invalid archive member size")?;
+        } else {
+            return Err("unrecognized archive member size layout".into());
+        };
+        let size = size
+            .parse::<u64>()
+            .map_err(|_| "invalid archive member size")?;
         if mode.starts_with('-') {
-            total = total.checked_add(size).ok_or("archive expanded size overflow")?;
+            total = total
+                .checked_add(size)
+                .ok_or("archive expanded size overflow")?;
         }
     }
-    if details.lines().next().is_none() { return Err("empty archive member details".into()); }
+    if details.lines().next().is_none() {
+        return Err("empty archive member details".into());
+    }
     Ok(total)
 }
 
@@ -251,16 +262,29 @@ pub fn gpu_verdict(manifest: &ArtifactManifest, node: &NodeGpu) -> Result<(), Gp
     let Some(version) = manifest.cuda_version.as_deref() else {
         return Ok(());
     };
-    let needed = cuda_major_minor(version).ok_or_else(|| GpuVerdictError::UnreadableCuda { version: CudaVersion(version.to_owned()) })?;
+    let needed = cuda_major_minor(version).ok_or_else(|| GpuVerdictError::UnreadableCuda {
+        version: CudaVersion(version.to_owned()),
+    })?;
     match node.driver_cuda {
-        None => return Err(GpuVerdictError::DriverUnread { version: CudaVersion(version.to_owned()) }),
-        Some(have) if have < needed => return Err(GpuVerdictError::DriverTooOld { version: CudaVersion(version.to_owned()), have }),
+        None => {
+            return Err(GpuVerdictError::DriverUnread {
+                version: CudaVersion(version.to_owned()),
+            })
+        }
+        Some(have) if have < needed => {
+            return Err(GpuVerdictError::DriverTooOld {
+                version: CudaVersion(version.to_owned()),
+                have,
+            })
+        }
         Some(_) => {}
     }
     if let Some(floor) = manifest.cuda_compute_cap {
         match node.lowest_compute_cap {
             None => return Err(GpuVerdictError::GpusUnread { floor }),
-            Some(lowest) if lowest < floor => return Err(GpuVerdictError::GpuTooOld { floor, lowest }),
+            Some(lowest) if lowest < floor => {
+                return Err(GpuVerdictError::GpuTooOld { floor, lowest })
+            }
             Some(_) => {}
         }
     }
@@ -285,7 +309,10 @@ pub enum GpuVerdictError {
     /// The driver's CUDA version could not be read (nvidia-smi).
     DriverUnread { version: CudaVersion },
     /// The driver supports an older CUDA than the artifact bundles.
-    DriverTooOld { version: CudaVersion, have: (u32, u32) },
+    DriverTooOld {
+        version: CudaVersion,
+        have: (u32, u32),
+    },
     /// The GPUs' compute capability could not be read (nvidia-smi).
     GpusUnread { floor: u32 },
     /// A GPU sits below the artifact's compute floor.
@@ -427,16 +454,30 @@ pub enum PublishedCoreError {
     Held(String),
 }
 impl From<String> for PublishedCoreError {
-    fn from(reason: String) -> Self { Self::Artifact(reason) }
+    fn from(reason: String) -> Self {
+        Self::Artifact(reason)
+    }
 }
 impl From<&str> for PublishedCoreError {
-    fn from(reason: &str) -> Self { Self::Artifact(reason.into()) }
+    fn from(reason: &str) -> Self {
+        Self::Artifact(reason.into())
+    }
 }
 impl std::fmt::Display for PublishedCoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Artifact(reason) | Self::SourcePending(reason) | Self::CapabilityDeferred(reason) | Self::OperationalBlocked(reason) | Self::Held(reason) => f.write_str(reason),
-            Self::ResourceDeferred(deferred) => write!(f, "resource admission deferred at {} for {} bytes: {}", deferred.path.display(), deferred.projected_bytes, deferred.reason),
+            Self::Artifact(reason)
+            | Self::SourcePending(reason)
+            | Self::CapabilityDeferred(reason)
+            | Self::OperationalBlocked(reason)
+            | Self::Held(reason) => f.write_str(reason),
+            Self::ResourceDeferred(deferred) => write!(
+                f,
+                "resource admission deferred at {} for {} bytes: {}",
+                deferred.path.display(),
+                deferred.projected_bytes,
+                deferred.reason
+            ),
         }
     }
 }
@@ -451,18 +492,30 @@ pub fn recheck_resource_deferral(
     let (key, condition) = pending.as_mut()?;
     if condition.condition != ResourceCondition::VolumeCapacity {
         return Some(MissingArtifact::AdmissionWait(format!(
-            "published build {key} awaits explicit resource retry: {}", condition.reason
+            "published build {key} awaits explicit resource retry: {}",
+            condition.reason
         )));
     }
     match measured {
-        Ok(()) => { *pending = None; None }
+        Ok(()) => {
+            *pending = None;
+            None
+        }
         Err(PublishedCoreError::ResourceDeferred(next)) => {
-            let why = format!("published build {key} awaits resource admission: {}", next.reason);
+            let why = format!(
+                "published build {key} awaits resource admission: {}",
+                next.reason
+            );
             *condition = next;
             Some(MissingArtifact::AdmissionWait(why))
         }
         Err(PublishedCoreError::Artifact(reason)) => Some(MissingArtifact::Refuse(reason)),
-        Err(PublishedCoreError::SourcePending(reason) | PublishedCoreError::CapabilityDeferred(reason) | PublishedCoreError::OperationalBlocked(reason) | PublishedCoreError::Held(reason)) => Some(MissingArtifact::AdmissionWait(reason)),
+        Err(
+            PublishedCoreError::SourcePending(reason)
+            | PublishedCoreError::CapabilityDeferred(reason)
+            | PublishedCoreError::OperationalBlocked(reason)
+            | PublishedCoreError::Held(reason),
+        ) => Some(MissingArtifact::AdmissionWait(reason)),
     }
 }
 
@@ -471,22 +524,30 @@ pub fn recheck_resource_deferral(
 #[async_trait::async_trait]
 pub trait PublishedCoreSource: Sync {
     type Artifact: Send;
-    fn deferred(&self, _key: &str) -> Option<ResourceDeferral> { None }
+    fn deferred(&self, _key: &str) -> Option<ResourceDeferral> {
+        None
+    }
     async fn published(&self, key: &str) -> Result<bool, String>;
     async fn checks(&self, key: &str) -> Result<crate::deploy_tracker::Checks, String>;
     async fn fetch(&self, key: &str) -> Result<Option<Self::Artifact>, PublishedCoreError>;
 }
 
-pub async fn select_published_core<S: PublishedCoreSource>(candidates: &[String], source: &S)
-    -> Option<(String, Result<Option<S::Artifact>, PublishedCoreError>)>
-{
+pub async fn select_published_core<S: PublishedCoreSource>(
+    candidates: &[String],
+    source: &S,
+) -> Option<(String, Result<Option<S::Artifact>, PublishedCoreError>)> {
     use crate::deploy_tracker::Checks;
     let mut blocked = None;
     for key in candidates {
         match source.published(key).await {
             Ok(false) => continue,
             Err(why) => {
-                blocked.get_or_insert_with(|| (key.clone(), format!("cannot determine publication for {key}: {why}")));
+                blocked.get_or_insert_with(|| {
+                    (
+                        key.clone(),
+                        format!("cannot determine publication for {key}: {why}"),
+                    )
+                });
                 continue;
             }
             Ok(true) => {}
@@ -494,7 +555,10 @@ pub async fn select_published_core<S: PublishedCoreSource>(candidates: &[String]
         let why = match source.checks(key).await {
             Ok(Checks::Green) => {
                 if let Some(deferred) = source.deferred(key) {
-                    return Some((key.clone(), Err(PublishedCoreError::ResourceDeferred(deferred))));
+                    return Some((
+                        key.clone(),
+                        Err(PublishedCoreError::ResourceDeferred(deferred)),
+                    ));
                 }
                 return Some((key.clone(), source.fetch(key).await));
             }
@@ -567,9 +631,10 @@ pub fn prebuilt_expectation(
         return (checkout.sha().to_string(), checkout.source());
     }
     match checkout_build_key(cwd, git_dir, stamp) {
-        KeyResolution::BuildKey(stamp_key) if sha_matches(&stamp_key, checkout.sha()) => {
-            (stamp.to_string(), "built at a commit above this checkout's build key (same build inputs)")
-        }
+        KeyResolution::BuildKey(stamp_key) if sha_matches(&stamp_key, checkout.sha()) => (
+            stamp.to_string(),
+            "built at a commit above this checkout's build key (same build inputs)",
+        ),
         _ => (checkout.sha().to_string(), checkout.source()),
     }
 }
@@ -597,7 +662,9 @@ impl KeyResolution {
     /// Where the SHA came from, for receipts; never consulted for a decision.
     pub fn source(&self) -> &'static str {
         match self {
-            Self::BuildKey(_) => "build key of this checkout (newest commit touching a build input)",
+            Self::BuildKey(_) => {
+                "build key of this checkout (newest commit touching a build input)"
+            }
             Self::NoKey(_) => "git HEAD of this checkout (no build key found)",
             Self::Unreadable(_) => "git HEAD of this checkout (build key unreadable)",
         }
@@ -606,10 +673,17 @@ impl KeyResolution {
 
 /// `head`'s build key in the checkout at `cwd` (the newest commit at or before it touching a
 /// [`BUILD_INPUTS`] path); `head` itself, typed as such, when git cannot say.
-pub fn checkout_build_key(cwd: &Path, git_dir: Option<&std::ffi::OsStr>, head: &str) -> KeyResolution {
+pub fn checkout_build_key(
+    cwd: &Path,
+    git_dir: Option<&std::ffi::OsStr>,
+    head: &str,
+) -> KeyResolution {
     let args = build_key_log_args(head);
     let mut cmd = std::process::Command::new("git");
-    cmd.current_dir(cwd).args(&args).env_remove("GIT_DIR").stdin(Stdio::null());
+    cmd.current_dir(cwd)
+        .args(&args)
+        .env_remove("GIT_DIR")
+        .stdin(Stdio::null());
     if let Some(git_dir) = git_dir {
         cmd.env("GIT_DIR", git_dir);
     }

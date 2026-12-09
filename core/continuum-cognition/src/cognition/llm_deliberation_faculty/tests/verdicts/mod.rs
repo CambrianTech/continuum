@@ -1,7 +1,7 @@
 #![cfg(test)]
 
-use super::*;
 use super::super::test_support::*;
+use super::*;
 
 mod window_feedback;
 
@@ -12,4 +12,3 @@ mod act_verdicts;
 mod act_output_room;
 
 mod unpriced_need;
-

@@ -11,18 +11,29 @@ use super::*;
 ///
 /// One ask per engine binary that answers, even "it did not say"; a failed or timed-out probe
 /// is asked again at the next launch, and a promoted binary afresh (f3ba3b56 item 11).
-pub(super) async fn ensure_engine_kv_support_recorded(bin: &str, mut command: tokio::process::Command) {
+pub(super) async fn ensure_engine_kv_support_recorded(
+    bin: &str,
+    mut command: tokio::process::Command,
+) {
     if !super::genome::needs_asking(&super::genome::ENGINE_PROBES.lock(), bin) {
         return;
     }
     let mut train_dir = false;
     command.arg("--help");
     // owned (continuum_process::run_owned): a help probe that hangs is ended with anything it started
-    let probe = continuum_process::run_owned(command, Some(Duration::from_secs(10)), "engine-help-probe", std::sync::Arc::default()).await;
+    let probe = continuum_process::run_owned(
+        command,
+        Some(Duration::from_secs(10)),
+        "engine-help-probe",
+        std::sync::Arc::default(),
+    )
+    .await;
     let (outcome, support, error) = match probe {
         Err(e) => ("probe_failed", None, e.to_string()),
         Ok(out) => match (&out.ended, out.capture_note()) {
-            (continuum_process::Ended::TimedOut { .. }, _) => ("probe_timeout", None, "no answer in 10 s".to_string()),
+            (continuum_process::Ended::TimedOut { .. }, _) => {
+                ("probe_timeout", None, "no answer in 10 s".to_string())
+            }
             // help text that wasn't read whole can't say which values it lists
             (_, Some(note)) => ("probe_failed", None, note),
             (continuum_process::Ended::Exited(_), None) => {
@@ -38,12 +49,14 @@ pub(super) async fn ensure_engine_kv_support_recorded(bin: &str, mut command: to
         },
     };
     crate::inference::kv_cache_plan::record_engine_quantized_kv_support(support); // None = unanswered: the backend table decides
-    // This binary's entry alone, written whole: what it said, or that it did not answer.
+                                                                                  // This binary's entry alone, written whole: what it said, or that it did not answer.
     let outcome_of_probe = match matches!(outcome, "answered" | "did_not_enumerate") {
         true => super::genome::ProbeOutcome::Answered { train_dir },
         false => super::genome::ProbeOutcome::Unanswered,
     };
-    super::genome::ENGINE_PROBES.lock().insert(bin.to_owned(), outcome_of_probe);
+    super::genome::ENGINE_PROBES
+        .lock()
+        .insert(bin.to_owned(), outcome_of_probe);
     continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.kv_cache.engine_support",
         bin = bin,
         outcome = outcome,
@@ -78,7 +91,9 @@ impl LlamaServerProcess {
         // Asked and answered: its answer. Never asked, or asked without an answer: ask now, so a
         // binary whose first probe timed out is not "no" for every in-place change until a relaunch
         // (Codex on #5817: Unanswered read as an answer here).
-        if let Some(answer) = super::genome::train_dir_known(&super::genome::ENGINE_PROBES.lock(), &bin) {
+        if let Some(answer) =
+            super::genome::train_dir_known(&super::genome::ENGINE_PROBES.lock(), &bin)
+        {
             return Ok(answer);
         }
         let receipt = crate::inference::engine_install::EngineInstallReceipt::prepare(bin.clone())

@@ -30,9 +30,9 @@ use std::time::{Duration, Instant};
 
 use crate::component::{Need, Urgency};
 
-pub mod lane;
 pub mod control;
 pub mod device;
+pub mod lane;
 pub mod room;
 pub mod sim;
 pub mod trace;
@@ -284,10 +284,19 @@ impl<K: Copy + Eq + Hash + Ord> Slicer<K> {
     /// The longest slice that keeps every ready mind inside the wait bound. The lightest mind
     /// waits through everyone heavier: `(total weight / lightest - 1)` slices, each with a switch.
     fn wall(&self) -> f64 {
-        let weights: Vec<f64> = self.minds.values().filter(|m| m.ready).map(|m| weight(m.need)).collect();
+        let weights: Vec<f64> = self
+            .minds
+            .values()
+            .filter(|m| m.ready)
+            .map(|m| weight(m.need))
+            .collect();
         let lightest = weights.iter().copied().fold(f64::INFINITY, f64::min);
         let total: f64 = weights.iter().sum();
-        let ahead = if lightest.is_finite() { (total / lightest - 1.0).max(1.0) } else { 1.0 };
+        let ahead = if lightest.is_finite() {
+            (total / lightest - 1.0).max(1.0)
+        } else {
+            1.0
+        };
         self.policy.wait_bound.as_secs_f64() / ahead - self.switch.seconds()
     }
 
@@ -295,7 +304,11 @@ impl<K: Copy + Eq + Hash + Ord> Slicer<K> {
     /// take the engine from her (nobody else ready, or she finishes under a switch).
     pub fn deadline(&self) -> Option<Instant> {
         let running = self.running.as_ref()?;
-        let others = self.minds.iter().filter(|(k, m)| m.ready && **k != running.mind).count();
+        let others = self
+            .minds
+            .iter()
+            .filter(|(k, m)| m.ready && **k != running.mind)
+            .count();
         if others == 0 {
             return None;
         }
@@ -305,12 +318,16 @@ impl<K: Copy + Eq + Hash + Ord> Slicer<K> {
         // The earliest a waiting mind's guard falls due, as a wall instant.
         // An unrepresentable delay is no deadline from the guard, as an unrepresentable slice is none.
         let guard = self.guard(Some(&running.mind)).and_then(|(_, due)| {
-            Duration::try_from_secs_f64((due - running.engine_at).max(0.0)).ok().map(|delay| running.since + delay)
+            Duration::try_from_secs_f64((due - running.engine_at).max(0.0))
+                .ok()
+                .map(|delay| running.since + delay)
         });
         let end = if self.finishes_under_a_switch(&running.mind) {
             None
         } else {
-            Duration::try_from_secs_f64(self.slice(&running.mind)).ok().map(|slice| running.since + slice)
+            Duration::try_from_secs_f64(self.slice(&running.mind))
+                .ok()
+                .map(|slice| running.since + slice)
         };
         match (guard, end) {
             (Some(g), Some(e)) => Some(g.min(e)),
@@ -329,7 +346,11 @@ impl<K: Copy + Eq + Hash + Ord> Slicer<K> {
             let pick = self.pick(best);
             return self.bring_in(pick, now);
         };
-        let others = self.minds.iter().filter(|(k, m)| m.ready && **k != running.mind).count();
+        let others = self
+            .minds
+            .iter()
+            .filter(|(k, m)| m.ready && **k != running.mind)
+            .count();
         if others == 0 {
             return Next::Continue;
         }
@@ -344,13 +365,20 @@ impl<K: Copy + Eq + Hash + Ord> Slicer<K> {
             if self.finishes_under_a_switch(&running.mind) {
                 return Next::Continue;
             }
-            if now.saturating_duration_since(running.since).as_secs_f64() < self.slice(&running.mind) {
+            if now.saturating_duration_since(running.since).as_secs_f64()
+                < self.slice(&running.mind)
+            {
                 return Next::Continue;
             }
         }
         if best == running.mind {
             // Her weight still makes her the lowest pass: a fresh slice, no switch.
-            self.running = Some(Running { mind: best, since: now, engine_at: self.engine, cut: false });
+            self.running = Some(Running {
+                mind: best,
+                since: now,
+                engine_at: self.engine,
+                cut: false,
+            });
             return Next::Continue;
         }
         let pick = self.pick(best);
@@ -370,7 +398,12 @@ impl<K: Copy + Eq + Hash + Ord> Slicer<K> {
                 entry.waiting_since = Some(engine);
             }
         }
-        self.running = Some(Running { mind, since: now, engine_at: self.engine, cut: false });
+        self.running = Some(Running {
+            mind,
+            since: now,
+            engine_at: self.engine,
+            cut: false,
+        });
         Next::Switch(mind)
     }
 
@@ -442,8 +475,12 @@ impl<K: Copy + Eq + Hash + Ord> Slicer<K> {
     }
 
     fn finishes_under_a_switch(&self, mind: &K) -> bool {
-        let (Some(entry), Some(switch)) = (self.minds.get(mind), self.switch.0) else { return false };
-        let (Some(turn), Some(step)) = (entry.turn_steps.0, entry.step.0) else { return false };
+        let (Some(entry), Some(switch)) = (self.minds.get(mind), self.switch.0) else {
+            return false;
+        };
+        let (Some(turn), Some(step)) = (entry.turn_steps.0, entry.step.0) else {
+            return false;
+        };
         let left = (turn - entry.steps as f64).max(0.0);
         left > 0.0 && left * step < switch
     }
@@ -480,30 +517,48 @@ pub(crate) mod tests {
             pub switch: Duration,
         }
 
-        pub(crate) const ENGINE: Costs = Costs { step: Duration::from_millis(20), switch: Duration::from_millis(26) };
+        pub(crate) const ENGINE: Costs = Costs {
+            step: Duration::from_millis(20),
+            switch: Duration::from_millis(26),
+        };
     }
 
     use super::sim::{simulate, Day, MindLoad, Workload};
-    use std::num::NonZeroU64;
     use super::*;
     use crate::slice::device::Unified;
+    use std::num::NonZeroU64;
     /// The lane's own tests decode only (their minds' prompts are 0), on the M5's measured prefill.
     const M5: Unified = Unified::M5_AT_64K;
     const CHUNK: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
     use fixture::ENGINE;
 
-
     fn policy() -> Policy {
-        Policy { wait_bound: Duration::from_secs(1), smoothing: 0.25 }
+        Policy {
+            wait_bound: Duration::from_secs(1),
+            smoothing: 0.25,
+        }
     }
 
     fn need(urgency: Urgency) -> Need {
-        Need { urgency, waiting: 0 }
+        Need {
+            urgency,
+            waiting: 0,
+        }
     }
 
     /// A mind decoding without end from `starts`.
     fn decoding(mind: char, urgency: Urgency, starts: Duration) -> MindLoad<char> {
-        MindLoad { mind, need: need(urgency), changes: Vec::new(), step: ENGINE.step, turn: u64::MAX, rest: Duration::ZERO, starts, prompt: 0, kv: 0 }
+        MindLoad {
+            mind,
+            need: need(urgency),
+            changes: Vec::new(),
+            step: ENGINE.step,
+            turn: u64::MAX,
+            rest: Duration::ZERO,
+            starts,
+            prompt: 0,
+            kv: 0,
+        }
     }
 
     // what this catches: one mind holding the engine for a whole turn while equals wait (the decode
@@ -511,15 +566,46 @@ pub(crate) mod tests {
     // mind's next step comes inside the bound, and switching stays near what the wall allows.
     #[test]
     fn equal_minds_take_turns_inside_the_bound() {
-        let load = Workload { minds: ['a', 'b', 'c'].map(|m| decoding(m, Urgency::Want, Duration::ZERO)).to_vec(), switch: ENGINE.switch, chunk: CHUNK };
-        let (report, _) = simulate(&mut Slicer::new(policy()), &load, Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length: Duration::from_secs(60) });
+        let load = Workload {
+            minds: ['a', 'b', 'c']
+                .map(|m| decoding(m, Urgency::Want, Duration::ZERO))
+                .to_vec(),
+            switch: ENGINE.switch,
+            chunk: CHUNK,
+        };
+        let (report, _) = simulate(
+            &mut Slicer::new(policy()),
+            &load,
+            Day {
+                device: &M5,
+                capacity: NonZeroU64::MAX,
+                algorithm: "baseline",
+                length: Duration::from_secs(60),
+            },
+        );
         for mind in ['a', 'b', 'c'] {
-            assert!((report.share[&mind] - 1.0 / 3.0).abs() < 0.02, "{mind} got {:.3} of the engine", report.share[&mind]);
+            assert!(
+                (report.share[&mind] - 1.0 / 3.0).abs() < 0.02,
+                "{mind} got {:.3} of the engine",
+                report.share[&mind]
+            );
         }
-        assert!(report.worst().is_none_or(|w| w <= Duration::from_secs(1)), "a mind waited {:?}", report.worst());
+        assert!(
+            report.worst().is_none_or(|w| w <= Duration::from_secs(1)),
+            "a mind waited {:?}",
+            report.worst()
+        );
         // The best the wall allows: (1 s / 2 others) less one switch, so 474 ms per 26 ms switch, 48.7 steps/s.
-        assert!(report.throughput > 0.9 * 50.0, "throughput {:.1} steps/s", report.throughput);
-        assert!(report.switches > 50, "they alternated ({} switches), nobody held a turn", report.switches);
+        assert!(
+            report.throughput > 0.9 * 50.0,
+            "throughput {:.1} steps/s",
+            report.throughput
+        );
+        assert!(
+            report.switches > 50,
+            "they alternated ({} switches), nobody held a turn",
+            report.switches
+        );
     }
 
     // what this catches: shares fixed at admission instead of following SAGE's events. A mind
@@ -537,20 +623,57 @@ pub(crate) mod tests {
         slicer.switched(&'a', ENGINE.switch);
         slicer.stepped(&'a', ENGINE.step);
         slicer.need('b', need(Urgency::Urgent));
-        assert_eq!(slicer.next(start + ENGINE.step + ENGINE.switch), Next::Switch('b'), "the rise takes the next step, mid-slice");
+        assert_eq!(
+            slicer.next(start + ENGINE.step + ENGINE.switch),
+            Next::Switch('b'),
+            "the rise takes the next step, mid-slice"
+        );
 
         // Over a run, the shares follow the needs: content b gets half of want a; once b's need
         // rises a minute in, urgent b gets twice a over the rest.
         let mut b = decoding('b', Urgency::Content, Duration::ZERO);
         b.changes = vec![(Duration::from_secs(60), need(Urgency::Urgent))];
-        let load = Workload { minds: vec![decoding('a', Urgency::Want, Duration::ZERO), b], switch: ENGINE.switch, chunk: CHUNK };
-        let (before, _) = simulate(&mut Slicer::new(policy()), &load, Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length: Duration::from_secs(60) });
+        let load = Workload {
+            minds: vec![decoding('a', Urgency::Want, Duration::ZERO), b],
+            switch: ENGINE.switch,
+            chunk: CHUNK,
+        };
+        let (before, _) = simulate(
+            &mut Slicer::new(policy()),
+            &load,
+            Day {
+                device: &M5,
+                capacity: NonZeroU64::MAX,
+                algorithm: "baseline",
+                length: Duration::from_secs(60),
+            },
+        );
         let ratio = before.share[&'a'] / before.share[&'b'];
-        assert!((ratio - 2.0).abs() < 0.25, "want got {ratio:.2}x of content");
-        let (whole, _) = simulate(&mut Slicer::new(policy()), &load, Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length: Duration::from_secs(180) });
+        assert!(
+            (ratio - 2.0).abs() < 0.25,
+            "want got {ratio:.2}x of content"
+        );
+        let (whole, _) = simulate(
+            &mut Slicer::new(policy()),
+            &load,
+            Day {
+                device: &M5,
+                capacity: NonZeroU64::MAX,
+                algorithm: "baseline",
+                length: Duration::from_secs(180),
+            },
+        );
         // 60 s at 2:1 for a, then 120 s at 1:2: b's share over the whole run is (1/3 + 2 * 2/3) / 3.
-        assert!((whole.share[&'b'] - 5.0 / 9.0).abs() < 0.04, "b's share {:.3} follows the rise", whole.share[&'b']);
-        assert!(whole.worst().is_none_or(|w| w <= Duration::from_secs(1)), "through the rise nobody waited past the bound: {:?}", whole.worst());
+        assert!(
+            (whole.share[&'b'] - 5.0 / 9.0).abs() < 0.04,
+            "b's share {:.3} follows the rise",
+            whole.share[&'b']
+        );
+        assert!(
+            whole.worst().is_none_or(|w| w <= Duration::from_secs(1)),
+            "through the rise nobody waited past the bound: {:?}",
+            whole.worst()
+        );
     }
 
     // what this catches: a switch spent on a mind about to finish. Her measured turn length says she
@@ -577,7 +700,11 @@ pub(crate) mod tests {
             slicer.stepped(&'a', ENGINE.step);
         }
         now += Duration::from_secs(5); // far past any slice
-        assert_eq!(slicer.next(now), Next::Continue, "one step (20 ms) left is under one switch (26 ms)");
+        assert_eq!(
+            slicer.next(now),
+            Next::Continue,
+            "one step (20 ms) left is under one switch (26 ms)"
+        );
     }
 
     // what this catches: a mind that slept banking credit and locking the others out on waking.
@@ -585,12 +712,31 @@ pub(crate) mod tests {
     #[test]
     fn a_waking_mind_banks_no_credit() {
         let load = Workload {
-            minds: vec![decoding('a', Urgency::Want, Duration::ZERO), decoding('b', Urgency::Want, Duration::from_secs(60))],
+            minds: vec![
+                decoding('a', Urgency::Want, Duration::ZERO),
+                decoding('b', Urgency::Want, Duration::from_secs(60)),
+            ],
             switch: ENGINE.switch,
             chunk: CHUNK,
         };
-        let (report, _) = simulate(&mut Slicer::new(policy()), &load, Day { device: &M5, capacity: NonZeroU64::MAX, algorithm: "baseline", length: Duration::from_secs(70) });
-        assert!(report.worst_wait.get(&'a').is_some_and(|w| *w <= Duration::from_secs(1)), "a waited {:?}", report.worst_wait.get(&'a'));
+        let (report, _) = simulate(
+            &mut Slicer::new(policy()),
+            &load,
+            Day {
+                device: &M5,
+                capacity: NonZeroU64::MAX,
+                algorithm: "baseline",
+                length: Duration::from_secs(70),
+            },
+        );
+        assert!(
+            report
+                .worst_wait
+                .get(&'a')
+                .is_some_and(|w| *w <= Duration::from_secs(1)),
+            "a waited {:?}",
+            report.worst_wait.get(&'a')
+        );
         assert!(report.share[&'b'] > 0.0);
     }
 }

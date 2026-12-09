@@ -20,33 +20,56 @@ async fn a_writing_turn_after_a_cut_gets_its_reply_on_a_46848_window() {
         reg.record_emission_in_memory(persona, 2_702, 0, EmissionStop::Landed, tick);
     }
     let cut = reg.record_emission_in_memory(persona, 5_404, 0, EmissionStop::CutMidAnswer, 4);
-    assert_eq!(cut.peak_tokens, 5_404, "a cut mid-answer records what was written");
-    assert_eq!(reg.need_of(persona).map(|n| n.answer_room()), Some(10_808), "her answer room is the median past the bound");
+    assert_eq!(
+        cut.peak_tokens, 5_404,
+        "a cut mid-answer records what was written"
+    );
+    assert_eq!(
+        reg.need_of(persona).map(|n| n.answer_room()),
+        Some(10_808),
+        "her answer room is the median past the bound"
+    );
     let wm = Arc::new(WorkingMemory::new(8));
-    let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(FinishReason::Stop, "PASS", None)]));
-    let faculty = LlmDeliberationFaculty::new(persona, "Benchy", "You are Benchy.", adapter.clone())
-        .with_context_window(window)
-        .with_tools(persona_tools::native_tool_specs())
-        .with_working_set(reg)
-        .with_working_memory(Arc::clone(&wm));
+    let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(
+        FinishReason::Stop,
+        "PASS",
+        None,
+    )]));
+    let faculty =
+        LlmDeliberationFaculty::new(persona, "Benchy", "You are Benchy.", adapter.clone())
+            .with_context_window(window)
+            .with_tools(persona_tools::native_tool_specs())
+            .with_working_set(reg)
+            .with_working_memory(Arc::clone(&wm));
     let ws = writing_workspace(crate::identity::ActivityRoom::mint(), 120, true);
     assert_eq!(faculty.turn_kind(&ws), TurnKind::Act);
     wm.retain_truncated_emission(ws.activity_room_id, cut.peak_tokens);
 
-    let contribution = faculty.contribute(&ws).await.expect("a verdict or named fault");
+    let contribution = faculty
+        .contribute(&ws)
+        .await
+        .expect("a verdict or named fault");
     assert!(contribution.fault.is_none(), "{:?}", contribution.fault);
     let seen = adapter.seen.lock().unwrap();
     let request = &seen[0];
     let reply = request.max_tokens.expect("the reply is bounded");
-    assert!(reply >= 10_808, "the retried write gets at least the cut answer's median: {reply}");
-    let wire_tokens =
-        LlmDeliberationFaculty::framing_cost(request.system_prompt.as_ref().unwrap())
-            + PromptCalibration::default().estimate_all(&request.messages)
-            + crate::cognition::tool_surface::tool_surface_tokens_of(request.tools.as_ref().unwrap())
-            + reply as usize;
-    assert!(wire_tokens <= window as usize, "prompt + reply {wire_tokens} > window {window}");
     assert!(
-        request.messages.iter().any(|m| m.content_text().contains("Write the migration file now")),
+        reply >= 10_808,
+        "the retried write gets at least the cut answer's median: {reply}"
+    );
+    let wire_tokens = LlmDeliberationFaculty::framing_cost(request.system_prompt.as_ref().unwrap())
+        + PromptCalibration::default().estimate_all(&request.messages)
+        + crate::cognition::tool_surface::tool_surface_tokens_of(request.tools.as_ref().unwrap())
+        + reply as usize;
+    assert!(
+        wire_tokens <= window as usize,
+        "prompt + reply {wire_tokens} > window {window}"
+    );
+    assert!(
+        request
+            .messages
+            .iter()
+            .any(|m| m.content_text().contains("Write the migration file now")),
         "the ask rides the wire"
     );
 }
@@ -75,25 +98,49 @@ fn reply_priority_grows_the_reply_not_at_history_or_required_input() {
     let pass = writing_workspace(room, 200, false);
     let act = writing_workspace(room, 200, true);
     // Every turn she has hands for is an act (60cf344aa): the ambient pass is a mind with none.
-    let handless = LlmDeliberationFaculty::new(persona, "Benchy", "You are Benchy.", Arc::new(ScriptedAdapter::new(vec![]))).with_context_window(window);
-    assert_eq!((handless.turn_kind(&pass), faculty.turn_kind(&act)), (TurnKind::Pass, TurnKind::Act));
+    let handless = LlmDeliberationFaculty::new(
+        persona,
+        "Benchy",
+        "You are Benchy.",
+        Arc::new(ScriptedAdapter::new(vec![])),
+    )
+    .with_context_window(window);
+    assert_eq!(
+        (handless.turn_kind(&pass), faculty.turn_kind(&act)),
+        (TurnKind::Pass, TurnKind::Act)
+    );
     wm.retain_truncated_emission(act.activity_room_id, 5_404);
 
     let required = |ws: &Workspace| faculty.messages_unfitted(ws, None).required_tokens();
-    assert_eq!(required(&pass), required(&act), "the same required input on both turns");
+    assert_eq!(
+        required(&pass),
+        required(&act),
+        "the same required input on both turns"
+    );
     // Turns kept, not messages: the view may fold several turns into one message.
     let history = |view: &DeliberationPromptView| {
         let text: String = view.messages.iter().map(|m| m.content_text()).collect();
-        (0..200).filter(|i| text.contains(&format!("distinct_history_{i} "))).count()
+        (0..200)
+            .filter(|i| text.contains(&format!("distinct_history_{i} ")))
+            .count()
     };
     // Each turn on its own faculty: her view carries an epoch from one prompt to the next,
     // so the act on the pass's faculty would inherit the pass's epoch. What this test
     // pins is the allocation, which each turn makes from its own state.
     let fresh = |hands: bool| {
-        let faculty = LlmDeliberationFaculty::new(persona, "Benchy", "You are Benchy.", Arc::new(ScriptedAdapter::new(vec![])))
-            .with_context_window(window)
-            .with_working_memory(Arc::clone(&wm));
-        if hands { faculty.with_tools(vec![read_tool()]) } else { faculty }
+        let faculty = LlmDeliberationFaculty::new(
+            persona,
+            "Benchy",
+            "You are Benchy.",
+            Arc::new(ScriptedAdapter::new(vec![])),
+        )
+        .with_context_window(window)
+        .with_working_memory(Arc::clone(&wm));
+        if hands {
+            faculty.with_tools(vec![read_tool()])
+        } else {
+            faculty
+        }
     };
     let pass_view = fresh(false).prompt_view_within(&pass, window);
     // Working memory keeps her view for her checkpoint; this act starts its own.
@@ -103,7 +150,9 @@ fn reply_priority_grows_the_reply_not_at_history_or_required_input() {
     for view in [&pass_view, &act_view] {
         assert!(view.capacity_error.is_none(), "{:?}", view.capacity_error);
         assert!(
-            view.messages.iter().any(|m| m.content_text().contains("Write the migration file now")),
+            view.messages
+                .iter()
+                .any(|m| m.content_text().contains("Write the migration file now")),
             "required input is never traded"
         );
     }
@@ -116,11 +165,20 @@ fn reply_priority_grows_the_reply_not_at_history_or_required_input() {
         pass_view.completion_reserve
     );
     // Her history is kept on both (the pass, with no hands, holds at least as much).
-    assert!(history(&act_view) > 0 && history(&pass_view) >= history(&act_view), "the act's reply never takes her history");
+    assert!(
+        history(&act_view) > 0 && history(&pass_view) >= history(&act_view),
+        "the act's reply never takes her history"
+    );
     let again = act_faculty.prompt_view_within(&act, window);
     assert_eq!(
-        format!("{:?} {:?} {}", again.system, again.messages, again.completion_reserve),
-        format!("{:?} {:?} {}", act_view.system, act_view.messages, act_view.completion_reserve),
+        format!(
+            "{:?} {:?} {}",
+            again.system, again.messages, again.completion_reserve
+        ),
+        format!(
+            "{:?} {:?} {}",
+            act_view.system, act_view.messages, act_view.completion_reserve
+        ),
         "one plan for one input, byte for byte"
     );
 }
@@ -157,13 +215,18 @@ async fn provider_context_feedback_bounds_replay_and_scales_next_turn() {
         ]);
     let registry = WorkingSetRegistry::new();
     for tick in 0..3 {
-        registry.record_emission_in_memory(persona, 834, 0, crate::cognition::working_set::EmissionStop::Landed, tick);
+        registry.record_emission_in_memory(
+            persona,
+            834,
+            0,
+            crate::cognition::working_set::EmissionStop::Landed,
+            tick,
+        );
     }
-    let faculty =
-        LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
-            .with_context_window(window)
-            .with_tools(vec![read_tool()])
-            .with_working_set(registry);
+    let faculty = LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
+        .with_context_window(window)
+        .with_tools(vec![read_tool()])
+        .with_working_set(registry);
     let mut turns: Vec<_> = (0..160)
         .map(|i| {
             BurstTurn::attributed(
@@ -196,7 +259,11 @@ async fn provider_context_feedback_bounds_replay_and_scales_next_turn() {
     let fault = faculty.contribute(&ws).await.expect("bounded refusal");
     // Bounded: a fault or a typed capacity refusal (the newest-result refit's end), never a
     // third request (asserted by the call count below).
-    assert!(fault.fault.is_some() || fault.capacity_refusal.is_some(), "{:?}", fault.fault);
+    assert!(
+        fault.fault.is_some() || fault.capacity_refusal.is_some(),
+        "{:?}",
+        fault.fault
+    );
     assert_eq!(
         adapter.call_count(),
         2,
@@ -290,7 +357,13 @@ async fn standing_activity_grounding_survives_history_on_the_wire() {
         // cold half-window prior must yield to optional conversation.
         let registry = WorkingSetRegistry::new();
         for now in 1..=3 {
-            registry.record_emission_in_memory(persona, 1_000, 0, crate::cognition::working_set::EmissionStop::Landed, now);
+            registry.record_emission_in_memory(
+                persona,
+                1_000,
+                0,
+                crate::cognition::working_set::EmissionStop::Landed,
+                now,
+            );
         }
         let faculty =
             LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
@@ -382,9 +455,20 @@ async fn standing_activity_grounding_survives_history_on_the_wire() {
             // The standing minimum, unfitted — this fixture asserts the WHOLE
             // minimum fits its window, so it wants the plan itself, not a
             // budget-shed one.
-            let standing: Vec<_> = ws.broadcast.iter().filter(|c| c.decision.is_none() && c.standing_grounding && !c.trailing).collect();
-            let minimum = standing.iter().map(|c| GroundingPiece::minimum(c).tokens).sum::<usize>()
-                + if standing.is_empty() { 0 } else { LlmDeliberationFaculty::working_context_header_cost() };
+            let standing: Vec<_> = ws
+                .broadcast
+                .iter()
+                .filter(|c| c.decision.is_none() && c.standing_grounding && !c.trailing)
+                .collect();
+            let minimum = standing
+                .iter()
+                .map(|c| GroundingPiece::minimum(c).tokens)
+                .sum::<usize>()
+                + if standing.is_empty() {
+                    0
+                } else {
+                    LlmDeliberationFaculty::working_context_header_cost()
+                };
             let fixed = LlmDeliberationFaculty::framing_cost(&framing.stable)
                 + faculty.prompt_view(&ws).tools.tokens
                 + minimum
@@ -472,12 +556,16 @@ async fn standing_activity_grounding_survives_history_on_the_wire() {
         // source declared (2026-10-23): the system message is hers in every room. A roster
         // its source did not mark as a view block rides the assembled-context message
         // after her view.
-        assert!(!system.contains("[room-roster]"), "the roster is the room's, never the system message's: {case}");
+        assert!(
+            !system.contains("[room-roster]"),
+            "the roster is the room's, never the system message's: {case}"
+        );
         if !trailing {
             assert!(
                 request.messages.iter().any(|m| {
                     let t = m.content_text();
-                    t.starts_with("[What you are working with right now]") && t.contains("[room-roster]")
+                    t.starts_with("[What you are working with right now]")
+                        && t.contains("[room-roster]")
                 }),
                 "an unmarked standing roster renders in the assembled-context message: {case}"
             );

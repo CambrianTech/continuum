@@ -24,8 +24,8 @@
 /// log_info!("personas/helper/cognition", "DecisionEngine", "Made decision: {}", decision);
 /// ```
 pub mod clog_layer;
-pub mod timing;
 pub mod preview;
+pub mod timing;
 
 pub use clog_layer::CLOG_TARGET;
 pub use timing::TimingGuard;

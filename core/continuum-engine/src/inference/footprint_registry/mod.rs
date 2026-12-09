@@ -36,11 +36,11 @@ pub use types::{
     RegistrySnapshot, ResourceType,
 };
 
+use crate::paging::broker::PressureTier;
+use crate::paging::lease_revocation::select_leases_to_revoke;
 use crate::resources::throughput_lease::{
     ThroughputLease, ThroughputLeaseError, ThroughputLeaseRevocationPolicy, ThroughputLeaseSnapshot,
 };
-use crate::paging::broker::PressureTier;
-use crate::paging::lease_revocation::select_leases_to_revoke;
 use dashmap::{mapref::entry::Entry, DashMap};
 use std::collections::BTreeMap;
 use std::collections::HashMap;

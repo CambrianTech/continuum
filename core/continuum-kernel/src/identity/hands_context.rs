@@ -39,7 +39,10 @@ impl ContextKind {
 impl HandsContext {
     /// A fresh context, distinct from every other: an eval or a fork opens one.
     pub fn fresh() -> Self {
-        Self { id: Uuid::new_v4(), kind: ContextKind::Isolated }
+        Self {
+            id: Uuid::new_v4(),
+            kind: ContextKind::Isolated,
+        }
     }
 
     pub fn id(&self) -> Uuid {
@@ -56,7 +59,10 @@ impl HandsContext {
     /// it never inherits the old one's hands or authority: Codex root on fc9e9fd7). Derived,
     /// not stored: any turn that knows the claim names the same hands.
     pub fn for_claim(persona: Uuid, card: Uuid, claim: Uuid) -> Self {
-        Self { id: claim_id(persona, card, claim), kind: ContextKind::Claim }
+        Self {
+            id: claim_id(persona, card, claim),
+            kind: ContextKind::Claim,
+        }
     }
 
     /// The hands a turn on `card` acts with when the card's own claim hands could not be
@@ -64,7 +70,10 @@ impl HandsContext {
     /// code tool refuses by name while every other tool still works, and nothing meant for the
     /// card lands in her home (Astra on #5026: a failed binding ran at home). Stable per card.
     pub fn unbound(persona: Uuid, card: Uuid) -> Self {
-        Self { id: claim_id(persona, card, Uuid::nil()), kind: ContextKind::Unbound }
+        Self {
+            id: claim_id(persona, card, Uuid::nil()),
+            kind: ContextKind::Unbound,
+        }
     }
 }
 

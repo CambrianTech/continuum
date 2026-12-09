@@ -67,7 +67,9 @@ impl std::fmt::Display for CatalogRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CatalogRefusal::NoOwner => write!(f, "no owner of the gene catalog is installed"),
-            CatalogRefusal::EngineReplaced => write!(f, "the engine was replaced after its catalog was read"),
+            CatalogRefusal::EngineReplaced => {
+                write!(f, "the engine was replaced after its catalog was read")
+            }
             CatalogRefusal::AwaitingMemory(why) => write!(f, "waiting for memory: {why}"),
             CatalogRefusal::Refused(why) => write!(f, "{why}"),
         }

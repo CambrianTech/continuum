@@ -72,12 +72,21 @@ async fn a_lane_refused_as_overloaded_does_not_ask_again_until_the_seat_offers_a
         })
     }))
     .with_target_peer(peer.to_string());
-    let ask = || lane.generate_text(crate::ai::types::TextGenerationRequest::default(), crate::ai::adapter::Dispatched::fixture());
+    let ask = || {
+        lane.generate_text(
+            crate::ai::types::TextGenerationRequest::default(),
+            crate::ai::adapter::Dispatched::fixture(),
+        )
+    };
     assert!(ask().await.is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 1, "the seat refused once");
     assert!(ask().await.is_err());
     assert!(ask().await.is_err());
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "held: no round trip to a full seat");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "held: no round trip to a full seat"
+    );
 
     let later = continuum_base::time::EpochMs::now().millis() + 1_000;
     let beacon = |free: u32, at_ms: u64| -> CapacityOffer {
@@ -89,8 +98,16 @@ async fn a_lane_refused_as_overloaded_does_not_ask_again_until_the_seat_offers_a
     };
     global_ledger().hear(peer, beacon(0, later), later);
     assert!(ask().await.is_err());
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "a beacon with no free slot does not reopen it");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "a beacon with no free slot does not reopen it"
+    );
     global_ledger().hear(peer, beacon(1, later + 1), later + 1);
     assert!(ask().await.is_err());
-    assert_eq!(calls.load(Ordering::SeqCst), 2, "the seat offered a slot: asked again");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "the seat offered a slot: asked again"
+    );
 }

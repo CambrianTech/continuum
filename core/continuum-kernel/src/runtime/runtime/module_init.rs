@@ -15,7 +15,9 @@
 
 use super::*;
 use crate::runtime::module_init_record::{InitRecordStore, SlowestHealthyInit};
-use crate::runtime::module_readiness::{DegradedReason, InitDeadline, ModuleReadiness, ModuleState};
+use crate::runtime::module_readiness::{
+    DegradedReason, InitDeadline, ModuleReadiness, ModuleState,
+};
 use tokio::sync::{mpsc, oneshot};
 
 /// What initialization runs under: the deadline, and the record the boot's slowest healthy init
@@ -28,12 +30,18 @@ pub struct InitPlan {
 impl InitPlan {
     /// The production plan: the deadline derived from the record, which this boot then rewrites.
     pub fn from_record(record: InitRecordStore) -> Self {
-        Self { deadline: record.deadline(), record: Some(record) }
+        Self {
+            deadline: record.deadline(),
+            record: Some(record),
+        }
     }
 
     /// A plan that writes no record.
     pub fn unrecorded(deadline: InitDeadline) -> Self {
-        Self { deadline, record: None }
+        Self {
+            deadline,
+            record: None,
+        }
     }
 }
 
@@ -84,7 +92,9 @@ impl Runtime {
     /// Initialize every registered module and wait until each has a first verdict. The boot uses
     /// [`Runtime::begin_initialize`] so it can bind before this settles.
     pub async fn initialize(&self) -> Result<(), String> {
-        self.begin_initialize(InitPlan::unrecorded(InitDeadline::unmeasured())).await.into_result()
+        self.begin_initialize(InitPlan::unrecorded(InitDeadline::unmeasured()))
+            .await
+            .into_result()
     }
 
     /// Start every module's initialize, each on its own thread, and return the future of the
@@ -116,10 +126,13 @@ impl Runtime {
         let started = std::time::Instant::now();
         let deadline_at = tokio::time::Instant::now() + plan.deadline.duration();
         let slowest: Arc<parking_lot::Mutex<Option<SlowestHealthyInit>>> = Arc::default();
-        let (verdict_tx, mut verdict_rx) = mpsc::unbounded_channel::<(&'static str, FirstVerdict)>();
+        let (verdict_tx, mut verdict_rx) =
+            mpsc::unbounded_channel::<(&'static str, FirstVerdict)>();
         let mut count = 0usize;
         for name in modules {
-            let Some(module) = self.registry.get_by_name(name) else { continue };
+            let Some(module) = self.registry.get_by_name(name) else {
+                continue;
+            };
             count += 1;
             readiness.set(name, ModuleState::Initializing);
             let watch = InitWatch {
@@ -137,7 +150,8 @@ impl Runtime {
                 Err(e) => {
                     let error = format!("could not start its init thread: {e}");
                     watch.finish(Err(error.clone()), 0, false);
-                    let _ = verdict_tx.send((name, FirstVerdict::Failed(error))); // the receiver lives in the future returned below
+                    let _ = verdict_tx.send((name, FirstVerdict::Failed(error)));
+                    // the receiver lives in the future returned below
                 }
             }
         }
@@ -169,7 +183,13 @@ impl Runtime {
             if let (Some(record), Some(slowest)) = (record, boot_slowest) {
                 save_record(record, slowest);
             }
-            InitSettled { modules: count, failed, degraded, deadline, ms }
+            InitSettled {
+                modules: count,
+                failed,
+                degraded,
+                deadline,
+                ms,
+            }
         }
     }
 
@@ -232,15 +252,17 @@ fn spawn_init_thread(
     handle: tokio::runtime::Handle,
 ) -> std::io::Result<oneshot::Receiver<Returned>> {
     let (tx, rx) = oneshot::channel();
-    std::thread::Builder::new().name(format!("init:{name}")).spawn(move || {
-        let started = std::time::Instant::now();
-        let result = handle.block_on(async {
-            let result = module.initialize(&ctx).await;
-            load_state(name, &module).await;
-            result
-        });
-        let _ = tx.send((result, started.elapsed().as_millis() as u64)); // the watcher is gone only when the process is stopping
-    })?;
+    std::thread::Builder::new()
+        .name(format!("init:{name}"))
+        .spawn(move || {
+            let started = std::time::Instant::now();
+            let result = handle.block_on(async {
+                let result = module.initialize(&ctx).await;
+                load_state(name, &module).await;
+                result
+            });
+            let _ = tx.send((result, started.elapsed().as_millis() as u64)); // the watcher is gone only when the process is stopping
+        })?;
     Ok(rx)
 }
 
@@ -294,8 +316,12 @@ impl InitWatch {
             return;
         }
 
-        let reason = DegradedReason::InitDeadline { deadline: self.deadline.clone() };
-        error!("  ✗ {name}: {reason} — degraded; the core serves the rest and it keeps initializing");
+        let reason = DegradedReason::InitDeadline {
+            deadline: self.deadline.clone(),
+        };
+        error!(
+            "  ✗ {name}: {reason} — degraded; the core serves the rest and it keeps initializing"
+        );
         continuum_base::probe!(
             class = "boot.module_init",
             module = %name,
@@ -330,21 +356,32 @@ impl InitWatch {
         );
         match result {
             Ok(()) => {
-                info!("  {name} initialized in {ms} ms{}", if late { " (late: degraded until now)" } else { "" });
+                info!(
+                    "  {name} initialized in {ms} ms{}",
+                    if late {
+                        " (late: degraded until now)"
+                    } else {
+                        ""
+                    }
+                );
                 // Only an init that returned within its deadline is a sample. A late one is the
                 // wedge class the deadline bounds: folded in, its length would become the record's
                 // floor for good and the next boots would never be protected (Cormac on #5842).
                 if !late {
                     let mut slowest = self.slowest.lock();
                     if slowest.as_ref().is_none_or(|s| ms > s.ms) {
-                        *slowest = Some(SlowestHealthyInit { module: name.to_string(), ms });
+                        *slowest = Some(SlowestHealthyInit {
+                            module: name.to_string(),
+                            ms,
+                        });
                     }
                 }
                 self.readiness.set(name, ModuleState::Ready { init_ms: ms });
             }
             Err(error) => {
                 error!("  ✗ {name} initialization FAILED: {error}");
-                self.readiness.set(name, ModuleState::Failed { init_ms: ms, error });
+                self.readiness
+                    .set(name, ModuleState::Failed { init_ms: ms, error });
             }
         }
     }
@@ -352,7 +389,8 @@ impl InitWatch {
 
 /// A dropped sender means the init thread panicked before sending.
 fn unpack(received: Result<Returned, oneshot::error::RecvError>) -> Returned {
-    received.unwrap_or_else(|_| (Err("initialize panicked on its init thread".to_string()), 0)) // unwrap_or_else: the sender drops only when the thread unwinds; that IS the verdict
+    received.unwrap_or_else(|_| (Err("initialize panicked on its init thread".to_string()), 0))
+    // unwrap_or_else: the sender drops only when the thread unwinds; that IS the verdict
 }
 
 /// A module whose `initialize` returns at once, or blocks its thread forever on a parking_lot
@@ -361,7 +399,9 @@ fn unpack(received: Result<Returned, oneshot::error::RecvError>) -> Returned {
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixtures {
     use crate::runtime::module_context::ModuleContext;
-    use crate::runtime::service_module::{CommandResult, ModuleConfig, ModulePriority, ServiceModule};
+    use crate::runtime::service_module::{
+        CommandResult, ModuleConfig, ModulePriority, ServiceModule,
+    };
     use async_trait::async_trait;
     use std::any::Any;
 
@@ -406,8 +446,14 @@ pub mod fixtures {
             }
             Ok(())
         }
-        async fn handle_command(&self, command: &str, _p: serde_json::Value) -> Result<CommandResult, String> {
-            Ok(CommandResult::Json(serde_json::json!({ "handled": command })))
+        async fn handle_command(
+            &self,
+            command: &str,
+            _p: serde_json::Value,
+        ) -> Result<CommandResult, String> {
+            Ok(CommandResult::Json(
+                serde_json::json!({ "handled": command }),
+            ))
         }
         fn as_any(&self) -> &dyn Any {
             self
@@ -431,29 +477,53 @@ mod tests {
     async fn an_init_that_returns_past_its_deadline_never_enters_the_record() {
         let home = tempfile::tempdir().expect("tempdir");
         let record = InitRecordStore::under_home(home.path());
-        record.save(&SlowestHealthyInit { module: "seed".into(), ms: 20 }); // deadline 3R = 60 ms
+        record.save(&SlowestHealthyInit {
+            module: "seed".into(),
+            ms: 20,
+        }); // deadline 3R = 60 ms
         let record = InitRecordStore::under_home(home.path());
         let before = record.deadline();
         let late_by = Duration::from_millis(400);
 
         let runtime = Runtime::new();
-        runtime.register(Arc::new(InitModule { name: "healthy", prefix: &["healthy/"], init: InitBehavior::Returns }));
-        runtime.register(Arc::new(InitModule { name: "slow", prefix: &["slow/"], init: InitBehavior::ReturnsAfter(late_by) }));
-        let settled = tokio::time::timeout(Duration::from_secs(10), runtime.begin_initialize(InitPlan::from_record(record)))
-            .await
-            .expect("the boot settles");
-        assert_eq!(settled.degraded, vec!["slow"], "{before} is far under {late_by:?}");
+        runtime.register(Arc::new(InitModule {
+            name: "healthy",
+            prefix: &["healthy/"],
+            init: InitBehavior::Returns,
+        }));
+        runtime.register(Arc::new(InitModule {
+            name: "slow",
+            prefix: &["slow/"],
+            init: InitBehavior::ReturnsAfter(late_by),
+        }));
+        let settled = tokio::time::timeout(
+            Duration::from_secs(10),
+            runtime.begin_initialize(InitPlan::from_record(record)),
+        )
+        .await
+        .expect("the boot settles");
+        assert_eq!(
+            settled.degraded,
+            vec!["slow"],
+            "{before} is far under {late_by:?}"
+        );
 
         let readiness = runtime.registry().readiness();
         let until = tokio::time::Instant::now() + Duration::from_secs(5);
         while !matches!(readiness.state("slow"), Some(ModuleState::Ready { .. })) {
-            assert!(tokio::time::Instant::now() < until, "the late init returns and becomes Ready");
+            assert!(
+                tokio::time::Instant::now() < until,
+                "the late init returns and becomes Ready"
+            );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         tokio::time::sleep(Duration::from_millis(300)).await; // any save the late finish made has landed
 
         let next = InitRecordStore::under_home(home.path()).deadline();
-        assert!(next.duration() < late_by, "the next boot's deadline stays a boot's, not the late init's: {next}");
+        assert!(
+            next.duration() < late_by,
+            "the next boot's deadline stays a boot's, not the late init's: {next}"
+        );
     }
 
     // what this catches (M5 2026-11-07 19:11Z, card 1a566cd9): one module's initialize that never
@@ -465,8 +535,16 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_module_whose_initialize_never_returns_degrades_and_the_rest_serve() {
         let runtime = Runtime::new();
-        runtime.register(Arc::new(InitModule { name: "healthy", prefix: &["healthy/"], init: InitBehavior::Returns }));
-        runtime.register(Arc::new(InitModule { name: "wedged", prefix: &["wedged/"], init: InitBehavior::Wedges }));
+        runtime.register(Arc::new(InitModule {
+            name: "healthy",
+            prefix: &["healthy/"],
+            init: InitBehavior::Returns,
+        }));
+        runtime.register(Arc::new(InitModule {
+            name: "wedged",
+            prefix: &["wedged/"],
+            init: InitBehavior::Wedges,
+        }));
 
         let deadline = InitDeadline::fixture(100, "healthy");
         let settled = tokio::time::timeout(
@@ -479,15 +557,27 @@ mod tests {
         assert!(settled.failed.is_empty());
 
         let readiness = runtime.registry().readiness();
-        assert!(matches!(readiness.state("healthy"), Some(ModuleState::Ready { .. })));
+        assert!(matches!(
+            readiness.state("healthy"),
+            Some(ModuleState::Ready { .. })
+        ));
         assert_eq!(
             readiness.state("wedged"),
-            Some(ModuleState::Degraded { reason: DegradedReason::InitDeadline { deadline: deadline.clone() } })
+            Some(ModuleState::Degraded {
+                reason: DegradedReason::InitDeadline {
+                    deadline: deadline.clone()
+                }
+            })
         );
 
         // The socket route: the healthy module serves, the degraded one refuses at once.
-        let ok = runtime.route_command("healthy/x", serde_json::json!({}), None).await;
-        assert!(matches!(ok, Some(Ok(_))), "the healthy module serves: {ok:?}");
+        let ok = runtime
+            .route_command("healthy/x", serde_json::json!({}), None)
+            .await;
+        assert!(
+            matches!(ok, Some(Ok(_))),
+            "the healthy module serves: {ok:?}"
+        );
         let refused = tokio::time::timeout(
             Duration::from_secs(1),
             runtime.route_command("wedged/x", serde_json::json!({}), None),
@@ -498,7 +588,10 @@ mod tests {
             Some(Err(message)) => message,
             other => panic!("expected a refusal, got {other:?}"),
         };
-        assert!(message.contains("'wedged' is degraded") && message.contains("health-check"), "{message}");
+        assert!(
+            message.contains("'wedged' is degraded") && message.contains("health-check"),
+            "{message}"
+        );
 
         // The executor: the same refusal, typed, and NotCommitted (nothing ran).
         let executor = CommandExecutor::new(runtime.registry_arc());
@@ -514,7 +607,10 @@ mod tests {
                 reason: DegradedReason::InitDeadline { deadline },
             })
         );
-        assert!(executor.execute_classified("healthy/x", serde_json::json!({}), None).await.is_ok());
+        assert!(executor
+            .execute_classified("healthy/x", serde_json::json!({}), None)
+            .await
+            .is_ok());
 
         // A module-less command (ping's shape) is admitted: the table never gates what no
         // module owns.
@@ -522,7 +618,11 @@ mod tests {
 
         // The stop does not save a module that never initialized.
         let receipt = runtime.shutdown_within(Duration::from_millis(200)).await;
-        let wedged = receipt.modules.iter().find(|m| m.module == "wedged").expect("receipted");
+        let wedged = receipt
+            .modules
+            .iter()
+            .find(|m| m.module == "wedged")
+            .expect("receipted");
         assert_eq!(wedged.outcome, ModuleStopOutcome::NeverInitialized);
     }
 }

@@ -40,13 +40,17 @@ struct Captured {
 
 pub fn load(dir: &Path, sel: &CaptureSelection) -> Result<ActSequence, String> {
     let mut by_mind: BTreeMap<MindId, Vec<Captured>> = BTreeMap::new();
-    let entries = std::fs::read_dir(dir).map_err(|e| format!("cannot read captures at {}: {e}", dir.display()))?;
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| format!("cannot read captures at {}: {e}", dir.display()))?;
     for entry in entries {
-        let path = entry.map_err(|e| format!("cannot list {}: {e}", dir.display()))?.path();
+        let path = entry
+            .map_err(|e| format!("cannot list {}: {e}", dir.display()))?
+            .path();
         if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
             continue;
         }
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         for line in text.lines() {
             if let Some(c) = submitted(line, sel)? {
                 by_mind.entry(c.act.mind.clone()).or_default().push(c);
@@ -64,28 +68,46 @@ pub fn load(dir: &Path, sel: &CaptureSelection) -> Result<ActSequence, String> {
     let acts: Vec<Act> = match sel.order {
         CaptureOrder::Time => {
             let mut chosen: Vec<Captured> = per_mind.into_iter().flatten().collect();
-            chosen.sort_by(|a, b| a.at_ms.cmp(&b.at_ms).then_with(|| a.act.source.cmp(&b.act.source)));
+            chosen.sort_by(|a, b| {
+                a.at_ms
+                    .cmp(&b.at_ms)
+                    .then_with(|| a.act.source.cmp(&b.act.source))
+            });
             chosen.into_iter().map(|c| c.act).collect()
         }
         CaptureOrder::RoundRobin => {
             let mut out = Vec::new();
             while per_mind.iter().any(|m| m.len() > 0) {
-                out.extend(per_mind.iter_mut().filter_map(Iterator::next).map(|c| c.act));
+                out.extend(
+                    per_mind
+                        .iter_mut()
+                        .filter_map(Iterator::next)
+                        .map(|c| c.act),
+                );
             }
             out
         }
     };
     if acts.is_empty() {
-        return Err(format!("no submitted captures match purpose {:?} under {}", sel.purpose, dir.display()));
+        return Err(format!(
+            "no submitted captures match purpose {:?} under {}",
+            sel.purpose,
+            dir.display()
+        ));
     }
     let label = format!(
         "captures: {} acts of {} minds (purpose {}, newest {} per mind, {:?} order{}) from {}",
         acts.len(),
-        acts.iter().map(|a| &a.mind).collect::<std::collections::BTreeSet<_>>().len(),
+        acts.iter()
+            .map(|a| &a.mind)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
         sel.purpose.as_deref().unwrap_or("any"), // unwrap_or: no filter reads as "any"
         sel.acts_per_mind,
         sel.order,
-        sel.message_tail_chars.map(|n| format!(", messages scaled to their newest {n} chars")).unwrap_or_default(), // unwrap_or_default: unscaled adds nothing
+        sel.message_tail_chars
+            .map(|n| format!(", messages scaled to their newest {n} chars"))
+            .unwrap_or_default(), // unwrap_or_default: unscaled adds nothing
         dir.display()
     );
     Ok(ActSequence { label, acts })
@@ -108,10 +130,15 @@ fn submitted(line: &str, sel: &CaptureSelection) -> Result<Option<Captured>, Str
             return Ok(None);
         }
     }
-    let (Some(mind), Some(at_ms), Some(messages)) =
-        (row["persona_id"].as_str(), row["captured_at_ms"].as_u64(), request["messages"].as_array())
-    else {
-        return Err(format!("submitted row lacks persona_id, captured_at_ms or messages: request {}", row["request_id"]));
+    let (Some(mind), Some(at_ms), Some(messages)) = (
+        row["persona_id"].as_str(),
+        row["captured_at_ms"].as_u64(),
+        request["messages"].as_array(),
+    ) else {
+        return Err(format!(
+            "submitted row lacks persona_id, captured_at_ms or messages: request {}",
+            row["request_id"]
+        ));
     };
     let scale = |text: String| match sel.message_tail_chars {
         Some(n) => newest_chars(&text, n),
@@ -119,19 +146,30 @@ fn submitted(line: &str, sel: &CaptureSelection) -> Result<Option<Captured>, Str
     };
     let messages = messages
         .iter()
-        .map(|m| Message { role: m["role"].as_str().unwrap_or("user").to_owned(), content: scale(content_text(&m["content"])) }) // unwrap_or: a role-less message is the user's
+        .map(|m| Message {
+            role: m["role"].as_str().unwrap_or("user").to_owned(),
+            content: scale(content_text(&m["content"])),
+        }) // unwrap_or: a role-less message is the user's
         .collect();
     let tools = request["tools"]
         .as_array()
         .map(|tools| tools.iter().map(openai_tool).collect())
         .unwrap_or_default(); // unwrap_or_default: a request without tools offers none
-    let system = request["systemPrompt"].as_str().filter(|s| !s.is_empty()).map(|s| scale(s.to_owned()));
+    let system = request["systemPrompt"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|s| scale(s.to_owned()));
     Ok(Some(Captured {
         at_ms,
         act: Act {
             mind: MindId(mind.to_owned()),
             source: row["request_id"].as_str().unwrap_or_default().to_owned(), // unwrap_or_default: provenance only
-            request: ActRequest { system, messages, tools, n_predict: sel.n_predict },
+            request: ActRequest {
+                system,
+                messages,
+                tools,
+                n_predict: sel.n_predict,
+            },
         },
     }))
 }
@@ -140,7 +178,11 @@ fn submitted(line: &str, sel: &CaptureSelection) -> Result<Option<Captured>, Str
 fn content_text(content: &serde_json::Value) -> String {
     match content {
         serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        serde_json::Value::Array(parts) => parts
+            .iter()
+            .filter_map(|p| p["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
         _ => String::new(),
     }
 }
@@ -167,7 +209,8 @@ mod tests {
     // parts content and tool schemas in the engine's shape, and skip terminal rows.
     #[test]
     fn captures_become_a_time_ordered_multi_mind_sequence() {
-        let dir = std::env::temp_dir().join(format!("serving-replay-captures-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("serving-replay-captures-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir"); // expect: a test without a temp dir cannot run
         let row = |mind: &str, at: u64, id: &str, purpose: &str| {
             serde_json::json!({"schema_version": 4, "event": "submitted", "captured_at_ms": at,
@@ -176,12 +219,26 @@ mod tests {
                 "tools": [{"name": "t", "description": "d", "input_schema": {"type": "object"}}]}})
             .to_string()
         };
-        let a = [row("A", 1, "a1", "cognition/act"), row("A", 3, "a2", "cognition/act"), row("A", 5, "a3", "cognition/act"),
-            r#"{"schema_version":4,"event":"completed","request_id":"a3"}"#.to_owned()];
-        let b = [row("B", 2, "b1", "cognition/act"), row("B", 4, "b2", "cognition/deliberation")];
+        let a = [
+            row("A", 1, "a1", "cognition/act"),
+            row("A", 3, "a2", "cognition/act"),
+            row("A", 5, "a3", "cognition/act"),
+            r#"{"schema_version":4,"event":"completed","request_id":"a3"}"#.to_owned(),
+        ];
+        let b = [
+            row("B", 2, "b1", "cognition/act"),
+            row("B", 4, "b2", "cognition/deliberation"),
+        ];
         std::fs::write(dir.join("A.jsonl"), a.join("\n")).expect("fixture"); // expect: fixture write in the test's own temp dir
         std::fs::write(dir.join("B.prev.jsonl"), b.join("\n")).expect("fixture"); // expect: fixture write in the test's own temp dir
-        let sel = CaptureSelection { minds: 2, purpose: Some("cognition/act".into()), acts_per_mind: 2, message_tail_chars: None, n_predict: 3, order: CaptureOrder::Time };
+        let sel = CaptureSelection {
+            minds: 2,
+            purpose: Some("cognition/act".into()),
+            acts_per_mind: 2,
+            message_tail_chars: None,
+            n_predict: 3,
+            order: CaptureOrder::Time,
+        };
         let seq = load(&dir, &sel);
         let _ = std::fs::remove_dir_all(&dir);
         let seq = seq.expect("sequence"); // expect: the fixture holds matching acts
@@ -189,19 +246,42 @@ mod tests {
         assert_eq!(order, ["b1", "a2", "a3"]);
         let first = &seq.acts[0].request;
         assert_eq!(first.messages[0].content, "a\nb");
-        assert_eq!(first.tools[0]["function"]["parameters"], serde_json::json!({"type": "object"}));
+        assert_eq!(
+            first.tools[0]["function"]["parameters"],
+            serde_json::json!({"type": "object"})
+        );
         assert_eq!((first.system.as_deref(), first.n_predict), (Some("S"), 3));
-        let rr = CaptureSelection { order: CaptureOrder::RoundRobin, ..sel.clone() };
-        let rr_dir = std::env::temp_dir().join(format!("serving-replay-captures-rr-{}", std::process::id()));
+        let rr = CaptureSelection {
+            order: CaptureOrder::RoundRobin,
+            ..sel.clone()
+        };
+        let rr_dir =
+            std::env::temp_dir().join(format!("serving-replay-captures-rr-{}", std::process::id()));
         std::fs::create_dir_all(&rr_dir).expect("temp dir"); // expect: a test without a temp dir cannot run
         std::fs::write(rr_dir.join("A.jsonl"), a.join("\n")).expect("fixture"); // expect: fixture write in the test's own temp dir
-        std::fs::write(rr_dir.join("B.jsonl"), [row("B", 0, "b0", "cognition/act"), row("B", 2, "b1", "cognition/act")].join("\n")).expect("fixture"); // expect: fixture write in the test's own temp dir
+        std::fs::write(
+            rr_dir.join("B.jsonl"),
+            [
+                row("B", 0, "b0", "cognition/act"),
+                row("B", 2, "b1", "cognition/act"),
+            ]
+            .join("\n"),
+        )
+        .expect("fixture"); // expect: fixture write in the test's own temp dir
         let rr_seq = load(&rr_dir, &rr);
         let _ = std::fs::remove_dir_all(&rr_dir);
-        let rr_order: Vec<String> = rr_seq.expect("sequence").acts.into_iter().map(|a| a.source).collect(); // expect: the fixture holds matching acts
+        let rr_order: Vec<String> = rr_seq
+            .expect("sequence")
+            .acts
+            .into_iter()
+            .map(|a| a.source)
+            .collect(); // expect: the fixture holds matching acts
         assert_eq!(rr_order, ["a2", "b0", "a3", "b1"]);
         let one = CaptureSelection { minds: 1, ..sel };
-        let dir2 = std::env::temp_dir().join(format!("serving-replay-captures-none-{}", std::process::id()));
+        let dir2 = std::env::temp_dir().join(format!(
+            "serving-replay-captures-none-{}",
+            std::process::id()
+        ));
         assert!(load(&dir2, &one).is_err());
     }
 }

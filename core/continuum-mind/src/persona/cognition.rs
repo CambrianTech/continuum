@@ -88,11 +88,7 @@ pub struct PersonaCognitionEngine {
 }
 
 impl PersonaCognitionEngine {
-    pub fn new(
-        persona_id: Uuid,
-        persona_name: String,
-        shutdown_rx: watch::Receiver<bool>,
-    ) -> Self {
+    pub fn new(persona_id: Uuid, persona_name: String, shutdown_rx: watch::Receiver<bool>) -> Self {
         let name_lower = persona_name.to_lowercase().into_boxed_str();
         let mention_marker = format!("@{name_lower}").into_boxed_str();
         Self {
@@ -188,8 +184,13 @@ impl PersonaCognitionEngine {
     /// compare byte-for-byte (cannot false-match ASCII bytes — see
     /// [`u8::eq_ignore_ascii_case`]).
     fn is_mentioned(&self, content: &str) -> bool {
-        continuum_text_analysis::ascii_case::contains_ascii_case_insensitive(content, &self.mention_marker)
-            || continuum_text_analysis::ascii_case::contains_ascii_case_insensitive(content, &self.name_lower)
+        continuum_text_analysis::ascii_case::contains_ascii_case_insensitive(
+            content,
+            &self.mention_marker,
+        ) || continuum_text_analysis::ascii_case::contains_ascii_case_insensitive(
+            content,
+            &self.name_lower,
+        )
     }
 
     /// Fast-path decision: should we even consider responding?
@@ -421,8 +422,7 @@ mod tests {
         // Constructs the engine with a mixed-case name; verifies all
         // four casing variants resolve through the same cached state.
         let (_tx, rx) = watch::channel(false);
-        let engine =
-            PersonaCognitionEngine::new(Uuid::new_v4(), "Helper AI".into(), rx);
+        let engine = PersonaCognitionEngine::new(Uuid::new_v4(), "Helper AI".into(), rx);
         assert!(engine.is_mentioned("@helper ai please"));
         assert!(engine.is_mentioned("@HELPER AI"));
         assert!(engine.is_mentioned("Hey helper ai, can you..."));

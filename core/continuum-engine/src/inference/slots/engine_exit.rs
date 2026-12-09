@@ -26,6 +26,10 @@ impl EngineExit {
     /// Cancel-safe: dropping this future leaves the generation, its child and its custody as
     /// they were.
     pub async fn confirmed(mut self) -> Result<(), EngineExitError> {
-        self.0.wait_for(|exited| *exited).await.map(drop).map_err(|_| EngineExitError::OwnerGone)
+        self.0
+            .wait_for(|exited| *exited)
+            .await
+            .map(drop)
+            .map_err(|_| EngineExitError::OwnerGone)
     }
 }

@@ -18,20 +18,27 @@
 //! - [`ladder`]: the one contract every budget consumer answers: its items' levels, its hard limit.
 //! - [`allocation`]: an act's ONE allocation over everything her prompt holds, run once; its
 //!   [`allocation::search`] chooses every leveled consumer's levels together.
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
-#![deny(clippy::await_holding_lock, clippy::significant_drop_in_scrutinee, clippy::let_underscore_must_use)] // clean on 2026-11-08 (#5858 CI); CI's clippy step enforces it
+#![deny(
+    clippy::await_holding_lock,
+    clippy::significant_drop_in_scrutinee,
+    clippy::let_underscore_must_use
+)] // clean on 2026-11-08 (#5858 CI); CI's clippy step enforces it
 
 pub mod allocation;
 pub mod cause;
 pub mod cost;
 pub mod depth;
 pub mod epoch;
+#[cfg(test)]
+mod fixtures;
 pub mod flex;
 pub mod history;
 pub mod ladder;
-#[cfg(test)]
-mod fixtures;
 pub mod level;
 pub mod levels;
 pub mod motion;

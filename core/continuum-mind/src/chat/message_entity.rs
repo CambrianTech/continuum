@@ -76,33 +76,86 @@ mod tests {
             timestamp: "2026-11-28T05:00:00.000Z".into(),
             content: serde_json::json!({ "text": "hello", "media": [] }),
             reply_to_id: Some(Uuid::new_v4()),
-            metadata: Some(MessageMetadata { source: MessageSource::User }),
+            metadata: Some(MessageMetadata {
+                source: MessageSource::User,
+            }),
             status: ChatStatus::Sent,
         };
         let data = serde_json::to_value(&row).expect("test: a row serializes"); // expect: the test's own row
-        // the bytes every node already holds (Fable on #6305): ids as bare UUID text, the status a plain word
+                                                                                // the bytes every node already holds (Fable on #6305): ids as bare UUID text, the status a plain word
         assert_eq!(data["roomId"], serde_json::json!(room.to_string()));
         assert_eq!(data["senderId"], serde_json::json!(sender.to_string()));
         assert_eq!(data["status"], serde_json::json!("sent"));
         assert_eq!(data["metadata"], serde_json::json!({ "source": "user" }));
         let declared = ChatMessageRow::collection_schema();
-        let status = declared.fields.iter().find(|field| field.name == "status").expect("test: status is declared"); // expect: the test's own entity
-        assert_eq!(status.field_type, crate::orm::FieldType::String, "a String column, as stored, never JSON");
+        let status = declared
+            .fields
+            .iter()
+            .find(|field| field.name == "status")
+            .expect("test: status is declared"); // expect: the test's own entity
+        assert_eq!(
+            status.field_type,
+            crate::orm::FieldType::String,
+            "a String column, as stored, never JSON"
+        );
         let written = adapter
-            .batch(vec![BatchOperation { operation_type: BatchOperationType::Create, collection: ChatMessageRow::COLLECTION.into(), id: Some(id.to_string()), data: Some(data) }])
+            .batch(vec![BatchOperation {
+                operation_type: BatchOperationType::Create,
+                collection: ChatMessageRow::COLLECTION.into(),
+                id: Some(id.to_string()),
+                data: Some(data),
+            }])
             .await;
-        assert!(written.success, "test: the core's row writes: {:?}", written.error);
-        // the declaration this replaces, the web desktop's TS entity: the same store reads Breaking against it
-        let Ok(Some(ts)) = continuum_kernel::entity_schemas::resolve(ChatMessageRow::COLLECTION) else { panic!("test: the TS declaration still ships") };
-        assert!(adapter.ensure_schema(continuum_kernel::entity_schemas::to_collection_schema(ts)).await.success, "test: a breaking store is reported, never refused");
-        let before = adapter.schema_report();
-        assert!(before.iter().any(|plan| plan.collection == ChatMessageRow::COLLECTION && plan.standing() == crate::orm::sqlite::Standing::Breaking), "the TS declaration reads this store Breaking: {before:?}");
-        assert!(adapter.ensure_schema(ChatMessageRow::collection_schema()).await.success, "the store opens against the core's declaration");
-        let report = adapter.schema_report();
-        let Some(chat) = report.iter().find(|plan| plan.collection == ChatMessageRow::COLLECTION) else { panic!("test: chat_messages planned, got {report:?}") };
-        assert_ne!(chat.standing(), crate::orm::sqlite::Standing::Breaking, "{:?}", chat.items);
         assert!(
-            !chat.items.iter().any(|item| matches!(item, crate::orm::sqlite::PlanItem::AddColumn { required: true, .. })),
+            written.success,
+            "test: the core's row writes: {:?}",
+            written.error
+        );
+        // the declaration this replaces, the web desktop's TS entity: the same store reads Breaking against it
+        let Ok(Some(ts)) = continuum_kernel::entity_schemas::resolve(ChatMessageRow::COLLECTION)
+        else {
+            panic!("test: the TS declaration still ships")
+        };
+        assert!(
+            adapter
+                .ensure_schema(continuum_kernel::entity_schemas::to_collection_schema(ts))
+                .await
+                .success,
+            "test: a breaking store is reported, never refused"
+        );
+        let before = adapter.schema_report();
+        assert!(
+            before
+                .iter()
+                .any(|plan| plan.collection == ChatMessageRow::COLLECTION
+                    && plan.standing() == crate::orm::sqlite::Standing::Breaking),
+            "the TS declaration reads this store Breaking: {before:?}"
+        );
+        assert!(
+            adapter
+                .ensure_schema(ChatMessageRow::collection_schema())
+                .await
+                .success,
+            "the store opens against the core's declaration"
+        );
+        let report = adapter.schema_report();
+        let Some(chat) = report
+            .iter()
+            .find(|plan| plan.collection == ChatMessageRow::COLLECTION)
+        else {
+            panic!("test: chat_messages planned, got {report:?}")
+        };
+        assert_ne!(
+            chat.standing(),
+            crate::orm::sqlite::Standing::Breaking,
+            "{:?}",
+            chat.items
+        );
+        assert!(
+            !chat.items.iter().any(|item| matches!(
+                item,
+                crate::orm::sqlite::PlanItem::AddColumn { required: true, .. }
+            )),
             "nothing the core never writes is required: {:?}",
             chat.items
         );

@@ -19,7 +19,10 @@
 //!
 //! Usage:
 //!   cooccur-ceiling --trace <file> --synth-layers <n> [--train-frac 0.6]
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -139,7 +142,9 @@ fn main() {
         Ok(a) => a,
         Err(e) => {
             eprintln!("cooccur-ceiling: {e}");
-            eprintln!("usage: cooccur-ceiling --trace <file> --synth-layers <n> [--train-frac 0.6]");
+            eprintln!(
+                "usage: cooccur-ceiling --trace <file> --synth-layers <n> [--train-frac 0.6]"
+            );
             std::process::exit(2);
         }
     };

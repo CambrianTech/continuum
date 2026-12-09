@@ -39,7 +39,9 @@ use layers::{Breakdown, Divergence, Layer};
 #[serde(rename_all = "snake_case", tag = "status")]
 pub enum Outcome {
     Completed,
-    Failed { error: String },
+    Failed {
+        error: String,
+    },
     Cancelled,
     /// No terminal row yet (in flight when the capture was read).
     Pending,
@@ -112,7 +114,8 @@ struct Options {
 
 pub fn utc(flag: &str, value: Option<String>) -> Result<u64, String> {
     let value = value.ok_or_else(|| format!("{flag} needs a UTC time, e.g. 2026-10-26T22:00Z"))?;
-    clock::parse(&value).ok_or_else(|| format!("{flag} {value}: not a UTC time like 2026-10-26T22:00Z"))
+    clock::parse(&value)
+        .ok_or_else(|| format!("{flag} {value}: not a UTC time like 2026-10-26T22:00Z"))
 }
 
 fn options(args: Vec<String>) -> Result<Options, String> {
@@ -123,10 +126,17 @@ fn options(args: Vec<String>) -> Result<Options, String> {
             "--since" => o.window.since_ms = Some(utc("--since", args.next())?),
             "--until" => o.window.until_ms = Some(utc("--until", args.next())?),
             "--compare" => o.compare_ms = Some(utc("--compare", args.next())?),
-            "--persona" => o.personas.push(args.next().ok_or("--persona needs a name or an id prefix")?),
+            "--persona" => o.personas.push(
+                args.next()
+                    .ok_or("--persona needs a name or an id prefix")?,
+            ),
             "--purpose" => o.purpose = Some(args.next().ok_or("--purpose needs a suffix")?),
-            "--engine-log" => o.engine_logs.push(args.next().ok_or("--engine-log needs a llama-server log")?),
-            "--core-log" => o.core_logs.push(args.next().ok_or("--core-log needs a core log")?),
+            "--engine-log" => o
+                .engine_logs
+                .push(args.next().ok_or("--engine-log needs a llama-server log")?),
+            "--core-log" => o
+                .core_logs
+                .push(args.next().ok_or("--core-log needs a core log")?),
             "--summary" => o.summary_only = true,
             "--json" => o.json = true,
             flag if flag.starts_with("--") => return Err(format!("--acts does not take {flag}")),
@@ -138,12 +148,15 @@ fn options(args: Vec<String>) -> Result<Options, String> {
 
 /// Every capture file written since the window opened.
 pub fn default_paths(since_ms: Option<u64>) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let since_ms = since_ms.ok_or("--acts needs capture files or --since (to pick the captures written since)")?;
+    let since_ms = since_ms
+        .ok_or("--acts needs capture files or --since (to pick the captures written since)")?;
     let home = std::env::var("HOME").map_err(|_| "HOME is not set: pass capture files")?;
     let dir = std::path::Path::new(&home).join(".continuum/fixtures/prompt-captures");
     let since = std::time::UNIX_EPOCH + std::time::Duration::from_millis(since_ms);
     let mut out = Vec::new();
-    for entry in std::fs::read_dir(&dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))? {
+    for entry in
+        std::fs::read_dir(&dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?
+    {
         let path = entry?.path();
         let meta = std::fs::metadata(&path)?;
         if path.extension().is_some_and(|e| e == "jsonl") && meta.modified()? >= since {
@@ -155,14 +168,26 @@ pub fn default_paths(since_ms: Option<u64>) -> Result<Vec<String>, Box<dyn std::
 }
 
 fn read_all(paths: &[String]) -> Result<String, String> {
-    paths.iter().map(|path| std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))).collect()
+    paths
+        .iter()
+        .map(|path| std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}")))
+        .collect()
 }
 
 /// Her name as her own roster states it (`<name> (Agent, YOU)`).
 fn roster_name(request: &Value) -> Option<String> {
-    request["messages"].as_array()?.iter().filter_map(|m| m["content"].as_str()).filter(|t| t.starts_with("[roster]")).find_map(|roster| {
-        roster.lines().find(|line| line.contains("(Agent, YOU)")).and_then(|line| line.split(" (").next()).map(str::to_owned)
-    })
+    request["messages"]
+        .as_array()?
+        .iter()
+        .filter_map(|m| m["content"].as_str())
+        .filter(|t| t.starts_with("[roster]"))
+        .find_map(|roster| {
+            roster
+                .lines()
+                .find(|line| line.contains("(Agent, YOU)"))
+                .and_then(|line| line.split(" (").next())
+                .map(str::to_owned)
+        })
 }
 
 /// The engine's refusal of a prompt over the slot's window, as it words it:
@@ -184,7 +209,10 @@ fn counted_after(text: &str, marker: &str) -> Option<u64> {
 
 pub fn refusal(end: &Value) -> Option<Refusal> {
     let error = end["error"].as_str()?;
-    Some(Refusal { tokens: counted_after(error, "request ")?, window: counted_after(error, "exceeds the slot's available context size ")? })
+    Some(Refusal {
+        tokens: counted_after(error, "request ")?,
+        window: counted_after(error, "exceeds the slot's available context size ")?,
+    })
 }
 
 fn refused_tokens(end: &Value) -> Option<u64> {
@@ -197,13 +225,36 @@ fn median(values: Vec<f64>) -> Option<f64> {
 }
 
 /// One resident's requests, oldest first, as acts (no engine join yet).
-fn acts_of(rows: &[&Value], captures: &Captures, resident: &str, view: &probes::Probes) -> Vec<Act> {
-    let terminal = |row: &Value| row["request_id"].as_str().and_then(|id| captures.terminal.get(id));
+fn acts_of(
+    rows: &[&Value],
+    captures: &Captures,
+    resident: &str,
+    view: &probes::Probes,
+) -> Vec<Act> {
+    let terminal = |row: &Value| {
+        row["request_id"]
+            .as_str()
+            .and_then(|id| captures.terminal.get(id))
+    };
     // The engine's count: billed on an answer, or stated in a refusal.
-    let billed = |row: &Value| terminal(row).and_then(|end| end["response"]["usage"]["inputTokens"].as_u64().or_else(|| refused_tokens(end)));
-    let ratio = |row: &Value, tokens: u64| tokens as f64 / crate::request_chars(&row["request"], &row["request"]["tools"].to_string()).max(1) as f64;
+    let billed = |row: &Value| {
+        terminal(row).and_then(|end| {
+            end["response"]["usage"]["inputTokens"]
+                .as_u64()
+                .or_else(|| refused_tokens(end))
+        })
+    };
+    let ratio = |row: &Value, tokens: u64| {
+        tokens as f64
+            / crate::request_chars(&row["request"], &row["request"]["tools"].to_string()).max(1)
+                as f64
+    };
     // Her tokens per character, as the engine billed her own answered requests.
-    let her_ratio = median(rows.iter().filter_map(|&row| Some(ratio(row, billed(row)?))).collect());
+    let her_ratio = median(
+        rows.iter()
+            .filter_map(|&row| Some(ratio(row, billed(row)?)))
+            .collect(),
+    );
     let mut out: Vec<Act> = Vec::new();
     let mut previous: BTreeMap<String, (&Value, Did)> = BTreeMap::new();
     let mut previous_at = 0u64;
@@ -219,7 +270,12 @@ fn acts_of(rows: &[&Value], captures: &Captures, resident: &str, view: &probes::
         let tokens_per_char = counted.map(|t| ratio(row, t)).or(her_ratio).unwrap_or(0.0); // unwrap_or: she has no answered request to measure by, so tokens are not estimated
         let outcome = match end.and_then(|end| end["event"].as_str()) {
             Some("completed") => Outcome::Completed,
-            Some("failed") => Outcome::Failed { error: end.and_then(|e| e["error"].as_str()).unwrap_or("").to_owned() }, // unwrap_or: a failure that logged no error
+            Some("failed") => Outcome::Failed {
+                error: end
+                    .and_then(|e| e["error"].as_str())
+                    .unwrap_or("")
+                    .to_owned(),
+            }, // unwrap_or: a failure that logged no error
             Some("cancelled") => Outcome::Cancelled,
             _ => Outcome::Pending,
         };
@@ -240,7 +296,8 @@ fn acts_of(rows: &[&Value], captures: &Captures, resident: &str, view: &probes::
             context_window: row["context_window"].as_u64(),
             elapsed_ms: end.and_then(|e| e["elapsed_ms"].as_u64()),
             refusal: end.and_then(refusal),
-            estimated_tokens: counted.unwrap_or((layers.total_chars as f64 * tokens_per_char) as u64), // unwrap_or: neither answered nor refused with a count, so estimated
+            estimated_tokens: counted
+                .unwrap_or((layers.total_chars as f64 * tokens_per_char) as u64), // unwrap_or: neither answered nor refused with a count, so estimated
             input_tokens,
             cached_tokens: u("cachedTokens"),
             prefill_tokens: u("prefillTokens"),
@@ -253,7 +310,9 @@ fn acts_of(rows: &[&Value], captures: &Captures, resident: &str, view: &probes::
             divergence: before.map(|(was, _)| layers::divergence(&was["request"], request)),
             repeat: before.is_some_and(|(_, was)| did.repeats(was)),
             engine: None,
-            view: row["persona_id"].as_str().and_then(|id| view.view(id, previous_at, at_ms)),
+            view: row["persona_id"]
+                .as_str()
+                .and_then(|id| view.view(id, previous_at, at_ms)),
             layers,
             outcome,
             did: did.clone(),
@@ -269,7 +328,9 @@ fn acts_of(rows: &[&Value], captures: &Captures, resident: &str, view: &probes::
 fn flag(act: &mut Act) {
     let mut flags = Vec::new();
     match &act.outcome {
-        Outcome::Failed { .. } if act.refusal.is_some() => flags.push("refused:over-window".to_owned()),
+        Outcome::Failed { .. } if act.refusal.is_some() => {
+            flags.push("refused:over-window".to_owned())
+        }
         Outcome::Failed { .. } => flags.push("failed".to_owned()),
         Outcome::Cancelled => flags.push("cancelled".to_owned()),
         _ => {}
@@ -290,7 +351,14 @@ fn flag(act: &mut Act) {
         if resume.full() {
             flags.push("full-reprefill".to_owned());
         } else if resume.lost_more_than_new() {
-            flags.push(if resume.paged_in.is_some() { "cache-loss:page-in" } else { "cache-loss:warm" }.to_owned());
+            flags.push(
+                if resume.paged_in.is_some() {
+                    "cache-loss:page-in"
+                } else {
+                    "cache-loss:warm"
+                }
+                .to_owned(),
+            );
         }
     }
     if act.repeat {
@@ -305,19 +373,39 @@ fn flag(act: &mut Act) {
 }
 
 /// Every act in the captures, oldest first, joined to the engine's resumes and her view's probes.
-fn inspect(captures: &Captures, resumes: Vec<Resume>, view: &probes::Probes, o: &Options) -> Vec<Act> {
+fn inspect(
+    captures: &Captures,
+    resumes: Vec<Resume>,
+    view: &probes::Probes,
+    o: &Options,
+) -> Vec<Act> {
     let mut by_persona: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
     for row in &captures.submitted {
-        if o.purpose.as_ref().is_some_and(|suffix| !row["request"]["purpose"].as_str().is_some_and(|p| p.ends_with(suffix.as_str()))) {
+        if o.purpose.as_ref().is_some_and(|suffix| {
+            !row["request"]["purpose"]
+                .as_str()
+                .is_some_and(|p| p.ends_with(suffix.as_str()))
+        }) {
             continue;
         }
-        by_persona.entry(row["persona_id"].as_str().unwrap_or("")).or_default().push(row); // unwrap_or: grouped under the empty id
+        by_persona
+            .entry(row["persona_id"].as_str().unwrap_or(""))
+            .or_default()
+            .push(row); // unwrap_or: grouped under the empty id
     }
     let mut acts = Vec::new();
     for (id, mut rows) in by_persona {
         rows.sort_by_key(|row| row["captured_at_ms"].as_u64());
-        let name = rows.iter().rev().find_map(|row| roster_name(&row["request"])).or_else(|| view.names.get(id).cloned()).unwrap_or_else(|| id.chars().take(8).collect()); // unwrap_or_else: unnamed, she reads by her id
-        let wanted = o.personas.is_empty() || o.personas.iter().any(|p| id.starts_with(p.as_str()) || name.eq_ignore_ascii_case(p));
+        let name = rows
+            .iter()
+            .rev()
+            .find_map(|row| roster_name(&row["request"]))
+            .or_else(|| view.names.get(id).cloned())
+            .unwrap_or_else(|| id.chars().take(8).collect()); // unwrap_or_else: unnamed, she reads by her id
+        let wanted = o.personas.is_empty()
+            || o.personas
+                .iter()
+                .any(|p| id.starts_with(p.as_str()) || name.eq_ignore_ascii_case(p));
         if wanted {
             acts.extend(acts_of(&rows, captures, &name, view));
         }
@@ -335,7 +423,11 @@ fn inspect(captures: &Captures, resumes: Vec<Resume>, view: &probes::Probes, o: 
 
 pub fn main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let o = options(args)?;
-    let paths = if o.paths.is_empty() { default_paths(o.window.since_ms)? } else { o.paths.clone() };
+    let paths = if o.paths.is_empty() {
+        default_paths(o.window.since_ms)?
+    } else {
+        o.paths.clone()
+    };
     let captures = captures::load(&paths, o.window)?;
     let resumes = engine::parse(&read_all(&o.engine_logs)?);
     let view = probes::parse(&read_all(&o.core_logs)?);
@@ -345,8 +437,14 @@ pub fn main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         "{} acts from {} capture files{}{}; engine resumes joined: {joined}",
         acts.len(),
         paths.len(),
-        o.window.since_ms.map(|ms| format!(", since {}", clock::iso(ms))).unwrap_or_default(), // unwrap_or_default: an open start says nothing
-        o.window.until_ms.map(|ms| format!(", until {}", clock::iso(ms))).unwrap_or_default(), // unwrap_or_default: an open end says nothing
+        o.window
+            .since_ms
+            .map(|ms| format!(", since {}", clock::iso(ms)))
+            .unwrap_or_default(), // unwrap_or_default: an open start says nothing
+        o.window
+            .until_ms
+            .map(|ms| format!(", until {}", clock::iso(ms)))
+            .unwrap_or_default(), // unwrap_or_default: an open end says nothing
     );
     report::print(&label, &acts, o.compare_ms, o.summary_only, o.json)
 }
@@ -360,8 +458,16 @@ mod tests {
     fn fixture(personas: &[&str]) -> Vec<Act> {
         let mut captures = Captures::default();
         captures::read(CAPTURES, Window::default(), &mut captures);
-        let o = Options { personas: personas.iter().map(|p| p.to_string()).collect(), ..Options::default() };
-        inspect(&captures, engine::parse(include_str!("fixtures/engine-log.txt")), &probes::parse(include_str!("fixtures/core-log.txt")), &o)
+        let o = Options {
+            personas: personas.iter().map(|p| p.to_string()).collect(),
+            ..Options::default()
+        };
+        inspect(
+            &captures,
+            engine::parse(include_str!("fixtures/engine-log.txt")),
+            &probes::parse(include_str!("fixtures/core-log.txt")),
+            &o,
+        )
     }
 
     // what this catches: the engine rewording its over-window refusal: the act would read 0
@@ -369,16 +475,31 @@ mod tests {
     // is the engine's own (llama-server, 2026-10-26 on the M5); a near miss is not a refusal.
     #[test]
     fn the_engine_refusal_wording_is_pinned() {
-        let refused = |error: &str| refusal(&serde_json::json!({ "event": "failed", "error": error }));
+        let refused =
+            |error: &str| refusal(&serde_json::json!({ "event": "failed", "error": error }));
         assert_eq!(
-            refused("request (231158 tokens) exceeds the slot's available context size (187136 tokens)"),
-            Some(Refusal { tokens: 231_158, window: 187_136 })
+            refused(
+                "request (231158 tokens) exceeds the slot's available context size (187136 tokens)"
+            ),
+            Some(Refusal {
+                tokens: 231_158,
+                window: 187_136
+            })
         );
-        assert_eq!(refused("request (231158 tokens) exceeds the slot's context"), None);
-        assert_eq!(refused("request future dropped before a terminal response"), None);
+        assert_eq!(
+            refused("request (231158 tokens) exceeds the slot's context"),
+            None
+        );
+        assert_eq!(
+            refused("request future dropped before a terminal response"),
+            None
+        );
         let acts = fixture(&[]);
         let refused_act = acts.iter().find(|act| act.refusal.is_some());
-        assert_eq!(refused_act.map(|act| act.flags.first().map(String::as_str)), Some(Some("refused:over-window")));
+        assert_eq!(
+            refused_act.map(|act| act.flags.first().map(String::as_str)),
+            Some(Some("refused:over-window"))
+        );
     }
 
     // what this catches: the whole path from capture rows to rows of the table: her name from
@@ -401,7 +522,13 @@ mod tests {
         assert_eq!(second.flags, ["repeat", "view-break:views"]);
         assert!(matches!(third.outcome, Outcome::Failed { .. }));
         // A refusal's prompt is the count the engine stated, not an estimate.
-        assert_eq!(third.refusal, Some(Refusal { tokens: 240_000, window: 187_136 }));
+        assert_eq!(
+            third.refusal,
+            Some(Refusal {
+                tokens: 240_000,
+                window: 187_136
+            })
+        );
         assert_eq!(third.estimated_tokens, 240_000);
         assert_eq!(third.flags, ["refused:over-window", "newest>window"]);
         assert!(third.layer_tokens(Layer::NewestResult) > 0.0);

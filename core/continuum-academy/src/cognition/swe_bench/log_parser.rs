@@ -46,10 +46,16 @@ pub fn language_of_parser(name: &str) -> &'static str {
         "parse_log_gotest" => "go",
         "parse_log_phpunit" => "php",
         "parse_log_rspec_transformed_json" | "parse_log_ruby_unit" | "parse_log_jekyll" => "ruby",
-        "parse_log_karma" | "parse_log_jest" | "parse_log_tap" | "parse_log_vitest"
+        "parse_log_karma"
+        | "parse_log_jest"
+        | "parse_log_tap"
+        | "parse_log_vitest"
         | "parse_log_immutable_js" => "javascript",
         "parse_log_ant" | "parse_log_maven" | "parse_log_gradle_custom" => "java",
-        "parse_log_googletest" | "parse_log_doctest" | "parse_log_redis" | "parse_log_jq"
+        "parse_log_googletest"
+        | "parse_log_doctest"
+        | "parse_log_redis"
+        | "parse_log_jq"
         | "parse_log_micropython_test" => "c",
         _ => "unknown",
     }
@@ -58,7 +64,9 @@ pub fn language_of_parser(name: &str) -> &'static str {
 impl SweInstance {
     /// `python` for the SWE-bench family; the parser's language for Multilingual.
     pub fn language(&self) -> &'static str {
-        self.log_parser.as_deref().map_or("python", language_of_parser)
+        self.log_parser
+            .as_deref()
+            .map_or("python", language_of_parser)
     }
 }
 
@@ -86,7 +94,10 @@ pub fn test_command_from_eval_script(script: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Harness {
     /// Our venv + the repo era's runner (the Python SWE-bench family).
-    Native { venv_py: PathBuf, runner: TestRunner },
+    Native {
+        venv_py: PathBuf,
+        runner: TestRunner,
+    },
     /// The instance's own marked command and named parser (SWE-bench Multilingual).
     Script { command: String, parser: LogParser },
 }
@@ -103,7 +114,8 @@ impl Harness {
             return Ok(Self::Native { venv_py, runner });
         };
         let name = instance.log_parser.as_deref().unwrap_or(""); // unwrap_or: a script with no parser name refuses below as unsupported
-        let parser = LogParser::from_name(name).ok_or_else(|| unsupported_harness(instance, name))?;
+        let parser =
+            LogParser::from_name(name).ok_or_else(|| unsupported_harness(instance, name))?;
         let command = test_command_from_eval_script(script).ok_or_else(|| {
             format!(
                 "MALFORMED HARNESS — {}'s eval script has no marked test command",
@@ -362,8 +374,10 @@ pub fn parse_django_json(report: &str) -> (HashMap<String, bool>, HashMap<String
         let Ok(v) = serde_json::from_str::<serde_json::Value>(payload) else {
             continue;
         };
-        let (Some(id), Some(ok)) = (v.get("id").and_then(|x| x.as_str()), v.get("ok").and_then(|x| x.as_bool()))
-        else {
+        let (Some(id), Some(ok)) = (
+            v.get("id").and_then(|x| x.as_str()),
+            v.get("ok").and_then(|x| x.as_bool()),
+        ) else {
             continue;
         };
         by_node.insert(id.to_string(), ok);
@@ -689,4 +703,5 @@ pub fn parse_pytest_report(report: &str) -> (HashMap<String, bool>, HashMap<Stri
 }
 
 /// The six outcome words a pytest `-v` line can carry after its node id.
-pub(super) const PYTEST_OUTCOMES: [&str; 6] = ["PASSED", "FAILED", "ERROR", "XFAIL", "XPASS", "SKIPPED"];
+pub(super) const PYTEST_OUTCOMES: [&str; 6] =
+    ["PASSED", "FAILED", "ERROR", "XFAIL", "XPASS", "SKIPPED"];

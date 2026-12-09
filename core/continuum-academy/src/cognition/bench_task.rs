@@ -48,7 +48,10 @@ use ts_rs::TS;
 /// two vary independently: two suites can both want a written function and grade it completely
 /// differently.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/benchmark/Deliverable.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/benchmark/Deliverable.ts"
+)]
 pub enum Deliverable {
     /// Patch an existing repository at a pinned commit. The workspace IS that repo, and the
     /// deliverable is a diff against it.
@@ -131,7 +134,10 @@ pub const EVENT_TASK_ORACLE: &str = "benchmark:task.oracle";
 /// Citizen-visible half of a [`BenchTask`]. Structurally cannot carry the oracle — the field
 /// does not exist on this type, so "did we leak the answer?" is a compile-time question.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/benchmark/PosedTask.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/benchmark/PosedTask.ts"
+)]
 pub struct PosedTask {
     pub id: String,
     pub suite: String,
@@ -141,7 +147,10 @@ pub struct PosedTask {
 
 /// Grader-only half. Rides a non-broadcast class; `id` + `suite` rejoin it to its [`PosedTask`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/benchmark/TaskOracle.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/benchmark/TaskOracle.ts"
+)]
 pub struct TaskOracle {
     pub id: String,
     pub suite: String,
@@ -170,7 +179,9 @@ impl BenchTask {
 
 /// Register both classes. Idempotent, same as `declare_contract_event_classes`.
 pub fn declare_bench_task_event_classes() -> Result<usize, String> {
-    use crate::runtime::event_classes::{declare_event_class, EventClassChannelStrategy, EventClassConfig};
+    use crate::runtime::event_classes::{
+        declare_event_class, EventClassChannelStrategy, EventClassConfig,
+    };
 
     // Posed: per-room, because a bench task belongs to its run room and subscribers must be
     // able to filter on the channel WITHOUT decoding the payload first.
@@ -272,7 +283,9 @@ impl SuiteAdapter for SweAdapter {
         if fail_to_pass.is_empty() {
             // A SWE instance with no failing test has no way to be resolved — importing it
             // would add a task that can only ever score zero and drag the denominator.
-            return Err(format!("row `{id}` has an empty FAIL_TO_PASS — nothing to resolve"));
+            return Err(format!(
+                "row `{id}` has an empty FAIL_TO_PASS — nothing to resolve"
+            ));
         }
         Ok(BenchTask {
             statement: req_str(row, "problem_statement", &id)?,
@@ -395,7 +408,10 @@ fn adapter_for<'a>(
         .find(|a| a.serves().contains(&suite))
         .map(|b| b.as_ref())
         .ok_or_else(|| {
-            let known: Vec<&str> = all.iter().flat_map(|a| a.serves().iter().copied()).collect();
+            let known: Vec<&str> = all
+                .iter()
+                .flat_map(|a| a.serves().iter().copied())
+                .collect();
             format!(
                 "`{suite}` has no SuiteAdapter — its rows can be fetched but not posed as tasks. \
                  Adapted suites: {}. Adding one is an impl of SuiteAdapter plus a registry row.",
@@ -603,8 +619,7 @@ mod tests {
         assert_eq!(tasks.len(), 2);
         assert!(tasks[0].statement.contains("has_close_elements"));
         assert_eq!(
-            tasks[1].statement,
-            "Calculates the average of the sums of absolute differences.",
+            tasks[1].statement, "Calculates the average of the sums of absolute differences.",
             "the instruction form must pose the task, not the code-completion form"
         );
         let Deliverable::Program { preamble, .. } = &tasks[1].deliverable else {

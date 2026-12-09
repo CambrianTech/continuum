@@ -113,7 +113,10 @@ pub(crate) mod test_support {
     /// fixture's base (`CONTINUUM_LEARN_BASE`) is one when set. Rows carry no artifact hint or local
     /// file, so resolution never reads this machine's models.
     pub(crate) fn fixture_catalog() -> Arc<crate::model_registry::live::ModelCatalog> {
-        let template = crate::model_registry::catalog::models().into_iter().next().expect("test: the catalog has a row"); // test fixture
+        let template = crate::model_registry::catalog::models()
+            .into_iter()
+            .next()
+            .expect("test: the catalog has a row"); // test fixture
         let row = |id: &str, hf: Option<&str>| {
             let mut row = template.clone();
             row.id = id.to_owned();
@@ -134,8 +137,14 @@ pub(crate) mod test_support {
         if let Ok(live) = std::env::var("CONTINUUM_LEARN_BASE") {
             rows.push(row(&live, None));
         }
-        let registry = crate::model_registry::Registry::from_catalog(rows, crate::model_registry::catalog::providers()).expect("test: the fixture rows load"); // test fixture
-        Arc::new(crate::model_registry::live::ModelCatalog::from_registry(&registry))
+        let registry = crate::model_registry::Registry::from_catalog(
+            rows,
+            crate::model_registry::catalog::providers(),
+        )
+        .expect("test: the fixture rows load"); // test fixture
+        Arc::new(crate::model_registry::live::ModelCatalog::from_registry(
+            &registry,
+        ))
     }
 
     pub(crate) async fn build_runtime_trigger_only() -> (
@@ -150,8 +159,14 @@ pub(crate) mod test_support {
 
     /// The actual owner and command route, with a caller-owned durable fixture so tests can
     /// recreate the owner against the same database after a restart.
-    pub(crate) async fn build_runtime(adapter: Arc<dyn crate::orm::StorageAdapter>) -> (Arc<TrainingTriggerModule>, Arc<CommandExecutor>) {
-        build_runtime_under(adapter, crate::genome::learner::seat::Authority::isolated(1 << 30)).await
+    pub(crate) async fn build_runtime(
+        adapter: Arc<dyn crate::orm::StorageAdapter>,
+    ) -> (Arc<TrainingTriggerModule>, Arc<CommandExecutor>) {
+        build_runtime_under(
+            adapter,
+            crate::genome::learner::seat::Authority::isolated(1 << 30),
+        )
+        .await
     }
 
     /// [`build_runtime`] answering to `authority`: a live engine's fixture leases what it really holds.
@@ -178,7 +193,10 @@ pub(crate) mod test_support {
         // them — or fails to share the state — is caught.
         #[tokio::test]
         async fn family_exposes_the_trigger_verbs() {
-            let state = Arc::new(TrainingTriggerState::new(crate::genome::learner::seat::Authority::isolated(1 << 30), &fixture_catalog()));
+            let state = Arc::new(TrainingTriggerState::new(
+                crate::genome::learner::seat::Authority::isolated(1 << 30),
+                &fixture_catalog(),
+            ));
             let objs = command_objects(state);
             let names: Vec<&str> = objs.iter().map(|o| o.name()).collect();
             assert_eq!(names.len(), 5);

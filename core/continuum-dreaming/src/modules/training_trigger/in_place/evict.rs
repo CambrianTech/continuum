@@ -20,13 +20,18 @@ use uuid::Uuid;
 /// its checkpoint row holds it), else None.
 pub(crate) fn named_id(stem: &str, name: &str) -> Option<Uuid> {
     let (owner, id) = name.strip_suffix(".gguf")?.rsplit_once('-')?;
-    (owner == stem && id.len() == 32).then(|| Uuid::try_parse(id).ok()).flatten()
+    (owner == stem && id.len() == 32)
+        .then(|| Uuid::try_parse(id).ok())
+        .flatten()
 }
 
 /// PURE: the generation id in train-dir entry `name` when it is exactly one of `stem`'s
 /// generations (`<stem>-<32 hex>.gguf.checkpoint`), else None.
 pub(crate) fn generation_id(stem: &str, name: &str) -> Option<Uuid> {
-    named_id(stem, &format!("{}.gguf", name.strip_suffix(".gguf.checkpoint")?))
+    named_id(
+        stem,
+        &format!("{}.gguf", name.strip_suffix(".gguf.checkpoint")?),
+    )
 }
 
 /// Delete every generation of `stem` in `dir` but `newest`; the count deleted. Blocking: run off the
@@ -36,7 +41,11 @@ pub(crate) fn sweep(dir: &Path, stem: &str, newest: Uuid) -> Result<usize, Strin
     let mut deleted = 0;
     for item in listing {
         let item = item.map_err(|e| format!("{}: {e}", dir.display()))?;
-        let superseded = item.file_name().to_str().and_then(|name| generation_id(stem, name)).is_some_and(|id| id != newest);
+        let superseded = item
+            .file_name()
+            .to_str()
+            .and_then(|name| generation_id(stem, name))
+            .is_some_and(|id| id != newest);
         if !superseded {
             continue;
         }

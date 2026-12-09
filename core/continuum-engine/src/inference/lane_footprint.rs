@@ -79,19 +79,38 @@ impl MeasuredCost {
 /// at the floor the node fell to — the trap the 5090 sat in on 2026-09-20 (1 × 2,048,
 /// refusing every 17–31k prompt). A starved window is a fact for the plan to escape,
 /// never a measurement to remember.
-pub const MEASURABLE_WINDOW_MIN: u32 = crate::inference::planning::serving_plan::BOOTSTRAP_WORKING_SET;
+pub const MEASURABLE_WINDOW_MIN: u32 =
+    crate::inference::planning::serving_plan::BOOTSTRAP_WORKING_SET;
 
 /// PURE: whether a per-token reading taken at `window` is a measurement at all.
 pub fn window_measurable(window: u32) -> bool {
     window >= MEASURABLE_WINDOW_MIN
 }
 
-pub fn per_token_from(anon_bytes: u64, lanes: u32, window: u32, compute_floor_per_lane: u64, host_cache_bytes: u64) -> Option<u64> {
-    per_token_for_allocation(anon_bytes, lanes, u64::from(lanes) * u64::from(window), compute_floor_per_lane, host_cache_bytes)
+pub fn per_token_from(
+    anon_bytes: u64,
+    lanes: u32,
+    window: u32,
+    compute_floor_per_lane: u64,
+    host_cache_bytes: u64,
+) -> Option<u64> {
+    per_token_for_allocation(
+        anon_bytes,
+        lanes,
+        u64::from(lanes) * u64::from(window),
+        compute_floor_per_lane,
+        host_cache_bytes,
+    )
 }
 
 /// Attribute bytes to physical token storage, independently of sequence limits.
-fn per_token_for_allocation(anon_bytes: u64, lanes: u32, allocated_tokens: u64, compute_floor_per_lane: u64, host_cache_bytes: u64) -> Option<u64> {
+fn per_token_for_allocation(
+    anon_bytes: u64,
+    lanes: u32,
+    allocated_tokens: u64,
+    compute_floor_per_lane: u64,
+    host_cache_bytes: u64,
+) -> Option<u64> {
     if lanes == 0 || allocated_tokens == 0 {
         return None;
     }
@@ -191,7 +210,14 @@ pub fn observe(
 ) -> Result<Option<u64>, ResidencyChanged> {
     // A pre-1970 clock reads 0 here: every record is stale, so the estimate rules.
     let now = EpochMs::now().millis();
-    let sample = per_token_for_allocation(anon_bytes, lanes, allocated_tokens, compute_floor_per_lane, host_cache_bytes).map(|per_token| MeasuredCost {
+    let sample = per_token_for_allocation(
+        anon_bytes,
+        lanes,
+        allocated_tokens,
+        compute_floor_per_lane,
+        host_cache_bytes,
+    )
+    .map(|per_token| MeasuredCost {
         per_token_bytes: per_token,
         lanes,
         window,
@@ -201,7 +227,13 @@ pub fn observe(
     });
     use std::sync::atomic::Ordering;
     let mut costs = COSTS.lock();
-    let moved = publish_sample(&mut costs, RESIDENCY_EPOCH.load(Ordering::SeqCst), token, model, sample.as_ref())?;
+    let moved = publish_sample(
+        &mut costs,
+        RESIDENCY_EPOCH.load(Ordering::SeqCst),
+        token,
+        model,
+        sample.as_ref(),
+    )?;
     if moved || now.saturating_sub(LAST_SAVE_MS.load(Ordering::Relaxed)) >= SAVE_EVERY_MS {
         save_all(&costs);
         LAST_SAVE_MS.store(now, Ordering::Relaxed);
@@ -215,12 +247,20 @@ pub fn observe(
 /// process must not keep ruling the plan from disk — the M5's 133,720 B/token record
 /// (2026-09-19) would otherwise survive a relaunch for [`FRESH_MS`] while every fresh
 /// sample of the new process read "nothing beyond the cache" and left it standing.
-fn apply_sample(costs: &mut BTreeMap<String, MeasuredCost>, model: &str, sample: Option<&MeasuredCost>) -> bool {
+fn apply_sample(
+    costs: &mut BTreeMap<String, MeasuredCost>,
+    model: &str,
+    sample: Option<&MeasuredCost>,
+) -> bool {
     let before = costs.get(model).map(|c| c.per_token_bytes);
     match sample {
         Some(cost) => {
             costs.insert(model.to_string(), cost.clone());
-            before.is_none_or(|before| before == 0 || corrects(before, cost.per_token_bytes) || corrects(cost.per_token_bytes, before))
+            before.is_none_or(|before| {
+                before == 0
+                    || corrects(before, cost.per_token_bytes)
+                    || corrects(cost.per_token_bytes, before)
+            })
         }
         None => costs.remove(model).is_some(),
     }
@@ -238,7 +278,10 @@ pub fn retire(model: &str) -> bool {
     let gone = apply_sample(&mut costs, model, None);
     if gone {
         save_all(&costs);
-        LAST_SAVE_MS.store(EpochMs::now().millis(), std::sync::atomic::Ordering::Relaxed);
+        LAST_SAVE_MS.store(
+            EpochMs::now().millis(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
     gone
 }
@@ -247,7 +290,11 @@ pub fn retire(model: &str) -> bool {
 /// resident work bound at `since_ms` may be inside such a reading, while a record from before
 /// it is the last clean measurement and must stay to rule the plan. Pure, on the map it is
 /// given; [`retire_if_sampled_since`] applies it to the live records.
-pub(crate) fn retire_sampled_since(costs: &mut BTreeMap<String, MeasuredCost>, model: &str, since_ms: u64) -> bool {
+pub(crate) fn retire_sampled_since(
+    costs: &mut BTreeMap<String, MeasuredCost>,
+    model: &str,
+    since_ms: u64,
+) -> bool {
     match costs.get(model) {
         Some(c) if c.last_ms >= since_ms => apply_sample(costs, model, None),
         _ => false,
@@ -260,7 +307,10 @@ pub fn retire_if_sampled_since(model: &str, since_ms: u64) -> bool {
     let gone = retire_sampled_since(&mut costs, model, since_ms);
     if gone {
         save_all(&costs);
-        LAST_SAVE_MS.store(EpochMs::now().millis(), std::sync::atomic::Ordering::Relaxed);
+        LAST_SAVE_MS.store(
+            EpochMs::now().millis(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
     gone
 }
@@ -285,9 +335,17 @@ pub fn measured_record(model: &str) -> Option<MeasuredCost> {
 /// and that 8 GB became a 4.6 GB "fixed" cost per lane that kept the plan at one lane.
 pub fn anon_footprint_of(pid: u32) -> Option<u64> {
     let reading = continuum_host::process_usage::footprint(pid)?;
-    let process = (pid, crate::inference::engine_residency::process_start_s(pid).unwrap_or(0)); // unwrap_or: an unreadable start time keys by pid alone, as before
+    let process = (
+        pid,
+        crate::inference::engine_residency::process_start_s(pid).unwrap_or(0),
+    ); // unwrap_or: an unreadable start time keys by pid alone, as before
     let mut windows = RECENT_FOOTPRINTS.lock();
-    Some(recent_max(&mut windows, process, EpochMs::now().millis(), reading))
+    Some(recent_max(
+        &mut windows,
+        process,
+        EpochMs::now().millis(),
+        reading,
+    ))
 }
 
 /// How far back the recent maximum looks: longer than a pager dip (about a minute measured),
@@ -300,18 +358,25 @@ const FOOTPRINT_PROCESSES: usize = 8;
 
 /// Each process's recent readings, `(at_ms, bytes)`, keyed by (pid, OS start time) so a
 /// recycled pid never inherits another process's peak.
-type FootprintWindows = std::collections::VecDeque<((u32, u64), crate::system_resources::sustained::Sustained)>;
+type FootprintWindows =
+    std::collections::VecDeque<((u32, u64), crate::system_resources::sustained::Sustained)>;
 static RECENT_FOOTPRINTS: LazyLock<parking_lot::Mutex<FootprintWindows>> =
     LazyLock::new(|| parking_lot::Mutex::new(std::collections::VecDeque::new()));
 
 /// PURE: add `reading` to `process`'s window and return the largest reading still inside
 /// [`FOOTPRINT_WINDOW`]. Bounded by [`FOOTPRINT_SAMPLES`] per process and
 /// [`FOOTPRINT_PROCESSES`] processes (the least recently read is dropped).
-fn recent_max(windows: &mut FootprintWindows, process: (u32, u64), now_ms: u64, reading: u64) -> u64 {
+fn recent_max(
+    windows: &mut FootprintWindows,
+    process: (u32, u64),
+    now_ms: u64,
+    reading: u64,
+) -> u64 {
     if let Some((_, ring)) = windows.iter_mut().find(|(p, _)| *p == process) {
         return ring.observe(now_ms, reading).max;
     }
-    let mut ring = crate::system_resources::sustained::Sustained::bounded(FOOTPRINT_WINDOW, FOOTPRINT_SAMPLES);
+    let mut ring =
+        crate::system_resources::sustained::Sustained::bounded(FOOTPRINT_WINDOW, FOOTPRINT_SAMPLES);
     let max = ring.observe(now_ms, reading).max;
     windows.push_back((process, ring));
     while windows.len() > FOOTPRINT_PROCESSES {
@@ -415,11 +480,31 @@ mod tests {
         let window = FOOTPRINT_WINDOW.as_millis() as u64;
         let mut w = FootprintWindows::new();
         let engine = (22606, 1_700_000_000);
-        assert_eq!(recent_max(&mut w, engine, 0, 19 * gb), 19 * gb, "the load peak is what it held then");
-        assert_eq!(recent_max(&mut w, engine, 60_000, 11 * gb), 19 * gb, "still inside the window");
-        assert_eq!(recent_max(&mut w, engine, window + 60_000, 11 * gb), 11 * gb, "the load peak aged out");
-        assert_eq!(recent_max(&mut w, engine, window + 120_000, 7 * gb), 11 * gb, "a pager dip does not lower the reading");
-        assert_eq!(recent_max(&mut w, (22606, 1_800_000_000), window + 180_000, 5 * gb), 5 * gb, "a recycled pid starts fresh");
+        assert_eq!(
+            recent_max(&mut w, engine, 0, 19 * gb),
+            19 * gb,
+            "the load peak is what it held then"
+        );
+        assert_eq!(
+            recent_max(&mut w, engine, 60_000, 11 * gb),
+            19 * gb,
+            "still inside the window"
+        );
+        assert_eq!(
+            recent_max(&mut w, engine, window + 60_000, 11 * gb),
+            11 * gb,
+            "the load peak aged out"
+        );
+        assert_eq!(
+            recent_max(&mut w, engine, window + 120_000, 7 * gb),
+            11 * gb,
+            "a pager dip does not lower the reading"
+        );
+        assert_eq!(
+            recent_max(&mut w, (22606, 1_800_000_000), window + 180_000, 5 * gb),
+            5 * gb,
+            "a recycled pid starts fresh"
+        );
         for pid in 0..(FOOTPRINT_PROCESSES as u32 * 2) {
             recent_max(&mut w, (pid, 1), window + 240_000, gb);
         }
@@ -437,7 +522,10 @@ mod tests {
         assert!(window_measurable(67_072));
         // The arithmetic the floor guards against: 500 MB of fixed buffers over 2,048 tokens.
         let per_token = per_token_from(500_000_000, 1, 2_048, 0, 0).expect("reads");
-        assert!(per_token > 200_000, "a starved window reads fixed buffers as tokens: {per_token} B/token");
+        assert!(
+            per_token > 200_000,
+            "a starved window reads fixed buffers as tokens: {per_token} B/token"
+        );
         // A node ALREADY in the trap climbs out: the record taken at the starved window is
         // RETIRED, not merely left standing (Cormac's condition on #4255) — otherwise
         // record → 1 × 2,048 → withhold → record is a loop nothing opens.
@@ -453,9 +541,15 @@ mod tests {
                 last_ms: EpochMs::now().millis(),
             },
         );
-        assert!(measured_record(model).is_some(), "the trap record rules before retirement");
+        assert!(
+            measured_record(model).is_some(),
+            "the trap record rules before retirement"
+        );
         assert!(retire(model), "a record was there to retire");
-        assert!(measured_record(model).is_none(), "retired: the plan falls back to the estimate and plans a real window");
+        assert!(
+            measured_record(model).is_none(),
+            "retired: the plan falls back to the estimate and plans a real window"
+        );
         assert!(!retire(model), "nothing left to retire");
     }
 
@@ -467,21 +561,38 @@ mod tests {
     fn the_measured_cost_inverts_the_plans_decomposition_and_only_corrects_upward() {
         let gb = 1u64 << 30;
         // The live shape: 25.7 GB anonymous, 8 lanes × 51,712, compute floor 1.36 GB/lane.
-        let per_token = per_token_from(25_700_000_000, 8, 51_712, 1_357_000_000, 0).expect("attributable");
+        let per_token =
+            per_token_from(25_700_000_000, 8, 51_712, 1_357_000_000, 0).expect("attributable");
         assert!((35_000..38_000).contains(&per_token), "{per_token} B/token");
-        assert!(corrects(10_240, per_token), "3.5× the estimate is a correction");
-        assert!(!corrects(per_token, 10_240), "a smaller reading never corrects downward");
-        assert!(!corrects(10_240, 12_000), "17% is agreement, not a correction");
+        assert!(
+            corrects(10_240, per_token),
+            "3.5× the estimate is a correction"
+        );
+        assert!(
+            !corrects(per_token, 10_240),
+            "a smaller reading never corrects downward"
+        );
+        assert!(
+            !corrects(10_240, 12_000),
+            "17% is agreement, not a correction"
+        );
         // Degenerate shapes attribute nothing.
         assert_eq!(per_token_from(gb, 0, 51_712, 0, 0), None);
         assert_eq!(per_token_from(gb, 2, 0, 0, 0), None);
-        assert_eq!(per_token_from(gb, 2, 4096, gb, 0), None, "under the compute floors: nothing beyond them to attribute");
+        assert_eq!(
+            per_token_from(gb, 2, 4096, gb, 0),
+            None,
+            "under the compute floors: nothing beyond them to attribute"
+        );
         // Unified and divided caches may have equal sequence limits but different
         // physical capacities. Charge only the capacity in the engine's receipt.
         assert_eq!(per_token_for_allocation(4096, 2, 2048, 0, 0), Some(2));
         assert_eq!(per_token_for_allocation(4096, 2, 4096, 0, 0), Some(1));
         assert_eq!(per_token_for_allocation(4096, 2, 0, 0, 0), None);
-        assert_eq!(per_token_for_allocation(u64::MAX, 2, 2048, u64::MAX, 0), None);
+        assert_eq!(
+            per_token_for_allocation(u64::MAX, 2, 2048, u64::MAX, 0),
+            None
+        );
     }
 
     // what this catches (2026-09-19, the M5 starved to one lane while running two): the
@@ -492,21 +603,50 @@ mod tests {
     // that sample instead of ruling the plan from disk for an hour. Under a cache the
     // process has outgrown, what lies beyond it is attributed — a lower bound, upward-only.
     #[test]
-    fn the_prompt_cache_the_daemon_granted_is_not_kv_and_an_unattributable_sample_retires_the_record() {
+    fn the_prompt_cache_the_daemon_granted_is_not_kv_and_an_unattributable_sample_retires_the_record(
+    ) {
         let mib = 1u64 << 20;
         let (anon, lanes, window, compute) = (20_446_525_320u64, 2u32, 67_584u32, 512 * mib);
-        assert_eq!(per_token_from(anon, lanes, window, compute, 19_519 * mib), None, "the cache can explain the whole footprint");
-        let inflated = per_token_from(anon, lanes, window, compute, 0).expect("without the cache term it reads as KV");
-        assert!(inflated > 130_000, "{inflated} B/token — the reading that starved the M5");
-        let beyond = per_token_from(anon, lanes, window, compute, 4_096 * mib).expect("beyond a cache the process outgrew");
-        assert!(beyond < inflated && beyond > 32_768, "{beyond}: less than the inflated read, still a real excess");
+        assert_eq!(
+            per_token_from(anon, lanes, window, compute, 19_519 * mib),
+            None,
+            "the cache can explain the whole footprint"
+        );
+        let inflated = per_token_from(anon, lanes, window, compute, 0)
+            .expect("without the cache term it reads as KV");
+        assert!(
+            inflated > 130_000,
+            "{inflated} B/token — the reading that starved the M5"
+        );
+        let beyond = per_token_from(anon, lanes, window, compute, 4_096 * mib)
+            .expect("beyond a cache the process outgrew");
+        assert!(
+            beyond < inflated && beyond > 32_768,
+            "{beyond}: less than the inflated read, still a real excess"
+        );
 
         let mut costs = BTreeMap::new();
-        let stale = MeasuredCost { per_token_bytes: 133_720, lanes, window, allocated_tokens: None, anon_bytes: anon, last_ms: 1 };
-        assert!(apply_sample(&mut costs, "m", Some(&stale)), "first record is a move");
-        assert!(apply_sample(&mut costs, "m", None), "an unattributable sample retires it — a save is due");
+        let stale = MeasuredCost {
+            per_token_bytes: 133_720,
+            lanes,
+            window,
+            allocated_tokens: None,
+            anon_bytes: anon,
+            last_ms: 1,
+        };
+        assert!(
+            apply_sample(&mut costs, "m", Some(&stale)),
+            "first record is a move"
+        );
+        assert!(
+            apply_sample(&mut costs, "m", None),
+            "an unattributable sample retires it — a save is due"
+        );
         assert!(costs.get("m").is_none(), "nothing rules the plan from disk");
-        assert!(!apply_sample(&mut costs, "m", None), "already retired: nothing moved");
+        assert!(
+            !apply_sample(&mut costs, "m", None),
+            "already retired: nothing moved"
+        );
     }
 
     // what this catches: the record survives a reboot by its last write and a corrupt
@@ -518,14 +658,29 @@ mod tests {
         let mut costs = BTreeMap::new();
         costs.insert(
             "m".to_string(),
-            MeasuredCost { per_token_bytes: 36_000, lanes: 8, window: 51_712, allocated_tokens: None, anon_bytes: 25_700_000_000, last_ms: 5 },
+            MeasuredCost {
+                per_token_bytes: 36_000,
+                lanes: 8,
+                window: 51_712,
+                allocated_tokens: None,
+                anon_bytes: 25_700_000_000,
+                last_ms: 5,
+            },
         );
         save_to(&path, &costs);
         assert_eq!(load_from(&path), costs);
         let mut legacy = serde_json::to_value(&costs).expect("record fixture");
-        legacy["m"].as_object_mut().expect("record object").remove("allocated_tokens");
-        std::fs::write(&path, serde_json::to_vec(&legacy).expect("legacy bytes")).expect("write legacy");
-        assert_eq!(load_from(&path), costs, "old records omit allocated_tokens entirely");
+        legacy["m"]
+            .as_object_mut()
+            .expect("record object")
+            .remove("allocated_tokens");
+        std::fs::write(&path, serde_json::to_vec(&legacy).expect("legacy bytes"))
+            .expect("write legacy");
+        assert_eq!(
+            load_from(&path),
+            costs,
+            "old records omit allocated_tokens entirely"
+        );
         std::fs::write(&path, b"{not json").expect("write");
         assert!(load_from(&path).is_empty());
     }
@@ -540,8 +695,14 @@ mod tests {
     #[test]
     fn the_lane_weights_are_the_model_file_its_argv_names_split_parts_summed() {
         let args = |v: &[&str]| v.iter().map(|a| a.to_string()).collect::<Vec<_>>();
-        assert_eq!(model_path_in(&args(&["llama-server", "-m", "/w/a.gguf", "--port", "1"])), Some("/w/a.gguf"));
-        assert_eq!(model_path_in(&args(&["llama-server", "--model=/w/b.gguf"])), Some("/w/b.gguf"));
+        assert_eq!(
+            model_path_in(&args(&["llama-server", "-m", "/w/a.gguf", "--port", "1"])),
+            Some("/w/a.gguf")
+        );
+        assert_eq!(
+            model_path_in(&args(&["llama-server", "--model=/w/b.gguf"])),
+            Some("/w/b.gguf")
+        );
         assert_eq!(model_path_in(&args(&["llama-server", "--port", "1"])), None);
 
         let dir = tempfile::tempdir().expect("test: tempdir");
@@ -549,11 +710,22 @@ mod tests {
         std::fs::write(&whole, vec![0u8; 1000]).unwrap();
         assert_eq!(model_file_bytes(&whole), Some(1000));
         for (i, len) in [(1, 300usize), (2, 200), (3, 100)] {
-            std::fs::write(dir.path().join(format!("big-{i:05}-of-00003.gguf")), vec![0u8; len]).unwrap();
+            std::fs::write(
+                dir.path().join(format!("big-{i:05}-of-00003.gguf")),
+                vec![0u8; len],
+            )
+            .unwrap();
         }
-        assert_eq!(model_file_bytes(&dir.path().join("big-00001-of-00003.gguf")), Some(600));
+        assert_eq!(
+            model_file_bytes(&dir.path().join("big-00001-of-00003.gguf")),
+            Some(600)
+        );
         std::fs::remove_file(dir.path().join("big-00003-of-00003.gguf")).unwrap();
-        assert_eq!(model_file_bytes(&dir.path().join("big-00001-of-00003.gguf")), None, "a missing part is no reading");
+        assert_eq!(
+            model_file_bytes(&dir.path().join("big-00001-of-00003.gguf")),
+            None,
+            "a missing part is no reading"
+        );
 
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
@@ -568,7 +740,11 @@ mod tests {
             let read = model_file_bytes_of(child.id());
             let _ = child.kill();
             let _ = child.wait();
-            assert_eq!(read, Some(1000), "the live argv names the file and its size is read");
+            assert_eq!(
+                read,
+                Some(1000),
+                "the live argv names the file and its size is read"
+            );
         }
     }
 

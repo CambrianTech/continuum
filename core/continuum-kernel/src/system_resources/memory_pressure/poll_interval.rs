@@ -22,13 +22,17 @@ pub(super) const ANOMALY_SAY_EVERY: Duration = Duration::from_secs(30 * 60);
 
 /// PURE: should this anomaly be said in the org room now? Yes the first time a process
 /// is named (`last_said` none), then once per [`ANOMALY_SAY_EVERY`].
-pub(super) fn anomaly_line_due(last_said: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+pub(super) fn anomaly_line_due(
+    last_said: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> bool {
     last_said.is_none_or(|at| now.saturating_duration_since(at) >= ANOMALY_SAY_EVERY)
 }
 
 /// Last time each named process was said, so a long episode is one line plus reminders.
-pub(super) static ANOMALY_SAID: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> =
-    std::sync::LazyLock::new(Default::default);
+pub(super) static ANOMALY_SAID: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+> = std::sync::LazyLock::new(Default::default);
 
 /// How the monitor reaches the org room. The room belongs to the grid module, which is above
 /// this kernel, so the grid registers its voice at boot (the way owners register what they
@@ -89,7 +93,11 @@ pub(super) fn say_anomaly(name: &str, pid: u32, rss_bytes: u64, total_bytes: u64
 
 /// PURE: is the anomaly scan due on this tick? Due on the first tick at High or above
 /// (`last_scan` none), and thereafter once per [`ANOMALY_SCAN_EVERY`]; never below High.
-pub(super) fn anomaly_scan_due(level: PressureLevel, last_scan: Option<Duration>, since_start: Duration) -> bool {
+pub(super) fn anomaly_scan_due(
+    level: PressureLevel,
+    last_scan: Option<Duration>,
+    since_start: Duration,
+) -> bool {
     if level.to_u8() < PressureLevel::High.to_u8() {
         return false;
     }
@@ -116,7 +124,8 @@ pub(super) static MEMORY_GATE_CLOSED: std::sync::atomic::AtomicBool =
 
 /// Global atomic pressure level — updated every 2s by the monitor loop.
 /// Any subsystem can read this lock-free to make graduated decisions.
-pub(super) static CURRENT_PRESSURE_LEVEL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0); // 0=Normal
+pub(super) static CURRENT_PRESSURE_LEVEL: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0); // 0=Normal
 
 /// Global atomic free-physical-memory reading (bytes), updated every 2s by the
 /// monitor loop from `sysinfo::available_memory()` — the honest "how much can I
@@ -193,7 +202,10 @@ pub fn available_from(sys: &sysinfo::System) -> u64 {
 pub fn sample_host_memory() -> HostMemorySample {
     let mut sys = sysinfo::System::new();
     sys.refresh_memory();
-    HostMemorySample { total: sys.total_memory(), available: available_from(&sys) }
+    HostMemorySample {
+        total: sys.total_memory(),
+        available: available_from(&sys),
+    }
 }
 
 /// A host memory sample: bytes of physical RAM and bytes available.
@@ -300,7 +312,11 @@ impl PressureLevel {
 
     /// The worse of two readings — the level the node acts on.
     pub fn worse(a: Self, b: Self) -> Self {
-        if b.to_u8() > a.to_u8() { b } else { a }
+        if b.to_u8() > a.to_u8() {
+            b
+        } else {
+            a
+        }
     }
 
     pub(super) fn normalize(pressure: f64) -> f64 {
@@ -573,7 +589,10 @@ impl Default for PressureSnapshot {
 /// Bytes every reporter at one priority held at the snapshot's poll: what that priority's overrun
 /// is shared across.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/system/HeldAtPriority.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/system/HeldAtPriority.ts"
+)]
 #[serde(rename_all = "camelCase")]
 pub struct HeldAtPriority {
     pub priority: MemoryPriority,

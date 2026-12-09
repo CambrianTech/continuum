@@ -2,7 +2,9 @@
 //! From `cognition::act_observe` (observation, perception): verb classification read off the
 //! REAL command registry.
 
-use crate::cognition::act_observe::test_support::{act, receipt, settle, wrote_without_observation};
+use crate::cognition::act_observe::test_support::{
+    act, receipt, settle, wrote_without_observation,
+};
 use crate::cognition::act_observe::*;
 
 // what this catches (Joel, 2026-10-06: "0 writes always a serious plumbing bug"): her
@@ -13,13 +15,28 @@ use crate::cognition::act_observe::*;
 #[test]
 fn board_output_publishes_and_reading_the_board_does_not() {
     for verb in [
-        "work/submit", "work/review", "work/note", "work/create", "work_submit",
-        "code/github/pr-create", "code/github/pr-comment", "code/github/issue-create",
+        "work/submit",
+        "work/review",
+        "work/note",
+        "work/create",
+        "work_submit",
+        "code/github/pr-create",
+        "code/github/pr-comment",
+        "code/github/issue-create",
     ] {
         assert!(ToolVerb::classify(verb).publishes(), "{verb}");
-        assert!(!ToolVerb::classify(verb).mutates(), "{verb}: the board is not her disk");
+        assert!(
+            !ToolVerb::classify(verb).mutates(),
+            "{verb}: the board is not her disk"
+        );
     }
-    for verb in ["work/get", "work/list", "work/claim", "work/submission", "code/read"] {
+    for verb in [
+        "work/get",
+        "work/list",
+        "work/claim",
+        "work/submission",
+        "code/read",
+    ] {
         assert!(!ToolVerb::classify(verb).publishes(), "{verb}");
     }
 }
@@ -41,11 +58,24 @@ fn unobserved_mutation_geometry() {
     assert!(!wrote_without_observation(&[w(), r()]));
     // The live schema offers each command's path (`code_read`), and a model may type an alias
     // (`read_file`). Reading, testing or seeing the changed page must not produce a false nag.
-    for observed in ["code_read", "code_shell", "code_run", "interface_screenshot", "read_file", "bash", "run_code", "screenshot", "perception_observe"] {
-        assert!(!wrote_without_observation(&[
-            receipt(vec![act("edit_file", Some("game.rs"))]),
-            receipt(vec![act(observed, Some("game.rs"))]),
-        ]), "{observed} must count after an edit");
+    for observed in [
+        "code_read",
+        "code_shell",
+        "code_run",
+        "interface_screenshot",
+        "read_file",
+        "bash",
+        "run_code",
+        "screenshot",
+        "perception_observe",
+    ] {
+        assert!(
+            !wrote_without_observation(&[
+                receipt(vec![act("edit_file", Some("game.rs"))]),
+                receipt(vec![act(observed, Some("game.rs"))]),
+            ]),
+            "{observed} must count after an edit"
+        );
     }
     // read BEFORE the write doesn't count as observing the write
     assert!(wrote_without_observation(&[read_first(), w()]));

@@ -13,14 +13,21 @@ async fn review_failed_other_binary_probe_preserves_the_first_binary_answer() {
         command
     };
     ensure_engine_kv_support_recorded(key_a, help()).await;
-    assert!(engine_accepts_train_dir(key_a), "fixture binary A advertises train-dir");
+    assert!(
+        engine_accepts_train_dir(key_a),
+        "fixture binary A advertises train-dir"
+    );
     let missing = tempfile::tempdir().expect("fixture directory");
     ensure_engine_kv_support_recorded(
         key_b,
         tokio::process::Command::new(missing.path().join("absent-engine.exe")),
-    ).await;
+    )
+    .await;
     ensure_engine_kv_support_recorded(key_a, help()).await;
-    assert!(engine_accepts_train_dir(key_a), "returning to A must retain or re-probe A, never inherit the failed B record");
+    assert!(
+        engine_accepts_train_dir(key_a),
+        "returning to A must retain or re-probe A, never inherit the failed B record"
+    );
 }
 // what this catches (4.10 P4a, the 03:27 adoption failure): the engine changing its own gene
 // catalog by bare HTTP. With no catalog owner installed, a gene change refuses and touches nothing:
@@ -31,10 +38,29 @@ async fn without_a_catalog_owner_a_gene_change_refuses_and_touches_nothing() {
     let mutations = Arc::new(AtomicUsize::new(0));
     let (unloads, loads) = (Arc::clone(&mutations), Arc::clone(&mutations));
     let app = axum::Router::new()
-        .route("/lora-adapters", axum::routing::get(|| async { axum::Json(serde_json::json!([{"id": 0, "path": "/genes/a.gguf"}])) }))
-        .route("/lora-adapters/unload", axum::routing::post(move || { unloads.fetch_add(1, Ordering::SeqCst); async { axum::http::StatusCode::OK } }))
-        .route("/lora-adapters/load", axum::routing::post(move || { loads.fetch_add(1, Ordering::SeqCst); async { axum::http::StatusCode::OK } }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: bind");
+        .route(
+            "/lora-adapters",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!([{"id": 0, "path": "/genes/a.gguf"}]))
+            }),
+        )
+        .route(
+            "/lora-adapters/unload",
+            axum::routing::post(move || {
+                unloads.fetch_add(1, Ordering::SeqCst);
+                async { axum::http::StatusCode::OK }
+            }),
+        )
+        .route(
+            "/lora-adapters/load",
+            axum::routing::post(move || {
+                loads.fetch_add(1, Ordering::SeqCst);
+                async { axum::http::StatusCode::OK }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test: bind");
     let root = format!("http://{}", listener.local_addr().expect("test: addr"));
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
     let process = LlamaServerProcess::with_root(root);
@@ -43,12 +69,26 @@ async fn without_a_catalog_owner_a_gene_change_refuses_and_touches_nothing() {
     let gate = crate::inference::serving_lifecycle::LifecycleGate::unowned(true);
     let operation = gate.try_operation().expect("test: a fresh gate is free");
     let got = process
-        .converge_genome(dir.path(), &target_with_adapters("coder-14b", &["/genes/c.gguf"]), &operation)
+        .converge_genome(
+            dir.path(),
+            &target_with_adapters("coder-14b", &["/genes/c.gguf"]),
+            &operation,
+        )
         .await
         .expect("test: no engine error");
-    assert_eq!(got, GenomeInPlace::Refused(super::genome_catalog::CatalogRefusal::NoOwner));
-    assert_eq!(mutations.load(Ordering::SeqCst), 0, "nothing mutated the engine");
-    assert_eq!(*process.served_adapters.lock().unwrap(), Some(vec!["/genes/a.gguf".to_string()])); // JUSTIFIED: test-owned lock, never poisoned
+    assert_eq!(
+        got,
+        GenomeInPlace::Refused(super::genome_catalog::CatalogRefusal::NoOwner)
+    );
+    assert_eq!(
+        mutations.load(Ordering::SeqCst),
+        0,
+        "nothing mutated the engine"
+    );
+    assert_eq!(
+        *process.served_adapters.lock().unwrap(),
+        Some(vec!["/genes/a.gguf".to_string()])
+    ); // JUSTIFIED: test-owned lock, never poisoned
     server.abort();
 }
 
@@ -64,25 +104,54 @@ async fn a_fresh_process_reads_an_adopted_engines_genes_from_its_report() {
         {"id": 0, "path": "/genes/a.gguf"},
         {"id": 1, "path": format!("/cache/engine-train/{staged}")}
     ]);
-    let app = axum::Router::new()
-        .route("/lora-adapters", axum::routing::get(move || { let report = report.clone(); async move { axum::Json(report) } }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: bind");
+    let app = axum::Router::new().route(
+        "/lora-adapters",
+        axum::routing::get(move || {
+            let report = report.clone();
+            async move { axum::Json(report) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test: bind");
     let root = format!("http://{}", listener.local_addr().expect("test: addr"));
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
     let fresh = LlamaServerProcess::with_root(root);
     let target = target_with_adapters("coder-14b", &["/genes/a.gguf", "/genes/b.gguf"]);
-    let held = fresh.active_adapters(&target).await.expect("test: the engine reported its set");
-    assert_eq!(held, target.adapter_paths(), "the adopted engine holds the target's genes: no relaunch");
-    assert_eq!(*fresh.served_adapters.lock().unwrap(), Some(held), "read once, then recorded"); // JUSTIFIED: test-owned lock, never poisoned
+    let held = fresh
+        .active_adapters(&target)
+        .await
+        .expect("test: the engine reported its set");
+    assert_eq!(
+        held,
+        target.adapter_paths(),
+        "the adopted engine holds the target's genes: no relaunch"
+    );
+    assert_eq!(
+        *fresh.served_adapters.lock().unwrap(),
+        Some(held),
+        "read once, then recorded"
+    ); // JUSTIFIED: test-owned lock, never poisoned
     server.abort();
 
-    let app = axum::Router::new()
-        .route("/lora-adapters", axum::routing::get(|| async { axum::Json(serde_json::json!({"not": "an array"})) }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: bind");
+    let app = axum::Router::new().route(
+        "/lora-adapters",
+        axum::routing::get(|| async { axum::Json(serde_json::json!({"not": "an array"})) }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test: bind");
     let root = format!("http://{}", listener.local_addr().expect("test: addr"));
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
     let fresh = LlamaServerProcess::with_root(root);
-    assert!(fresh.active_adapters(&target).await.is_err(), "a malformed report is an error, never an empty set");
-    assert_eq!(*fresh.served_adapters.lock().unwrap(), None, "and nothing is recorded"); // JUSTIFIED: test-owned lock, never poisoned
+    assert!(
+        fresh.active_adapters(&target).await.is_err(),
+        "a malformed report is an error, never an empty set"
+    );
+    assert_eq!(
+        *fresh.served_adapters.lock().unwrap(),
+        None,
+        "and nothing is recorded"
+    ); // JUSTIFIED: test-owned lock, never poisoned
     server.abort();
 }

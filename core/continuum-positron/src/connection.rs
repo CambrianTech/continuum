@@ -41,9 +41,9 @@ use std::collections::HashMap;
 use positron_core::session::{ClientMessage, ServerMessage};
 use positron_core::wire::{CommandEnvelope, CommandSource};
 
+use crate::cache::StateSource;
 use crate::dispatch::CommandDispatch;
 use crate::observer::{apply_observe, ObserverRegistration};
-use crate::cache::StateSource;
 use crate::session::{apply_subscribe, Subscription};
 
 /// One client session's substrate-recorded state. Cheap to construct

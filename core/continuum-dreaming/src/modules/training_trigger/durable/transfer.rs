@@ -81,7 +81,10 @@ impl DurableStore {
         let mut rows = Vec::new();
         let mut after = 0u64;
         loop {
-            let page = self.pending_page(key, after, PAGE).await.map_err(TransferRefused::Store)?;
+            let page = self
+                .pending_page(key, after, PAGE)
+                .await
+                .map_err(TransferRefused::Store)?;
             let full = page.len() == PAGE;
             if let Some(last) = page.last() {
                 after = last.sequence;
@@ -96,7 +99,10 @@ impl DurableStore {
 
 /// The examples of `row` not learned yet.
 fn outstanding(row: &Submission) -> usize {
-    row.batch.examples.len().saturating_sub(row.learned as usize)
+    row.batch
+        .examples
+        .len()
+        .saturating_sub(row.learned as usize)
 }
 
 /// The id of `source`'s carried row on `base`: the same for every transfer of it there.
@@ -107,56 +113,104 @@ fn carried_id(source: Uuid, base: &str) -> Uuid {
 impl TrainingTriggerState {
     /// The catalog id `to_base` names, and the bucket `from`'s rest would be learned in there.
     fn target_of(&self, from: &BucketKey, to_base: &str) -> Result<BucketKey, TransferRefused> {
-        let base = crate::model_registry::base_identity::canonical_base(&self.models_now(), to_base)?;
+        let base =
+            crate::model_registry::base_identity::canonical_base(&self.models_now(), to_base)?;
         if crate::model_registry::artifacts::names_the_same_base(&base, &from.base_model) {
             return Err(TransferRefused::SameBase(base));
         }
-        Ok(BucketKey { base_model: base, ..from.clone() })
+        Ok(BucketKey {
+            base_model: base,
+            ..from.clone()
+        })
     }
 
     /// What carrying `from` to `to_base` would carry; reads and changes nothing.
-    pub(crate) async fn transfer_preview(&self, from: &BucketKey, to_base: &str) -> Result<(BucketKey, Carried), TransferRefused> {
+    pub(crate) async fn transfer_preview(
+        &self,
+        from: &BucketKey,
+        to_base: &str,
+    ) -> Result<(BucketKey, Carried), TransferRefused> {
         let to = self.target_of(from, to_base)?;
-        let store = self.durable.require().map_err(TransferRefused::Unavailable)?;
+        let store = self
+            .durable
+            .require()
+            .map_err(TransferRefused::Unavailable)?;
         let rows = store.pending_rows(from).await?;
-        let carried = rows.iter().map(outstanding).filter(|n| *n > 0).fold(Carried::default(), |sum, n| Carried { rows: sum.rows + 1, examples: sum.examples + n });
+        let carried =
+            rows.iter()
+                .map(outstanding)
+                .filter(|n| *n > 0)
+                .fold(Carried::default(), |sum, n| Carried {
+                    rows: sum.rows + 1,
+                    examples: sum.examples + n,
+                });
         Ok((to, carried))
     }
 
     /// Carry `from`'s outstanding examples to the bucket on `to_base`, atomically, as an owned
     /// operation holding both buckets' gates (module doc).
-    pub(crate) async fn transfer_apply(self: &Arc<Self>, from: &BucketKey, to_base: &str) -> Result<Transferred, TransferRefused> {
+    pub(crate) async fn transfer_apply(
+        self: &Arc<Self>,
+        from: &BucketKey,
+        to_base: &str,
+    ) -> Result<Transferred, TransferRefused> {
         self.require_ready().map_err(TransferRefused::Unavailable)?;
         let to = self.target_of(from, to_base)?;
         let from = from.clone(); // owned by the operation it runs as
-        // gates in key order, as any two-bucket holder takes them
-        let (first, second) = if from < to { (from.clone(), to.clone()) } else { (to.clone(), from.clone()) };
+                                 // gates in key order, as any two-bucket holder takes them
+        let (first, second) = if from < to {
+            (from.clone(), to.clone())
+        } else {
+            (to.clone(), from.clone())
+        };
         let first_lease = self.submit_gates.acquire(&first).await;
         let second_lease = self.submit_gates.acquire(&second).await;
-        self.run_leased(first_lease, first, super::super::OwnedKind::Transfer, move |state, _| async move {
-            let _second = second_lease;
-            state.transfer_holding_gates(from, to).await
-        })
+        self.run_leased(
+            first_lease,
+            first,
+            super::super::OwnedKind::Transfer,
+            move |state, _| async move {
+                let _second = second_lease;
+                state.transfer_holding_gates(from, to).await
+            },
+        )
         .await
         .map_err(TransferRefused::Unavailable)?
     }
 
     /// [`Self::transfer_apply`], both gates held: refuse a seat on either side, bring the source's
     /// learned positions current, and carry its rest in one batch.
-    async fn transfer_holding_gates(self: Arc<Self>, from: BucketKey, to: BucketKey) -> Result<Transferred, TransferRefused> {
+    async fn transfer_holding_gates(
+        self: Arc<Self>,
+        from: BucketKey,
+        to: BucketKey,
+    ) -> Result<Transferred, TransferRefused> {
         if self.seated_on_engine(&from) {
             return Err(TransferRefused::Seated("the source bucket"));
         }
         if self.seated_on_engine(&to) {
             return Err(TransferRefused::Seated("the target bucket"));
         }
-        let store = self.durable.require().map_err(TransferRefused::Unavailable)?;
+        let store = self
+            .durable
+            .require()
+            .map_err(TransferRefused::Unavailable)?;
         // a crash between a commit and its projection would leave a learned position unrecorded:
         // repaired first, so only what is truly not learned is carried
-        if let Some(generation) = store.checkpoint_of(&from).await.map_err(TransferRefused::Store)? {
-            store.project(&generation).await.map_err(TransferRefused::Store)?;
+        if let Some(generation) = store
+            .checkpoint_of(&from)
+            .await
+            .map_err(TransferRefused::Store)?
+        {
+            store
+                .project(&generation)
+                .await
+                .map_err(TransferRefused::Store)?;
         }
-        if !store.policies_agree(&from, &to, TransferRefused::Store).await? {
+        if !store
+            .policies_agree(&from, &to, TransferRefused::Store)
+            .await?
+        {
             return Err(TransferRefused::PolicyDiffers);
         }
         let mut operations = Vec::new();
@@ -171,9 +225,18 @@ impl TrainingTriggerState {
             let into = carried_id(id, &to.base_model);
             let mut base = BaseEntity::for_new_record();
             base.id = into.to_string();
-            let sequence = self.next_sequence.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)).map_err(|_| TransferRefused::SequenceExhausted)?;
+            let sequence = self
+                .next_sequence
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .map_err(|_| TransferRefused::SequenceExhausted)?;
             let mut batch = source.batch.clone();
-            batch.examples = source.batch.examples.iter().skip(source.learned as usize).cloned().collect();
+            batch.examples = source
+                .batch
+                .examples
+                .iter()
+                .skip(source.learned as usize)
+                .cloned()
+                .collect();
             let row = Submission {
                 base,
                 sequence,
@@ -193,10 +256,15 @@ impl TrainingTriggerState {
             source.carried_to = Some(into);
             operations.push(store.submissions.create_op(into, &row)?);
             operations.push(store.submissions.update_op(id, &source)?);
-            carried = Carried { rows: carried.rows + 1, examples: carried.examples + rest };
+            carried = Carried {
+                rows: carried.rows + 1,
+                examples: carried.examples + rest,
+            };
             newest = Some(sequence);
         }
-        let Some(newest) = newest else { return Err(TransferRefused::NothingOutstanding) };
+        let Some(newest) = newest else {
+            return Err(TransferRefused::NothingOutstanding);
+        };
         commit(&store.adapter, operations).await?;
         self.note_arrival(newest);
         continuum_base::probe!(class = "training.trigger.transferred", persona = %from.persona_id, trait_kind = %from.trait_kind,

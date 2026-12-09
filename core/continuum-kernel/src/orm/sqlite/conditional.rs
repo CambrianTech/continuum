@@ -17,12 +17,24 @@ use crate::orm::types::{DataRecord, StorageResult, METADATA_KEYS};
 /// The columns and values a new `record` row is written with: the BaseEntity columns
 /// (stamped `now`, version 1) and then every data field. THE one place a row's insert
 /// shape is built.
-pub(super) fn insert_columns(record: &DataRecord, now: &str) -> (Vec<String>, Vec<Box<dyn rusqlite::ToSql>>) {
-    let mut columns: Vec<String> = ["id", "created_at", "updated_at", "version"].map(String::from).to_vec();
-    let mut values: Vec<Box<dyn rusqlite::ToSql>> =
-        vec![Box::new(record.id.clone()), Box::new(now.to_string()), Box::new(now.to_string()), Box::new(1i64)];
+pub(super) fn insert_columns(
+    record: &DataRecord,
+    now: &str,
+) -> (Vec<String>, Vec<Box<dyn rusqlite::ToSql>>) {
+    let mut columns: Vec<String> = ["id", "created_at", "updated_at", "version"]
+        .map(String::from)
+        .to_vec();
+    let mut values: Vec<Box<dyn rusqlite::ToSql>> = vec![
+        Box::new(record.id.clone()),
+        Box::new(now.to_string()),
+        Box::new(now.to_string()),
+        Box::new(1i64),
+    ];
     if let Value::Object(data) = &record.data {
-        for (key, value) in data.iter().filter(|(key, _)| !METADATA_KEYS.contains(&key.as_str())) {
+        for (key, value) in data
+            .iter()
+            .filter(|(key, _)| !METADATA_KEYS.contains(&key.as_str()))
+        {
             columns.push(naming::to_snake_case(key));
             values.push(value_to_sql_boxed(value));
         }
@@ -31,13 +43,22 @@ pub(super) fn insert_columns(record: &DataRecord, now: &str) -> (Vec<String>, Ve
 }
 
 impl SqliteAdapter {
-    pub(super) async fn upsert_monotonic_on_writer(&self, record: DataRecord, field: &str) -> StorageResult<bool> {
+    pub(super) async fn upsert_monotonic_on_writer(
+        &self,
+        record: DataRecord,
+        field: &str,
+    ) -> StorageResult<bool> {
         let field = naming::to_snake_case(field);
-        self.on_writer(move |conn| upsert_monotonic(conn, &record, &field)).await
+        self.on_writer(move |conn| upsert_monotonic(conn, &record, &field))
+            .await
     }
 
-    pub(super) async fn delete_matching_on_writer(&self, query: StorageQuery) -> StorageResult<usize> {
-        self.on_writer(move |conn| delete_matching(conn, &query)).await
+    pub(super) async fn delete_matching_on_writer(
+        &self,
+        query: StorageQuery,
+    ) -> StorageResult<usize> {
+        self.on_writer(move |conn| delete_matching(conn, &query))
+            .await
     }
 
     /// Run `op` on the writer connection off the async executor.
@@ -54,7 +75,8 @@ impl SqliteAdapter {
             Err(e) => StorageResult::err(format!("writer lock poisoned: {e}")),
         })
         .await
-        .unwrap_or_else(|e| StorageResult::err(format!("spawn_blocking failed: {e}"))) // a panicked blocking task is this write's error, reported, never swallowed
+        .unwrap_or_else(|e| StorageResult::err(format!("spawn_blocking failed: {e}")))
+        // a panicked blocking task is this write's error, reported, never swallowed
     }
 }
 
@@ -80,7 +102,9 @@ fn upsert_monotonic(conn: &Connection, record: &DataRecord, field: &str) -> Stor
     let now = chrono::Utc::now().to_rfc3339();
     let (columns, values) = insert_columns(record, &now);
     if !columns.iter().any(|c| c == field) {
-        return StorageResult::err(format!("upsert_monotonic: the record has no `{field}` to compare"));
+        return StorageResult::err(format!(
+            "upsert_monotonic: the record has no `{field}` to compare"
+        ));
     }
     let overwrite: Vec<String> = columns
         .iter()
@@ -104,8 +128,12 @@ fn upsert_monotonic(conn: &Connection, record: &DataRecord, field: &str) -> Stor
 /// Delete every row the filter selects, judged when the delete runs.
 fn delete_matching(conn: &Connection, query: &StorageQuery) -> StorageResult<usize> {
     let (where_clause, where_params) = build_where_clause(&query.filter);
-    let sql = format!("DELETE FROM {} {where_clause}", naming::to_table_name(&query.collection));
-    let params: Vec<Box<dyn rusqlite::ToSql>> = where_params.iter().map(value_to_sql_boxed).collect();
+    let sql = format!(
+        "DELETE FROM {} {where_clause}",
+        naming::to_table_name(&query.collection)
+    );
+    let params: Vec<Box<dyn rusqlite::ToSql>> =
+        where_params.iter().map(value_to_sql_boxed).collect();
     let params_ref: Vec<&dyn rusqlite::ToSql> = params.iter().map(|b| b.as_ref()).collect();
     match conn.execute(&sql, params_ref.as_slice()) {
         Ok(rows) => StorageResult::ok(rows),

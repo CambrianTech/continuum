@@ -47,10 +47,15 @@ impl Region {
         if bytes == 0 {
             return Err(RegionRefusal::Empty);
         }
-        let layout = Layout::from_size_align(bytes, align).map_err(|_| RegionRefusal::Layout { bytes, align })?;
+        let layout = Layout::from_size_align(bytes, align)
+            .map_err(|_| RegionRefusal::Layout { bytes, align })?;
         // SAFETY: a non-zero layout; zeroed so no padding a kernel reads is garbage.
-        let base = NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) }).ok_or(RegionRefusal::OutOfMemory { bytes })?;
-        Ok(Self { tier, backing: Backing::Host { base, layout } })
+        let base = NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) })
+            .ok_or(RegionRefusal::OutOfMemory { bytes })?;
+        Ok(Self {
+            tier,
+            backing: Backing::Host { base, layout },
+        })
     }
 
     /// `bytes` of the file at `path` mapped shared and writable, resident in `tier` until demoted to
@@ -59,7 +64,10 @@ impl Region {
         if bytes == 0 {
             return Err(RegionRefusal::Empty);
         }
-        Ok(Self { tier, backing: Backing::Mapped(MappedRegion::create(path, bytes)?) })
+        Ok(Self {
+            tier,
+            backing: Backing::Mapped(MappedRegion::create(path, bytes)?),
+        })
     }
 
     pub fn tier(&self) -> TierKind {
@@ -96,7 +104,9 @@ impl Region {
     pub fn as_slice(&self) -> &[u8] {
         match &self.backing {
             // SAFETY: `base` owns `layout.size()` initialized (zeroed) bytes while the region lives.
-            Backing::Host { base, layout } => unsafe { std::slice::from_raw_parts(base.as_ptr(), layout.size()) },
+            Backing::Host { base, layout } => unsafe {
+                std::slice::from_raw_parts(base.as_ptr(), layout.size())
+            },
             Backing::Mapped(map) => map.as_slice(),
         }
     }
@@ -104,7 +114,9 @@ impl Region {
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
         match &mut self.backing {
             // SAFETY: as above, and `&mut self` is the only access.
-            Backing::Host { base, layout } => unsafe { std::slice::from_raw_parts_mut(base.as_ptr(), layout.size()) },
+            Backing::Host { base, layout } => unsafe {
+                std::slice::from_raw_parts_mut(base.as_ptr(), layout.size())
+            },
             Backing::Mapped(map) => map.as_mut_slice(),
         }
     }

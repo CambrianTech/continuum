@@ -36,9 +36,14 @@ use crate::SourceFile;
 /// never `SelfSized`'s; one predicate, so the two rules cannot disagree. A unit is a SUFFIX
 /// (`_MS` must not read `MAX_MSGS` as a time).
 pub(crate) fn is_duration_name(name: &str) -> bool {
-    const UNITS: &[&str] = &["_MS", "_US", "_NS", "_SECS", "_SECONDS", "_MINUTES", "_HOURS", "_PER_S", "_TPS", "_HZ"];
+    const UNITS: &[&str] = &[
+        "_MS", "_US", "_NS", "_SECS", "_SECONDS", "_MINUTES", "_HOURS", "_PER_S", "_TPS", "_HZ",
+    ];
     const WORDS: &[&str] = &["TIMEOUT", "INTERVAL", "CADENCE", "DEADLINE"];
-    UNITS.iter().any(|u| name.ends_with(u) || name.contains(&format!("{u}_"))) || WORDS.iter().any(|w| name.contains(w))
+    UNITS
+        .iter()
+        .any(|u| name.ends_with(u) || name.contains(&format!("{u}_")))
+        || WORDS.iter().any(|w| name.contains(w))
 }
 
 /// Upstream code ported verbatim carries upstream's numbers; it is not ours to budget.

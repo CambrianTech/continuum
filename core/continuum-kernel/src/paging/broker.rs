@@ -545,8 +545,16 @@ mod tests {
         }
         let report = broker.relieve();
         assert_eq!(keeps.evict_count(), 1, "the hottest pool is asked first");
-        assert_eq!(gives.evict_count(), 1, "it freed nothing, so the next is asked");
-        assert_eq!(untouched.evict_count(), 0, "High still relieves one pool: the first that frees");
+        assert_eq!(
+            gives.evict_count(),
+            1,
+            "it freed nothing, so the next is asked"
+        );
+        assert_eq!(
+            untouched.evict_count(),
+            0,
+            "High still relieves one pool: the first that frees"
+        );
         assert_eq!(report.pools_acted, vec!["cargo".to_string()]);
         assert_eq!(report.bytes_freed, 100);
     }

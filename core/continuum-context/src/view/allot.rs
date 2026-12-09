@@ -6,8 +6,8 @@
 //! she ever takes (Aris on the M5, 2026-10-29 22:00Z: 97 results in her view, 2 whole, ~95
 //! pointers at ~190 chars each, ~4.5k tokens before anything whole fit); one block does not.
 
-use crate::epoch::Block;
 use crate::cost::Estimate;
+use crate::epoch::Block;
 use crate::source::{Item, Source};
 
 pub(super) use crate::level::Level;
@@ -70,11 +70,19 @@ fn standing_head<T: Block>(items: &[Item<T>]) -> usize {
 /// What `items` of `source` cost at their floor, priced by the caller's `cost`: the one owner of a
 /// source's floor, for the view's own claim and any caller pricing it for its allocation.
 /// Whether the floor is the fold block or the pointers is [`fold_of`]'s decision, the view's.
-pub fn floor<T: Block>(cost: &dyn Estimate<T>, source: &(impl Source<T> + ?Sized), items: &[Item<T>]) -> usize {
+pub fn floor<T: Block>(
+    cost: &dyn Estimate<T>,
+    source: &(impl Source<T> + ?Sized),
+    items: &[Item<T>],
+) -> usize {
     let head = standing_head(items);
     let pointers = |run: &[Item<T>]| -> usize {
         run.iter()
-            .map(|item| item.pointer.as_ref().map_or(0, |pointer| cost.block(pointer)))
+            .map(|item| {
+                item.pointer
+                    .as_ref()
+                    .map_or(0, |pointer| cost.block(pointer))
+            })
             .sum() // map_or: an item that leaves when collapsed costs nothing
     };
     let (standing, rest) = items.split_at(head);
@@ -124,10 +132,17 @@ pub(super) fn allot<T: Block>(
     grant: usize,
     cost: &dyn Estimate<T>,
 ) -> Allotment<T> {
-    let open: Vec<usize> = items.iter().enumerate().filter(|(_, item)| item.in_hand).map(|(index, _)| index).collect();
+    let open: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.in_hand)
+        .map(|(index, _)| index)
+        .collect();
     // Her work in hand, newest kept longest: the most of it whose floor the grant holds, its oldest
     // given up first; none of it when even her newest alone does not fit.
-    let fits = (0..open.len()).map(|drop| Floors::new(source, items, &open[drop..], cost)).find(|floors| floors.at(items.len()).0 <= grant);
+    let fits = (0..open.len())
+        .map(|drop| Floors::new(source, items, &open[drop..], cost))
+        .find(|floors| floors.at(items.len()).0 <= grant);
     let floors = match fits {
         Some(floors) => floors,
         None => Floors::new(source, items, &[], cost),
@@ -159,7 +174,12 @@ struct Floors<'a, T: Block, S: Source<T> + ?Sized> {
 }
 
 impl<'a, T: Block, S: Source<T> + ?Sized> Floors<'a, T, S> {
-    fn new(source: &'a S, items: &'a [Item<T>], held: &'a [usize], cost: &'a dyn Estimate<T>) -> Self {
+    fn new(
+        source: &'a S,
+        items: &'a [Item<T>],
+        held: &'a [usize],
+        cost: &'a dyn Estimate<T>,
+    ) -> Self {
         let holds = |index: usize| held.binary_search(&index).is_ok();
         let mut pointers = Vec::with_capacity(items.len() + 1);
         let mut kept = Vec::with_capacity(items.len() + 1);
@@ -171,14 +191,31 @@ impl<'a, T: Block, S: Source<T> + ?Sized> Floors<'a, T, S> {
             let (pointer, whole, end) = if holds(index) {
                 (0, crate::cost::whole(item, cost), ends[index])
             } else {
-                (item.pointer.as_ref().map_or(0, |pointer| cost.block(pointer)), 0, index + 1) // map_or: an item that leaves when collapsed costs nothing
+                (
+                    item.pointer
+                        .as_ref()
+                        .map_or(0, |pointer| cost.block(pointer)),
+                    0,
+                    index + 1,
+                ) // map_or: an item that leaves when collapsed costs nothing
             };
             pointers.push(pointers[index] + pointer);
             kept.push(kept[index] + whole);
             ends.push(end);
         }
-        let first = (standing_head(items)..items.len()).find(|&index| !holds(index)).unwrap_or(items.len()); // unwrap_or: every item past the standing head is held, so the run is empty and nothing folds
-        Self { source, items, cost, held, pointers, kept, ends, first }
+        let first = (standing_head(items)..items.len())
+            .find(|&index| !holds(index))
+            .unwrap_or(items.len()); // unwrap_or: every item past the standing head is held, so the run is empty and nothing folds
+        Self {
+            source,
+            items,
+            cost,
+            held,
+            pointers,
+            kept,
+            ends,
+            first,
+        }
     }
 
     fn holds(&self, index: usize) -> bool {
@@ -193,8 +230,19 @@ impl<'a, T: Block, S: Source<T> + ?Sized> Floors<'a, T, S> {
             return (self.pointers[count] + self.kept[count], None);
         }
         let first = self.first;
-        match fold_of(self.source, &self.items[first..end], self.pointers[end] - self.pointers[first], self.cost) {
-            Some(block) => (self.pointers[first] + self.cost.block(&block) + (self.pointers[count] - self.pointers[end]) + self.kept[count], Some(block)),
+        match fold_of(
+            self.source,
+            &self.items[first..end],
+            self.pointers[end] - self.pointers[first],
+            self.cost,
+        ) {
+            Some(block) => (
+                self.pointers[first]
+                    + self.cost.block(&block)
+                    + (self.pointers[count] - self.pointers[end])
+                    + self.kept[count],
+                Some(block),
+            ),
             None => (self.pointers[count] + self.kept[count], None),
         }
     }
@@ -202,7 +250,12 @@ impl<'a, T: Block, S: Source<T> + ?Sized> Floors<'a, T, S> {
 
 /// Spend `grant` over `floors`' items newest first ([`allot`]): every held item whole, every other
 /// at the most detail that fits.
-fn walk<T: Block, S: Source<T> + ?Sized>(floors: &Floors<'_, T, S>, items: &[Item<T>], grant: usize, cost: &dyn Estimate<T>) -> Allotment<T> {
+fn walk<T: Block, S: Source<T> + ?Sized>(
+    floors: &Floors<'_, T, S>,
+    items: &[Item<T>],
+    grant: usize,
+    cost: &dyn Estimate<T>,
+) -> Allotment<T> {
     let mut levels = vec![Level::Pointer; items.len()];
     for &index in floors.held {
         levels[index] = Level::Full;
@@ -241,7 +294,10 @@ fn walk<T: Block, S: Source<T> + ?Sized>(floors: &Floors<'_, T, S>, items: &[Ite
         } else {
             None
         };
-        let pointer = item.pointer.as_ref().map_or(0, |pointer| cost.block(pointer)); // map_or: an item that leaves when collapsed costs nothing
+        let pointer = item
+            .pointer
+            .as_ref()
+            .map_or(0, |pointer| cost.block(pointer)); // map_or: an item that leaves when collapsed costs nothing
         let Some((level, size)) =
             rise.or_else(|| afford(pointer).then_some((Level::Pointer, pointer)))
         else {

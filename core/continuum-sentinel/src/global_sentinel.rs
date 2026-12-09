@@ -6,7 +6,8 @@ const ONE_CANCEL_SIGNAL: usize = 1;
 
 /// Global sentinel module reference for shutdown from signal handlers.
 /// Set during server startup, read during SIGTERM/SIGINT.
-pub(super) static GLOBAL_SENTINEL: std::sync::OnceLock<Arc<SentinelModule>> = std::sync::OnceLock::new();
+pub(super) static GLOBAL_SENTINEL: std::sync::OnceLock<Arc<SentinelModule>> =
+    std::sync::OnceLock::new();
 
 /// Register the sentinel module globally so signal handlers can shut it down.
 pub fn register_for_shutdown(module: Arc<SentinelModule>) {
@@ -44,7 +45,8 @@ impl SentinelModule {
         Self {
             sentinels: Arc::new(DashMap::new()),
             logs_base_dir: RwLock::new({
-                continuum_home.join("jtag")
+                continuum_home
+                    .join("jtag")
                     .join("logs")
                     .join("system")
                     .join("sentinels")
@@ -60,7 +62,9 @@ impl SentinelModule {
     /// call sites generally tolerate a `None` executor (the memory check
     /// is a guard, not load-bearing); this helper makes the intent
     /// explicit at the call site.
-    pub(super) fn executor_or_err(&self) -> Result<Arc<continuum_kernel::runtime::CommandExecutor>, String> {
+    pub(super) fn executor_or_err(
+        &self,
+    ) -> Result<Arc<continuum_kernel::runtime::CommandExecutor>, String> {
         self.executor
             .cloned()
             .ok_or_else(|| "sentinel: CommandExecutor not yet installed".to_string())
@@ -540,7 +544,10 @@ impl SentinelModule {
     }
 
     /// Execute a pipeline (direct, synchronous path — not spawned)
-    pub(super) async fn execute_pipeline_command(&self, params: Value) -> Result<CommandResult, String> {
+    pub(super) async fn execute_pipeline_command(
+        &self,
+        params: Value,
+    ) -> Result<CommandResult, String> {
         let handle_id = Self::generate_handle_id();
 
         let p = Params::new(&params);

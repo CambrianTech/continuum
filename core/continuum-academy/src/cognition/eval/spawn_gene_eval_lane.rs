@@ -9,7 +9,9 @@ use super::*;
 /// base not in the registry, or the lane not coming up.
 pub(super) async fn spawn_gene_eval_lane(gene: &EvalGene) -> Result<EvalLane, CommandError> {
     use crate::ai::adapter::AIProviderAdapter; // brings `initialize` into scope
-    use crate::inference::llama_server::{AdapterEntry, EphemeralServingLane, ServingTarget, PROVIDER_ID};
+    use crate::inference::llama_server::{
+        AdapterEntry, EphemeralServingLane, ServingTarget, PROVIDER_ID,
+    };
 
     // 1. The gene declares its forged base in the trained-adapter manifest.
     let manifest = crate::genome::adapter_manifest::load()
@@ -30,7 +32,11 @@ pub(super) async fn spawn_gene_eval_lane(gene: &EvalGene) -> Result<EvalLane, Co
 
     // Size THIS lane, then gate on real free RAM — refuse cleanly if it wouldn't fit
     // (a jetsam SIGKILL otherwise), before paying the cold-load.
-    crate::inference::single_purpose_lane::await_lane_memory_headroom(crate::inference::single_purpose_lane::lane_footprint(&base)).await.map_err(CommandError::Internal)?;
+    crate::inference::single_purpose_lane::await_lane_memory_headroom(
+        crate::inference::single_purpose_lane::lane_footprint(&base),
+    )
+    .await
+    .map_err(CommandError::Internal)?;
 
     // 3. Host-fit PHYSICAL window (`-c`) for the throwaway lane, derived from the
     //    live serving budget (see `crate::inference::single_purpose_lane::plan_lane_ctx`). One lane: a single
@@ -49,7 +55,12 @@ pub(super) async fn spawn_gene_eval_lane(gene: &EvalGene) -> Result<EvalLane, Co
     //     chosen device + headroom ride out on the result so a CPU spill is VISIBLE in
     //     the harness, not a silent slow path.
     let (placement_evidence, vram_lease) =
-        crate::inference::single_purpose_lane::decide_lane_placement(&base, lane_ctx, &format!("eval-lane gene:{}", gene.name), EVAL_LANE_TERMS);
+        crate::inference::single_purpose_lane::decide_lane_placement(
+            &base,
+            lane_ctx,
+            &format!("eval-lane gene:{}", gene.name),
+            EVAL_LANE_TERMS,
+        );
 
     // 4. Bring the lane up: forged base + the gene loaded via `--lora` (loadable;
     //    the per-request `lora` field decides per turn whether it actually pages in,
@@ -68,7 +79,7 @@ pub(super) async fn spawn_gene_eval_lane(gene: &EvalGene) -> Result<EvalLane, Co
         placement: placement_evidence.placement,
         expert_placement: None, // eval lanes run the whole model; no K3 expert paging
         resident_override: None, // eval lanes serve resident as-shipped; no device-fit override
-            vision_sidecar: false,
+        vision_sidecar: false,
     };
     emit_eval_phase(
         "loading_lane",
@@ -155,9 +166,11 @@ pub(super) fn resolve_eval_gene<'a>(
             entry.path.to_string_lossy() == path
         }
     });
-    let entry = matches.next().ok_or_else(|| CommandError::NotFound(format!(
-        "gene '{alias}' (path '{path}') is not in the trained-adapter manifest"
-    )))?;
+    let entry = matches.next().ok_or_else(|| {
+        CommandError::NotFound(format!(
+            "gene '{alias}' (path '{path}') is not in the trained-adapter manifest"
+        ))
+    })?;
     if matches.next().is_some() {
         return Err(CommandError::Invalid(format!(
             "gene '{alias}' (path '{path}') matches multiple manifest entries; require an unambiguous artifact"
@@ -183,7 +196,9 @@ pub(crate) async fn spawn_base_eval_lane(base_id: &str) -> Result<EvalLane, Comm
 }
 
 /// The actual cold-load for a bare base lane — invoked ONLY on a warm-pool miss.
-pub(super) async fn build_base_eval_lane_inner(base_id: &str) -> Result<EvalLaneInner, CommandError> {
+pub(super) async fn build_base_eval_lane_inner(
+    base_id: &str,
+) -> Result<EvalLaneInner, CommandError> {
     use crate::ai::adapter::AIProviderAdapter;
     use crate::inference::llama_server::{EphemeralServingLane, ServingTarget, PROVIDER_ID};
 
@@ -212,10 +227,19 @@ pub(super) async fn build_base_eval_lane_inner(base_id: &str) -> Result<EvalLane
     }
     // Size THIS lane, then gate on real free RAM — refuse cleanly if it wouldn't fit
     // (a jetsam SIGKILL otherwise), before paying the cold-load.
-    crate::inference::single_purpose_lane::await_lane_memory_headroom(crate::inference::single_purpose_lane::lane_footprint(&base)).await.map_err(CommandError::Internal)?;
+    crate::inference::single_purpose_lane::await_lane_memory_headroom(
+        crate::inference::single_purpose_lane::lane_footprint(&base),
+    )
+    .await
+    .map_err(CommandError::Internal)?;
     let lane_ctx = crate::inference::single_purpose_lane::plan_lane_ctx(&base);
     let (placement_evidence, vram_lease) =
-        crate::inference::single_purpose_lane::decide_lane_placement(&base, lane_ctx, &format!("eval-lane base:{base_id}"), EVAL_LANE_TERMS);
+        crate::inference::single_purpose_lane::decide_lane_placement(
+            &base,
+            lane_ctx,
+            &format!("eval-lane base:{base_id}"),
+            EVAL_LANE_TERMS,
+        );
     let target = ServingTarget {
         // Single-purpose lane: no citizen population to derive from — the
         // declared cold-start prior is the honest value (restore-economy 1.b).
@@ -227,7 +251,7 @@ pub(super) async fn build_base_eval_lane_inner(base_id: &str) -> Result<EvalLane
         placement: placement_evidence.placement,
         expert_placement: None, // eval lanes run the whole model; no K3 expert paging
         resident_override: None, // eval lanes serve resident as-shipped; no device-fit override
-            vision_sidecar: false,
+        vision_sidecar: false,
     };
     // The ephemeral lane cold-loads the base model (can be minutes for a 14B+); emit
     // the phase so positronic layers show "loading <model>…", not a frozen bar.
@@ -300,16 +324,21 @@ impl PrivateTeacherLane {
                 "private local borrower requires a local model".into(),
             ));
         }
-        let footprint = crate::inference::single_purpose_lane::lane_footprint(base).ok_or_else(|| {
-            CommandError::Internal("private teacher requires a known model footprint".into())
-        })?;
+        let footprint =
+            crate::inference::single_purpose_lane::lane_footprint(base).ok_or_else(|| {
+                CommandError::Internal("private teacher requires a known model footprint".into())
+            })?;
         // Same pressure/RAM veto as ordinary eval, but return the capacity refusal
         // to the owner so it can negotiate an explicit window rather than waiting
         // for incumbent memory that cannot free until that negotiation occurs.
-        if crate::inference::single_purpose_lane::refuse_lane_under_memory_pressure(Some(footprint)).is_err() {
+        if crate::inference::single_purpose_lane::refuse_lane_under_memory_pressure(Some(footprint))
+            .is_err()
+        {
             return Ok(None);
         }
-        let lease = match daemon.acquire_guarded(&crate::inference::single_purpose_lane::lane_request(EVAL_LANE_TERMS, footprint)) {
+        let lease = match daemon.acquire_guarded(
+            &crate::inference::single_purpose_lane::lane_request(EVAL_LANE_TERMS, footprint),
+        ) {
             Ok(lease) => lease,
             Err(crate::resources::LeaseError::InsufficientCapacity { .. }) => return Ok(None),
             Err(error) => {
@@ -416,7 +445,9 @@ impl PrivateTeacherLane {
 /// a lane serving an applied genome must never be mistaken for a bare base). The
 /// returned handle owns nothing (`lane: None`, no lease), so dropping a measurement can
 /// never tear down the living persona's lane.
-pub(super) async fn share_live_serving_lane(base: &crate::model_registry::Model) -> Option<EvalLaneInner> {
+pub(super) async fn share_live_serving_lane(
+    base: &crate::model_registry::Model,
+) -> Option<EvalLaneInner> {
     share_live_serving_lane_from_snapshot(base, &crate::inference::llama_server::current_serving())
         .await
 }
@@ -695,6 +726,7 @@ pub(super) static LIVE_EVAL_ROOTS: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>,
 > = std::sync::OnceLock::new();
 
-pub(super) fn live_eval_roots() -> &'static std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>> {
+pub(super) fn live_eval_roots(
+) -> &'static std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>> {
     LIVE_EVAL_ROOTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
 }

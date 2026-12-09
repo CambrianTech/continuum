@@ -54,15 +54,29 @@ mod tests {
         let refused = 1_000_000;
         let ledger = GridCapacityLedger::default();
         ledger.hear(seat, beacon(1, refused - 1), refused - 1);
-        assert!(!seat_reopened(&ledger, seat, refused, refused + 1), "heard before the refusal");
+        assert!(
+            !seat_reopened(&ledger, seat, refused, refused + 1),
+            "heard before the refusal"
+        );
         ledger.hear(seat, beacon(0, refused + 1), refused + 1);
-        assert!(!seat_reopened(&ledger, seat, refused, refused + 2), "no free slot");
+        assert!(
+            !seat_reopened(&ledger, seat, refused, refused + 2),
+            "no free slot"
+        );
         ledger.hear(seat, beacon(1, refused + 2), refused + 2);
         assert!(seat_reopened(&ledger, seat, refused, refused + 3));
         assert!(
-            !seat_reopened(&ledger, seat, refused, refused + 2 + FRESHNESS_WINDOW_MS + 1),
+            !seat_reopened(
+                &ledger,
+                seat,
+                refused,
+                refused + 2 + FRESHNESS_WINDOW_MS + 1
+            ),
             "the same beacon, gone stale by her next act"
         );
-        assert!(!seat_reopened(&ledger, Uuid::new_v4(), refused, refused + 3), "another seat");
+        assert!(
+            !seat_reopened(&ledger, Uuid::new_v4(), refused, refused + 3),
+            "another seat"
+        );
     }
 }

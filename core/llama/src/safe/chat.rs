@@ -22,13 +22,26 @@ use super::Model;
 use crate::sys;
 
 extern "C" {
-    fn continuum_chat_init(model: *const sys::llama_model, override_template: *const c_char, reply: *mut Reply) -> c_int;
+    fn continuum_chat_init(
+        model: *const sys::llama_model,
+        override_template: *const c_char,
+        reply: *mut Reply,
+    ) -> c_int;
     fn continuum_chat_free(chat: *mut c_void);
     fn continuum_chat_string_free(text: *mut c_char);
-    fn continuum_chat_render_new(chat: *const c_void, request: *const c_char, reasoning: c_int, reply: *mut Reply) -> c_int;
+    fn continuum_chat_render_new(
+        chat: *const c_void,
+        request: *const c_char,
+        reasoning: c_int,
+        reply: *mut Reply,
+    ) -> c_int;
     fn continuum_chat_render_free(render: *mut c_void);
     fn continuum_chat_render_describe(render: *const c_void, reply: *mut Reply) -> c_int;
-    fn continuum_chat_render_parse(render: *const c_void, said: *const Utterance, reply: *mut Reply) -> c_int;
+    fn continuum_chat_render_parse(
+        render: *const c_void,
+        said: *const Utterance,
+        reply: *mut Reply,
+    ) -> c_int;
     #[cfg(test)]
     fn continuum_chat_render_content_only(reply: *mut Reply) -> c_int;
 }
@@ -42,7 +55,10 @@ struct Reply {
 
 impl Reply {
     fn new() -> Self {
-        Self { out: std::ptr::null_mut(), error: [0; 512] }
+        Self {
+            out: std::ptr::null_mut(),
+            error: [0; 512],
+        }
     }
 
     /// The handle or string the call returned, or the refusal it reported.
@@ -50,13 +66,18 @@ impl Reply {
         if status != 0 {
             return Err(self.refusal(step));
         }
-        NonNull::new(self.out).ok_or_else(|| ChatRefusal { step, message: "the native side returned nothing".into() })
+        NonNull::new(self.out).ok_or_else(|| ChatRefusal {
+            step,
+            message: "the native side returned nothing".into(),
+        })
     }
 
     /// The refusal a failed call reported.
     fn refusal(&self, step: &'static str) -> ChatRefusal {
         // The native guard writes with snprintf into a nonempty, zero-initialized buffer.
-        let message = unsafe { CStr::from_ptr(self.error.as_ptr()) }.to_string_lossy().into_owned();
+        let message = unsafe { CStr::from_ptr(self.error.as_ptr()) }
+            .to_string_lossy()
+            .into_owned();
         ChatRefusal { step, message }
     }
 }
@@ -114,21 +135,40 @@ unsafe impl Send for ChatTemplates {}
 impl ChatTemplates {
     /// The templates of `model`, or `override_template` in place of the GGUF's own.
     pub fn new(model: &Model, override_template: Option<&str>) -> Result<Self, ChatRefusal> {
-        let override_template = override_template.map(|text| c_text("init", text)).transpose()?;
-        let template = override_template.as_ref().map_or(std::ptr::null(), |text| text.as_ptr());
+        let override_template = override_template
+            .map(|text| c_text("init", text))
+            .transpose()?;
+        let template = override_template
+            .as_ref()
+            .map_or(std::ptr::null(), |text| text.as_ptr());
         let mut reply = Reply::new();
         let status = unsafe { continuum_chat_init(model.as_ptr(), template, &mut reply) };
-        Ok(Self { ptr: reply.taken("init", status)? })
+        Ok(Self {
+            ptr: reply.taken("init", status)?,
+        })
     }
 
     /// Render an OpenAI-shaped request (`messages`, `tools`, `tool_choice`, `json_schema`,
     /// `grammar`, `enable_thinking`, `add_generation_prompt`, `parallel_tool_calls`), parsing its
     /// reasoning as `reasoning`.
-    pub fn render(&self, request: &str, reasoning: ReasoningFormat) -> Result<ChatRender, ChatRefusal> {
+    pub fn render(
+        &self,
+        request: &str,
+        reasoning: ReasoningFormat,
+    ) -> Result<ChatRender, ChatRefusal> {
         let request = c_text("render", request)?;
         let mut reply = Reply::new();
-        let status = unsafe { continuum_chat_render_new(self.ptr.as_ptr(), request.as_ptr(), reasoning.code(), &mut reply) };
-        Ok(ChatRender { ptr: reply.taken("render", status)? })
+        let status = unsafe {
+            continuum_chat_render_new(
+                self.ptr.as_ptr(),
+                request.as_ptr(),
+                reasoning.code(),
+                &mut reply,
+            )
+        };
+        Ok(ChatRender {
+            ptr: reply.taken("render", status)?,
+        })
     }
 }
 
@@ -150,14 +190,22 @@ impl ChatRender {
     /// The prompt, its generation prompt and the extra stops, as JSON. Read once per request; the
     /// parser and everything her sampler is built from stay native.
     pub fn describe(&self) -> Result<String, ChatRefusal> {
-        returned("describe", |reply| unsafe { continuum_chat_render_describe(self.ptr.as_ptr(), reply) })
+        returned("describe", |reply| unsafe {
+            continuum_chat_render_describe(self.ptr.as_ptr(), reply)
+        })
     }
 
     /// Parse what the model has written so far into the assistant message in the OpenAI shape
     /// (`content`, `reasoning_content`, `tool_calls`). `partial` parses an unfinished stream.
     pub fn parse(&self, text: &str, partial: bool) -> Result<String, ChatRefusal> {
-        let said = Utterance { text: text.as_ptr().cast(), length: text.len(), partial: c_int::from(partial) };
-        returned("parse", |reply| unsafe { continuum_chat_render_parse(self.ptr.as_ptr(), &said, reply) })
+        let said = Utterance {
+            text: text.as_ptr().cast(),
+            length: text.len(),
+            partial: c_int::from(partial),
+        };
+        returned("parse", |reply| unsafe {
+            continuum_chat_render_parse(self.ptr.as_ptr(), &said, reply)
+        })
     }
 
     /// A content-only render without a model, for tests of the boundary itself.
@@ -165,7 +213,9 @@ impl ChatRender {
     fn content_only() -> Result<Self, ChatRefusal> {
         let mut reply = Reply::new();
         let status = unsafe { continuum_chat_render_content_only(&mut reply) };
-        Ok(Self { ptr: reply.taken("render", status)? })
+        Ok(Self {
+            ptr: reply.taken("render", status)?,
+        })
     }
 }
 
@@ -176,15 +226,23 @@ impl Drop for ChatRender {
 }
 
 fn c_text(step: &'static str, text: &str) -> Result<CString, ChatRefusal> {
-    CString::new(text).map_err(|_| ChatRefusal { step, message: "text holds a NUL byte".into() })
+    CString::new(text).map_err(|_| ChatRefusal {
+        step,
+        message: "text holds a NUL byte".into(),
+    })
 }
 
 /// Run a native call that returns an owned string, and take it back.
-fn returned(step: &'static str, call: impl FnOnce(*mut Reply) -> c_int) -> Result<String, ChatRefusal> {
+fn returned(
+    step: &'static str,
+    call: impl FnOnce(*mut Reply) -> c_int,
+) -> Result<String, ChatRefusal> {
     let mut reply = Reply::new();
     let status = call(&mut reply);
     let out: *mut c_char = reply.taken(step, status)?.as_ptr().cast();
-    let text = unsafe { CStr::from_ptr(out) }.to_string_lossy().into_owned();
+    let text = unsafe { CStr::from_ptr(out) }
+        .to_string_lossy()
+        .into_owned();
     unsafe { continuum_chat_string_free(out) };
     Ok(text)
 }

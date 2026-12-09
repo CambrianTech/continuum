@@ -142,58 +142,106 @@ fn value_hash(mut value: serde_json::Value) -> Result<String, CommandError> {
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
-fn compare_input(request: &mut TextGenerationRequest, p: &ReplayRequestParams) -> Result<InputComparison, CommandError> {
+fn compare_input(
+    request: &mut TextGenerationRequest,
+    p: &ReplayRequestParams,
+) -> Result<InputComparison, CommandError> {
     let before = request_hash(request)?;
     if let Some(expected) = &p.expected_request_sha256 {
         if expected != &before {
-            return Err(CommandError::Invalid(format!("captured request hash mismatch; actual {before}")));
+            return Err(CommandError::Invalid(format!(
+                "captured request hash mismatch; actual {before}"
+            )));
         }
     } else if !p.omit_message_indices.is_empty() || p.tool_schema_override.is_some() {
-        return Err(CommandError::Invalid("input comparison requires expected_request_sha256".into()));
+        return Err(CommandError::Invalid(
+            "input comparison requires expected_request_sha256".into(),
+        ));
     }
-    if p.tool_schema_override.is_some() && (p.max_tokens.is_some() || !p.omit_message_indices.is_empty()) {
-        return Err(CommandError::Invalid("tool schema override cannot be combined with another experiment".into()));
+    if p.tool_schema_override.is_some()
+        && (p.max_tokens.is_some() || !p.omit_message_indices.is_empty())
+    {
+        return Err(CommandError::Invalid(
+            "tool schema override cannot be combined with another experiment".into(),
+        ));
     }
     // Resolve and validate before mutation; never add, remove or rename tools.
     let schema_change = if let Some(change) = &p.tool_schema_override {
         if change.tool_name.trim().is_empty() || !change.input_schema.is_object() {
-            return Err(CommandError::Invalid("tool schema override requires a nonempty tool name and schema object".into()));
+            return Err(CommandError::Invalid(
+                "tool schema override requires a nonempty tool name and schema object".into(),
+            ));
         }
-        let replacement: crate::ai::ToolInputSchema = serde_json::from_value(change.input_schema.clone()) // boundary: diagnostic schema enters the existing native tool protocol
-            .map_err(|e| CommandError::Invalid(format!("invalid tool input schema: {e}")))?;
+        let replacement: crate::ai::ToolInputSchema = serde_json::from_value(
+            change.input_schema.clone(),
+        ) // boundary: diagnostic schema enters the existing native tool protocol
+        .map_err(|e| CommandError::Invalid(format!("invalid tool input schema: {e}")))?;
         let encoded = serde_json::to_value(&replacement) // boundary: refuse unsupported fields rather than silently dropping schema constraints
             .map_err(|e| CommandError::Internal(format!("tool input schema: {e}")))?;
-        if replacement.schema_type != "object" || !replacement.properties.is_object() || encoded != change.input_schema {
-            return Err(CommandError::Invalid("tool schema must round-trip exactly through the native object schema".into()));
+        if replacement.schema_type != "object"
+            || !replacement.properties.is_object()
+            || encoded != change.input_schema
+        {
+            return Err(CommandError::Invalid(
+                "tool schema must round-trip exactly through the native object schema".into(),
+            ));
         }
-        let matches: Vec<_> = request.tools.as_deref().unwrap_or_default().iter().enumerate() // unwrap_or_default: a captured request with no tools matches no override
-            .filter(|(_, tool)| tool.name == change.tool_name).collect();
+        let matches: Vec<_> = request
+            .tools
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .enumerate() // unwrap_or_default: a captured request with no tools matches no override
+            .filter(|(_, tool)| tool.name == change.tool_name)
+            .collect();
         if matches.len() != 1 {
-            return Err(CommandError::Invalid(format!("tool schema override must match exactly one captured tool: {}", change.tool_name)));
+            return Err(CommandError::Invalid(format!(
+                "tool schema override must match exactly one captured tool: {}",
+                change.tool_name
+            )));
         }
         let (index, tool) = matches[0];
-        Some((index, replacement, ToolSchemaComparison {
-            tool_name: change.tool_name.clone(),
-            captured_schema_sha256: value_hash(serde_json::to_value(&tool.input_schema) // boundary: canonical original tool schema provenance
-                .map_err(|e| CommandError::Internal(format!("tool input schema: {e}")))?)?,
-            comparison_schema_sha256: value_hash(change.input_schema.clone())?,
-        }))
-    } else { None };
+        Some((
+            index,
+            replacement,
+            ToolSchemaComparison {
+                tool_name: change.tool_name.clone(),
+                captured_schema_sha256:
+                    value_hash(
+                        serde_json::to_value(&tool.input_schema) // boundary: canonical original tool schema provenance
+                            .map_err(|e| {
+                                CommandError::Internal(format!("tool input schema: {e}"))
+                            })?,
+                    )?,
+                comparison_schema_sha256: value_hash(change.input_schema.clone())?,
+            },
+        ))
+    } else {
+        None
+    };
     if !p.omit_message_indices.is_empty() && p.max_tokens.is_some() {
-        return Err(CommandError::Invalid("message omission cannot also change output allowance".into()));
+        return Err(CommandError::Invalid(
+            "message omission cannot also change output allowance".into(),
+        ));
     }
     let mut indices = std::collections::BTreeSet::new();
     for &index in &p.omit_message_indices {
         if !indices.insert(index) {
-            return Err(CommandError::Invalid(format!("duplicate omitted message index {index}")));
+            return Err(CommandError::Invalid(format!(
+                "duplicate omitted message index {index}"
+            )));
         }
-        let message = request.messages.get(index as usize)
-            .ok_or_else(|| CommandError::Invalid(format!("omitted message index {index} is out of range")))?;
-        let allowed = message.role == "user" && message.name.is_none()
+        let message = request.messages.get(index as usize).ok_or_else(|| {
+            CommandError::Invalid(format!("omitted message index {index} is out of range"))
+        })?;
+        let allowed = message.role == "user"
+            && message.name.is_none()
             && matches!(&message.content, crate::ai::MessageContent::Text(text)
                 if crate::cognition::working_memory::CollapsedReceipt::read(text).is_some());
         if !allowed {
-            return Err(CommandError::Invalid(format!("message {index} is not a standalone collapsed historical receipt")));
+            return Err(CommandError::Invalid(format!(
+                "message {index} is not a standalone collapsed historical receipt"
+            )));
         }
     }
     // Validate every index before changing anything. Protocol Parts are never eligible.
@@ -209,13 +257,16 @@ fn compare_input(request: &mut TextGenerationRequest, p: &ReplayRequestParams) -
         let mut tools = request.tools.as_deref().map(<[_]>::to_vec);
         let Some(tool) = tools.as_mut().and_then(|tools| tools.get_mut(index)) else {
             return Err(CommandError::Internal(format!(
-                "validated tool {index} ({}) is no longer in the captured request", audit.tool_name
+                "validated tool {index} ({}) is no longer in the captured request",
+                audit.tool_name
             )));
         };
         tool.input_schema = replacement;
         request.tools = tools.map(Into::into);
         Some(audit)
-    } else { None };
+    } else {
+        None
+    };
     Ok(InputComparison {
         tool_schema,
         omitted_message_indices: indices.into_iter().collect(),
@@ -275,7 +326,12 @@ fn prepare(
             "provider must be explicit and max_tokens must be positive".into(),
         ));
     }
-    let prompt_capture::CapturedCall { head, mut request, response } = prompt_capture::decode(detail).map_err(|refusal| CommandError::Invalid(refusal.to_string()))?;
+    let prompt_capture::CapturedCall {
+        head,
+        mut request,
+        response,
+    } = prompt_capture::decode(detail)
+        .map_err(|refusal| CommandError::Invalid(refusal.to_string()))?;
     let context_window = head.context_window;
     let input_comparison = compare_input(&mut request, p)?;
     let original = response.as_ref().map(ReplayOutcome::from);
@@ -289,7 +345,9 @@ fn prepare(
             .as_ref()
             .filter(|r| !r.model.trim().is_empty())
             .ok_or_else(|| {
-                CommandError::Invalid("capture has no request or response model; replay cannot substitute one".into())
+                CommandError::Invalid(
+                    "capture has no request or response model; replay cannot substitute one".into(),
+                )
             })?
             .model
             .clone(),
@@ -313,7 +371,13 @@ fn prepare(
     request.request_id = Some(request_id.clone());
     request.provider = Some(p.provider.clone());
     request.purpose = Some("cognition/replay-request".into());
-    let provenance = Provenance { input_comparison, model_from_response, persona, cursor: p.selected.clone(), identity: p.identity };
+    let provenance = Provenance {
+        input_comparison,
+        model_from_response,
+        persona,
+        cursor: p.selected.clone(),
+        identity: p.identity,
+    };
     Ok(Prepared {
         request,
         call: PromptCall {
@@ -344,8 +408,13 @@ impl ActionCommand for CognitionReplayRequest {
     type Output = ReplayRequestResult;
 
     async fn run(&self, _ctx: &Ctx, p: Self::Params) -> Result<Self::Output, CommandError> {
-        let persona = Uuid::parse_str(p.persona_id.as_str())
-            .map_err(|_| CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::not_an_id("persona_id", p.persona_id.as_str(), "persona")))?;
+        let persona = Uuid::parse_str(p.persona_id.as_str()).map_err(|_| {
+            CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::not_an_id(
+                "persona_id",
+                p.persona_id.as_str(),
+                "persona",
+            ))
+        })?;
         let selected = p.selected.clone();
         let class = crate::cognition::introspect_commands::prompt_class()?;
         let prepared = tokio::task::spawn_blocking(move || {
@@ -367,7 +436,10 @@ impl ActionCommand for CognitionReplayRequest {
             )));
         }
         let replay_persona = prepared.call.persona_id;
-        let sink = FramePromptCaptureSink::new(replay_persona, continuum_capture::capture_writer::Delivery::Node);
+        let sink = FramePromptCaptureSink::new(
+            replay_persona,
+            continuum_capture::capture_writer::Delivery::Node,
+        );
         execute(prepared, adapter, sink).await
     }
 }
@@ -399,7 +471,10 @@ async fn execute(
     // A capture keeps no think term yet, so a replay states the model's own default, as it always
     // resent (measured per-purpose think budgets: card, owner Fable).
     let terms = crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::ModelDefault);
-    let response = adapter.generate_under(request, terms).await.map_err(|e| e.to_string());
+    let response = adapter
+        .generate_under(request, terms)
+        .await
+        .map_err(|e| e.to_string());
     match response {
         Ok(response) => {
             capture.finish(Some(&response), None);
@@ -455,15 +530,21 @@ mod tests {
             stop_sequences: Some(vec!["original-stop".into()]),
             turn_bound: Some(std::time::Duration::from_secs(675)),
             active_adapters: Some(vec![crate::ai::ActiveAdapterRequest {
-                name: "captured-adapter".into(), path: "captured.gguf".into(), domain: "coding".into(), scale: 0.75,
+                name: "captured-adapter".into(),
+                path: "captured.gguf".into(),
+                domain: "coding".into(),
+                scale: 0.75,
             }]),
-            tools: Some(vec![crate::ai::NativeToolSpec {
+            tools: Some(
+                vec![crate::ai::NativeToolSpec {
                 name: "edit_file".into(), description: "Captured editing contract".into(),
                 input_schema: serde_json::from_value(serde_json::json!({
                     "type":"object", "properties":{"mode":{"$ref":"#/definitions/Mode"}},
                     "required":["mode"], "definitions":{"Mode":{"type":"string","enum":["append"]}}
                 })).unwrap(),
-            }].into()),
+            }]
+                .into(),
+            ),
             ..Default::default()
         };
         let call = PromptCall {
@@ -491,7 +572,11 @@ mod tests {
             tool_schema_override: None,
             identity: ReplayIdentity::Isolated,
         };
-        let read = || prompt_capture::Playback::at(dir.path(), persona).detail(&cursor).expect("original capture");
+        let read = || {
+            prompt_capture::Playback::at(dir.path(), persona)
+                .detail(&cursor)
+                .expect("original capture")
+        };
         let ended = |response: TextGenerationResponse| prompt_capture::CapturedEnd {
             head: continuum_capture::call_frames::TerminalHead {
                 key: continuum_capture::call_playback::key_of(&cursor).expect("a capture cursor"),
@@ -526,19 +611,38 @@ mod tests {
         assert_eq!(prepared.original_max_tokens, Some(16_384));
         // what this catches: a resident replay served as a stranger (cold, unlike her live turn), or
         // its capture written as hers (a replay entering her history and learning).
-        let resident = ReplayRequestParams { identity: ReplayIdentity::Resident, ..p.clone() };
+        let resident = ReplayRequestParams {
+            identity: ReplayIdentity::Resident,
+            ..p.clone()
+        };
         let served = prepare(read(), &resident, persona).expect("prepare resident replay");
-        assert_eq!(served.request.persona_id.as_deref(), Some(persona.to_string().as_str()), "a resident replay is served as her own mind");
-        assert_ne!(served.call.persona_id, persona, "its capture is still owned by a separate replay identity");
+        assert_eq!(
+            served.request.persona_id.as_deref(),
+            Some(persona.to_string().as_str()),
+            "a resident replay is served as her own mind"
+        );
+        assert_ne!(
+            served.call.persona_id, persona,
+            "its capture is still owned by a separate replay identity"
+        );
         assert_eq!(served.provenance.identity, ReplayIdentity::Resident);
         // A diagnostic changes only named historical pointers, never tool protocol or settings.
         let mut diagnostic = request.clone();
         let wm = crate::cognition::working_memory::WorkingMemory::new(8);
-        wm.record_receipt_typed(&[], "historical result", Some(room),
-            crate::ai::types::ResultCustody::Whole { handle: "0123abcd".into() });
+        wm.record_receipt_typed(
+            &[],
+            "historical result",
+            Some(room),
+            crate::ai::types::ResultCustody::Whole {
+                handle: "0123abcd".into(),
+            },
+        );
         wm.record_receipt("current result");
-        let pointer = wm.recent_results_with_pointers().into_iter()
-            .find_map(|(_, pointer)| pointer).expect("the production WM projection emits a pointer");
+        let pointer = wm
+            .recent_results_with_pointers()
+            .into_iter()
+            .find_map(|(_, pointer)| pointer)
+            .expect("the production WM projection emits a pointer");
         diagnostic.messages.push(ChatMessage::text("user", pointer));
         diagnostic.messages.push(serde_json::from_value(serde_json::json!({
             "role":"assistant", "content":[{"type":"tool_use", "id":"native-call", "name":"read_file", "input":{"path":"task.rs"}}]
@@ -556,19 +660,29 @@ mod tests {
         wanted["messages"].as_array_mut().unwrap().remove(1);
         assert_eq!(serde_json::to_value(&diagnostic).unwrap(), wanted);
         assert_eq!(audit.omitted_message_indices, vec![1]);
-        assert_ne!(audit.captured_request_sha256, audit.comparison_request_sha256);
+        assert_ne!(
+            audit.captured_request_sha256,
+            audit.comparison_request_sha256
+        );
         for bad in [vec![0], vec![2], vec![3], vec![99], vec![1, 1]] {
             let mut copy: TextGenerationRequest = serde_json::from_value(full.clone()).unwrap();
             omission.omit_message_indices = bad;
             assert!(compare_input(&mut copy, &omission).is_err());
-            assert_eq!(serde_json::to_value(copy).unwrap(), full, "refusal is non-mutating");
+            assert_eq!(
+                serde_json::to_value(copy).unwrap(),
+                full,
+                "refusal is non-mutating"
+            );
         }
         omission.omit_message_indices = vec![1];
         for role in ["system", "assistant", "tool"] {
             let mut copy: TextGenerationRequest = serde_json::from_value(full.clone()).unwrap();
             copy.messages[1].role = role.into();
             omission.expected_request_sha256 = Some(request_hash(&copy).unwrap());
-            assert!(compare_input(&mut copy, &omission).is_err(), "protected role {role}");
+            assert!(
+                compare_input(&mut copy, &omission).is_err(),
+                "protected role {role}"
+            );
         }
         omission.expected_request_sha256 = Some("stale".into());
         assert!(compare_input(&mut request.clone(), &omission).is_err());
@@ -576,7 +690,10 @@ mod tests {
         assert!(compare_input(&mut request.clone(), &omission).is_err());
         let exact = compare_input(&mut request.clone(), &p).unwrap();
         assert!(exact.omitted_message_indices.is_empty());
-        assert_eq!(exact.captured_request_sha256, exact.comparison_request_sha256);
+        assert_eq!(
+            exact.captured_request_sha256,
+            exact.comparison_request_sha256
+        );
 
         // Regression: the named-schema experiment changes no tool identity, request,
         // adapter or protocol field, and all invalid variants refuse before mutation.
@@ -586,7 +703,8 @@ mod tests {
         schema_params.expected_request_sha256 = Some(request_hash(&request).unwrap());
         let inline = serde_json::json!({"type":"object", "properties":{"mode":{"type":"string","enum":["append"]}}, "required":["mode"]});
         schema_params.tool_schema_override = Some(ToolSchemaOverride {
-            tool_name: "edit_file".into(), input_schema: inline.clone(),
+            tool_name: "edit_file".into(),
+            input_schema: inline.clone(),
         });
         let schema_prepared = prepare(read(), &schema_params, persona).unwrap();
         let mut changed = request.clone();
@@ -596,9 +714,18 @@ mod tests {
         assert_eq!(serde_json::to_value(&changed).unwrap(), expected_schema);
         let schema_audit = audit.tool_schema.as_ref().unwrap();
         assert_eq!(schema_audit.tool_name, "edit_file");
-        assert_ne!(schema_audit.captured_schema_sha256, schema_audit.comparison_schema_sha256);
-        assert_eq!(schema_audit.comparison_schema_sha256, value_hash(inline).unwrap());
-        assert_ne!(audit.captured_request_sha256, audit.comparison_request_sha256);
+        assert_ne!(
+            schema_audit.captured_schema_sha256,
+            schema_audit.comparison_schema_sha256
+        );
+        assert_eq!(
+            schema_audit.comparison_schema_sha256,
+            value_hash(inline).unwrap()
+        );
+        assert_ne!(
+            audit.captured_request_sha256,
+            audit.comparison_request_sha256
+        );
         for bad in 0..7 {
             let mut params = schema_params.clone();
             match bad {
@@ -607,12 +734,21 @@ mod tests {
                 2 => params.max_tokens = Some(42),
                 3 => params.omit_message_indices = vec![0],
                 4 => params.tool_schema_override.as_mut().unwrap().tool_name = "absent".into(),
-                5 => params.tool_schema_override.as_mut().unwrap().input_schema = serde_json::json!([]),
-                _ => params.tool_schema_override.as_mut().unwrap().input_schema["additionalProperties"] = serde_json::json!(false),
+                5 => {
+                    params.tool_schema_override.as_mut().unwrap().input_schema =
+                        serde_json::json!([])
+                }
+                _ => {
+                    params.tool_schema_override.as_mut().unwrap().input_schema
+                        ["additionalProperties"] = serde_json::json!(false)
+                }
             }
             let mut copy = request.clone();
             assert!(compare_input(&mut copy, &params).is_err());
-            assert_eq!(serde_json::to_value(&copy).unwrap(), serde_json::to_value(&request).unwrap());
+            assert_eq!(
+                serde_json::to_value(&copy).unwrap(),
+                serde_json::to_value(&request).unwrap()
+            );
         }
         let mut duplicate = request.clone();
         let mut tools = duplicate.tools.as_deref().unwrap().to_vec();
@@ -622,7 +758,10 @@ mod tests {
         let mut duplicate_params = schema_params.clone();
         duplicate_params.expected_request_sha256 = Some(request_hash(&duplicate).unwrap());
         assert!(compare_input(&mut duplicate, &duplicate_params).is_err());
-        assert_eq!(serde_json::to_value(&read().submitted.unwrap().request).unwrap(), captured_request);
+        assert_eq!(
+            serde_json::to_value(&read().submitted.unwrap().request).unwrap(),
+            captured_request
+        );
 
         // The provenance rides the existing capture format, not an unrelated log.
         let replay_id = prepared.call.persona_id;
@@ -630,15 +769,36 @@ mod tests {
         let replay = CaptureLease::start(Arc::new(replay_sink), &prepared.call, &prepared.request);
         let replay_cursor = replay.cursor().expect("replay capture").to_string();
         drop(replay); // cancellation is a terminal event, never a successful replay
-        let detail = prompt_capture::Playback::at(dir.path(), replay_id).detail(&replay_cursor).expect("replay detail");
-        let replay_of = detail.submitted.expect("replay submitted").replay.expect("its provenance");
-        assert_eq!((replay_of.persona_id, replay_of.cursor.as_str()), (persona, cursor.as_str()));
-        assert_eq!(read().submitted.expect("original retained").request.max_tokens, Some(16_384));
+        let detail = prompt_capture::Playback::at(dir.path(), replay_id)
+            .detail(&replay_cursor)
+            .expect("replay detail");
+        let replay_of = detail
+            .submitted
+            .expect("replay submitted")
+            .replay
+            .expect("its provenance");
+        assert_eq!(
+            (replay_of.persona_id, replay_of.cursor.as_str()),
+            (persona, cursor.as_str())
+        );
+        assert_eq!(
+            read()
+                .submitted
+                .expect("original retained")
+                .request
+                .max_tokens,
+            Some(16_384)
+        );
         let mut broken = read();
         broken.issues.push("request payload missing".into());
         assert!(prepare(broken, &p, persona).is_err());
         let mut missing_model = read();
-        missing_model.submitted.as_mut().expect("submitted").request.model = None;
+        missing_model
+            .submitted
+            .as_mut()
+            .expect("submitted")
+            .request
+            .model = None;
         assert!(prepare(missing_model, &p, persona).is_err());
         let prepared = schema_prepared;
         let replay_id = prepared.call.persona_id;
@@ -666,7 +826,12 @@ mod tests {
         // Actual Kimi captures leave request.model null and report the serving
         // model only at completion. Replay must pin that receipt and expose it.
         let mut implicit = read();
-        implicit.submitted.as_mut().expect("submitted").request.model = None;
+        implicit
+            .submitted
+            .as_mut()
+            .expect("submitted")
+            .request
+            .model = None;
         let served = response.clone();
         implicit.terminal = Some(ended(served));
         let implicit_replay = prepare(implicit, &p, persona).expect("observed model binding");
@@ -694,8 +859,17 @@ mod tests {
             .expect("implicit recorded")
             .to_string();
         drop(implicit_capture);
-        let recorded = prompt_capture::Playback::at(dir.path(), implicit_id).detail(&implicit_cursor).expect("binding record");
-        assert!(recorded.submitted.expect("binding submission").replay.expect("its provenance").model_from_response);
+        let recorded = prompt_capture::Playback::at(dir.path(), implicit_id)
+            .detail(&implicit_cursor)
+            .expect("binding record");
+        assert!(
+            recorded
+                .submitted
+                .expect("binding submission")
+                .replay
+                .expect("its provenance")
+                .model_from_response
+        );
         let mut unknown = read();
         unknown.submitted.as_mut().expect("submitted").request.model = None;
         let mut blank = response.clone();
@@ -731,17 +905,26 @@ mod tests {
         );
         let seen = seen.lock().expect("recorded calls");
         assert_eq!(seen.len(), 1);
-        assert_eq!(serde_json::to_value(&seen[0].tools).unwrap(), expected_schema["tools"]);
+        assert_eq!(
+            serde_json::to_value(&seen[0].tools).unwrap(),
+            expected_schema["tools"]
+        );
         assert!(result.input_comparison.tool_schema.is_some());
         let replayed = prompt_capture::Playback::at(dir.path(), replay_id);
-        let page = replayed.page(None, false, std::num::NonZeroUsize::new(10).expect("ten")).expect("replay lifecycle");
+        let page = replayed
+            .page(None, false, std::num::NonZeroUsize::new(10).expect("ten"))
+            .expect("replay lifecycle");
         let terminal = page.entries.last().expect("the replayed call");
         assert!(matches!(
             terminal.status,
             prompt_capture::CallStatus::Completed
         ));
         let final_detail = replayed.detail(&terminal.cursor).expect("terminal detail");
-        let calls = final_detail.terminal.and_then(|end| end.response).and_then(|r| r.tool_calls).expect("its proposed calls");
+        let calls = final_detail
+            .terminal
+            .and_then(|end| end.response)
+            .and_then(|r| r.tool_calls)
+            .expect("its proposed calls");
         assert_eq!(calls[0].name, "code/write");
     }
 }

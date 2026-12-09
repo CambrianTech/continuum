@@ -24,9 +24,9 @@
 //! excluded.
 
 use super::DeviceCapacity;
-use crate::system_resources::drives::{detect_drives, DriveInfo, DriveRole, MIN_COLD_TIER_BYTES};
 use crate::governor::types::HardwareClass;
 use crate::inference::planning::serving_plan::{host_budget_from, HostBudgetInputs};
+use crate::system_resources::drives::{detect_drives, DriveInfo, DriveRole, MIN_COLD_TIER_BYTES};
 
 /// What THIS box can do — the catalog's resolution input. Composes the hardware class,
 /// live device capacity, detected drives, and the perf-core count into one descriptor.
@@ -123,7 +123,8 @@ impl SystemProfile {
 
         // Live free RAM from the memory authority's own sample (the probe's `system_ram_bytes` is TOTAL, not
         // free; and NOT sysinfo's `available_memory()`, which is 0 on macOS).
-        let system_ram_free_bytes = crate::system_resources::memory_pressure::sample_host_memory().available;
+        let system_ram_free_bytes =
+            crate::system_resources::memory_pressure::sample_host_memory().available;
 
         let capacity = DeviceCapacity {
             gpu_total_bytes: hw_profile.total_vram_bytes,
@@ -134,7 +135,13 @@ impl SystemProfile {
         let drives = detect_drives();
         let perf_cores = hw_profile.cpu_cores.max(1);
 
-        Self::from_parts(hardware, capacity, drives, perf_cores, continuum_base::config_env::vram_headroom())
+        Self::from_parts(
+            hardware,
+            capacity,
+            drives,
+            perf_cores,
+            continuum_base::config_env::vram_headroom(),
+        )
     }
 }
 
@@ -177,13 +184,15 @@ mod tests {
                     mount: "C:\\".into(),
                     total_bytes: 2000 * GB,
                     available_bytes: 40 * GB,
-                    role: DriveRole::System, kind: DriveKind::Unknown,
+                    role: DriveRole::System,
+                    kind: DriveKind::Unknown,
                 },
                 DriveInfo {
                     mount: "D:\\continuum-cold".into(),
                     total_bytes: 16_000 * GB,
                     available_bytes: 15_000 * GB,
-                    role: DriveRole::Cold, kind: DriveKind::Unknown,
+                    role: DriveRole::Cold,
+                    kind: DriveKind::Unknown,
                 },
             ],
         )
@@ -198,7 +207,8 @@ mod tests {
                 mount: "C:\\".into(),
                 total_bytes: 500 * GB,
                 available_bytes: 20 * GB, // below the 32 GiB cold floor
-                role: DriveRole::System, kind: DriveKind::Unknown,
+                role: DriveRole::System,
+                kind: DriveKind::Unknown,
             }],
             8,
             crate::capacity::profile_fixtures::FIXTURE_HEADROOM,

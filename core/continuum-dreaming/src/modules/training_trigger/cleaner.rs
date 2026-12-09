@@ -17,9 +17,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use continuum_sage::component::{Component, Ctx, Key, Urgency, Wiring};
 use continuum_flow::dataflow::{Event, Snapshot, TopicName};
 use continuum_flow::Qos;
+use continuum_sage::component::{Component, Ctx, Key, Urgency, Wiring};
 
 use continuum_kernel::system_resources::disk_pressure::DiskPressureLevel;
 use continuum_kernel::system_resources::disk_relief::{Volumes, DISK};
@@ -54,7 +54,9 @@ pub enum Released {
 /// PURE: whether `name` is a seat's shadow (`<32 hex>-<64 hex>-<32 hex>.gguf`): never a gene, a
 /// checkpoint dir or anything else in the train dir.
 pub fn is_shadow(name: &str) -> bool {
-    let Some(stem) = name.strip_suffix(".gguf") else { return false };
+    let Some(stem) = name.strip_suffix(".gguf") else {
+        return false;
+    };
     let parts: Vec<&str> = stem.split('-').collect();
     matches!(parts.as_slice(), [persona, signature, seat] if [(persona, 32), (signature, 64), (seat, 32)].iter().all(|(p, len)| p.len() == *len && p.bytes().all(|b| b.is_ascii_hexdigit())))
 }
@@ -68,7 +70,11 @@ pub fn shadow_name(shadow: &Path) -> Option<std::ffi::OsString> {
 
 /// Remove the shadow named `name` from `train_dir` when it is a seat's shadow, no seat holds it,
 /// and no generation was published from it.
-pub fn release(name: &std::ffi::OsStr, train_dir: &Path, held: &BTreeSet<std::ffi::OsString>) -> Released {
+pub fn release(
+    name: &std::ffi::OsStr,
+    train_dir: &Path,
+    held: &BTreeSet<std::ffi::OsString>,
+) -> Released {
     if !name.to_str().is_some_and(is_shadow) {
         return Released::Kept("not a seat's shadow");
     }
@@ -117,8 +123,15 @@ pub struct Swept {
 
 /// Every sweepable shadow in `train_dir` no seat holds, oldest first, released until `want` bytes
 /// are freed.
-pub fn sweep(train_dir: &Path, held: &BTreeSet<std::ffi::OsString>, sweepable: &Sweepable<'_>, want: u64) -> Swept {
-    let Ok(entries) = std::fs::read_dir(train_dir) else { return Swept::default() };
+pub fn sweep(
+    train_dir: &Path,
+    held: &BTreeSet<std::ffi::OsString>,
+    sweepable: &Sweepable<'_>,
+    want: u64,
+) -> Swept {
+    let Ok(entries) = std::fs::read_dir(train_dir) else {
+        return Swept::default();
+    };
     let mut shadows: Vec<(std::time::SystemTime, std::ffi::OsString)> = entries
         .flatten()
         .filter(|e| e.file_name().to_str().is_some_and(is_shadow))
@@ -145,7 +158,11 @@ pub enum Wake {
     Seated(Arc<Seated>),
     Disk(Arc<Volumes>),
     /// File work it handed off, finished.
-    Done { what: &'static str, freed: u64, removed: Vec<std::ffi::OsString> },
+    Done {
+        what: &'static str,
+        freed: u64,
+        removed: Vec<std::ffi::OsString>,
+    },
 }
 
 impl From<Event<Settled>> for Wake {
@@ -183,7 +200,13 @@ impl Cleaner {
     /// The cleaner of `train_dir`. `booted` is when this process began, before anything in it could
     /// seat a learner: a shadow written before then belongs to no live seat.
     pub fn of(train_dir: PathBuf, booted: std::time::SystemTime) -> Self {
-        Self { train_dir, held: Arc::default(), settled: Arc::default(), booted, sweeping: false }
+        Self {
+            train_dir,
+            held: Arc::default(),
+            settled: Arc::default(),
+            booted,
+            sweeping: false,
+        }
     }
 }
 
@@ -200,9 +223,19 @@ impl Component for Cleaner {
 
     async fn handle(&mut self, wake: Wake, ctx: &mut Ctx<Self>) {
         match wake {
-            Wake::Seated(seated) => self.held = Arc::new(seated.0.iter().filter_map(|shadow| shadow_name(shadow)).collect()),
+            Wake::Seated(seated) => {
+                self.held = Arc::new(
+                    seated
+                        .0
+                        .iter()
+                        .filter_map(|shadow| shadow_name(shadow))
+                        .collect(),
+                )
+            }
             Wake::Settled(settled) => {
-                let Some(name) = shadow_name(&settled.shadow) else { return };
+                let Some(name) = shadow_name(&settled.shadow) else {
+                    return;
+                };
                 // the settlement IS the seat letting go: it no longer holds the name, whichever arrives first,
                 // this or the seated update that drops it (Codex on #6240)
                 Arc::make_mut(&mut self.held).remove(&name);
@@ -214,32 +247,70 @@ impl Component for Cleaner {
                     let held = Arc::clone(&self.held);
                     ctx.need(Urgency::Want);
                     let removing = name.clone();
-                    ctx.off(move || release(&name, &dir, &held), move |released| match released {
-                        Released::Removed(freed) => Wake::Done { what: "settled", freed, removed: vec![removing] },
-                        // kept or failed: its name stays settled, for a later sweep to retry
-                        Released::Kept(_) | Released::Failed(_) => Wake::Done { what: "settled-kept", freed: 0, removed: Vec::new() },
-                    });
+                    ctx.off(
+                        move || release(&name, &dir, &held),
+                        move |released| match released {
+                            Released::Removed(freed) => Wake::Done {
+                                what: "settled",
+                                freed,
+                                removed: vec![removing],
+                            },
+                            // kept or failed: its name stays settled, for a later sweep to retry
+                            Released::Kept(_) | Released::Failed(_) => Wake::Done {
+                                what: "settled-kept",
+                                freed: 0,
+                                removed: Vec::new(),
+                            },
+                        },
+                    );
                 }
             }
             Wake::Disk(volumes) => {
                 if self.sweeping {
                     return;
                 }
-                let Some(drive) = drive_holding(&volumes.0, &self.train_dir) else { return };
+                let Some(drive) = drive_holding(&volumes.0, &self.train_dir) else {
+                    return;
+                };
                 let used = drive.total_bytes.saturating_sub(drive.available_bytes);
-                if drive.total_bytes == 0 || (used as f64 / drive.total_bytes as f64) < DiskPressureLevel::HIGH_AT {
+                if drive.total_bytes == 0
+                    || (used as f64 / drive.total_bytes as f64) < DiskPressureLevel::HIGH_AT
+                {
                     return;
                 }
-                let want = used.saturating_sub((drive.total_bytes as f64 * DiskPressureLevel::WARNING_AT) as u64);
+                let want = used.saturating_sub(
+                    (drive.total_bytes as f64 * DiskPressureLevel::WARNING_AT) as u64,
+                );
                 let dir = self.train_dir.clone();
                 let held = Arc::clone(&self.held);
                 let settled = Arc::clone(&self.settled);
                 let booted = self.booted;
                 self.sweeping = true;
                 ctx.need(Urgency::Want);
-                ctx.off(move || sweep(&dir, &held, &Sweepable { booted, settled: &settled }, want), |swept| Wake::Done { what: "swept", freed: swept.freed, removed: swept.removed });
+                ctx.off(
+                    move || {
+                        sweep(
+                            &dir,
+                            &held,
+                            &Sweepable {
+                                booted,
+                                settled: &settled,
+                            },
+                            want,
+                        )
+                    },
+                    |swept| Wake::Done {
+                        what: "swept",
+                        freed: swept.freed,
+                        removed: swept.removed,
+                    },
+                );
             }
-            Wake::Done { what, freed, removed } => {
+            Wake::Done {
+                what,
+                freed,
+                removed,
+            } => {
                 if what == "swept" {
                     self.sweeping = false;
                 }
@@ -251,8 +322,12 @@ impl Component for Cleaner {
                         settled.remove(name);
                     }
                 }
-                continuum_base::probe!(class = "training.shadows.cleaned", what, freed,
-                    "the engine-train cleaner released shadows nothing holds");
+                continuum_base::probe!(
+                    class = "training.shadows.cleaned",
+                    what,
+                    freed,
+                    "the engine-train cleaner released shadows nothing holds"
+                );
                 ctx.need(Urgency::Content);
             }
         }
@@ -283,14 +358,30 @@ mod tests {
         let free = write(&shadow_file(1));
         let held_shadow = write(&shadow_file(2));
         let published = write(&shadow_file(3));
-        std::fs::create_dir_all(train.join(format!("{}.checkpoint", shadow_file(3)))).expect("test: generation");
+        std::fs::create_dir_all(train.join(format!("{}.checkpoint", shadow_file(3))))
+            .expect("test: generation");
         let gene = write("gene-0123456789abcdef.gguf");
         let held: BTreeSet<OsString> = [held_shadow.clone()].into();
 
-        assert!(matches!(release(&free, &train, &held), Released::Removed(6)));
-        assert!(matches!(release(&held_shadow, &train, &held), Released::Kept(_)) && train.join(&held_shadow).exists(), "a live seat's shadow survives");
-        assert!(matches!(release(&published, &train, &held), Released::Kept(_)) && train.join(&published).exists(), "a shadow a generation came from survives");
-        assert!(matches!(release(&gene, &train, &held), Released::Kept(_)) && train.join(&gene).exists(), "a staged gene is never a shadow");
+        assert!(matches!(
+            release(&free, &train, &held),
+            Released::Removed(6)
+        ));
+        assert!(
+            matches!(release(&held_shadow, &train, &held), Released::Kept(_))
+                && train.join(&held_shadow).exists(),
+            "a live seat's shadow survives"
+        );
+        assert!(
+            matches!(release(&published, &train, &held), Released::Kept(_))
+                && train.join(&published).exists(),
+            "a shadow a generation came from survives"
+        );
+        assert!(
+            matches!(release(&gene, &train, &held), Released::Kept(_))
+                && train.join(&gene).exists(),
+            "a staged gene is never a shadow"
+        );
     }
 
     // what this catches (Fable on #6240): a sweep that unlinks a shadow a live seat trains on because
@@ -308,26 +399,56 @@ mod tests {
             OsString::from(name)
         };
         let before_boot = write(1);
-        let booted = std::fs::metadata(train.join(&before_boot)).and_then(|m| m.modified()).expect("test: written time");
+        let booted = std::fs::metadata(train.join(&before_boot))
+            .and_then(|m| m.modified())
+            .expect("test: written time");
         let booted = booted + std::time::Duration::from_secs(1);
         // written "after boot": its time is set past the boot instant
         let unsettled = write(2);
         let settled_name = write(3);
         let later = booted + std::time::Duration::from_secs(1);
         for name in [&unsettled, &settled_name] {
-            std::fs::File::options().write(true).open(train.join(name)).and_then(|f| f.set_modified(later)).expect("test: set time");
+            std::fs::File::options()
+                .write(true)
+                .open(train.join(name))
+                .and_then(|f| f.set_modified(later))
+                .expect("test: set time");
         }
         let settled: BTreeSet<OsString> = [settled_name.clone()].into();
         // the engine reported the held shadow through a differently spelled path; the cleaner keys by name
-        let reported = dir.path().join("engine-train/../engine-train").join(&before_boot);
+        let reported = dir
+            .path()
+            .join("engine-train/../engine-train")
+            .join(&before_boot);
         let held: BTreeSet<OsString> = [shadow_name(&reported).expect("test: a name")].into();
 
-        let swept = sweep(&train, &held, &Sweepable { booted, settled: &settled }, u64::MAX);
-        assert_eq!(swept.freed, 6, "only the settled shadow written since boot goes");
-        assert_eq!(swept.removed, vec![settled_name.clone()], "and it names what it removed, so the owner prunes it (Codex on #6240)");
+        let swept = sweep(
+            &train,
+            &held,
+            &Sweepable {
+                booted,
+                settled: &settled,
+            },
+            u64::MAX,
+        );
+        assert_eq!(
+            swept.freed, 6,
+            "only the settled shadow written since boot goes"
+        );
+        assert_eq!(
+            swept.removed,
+            vec![settled_name.clone()],
+            "and it names what it removed, so the owner prunes it (Codex on #6240)"
+        );
         assert!(!train.join(&settled_name).exists());
-        assert!(train.join(&unsettled).exists(), "a shadow written since boot that never settled may be a live seat's");
-        assert!(train.join(&before_boot).exists(), "a held shadow survives whatever path spelled it");
+        assert!(
+            train.join(&unsettled).exists(),
+            "a shadow written since boot that never settled may be a live seat's"
+        );
+        assert!(
+            train.join(&before_boot).exists(),
+            "a held shadow survives whatever path spelled it"
+        );
     }
 
     // what this catches (Codex on #6240): a settlement that arrives before the seated update that
@@ -335,8 +456,8 @@ mod tests {
     // cleaner must release a settled shadow whichever of the two arrives first.
     #[tokio::test]
     async fn a_settled_shadow_goes_whichever_of_settlement_and_seated_arrives_first() {
-        use continuum_sage::component::{presence_key, Bus, Owner, Telemetry, TELEMETRY};
         use continuum_flow::dataflow::{OwnerId, Provenance, RunId, StageId, StageIncarnation};
+        use continuum_sage::component::{presence_key, Bus, Owner, Telemetry, TELEMETRY};
 
         let dir = tempfile::tempdir().expect("test: dir");
         let train = dir.path().join("engine-train");
@@ -344,19 +465,39 @@ mod tests {
         let bus = Arc::new(Bus::new());
         let mut owner = Owner::with_bus(Arc::clone(&bus), OwnerId(uuid::Uuid::new_v4()), 0);
         let _cleaner = owner.start(Cleaner::of(train.clone(), std::time::SystemTime::now()));
-        let mut seated = bus.publisher::<Seated>(SEATED, Key::ONE).expect("test: the seated topic");
-        let mut settled = bus.emitter::<Settled>(SETTLED).expect("test: the settled topic");
+        let mut seated = bus
+            .publisher::<Seated>(SEATED, Key::ONE)
+            .expect("test: the seated topic");
+        let mut settled = bus
+            .emitter::<Settled>(SETTLED)
+            .expect("test: the settled topic");
         let mut said = 0u64;
         let mut by = || {
             said += 1;
-            Provenance { by: RunId { incarnation: StageIncarnation { stage: StageId::named("trainer-fixture"), owner: OwnerId(uuid::Uuid::nil()), epoch: 0 }, seq: said }, from: Vec::new() }
+            Provenance {
+                by: RunId {
+                    incarnation: StageIncarnation {
+                        stage: StageId::named("trainer-fixture"),
+                        owner: OwnerId(uuid::Uuid::nil()),
+                        epoch: 0,
+                    },
+                    seq: said,
+                },
+                from: Vec::new(),
+            }
         };
         let telemetry = bus.reader::<Telemetry>(TELEMETRY, presence_key(Cleaner::NAME));
         let handled = |at_least: u64| {
             let mut telemetry = telemetry.clone();
             async move {
-                while telemetry.latest().is_none_or(|t| t.value.handled < at_least) {
-                    telemetry.changed().await.expect("test: the bus outlives the cleaner");
+                while telemetry
+                    .latest()
+                    .is_none_or(|t| t.value.handled < at_least)
+                {
+                    telemetry
+                        .changed()
+                        .await
+                        .expect("test: the bus outlives the cleaner");
                 }
             }
         };
@@ -370,9 +511,16 @@ mod tests {
         let first = write(1);
         seated.publish(Seated([first.clone()].into()), by());
         handled(1).await;
-        settled.emit(Settled { shadow: first.clone(), learned: 0, published: false });
+        settled.emit(Settled {
+            shadow: first.clone(),
+            learned: 0,
+            published: false,
+        });
         handled(3).await; // the settlement and the release it handed off
-        assert!(!first.exists(), "released though the seated update had not yet dropped it");
+        assert!(
+            !first.exists(),
+            "released though the seated update had not yet dropped it"
+        );
         seated.publish(Seated(BTreeSet::new()), by());
         handled(4).await;
 
@@ -382,9 +530,16 @@ mod tests {
         handled(5).await;
         seated.publish(Seated(BTreeSet::new()), by());
         handled(6).await;
-        settled.emit(Settled { shadow: second.clone(), learned: 0, published: false });
+        settled.emit(Settled {
+            shadow: second.clone(),
+            learned: 0,
+            published: false,
+        });
         handled(8).await;
-        assert!(!second.exists(), "released after the seated update dropped it too");
+        assert!(
+            !second.exists(),
+            "released after the seated update dropped it too"
+        );
 
         // what this catches too (Codex on #6240): a settlement whose release fails (a transient error),
         // its name then forgotten, so nothing ever retries it. The release fails on a directory at the
@@ -394,16 +549,31 @@ mod tests {
             use continuum_kernel::system_resources::drives::{DriveInfo, DriveKind, DriveRole};
             let third = train.join(shadow_file(3));
             std::fs::create_dir(&third).expect("test: a directory at the shadow's name");
-            settled.emit(Settled { shadow: third.clone(), learned: 0, published: false });
+            settled.emit(Settled {
+                shadow: third.clone(),
+                learned: 0,
+                published: false,
+            });
             handled(10).await; // the settlement, and its release that failed
             assert!(third.is_dir(), "the failed release kept it");
             std::fs::remove_dir(&third).expect("test: the directory goes");
             std::fs::write(&third, b"shadow").expect("test: a regular shadow in its place");
-            let mut disk = bus.publisher::<Volumes>(DISK, Key::ONE).expect("test: the disk topic");
-            let full = DriveInfo { mount: dir.path().to_path_buf(), total_bytes: 100, available_bytes: 1, role: DriveRole::System, kind: DriveKind::Flash };
+            let mut disk = bus
+                .publisher::<Volumes>(DISK, Key::ONE)
+                .expect("test: the disk topic");
+            let full = DriveInfo {
+                mount: dir.path().to_path_buf(),
+                total_bytes: 100,
+                available_bytes: 1,
+                role: DriveRole::System,
+                kind: DriveKind::Flash,
+            };
             disk.publish(Volumes(vec![full]), by());
             handled(12).await; // the frame, and the sweep it handed off
-            assert!(!third.exists(), "the next sweep retried the settled shadow and took it");
+            assert!(
+                !third.exists(),
+                "the next sweep retried the settled shadow and took it"
+            );
         }
         drop(owner);
     }

@@ -37,16 +37,22 @@ pub fn due(trials: &[GeneTrial], receipts: &[GeneExamReceipt], boot: Uuid) -> Ve
                     // resolvable, provenance read); the refusal comes before any turn, so a re-sit
                     // per process is cheap, and without it the gene stays in her head unjudged
                     // forever (the M5's Aris code/owner, 55 h, card efcf6afb).
-                    ExamOutcome::Unexaminable { .. } if r.examined_boot != boot => ExamKind::Initial,
+                    ExamOutcome::Unexaminable { .. } if r.examined_boot != boot => {
+                        ExamKind::Initial
+                    }
                     ExamOutcome::Unexaminable { .. } => return None,
                 },
                 (TrialState::Promoted, Some(r)) => match (&r.restart, r.deciding_verdict()) {
-                    (RestartEvidence::Due { examined_boot }, _) if *examined_boot != boot => ExamKind::Retention,
+                    (RestartEvidence::Due { examined_boot }, _) if *examined_boot != boot => {
+                        ExamKind::Retention
+                    }
                     (RestartEvidence::Sat { .. }, Some(v)) if !v.admit => ExamKind::Settle,
                     _ => return None,
                 },
                 // A gene promoted before the examiner existed, or decided and done.
-                (TrialState::Promoted, None) | (TrialState::Retired | TrialState::Expired, _) => return None,
+                (TrialState::Promoted, None) | (TrialState::Retired | TrialState::Expired, _) => {
+                    return None
+                }
             };
             Some(ExamDue { trial: t.id, kind })
         })

@@ -36,14 +36,20 @@ pub(crate) fn extract_reasoning(
     // written inline is a quote, in her thinking or in an answer, and closes nothing (Cormac
     // on #4493: an answer that says "a bare `</think>`" must keep its head).
     let (content, carried) = match last_standalone(content, CLOSE) {
-        Some(close) if !content[..close].contains(OPEN) => {
-            (&content[close + CLOSE.len()..], Some(content[..close].trim()))
-        }
+        Some(close) if !content[..close].contains(OPEN) => (
+            &content[close + CLOSE.len()..],
+            Some(content[..close].trim()),
+        ),
         _ => (content, None),
     };
     // Joined where the parser cut it: at the close tag she quoted (or the prompt's open).
     let joined = |before: Option<&str>| -> Option<String> {
-        let parts: Vec<&str> = [before, carried].into_iter().flatten().map(str::trim).filter(|p| !p.is_empty()).collect();
+        let parts: Vec<&str> = [before, carried]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .collect();
         (!parts.is_empty()).then(|| parts.join(&format!("\n{CLOSE}\n")))
     };
 

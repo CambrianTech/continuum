@@ -71,7 +71,13 @@ pub struct Candidate<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Route {
     /// Compared by distance: its similarity, the edges it was held to, its depth `a`.
-    Distance { similarity: f32, floor: f32, leave: f32, weight: f32, inside: bool },
+    Distance {
+        similarity: f32,
+        floor: f32,
+        leave: f32,
+        weight: f32,
+        inside: bool,
+    },
     /// No usable signature in the need's space: applied at its trained scale.
     Unrouted,
     /// Signed, but the turn had no need to compare: kept as it was.
@@ -99,12 +105,22 @@ impl Phenotype {
     /// `P ∖ g`: the same phenotype with gene `path` off and every other gene at its scale in `P`
     /// (the examiner's comparison: `g` at its weight vs at 0, nothing else moved).
     pub fn without(&self, path: &str) -> Phenotype {
-        Phenotype { genes: self.genes.iter().filter(|g| g.path != path).cloned().collect() }
+        Phenotype {
+            genes: self
+                .genes
+                .iter()
+                .filter(|g| g.path != path)
+                .cloned()
+                .collect(),
+        }
     }
 
     /// The scale `path` runs at in this phenotype; 0 when it is not in it.
     pub fn scale_of(&self, path: &str) -> f64 {
-        self.genes.iter().find(|g| g.path == path).map_or(0.0, |g| g.scale)
+        self.genes
+            .iter()
+            .find(|g| g.path == path)
+            .map_or(0.0, |g| g.scale)
     }
 }
 
@@ -121,7 +137,9 @@ pub struct Selection {
 /// PURE: the floor (enter edge) and leave edge of a signed gene in the perception's space, or
 /// `None` when it cannot be routed (no region and no measured null).
 fn edges(signature: &GeneSignature, need: &Need<'_>) -> Option<(f32, f32)> {
-    let null_edge = need.unrelated_null.map(|(mean, std)| mean + NULL_SIGMAS * std);
+    let null_edge = need
+        .unrelated_null
+        .map(|(mean, std)| mean + NULL_SIGMAS * std);
     let floor = match (signature.region, null_edge) {
         (Some(region), Some(null)) => region.max(null),
         (Some(region), None) => region,
@@ -147,9 +165,11 @@ impl Held {
     /// holds nothing, so her scales are computed fresh: there is no context of hers to keep.
     pub fn of(persona: Uuid) -> Self {
         match crate::inference::applied_basis::of(persona) {
-            crate::inference::applied_basis::Applied::Observed(basis) => {
-                basis.genes.into_iter().map(|gene| (gene.path, f64::from(gene.scale))).collect()
-            }
+            crate::inference::applied_basis::Applied::Observed(basis) => basis
+                .genes
+                .into_iter()
+                .map(|gene| (gene.path, f64::from(gene.scale)))
+                .collect(),
             crate::inference::applied_basis::Applied::Unobserved => Self::default(),
         }
     }
@@ -164,24 +184,41 @@ pub fn select(
     capacity: usize,
     held: &Held,
 ) -> Selection {
-    let was: BTreeMap<&Path, f64> = held.0.iter().filter(|(_, scale)| **scale != 0.0).map(|(path, scale)| (path.as_path(), *scale)).collect();
-    let routes: Vec<Route> = candidates.iter().map(|c| route(c, need, was.contains_key(Path::new(&c.gene.path)))).collect();
+    let was: BTreeMap<&Path, f64> = held
+        .0
+        .iter()
+        .filter(|(_, scale)| **scale != 0.0)
+        .map(|(path, scale)| (path.as_path(), *scale))
+        .collect();
+    let routes: Vec<Route> = candidates
+        .iter()
+        .map(|c| route(c, need, was.contains_key(Path::new(&c.gene.path))))
+        .collect();
 
     // The routed genes in the set: inside (or held by hysteresis), heaviest `capacity` of them.
     let mut kept: Vec<(usize, f32)> = routes
         .iter()
         .enumerate()
         .filter_map(|(i, r)| match *r {
-            Route::Distance { weight, inside: true, .. } => Some((i, weight)),
+            Route::Distance {
+                weight,
+                inside: true,
+                ..
+            } => Some((i, weight)),
             _ => None,
         })
         .collect();
-    kept.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| candidates[a.0].gene.path.cmp(&candidates[b.0].gene.path)));
+    kept.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| candidates[a.0].gene.path.cmp(&candidates[b.0].gene.path))
+    });
     kept.truncate(capacity);
     let routed_was = routes
         .iter()
         .zip(candidates)
-        .filter(|(r, c)| matches!(r, Route::Distance { .. }) && was.contains_key(Path::new(&c.gene.path)))
+        .filter(|(r, c)| {
+            matches!(r, Route::Distance { .. }) && was.contains_key(Path::new(&c.gene.path))
+        })
         .count();
     let kept_scales: Option<Vec<f64>> = kept
         .iter()
@@ -208,21 +245,42 @@ pub fn select(
         }
     }
 
-    let mut on: Vec<usize> = (0..candidates.len()).filter(|&i| scales[i] != 0.0).collect();
-    on.sort_by(|&a, &b| scales[b].total_cmp(&scales[a]).then_with(|| candidates[a].gene.path.cmp(&candidates[b].gene.path)));
+    let mut on: Vec<usize> = (0..candidates.len())
+        .filter(|&i| scales[i] != 0.0)
+        .collect();
+    on.sort_by(|&a, &b| {
+        scales[b]
+            .total_cmp(&scales[a])
+            .then_with(|| candidates[a].gene.path.cmp(&candidates[b].gene.path))
+    });
     let genes: Vec<ActiveAdapterRequest> = on
         .into_iter()
-        .map(|i| ActiveAdapterRequest { scale: scales[i], ..candidates[i].gene.clone() })
+        .map(|i| ActiveAdapterRequest {
+            scale: scales[i],
+            ..candidates[i].gene.clone()
+        })
         .collect();
-    let now: BTreeMap<&Path, f64> = genes.iter().map(|g| (Path::new(&g.path), g.scale)).collect();
+    let now: BTreeMap<&Path, f64> = genes
+        .iter()
+        .map(|g| (Path::new(&g.path), g.scale))
+        .collect();
     let changed = now != was;
     let considered = candidates
         .iter()
         .zip(routes)
         .zip(scales)
-        .map(|((c, route), scale)| Considered { name: c.gene.name.clone(), path: c.gene.path.clone(), route, scale })
+        .map(|((c, route), scale)| Considered {
+            name: c.gene.name.clone(),
+            path: c.gene.path.clone(),
+            route,
+            scale,
+        })
         .collect();
-    Selection { changed, phenotype: Phenotype { genes }, considered }
+    Selection {
+        changed,
+        phenotype: Phenotype { genes },
+        considered,
+    }
 }
 
 /// PURE: how one candidate is routed this turn (`was_on`: it ran last turn).
@@ -233,14 +291,21 @@ fn route(candidate: &Candidate<'_>, need: Option<&Need<'_>>, was_on: bool) -> Ro
     let Some(need) = need else {
         return Route::Kept;
     };
-    let (Some(similarity), Some((floor, leave))) =
-        (signature.similarity_in(need.embedder_id, need.vector), edges(signature, need))
-    else {
+    let (Some(similarity), Some((floor, leave))) = (
+        signature.similarity_in(need.embedder_id, need.vector),
+        edges(signature, need),
+    ) else {
         return Route::Unrouted;
     };
     let weight = ((similarity - floor) / (1.0 - floor)).clamp(ON_THE_EDGE, AT_THE_CENTER);
     let inside = weight > 0.0 || (was_on && similarity >= leave);
-    Route::Distance { similarity, floor, leave, weight, inside }
+    Route::Distance {
+        similarity,
+        floor,
+        leave,
+        weight,
+        inside,
+    }
 }
 
 /// Her phenotype for the next turn, composed from `perception` (what her mind is on: the turn's
@@ -266,14 +331,25 @@ pub async fn compose(persona: Uuid, perception: &str) -> Option<Composed> {
     let now_ms = continuum_base::time::EpochMs::now().millis();
     let all = crate::genome::gene_trial::her_genes(&trials, persona, &base);
     let blocks = held_phenotype(persona, all.iter().map(|(gene, _)| gene));
-    let pending = all.iter().filter(|(_, standing)| *standing == Standing::Pending).count();
-    let genes: Vec<ActiveAdapterRequest> =
-        all.into_iter().filter(|(_, standing)| standing.may_run()).map(|(gene, _)| gene).collect();
+    let pending = all
+        .iter()
+        .filter(|(_, standing)| *standing == Standing::Pending)
+        .count();
+    let genes: Vec<ActiveAdapterRequest> = all
+        .into_iter()
+        .filter(|(_, standing)| standing.may_run())
+        .map(|(gene, _)| gene)
+        .collect();
     if genes.is_empty() {
         residency.record_turn(persona, &Phenotype::default(), now_ms);
-        return Some(Composed { proposed: Phenotype::default(), held: blocks });
+        return Some(Composed {
+            proposed: Phenotype::default(),
+            held: blocks,
+        });
     }
-    let signatures = match crate::genome::signature::signature_store_path().and_then(|p| SignatureStore::load_at(&p)) {
+    let signatures = match crate::genome::signature::signature_store_path()
+        .and_then(|p| SignatureStore::load_at(&p))
+    {
         Ok(store) => store,
         Err(error) => {
             continuum_base::probe!(
@@ -292,12 +368,17 @@ pub async fn compose(persona: Uuid, perception: &str) -> Option<Composed> {
             Candidate { gene, signature }
         })
         .collect();
-    let embedded = if candidates.iter().any(|c| c.signature.is_some()) && !perception.trim().is_empty() {
-        let embedder = crate::ai::embedding::resolve_recall_embedder_local().await;
-        Some((embedder.id().to_string(), embedder.embed(perception).await, embedder.unrelated_null()))
-    } else {
-        None
-    };
+    let embedded =
+        if candidates.iter().any(|c| c.signature.is_some()) && !perception.trim().is_empty() {
+            let embedder = crate::ai::embedding::resolve_recall_embedder_local().await;
+            Some((
+                embedder.id().to_string(),
+                embedder.embed(perception).await,
+                embedder.unrelated_null(),
+            ))
+        } else {
+            None
+        };
     let need = embedded.as_ref().map(|(id, vector, null)| Need {
         embedder_id: id,
         vector,
@@ -311,7 +392,10 @@ pub async fn compose(persona: Uuid, perception: &str) -> Option<Composed> {
     probe_selection(persona, &selection, pending);
     residency.record_turn(persona, &selection.phenotype, now_ms);
     residency.schedule_reconcile();
-    Some(Composed { proposed: selection.phenotype, held: blocks })
+    Some(Composed {
+        proposed: selection.phenotype,
+        held: blocks,
+    })
 }
 
 /// One turn's composition: the phenotype the composer chose, and what her blocks hold.
@@ -325,8 +409,13 @@ pub struct Composed {
 
 /// What `persona`'s blocks hold, as requests rebuilt from her gene `pool` at the scales the engine
 /// applied (see [`Composed::held`]).
-fn held_phenotype<'a>(persona: Uuid, pool: impl Iterator<Item = &'a ActiveAdapterRequest> + Clone) -> Option<Phenotype> {
-    let crate::inference::applied_basis::Applied::Observed(basis) = crate::inference::applied_basis::of(persona) else {
+fn held_phenotype<'a>(
+    persona: Uuid,
+    pool: impl Iterator<Item = &'a ActiveAdapterRequest> + Clone,
+) -> Option<Phenotype> {
+    let crate::inference::applied_basis::Applied::Observed(basis) =
+        crate::inference::applied_basis::of(persona)
+    else {
         return None;
     };
     let genes = basis.genes.into_iter().map(|held| {
@@ -337,7 +426,9 @@ fn held_phenotype<'a>(persona: Uuid, pool: impl Iterator<Item = &'a ActiveAdapte
         }
         gene.map(|gene| ActiveAdapterRequest { scale: f64::from(held.scale), ..gene.clone() })
     });
-    genes.collect::<Option<Vec<_>>>().map(|genes| Phenotype { genes })
+    genes
+        .collect::<Option<Vec<_>>>()
+        .map(|genes| Phenotype { genes })
 }
 
 /// `genome.select`: every gene considered, its similarity, floor, leave edge, depth and the

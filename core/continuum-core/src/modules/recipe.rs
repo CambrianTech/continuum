@@ -12,8 +12,8 @@
 
 use crate::recipe::run_record::RecipeRuns;
 use crate::runtime::command_executor::CommandExecutor;
-use crate::runtime::{ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
 use crate::runtime::CommandResult;
+use crate::runtime::{ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
 use crate::sdk_codegen::DynCommand;
 use async_trait::async_trait;
 use std::any::Any;
@@ -53,12 +53,21 @@ impl ServiceModule for RecipeService {
         Ok(())
     }
 
-    async fn handle_command(&self, command: &str, _params: serde_json::Value) -> Result<CommandResult, String> {
-        Err(format!("recipe: `{command}` is not a recipe verb (they register as typed commands)"))
+    async fn handle_command(
+        &self,
+        command: &str,
+        _params: serde_json::Value,
+    ) -> Result<CommandResult, String> {
+        Err(format!(
+            "recipe: `{command}` is not a recipe verb (they register as typed commands)"
+        ))
     }
 
     fn commands(&self) -> Vec<Arc<dyn DynCommand>> {
-        crate::commands::recipe_run::command_objects(self.0.executor_slot.clone(), self.0.runs.clone())
+        crate::commands::recipe_run::command_objects(
+            self.0.executor_slot.clone(),
+            self.0.runs.clone(),
+        )
     }
 
     fn install_executor(&self, executor: Arc<CommandExecutor>) {

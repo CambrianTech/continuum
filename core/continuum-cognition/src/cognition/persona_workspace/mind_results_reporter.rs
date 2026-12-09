@@ -88,11 +88,13 @@ pub(crate) fn prove(
     candidate: &ShedCandidate,
 ) -> Option<Result<(), LastCopy>> {
     let body = memory.resident_body(candidate.id, &candidate.handle)?;
-    Some(match result_store::reproduces(persona, &candidate.handle, &body) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(LastCopy::Mismatch),
-        Err(error) => Err(LastCopy::Unreadable(error)),
-    })
+    Some(
+        match result_store::reproduces(persona, &candidate.handle, &body) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(LastCopy::Mismatch),
+            Err(error) => Err(LastCopy::Unreadable(error)),
+        },
+    )
 }
 
 /// The saved copies proven to reproduce their resident bodies, per `(persona, handle)`. Pruned

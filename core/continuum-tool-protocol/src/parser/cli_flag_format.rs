@@ -211,7 +211,10 @@ pub(super) fn unclosed_triple_quote(s: &str) -> bool {
 
 /// Parse the CLI-flag argument grammar for [`CliFlagFormat`]. `None` = this is
 /// words, not a call (unparseable remainder, or a template-marker value).
-pub(super) fn cli_flag_args(s: &str, tool: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+pub(super) fn cli_flag_args(
+    s: &str,
+    tool: &str,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
     let mut map = serde_json::Map::new();
     let mut rest = s.trim();
     // ONE bare quoted positional → the tool's live-observed default key.

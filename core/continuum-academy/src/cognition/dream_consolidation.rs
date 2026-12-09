@@ -37,7 +37,10 @@ use crate::ai::adapter::AIProviderAdapter;
 use crate::ai::types::{ChatMessage, TextGenerationRequest};
 use crate::cognition::admission_state::AdmissionState;
 use crate::cognition::engram::{AdmissionDecision, Engram, EngramKind, EngramOrigin, TrustState};
-use crate::runtime::brain_region::{BrainRegion, CadenceHint, ComputeClass, MemoryClass, Orientation, PressureProfile, PressureSignalKind, RegionContext, RegionId, TickOutcome};
+use crate::runtime::brain_region::{
+    BrainRegion, CadenceHint, ComputeClass, MemoryClass, Orientation, PressureProfile,
+    PressureSignalKind, RegionContext, RegionId, TickOutcome,
+};
 
 mod consolidate;
 mod distiller;
@@ -47,11 +50,11 @@ mod region;
 mod review_boundary_ledger;
 
 pub use distiller::*;
-pub use region::*;
-pub use review_boundary_ledger::*;
-use passes::*;
 use lesson::DistilledLesson;
 pub use lesson::UnreadableLesson;
+use passes::*;
+pub use region::*;
+pub use review_boundary_ledger::*;
 
 #[async_trait]
 impl BrainRegion for DreamConsolidationRegion {

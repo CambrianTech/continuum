@@ -27,7 +27,10 @@ pub trait Identified {
 
 impl<B, T, G, L, D> Identified for PersonaUnit<B, T, G, L, D> {
     fn mind(&self) -> MindId {
-        MindId { persona: self.id(), epoch: PersonaUnit::epoch(self) }
+        MindId {
+            persona: self.id(),
+            epoch: PersonaUnit::epoch(self),
+        }
     }
 }
 
@@ -101,12 +104,19 @@ pub struct Roles<U, F> {
 
 impl<U, F> Default for Roles<U, F> {
     fn default() -> Self {
-        Self { active: None, next: None, retiring: None }
+        Self {
+            active: None,
+            next: None,
+            retiring: None,
+        }
     }
 }
 
 fn expects<U: Identified>(unit: &U, direction: Direction) -> FenceTag {
-    FenceTag { mind: unit.mind(), direction }
+    FenceTag {
+        mind: unit.mind(),
+        direction,
+    }
 }
 
 impl<U: Identified, F: Fence> Roles<U, F> {
@@ -117,7 +127,8 @@ impl<U: Identified, F: Fence> Roles<U, F> {
 
     /// All units this Core owns, including those in flight.
     pub fn units(&self) -> impl Iterator<Item = &U> {
-        self.active.iter()
+        self.active
+            .iter()
             .chain(self.next.iter().map(|next| &next.unit))
             .chain(self.retiring.iter().map(Retiring::unit))
     }
@@ -183,7 +194,10 @@ impl<U: Identified, F: Fence> Roles<U, F> {
             None
         };
         match reason {
-            Some(reason) => Err(Refused { reason, returned: (unit, fence) }),
+            Some(reason) => Err(Refused {
+                reason,
+                returned: (unit, fence),
+            }),
             None => {
                 self.next = Some(InFlight { unit, fence });
                 Ok(())
@@ -202,7 +216,9 @@ impl<U: Identified, F: Fence> Roles<U, F> {
         match self.next.as_ref() {
             None => return Err(HandoffRefusal::NothingStaged),
             Some(next) if !next.fence.complete() => {
-                return Err(HandoffRefusal::NotReady { staged: next.unit.persona() })
+                return Err(HandoffRefusal::NotReady {
+                    staged: next.unit.persona(),
+                })
             }
             Some(_) => {}
         }
@@ -232,14 +248,21 @@ impl<U: Identified, F: Fence> Roles<U, F> {
     pub fn begin_retire(&mut self, fence: F) -> Result<(), Refused<RetireRefusal, F>> {
         let check = match self.retiring.as_ref() {
             None => Err(RetireRefusal::NothingRetiring),
-            Some(Retiring::Moving(moving)) => Err(RetireRefusal::AlreadyMoving { retiring: moving.unit.persona() }),
-            Some(Retiring::AwaitingCopyOut(unit)) if fence.tag() != expects(unit, Direction::Out) => {
+            Some(Retiring::Moving(moving)) => Err(RetireRefusal::AlreadyMoving {
+                retiring: moving.unit.persona(),
+            }),
+            Some(Retiring::AwaitingCopyOut(unit))
+                if fence.tag() != expects(unit, Direction::Out) =>
+            {
                 Err(RetireRefusal::WrongFence { got: fence.tag() })
             }
             Some(Retiring::AwaitingCopyOut(_)) => Ok(()),
         };
         if let Err(reason) = check {
-            return Err(Refused { reason, returned: fence });
+            return Err(Refused {
+                reason,
+                returned: fence,
+            });
         }
         match self.retiring.take() {
             Some(Retiring::AwaitingCopyOut(unit)) => {
@@ -248,7 +271,10 @@ impl<U: Identified, F: Fence> Roles<U, F> {
             }
             other => {
                 self.retiring = other;
-                Err(Refused { reason: RetireRefusal::NothingRetiring, returned: fence })
+                Err(Refused {
+                    reason: RetireRefusal::NothingRetiring,
+                    returned: fence,
+                })
             }
         }
     }
@@ -257,9 +283,15 @@ impl<U: Identified, F: Fence> Roles<U, F> {
     pub fn release_retired(&mut self) -> Result<U, RetireRefusal> {
         match self.retiring.as_ref() {
             None => return Err(RetireRefusal::NothingRetiring),
-            Some(Retiring::AwaitingCopyOut(unit)) => return Err(RetireRefusal::NotBegun { retiring: unit.persona() }),
+            Some(Retiring::AwaitingCopyOut(unit)) => {
+                return Err(RetireRefusal::NotBegun {
+                    retiring: unit.persona(),
+                })
+            }
             Some(Retiring::Moving(moving)) if !moving.fence.complete() => {
-                return Err(RetireRefusal::NotLanded { retiring: moving.unit.persona() })
+                return Err(RetireRefusal::NotLanded {
+                    retiring: moving.unit.persona(),
+                })
             }
             Some(Retiring::Moving(_)) => {}
         }

@@ -33,8 +33,18 @@ impl Room {
 static ROOM: OnceLock<parking_lot::Mutex<Room>> = OnceLock::new();
 
 /// Hand the room the node writer's window, sized at `base`; once, by the writer's start.
-pub(crate) fn install(window: Arc<dyn Resize>, base: NonZeroUsize, writer: std::sync::Weak<()>) -> bool {
-    ROOM.set(parking_lot::Mutex::new(Room { window, writer, base, reserved: 0 })).is_ok()
+pub(crate) fn install(
+    window: Arc<dyn Resize>,
+    base: NonZeroUsize,
+    writer: std::sync::Weak<()>,
+) -> bool {
+    ROOM.set(parking_lot::Mutex::new(Room {
+        window,
+        writer,
+        base,
+        reserved: 0,
+    }))
+    .is_ok()
 }
 
 /// Why a call got no room.
@@ -64,7 +74,9 @@ enum Held {
 impl Slot {
     /// A slot for a record appended inline by its caller: nothing is queued, so nothing is held.
     pub(crate) fn inline() -> Self {
-        Self { held: Held::Nothing }
+        Self {
+            held: Held::Nothing,
+        }
     }
 
     /// The record went to the writer, which frees this place once it has written it.

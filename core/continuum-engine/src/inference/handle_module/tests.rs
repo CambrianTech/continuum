@@ -55,10 +55,10 @@ fn module_with_heuristic() -> InferenceHandleModule {
 /// to exercise the shared-registry fallback in `open`. `module_with_
 /// coordinator` layers a local heuristic registration on top.
 fn bare_coordinator_module() -> InferenceHandleModule {
-    use crate::resources::throughput_class::{ResourceClass, TargetSilicon};
-    use crate::inference::planning::adaptive_throughput::ThroughputLaneBudget;
     use crate::inference::coordinator::{CoordinatorConfig, InferenceCoordinator};
     use crate::inference::footprint_registry::FootprintRegistry;
+    use crate::inference::planning::adaptive_throughput::ThroughputLaneBudget;
+    use crate::resources::throughput_class::{ResourceClass, TargetSilicon};
     let footprint = Arc::new(FootprintRegistry::new());
     let store = Arc::new(InferenceHandleStore::new());
     let config = CoordinatorConfig {
@@ -306,7 +306,10 @@ async fn generate_without_envelope_handle_returns_loud_error() {
     .unwrap();
     let result = m.handle_command(COMMAND_GENERATE, envelope).await;
     assert!(result.is_err());
-    assert!(result.unwrap_err().contains("`handle` is required"), "the refusal names the envelope field it needs");
+    assert!(
+        result.unwrap_err().contains("`handle` is required"),
+        "the refusal names the envelope field it needs"
+    );
 }
 
 // ── coordinator-wired path ─────────────────────────────────────

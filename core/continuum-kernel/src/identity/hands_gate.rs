@@ -51,7 +51,8 @@ impl Lingering {
 
 type GateCell = std::sync::Arc<(std::sync::Mutex<Gate>, tokio::sync::Notify)>;
 
-static GATES: std::sync::LazyLock<dashmap::DashMap<HandsContext, GateCell>> = std::sync::LazyLock::new(dashmap::DashMap::new);
+static GATES: std::sync::LazyLock<dashmap::DashMap<HandsContext, GateCell>> =
+    std::sync::LazyLock::new(dashmap::DashMap::new);
 
 /// One admitted command's or turn's hold on a set of hands. Dropping it lets a release finish.
 pub struct HandsLease {
@@ -63,20 +64,30 @@ impl Drop for HandsLease {
     fn drop(&mut self) {
         let (gate, ended) = &*self.cell;
         let mut g = gate.lock().unwrap_or_else(|e| e.into_inner()); // unwrap_or_else: a poisoned gate still counts down
-        let count = if self.process_custody { &mut g.processes_in_flight } else { &mut g.in_flight };
+        let count = if self.process_custody {
+            &mut g.processes_in_flight
+        } else {
+            &mut g.in_flight
+        };
         *count = count.saturating_sub(1);
         ended.notify_waiters();
         let scoped = g.scoped;
         drop(g);
-        if let Some(context) = scoped { retire_scoped(context); }
+        if let Some(context) = scoped {
+            retire_scoped(context);
+        }
     }
 }
 
 fn retire_scoped(context: HandsContext) {
     GATES.remove_if(&context, |_, cell| {
         let gate = cell.0.lock().unwrap_or_else(|error| error.into_inner());
-        gate.scoped == Some(context) && gate.closing && gate.in_flight == 0 && gate.processes_in_flight == 0
-            && gate.lingering.is_empty() && gate.kept.is_empty()
+        gate.scoped == Some(context)
+            && gate.closing
+            && gate.in_flight == 0
+            && gate.processes_in_flight == 0
+            && gate.lingering.is_empty()
+            && gate.kept.is_empty()
     });
 }
 
@@ -85,8 +96,15 @@ impl HandsLease {
     /// admitted. It must not keep the foreground gate open: release waits that
     /// gate before asking the shell owner to kill, then drains this custody.
     pub fn process_custody(&self) -> Self {
-        self.cell.0.lock().unwrap_or_else(|error| error.into_inner()).processes_in_flight += 1;
-        Self { cell: self.cell.clone(), process_custody: true }
+        self.cell
+            .0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .processes_in_flight += 1;
+        Self {
+            cell: self.cell.clone(),
+            process_custody: true,
+        }
     }
     /// Record what ending a process this admitted work owned left unconfirmed, BEFORE the lease
     /// drops: the release that waits the lease out then finds it. A surviving descendant is
@@ -127,7 +145,10 @@ pub fn admit(context: HandsContext) -> Result<HandsLease, String> {
         }
         g.in_flight += 1;
     }
-    Ok(HandsLease { cell, process_custody: false })
+    Ok(HandsLease {
+        cell,
+        process_custody: false,
+    })
 }
 
 tokio::task_local! {
@@ -138,7 +159,10 @@ tokio::task_local! {
 }
 
 /// Run `work` (one dispatched command) holding `admission` as the task's current one.
-pub async fn admitted<F: std::future::Future>(admission: Option<std::sync::Arc<HandsLease>>, work: F) -> F::Output {
+pub async fn admitted<F: std::future::Future>(
+    admission: Option<std::sync::Arc<HandsLease>>,
+    work: F,
+) -> F::Output {
     ADMITTED.scope(admission, work).await
 }
 
@@ -169,7 +193,12 @@ pub async fn scoped_admitted<F: std::future::Future>(work: F) -> Result<F::Outpu
     }
     let scope = Scope(HandsContext::fresh());
     let admission = std::sync::Arc::new(admit(scope.0)?);
-    admission.cell.0.lock().unwrap_or_else(|error| error.into_inner()).scoped = Some(scope.0);
+    admission
+        .cell
+        .0
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .scoped = Some(scope.0);
     let output = admitted(Some(admission), work).await;
     let lingering = close(scope.0).await;
     if !lingering.is_empty() {
@@ -216,7 +245,10 @@ async fn drain(context: HandsContext, processes: bool) -> Lingering {
 /// After a release re-checked `context`'s lingering processes: keep only the ones still
 /// present, so a retried release re-checks exactly those. Unknown trees stay as they are. When
 /// nothing lingers any more, what callers held for that work is released.
-pub fn retain_processes(context: HandsContext, still: Vec<crate::system_resources::process_tree::ProcessIdentity>) {
+pub fn retain_processes(
+    context: HandsContext,
+    still: Vec<crate::system_resources::process_tree::ProcessIdentity>,
+) {
     if let Some(cell) = GATES.get(&context) {
         let mut g = cell.0.lock().unwrap_or_else(|e| e.into_inner()); // unwrap_or_else: a poisoned gate still records
         g.lingering.processes = still;
@@ -241,15 +273,28 @@ mod tests {
         let command = admit(context).unwrap();
         let process = command.process_custody();
         let mut closing = Box::pin(close(context));
-        assert!(futures::poll!(&mut closing).is_pending(), "launching command still owns admission");
+        assert!(
+            futures::poll!(&mut closing).is_pending(),
+            "launching command still owns admission"
+        );
         drop(command);
-        assert!(closing.await.is_empty(), "release can now reach its shell kill authority");
+        assert!(
+            closing.await.is_empty(),
+            "release can now reach its shell kill authority"
+        );
         assert!(admit(context).is_err(), "release has sealed new commands");
         let mut draining = Box::pin(drain_processes(context));
-        assert!(futures::poll!(&mut draining).is_pending(), "world must survive process/output lifetime");
+        assert!(
+            futures::poll!(&mut draining).is_pending(),
+            "world must survive process/output lifetime"
+        );
         process.keep_unknown("cancelled output lifetime".into());
         drop(process);
-        assert_eq!(draining.await.unknown, vec!["cancelled output lifetime"], "uncertainty is read after process drain");
+        assert_eq!(
+            draining.await.unknown,
+            vec!["cancelled output lifetime"],
+            "uncertainty is read after process drain"
+        );
     }
 
     // 5058: an operator scope must preserve resources with an unresolved child,
@@ -260,28 +305,55 @@ mod tests {
         let weak = std::sync::Arc::downgrade(&witness);
         let context = scoped_admitted(async move {
             let lease = current().expect("operator admission");
-            let context = GATES.iter().find(|entry| std::sync::Arc::ptr_eq(entry.value(), &lease.cell)).map(|entry| *entry.key()).unwrap();
+            let context = GATES
+                .iter()
+                .find(|entry| std::sync::Arc::ptr_eq(entry.value(), &lease.cell))
+                .map(|entry| *entry.key())
+                .unwrap();
             lease.keep_unconfirmed(&crate::system_resources::process_tree::TreeEnd {
-                reaped: Ok(()), survivors: vec![crate::system_resources::process_tree::ProcessIdentity { pid: 4242, start_time: 7 }], unwalked: None,
+                reaped: Ok(()),
+                survivors: vec![crate::system_resources::process_tree::ProcessIdentity {
+                    pid: 4242,
+                    start_time: 7,
+                }],
+                unwalked: None,
             });
             lease.keep_held(&[witness]);
             context
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert!(admit(context).is_err());
-        assert!(weak.upgrade().is_some(), "scope completion is not confirmed process completion");
+        assert!(
+            weak.upgrade().is_some(),
+            "scope completion is not confirmed process completion"
+        );
         retain_processes(context, Vec::new());
-        assert!(weak.upgrade().is_none(), "existing release authority drops custody after confirmation");
-        assert!(!GATES.contains_key(&context), "private scope needs no stale-binding tombstone");
+        assert!(
+            weak.upgrade().is_none(),
+            "existing release authority drops custody after confirmation"
+        );
+        assert!(
+            !GATES.contains_key(&context),
+            "private scope needs no stale-binding tombstone"
+        );
         let captured = std::sync::Mutex::new(None);
         let mut cancelled = Box::pin(scoped_admitted(async {
             let lease = current().unwrap();
-            let context = GATES.iter().find(|entry| std::sync::Arc::ptr_eq(entry.value(), &lease.cell)).map(|entry| *entry.key()).unwrap();
+            let context = GATES
+                .iter()
+                .find(|entry| std::sync::Arc::ptr_eq(entry.value(), &lease.cell))
+                .map(|entry| *entry.key())
+                .unwrap();
             *captured.lock().unwrap() = Some(context);
             std::future::pending::<()>().await;
         }));
         assert!(futures::poll!(&mut cancelled).is_pending());
         drop(cancelled);
-        assert!(!GATES.contains_key(&captured.lock().unwrap().unwrap()), "cancellation before child spawn retires the private admission");
+        assert!(
+            !GATES.contains_key(&captured.lock().unwrap().unwrap()),
+            "cancellation before child spawn retires the private admission"
+        );
     }
 
     // what this catches (Codex root on #5026 at f014371be and 9986ab232): an owned process's
@@ -291,12 +363,51 @@ mod tests {
     #[tokio::test]
     async fn what_an_owned_process_left_unconfirmed_reaches_the_release() {
         use crate::system_resources::process_tree::{ProcessIdentity, TreeEnd};
-        let descendant = ProcessIdentity { pid: 4242, start_time: 7 };
+        let descendant = ProcessIdentity {
+            pid: 4242,
+            start_time: 7,
+        };
         let cases = [
-            ("an unproven reap alone", TreeEnd { reaped: Err("could not confirm the process exited".into()), survivors: Vec::new(), unwalked: None }, 0, 1),
-            ("an unwalked tree alone", TreeEnd { reaped: Ok(()), survivors: Vec::new(), unwalked: Some("its descendants could not be walked".into()) }, 0, 1),
-            ("a surviving descendant alone", TreeEnd { reaped: Ok(()), survivors: vec![descendant], unwalked: None }, 1, 0),
-            ("a confirmed end", TreeEnd { reaped: Ok(()), survivors: Vec::new(), unwalked: None }, 0, 0),
+            (
+                "an unproven reap alone",
+                TreeEnd {
+                    reaped: Err("could not confirm the process exited".into()),
+                    survivors: Vec::new(),
+                    unwalked: None,
+                },
+                0,
+                1,
+            ),
+            (
+                "an unwalked tree alone",
+                TreeEnd {
+                    reaped: Ok(()),
+                    survivors: Vec::new(),
+                    unwalked: Some("its descendants could not be walked".into()),
+                },
+                0,
+                1,
+            ),
+            (
+                "a surviving descendant alone",
+                TreeEnd {
+                    reaped: Ok(()),
+                    survivors: vec![descendant],
+                    unwalked: None,
+                },
+                1,
+                0,
+            ),
+            (
+                "a confirmed end",
+                TreeEnd {
+                    reaped: Ok(()),
+                    survivors: Vec::new(),
+                    unwalked: None,
+                },
+                0,
+                0,
+            ),
         ];
         for (case, end, processes, unknown) in cases {
             let context = HandsContext::fresh();
@@ -304,7 +415,11 @@ mod tests {
             lease.keep_unconfirmed(&end);
             drop(lease);
             let lingering = close(context).await;
-            assert_eq!((lingering.processes.len(), lingering.unknown.len()), (processes, unknown), "{case}: {lingering:?}");
+            assert_eq!(
+                (lingering.processes.len(), lingering.unknown.len()),
+                (processes, unknown),
+                "{case}: {lingering:?}"
+            );
         }
     }
 
@@ -321,9 +436,18 @@ mod tests {
             tokio::task::yield_now().await; // let the close run up to its wait
         }
         assert!(admit(key).is_err(), "closing hands admit no new turn");
-        assert!(!closing.is_finished(), "the close waits for the admitted turn");
+        assert!(
+            !closing.is_finished(),
+            "the close waits for the admitted turn"
+        );
         drop(admitted);
-        tokio::time::timeout(std::time::Duration::from_secs(5), closing).await.expect("closes once the turn ends").expect("close task");
-        assert!(admit(key).is_err(), "a closed claim's hands stay closed: a stale binding can't re-open them");
+        tokio::time::timeout(std::time::Duration::from_secs(5), closing)
+            .await
+            .expect("closes once the turn ends")
+            .expect("close task");
+        assert!(
+            admit(key).is_err(),
+            "a closed claim's hands stay closed: a stale binding can't re-open them"
+        );
     }
 }

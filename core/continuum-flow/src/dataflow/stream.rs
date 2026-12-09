@@ -34,7 +34,10 @@ pub struct Event<T> {
 
 impl<T> Clone for Event<T> {
     fn clone(&self) -> Self {
-        Self { value: Arc::clone(&self.value), revision: self.revision }
+        Self {
+            value: Arc::clone(&self.value),
+            revision: self.revision,
+        }
     }
 }
 
@@ -77,7 +80,10 @@ impl<T> Window<T> {
             events.pop_front();
         }
         // Each subscriber holds its own handle to the one value.
-        events.push_back(Event { value: Arc::clone(&event.value), revision: event.revision });
+        events.push_back(Event {
+            value: Arc::clone(&event.value),
+            revision: event.revision,
+        });
         drop(events);
         self.appended.notify_one();
     }
@@ -116,14 +122,23 @@ pub struct Subscribe<T> {
 
 impl<T> Clone for Subscribe<T> {
     fn clone(&self) -> Self {
-        Self { subscribers: Arc::clone(&self.subscribers) }
+        Self {
+            subscribers: Arc::clone(&self.subscribers),
+        }
     }
 }
 
 /// An event topic with no subscribers yet.
 pub fn stream<T: Send + Sync + 'static>(topic: TopicName) -> (Emitter<T>, Subscribe<T>) {
     let subscribers: Subscribers<T> = Arc::default();
-    (Emitter { topic, emitted: 0, subscribers: Arc::clone(&subscribers) }, Subscribe { subscribers })
+    (
+        Emitter {
+            topic,
+            emitted: 0,
+            subscribers: Arc::clone(&subscribers),
+        },
+        Subscribe { subscribers },
+    )
 }
 
 impl<T: Send + Sync + 'static> Subscribe<T> {
@@ -166,7 +181,13 @@ impl<T: Send + Sync + 'static> Emitter<T> {
     /// Offer `value` to every subscriber and return its revision. Never waits.
     pub fn emit(&mut self, value: T) -> InputRevision {
         self.emitted += 1;
-        let event = Event { value: Arc::new(value), revision: InputRevision { topic: self.topic, through: self.emitted } };
+        let event = Event {
+            value: Arc::new(value),
+            revision: InputRevision {
+                topic: self.topic,
+                through: self.emitted,
+            },
+        };
         let mut subscribers = self.subscribers.lock();
         subscribers.retain(|window| !window.is(Life::Gone));
         for window in subscribers.iter() {

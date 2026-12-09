@@ -29,7 +29,10 @@ pub use continuum_context::allocation::IrreducibleShortfall;
 impl From<IrreducibleShortfall> for PromptCapacityError {
     /// As a capacity refusal: the window her turn needs against the window she has.
     fn from(short: IrreducibleShortfall) -> Self {
-        Self { required_tokens: short.needed as usize, budget_tokens: short.window as usize }
+        Self {
+            required_tokens: short.needed as usize,
+            budget_tokens: short.window as usize,
+        }
     }
 }
 
@@ -58,16 +61,29 @@ impl From<PromptCapacityError> for CapacityRefusal {
 }
 impl From<IrreducibleShortfall> for CapacityRefusal {
     fn from(short: IrreducibleShortfall) -> Self {
-        Self { output_room: Some(short.clone()), ..Self::from(PromptCapacityError::from(short)) }
+        Self {
+            output_room: Some(short.clone()),
+            ..Self::from(PromptCapacityError::from(short))
+        }
     }
 }
 /// One park and one disposition per refusal, shared across settlement projections.
 /// Readiness checks emit nothing; these receipts describe actual custody transitions.
 impl CapacityRefusal {
-    pub fn note_transition(&self, persona: Option<uuid::Uuid>, room: uuid::Uuid,
-        phase: &'static str, reason: &'static str) -> bool {
+    pub fn note_transition(
+        &self,
+        persona: Option<uuid::Uuid>,
+        room: uuid::Uuid,
+        phase: &'static str,
+        reason: &'static str,
+    ) -> bool {
         let bit = if phase == "parked" { 1 } else { 2 };
-        if self.receipt_state.fetch_or(bit, std::sync::atomic::Ordering::Relaxed) & bit != 0 {
+        if self
+            .receipt_state
+            .fetch_or(bit, std::sync::atomic::Ordering::Relaxed)
+            & bit
+            != 0
+        {
             return false;
         }
         continuum_base::probe!(class = "persona.capacity.transition",
@@ -120,10 +136,16 @@ impl CapacityReadiness {
             .adapter
             .generation_target()
             .unwrap_or_else(|| observed.adapter.clone()); // No forwarding target means the bound adapter itself serves.
-        // A granted or lane-reported window moves on its own; a bound one moves only with the binding.
+                                                          // A granted or lane-reported window moves on its own; a bound one moves only with the binding.
         let dynamic_window = !matches!(
-            crate::capacity::mind_window::mind_window(persona, observed.adapter.as_ref(), observed.context_window),
-            crate::capacity::mind_window::MindWindow::Decided(crate::capacity::mind_window::Decided::Bound(_))
+            crate::capacity::mind_window::mind_window(
+                persona,
+                observed.adapter.as_ref(),
+                observed.context_window
+            ),
+            crate::capacity::mind_window::MindWindow::Decided(
+                crate::capacity::mind_window::Decided::Bound(_)
+            )
         );
         Self {
             persona,
@@ -145,9 +167,10 @@ impl CapacityReadiness {
         self
     }
     fn window_changed(&self, current: u32) -> bool {
-        self.fitted_window.map_or(current > self.window, |available| {
-            current != self.window && current > available
-        })
+        self.fitted_window
+            .map_or(current > self.window, |available| {
+                current != self.window && current > available
+            })
     }
     pub fn changed(&self) -> bool {
         self.change_reason().is_some()
@@ -155,23 +178,32 @@ impl CapacityReadiness {
     pub fn change_reason(&self) -> Option<&'static str> {
         let current = self.handle.load();
         if !std::sync::Arc::ptr_eq(&self.observed.adapter, &current.adapter)
-            || self.observed.requested_model() != current.requested_model() {
+            || self.observed.requested_model() != current.requested_model()
+        {
             return Some("binding");
         }
-        let target = current.adapter.generation_target()
+        let target = current
+            .adapter
+            .generation_target()
             .unwrap_or_else(|| current.adapter.clone()); // Direct adapters serve their own generations.
         if !std::sync::Arc::ptr_eq(&self.target, &target) {
             return Some("placement");
         }
         // Her window as the one determiner decides it now: ungranted is a change (her turn waits),
         // a bound window counts only when this observation was bound too.
-        let now = crate::capacity::mind_window::mind_window(self.persona, current.adapter.as_ref(), current.context_window);
+        let now = crate::capacity::mind_window::mind_window(
+            self.persona,
+            current.adapter.as_ref(),
+            current.context_window,
+        );
         match now {
             crate::capacity::mind_window::MindWindow::Ungranted => true,
-            crate::capacity::mind_window::MindWindow::Decided(crate::capacity::mind_window::Decided::Bound(window)) => {
-                !self.dynamic_window && self.window_changed(window)
+            crate::capacity::mind_window::MindWindow::Decided(
+                crate::capacity::mind_window::Decided::Bound(window),
+            ) => !self.dynamic_window && self.window_changed(window),
+            crate::capacity::mind_window::MindWindow::Decided(decided) => {
+                self.window_changed(decided.tokens())
             }
-            crate::capacity::mind_window::MindWindow::Decided(decided) => self.window_changed(decided.tokens()),
         }
         .then_some("window")
     }
@@ -220,11 +252,17 @@ mod tests {
 
     /// A readiness at the window the one determiner decides for this binding (a test adapter is
     /// never on the shared pool, so it is always decided).
-    fn readiness(handle: &crate::cognition::model_binding::ModelBindingHandle) -> CapacityReadiness {
+    fn readiness(
+        handle: &crate::cognition::model_binding::ModelBindingHandle,
+    ) -> CapacityReadiness {
         let persona = uuid::Uuid::from_u128(1);
         let observed = handle.load_full();
         let crate::capacity::mind_window::MindWindow::Decided(decided) =
-            crate::capacity::mind_window::mind_window(persona, observed.adapter.as_ref(), observed.context_window)
+            crate::capacity::mind_window::mind_window(
+                persona,
+                observed.adapter.as_ref(),
+                observed.context_window,
+            )
         else {
             panic!("a test adapter is never on the shared pool")
         };
@@ -236,7 +274,10 @@ mod tests {
 
     #[test]
     fn capacity_receipts_are_once_per_refusal_across_cloned_projections() {
-        let refusal = CapacityRefusal::from(PromptCapacityError { required_tokens: 40, budget_tokens: 20 });
+        let refusal = CapacityRefusal::from(PromptCapacityError {
+            required_tokens: 40,
+            budget_tokens: 20,
+        });
         let projection = refusal.clone();
         let room = uuid::Uuid::new_v4();
         assert!(refusal.note_transition(None, room, "parked", "capacity"));
@@ -292,11 +333,16 @@ mod tests {
     fn an_unchanged_capacity_wait_parks_and_never_spins() {
         let (sent, received) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("test runtime"); // a test runtime always builds
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("test runtime"); // a test runtime always builds
             runtime.block_on(async {
                 let adapter = Arc::new(crate::ai::HeuristicInferenceAdapter::new());
                 let handle = Arc::new(ModelBindingState::new(ModelBinding {
-                    adapter, model: Some("bound".into()), context_window: 32768,
+                    adapter,
+                    model: Some("bound".into()),
+                    context_window: 32768,
                 }));
                 let unchanged = readiness(&handle);
                 let mut wait = Box::pin(unchanged.wait());
@@ -315,20 +361,31 @@ mod tests {
     async fn refit_waits_for_changed_capacity_above_provider_bound() {
         let adapter = Arc::new(crate::ai::HeuristicInferenceAdapter::new());
         let handle = Arc::new(ModelBindingState::new(ModelBinding {
-            adapter: adapter.clone(), model: Some("bound".into()), context_window: 32768,
+            adapter: adapter.clone(),
+            model: Some("bound".into()),
+            context_window: 32768,
         }));
-        let refused = readiness(&handle)
-            .with_fit_window(16384);
-        assert!(tokio::time::timeout(std::time::Duration::from_secs(1), refused.wait()).await.is_err(),
-            "unchanged stale nominal capacity is not growth");
+        let refused = readiness(&handle).with_fit_window(16384);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), refused.wait())
+                .await
+                .is_err(),
+            "unchanged stale nominal capacity is not growth"
+        );
         handle.store(Arc::new(ModelBinding {
-            adapter, model: Some("bound".into()), context_window: 24576,
+            adapter,
+            model: Some("bound".into()),
+            context_window: 24576,
         }));
-        tokio::time::timeout(std::time::Duration::from_secs(1), refused.wait()).await.unwrap();
-        let refused_again = readiness(&handle)
-            .with_fit_window(16384);
-        assert!(tokio::time::timeout(std::time::Duration::from_secs(1), refused_again.wait()).await.is_err(),
-            "a fresh refusal does not retry the same changed advertisement again");
+        tokio::time::timeout(std::time::Duration::from_secs(1), refused.wait())
+            .await
+            .unwrap();
+        let refused_again = readiness(&handle).with_fit_window(16384);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), refused_again.wait())
+                .await
+                .is_err(),
+            "a fresh refusal does not retry the same changed advertisement again"
+        );
     }
-
 }

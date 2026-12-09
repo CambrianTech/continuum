@@ -4,9 +4,9 @@
 //! the capacity and provisioning tests; gated like every fixture (`test-fixtures`).
 
 use super::system_profile::SystemProfile;
-use crate::system_resources::drives::DriveInfo;
 use super::DeviceCapacity;
 use crate::governor::types::HardwareClass;
+use crate::system_resources::drives::DriveInfo;
 
 /// The operator headroom test fixtures plan under (the shipped default, 0.80).
 pub const FIXTURE_HEADROOM: f64 = 0.80;

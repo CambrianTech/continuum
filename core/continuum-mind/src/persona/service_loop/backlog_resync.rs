@@ -74,7 +74,8 @@ pub(super) async fn resync_to_now(
     let (msg, coalesced) = if admitted_retry {
         (msg, 0)
     } else {
-        let pending_before_drain = crate::cognition::directed_pending::observe(ctx.identity.peer_id.as_uuid());
+        let pending_before_drain =
+            crate::cognition::directed_pending::observe(ctx.identity.peer_id.as_uuid());
         let mut backlog: Vec<IncomingMessage> = vec![msg];
         let mut stream_ended = false;
         loop {
@@ -103,7 +104,8 @@ pub(super) async fn resync_to_now(
             // Staleness by EVENT ID (a lamport is the publisher's clock, not a
             // room order — see `wake_backlog`); the clock rule only for id-less
             // scripted sources.
-            let stale = crate::cognition::conversation::seen_ids::is_stale(&m, &mut *seen_ids, *high_water);
+            let stale =
+                crate::cognition::conversation::seen_ids::is_stale(&m, &mut *seen_ids, *high_water);
             *high_water = m.lamport.max(*high_water);
             if stale || m.peer_id == self_id {
                 outcome.turns_skipped += 1;

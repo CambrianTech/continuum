@@ -21,7 +21,10 @@ use crate::sdk_codegen::{CommandError, ProjectsOutcome, ToolVerdict};
 /// What to do with the merge.
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/code/GitMergeParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GitMergeParams.ts"
+)]
 pub enum GitMergeParams {
     /// Merge `from` (e.g. `origin/canary`) into your branch.
     Start {
@@ -38,7 +41,10 @@ pub enum GitMergeParams {
 /// Where the merge stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "state", rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/code/GitMergeResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GitMergeResult.ts"
+)]
 pub enum GitMergeResult {
     /// Done: the branch now ends at `head`. Push it; no force is needed, nothing was rewritten.
     Merged { head: String },
@@ -76,16 +82,26 @@ crate::action_command! {
 /// When `from` names a configured remote's branch (`origin/canary`), fetch that branch, so the merge
 /// takes what the remote holds now rather than a stale copy of it. Any other ref is local already.
 async fn fetch_remote_branch(root: &Path, from: &str) -> Result<(), CommandError> {
-    let Some((remote, branch)) = from.split_once('/') else { return Ok(()) };
-    let remotes = git_bridge::run_git(root, &["remote"]).await.map_err(CommandError::Internal)?;
+    let Some((remote, branch)) = from.split_once('/') else {
+        return Ok(());
+    };
+    let remotes = git_bridge::run_git(root, &["remote"])
+        .await
+        .map_err(CommandError::Internal)?;
     if remotes.lines().any(|known| known.trim() == remote) {
-        git_bridge::run_git(root, &["fetch", remote, branch]).await.map_err(CommandError::Internal)?;
+        git_bridge::run_git(root, &["fetch", remote, branch])
+            .await
+            .map_err(CommandError::Internal)?;
     }
     Ok(())
 }
 
 /// The merge step `p` asks for in `root`, made by `actor`.
-pub async fn merge(root: &Path, actor: &GitActor, p: &GitMergeParams) -> Result<GitMergeResult, CommandError> {
+pub async fn merge(
+    root: &Path,
+    actor: &GitActor,
+    p: &GitMergeParams,
+) -> Result<GitMergeResult, CommandError> {
     let args: Vec<&str> = match p {
         GitMergeParams::Start { from } => vec!["merge", "--no-edit", from.as_str()],
         GitMergeParams::Continue => vec!["merge", "--continue"],
@@ -96,12 +112,17 @@ pub async fn merge(root: &Path, actor: &GitActor, p: &GitMergeParams) -> Result<
     }
     let before = head(root).await?;
     // No editor in a headless core: the merge commit keeps git's own message.
-    match git_bridge::run_git_input(root, Some(actor), &args, &[("GIT_EDITOR", "true")], None).await {
-        Ok(_) if matches!(p, GitMergeParams::Abort) => Ok(GitMergeResult::Aborted { head: head(root).await? }),
+    match git_bridge::run_git_input(root, Some(actor), &args, &[("GIT_EDITOR", "true")], None).await
+    {
+        Ok(_) if matches!(p, GitMergeParams::Abort) => Ok(GitMergeResult::Aborted {
+            head: head(root).await?,
+        }),
         Ok(_) => {
             let after = head(root).await?;
             Ok(match p {
-                GitMergeParams::Start { .. } if after == before => GitMergeResult::UpToDate { head: after },
+                GitMergeParams::Start { .. } if after == before => {
+                    GitMergeResult::UpToDate { head: after }
+                }
                 _ => GitMergeResult::Merged { head: after },
             })
         }
@@ -120,7 +141,9 @@ mod tests {
     use super::*;
 
     async fn git(root: &Path, args: &[&str]) -> String {
-        git_bridge::run_git_as(root, &tester(), args).await.unwrap_or_else(|e| panic!("git {args:?}: {e}"))
+        git_bridge::run_git_as(root, &tester(), args)
+            .await
+            .unwrap_or_else(|e| panic!("git {args:?}: {e}"))
     }
 
     fn tester() -> GitActor {
@@ -128,7 +151,9 @@ mod tests {
     }
 
     fn start(from: &str) -> GitMergeParams {
-        GitMergeParams::Start { from: NonEmptyText::try_from(from.to_string()).expect("a ref") }
+        GitMergeParams::Start {
+            from: NonEmptyText::try_from(from.to_string()).expect("a ref"),
+        }
     }
 
     /// A base `main`, her branch cut from it with `hers`, then `main` moving on with `upstream`.
@@ -159,16 +184,38 @@ mod tests {
         let root = dir.path();
         let her = tester();
         let mine = git(root, &["rev-parse", "HEAD"]).await;
-        assert_eq!(merge(root, &her, &start("main")).await.expect("stops"), GitMergeResult::Conflicts { files: vec!["f.txt".into()] });
+        assert_eq!(
+            merge(root, &her, &start("main")).await.expect("stops"),
+            GitMergeResult::Conflicts {
+                files: vec!["f.txt".into()]
+            }
+        );
         std::fs::write(root.join("f.txt"), "upstream and hers\n").expect("resolve");
         git(root, &["add", "f.txt"]).await;
-        let GitMergeResult::Merged { head } = merge(root, &her, &GitMergeParams::Continue).await.expect("continues") else { panic!("expected a merge commit") };
+        let GitMergeResult::Merged { head } = merge(root, &her, &GitMergeParams::Continue)
+            .await
+            .expect("continues")
+        else {
+            panic!("expected a merge commit")
+        };
         let parents = git(root, &["log", "-1", "--format=%P", &head]).await;
         let main = git(root, &["rev-parse", "main"]).await;
-        assert_eq!(parents.split_whitespace().collect::<Vec<_>>(), [mine.trim(), main.trim()], "her commit kept, the base merged in");
+        assert_eq!(
+            parents.split_whitespace().collect::<Vec<_>>(),
+            [mine.trim(), main.trim()],
+            "her commit kept, the base merged in"
+        );
         let who = git(root, &["log", "-1", "--format=%cn|%ce"]).await;
-        assert_eq!(who.trim(), format!("{}|{}", her.name(), her.email()), "the merge commit is hers");
-        assert_eq!(merge(root, &her, &start("main")).await.expect("merges"), GitMergeResult::UpToDate { head }, "contains the base already: nothing moves");
+        assert_eq!(
+            who.trim(),
+            format!("{}|{}", her.name(), her.email()),
+            "the merge commit is hers"
+        );
+        assert_eq!(
+            merge(root, &her, &start("main")).await.expect("merges"),
+            GitMergeResult::UpToDate { head },
+            "contains the base already: nothing moves"
+        );
     }
 
     // what this catches: an abort that leaves her mid-merge, or a remote branch merged from a stale
@@ -180,22 +227,48 @@ mod tests {
         let root = dir.path();
         let her = tester();
         let before = git(root, &["rev-parse", "HEAD"]).await;
-        assert!(matches!(merge(root, &her, &start("main")).await.expect("stops"), GitMergeResult::Conflicts { .. }));
-        assert_eq!(merge(root, &her, &GitMergeParams::Abort).await.expect("aborts"), GitMergeResult::Aborted { head: before.trim().to_string() });
+        assert!(matches!(
+            merge(root, &her, &start("main")).await.expect("stops"),
+            GitMergeResult::Conflicts { .. }
+        ));
+        assert_eq!(
+            merge(root, &her, &GitMergeParams::Abort)
+                .await
+                .expect("aborts"),
+            GitMergeResult::Aborted {
+                head: before.trim().to_string()
+            }
+        );
 
         let remote = tempfile::tempdir().expect("remote");
         git(remote.path(), &["init", "-q", "--bare", "-b", "main"]).await;
-        git(root, &["remote", "add", "origin", &remote.path().to_string_lossy()]).await;
+        git(
+            root,
+            &["remote", "add", "origin", &remote.path().to_string_lossy()],
+        )
+        .await;
         git(root, &["push", "-q", "origin", "main"]).await;
         git(root, &["fetch", "-q", "origin"]).await;
         // The remote moves on after her fetch: a teammate's new file on main.
         let teammate = tempfile::tempdir().expect("teammate");
-        git(teammate.path(), &["clone", "-q", &remote.path().to_string_lossy(), "."]).await;
+        git(
+            teammate.path(),
+            &["clone", "-q", &remote.path().to_string_lossy(), "."],
+        )
+        .await;
         std::fs::write(teammate.path().join("g.txt"), "new\n").expect("teammate's file");
         git(teammate.path(), &["add", "g.txt"]).await;
         git(teammate.path(), &["commit", "-q", "-m", "teammate"]).await;
         git(teammate.path(), &["push", "-q", "origin", "main"]).await;
-        assert!(matches!(merge(root, &her, &start("origin/main")).await.expect("stops on f.txt"), GitMergeResult::Conflicts { .. }));
-        assert!(root.join("g.txt").exists(), "the commit pushed after her fetch was merged in");
+        assert!(matches!(
+            merge(root, &her, &start("origin/main"))
+                .await
+                .expect("stops on f.txt"),
+            GitMergeResult::Conflicts { .. }
+        ));
+        assert!(
+            root.join("g.txt").exists(),
+            "the commit pushed after her fetch was merged in"
+        );
     }
 }

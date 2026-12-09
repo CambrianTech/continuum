@@ -60,51 +60,102 @@ fn ratio(part: f64, whole: f64) -> Option<f64> {
 
 /// Prefilled over appended, summed over consecutive answered acts whose prompt grew.
 fn reprefill_per_appended(answered: &[&Act]) -> Option<f64> {
-    let (prefilled, appended) = answered.windows(2).fold((0u64, 0u64), |(prefilled, appended), pair| {
-        match (pair[0].input_tokens, pair[1].input_tokens, pair[1].prefill_tokens) {
-            (Some(before), Some(now), Some(fresh)) if now > before => (prefilled + fresh, appended + (now - before)),
-            _ => (prefilled, appended),
-        }
-    });
+    let (prefilled, appended) =
+        answered
+            .windows(2)
+            .fold((0u64, 0u64), |(prefilled, appended), pair| {
+                match (
+                    pair[0].input_tokens,
+                    pair[1].input_tokens,
+                    pair[1].prefill_tokens,
+                ) {
+                    (Some(before), Some(now), Some(fresh)) if now > before => {
+                        (prefilled + fresh, appended + (now - before))
+                    }
+                    _ => (prefilled, appended),
+                }
+            });
     ratio(prefilled as f64, appended as f64)
 }
 
 pub fn summarize(resident: &str, acts: &[&Act]) -> Summary {
-    let answered: Vec<&Act> = acts.iter().copied().filter(|a| matches!(a.outcome, Outcome::Completed)).collect();
+    let answered: Vec<&Act> = acts
+        .iter()
+        .copied()
+        .filter(|a| matches!(a.outcome, Outcome::Completed))
+        .collect();
     let sum = |f: &dyn Fn(&Act) -> Option<f64>| answered.iter().filter_map(|a| f(a)).sum::<f64>();
     let elapsed = sum(&|a| a.elapsed_ms.map(|ms| ms as f64));
-    let joined: Vec<&Act> = acts.iter().copied().filter(|a| a.engine.is_some()).collect();
-    let lost: u64 = joined.iter().filter_map(|a| a.engine.as_ref()).map(|r| r.lost()).sum();
-    let prefilled: u64 = joined.iter().filter_map(|a| a.engine.as_ref()).map(|r| r.total.saturating_sub(r.past)).sum();
+    let joined: Vec<&Act> = acts
+        .iter()
+        .copied()
+        .filter(|a| a.engine.is_some())
+        .collect();
+    let lost: u64 = joined
+        .iter()
+        .filter_map(|a| a.engine.as_ref())
+        .map(|r| r.lost())
+        .sum();
+    let prefilled: u64 = joined
+        .iter()
+        .filter_map(|a| a.engine.as_ref())
+        .map(|r| r.total.saturating_sub(r.past))
+        .sum();
     let span_h = match (acts.first(), acts.last()) {
-        (Some(first), Some(last)) if last.at_ms > first.at_ms => Some((last.at_ms - first.at_ms) as f64 / 3_600_000.0),
+        (Some(first), Some(last)) if last.at_ms > first.at_ms => {
+            Some((last.at_ms - first.at_ms) as f64 / 3_600_000.0)
+        }
         _ => None,
     };
     let tool_calls: usize = acts.iter().map(|a| a.did.calls.len()).sum();
     let mut kinds = BTreeMap::new();
     for act in acts {
-        *kinds.entry(format!("{:?}", act.did.kind).to_lowercase()).or_default() += 1;
+        *kinds
+            .entry(format!("{:?}", act.did.kind).to_lowercase())
+            .or_default() += 1;
     }
     Summary {
         resident: resident.to_owned(),
         acts: acts.len(),
         completed: answered.len(),
-        failed: acts.iter().filter(|a| matches!(a.outcome, Outcome::Failed { .. })).count(),
-        cancelled: acts.iter().filter(|a| matches!(a.outcome, Outcome::Cancelled)).count(),
+        failed: acts
+            .iter()
+            .filter(|a| matches!(a.outcome, Outcome::Failed { .. }))
+            .count(),
+        cancelled: acts
+            .iter()
+            .filter(|a| matches!(a.outcome, Outcome::Cancelled))
+            .count(),
         // A cancelled request was dropped by her caller, not served: it is not an act's length.
-        median_act_s: median(acts.iter().filter(|a| !matches!(a.outcome, Outcome::Cancelled)).filter_map(|a| a.elapsed_ms).map(|ms| ms as f64 / 1_000.0).collect()),
-        median_gap_s: median(acts.windows(2).map(|w| (w[1].at_ms - w[0].at_ms) as f64 / 1_000.0).collect()),
+        median_act_s: median(
+            acts.iter()
+                .filter(|a| !matches!(a.outcome, Outcome::Cancelled))
+                .filter_map(|a| a.elapsed_ms)
+                .map(|ms| ms as f64 / 1_000.0)
+                .collect(),
+        ),
+        median_gap_s: median(
+            acts.windows(2)
+                .map(|w| (w[1].at_ms - w[0].at_ms) as f64 / 1_000.0)
+                .collect(),
+        ),
         prefill_share: ratio(sum(&|a| a.prefill_ms), elapsed),
         decode_share: ratio(sum(&|a| a.decode_ms), elapsed),
         median_prefill_tps: median(answered.iter().filter_map(|a| a.prefill_tps).collect()),
         median_decode_tps: median(answered.iter().filter_map(|a| a.decode_tps).collect()),
         median_input_tokens: median(acts.iter().map(|a| a.estimated_tokens as f64).collect()),
-        reuse: ratio(sum(&|a| a.cached_tokens.map(|t| t as f64)), sum(&|a| a.input_tokens.map(|t| t as f64))),
+        reuse: ratio(
+            sum(&|a| a.cached_tokens.map(|t| t as f64)),
+            sum(&|a| a.input_tokens.map(|t| t as f64)),
+        ),
         reprefill_per_appended: reprefill_per_appended(&answered),
         joined: joined.len(),
         cache_loss_share: ratio(lost as f64, prefilled as f64),
         cache_loss_acts: acts.iter().filter(|a| flagged(a, "cache-loss")).count(),
-        page_ins: joined.iter().filter(|a| a.engine.as_ref().is_some_and(|r| r.paged_in.is_some())).count(),
+        page_ins: joined
+            .iter()
+            .filter(|a| a.engine.as_ref().is_some_and(|r| r.paged_in.is_some()))
+            .count(),
         full_reprefills: acts.iter().filter(|a| flagged(a, "full-reprefill")).count(),
         view_breaks: acts.iter().filter(|a| flagged(a, "view-break")).count(),
         head_changes: acts.iter().filter(|a| flagged(a, "head-changed")).count(),
@@ -132,10 +183,25 @@ fn pct(value: Option<f64>) -> String {
 fn row(act: &Act) -> String {
     let engine = act.engine.as_ref().map_or_else(
         // A slot with nothing cached logs no resume line.
-        || if act.cached_tokens == Some(0) { "cold (no resume logged)".to_owned() } else { "-".to_owned() },
+        || {
+            if act.cached_tokens == Some(0) {
+                "cold (no resume logged)".to_owned()
+            } else {
+                "-".to_owned()
+            }
+        },
         |r| {
-            let how = if r.full() { "full".to_owned() } else { format!("ck{}", r.checkpoints) };
-            format!("lcp {}→{} {how}{}", r.lcp, r.past, if r.paged_in.is_some() { " paged" } else { "" })
+            let how = if r.full() {
+                "full".to_owned()
+            } else {
+                format!("ck{}", r.checkpoints)
+            };
+            format!(
+                "lcp {}→{} {how}{}",
+                r.lcp,
+                r.past,
+                if r.paged_in.is_some() { " paged" } else { "" }
+            )
         },
     ); // map_or_else: unjoined acts show `-`
     let prefill = match (act.prefill_tokens, act.prefill_ms, act.prefill_tps) {
@@ -146,7 +212,9 @@ fn row(act: &Act) -> String {
         (Some(t), Some(ms), Some(tps)) => format!("{t}t {:.1}s {tps:.1}t/s", ms / 1_000.0),
         _ => "-".to_owned(),
     };
-    let input = act.input_tokens.map_or_else(|| format!("~{}", act.estimated_tokens), |t| t.to_string()); // map_or_else: unanswered acts show the estimate
+    let input = act
+        .input_tokens
+        .map_or_else(|| format!("~{}", act.estimated_tokens), |t| t.to_string()); // map_or_else: unanswered acts show the estimate
     format!(
         "{} c{:<4} in {:>7} cached {:>7} | {:<26} | pre {:<24} | dec {:<20} | {:>6} | {:<16} | {:<20} | {:<6} {} | {}",
         clock::hms(act.at_ms),
@@ -184,7 +252,12 @@ fn layers(act: &Act) -> String {
 const SUMMARY_HEADER: &str = "| resident | acts | done/failed/cancelled | median s/act | median s between | prefill share | decode share | prefill t/s | decode t/s | median in tok | reuse | re-prefill per appended | cache-loss share (acts) | page-ins | full | view breaks | head changes | refusals | repeats | writes | reads | shell | board | talk | tool calls/h |";
 
 fn summary_row(s: &Summary) -> String {
-    let kind = |k: Kind| s.kinds.get(&format!("{k:?}").to_lowercase()).copied().unwrap_or(0); // unwrap_or: a kind she never did
+    let kind = |k: Kind| {
+        s.kinds
+            .get(&format!("{k:?}").to_lowercase())
+            .copied()
+            .unwrap_or(0)
+    }; // unwrap_or: a kind she never did
     format!(
         "| {} | {} | {}/{}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} ({}) | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
         s.resident,
@@ -227,24 +300,56 @@ fn by_resident(acts: &[Act]) -> BTreeMap<&str, Vec<&Act>> {
 }
 
 fn summaries(acts: &[Act]) -> Vec<Summary> {
-    by_resident(acts).iter().map(|(name, acts)| summarize(name, acts)).collect()
+    by_resident(acts)
+        .iter()
+        .map(|(name, acts)| summarize(name, acts))
+        .collect()
 }
 
-pub fn print(label: &str, acts: &[Act], compare_ms: Option<u64>, summary_only: bool, json: bool) -> Result<(), Box<dyn std::error::Error>> {
+pub fn print(
+    label: &str,
+    acts: &[Act],
+    compare_ms: Option<u64>,
+    summary_only: bool,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(split) = compare_ms {
-        let (before, after): (Vec<Act>, Vec<Act>) = acts.iter().cloned().partition(|act| act.at_ms < split);
+        let (before, after): (Vec<Act>, Vec<Act>) =
+            acts.iter().cloned().partition(|act| act.at_ms < split);
         let (before, after) = (summaries(&before), summaries(&after));
         if json {
-            println!("{}", serde_json::to_string_pretty(&serde_json::json!({"label": label, "split": clock::iso(split), "before": before, "after": after}))?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &serde_json::json!({"label": label, "split": clock::iso(split), "before": before, "after": after})
+                )?
+            );
             return Ok(());
         }
-        println!("{label}; compared before and after {}\n\n{SUMMARY_HEADER}", clock::iso(split));
-        println!("{}", "|---".repeat(SUMMARY_HEADER.matches(" |").count()) + "|");
-        let names: std::collections::BTreeSet<&str> = before.iter().chain(&after).map(|s| s.resident.as_str()).collect();
+        println!(
+            "{label}; compared before and after {}\n\n{SUMMARY_HEADER}",
+            clock::iso(split)
+        );
+        println!(
+            "{}",
+            "|---".repeat(SUMMARY_HEADER.matches(" |").count()) + "|"
+        );
+        let names: std::collections::BTreeSet<&str> = before
+            .iter()
+            .chain(&after)
+            .map(|s| s.resident.as_str())
+            .collect();
         for name in names {
             for (when, side) in [("before", &before), ("after", &after)] {
                 if let Some(s) = side.iter().find(|s| s.resident == name) {
-                    println!("{}", summary_row(s).replacen(&format!("| {name} |"), &format!("| {name} {when} |"), 1));
+                    println!(
+                        "{}",
+                        summary_row(s).replacen(
+                            &format!("| {name} |"),
+                            &format!("| {name} {when} |"),
+                            1
+                        )
+                    );
                 }
             }
         }
@@ -252,7 +357,12 @@ pub fn print(label: &str, acts: &[Act], compare_ms: Option<u64>, summary_only: b
     }
     let summaries = summaries(acts);
     if json {
-        println!("{}", serde_json::to_string_pretty(&serde_json::json!({"label": label, "acts": acts, "summary": summaries}))?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(
+                &serde_json::json!({"label": label, "acts": acts, "summary": summaries})
+            )?
+        );
         return Ok(());
     }
     println!("{label}");
@@ -266,7 +376,10 @@ pub fn print(label: &str, acts: &[Act], compare_ms: Option<u64>, summary_only: b
         println!();
     }
     println!("{SUMMARY_HEADER}");
-    println!("{}", "|---".repeat(SUMMARY_HEADER.matches(" |").count()) + "|");
+    println!(
+        "{}",
+        "|---".repeat(SUMMARY_HEADER.matches(" |").count()) + "|"
+    );
     for s in &summaries {
         println!("{}", summary_row(s));
     }
@@ -307,11 +420,26 @@ mod tests {
             tokens_per_char: 0.25,
             layers: Breakdown::default(),
             divergence: None,
-            engine: Some(Resume { process: 0, slot: 0, task: 0, what: "restored a checkpoint".into(), lcp, slot_tokens: 0, checkpoints: 1, past, total, paged_in: None }),
+            engine: Some(Resume {
+                process: 0,
+                slot: 0,
+                task: 0,
+                what: "restored a checkpoint".into(),
+                lcp,
+                slot_tokens: 0,
+                checkpoints: 1,
+                past,
+                total,
+                paged_in: None,
+            }),
             view: None,
             did: Did::default(),
             repeat,
-            flags: if repeat { vec!["repeat".into()] } else { Vec::new() },
+            flags: if repeat {
+                vec!["repeat".into()]
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -320,7 +448,11 @@ mod tests {
     // median taken over the unsorted values.
     #[test]
     fn a_summary_states_its_shares_over_what_was_prefilled() {
-        let acts = [act(0, 60_000, (900, 100, 1_000), false), act(90_000, 20_000, (1_000, 1_000, 1_100), true), act(120_000, 40_000, (0, 0, 500), false)];
+        let acts = [
+            act(0, 60_000, (900, 100, 1_000), false),
+            act(90_000, 20_000, (1_000, 1_000, 1_100), true),
+            act(120_000, 40_000, (0, 0, 500), false),
+        ];
         let refs: Vec<&Act> = acts.iter().collect();
         let s = summarize("Testa", &refs);
         assert_eq!(s.median_act_s, Some(40.0));

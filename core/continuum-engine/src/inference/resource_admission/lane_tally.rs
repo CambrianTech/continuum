@@ -53,13 +53,22 @@ impl LaneTally {
         let opened = self.window_opened_ms.load(Ordering::Acquire);
         let window_ms = now.saturating_sub(opened);
         if window_ms < WINDOW_MS
-            || self.window_opened_ms.compare_exchange(opened, now, Ordering::AcqRel, Ordering::Acquire).is_err()
+            || self
+                .window_opened_ms
+                .compare_exchange(opened, now, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
         {
             return;
         }
         // Reset here, never inside the probe: its fields are evaluated only when a sink listens.
-        let (granted, waited) = (self.granted.swap(0, Ordering::AcqRel), self.waited.swap(0, Ordering::AcqRel));
-        let (released, held_ms) = (self.released.swap(0, Ordering::AcqRel), self.held_ms.swap(0, Ordering::AcqRel));
+        let (granted, waited) = (
+            self.granted.swap(0, Ordering::AcqRel),
+            self.waited.swap(0, Ordering::AcqRel),
+        );
+        let (released, held_ms) = (
+            self.released.swap(0, Ordering::AcqRel),
+            self.held_ms.swap(0, Ordering::AcqRel),
+        );
         continuum_base::probe!(
             class = "admission.lane.tally",
             granted,
@@ -86,7 +95,9 @@ pub(crate) fn granted_on_this_thread() -> u64 {
 
 fn since_boot_ms() -> u64 {
     static BOOT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    BOOT.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+    BOOT.get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
 }
 
 #[cfg(test)]
@@ -104,10 +115,25 @@ mod tests {
             tally.granted(false);
             tally.released(0);
         }
-        assert_eq!(tally.granted.load(Ordering::Relaxed), 10_000, "still counting: the window has not closed");
+        assert_eq!(
+            tally.granted.load(Ordering::Relaxed),
+            10_000,
+            "still counting: the window has not closed"
+        );
         tally.report_if_due(opened + WINDOW_MS);
-        assert_eq!(tally.granted.load(Ordering::Relaxed), 0, "the window closed once: reported and reset");
-        assert_eq!(tally.window_opened_ms.load(Ordering::Acquire), opened + WINDOW_MS, "the next window opens at the report");
-        assert!(granted_on_this_thread() >= 10_000, "and this thread counted every grant");
+        assert_eq!(
+            tally.granted.load(Ordering::Relaxed),
+            0,
+            "the window closed once: reported and reset"
+        );
+        assert_eq!(
+            tally.window_opened_ms.load(Ordering::Acquire),
+            opened + WINDOW_MS,
+            "the next window opens at the report"
+        );
+        assert!(
+            granted_on_this_thread() >= 10_000,
+            "and this thread counted every grant"
+        );
     }
 }

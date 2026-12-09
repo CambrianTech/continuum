@@ -48,7 +48,12 @@ impl OwnedKind {
     pub(crate) fn at_stop(self) -> AtStop {
         match self {
             Self::Recover | Self::Replan => AtStop::Cancel,
-            Self::Settle | Self::Submit | Self::Retire | Self::Rekey | Self::Transfer | Self::Sweep => AtStop::Drain,
+            Self::Settle
+            | Self::Submit
+            | Self::Retire
+            | Self::Rekey
+            | Self::Transfer
+            | Self::Sweep => AtStop::Drain,
             #[cfg(test)]
             Self::Test => AtStop::Drain,
         }
@@ -82,10 +87,25 @@ pub(crate) struct Running {
 
 impl Running {
     /// `work`, named from now until it completes or is dropped (an aborted operation leaves too).
-    pub(crate) fn named<F: std::future::Future>(&self, kind: OwnedKind, persona: Option<Uuid>, work: F) -> impl std::future::Future<Output = F::Output> {
+    pub(crate) fn named<F: std::future::Future>(
+        &self,
+        kind: OwnedKind,
+        persona: Option<Uuid>,
+        work: F,
+    ) -> impl std::future::Future<Output = F::Output> {
         let id = EntryId(self.next.fetch_add(1, Ordering::Relaxed));
-        self.entries.lock().insert(id, Entry { kind, persona, since: std::time::Instant::now() });
-        let leaves = Leaves { running: self.clone(), id };
+        self.entries.lock().insert(
+            id,
+            Entry {
+                kind,
+                persona,
+                since: std::time::Instant::now(),
+            },
+        );
+        let leaves = Leaves {
+            running: self.clone(),
+            id,
+        };
         async move {
             let _leaves = leaves;
             work.await
@@ -98,10 +118,22 @@ impl Running {
             .entries
             .lock()
             .values()
-            .map(|entry| (entry.since, InFlight { kind: entry.kind, persona: entry.persona, age_ms: entry.since.elapsed().as_millis() as u64 }))
+            .map(|entry| {
+                (
+                    entry.since,
+                    InFlight {
+                        kind: entry.kind,
+                        persona: entry.persona,
+                        age_ms: entry.since.elapsed().as_millis() as u64,
+                    },
+                )
+            })
             .collect();
         running.sort_by_key(|(since, _)| *since);
-        running.into_iter().map(|(_, in_flight)| in_flight).collect()
+        running
+            .into_iter()
+            .map(|(_, in_flight)| in_flight)
+            .collect()
     }
 }
 
@@ -134,11 +166,26 @@ mod tests {
             let _ = released.await;
         }));
         set.spawn(running.named(OwnedKind::Sweep, None, std::future::pending::<()>()));
-        let kinds: Vec<(OwnedKind, Option<Uuid>)> = running.now().into_iter().map(|op| (op.kind, op.persona)).collect();
-        assert_eq!(kinds, [(OwnedKind::Retire, Some(her)), (OwnedKind::Sweep, None)], "both named from admission, oldest first");
+        let kinds: Vec<(OwnedKind, Option<Uuid>)> = running
+            .now()
+            .into_iter()
+            .map(|op| (op.kind, op.persona))
+            .collect();
+        assert_eq!(
+            kinds,
+            [(OwnedKind::Retire, Some(her)), (OwnedKind::Sweep, None)],
+            "both named from admission, oldest first"
+        );
         release.send(()).expect("test: the step waits");
-        set.join_next().await.expect("test: one finished").expect("test: it ran");
-        assert_eq!(running.now().iter().map(|op| op.kind).collect::<Vec<_>>(), [OwnedKind::Sweep], "a finished step leaves");
+        set.join_next()
+            .await
+            .expect("test: one finished")
+            .expect("test: it ran");
+        assert_eq!(
+            running.now().iter().map(|op| op.kind).collect::<Vec<_>>(),
+            [OwnedKind::Sweep],
+            "a finished step leaves"
+        );
         set.abort_all();
         while set.join_next().await.is_some() {}
         assert!(running.now().is_empty(), "an aborted fence leaves too");

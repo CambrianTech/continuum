@@ -24,7 +24,8 @@ pub(super) async fn settle_to_outcome<'c>(
     // ROOTED in what caused this turn, so the first act chains to its trigger rather
     // than starting mid-air — the link that makes "which acts were done for this card"
     // a graph query instead of an inference.
-    let chain = super::super::apply::ActChain::rooted_in(&burst.cause).with_effects(burst.effects.clone());
+    let chain =
+        super::super::apply::ActChain::rooted_in(&burst.cause).with_effects(burst.effects.clone());
     // How many turns actually run with a head on their thread — the measurement that
     // tells us whether the causal graph is CONNECTED in the live system, rather than
     // connected in the one path I happened to wire by hand
@@ -321,26 +322,31 @@ pub(super) async fn settle_to_outcome<'c>(
                 } else if acts == 0 {
                     budget_fact_at = Some(acts);
                     probe_budget_fact("turn_start");
-                    body.working_memory.record_fact(&if let TurnBudget::Steps(max_acts) = budget {
-                        format!(
-                            "[act-budget] This turn grants me {max_acts} act→observe \
+                    body.working_memory
+                        .record_fact(&if let TurnBudget::Steps(max_acts) = budget {
+                            format!(
+                                "[act-budget] This turn grants me {max_acts} act→observe \
                              cycles before I must settle. The deliverable is the workspace \
                              as I leave it when I settle — work not yet written when the \
                              budget ends is not part of it."
-                        )
-                    } else {
-                        "[act-budget] This turn has no fixed act budget: I act until I settle. \
+                            )
+                        } else {
+                            "[act-budget] This turn has no fixed act budget: I act until I settle. \
                          The deliverable is the workspace as I leave it when I settle — \
                          work not yet written when I settle is not part of it."
-                            .to_string()
-                    });
-                } else if let Some(max_acts) = budget.remaining(0).filter(|steps| acts == steps / 2) {
+                                .to_string()
+                        });
+                } else if let Some(max_acts) = budget.remaining(0).filter(|steps| acts == steps / 2)
+                {
                     budget_fact_at = Some(acts);
                     probe_budget_fact("midpoint");
                     body.working_memory.record_fact(&format!(
                         "[act-budget] I have spent {acts} of my {max_acts} acts this turn."
                     ));
-                } else if let Some(max_acts) = budget.remaining(0).filter(|steps| steps.saturating_sub(acts) == 2) {
+                } else if let Some(max_acts) = budget
+                    .remaining(0)
+                    .filter(|steps| steps.saturating_sub(acts) == 2)
+                {
                     budget_fact_at = Some(acts);
                     probe_budget_fact("two_remaining");
                     body.working_memory.record_fact(&format!(
@@ -406,7 +412,14 @@ pub(super) async fn settle_to_outcome<'c>(
             // Boxed: the step is the largest future in the drive, and holding it by value
             // inside this wrapper's own state overflowed the layout query depth (CI,
             // "queries overflow the depth limit"). The box keeps the wrapper one pointer wide.
-            Box::pin(settle_step(cycle, burst.clone(), may_act, framing, situation, &chain)),
+            Box::pin(settle_step(
+                cycle,
+                burst.clone(),
+                may_act,
+                framing,
+                situation,
+                &chain,
+            )),
         )
         .await
         {
@@ -491,10 +504,10 @@ pub(super) async fn settle_to_outcome<'c>(
                     .acting()
                     .map(|b| b.persona_name.clone())
                     .unwrap_or_default(); // unwrap_or_default: a cycle with no acting body is nobody's turn; the empty name is the truth, not a guess
-                // A WAIT IS NOT AN ACT. Its own class, naming the mind, the wait, and
-                // how many lanes were free while she waited — so "8 acts, 0 writes"
-                // can never again read as eight turns of work when two of them were a
-                // mind parked at the serving gate.
+                                          // A WAIT IS NOT AN ACT. Its own class, naming the mind, the wait, and
+                                          // how many lanes were free while she waited — so "8 acts, 0 writes"
+                                          // can never again read as eight turns of work when two of them were a
+                                          // mind parked at the serving gate.
                 continuum_base::probe!(
                     class = "persona.act.lane_starved",
                     persona = who.as_str(),
@@ -565,7 +578,10 @@ pub(super) async fn settle_to_outcome<'c>(
                 // make (2026-11-02); the fact names the count so pacing stays hers.
                 if framing.workspace_deliverable && budget.allows(acts + non_act_steps + 1) {
                     if let Some(body) = cycle.acting() {
-                        if !mutated_workspace(&body.working_memory.recent_entries(), ConcernPhase::JustSettled) {
+                        if !mutated_workspace(
+                            &body.working_memory.recent_entries(),
+                            ConcernPhase::JustSettled,
+                        ) {
                             narrations_since_act += 1;
                             non_act_steps += 1;
                             acts_at_last_nudge = Some(acts);
@@ -625,7 +641,10 @@ pub(super) async fn settle_to_outcome<'c>(
                 // fact — one truth for "did an act change a file".
                 if framing.workspace_deliverable && !mutated_yet {
                     if let Some(body) = cycle.acting() {
-                        mutated_yet = mutated_workspace(&body.working_memory.recent_entries(), ConcernPhase::Ongoing);
+                        mutated_yet = mutated_workspace(
+                            &body.working_memory.recent_entries(),
+                            ConcernPhase::Ongoing,
+                        );
                     }
                 }
                 // THE DELIVERABLE FACT BELONGS ON THE ACT PATH, NOT ONLY ON SETTLE.
@@ -646,7 +665,10 @@ pub(super) async fn settle_to_outcome<'c>(
                 // #206 failure this file already documents.
                 if framing.workspace_deliverable && acts_at_last_nudge != Some(acts) {
                     if let Some(body) = cycle.acting() {
-                        if !mutated_workspace(&body.working_memory.recent_entries(), ConcernPhase::Ongoing) {
+                        if !mutated_workspace(
+                            &body.working_memory.recent_entries(),
+                            ConcernPhase::Ongoing,
+                        ) {
                             acts_at_last_nudge = Some(acts);
                             // Sense, not steer — same contract as the settle-path fact.
                             body.working_memory.record_fact(&format!(
@@ -663,9 +685,9 @@ pub(super) async fn settle_to_outcome<'c>(
                         }
                     }
                 }
-                let evidence = cycle.acting().and_then(|body| {
-                    batch_evidence(&calls, &body.working_memory.recent_acts())
-                });
+                let evidence = cycle
+                    .acting()
+                    .and_then(|body| batch_evidence(&calls, &body.working_memory.recent_acts()));
                 let repeated = evidence.is_some() && evidence == prior_evidence;
                 prior_evidence = evidence;
                 if repeated {
@@ -697,11 +719,23 @@ pub(super) async fn settle_to_outcome<'c>(
             // hands / exec error). Either way she did not settle in the observer's
             // window — return the un-driven Act so the grader scores it as unfinished,
             // never a fabricated answer.
-            SettleStep::WouldAct { calls, intent, origin }
-            | SettleStep::ActUnfulfilled { calls, intent, origin } => {
+            SettleStep::WouldAct {
+                calls,
+                intent,
+                origin,
+            }
+            | SettleStep::ActUnfulfilled {
+                calls,
+                intent,
+                origin,
+            } => {
                 return SettleOutcome {
                     room: room_id,
-                    decision: Decision::Act { calls, intent, origin },
+                    decision: Decision::Act {
+                        calls,
+                        intent,
+                        origin,
+                    },
                     spoken: None,
                     acts,
                     world_state: burst.rendered.clone(),
@@ -735,7 +769,8 @@ pub(super) async fn settle_to_outcome<'c>(
             // A turn-level disposition: capacity refused the assembly, or nothing was
             // dispatched and the admitted input stays pending (the projection
             // `SettleStep::from_settled` makes of a deferred outcome, read back as one).
-            disposition @ (SettleStep::CapacityRefused { .. } | SettleStep::DeferredBeforeDispatch) => {
+            disposition @ (SettleStep::CapacityRefused { .. }
+            | SettleStep::DeferredBeforeDispatch) => {
                 let capacity_refusal = match disposition {
                     SettleStep::CapacityRefused { error, .. } => Some(error),
                     _ => None,
@@ -799,7 +834,12 @@ pub(super) async fn settle_to_outcome<'c>(
                         generation_receipts: generation_receipts.clone(),
                         // Not an inference fault: no inference was ever dispatched.
                         inference_error: None,
-                        deferred_before_dispatch: can_defer_input(generation_receipts.len(), acts, turn_acts.len(), delib_retries),
+                        deferred_before_dispatch: can_defer_input(
+                            generation_receipts.len(),
+                            acts,
+                            turn_acts.len(),
+                            delib_retries,
+                        ),
                         capacity_refusal: None,
                         touched_paths: touched,
                         turn_acts: turn_acts.clone(),

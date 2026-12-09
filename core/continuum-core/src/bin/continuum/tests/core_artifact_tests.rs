@@ -26,7 +26,11 @@ fn runtime_library_dirs_take_only_real_toolchain_paths() {
     std::fs::create_dir_all(root.join("tools/poppler/Library/bin")).expect("PDF tools");
     // The 5090's trees (2026-10-04): two complete CUDA 12 trees and one complete 13.
     for tree in ["cuda-toolkit", "cuda-env"] {
-        let (lib, bin) = if tree == "cuda-toolkit" { ("lib/x64", "bin") } else { ("Library/lib/x64", "Library/bin") };
+        let (lib, bin) = if tree == "cuda-toolkit" {
+            ("lib/x64", "bin")
+        } else {
+            ("Library/lib/x64", "Library/bin")
+        };
         touch(&format!("{tree}/{lib}/cuda.lib"));
         touch(&format!("{tree}/{lib}/curand.lib"));
         touch(&format!("{tree}/{bin}/cublas64_12.dll"));
@@ -40,20 +44,39 @@ fn runtime_library_dirs_take_only_real_toolchain_paths() {
     std::fs::create_dir_all(root.join("models")).expect("models");
 
     let dirs = super::runtime_library_dirs(root);
-    assert!(dirs.contains(&root.join("tools/cmake/bin")), "a provisioned tool's bin/ must be contributed: {dirs:?}");
-    assert!(dirs.contains(&root.join("tools/poppler/Library/bin")), "{dirs:?}");
+    assert!(
+        dirs.contains(&root.join("tools/cmake/bin")),
+        "a provisioned tool's bin/ must be contributed: {dirs:?}"
+    );
+    assert!(
+        dirs.contains(&root.join("tools/poppler/Library/bin")),
+        "{dirs:?}"
+    );
     // what this catches: the multi-tree PATH #4653 re-introduced. Exactly one CUDA dir
     // reaches PATH, and it is the tree the build links (complete, highest major), so the
     // warm build's "CUDA MAJOR MISMATCH" check and the core's loader agree.
-    let cuda: Vec<_> = dirs.iter().filter(|d| d.starts_with(root) && d.strip_prefix(root).is_ok_and(|r| r.to_string_lossy().starts_with("cuda-"))).collect();
+    let cuda: Vec<_> = dirs
+        .iter()
+        .filter(|d| {
+            d.starts_with(root)
+                && d.strip_prefix(root)
+                    .is_ok_and(|r| r.to_string_lossy().starts_with("cuda-"))
+        })
+        .collect();
     assert_eq!(cuda, vec![&root.join("cuda-13.2/Library/bin")], "{dirs:?}");
-    assert!(!dirs.iter().any(|d| d.ends_with("models")), "unrelated continuum-root dirs are never runtime library paths: {dirs:?}");
+    assert!(
+        !dirs.iter().any(|d| d.ends_with("models")),
+        "unrelated continuum-root dirs are never runtime library paths: {dirs:?}"
+    );
 
     // A runtime-only node (prebuilt install, nothing to link) still gets its runtime.
     let only = tempfile::tempdir().expect("tempdir");
     std::fs::create_dir_all(only.path().join("cuda-toolkit/bin")).expect("bin");
     std::fs::write(only.path().join("cuda-toolkit/bin/cublas64_12.dll"), b"").expect("dll");
-    assert_eq!(super::declared_cuda_runtime_dir(only.path()), Some(only.path().join("cuda-toolkit/bin")));
+    assert_eq!(
+        super::declared_cuda_runtime_dir(only.path()),
+        Some(only.path().join("cuda-toolkit/bin"))
+    );
 }
 
 // what this catches: card d2698cdc — ONNX selection must work without any
@@ -134,7 +157,10 @@ fn native_launch_preserves_runtime_overrides_and_configured_path() {
 // "could not locate continuum-core-server" while a 2-day-old core kept serving).
 #[test]
 fn artifact_resolution_order_matches_install_service() {
-    let c = core_artifact_candidates(Path::new("/home/u/.continuum/cache/cargo-target"), Path::new("/home/u/.continuum"));
+    let c = core_artifact_candidates(
+        Path::new("/home/u/.continuum/cache/cargo-target"),
+        Path::new("/home/u/.continuum"),
+    );
     let shown: Vec<String> = c.iter().map(|p| p.display().to_string()).collect();
     #[cfg(not(windows))]
     assert_eq!(

@@ -37,14 +37,20 @@ pub fn store() -> Result<FsStore, String> {
 pub fn read_text_blob(reference: &MediaRef) -> Result<String, String> {
     let bytes = store()?
         .get_verified(reference, reference.size_bytes)
-        .map_err(|e| format!("{} ({} bytes) in {}: {e}", reference.hash.to_hex(), reference.size_bytes, store_path().display()))?;
-    String::from_utf8(bytes).map_err(|e| format!("{} is not UTF-8 text: {e}", reference.hash.to_hex()))
+        .map_err(|e| {
+            format!(
+                "{} ({} bytes) in {}: {e}",
+                reference.hash.to_hex(),
+                reference.size_bytes,
+                store_path().display()
+            )
+        })?;
+    String::from_utf8(bytes)
+        .map_err(|e| format!("{} is not UTF-8 text: {e}", reference.hash.to_hex()))
 }
 
 pub fn store_path() -> std::path::PathBuf {
-    crate::paths::continuum_root()
-        .join("media")
-        .join("blobs")
+    crate::paths::continuum_root().join("media").join("blobs")
 }
 
 impl ImageArtifact {
@@ -79,9 +85,7 @@ impl ImageArtifact {
         // A digest authenticates the bytes, not the caller's projection metadata.
         // Dimensions feed visual budgeting; MIME feeds the inference wire.
         let (format, width, height) = image_header(&bytes)?;
-        if (width, height) != (self.width, self.height)
-            || format.to_mime_type() != self.mime
-        {
+        if (width, height) != (self.width, self.height) || format.to_mime_type() != self.mime {
             return Err("image reference metadata does not match stored image header".into());
         }
         Ok(bytes)
@@ -141,13 +145,20 @@ pub fn retain_captures_with(
             if view.get("error").is_some_and(|error| !error.is_null()) {
                 continue;
             }
-            let Some(image) = view.get_mut("image") else { continue };
+            let Some(image) = view.get_mut("image") else {
+                continue;
+            };
             let mut capture = serde_json::json!({"success": true, "image": image.take()});
-            let retained = retain_capture_with("perception/observe", &mut capture, &mut open_store, directory);
+            let retained = retain_capture_with(
+                "perception/observe",
+                &mut capture,
+                &mut open_store,
+                directory,
+            );
             *image = capture["image"].take();
             match retained {
                 Ok(Some(artifact)) => images.push(artifact),
-                Ok(None) => {},
+                Ok(None) => {}
                 Err(error) => {
                     // One unavailable participant must not discard the other
                     // participants' verified frames. Preserve the per-view fault.
@@ -200,9 +211,8 @@ pub fn retain_capture_with(
     let bytes = artifact.read(&store)?;
     let format = image::guess_format(&bytes).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(attachment_directory).map_err(|e| e.to_string())?;
-    let path = attachment_directory.join(format!(
-        "{}.{}", artifact.hash, format.extensions_str()[0]
-    ));
+    let path =
+        attachment_directory.join(format!("{}.{}", artifact.hash, format.extensions_str()[0]));
     if std::fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
         let temporary = attachment_directory.join(format!("{}.tmp", uuid::Uuid::new_v4()));
         let result = (|| {
@@ -217,7 +227,10 @@ pub fn retain_capture_with(
             }
         }
     }
-    image.insert("filepath".into(), path.to_string_lossy().into_owned().into());
+    image.insert(
+        "filepath".into(),
+        path.to_string_lossy().into_owned().into(),
+    );
     image.remove("dataUrl");
     image.insert(
         "artifact".into(),
@@ -239,12 +252,34 @@ mod tests {
         let home = tempfile::tempdir().expect("test: home");
         crate::paths::test_home::with_test_home(home.path(), || {
             let patch = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n";
-            let hash = store().expect("test: store").put(patch.as_bytes()).expect("test: put");
-            let reference = |size_bytes| MediaRef { hash: hash.clone(), size_bytes, mime: Some("text/x-patch".into()) };
-            assert_eq!(read_text_blob(&reference(patch.len() as u64)).as_deref(), Ok(patch), "the retained bytes, verified");
-            assert!(read_text_blob(&reference(patch.len() as u64 + 1)).is_err(), "a size the store doesn't hold is named");
-            let absent = MediaRef { hash: airc_blobs::ContentHash::from_hex(&("0".repeat(63) + "1")).expect("test: hex"), size_bytes: 1, mime: None };
-            assert!(read_text_blob(&absent).is_err(), "no bytes behind a hash is named, not empty text");
+            let hash = store()
+                .expect("test: store")
+                .put(patch.as_bytes())
+                .expect("test: put");
+            let reference = |size_bytes| MediaRef {
+                hash: hash.clone(),
+                size_bytes,
+                mime: Some("text/x-patch".into()),
+            };
+            assert_eq!(
+                read_text_blob(&reference(patch.len() as u64)).as_deref(),
+                Ok(patch),
+                "the retained bytes, verified"
+            );
+            assert!(
+                read_text_blob(&reference(patch.len() as u64 + 1)).is_err(),
+                "a size the store doesn't hold is named"
+            );
+            let absent = MediaRef {
+                hash: airc_blobs::ContentHash::from_hex(&("0".repeat(63) + "1"))
+                    .expect("test: hex"),
+                size_bytes: 1,
+                mime: None,
+            };
+            assert!(
+                read_text_blob(&absent).is_err(),
+                "no bytes behind a hash is named, not empty text"
+            );
         });
     }
 }

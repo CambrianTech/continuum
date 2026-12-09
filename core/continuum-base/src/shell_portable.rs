@@ -174,13 +174,26 @@ mod tests {
         let operands: Vec<_> = pack.get_args().collect();
         assert_eq!(
             operands,
-            [std::ffi::OsStr::new("-czf"), std::ffi::OsStr::new("core.tar.gz")],
+            [
+                std::ffi::OsStr::new("-czf"),
+                std::ffi::OsStr::new("core.tar.gz")
+            ],
             "the archive operand carries no directory"
         );
-        assert!(pack.arg("-C").arg(&src).arg("core.txt").status().unwrap().success());
+        assert!(pack
+            .arg("-C")
+            .arg(&src)
+            .arg("core.txt")
+            .status()
+            .unwrap()
+            .success());
 
         std::fs::remove_dir_all(&src).unwrap();
-        assert!(tar_on(&archive, "-xzf").unwrap().status().unwrap().success());
+        assert!(tar_on(&archive, "-xzf")
+            .unwrap()
+            .status()
+            .unwrap()
+            .success());
         assert_eq!(std::fs::read(out.join("core.txt")).unwrap(), b"the core");
         // A bare archive name runs from the caller's own directory, never from "".
         let bare = tar_on(Path::new("core.tar.gz"), "-tzf").unwrap();

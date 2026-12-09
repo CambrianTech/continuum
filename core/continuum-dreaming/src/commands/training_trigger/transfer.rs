@@ -14,7 +14,10 @@ use crate::modules::training_trigger::{BucketKey, Carried, TrainingTriggerState,
 
 #[derive(Debug, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/training_trigger/TransferParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/training_trigger/TransferParams.ts"
+)]
 pub struct TransferParams {
     #[ts(type = "string")]
     pub persona_id: Uuid,
@@ -30,7 +33,10 @@ pub struct TransferParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/training_trigger/TransferOutcome.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/training_trigger/TransferOutcome.ts"
+)]
 pub struct TransferOutcome {
     pub success: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,13 +58,27 @@ pub struct TransferOutcome {
 
 impl TransferOutcome {
     fn done(to: &BucketKey, carried: Carried) -> Self {
-        Self { success: true, to_base: Some(to.base_model.clone()), rows: carried.rows, examples: carried.examples, error_kind: None, error: None }
+        Self {
+            success: true,
+            to_base: Some(to.base_model.clone()),
+            rows: carried.rows,
+            examples: carried.examples,
+            error_kind: None,
+            error: None,
+        }
     }
 }
 
 impl From<TransferRefused> for TransferOutcome {
     fn from(refused: TransferRefused) -> Self {
-        Self { success: false, to_base: None, rows: 0, examples: 0, error_kind: Some(refused.kind().into()), error: Some(refused.to_string()) }
+        Self {
+            success: false,
+            to_base: None,
+            rows: 0,
+            examples: 0,
+            error_kind: Some(refused.kind().into()),
+            error: Some(refused.to_string()),
+        }
     }
 }
 
@@ -82,7 +102,11 @@ crate::action_command! {
 }
 
 async fn transfer(state: &Arc<TrainingTriggerState>, p: TransferParams) -> TransferOutcome {
-    let from = BucketKey { persona_id: p.persona_id, trait_kind: p.trait_kind, base_model: p.from_base };
+    let from = BucketKey {
+        persona_id: p.persona_id,
+        trait_kind: p.trait_kind,
+        base_model: p.from_base,
+    };
     if p.apply {
         return match state.transfer_apply(&from, &p.to_base).await {
             Ok(done) => TransferOutcome::done(&done.to, done.carried),
@@ -98,7 +122,9 @@ async fn transfer(state: &Arc<TrainingTriggerState>, p: TransferParams) -> Trans
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::training_trigger::test_support::{build_runtime_trigger_only, ex, submit_params};
+    use crate::commands::training_trigger::test_support::{
+        build_runtime_trigger_only, ex, submit_params,
+    };
 
     // what this catches: a preview that writes, or a command the wire cannot reach. A preview over a
     // bucket counts its outstanding examples and leaves them where they are; the apply then carries
@@ -109,13 +135,44 @@ mod tests {
         let persona = Uuid::new_v4();
         let mut params = submit_params(persona, "code", vec![ex("a", "c"), ex("b", "c")]);
         params["baseModel"] = serde_json::json!("test");
-        executor.execute_json("genome/training-trigger/submit", params).await.expect("test: submit");
+        executor
+            .execute_json("genome/training-trigger/submit", params)
+            .await
+            .expect("test: submit");
         let ask = |apply: bool| serde_json::json!({ "personaId": persona, "traitKind": "code", "fromBase": "test", "toBase": "qwen", "apply": apply });
-        let preview: TransferOutcome = serde_json::from_value(executor.execute_json("genome/training-trigger/transfer", ask(false)).await.expect("test: preview")).expect("test: typed");
+        let preview: TransferOutcome = serde_json::from_value(
+            executor
+                .execute_json("genome/training-trigger/transfer", ask(false))
+                .await
+                .expect("test: preview"),
+        )
+        .expect("test: typed");
         assert!(preview.success && preview.examples == 2, "{preview:?}");
-        assert_eq!(trigger.state.bucket_example_count(persona, "code", "test").await, Some(2), "the preview moved nothing");
-        let applied: TransferOutcome = serde_json::from_value(executor.execute_json("genome/training-trigger/transfer", ask(true)).await.expect("test: apply")).expect("test: typed");
-        assert!(applied.success && applied.examples == preview.examples, "{applied:?}");
-        assert_eq!(trigger.state.bucket_example_count(persona, "code", "qwen").await, Some(2));
+        assert_eq!(
+            trigger
+                .state
+                .bucket_example_count(persona, "code", "test")
+                .await,
+            Some(2),
+            "the preview moved nothing"
+        );
+        let applied: TransferOutcome = serde_json::from_value(
+            executor
+                .execute_json("genome/training-trigger/transfer", ask(true))
+                .await
+                .expect("test: apply"),
+        )
+        .expect("test: typed");
+        assert!(
+            applied.success && applied.examples == preview.examples,
+            "{applied:?}"
+        );
+        assert_eq!(
+            trigger
+                .state
+                .bucket_example_count(persona, "code", "qwen")
+                .await,
+            Some(2)
+        );
     }
 }

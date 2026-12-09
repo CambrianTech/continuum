@@ -190,9 +190,8 @@ pub(super) fn own_repetition_fact(turns: &[BurstTurn], spoken: &[&str]) -> Optio
     // The fact now states what happened, full stop. What to do about it is
     // hers; the hard channel guards (dup-drop, tool-repeat, parrot silencer)
     // still protect the substrate regardless of what she decides.
-    (best >= LOOP_CLUSTER).then(|| {
-        format!("[repetition] {best} of your recent messages were nearly identical.")
-    })
+    (best >= LOOP_CLUSTER)
+        .then(|| format!("[repetition] {best} of your recent messages were nearly identical."))
 }
 
 /// One rendered line's structural class — the unit of the template skeleton.

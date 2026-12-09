@@ -144,7 +144,10 @@ fn built_events() -> &'static BuiltEvents {
             }
             duplicate
         });
-        BuiltEvents { descriptors, defects }
+        BuiltEvents {
+            descriptors,
+            defects,
+        }
     })
 }
 

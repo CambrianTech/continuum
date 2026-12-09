@@ -13,7 +13,6 @@ pub(crate) struct EngineProgress {
     pub any_processing: bool,
 }
 
-
 pub(crate) fn slots_progress(slots: &serde_json::Value) -> Option<EngineProgress> {
     let slots = slots.as_array()?;
     let n = |v: &serde_json::Value| v.as_u64().unwrap_or(0); // JUSTIFIED unwrap_or: an absent counter contributes nothing to the sum; progress is a CHANGE, never a level
@@ -22,10 +21,14 @@ pub(crate) fn slots_progress(slots: &serde_json::Value) -> Option<EngineProgress
             .wrapping_add(n(&slot["n_prompt_tokens_processed"]))
             .wrapping_add(n(&slot["next_token"][0]["n_decoded"]))
     });
-    let any_processing = slots.iter().any(|s| s["is_processing"].as_bool() == Some(true));
-    Some(EngineProgress { fingerprint, any_processing })
+    let any_processing = slots
+        .iter()
+        .any(|s| s["is_processing"].as_bool() == Some(true));
+    Some(EngineProgress {
+        fingerprint,
+        any_processing,
+    })
 }
-
 
 /// Read the engine's progress from `GET /slots` (bounded like every probe here). `None`
 /// when the engine does not answer — which a caller treats as not progressing. Asked by a
@@ -66,7 +69,6 @@ pub(crate) enum EngineProbe {
     Stopped,
 }
 
-
 /// The engine this node serves is being replaced: the serving daemon admitted a lifecycle
 /// transition (a relaunch, a quarantine, a convergence) and no replacement has published ready
 /// since. Everything in flight on it will be cut by that relaunch, and the relaunch's drain
@@ -95,7 +97,10 @@ pub(crate) struct Condemnations {
 
 impl Condemnations {
     pub(crate) fn new() -> Self {
-        Self { generation: watch::channel(0).0, recovered: std::sync::atomic::AtomicU64::new(0) }
+        Self {
+            generation: watch::channel(0).0,
+            recovered: std::sync::atomic::AtomicU64::new(0),
+        }
     }
 
     /// One more condemnation; its generation.
@@ -106,7 +111,10 @@ impl Condemnations {
 
     /// A ready engine answers every condemnation made so far.
     pub(crate) fn recovered(&self) {
-        self.recovered.store(*self.generation.borrow(), std::sync::atomic::Ordering::Release);
+        self.recovered.store(
+            *self.generation.borrow(),
+            std::sync::atomic::Ordering::Release,
+        );
     }
 
     /// A condemnation no ready engine has answered yet.
@@ -119,7 +127,8 @@ impl Condemnations {
     }
 }
 
-static CONDEMNATIONS: std::sync::LazyLock<Condemnations> = std::sync::LazyLock::new(Condemnations::new);
+static CONDEMNATIONS: std::sync::LazyLock<Condemnations> =
+    std::sync::LazyLock::new(Condemnations::new);
 
 /// The daemon decided to replace the engine and its relaunch will drain every admitted turn:
 /// every act in flight ends now instead of holding that drain to its next checkpoint.
@@ -152,18 +161,28 @@ pub(crate) async fn until_condemned_on(mut rx: watch::Receiver<u64>) {
     }
 }
 
-
 /// Capability discovery uses the same bounded props read as the managed lane.
-pub(crate) async fn engine_props(root: &str, client: &reqwest::Client) -> Result<serde_json::Value, LlamaServerError> {
-    let response = client.get(format!("{}/props", root.trim_end_matches('/')))
-        .timeout(PROBE_TIMEOUT).send().await
+pub(crate) async fn engine_props(
+    root: &str,
+    client: &reqwest::Client,
+) -> Result<serde_json::Value, LlamaServerError> {
+    let response = client
+        .get(format!("{}/props", root.trim_end_matches('/')))
+        .timeout(PROBE_TIMEOUT)
+        .send()
+        .await
         .map_err(|error| LlamaServerError::Unreachable(error.to_string()))?;
     if !response.status().is_success() {
-        return Err(LlamaServerError::Unreachable(format!("status {}", response.status())));
+        return Err(LlamaServerError::Unreachable(format!(
+            "status {}",
+            response.status()
+        )));
     }
-    response.json().await.map_err(|error| LlamaServerError::Unreachable(error.to_string()))
+    response
+        .json()
+        .await
+        .map_err(|error| LlamaServerError::Unreachable(error.to_string()))
 }
-
 
 pub(crate) async fn engine_probe(root: &str, client: &reqwest::Client) -> EngineProbe {
     if engine_condemned() {
@@ -178,10 +197,13 @@ pub(crate) async fn slots_probe(root: &str, client: &reqwest::Client) -> EngineP
     engine_probe_within(root, client, PROBE_TIMEOUT).await
 }
 
-
 /// Interpret only the requested operation. A different restore on the same slot
 /// cannot keep this waiter alive, and a completed snapshot is not an HTTP receipt.
-pub(super) fn restore_progress(body: &serde_json::Value, operation: uuid::Uuid, slot: u32) -> Option<EngineProbe> {
+pub(super) fn restore_progress(
+    body: &serde_json::Value,
+    operation: uuid::Uuid,
+    slot: u32,
+) -> Option<EngineProbe> {
     if body["operation_id"].as_str()?.parse::<uuid::Uuid>().ok()? != operation
         || body["id_slot"].as_u64()? != u64::from(slot)
         || body["action"].as_str()? != "restore"
@@ -192,17 +214,29 @@ pub(super) fn restore_progress(body: &serde_json::Value, operation: uuid::Uuid, 
     if phase == 4 || phase == 5 {
         return Some(EngineProbe::OperationEnded);
     }
-    if phase > 3 { return None; }
-    let fingerprint = body["state_bytes"].as_u64()?
+    if phase > 3 {
+        return None;
+    }
+    let fingerprint = body["state_bytes"]
+        .as_u64()?
         .saturating_add(body["sidecar_bytes"].as_u64()?)
         .saturating_add(body["checkpoints"].as_u64()?)
         .saturating_add(phase);
-    Some(EngineProbe::Progress(EngineProgress { fingerprint, any_processing: false }))
+    Some(EngineProbe::Progress(EngineProgress {
+        fingerprint,
+        any_processing: false,
+    }))
 }
 
-
-pub(super) fn restore_probe_response(status: reqwest::StatusCode, body: &serde_json::Value, operation: uuid::Uuid, slot: u32) -> EngineProbe {
-    if !status.is_success() { return EngineProbe::Busy; }
+pub(super) fn restore_probe_response(
+    status: reqwest::StatusCode,
+    body: &serde_json::Value,
+    operation: uuid::Uuid,
+    slot: u32,
+) -> EngineProbe {
+    if !status.is_success() {
+        return EngineProbe::Busy;
+    }
     // Older engines ignore the query and return the ordinary slots array. Only
     // that capability shape permits legacy progress; an unknown/replaced UUID
     // must never borrow progress from an unrelated operation.
@@ -212,13 +246,20 @@ pub(super) fn restore_probe_response(status: reqwest::StatusCode, body: &serde_j
     restore_progress(body, operation, slot).unwrap_or(EngineProbe::Busy)
 }
 
-
 /// The observed restore's own progress. Its one caller, a page switch, reads its engine's
 /// condemnation from its liveness (`turn_admission::page_liveness`), so this reads none.
-pub(crate) async fn restore_probe(root: &str, client: &reqwest::Client, operation: uuid::Uuid, slot: u32) -> EngineProbe {
-    let response = client.get(format!("{root}/slots"))
+pub(crate) async fn restore_probe(
+    root: &str,
+    client: &reqwest::Client,
+    operation: uuid::Uuid,
+    slot: u32,
+) -> EngineProbe {
+    let response = client
+        .get(format!("{root}/slots"))
         .query(&[("operation_id", operation.to_string())])
-        .timeout(PROBE_TIMEOUT).send().await;
+        .timeout(PROBE_TIMEOUT)
+        .send()
+        .await;
     match response {
         Ok(response) => {
             let status = response.status();
@@ -231,7 +272,6 @@ pub(crate) async fn restore_probe(root: &str, client: &reqwest::Client, operatio
         Err(_) => EngineProbe::Busy,
     }
 }
-
 
 /// [`engine_probe`] with the timeout as a parameter, so a test can hold a socket open
 /// for 200 ms instead of 4 s.
@@ -268,7 +308,6 @@ pub(crate) async fn engine_probe_within(
     slots_progress(&body).map_or(EngineProbe::Unreachable, EngineProbe::Progress)
 }
 
-
 /// The two bounds of a wait on the engine: how often it checks (`checkpoint`), and how long a
 /// PROCESSING engine may show no `/slots` counter movement before it is called stuck
 /// (`unmoved`). A plain `Duration` is both, the strictest reading: processing and unmoved
@@ -285,7 +324,12 @@ pub(crate) struct WaitBounds {
 
 impl From<std::time::Duration> for WaitBounds {
     fn from(bound: std::time::Duration) -> Self {
-        Self { checkpoint: bound, unmoved: bound, unmoved_rate: None, unmoved_rate_source: "none" }
+        Self {
+            checkpoint: bound,
+            unmoved: bound,
+            unmoved_rate: None,
+            unmoved_rate_source: "none",
+        }
     }
 }
 
@@ -293,8 +337,14 @@ impl WaitBounds {
     /// Checks every `checkpoint`, and lets a processing engine stay unmoved for the
     /// [`unmoved_window`] of `model` (never less than one checkpoint).
     pub(crate) fn for_model(checkpoint: std::time::Duration, model: Option<&str>) -> Self {
-        let (unmoved, unmoved_rate, unmoved_rate_source) = unmoved_window_and_rate(checkpoint, model);
-        Self { checkpoint, unmoved, unmoved_rate, unmoved_rate_source }
+        let (unmoved, unmoved_rate, unmoved_rate_source) =
+            unmoved_window_and_rate(checkpoint, model);
+        Self {
+            checkpoint,
+            unmoved,
+            unmoved_rate,
+            unmoved_rate_source,
+        }
     }
 }
 
@@ -323,7 +373,10 @@ pub(crate) const UNMOVED_CEILING: std::time::Duration = crate::inference::turn_b
 /// (0eeceda84): the per-request rate read 9.7-16.2 tok/s, the windows used implied 64-174 tok/s
 /// (server-total), and 3 saves were still refused 23-64 s into a ~125-210 s batch, the window being two of them, 250-420 s (card
 /// e1a5a21a; this reverses the server-total preference from #4506). No rate measured: the floor.
-pub(crate) fn unmoved_window(floor: std::time::Duration, model: Option<&str>) -> std::time::Duration {
+pub(crate) fn unmoved_window(
+    floor: std::time::Duration,
+    model: Option<&str>,
+) -> std::time::Duration {
     unmoved_window_and_rate(floor, model).0
 }
 
@@ -343,7 +396,10 @@ pub(crate) fn unmoved_window_and_rate(
 
 /// PURE: the rate a no-movement window is sized from: the slower of the server-total and the
 /// per-request measurement, each only when finite and positive, with which one it was.
-pub(crate) fn window_rate(server_total: Option<f64>, per_request: Option<f64>) -> (Option<f64>, &'static str) {
+pub(crate) fn window_rate(
+    server_total: Option<f64>,
+    per_request: Option<f64>,
+) -> (Option<f64>, &'static str) {
     let usable = |r: Option<f64>| r.filter(|r| r.is_finite() && *r > 0.0);
     match (usable(server_total), usable(per_request)) {
         (Some(s), Some(p)) if p <= s => (Some(p), "per_request"),
@@ -355,18 +411,22 @@ pub(crate) fn window_rate(server_total: Option<f64>, per_request: Option<f64>) -
 }
 
 /// PURE: [`unmoved_window`] at a known rate: `max(floor, min(two batches, UNMOVED_CEILING))`.
-pub(crate) fn window_at_rate(floor: std::time::Duration, prefill_tps: Option<f64>) -> std::time::Duration {
+pub(crate) fn window_at_rate(
+    floor: std::time::Duration,
+    prefill_tps: Option<f64>,
+) -> std::time::Duration {
     prefill_tps
         .filter(|r| r.is_finite() && *r > 0.0)
         // try_: a vanishing rate would overflow Duration and panic (Codex on #4506); anything
         // past the ceiling is the ceiling
         .map(|r| {
-            std::time::Duration::try_from_secs_f64(2.0 * f64::from(crate::inference::lane_args::UBATCH_TOKENS) / r)
-                .map_or(UNMOVED_CEILING, |d| d.min(UNMOVED_CEILING))
+            std::time::Duration::try_from_secs_f64(
+                2.0 * f64::from(crate::inference::lane_args::UBATCH_TOKENS) / r,
+            )
+            .map_or(UNMOVED_CEILING, |d| d.min(UNMOVED_CEILING))
         })
         .map_or(floor, |chunk| floor.max(chunk))
 }
-
 
 /// Await `work`, treating each `bound` as a checkpoint rather than a verdict. At each
 /// checkpoint `progress()` reads the engine:
@@ -405,7 +465,11 @@ where
     P: FnMut() -> PF,
     PF: std::future::Future<Output = EngineProbe>,
 {
-    let WaitBounds { checkpoint: bound, unmoved, .. } = bounds.into();
+    let WaitBounds {
+        checkpoint: bound,
+        unmoved,
+        ..
+    } = bounds.into();
     tokio::pin!(work);
     // A probe is observation, never a suspension of the request it observes.
     // In particular a terminal HTTP receipt wins over a simultaneous stale

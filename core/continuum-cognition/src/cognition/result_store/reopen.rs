@@ -122,7 +122,6 @@ pub struct ToolOutputParams {
     pub byte_length: Option<usize>,
 }
 
-
 /// THE reopen affordance: one verb, one call form, its real parameter names (the command's own
 /// params, serialized), rendered once. Every handle she is shown (a folded act, a repeat, a saved
 /// result, a shed thought, a collapsed receipt, a too-large result) names its way back with this,
@@ -136,7 +135,10 @@ pub enum Reopen<'a> {
     Output(&'a str),
     /// A range of a saved output's lines (`super::LineRange`, its end the output's own when
     /// open): where a page of it shown short continues.
-    Lines { output: &'a str, range: super::LineRange },
+    Lines {
+        output: &'a str,
+        range: super::LineRange,
+    },
     /// A saved output's bytes from `offset`: where a page cut inside one line continues.
     Bytes { output: &'a str, offset: u64 },
 }
@@ -162,12 +164,33 @@ struct ReopenArgs<'a> {
 
 impl<'a> Reopen<'a> {
     fn args(self) -> ReopenArgs<'a> {
-        let none = ReopenArgs { output: None, act: None, start_line: None, end_line: None, byte_offset: None };
+        let none = ReopenArgs {
+            output: None,
+            act: None,
+            start_line: None,
+            end_line: None,
+            byte_offset: None,
+        };
         match self {
-            Reopen::Act(act) => ReopenArgs { act: Some(act), ..none },
-            Reopen::Output(output) => ReopenArgs { output: Some(output), ..none },
-            Reopen::Lines { output, range } => ReopenArgs { output: Some(output), start_line: Some(range.start), end_line: range.end, ..none },
-            Reopen::Bytes { output, offset } => ReopenArgs { output: Some(output), byte_offset: Some(offset), ..none },
+            Reopen::Act(act) => ReopenArgs {
+                act: Some(act),
+                ..none
+            },
+            Reopen::Output(output) => ReopenArgs {
+                output: Some(output),
+                ..none
+            },
+            Reopen::Lines { output, range } => ReopenArgs {
+                output: Some(output),
+                start_line: Some(range.start),
+                end_line: range.end,
+                ..none
+            },
+            Reopen::Bytes { output, offset } => ReopenArgs {
+                output: Some(output),
+                byte_offset: Some(offset),
+                ..none
+            },
         }
     }
 }

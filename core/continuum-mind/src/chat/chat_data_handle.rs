@@ -52,7 +52,9 @@ impl ChatModule {
     /// real cross-module call path without going through `start_server`.
     #[cfg(test)]
     pub fn with_executor(executor: Arc<CommandExecutor>) -> Self {
-        Self { executor_slot: Arc::new(ChatSlot::installed(executor)) }
+        Self {
+            executor_slot: Arc::new(ChatSlot::installed(executor)),
+        }
     }
 
     /// Rebuild a chat module over an EXISTING late-bound executor slot.

@@ -12,11 +12,10 @@ pub struct BuildReceipt(pub PathBuf);
 
 impl BuildReceipt {
     pub fn create() -> Result<Self, String> {
-        let path = std::env::temp_dir().join(format!(
-            "continuum-build-{}.receipt",
-            uuid::Uuid::new_v4()
-        ));
-        continuum_host::durable::write_new(&path, b"").map_err(|e| format!("cannot create build receipt: {e}"))?;
+        let path =
+            std::env::temp_dir().join(format!("continuum-build-{}.receipt", uuid::Uuid::new_v4()));
+        continuum_host::durable::write_new(&path, b"")
+            .map_err(|e| format!("cannot create build receipt: {e}"))?;
         Ok(Self(path))
     }
 
@@ -24,7 +23,9 @@ impl BuildReceipt {
     /// artifact path.
     pub fn skipped(&self) -> Result<Option<String>, BuildReceiptError> {
         let report = std::fs::read_to_string(&self.0).map_err(BuildReceiptError::Read)?;
-        Ok(report.strip_prefix("SKIP: ").map(|reason| reason.trim().to_string()))
+        Ok(report
+            .strip_prefix("SKIP: ")
+            .map(|reason| reason.trim().to_string()))
     }
 
     pub fn read_report(&self) -> Result<String, BuildReceiptError> {
@@ -34,19 +35,28 @@ impl BuildReceipt {
             .and_then(|file| file.take(MAX_RECEIPT_BYTES + 1).read_to_string(&mut report))
             .map_err(BuildReceiptError::Read)?;
         if report.len() > MAX_RECEIPT_BYTES as usize {
-            return Err(BuildReceiptError::Oversized { limit: MAX_RECEIPT_BYTES });
+            return Err(BuildReceiptError::Oversized {
+                limit: MAX_RECEIPT_BYTES,
+            });
         }
         Ok(report)
     }
 
     pub fn deployment_failure(&self) -> Result<Option<PublishedCoreError>, BuildReceiptError> {
         let report = self.read_report()?;
-        if report.is_empty() { return Ok(None); }
+        if report.is_empty() {
+            return Ok(None);
+        }
         // boundary: this invocation's installer writes the typed failure only on error.
-        serde_json::from_str(&report).map(Some).map_err(BuildReceiptError::InvalidFailure)
+        serde_json::from_str(&report)
+            .map(Some)
+            .map_err(BuildReceiptError::InvalidFailure)
     }
 
-    pub fn classify_deployment_failure(&self, original: impl std::fmt::Display) -> PublishedCoreError {
+    pub fn classify_deployment_failure(
+        &self,
+        original: impl std::fmt::Display,
+    ) -> PublishedCoreError {
         match self.deployment_failure() {
             Ok(Some(failure)) => failure,
             Ok(None) => PublishedCoreError::OperationalBlocked(format!("{original}; installer failure classification receipt is empty; no build failure charged")),
@@ -57,10 +67,7 @@ impl BuildReceipt {
     pub fn artifact(&self) -> Result<PathBuf, String> {
         let report = self.read_report()?;
         let path = report.strip_suffix('\n').unwrap_or(&report); // No optional framing newline means the entire report is the path.
-        if path.is_empty()
-            || path.contains(['\n', '\r', '\0'])
-            || !Path::new(path).is_absolute()
-        {
+        if path.is_empty() || path.contains(['\n', '\r', '\0']) || !Path::new(path).is_absolute() {
             return Err("the build did not report one absolute native artifact path".to_string());
         }
         Ok(PathBuf::from(path))
@@ -91,7 +98,9 @@ impl std::fmt::Display for BuildReceiptError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Read(error) => write!(f, "cannot read build receipt: {error}"),
-            Self::Oversized { limit } => write!(f, "build receipt exceeds its {limit}-byte boundary"),
+            Self::Oversized { limit } => {
+                write!(f, "build receipt exceeds its {limit}-byte boundary")
+            }
             Self::InvalidFailure(error) => write!(f, "invalid installer failure receipt: {error}"),
         }
     }

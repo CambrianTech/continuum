@@ -496,8 +496,8 @@ mod tests {
             async fn produces() -> i32 {
                 42
             }
-            let _result: i32 =
-                runtime.block_on(async { continuum_base::time_probe!("async_test_phase", produces()) });
+            let _result: i32 = runtime
+                .block_on(async { continuum_base::time_probe!("async_test_phase", produces()) });
             let event = rx.try_recv().expect("subscriber must receive timing event");
             assert_eq!(event.class, "timing");
             assert_eq!(

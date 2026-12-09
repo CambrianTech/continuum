@@ -15,7 +15,10 @@ pub(super) struct Listener {
 
 impl Listener {
     pub(super) fn bind(endpoint: &super::Endpoint<'_>) -> io::Result<Self> {
-        Ok(Self { inner: TcpListener::bind(endpoint.tcp_addr)?, addr: endpoint.tcp_addr.to_string() })
+        Ok(Self {
+            inner: TcpListener::bind(endpoint.tcp_addr)?,
+            addr: endpoint.tcp_addr.to_string(),
+        })
     }
 
     pub(super) fn accept(&self) -> io::Result<Stream> {
@@ -23,7 +26,10 @@ impl Listener {
     }
 
     pub(super) fn describe(&self) -> String {
-        format!("TCP {} (Windows primary transport, no Unix-domain sockets)", self.addr)
+        format!(
+            "TCP {} (Windows primary transport, no Unix-domain sockets)",
+            self.addr
+        )
     }
 }
 

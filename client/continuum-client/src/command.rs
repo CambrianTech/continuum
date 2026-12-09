@@ -91,7 +91,6 @@ impl<T: Transport> CommandClient<T> {
     }
 }
 
-
 /// Stamp the CLAIMED actor kind when this process is driven by an AI agent
 /// session (Claude Code / Codex / etc — detected from the agent runtimes' own
 /// env markers). Attribution, not authentication: the core's caller-less

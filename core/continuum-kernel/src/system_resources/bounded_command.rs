@@ -102,7 +102,13 @@ pub enum Captured {
     /// process group was stopped; `truncated` says only that a stream held more than
     /// that cap. `cleanup` is `Some` when the group could not be stopped (any error but
     /// "no such group"), so a descendant may still be running.
-    Exited { code: Option<i32>, stdout: String, stderr: String, truncated: bool, cleanup: Option<String> },
+    Exited {
+        code: Option<i32>,
+        stdout: String,
+        stderr: String,
+        truncated: bool,
+        cleanup: Option<String>,
+    },
     /// Still running at the deadline; it and, on Unix, its process group were killed
     /// and reaped.
     TimedOut,
@@ -141,7 +147,11 @@ pub fn wait_bounded(
 /// whole process group on Unix (the child must lead one). Never a blocking `wait()`:
 /// a child whose exit is not observed in time is reported, not waited on forever.
 fn kill_and_reap(child: &mut std::process::Child, group: bool) -> std::io::Result<()> {
-    let killed = if group { continuum_host::own_group::kill_group(child).map(drop) } else { child.kill() };
+    let killed = if group {
+        continuum_host::own_group::kill_group(child).map(drop)
+    } else {
+        child.kill()
+    };
     let deadline = Instant::now() + REAP_GRACE;
     loop {
         if child.try_wait()?.is_some() {
@@ -152,7 +162,10 @@ fn kill_and_reap(child: &mut std::process::Child, group: bool) -> std::io::Resul
                 std::io::ErrorKind::TimedOut,
                 match killed {
                     Err(e) => format!("could not terminate the child: {e}"),
-                    Ok(()) => format!("killed, but its exit was not observed within {}s", REAP_GRACE.as_secs()),
+                    Ok(()) => format!(
+                        "killed, but its exit was not observed within {}s",
+                        REAP_GRACE.as_secs()
+                    ),
                 },
             ));
         }
@@ -165,7 +178,10 @@ fn kill_and_reap(child: &mut std::process::Child, group: bool) -> std::io::Resul
 fn with_cleanup(status_error: std::io::Error, cleanup: std::io::Result<()>) -> std::io::Error {
     match cleanup {
         Ok(()) => status_error,
-        Err(c) => std::io::Error::new(status_error.kind(), format!("{status_error}; cleanup also failed: {c}")),
+        Err(c) => std::io::Error::new(
+            status_error.kind(),
+            format!("{status_error}; cleanup also failed: {c}"),
+        ),
     }
 }
 
@@ -181,9 +197,16 @@ fn with_cleanup(status_error: std::io::Error, cleanup: std::io::Result<()>) -> s
 /// child only; a probe there must not fork.
 pub fn capture(program: &str, args: &[&str], timeout: Duration) -> Captured {
     let deadline = Instant::now() + timeout;
-    let (out, err) = match (continuum_host::capture_file::CaptureFile::new(), continuum_host::capture_file::CaptureFile::new()) {
+    let (out, err) = match (
+        continuum_host::capture_file::CaptureFile::new(),
+        continuum_host::capture_file::CaptureFile::new(),
+    ) {
         (Ok(out), Ok(err)) => (out, err),
-        (Err(e), _) | (_, Err(e)) => return Captured::Unstartable { error: format!("capture files: {e}") },
+        (Err(e), _) | (_, Err(e)) => {
+            return Captured::Unstartable {
+                error: format!("capture files: {e}"),
+            }
+        }
     };
     // The one quiet launch policy: no console window on Windows (probes run from hidden
     // services and the deploy consumer), stdin closed.
@@ -193,12 +216,20 @@ pub fn capture(program: &str, args: &[&str], timeout: Duration) -> Captured {
         (Ok(o), Ok(e)) => {
             command.stdout(o).stderr(e);
         }
-        (Err(e), _) | (_, Err(e)) => return Captured::Unstartable { error: format!("capture files: {e}") },
+        (Err(e), _) | (_, Err(e)) => {
+            return Captured::Unstartable {
+                error: format!("capture files: {e}"),
+            }
+        }
     }
     continuum_host::own_group::own_group_std(&mut command);
     let mut child = match command.spawn() {
         Ok(c) => c,
-        Err(e) => return Captured::Unstartable { error: e.to_string() },
+        Err(e) => {
+            return Captured::Unstartable {
+                error: e.to_string(),
+            }
+        }
     };
     // A probe or a maintenance job (`airc work cleanup`'s `git gc`) never competes with the engine's step: on
     // the M5, 2026-12-05, two cleanups at the core's priority took a step's encode from 6 ms to 30-60 ms.
@@ -222,10 +253,18 @@ pub fn capture(program: &str, args: &[&str], timeout: Duration) -> Captured {
             };
             let (stdout, out_more) = out.snapshot(CAPTURE_LIMIT);
             let (stderr, err_more) = err.snapshot(CAPTURE_LIMIT);
-            Captured::Exited { code: status.code(), stdout, stderr, truncated: out_more || err_more, cleanup }
+            Captured::Exited {
+                code: status.code(),
+                stdout,
+                stderr,
+                truncated: out_more || err_more,
+                cleanup,
+            }
         }
         Ok(None) => Captured::TimedOut,
-        Err(e) => Captured::Unstartable { error: e.to_string() },
+        Err(e) => Captured::Unstartable {
+            error: e.to_string(),
+        },
     }
 }
 
@@ -237,8 +276,15 @@ pub fn capture(program: &str, args: &[&str], timeout: Duration) -> Captured {
 /// "never answered", and "was never there".
 pub fn probe(program: &str, args: &[&str], timeout: Duration) -> Probed {
     match capture(program, args, timeout) {
-        Captured::Exited { truncated: true, code: Some(0), .. } => Probed::Truncated,
-        Captured::Exited { code, stdout, .. } => Probed::Exited { stdout, success: code == Some(0) },
+        Captured::Exited {
+            truncated: true,
+            code: Some(0),
+            ..
+        } => Probed::Truncated,
+        Captured::Exited { code, stdout, .. } => Probed::Exited {
+            stdout,
+            success: code == Some(0),
+        },
         Captured::TimedOut => Probed::TimedOut,
         Captured::Unstartable { error } => Probed::Unstartable { error },
     }
@@ -330,9 +376,15 @@ mod tests {
             .spawn()
             .expect("sh runs");
         let waited = wait_bounded(&mut child, Duration::from_millis(100)).expect("wait");
-        assert_eq!(waited, None, "the child outlived its deadline and must read as killed");
+        assert_eq!(
+            waited, None,
+            "the child outlived its deadline and must read as killed"
+        );
         std::thread::sleep(Duration::from_millis(1500));
-        assert!(!marker.exists(), "a child killed at its deadline acted afterward");
+        assert!(
+            !marker.exists(),
+            "a child killed at its deadline acted afterward"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -343,10 +395,23 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn capture_holds_one_deadline_with_large_output_or_a_descendant_on_the_streams() {
-        match capture("sh", &["-c", "head -c 300000 /dev/zero | tr '\\0' x"], Duration::from_secs(10)) {
-            Captured::Exited { code, stdout, truncated, .. } => {
+        match capture(
+            "sh",
+            &["-c", "head -c 300000 /dev/zero | tr '\\0' x"],
+            Duration::from_secs(10),
+        ) {
+            Captured::Exited {
+                code,
+                stdout,
+                truncated,
+                ..
+            } => {
                 assert_eq!(code, Some(0));
-                assert_eq!(stdout.len(), CAPTURE_LIMIT, "a large stream is kept up to the limit, not timed out");
+                assert_eq!(
+                    stdout.len(),
+                    CAPTURE_LIMIT,
+                    "a large stream is kept up to the limit, not timed out"
+                );
                 assert!(truncated, "the rest is reported, not silently dropped");
             }
             other => panic!("large output must not read as {other:?}"),
@@ -354,43 +419,73 @@ mod tests {
         // regression for the deploy tracker (2026-10-04): `probe` turned that same cut-off
         // stream into an "ok" answer, so a 90 KB JSON body parsed as nothing. A truncated
         // success is its own outcome and never the caller's answer.
-        let cut = probe("sh", &["-c", "head -c 300000 /dev/zero | tr '\\0' x"], Duration::from_secs(10));
+        let cut = probe(
+            "sh",
+            &["-c", "head -c 300000 /dev/zero | tr '\\0' x"],
+            Duration::from_secs(10),
+        );
         assert_eq!(cut, Probed::Truncated);
         assert_eq!(cut.outcome(), "truncated");
         assert_eq!(cut.stdout_if_ok(), None);
         let bound = Duration::from_secs(2);
         let started = Instant::now();
-        let outcome = capture("sh", &["-c", "sleep 30 & echo parent-done; echo why >&2"], bound);
+        let outcome = capture(
+            "sh",
+            &["-c", "sleep 30 & echo parent-done; echo why >&2"],
+            bound,
+        );
         let elapsed = started.elapsed();
         match &outcome {
-            Captured::Exited { code: Some(0), stdout, stderr, .. } => {
+            Captured::Exited {
+                code: Some(0),
+                stdout,
+                stderr,
+                ..
+            } => {
                 assert_eq!(stdout.trim(), "parent-done");
                 assert_eq!(stderr.trim(), "why");
             }
             other => panic!("{other:?}"),
         }
-        assert!(elapsed < bound, "a descendant on the streams held capture for {elapsed:?} (bound {bound:?})");
+        assert!(
+            elapsed < bound,
+            "a descendant on the streams held capture for {elapsed:?} (bound {bound:?})"
+        );
 
         // A descendant that never stops writing BOTH streams: the snapshot is bounded,
         // the call keeps its deadline, and nothing reads without end.
         // The token is made at run time so no other process (an editor, a shell that
         // printed this source) can match it.
         let token = format!("capture-writer-{}-{:?}", std::process::id(), Instant::now());
-        let script = format!("(while :; do echo {token}; echo {token} >&2; done) & sleep 0.3; echo parent-done");
+        let script = format!(
+            "(while :; do echo {token}; echo {token} >&2; done) & sleep 0.3; echo parent-done"
+        );
         let started = Instant::now();
         let outcome = capture("sh", &["-c", &script], bound);
         let elapsed = started.elapsed();
         match &outcome {
-            Captured::Exited { code: Some(0), stdout, stderr, cleanup, .. } => {
+            Captured::Exited {
+                code: Some(0),
+                stdout,
+                stderr,
+                cleanup,
+                ..
+            } => {
                 assert_eq!(cleanup, &None, "the writer's group was stopped");
                 assert!(stdout.len() <= CAPTURE_LIMIT && stderr.len() <= CAPTURE_LIMIT);
                 assert!(stdout.contains(&token) && stderr.contains(&token));
             }
             other => panic!("{other:?}"),
         }
-        assert!(elapsed < bound, "a writing descendant held capture for {elapsed:?} (bound {bound:?})");
+        assert!(
+            elapsed < bound,
+            "a writing descendant held capture for {elapsed:?} (bound {bound:?})"
+        );
         std::thread::sleep(Duration::from_millis(200));
-        let survivors = Command::new("pgrep").args(["-f", &token]).output().expect("pgrep");
+        let survivors = Command::new("pgrep")
+            .args(["-f", &token])
+            .output()
+            .expect("pgrep");
         assert!(
             survivors.stdout.is_empty(),
             "a capture left its writing descendant running: pids {}",
@@ -411,7 +506,10 @@ mod tests {
         let outcome = capture("sh", &["-c", &script], Duration::from_millis(300));
         assert_eq!(outcome, Captured::TimedOut);
         std::thread::sleep(Duration::from_millis(1500));
-        assert!(!marker.exists(), "a descendant of a timed-out capture acted afterward");
+        assert!(
+            !marker.exists(),
+            "a descendant of a timed-out capture acted afterward"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -420,8 +518,17 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn capture_keeps_the_exit_code_and_stderr() {
-        match capture("sh", &["-c", "echo out; echo why >&2; exit 113"], Duration::from_secs(10)) {
-            Captured::Exited { code, stdout, stderr, .. } => {
+        match capture(
+            "sh",
+            &["-c", "echo out; echo why >&2; exit 113"],
+            Duration::from_secs(10),
+        ) {
+            Captured::Exited {
+                code,
+                stdout,
+                stderr,
+                ..
+            } => {
                 assert_eq!(code, Some(113));
                 assert_eq!(stdout.trim(), "out");
                 assert_eq!(stderr.trim(), "why");

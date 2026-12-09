@@ -158,7 +158,8 @@ impl ProductionReachability {
         for code in file.production.lines().map(|l| split_code_and_comment(l).0) {
             let t = code.trim_start();
             let opens_own_impl = own_impl_depth.is_none()
-                && (t.starts_with(&format!("impl {name} ")) || t.starts_with(&format!("impl {name}<")));
+                && (t.starts_with(&format!("impl {name} "))
+                    || t.starts_with(&format!("impl {name}<")));
             if opens_own_impl {
                 own_impl_depth = Some(depth);
             }
@@ -213,9 +214,9 @@ impl CrateRule for ProductionReachability {
                 }
                 let total = corpus_counts.get(name.as_str()).copied().unwrap_or(0); // absent from the corpus means zero references — the answer, not a stand-in
                 let own = own_counts.get(name.as_str()).copied().unwrap_or(0); // same: a name absent from its own file cannot be double-counted
-                // The corpus CONTAINS this file, so external references are whatever is
-                // left after its own mentions. `<=` not `<`: equal means every mention
-                // is its own.
+                                                                               // The corpus CONTAINS this file, so external references are whatever is
+                                                                               // left after its own mentions. `<=` not `<`: equal means every mention
+                                                                               // is its own.
                 if total <= own {
                     out.push(Violation {
                         rule: "production-reachability",
@@ -247,23 +248,28 @@ mod tests {
     #[test]
     fn unwired_public_machinery_never_increases() {
         let violations = scan_crate(&[&ProductionReachability]);
-                let count = violations.len();
-                crate::ratchet::hold_sites("unwired_machinery", &violations, crate::ratchet::Touched::HeldOnly(crate::ratchet::HeldOnly::CrossFile), || {
-            format!(
-            "unwired public machinery rose to {count}.\n\
+        let count = violations.len();
+        crate::ratchet::hold_sites(
+            "unwired_machinery",
+            &violations,
+            crate::ratchet::Touched::HeldOnly(crate::ratchet::HeldOnly::CrossFile),
+            || {
+                format!(
+                    "unwired public machinery rose to {count}.\n\
              A pub type with a constructor and no caller anywhere in the workspace is \
              not finished work — it is the `AgentContext` defect (#27), which sat \
              complete-and-tested while the operator had no airc identity and benchmark \
              cards were authored by the wrong citizen.\n\
              First few:\n{}",
-            violations
-                .iter()
-                .take(20)
-                .map(|v| format!("  {}:{}  {}", v.file, v.line, v.source))
-                .collect::<Vec<_>>()
-                .join("\n")
-            )
-        });
+                    violations
+                        .iter()
+                        .take(20)
+                        .map(|v| format!("  {}:{}  {}", v.file, v.line, v.source))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                )
+            },
+        );
     }
 
     /// What this catches: the two exclusions that decide whether this rule is useful
@@ -333,7 +339,11 @@ mod tests {
         assert_eq!(files[1].owning_module(), "context/agent");
         let corpus = format!("{own}\n{tests}");
         let found = ProductionReachability.check_crate(&files, &corpus);
-        assert_eq!(found.len(), 1, "a moved test is still the type's own test: {found:?}");
+        assert_eq!(
+            found.len(),
+            1,
+            "a moved test is still the type's own test: {found:?}"
+        );
     }
 
     /// What this catches: the machinery predicate widening into a dead-code lint. A
@@ -345,7 +355,8 @@ mod tests {
         let dto = SourceFile::fixture("wire.rs", dto_src, dto_src);
         assert!(!ProductionReachability::is_machinery(&dto, "Payload"));
 
-        let machine_src = "pub struct Runner {}\nimpl Runner {\n    pub fn new() -> Self { Self {} }\n}\n";
+        let machine_src =
+            "pub struct Runner {}\nimpl Runner {\n    pub fn new() -> Self { Self {} }\n}\n";
         let machine = SourceFile::fixture("thing.rs", machine_src, machine_src);
         assert!(ProductionReachability::is_machinery(&machine, "Runner"));
 

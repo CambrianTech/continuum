@@ -22,7 +22,9 @@ pub(crate) enum EmbedPlanError {
 }
 
 impl From<EmbedPlanError> for String {
-    fn from(error: EmbedPlanError) -> Self { error.to_string() }
+    fn from(error: EmbedPlanError) -> Self {
+        error.to_string()
+    }
 }
 
 impl LlamaCppBackend {
@@ -85,23 +87,39 @@ impl LlamaCppBackend {
         let planner = match self.embed_planner.get() {
             Some(planner) => planner,
             None => {
-                let planner = llama::PooledContextPlanner::open(&self.config.model_path, self.config.n_gpu_layers)
-                    .map_err(llama::ContextQuoteError::from)?;
+                let planner = llama::PooledContextPlanner::open(
+                    &self.config.model_path,
+                    self.config.n_gpu_layers,
+                )
+                .map_err(llama::ContextQuoteError::from)?;
                 self.embed_planner.get_or_init(|| planner)
             }
         };
         let bytes = planner.quote(super::embedding_batch::pooled_params(width))?;
-        Ok(super::ContextBytes { host: bytes.host, device: bytes.device })
+        Ok(super::ContextBytes {
+            host: bytes.host,
+            device: bytes.device,
+        })
     }
 
-    pub(crate) fn embed_residency(&self) -> Result<&crate::inference::embed_lane_memory::EmbedResidency, EmbedPlanError> {
-        if let Some(residency) = self.embed_residency.get() { return Ok(residency); }
-        let window = super::EmbedWindow::for_model(self.caps.n_ctx_train).ok_or(EmbedPlanError::NoWindow(super::NO_TRAINED_CONTEXT))?;
+    pub(crate) fn embed_residency(
+        &self,
+    ) -> Result<&crate::inference::embed_lane_memory::EmbedResidency, EmbedPlanError> {
+        if let Some(residency) = self.embed_residency.get() {
+            return Ok(residency);
+        }
+        let window = super::EmbedWindow::for_model(self.caps.n_ctx_train)
+            .ok_or(EmbedPlanError::NoWindow(super::NO_TRAINED_CONTEXT))?;
         let need = crate::inference::embed_lane_memory::EmbedNeed {
-            weights: super::ContextBytes { device: self.weights.device, host: self.weights.host },
+            weights: super::ContextBytes {
+                device: self.weights.device,
+                host: self.weights.host,
+            },
             context: self.pooled_bytes(window.tokens())?,
         };
-        Ok(self.embed_residency.get_or_init(|| crate::inference::embed_lane_memory::EmbedResidency::claim(need)))
+        Ok(self
+            .embed_residency
+            .get_or_init(|| crate::inference::embed_lane_memory::EmbedResidency::claim(need)))
     }
 
     pub fn capabilities(&self) -> &ModelCapabilities {
@@ -269,7 +287,8 @@ impl LlamaCppBackend {
                         "model {}'s mmproj does not declare vision support — \
                          caller passed an image but the projector is text-only or audio-only",
                         self.model_id
-                    ).into());
+                    )
+                    .into());
                 }
             }
             llama::MediaKind::Audio => {
@@ -278,7 +297,8 @@ impl LlamaCppBackend {
                         "model {}'s mmproj does not declare audio support — \
                          caller passed audio but the projector is text-only or vision-only",
                         self.model_id
-                    ).into());
+                    )
+                    .into());
                 }
             }
         }
@@ -366,7 +386,9 @@ impl LlamaCppBackend {
             let mut batch = llama::Batch::allocated(1, 1);
             batch.push(token, pos, &[0], true);
             ctx.decode(&batch).map_err(String::from)?;
-            let Ok(next) = pos.advanced(1) else { break TurnEnd::CapacityReached };
+            let Ok(next) = pos.advanced(1) else {
+                break TurnEnd::CapacityReached;
+            };
             pos = next;
         };
 
@@ -387,7 +409,10 @@ impl LlamaCppBackend {
             elapsed,
             end,
         };
-        Ok(Answer { text: output, facts })
+        Ok(Answer {
+            text: output,
+            facts,
+        })
     }
 
     pub fn model_id(&self) -> &str {
@@ -426,7 +451,8 @@ impl LlamaCppBackend {
         let templates = self
             .chat
             .get_or_init(|| {
-                let native = self.model.has_chat_template(None) || self.model.has_chat_template(Some(c"tool_use"));
+                let native = self.model.has_chat_template(None)
+                    || self.model.has_chat_template(Some(c"tool_use"));
                 let fallback = if native { None } else { fallback_template() };
                 llama::ChatTemplates::new(&self.model, fallback.as_deref()).map(Mutex::new)
             })
@@ -434,7 +460,9 @@ impl LlamaCppBackend {
             .map_err(Clone::clone)?;
         // A render reads the templates and never mutates them, so a lock poisoned by a panicking
         // render leaves them intact.
-        let templates = templates.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // unwrap_or_else: a poisoned render lock guards immutable templates
+        let templates = templates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner); // unwrap_or_else: a poisoned render lock guards immutable templates
         templates.render(request, reasoning)
     }
 
@@ -448,7 +476,11 @@ impl LlamaCppBackend {
     ) -> Result<llama::TurnSampler, llama::ChatRefusal> {
         match render {
             Some(render) => render.sampler(&self.model, sampling.knobs(), think_budget),
-            None => llama::TurnSampler::plain(&self.model, sampling.knobs(), sampling.grammar.as_deref()),
+            None => llama::TurnSampler::plain(
+                &self.model,
+                sampling.knobs(),
+                sampling.grammar.as_deref(),
+            ),
         }
     }
 
@@ -503,7 +535,8 @@ impl LlamaCppBackend {
     pub fn start_scheduler(
         &self,
         allocation: GenerationAllocation,
-    ) -> Result<tokio::sync::watch::Receiver<super::super::persona_scheduler::EngineState>, String> {
+    ) -> Result<tokio::sync::watch::Receiver<super::super::persona_scheduler::EngineState>, String>
+    {
         Ok(self.scheduler(allocation)?.state())
     }
 
@@ -531,7 +564,10 @@ impl LlamaCppBackend {
         // `ensure_adapter` is a hard error — never a silent base-model run
         // (Rule 2: fail loud, name the cause). Empty in the common no-gene
         // case, so the base path pays nothing.
-        let resolved_loras: Vec<(crate::inference::backends::persona_scheduler::Gene, Arc<LoraAdapter>)> = if active_loras.is_empty() {
+        let resolved_loras: Vec<(
+            crate::inference::backends::persona_scheduler::Gene,
+            Arc<LoraAdapter>,
+        )> = if active_loras.is_empty() {
             Vec::new()
         } else {
             let guard = self
@@ -557,7 +593,9 @@ impl LlamaCppBackend {
         };
 
         // Tokenized here, on this act's own thread, so the engine thread never tokenizes.
-        let (prompt, view_end) = self.held_views.prepare(&self.model, persona_id, prompt, turn.stable_prefix)?;
+        let (prompt, view_end) =
+            self.held_views
+                .prepare(&self.model, persona_id, prompt, turn.stable_prefix)?;
         let prompt_tokens = prompt.len();
         let req = GenerationRequest {
             prompt,
@@ -569,7 +607,9 @@ impl LlamaCppBackend {
             response_tx,
             persona_id,
             urgency: turn.urgency,
-            request: turn.request.map(super::super::persona_scheduler::RequestId::new),
+            request: turn
+                .request
+                .map(super::super::persona_scheduler::RequestId::new),
             submitted: Instant::now(),
         };
 
@@ -599,7 +639,8 @@ impl LlamaCppBackend {
 
 /// Turns an answer's token ids into its text, once, when it ends: the same piece bytes Emit watched
 /// its stops on ([`llama::Model::pieces_text`]), so a stop it matched is the stop the text ends with.
-pub(crate) type Decode = Arc<dyn Fn(&[i32]) -> Result<llama::PiecesText, llama::TextRefused> + Send + Sync>;
+pub(crate) type Decode =
+    Arc<dyn Fn(&[i32]) -> Result<llama::PiecesText, llama::TextRefused> + Send + Sync>;
 
 /// Dropping a turn drops its receiver even when the native driver is busy.
 pub struct TurnAnswer {
@@ -614,11 +655,22 @@ pub struct TurnAnswer {
 
 /// The answer's text from its `ids`, decoded once, with any trailing stop sequence trimmed (Emit
 /// streams a stop's tokens before the answer ends).
-fn answer_text(ids: &[i32], decode: &Decode, stops: &[String]) -> Result<String, llama::TextRefused> {
-    let llama::PiecesText { mut text, cut_bytes } = decode(ids)?;
+fn answer_text(
+    ids: &[i32],
+    decode: &Decode,
+    stops: &[String],
+) -> Result<String, llama::TextRefused> {
+    let llama::PiecesText {
+        mut text,
+        cut_bytes,
+    } = decode(ids)?;
     if cut_bytes > 0 {
-        continuum_base::probe!(class = "persona.engine.answer_cut_mid_character", cut_bytes, tokens = ids.len(),
-            "the answer ended inside a multi-byte character: its text ends before that character");
+        continuum_base::probe!(
+            class = "persona.engine.answer_cut_mid_character",
+            cut_bytes,
+            tokens = ids.len(),
+            "the answer ended inside a multi-byte character: its text ends before that character"
+        );
     }
     for stop in stops {
         if text.ends_with(stop.as_str()) {
@@ -662,7 +714,8 @@ impl TurnAnswer {
                         facts.elapsed.as_millis(),
                         self.prompt_chars
                     ));
-                    let text = answer_text(&ids, &self.decode, &self.stops).map_err(|refused| InferenceError::Protocol(refused.to_string()))?;
+                    let text = answer_text(&ids, &self.decode, &self.stops)
+                        .map_err(|refused| InferenceError::Protocol(refused.to_string()))?;
                     return Ok(Answer { text, facts });
                 }
                 Some(TokenEvent::Exceeded(exceeded)) => {
@@ -674,7 +727,9 @@ impl TurnAnswer {
                     return Err(InferenceError::Transient(format!("scheduler error: {e}")));
                 }
                 None => {
-                    return Err(InferenceError::Transient("scheduler closed without Done event".to_string()));
+                    return Err(InferenceError::Transient(
+                        "scheduler closed without Done event".to_string(),
+                    ));
                 }
             }
         }
@@ -684,9 +739,17 @@ impl TurnAnswer {
 /// The Core's refusal as the typed error her caller refits on. Counts outside the error's token
 /// range are a broken receipt, not a number to clamp (as `serving_guard` types a measured overflow).
 fn refit_to(exceeded: crate::inference::backends::persona_scheduler::Exceeded) -> InferenceError {
-    match (u32::try_from(exceeded.prompt_tokens), u32::try_from(exceeded.capacity)) {
-        (Ok(requested), Ok(available)) => InferenceError::ContextExceeded { requested, available },
-        _ => InferenceError::Protocol("the Core's refusal counts exceed the typed error's token range".into()),
+    match (
+        u32::try_from(exceeded.prompt_tokens),
+        u32::try_from(exceeded.capacity),
+    ) {
+        (Ok(requested), Ok(available)) => InferenceError::ContextExceeded {
+            requested,
+            available,
+        },
+        _ => InferenceError::Protocol(
+            "the Core's refusal counts exceed the typed error's token range".into(),
+        ),
     }
 }
 
@@ -700,12 +763,28 @@ mod tests {
     #[tokio::test]
     async fn a_turn_the_core_cannot_fit_reaches_its_caller_as_context_exceeded() {
         let (refusal, events) = tokio::sync::mpsc::unbounded_channel();
-        let exceeded = crate::inference::backends::persona_scheduler::Exceeded { prompt_tokens: 24_202, capacity: 24_320 };
+        let exceeded = crate::inference::backends::persona_scheduler::Exceeded {
+            prompt_tokens: 24_202,
+            capacity: 24_320,
+        };
         assert!(refusal.send(TokenEvent::Exceeded(exceeded)).is_ok());
-        let answer = TurnAnswer { events, started: Instant::now(), prompt_chars: 0, stops: Vec::new(), decode: fake_decode(), max_tokens: 0 };
+        let answer = TurnAnswer {
+            events,
+            started: Instant::now(),
+            prompt_chars: 0,
+            stops: Vec::new(),
+            decode: fake_decode(),
+            max_tokens: 0,
+        };
         let refused = answer.collect().await;
         assert!(
-            matches!(refused, Err(InferenceError::ContextExceeded { requested: 24_202, available: 24_320 })),
+            matches!(
+                refused,
+                Err(InferenceError::ContextExceeded {
+                    requested: 24_202,
+                    available: 24_320
+                })
+            ),
             "{refused:?}"
         );
     }
@@ -715,7 +794,14 @@ mod tests {
         Arc::new(|ids| {
             let text = ids
                 .iter()
-                .map(|id| u8::try_from(*id).ok().map(|byte| char::from(b'a' + byte % 26)).ok_or(llama::TextRefused::Render(llama::RenderRefused { needed: *id })))
+                .map(|id| {
+                    u8::try_from(*id)
+                        .ok()
+                        .map(|byte| char::from(b'a' + byte % 26))
+                        .ok_or(llama::TextRefused::Render(llama::RenderRefused {
+                            needed: *id,
+                        }))
+                })
                 .collect::<Result<String, _>>()?;
             Ok(llama::PiecesText { text, cut_bytes: 0 })
         })
@@ -738,12 +824,34 @@ mod tests {
             assert!(tell.send(TokenEvent::Token(id)).is_ok());
         }
         let zero = std::time::Duration::ZERO;
-        let facts = TurnFacts { prompt_tokens: 0, reused_tokens: 0, generated: 7, prefill: zero, decode: zero, elapsed: zero, end: crate::inference::backends::persona_scheduler::TurnEnd::Stopped };
+        let facts = TurnFacts {
+            prompt_tokens: 0,
+            reused_tokens: 0,
+            generated: 7,
+            prefill: zero,
+            decode: zero,
+            elapsed: zero,
+            end: crate::inference::backends::persona_scheduler::TurnEnd::Stopped,
+        };
         assert!(tell.send(TokenEvent::Done(facts)).is_ok());
-        let answer = TurnAnswer { events, started: Instant::now(), prompt_chars: 0, stops: vec!["zz".into()], decode, max_tokens: 16 };
+        let answer = TurnAnswer {
+            events,
+            started: Instant::now(),
+            prompt_chars: 0,
+            stops: vec!["zz".into()],
+            decode,
+            max_tokens: 16,
+        };
         let answer = answer.collect().await.expect("test: the answer ends");
-        assert_eq!(answer.text, "hello", "decoded from every id, its trailing stop trimmed");
-        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1, "one decode for the whole answer");
+        assert_eq!(
+            answer.text, "hello",
+            "decoded from every id, its trailing stop trimmed"
+        );
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "one decode for the whole answer"
+        );
     }
 
     // what this catches: a decode the model refuses turned into empty text, a silent wrong answer.

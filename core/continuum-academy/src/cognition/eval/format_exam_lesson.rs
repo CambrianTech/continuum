@@ -112,7 +112,8 @@ impl LessonSink {
             self.admission.admit_reflection(engram),
             Ok(crate::cognition::engram::AdmissionDecision::Admit { .. })
         ) {
-            self.admitted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.admitted
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             continuum_base::probe!(
                 class = "eval.lesson.streamed",
                 task = %task.id,
@@ -397,8 +398,14 @@ fn append_ledger_row(persona_id: &str, row: &serde_json::Value) {
 
 /// The terminal ledger row for `run_id` in a KNOWN persona's ledger, newest-first.
 /// `None` = no such row yet (the run is still in flight, or the id is wrong).
-pub(super) fn find_run_row_for_persona(persona_id: &str, run_id: &str) -> Option<serde_json::Value> {
-    let path = progress_ledger().ok()?.path(&ledger_file(persona_id)).ok()?;
+pub(super) fn find_run_row_for_persona(
+    persona_id: &str,
+    run_id: &str,
+) -> Option<serde_json::Value> {
+    let path = progress_ledger()
+        .ok()?
+        .path(&ledger_file(persona_id))
+        .ok()?;
     let text = std::fs::read_to_string(&path).ok()?;
     row_with_run_id(&text, run_id)
 }
@@ -414,7 +421,9 @@ pub(crate) fn find_run_row_any_persona(run_id: &str) -> Option<serde_json::Value
         if name.extension().and_then(|e| e.to_str()) != Some("jsonl") {
             continue;
         }
-        let Ok(path) = class.path(&name) else { continue };
+        let Ok(path) = class.path(&name) else {
+            continue;
+        };
         if let Ok(text) = std::fs::read_to_string(&path) {
             if let Some(row) = row_with_run_id(&text, run_id) {
                 return Some(row);
@@ -500,7 +509,8 @@ pub(super) fn append_failed_ledger(
 /// (ungoverned host, model row missing, lane not yet ready) it falls back to holding the
 /// lane steady on the historical share assumption — behavior never regresses, but the gap
 /// is marked so it's visible. [[proctored-exam-session-dependable-benchmark]]
-pub(super) async fn acquire_exam_serving_context() -> crate::cognition::exam_serving::ExamServingContext {
+pub(super) async fn acquire_exam_serving_context(
+) -> crate::cognition::exam_serving::ExamServingContext {
     use crate::cognition::exam_serving::ExamServingContext;
     use crate::resources::placement::{DemandTier, LaneDemand, ResidentLane};
 
@@ -512,14 +522,14 @@ pub(super) async fn acquire_exam_serving_context() -> crate::cognition::exam_ser
     else {
         return ExamServingContext::ludicrous_fallback().await;
     };
-    let Some(fp) = crate::inference::planning::serving_plan::footprint::footprint_for(&model) else {
+    let Some(fp) = crate::inference::planning::serving_plan::footprint::footprint_for(&model)
+    else {
         return ExamServingContext::ludicrous_fallback().await;
     };
     // Capacity = the ONE memory authority's governed budget (VRAM netted over every measured
     // consumer + external pressure), the same source `plan_serving` sizes against — never a
     // raw GPU probe. No authority (ungoverned host) or a zero budget ⇒ fall back.
-    let Some(capacity) = crate::inference::governed_budget::usable_bytes()
-        .filter(|c| *c > 0)
+    let Some(capacity) = crate::inference::governed_budget::usable_bytes().filter(|c| *c > 0)
     else {
         return ExamServingContext::ludicrous_fallback().await;
     };
@@ -673,7 +683,6 @@ pub(super) fn append_progress_ledger(
         bus.publish_async_only("eval:complete", row);
     }
 }
-
 
 /// Seconds to wait (1s/try) for a persona's fork-template to appear before failing the
 /// eval. Covers the post-reboot window where the supervisor's `register_from_cfg` is

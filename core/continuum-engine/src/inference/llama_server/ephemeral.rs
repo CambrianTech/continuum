@@ -1,6 +1,6 @@
 //! Ephemeral responsibility of the llama-server process owner.
-use super::*;
 use super::configuration::DEFAULT_HOST;
+use super::*;
 /// An ephemeral, self-contained llama-server lane on its OWN port — the
 /// serving-LEASE primitive in embryo: stand up capacity for a
 /// `(base model, adapters, context window)` on demand, use it, release it.
@@ -38,7 +38,6 @@ use super::configuration::DEFAULT_HOST;
 pub(super) static EPHEMERAL_SPAWN_GATE: std::sync::LazyLock<tokio::sync::Mutex<()>> =
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
-
 /// What an admission authority answers. `Refuse` carries the operator-readable WHY,
 /// because a refusal nobody can explain gets deleted by the next person who hits it.
 #[derive(Debug, Clone)]
@@ -46,7 +45,6 @@ pub enum LaneAdmission {
     Admit,
     Refuse(String),
 }
-
 
 /// The authority that decides whether another engine may be placed on this device.
 ///
@@ -64,22 +62,18 @@ pub type LaneAdmissionAuthority = Arc<
         + Sync,
 >;
 
-
 pub(super) static LANE_ADMISSION: OnceLock<LaneAdmissionAuthority> = OnceLock::new();
-
 
 /// Install the device-budget authority. Returns `true` iff this call installed it.
 pub fn install_lane_admission(authority: LaneAdmissionAuthority) -> bool {
     LANE_ADMISSION.set(authority).is_ok()
 }
 
-
 /// True once an authority is installed — so a wiring test can assert production
 /// actually installs one rather than trusting the permissive default below.
 pub fn lane_admission_installed() -> bool {
     LANE_ADMISSION.get().is_some()
 }
-
 
 /// Reconcile the lane registry against reality and return the EPHEMERAL lanes that are
 /// genuinely alive.
@@ -109,7 +103,6 @@ pub(super) fn reconcile_ephemeral_census() -> Vec<crate::inference::lane_registr
         .collect()
 }
 
-
 /// `Some(reason)` when this spawn must be refused. Consults the installed authority;
 /// with none installed the census is still reconciled and the spawn is admitted, but
 /// LOUDLY — an unwired budget must be visible, not silently permissive
@@ -134,13 +127,11 @@ pub(super) fn ephemeral_admission_refusal(
     }
 }
 
-
 pub struct EphemeralServingLane {
     pub(super) proc: LlamaServerProcess,
     pub(super) port: u16,
     pub(super) spawn_permit: Option<tokio::sync::MutexGuard<'static, ()>>,
 }
-
 
 impl EphemeralServingLane {
     /// Stand up a fresh llama-server for `target` on a free port scanned up from
@@ -230,10 +221,7 @@ impl EphemeralServingLane {
 
     /// The exclusive teacher holds a device grant; a backend fallback cannot
     /// silently change that admitted workload into a host-memory CPU load.
-    pub async fn start_gpu(
-        &mut self,
-        target: &ServingTarget,
-    ) -> Result<(), LlamaServerError> {
+    pub async fn start_gpu(&mut self, target: &ServingTarget) -> Result<(), LlamaServerError> {
         self.start_inner(target, true).await
     }
 
@@ -343,7 +331,11 @@ impl EphemeralServingLane {
         let Some(generation) = generation else {
             return Ok(());
         };
-        generation.exit().confirmed().await.map_err(|e| LlamaServerError::Spawn(e.to_string()))
+        generation
+            .exit()
+            .confirmed()
+            .await
+            .map_err(|e| LlamaServerError::Spawn(e.to_string()))
     }
 
     /// The OpenAI-compatible `/v1` base url a persona's inference adapter points

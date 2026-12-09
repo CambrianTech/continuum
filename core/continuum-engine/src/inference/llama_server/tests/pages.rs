@@ -10,16 +10,25 @@ use super::*;
 // pages yet.
 #[test]
 fn one_page_dir_per_model_and_the_newest_legacy_window_dir_moves_in_once() {
-    assert_eq!(kv_page_dir("org/some model"), kv_pages_root().join("org_some_model"), "no window in the name");
+    assert_eq!(
+        kv_page_dir("org/some model"),
+        kv_pages_root().join("org_some_model"),
+        "no window in the name"
+    );
     let root = tempfile::tempdir().expect("tempdir");
-    let at = |secs: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000 + secs);
+    let at =
+        |secs: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000 + secs);
     let mk = |name: &str, written: std::time::SystemTime| {
         let d = root.path().join(name);
         std::fs::create_dir_all(&d).expect("test: legacy dir");
         std::fs::write(d.join("a-page.bin"), name.as_bytes()).expect("test: page");
         std::fs::write(d.join("a-page.bin.ckpt"), b"ckpt").expect("test: sidecar");
         std::fs::write(d.join("saved-ledger.json"), b"{}").expect("test: ledger");
-        std::fs::File::options().write(true).open(d.join("saved-ledger.json")).and_then(|f| f.set_modified(written)).expect("test: mtime");
+        std::fs::File::options()
+            .write(true)
+            .open(d.join("saved-ledger.json"))
+            .and_then(|f| f.set_modified(written))
+            .expect("test: mtime");
         d
     };
     let older = mk("some-model--c24576", at(1));
@@ -30,14 +39,33 @@ fn one_page_dir_per_model_and_the_newest_legacy_window_dir_moves_in_once() {
     let current = root.path().join("some-model");
     std::fs::create_dir_all(&current).expect("test: current");
 
-    let other_form = PathBuf::from("/some/other/root/./").join(live.file_name().expect("test: named"));
-    assert_eq!(migrate_legacy_page_dir(&current, &[other_form.clone()]), 3, "page, sidecar and ledger moved");
-    assert_eq!(std::fs::read(current.join("a-page.bin")).expect("test: moved"), b"some-model--c57344", "the newest unprotected dir");
+    let other_form =
+        PathBuf::from("/some/other/root/./").join(live.file_name().expect("test: named"));
+    assert_eq!(
+        migrate_legacy_page_dir(&current, &[other_form.clone()]),
+        3,
+        "page, sidecar and ledger moved"
+    );
+    assert_eq!(
+        std::fs::read(current.join("a-page.bin")).expect("test: moved"),
+        b"some-model--c57344",
+        "the newest unprotected dir"
+    );
     assert!(!newest.exists(), "the emptied legacy dir is removed");
-    assert!(older.join("a-page.bin").is_file(), "an older legacy dir stays for the operator");
-    assert!(live.join("a-page.bin").is_file(), "a live lane's dir is never touched");
+    assert!(
+        older.join("a-page.bin").is_file(),
+        "an older legacy dir stays for the operator"
+    );
+    assert!(
+        live.join("a-page.bin").is_file(),
+        "a live lane's dir is never touched"
+    );
     assert!(other_model.join("a-page.bin").is_file() && not_legacy.join("a-page.bin").is_file());
-    assert_eq!(migrate_legacy_page_dir(&current, &[other_form]), 0, "only into a dir with no pages yet");
+    assert_eq!(
+        migrate_legacy_page_dir(&current, &[other_form]),
+        0,
+        "only into a dir with no pages yet"
+    );
     assert!(older.join("a-page.bin").is_file());
 }
 
@@ -65,7 +93,7 @@ fn a_reservation_cannot_slip_between_a_siblings_census_and_move() {
     let at_census_b = Arc::clone(&at_census);
     let b = std::thread::spawn(move || {
         at_census_b.wait(); // A is mid-migration now
-        // THE PRODUCTION ORDERING: reserve first, create second. Must BLOCK on the guard.
+                            // THE PRODUCTION ORDERING: reserve first, create second. Must BLOCK on the guard.
         let (r, ready) = PageDirReservation::take_and_create(&b_dir2);
         let _ = b_reserved_tx.send(ready);
         r
@@ -74,14 +102,19 @@ fn a_reservation_cannot_slip_between_a_siblings_census_and_move() {
         let guard = PAGE_DIR_GUARD.lock(); // A's census+move critical section
         at_census.wait();
         assert!(
-            b_reserved_rx.recv_timeout(std::time::Duration::from_millis(300)).is_err(),
+            b_reserved_rx
+                .recv_timeout(std::time::Duration::from_millis(300))
+                .is_err(),
             "B's reservation must not land while A holds the guard"
         );
         // A's census saw no reservation for B's dir → A moves its page under the guard.
         let protect: Vec<PathBuf> = guard.reservations.iter().cloned().collect();
         assert_eq!(migrate_legacy_page_dir(&a_dir, &protect), 1);
         assert!(!b_dir.exists(), "the emptied legacy dir is gone");
-        assert!(a_dir.join("old-page.bin").is_file(), "its page moved, never deleted");
+        assert!(
+            a_dir.join("old-page.bin").is_file(),
+            "its page moved, never deleted"
+        );
     }
     // Guard released → B's reservation lands, THEN B creates its dir: it exists,
     // it is protected, and nothing A did could have touched it.
@@ -89,7 +122,10 @@ fn a_reservation_cannot_slip_between_a_siblings_census_and_move() {
     let ready = b_reserved_rx
         .recv_timeout(std::time::Duration::from_secs(2))
         .expect("B reserved after A released");
-    assert!(ready && b_dir.is_dir(), "B's dir was created after its reservation");
+    assert!(
+        ready && b_dir.is_dir(),
+        "B's dir was created after its reservation"
+    );
     assert!(b_res.is_held());
     assert!(
         PAGE_DIR_GUARD
@@ -154,7 +190,11 @@ fn a_census_under_the_guard_never_finds_a_lane_in_neither_list_during_handoff() 
             drop(g);
             assert!(in_res || in_rec, "a census found the lane in NEITHER list");
             assert!(!(in_res && in_rec), "a census found the lane in BOTH lists");
-            if in_res { *seen_before += 1 } else { *seen_after += 1 }
+            if in_res {
+                *seen_before += 1
+            } else {
+                *seen_after += 1
+            }
         };
         observe(&mut seen_before, &mut seen_after);
         before_tx.send(()).expect("before census notification");
@@ -173,18 +213,31 @@ fn a_census_under_the_guard_never_finds_a_lane_in_neither_list_during_handoff() 
         observe(&mut seen_before, &mut seen_after);
         (seen_before, seen_after)
     });
-    before_rx.recv_timeout(Duration::from_secs(5)).expect("initial census completed");
-    res.handoff_in(&rec, registry.path()).expect("handoff writes the temp registry");
-    assert!(!res.is_held(), "a successful handoff releases the reservation");
+    before_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("initial census completed");
+    res.handoff_in(&rec, registry.path())
+        .expect("handoff writes the temp registry");
+    assert!(
+        !res.is_held(),
+        "a successful handoff releases the reservation"
+    );
     done_tx.send(()).expect("handoff complete");
     let (before, after) = census.join().expect("census joins");
-    assert!(before > 0 && after > 0, "censuses ran on both sides of the handoff: {before}/{after}");
+    assert!(
+        before > 0 && after > 0,
+        "censuses ran on both sides of the handoff: {before}/{after}"
+    );
     // And a FAILED handoff keeps the reservation: an unwritable registry dir.
-    let (mut res2, _) = PageDirReservation::take_and_create(&root.path().join("handoff-model--c49152"));
+    let (mut res2, _) =
+        PageDirReservation::take_and_create(&root.path().join("handoff-model--c49152"));
     let not_a_dir = registry.path().join("file-not-dir");
     std::fs::write(&not_a_dir, b"x").unwrap(); // JUSTIFIED unwrap: test scaffolding
     assert!(res2.handoff_in(&rec, &not_a_dir).is_err());
-    assert!(res2.is_held(), "a failed record write keeps the dir protected");
+    assert!(
+        res2.is_held(),
+        "a failed record write keeps the dir protected"
+    );
 }
 
 // what this catches (Astra's third review): the census fails CLOSED. With a malformed
@@ -200,10 +253,19 @@ fn an_unreadable_registry_skips_the_migration_entirely() {
     let current = root.path().join("closed-model");
     std::fs::create_dir_all(&current).unwrap(); // JUSTIFIED unwrap: test scaffolding
     std::fs::write(registry.path().join("garbage.lane"), "{not json").unwrap(); // JUSTIFIED unwrap: test scaffolding
-    assert_eq!(migrate_legacy_page_dir_guarded_in(&current, registry.path()), None);
-    assert!(stale.join("a-page.bin").is_file(), "nothing moved on an unreadable inventory");
+    assert_eq!(
+        migrate_legacy_page_dir_guarded_in(&current, registry.path()),
+        None
+    );
+    assert!(
+        stale.join("a-page.bin").is_file(),
+        "nothing moved on an unreadable inventory"
+    );
     std::fs::remove_file(registry.path().join("garbage.lane")).unwrap(); // JUSTIFIED unwrap: test scaffolding
-    assert_eq!(migrate_legacy_page_dir_guarded_in(&current, registry.path()), Some(1));
+    assert_eq!(
+        migrate_legacy_page_dir_guarded_in(&current, registry.path()),
+        Some(1)
+    );
     assert!(current.join("a-page.bin").is_file() && !stale.exists());
 }
 
@@ -227,12 +289,21 @@ fn the_live_lane_inventory_is_complete_only_when_every_live_record_names_its_dir
         placement: None,
     };
     let alive = |pid: u32| pid != 3;
-    let (dirs, complete) = page_dirs_of(vec![rec(1, Some("/p/a")), rec(2, Some("/p/b")), rec(3, None)], alive);
+    let (dirs, complete) = page_dirs_of(
+        vec![rec(1, Some("/p/a")), rec(2, Some("/p/b")), rec(3, None)],
+        alive,
+    );
     assert_eq!(dirs, vec![PathBuf::from("/p/a"), PathBuf::from("/p/b")]);
-    assert!(complete, "a DEAD record without a dir does not spoil the inventory");
+    assert!(
+        complete,
+        "a DEAD record without a dir does not spoil the inventory"
+    );
     let (dirs, complete) = page_dirs_of(vec![rec(1, Some("/p/a")), rec(2, None)], alive);
     assert_eq!(dirs, vec![PathBuf::from("/p/a")]);
-    assert!(!complete, "a LIVE record without a dir → incomplete → no migration");
+    assert!(
+        !complete,
+        "a LIVE record without a dir → incomplete → no migration"
+    );
 }
 
 // what this catches (card 689084e7): one unreadable launch revision (a deleted adapter, a
@@ -247,7 +318,10 @@ fn revision_evidence_names_the_unreadable_file() -> Result<(), Box<dyn std::erro
     let missing = dir.path().join("llama-server");
     let read = revision_evidence(std::iter::once(model.clone()))
         .map_err(|(path, error)| format!("{}: {error}", path.display()))?;
-    assert_eq!((read.len(), read[0].0.clone(), read[0].1), (1, model.clone(), 4));
+    assert_eq!(
+        (read.len(), read[0].0.clone(), read[0].1),
+        (1, model.clone(), 4)
+    );
     match revision_evidence([model, missing.clone()].into_iter()) {
         Err((path, error)) => {
             assert_eq!(path, missing, "the unreadable file is named, not the first");

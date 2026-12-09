@@ -48,9 +48,19 @@ impl LlmDeliberationFaculty {
         // turned over every few acts and her plans collapsed to pointers). A refusal's smaller figure
         // shapes only the retry of the act it refused (`contribute`), and the engine refuses again if
         // the grant really is smaller.
-        let calibration = feedback.as_ref().filter(|f| f.applies_to(binding)).map_or(PromptCalibration::default(), |f| f.calibration);
+        let calibration = feedback
+            .as_ref()
+            .filter(|f| f.applies_to(binding))
+            .map_or(PromptCalibration::default(), |f| f.calibration);
         // The template overhead of the engine this request reaches, measured there (never a constant).
-        (window, calibration.behind(admission).with_template(super::template::TemplateEstimate::from_measurement(&binding.adapter.template_overhead(binding.requested_model()))))
+        (
+            window,
+            calibration.behind(admission).with_template(
+                super::template::TemplateEstimate::from_measurement(
+                    &binding.adapter.template_overhead(binding.requested_model()),
+                ),
+            ),
+        )
     }
 
     /// The window this faculty's turn is fitted to (its binding's served window): the shares
@@ -61,7 +71,11 @@ impl LlmDeliberationFaculty {
 
     /// Fixture view against an explicit window, without a prior provider observation.
     #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn prompt_view_within(&self, ws: &Workspace, context_window: u32) -> DeliberationPromptView {
+    pub fn prompt_view_within(
+        &self,
+        ws: &Workspace,
+        context_window: u32,
+    ) -> DeliberationPromptView {
         self.prompt_view_with_feedback(ws, context_window, PromptCalibration::default())
     }
 
@@ -84,20 +98,25 @@ impl LlmDeliberationFaculty {
     ) {
         // No timing on the reply = nothing measured as reused = nothing rides free.
         let engine_cached_tokens = timing.map_or(0, |t| t.cached_tokens); // map_or: no timing reused nothing
-        // Her act's engine timing joins what holding context costs her on this engine and model.
+                                                                          // Her act's engine timing joins what holding context costs her on this engine and model.
         if let (Some(t), Some(memory)) = (timing, self.working_memory.as_deref()) {
-            memory.observe_act(Self::served_by(binding), &continuum_context::price::ActSample {
-                input: engine_prompt_tokens,
-                cached: t.cached_tokens,
-                fresh: t.prefill_tokens,
-                prefill_ms: t.prefill_ms,
-                output: t.decode_tokens,
-                decode_ms: t.decode_ms,
-            });
+            memory.observe_act(
+                Self::served_by(binding),
+                &continuum_context::price::ActSample {
+                    input: engine_prompt_tokens,
+                    cached: t.cached_tokens,
+                    fresh: t.prefill_tokens,
+                    prefill_ms: t.prefill_ms,
+                    output: t.decode_tokens,
+                    decode_ms: t.decode_ms,
+                },
+            );
         }
-        let Some((density, calibration, reading)) =
-            self.density_on(binding).observe(view.estimated_prompt_tokens, engine_prompt_tokens, served)
-        else {
+        let Some((density, calibration, reading)) = self.density_on(binding).observe(
+            view.estimated_prompt_tokens,
+            engine_prompt_tokens,
+            served,
+        ) else {
             return; // the lane reported no count: nothing measured, nothing retained
         };
         self.prompt_feedback.store(Some(Arc::new(PromptFeedback {
@@ -128,7 +147,11 @@ impl LlmDeliberationFaculty {
     /// A need past the model's trained context (`what`: her irreducible window, or the priced
     /// point): no lane of this model can hold it, so it is a measurement defect, named, never
     /// recorded (card bf3b6d68).
-    fn probe_need_beyond_trained(&self, what: &'static str, beyond: continuum_context::allocation::BeyondTrained) {
+    fn probe_need_beyond_trained(
+        &self,
+        what: &'static str,
+        beyond: continuum_context::allocation::BeyondTrained,
+    ) {
         continuum_base::probe!(
             class = "persona.need.beyond_trained",
             persona = %self.persona_name,
@@ -140,13 +163,23 @@ impl LlmDeliberationFaculty {
     }
 
     fn served_by(binding: &ModelBinding) -> crate::cognition::working_memory::act_times::ServedBy {
-        crate::cognition::working_memory::act_times::ServedBy { provider: binding.adapter.provider_id().to_owned(), model: binding.requested_model().to_owned() }
+        crate::cognition::working_memory::act_times::ServedBy {
+            provider: binding.adapter.provider_id().to_owned(),
+            model: binding.requested_model().to_owned(),
+        }
     }
 
     /// Her acts' timing fit on the engine and model `binding` reaches, kept across window changes
     /// and restarts with her working memory; empty with no working memory (nothing measured).
-    pub(in super::super) fn act_time_on(&self, binding: &ModelBinding) -> continuum_context::price::ActTimeFit {
-        self.working_memory.as_deref().map_or_else(Default::default, |memory| memory.act_time(&Self::served_by(binding))) // map_or_else: a faculty with no working memory has measured nothing
+    pub(in super::super) fn act_time_on(
+        &self,
+        binding: &ModelBinding,
+    ) -> continuum_context::price::ActTimeFit {
+        self.working_memory
+            .as_deref()
+            .map_or_else(Default::default, |memory| {
+                memory.act_time(&Self::served_by(binding))
+            }) // map_or_else: a faculty with no working memory has measured nothing
     }
 
     /// Her measured density on `binding`: the ring her last feedback carried when it applies to
@@ -194,11 +227,18 @@ impl LlmDeliberationFaculty {
         // THE REPLY'S CLAIM ([`reply_claim`]): what she is expected to write, at the
         // priority this turn gives it. It competes in the window's one allocation below;
         // its grant travels with the view into `build_request_within` as `max_tokens`.
-        let pending_peak = self.working_memory.as_ref()
+        let pending_peak = self
+            .working_memory
+            .as_ref()
             .map_or(0, |wm| wm.pending_emission_peak(ws.activity_room_id));
         let kind = self.turn_kind(ws);
-        let time_term = kind.time_term(crate::inference::decode_knee::rate_for(self.binding.load().requested_model()).tps);
-        let need = self.working_set.as_ref().and_then(|reg| reg.need_or_pooled(self.persona_id));
+        let time_term = kind.time_term(
+            crate::inference::decode_knee::rate_for(self.binding.load().requested_model()).tps,
+        );
+        let need = self
+            .working_set
+            .as_ref()
+            .and_then(|reg| reg.need_or_pooled(self.persona_id));
         let act_room = crate::cognition::working_set::ActRoom::of(need);
         let reply = reply_claim(
             kind,
@@ -222,16 +262,27 @@ impl LlmDeliberationFaculty {
         // naming what is in force ride the fresh tail, so the ask stays last (the parrot fix)
         // without re-sending the bodies every act (context validator, 2026-10-25: 8.7% of an
         // act's prefill on the M5's captures).
-        let contracts = deliberation_prompt::contracts_in_force(ws.self_initiated, ws.directed_at_self(), holds_live_work);
+        let contracts = deliberation_prompt::contracts_in_force(
+            ws.self_initiated,
+            ws.directed_at_self(),
+            holds_live_work,
+        );
         let trailing_framing = deliberation_prompt::compose_live_framing(ws.now_ms, &contracts);
         let mut all_messages = self.messages_with_visual_feedback(
             ws,
             (!trailing_framing.is_empty()).then_some(trailing_framing.as_str()),
             visual,
         );
-        all_messages.streams.blocks.extend(contracts.into_iter().map(|contract| {
-            crate::cognition::context_streams::blocks::Grounding::atomic(self.persona_id, contract.name, contract.body)
-        }));
+        all_messages
+            .streams
+            .blocks
+            .extend(contracts.into_iter().map(|contract| {
+                crate::cognition::context_streams::blocks::Grounding::atomic(
+                    self.persona_id,
+                    contract.name,
+                    contract.body,
+                )
+            }));
         // Her view leads the history: this act appends to it, and everything after it (the clock,
         // the ask, her newest act) is this act's tail, judged by her view now (what the allocation
         // prices) and joining it once served.
@@ -252,7 +303,10 @@ impl LlmDeliberationFaculty {
         // is what she holds at full detail, never a render her last grant collapsed (Aris on the M5,
         // 2026-11-13, 2b17c41df: each grant was 1.25 x a demand measured from her collapsed view, so
         // it fell 109,745 -> 43,807 alone on a 247,040-token pool).
-        let collapsed_growth = self.view_collapsed_growth(&all_messages.streams, super::epoch::AllocationEstimate(calibration));
+        let collapsed_growth = self.view_collapsed_growth(
+            &all_messages.streams,
+            super::epoch::AllocationEstimate(calibration),
+        );
 
         // THE ACT'S ONE ALLOCATION (ONE-ACT stage 2, `continuum_context::allocation`). Owner's rule:
         // "Flexbox is the right way. It's like the governor: if you don't use it for literally
@@ -269,7 +323,8 @@ impl LlmDeliberationFaculty {
         let claim = |tokens: usize| calibration.charge(tokens).min(u32::MAX as usize) as u32;
         // Her newest result's claim alone is charged at its own price (`prompt_view_priced`); its
         // page grant is converted back at the same one below.
-        let newest_claim = |tokens: usize| newest_pricing.charge(tokens).min(u32::MAX as usize) as u32;
+        let newest_claim =
+            |tokens: usize| newest_pricing.charge(tokens).min(u32::MAX as usize) as u32;
         let required = all_messages.required_parts();
         let newest_result_tokens = required.latest_result;
         // The required input other than her newest result (which claims for itself) and other
@@ -282,8 +337,18 @@ impl LlmDeliberationFaculty {
         // Her hands and her framing (the head of her prompt), and her grounding: each a consumer
         // whose levels come from its items' shapes and whose hard limit is derived from them.
         let tools_offer = self.tools_offer(ws, &claim);
-        let held_menu = self.tools_epoch.lock().as_ref().map(|held| held.menu().clone());
-        let framing_offer = self.framing_offer(ws, holds_live_work, tools_offer.names(), held_menu.as_ref(), &claim);
+        let held_menu = self
+            .tools_epoch
+            .lock()
+            .as_ref()
+            .map(|held| held.menu().clone());
+        let framing_offer = self.framing_offer(
+            ws,
+            holds_live_work,
+            tools_offer.names(),
+            held_menu.as_ref(),
+            &claim,
+        );
         let grounding_offer = super::grounding::GroundingOffer::of(ws, &claim);
         // Her own last move and its result are a REQUIRED claim of their own (`last_move`, goal 7:
         // the newest complete interaction is whole): clipping them costs a WHOLE EXTRA TURN when
@@ -292,10 +357,16 @@ impl LlmDeliberationFaculty {
         // claim for themselves.
         let evidence = all_messages.recent_move_evidence();
         let view_tokens = calibration.estimate_all(&all_messages.history[..view.len()]);
-        let optional_history = all_messages.tokens().saturating_sub(required.total()).saturating_sub(view_tokens);
+        let optional_history = all_messages
+            .tokens()
+            .saturating_sub(required.total())
+            .saturating_sub(view_tokens);
         // A quiet self-tick (no required input) still sends her newest whole message.
         let quiet_minimum = if required.total() == 0 {
-            all_messages.history.last().map_or(0, |message| calibration.estimate(message)) // map_or: no history = nothing to keep
+            all_messages
+                .history
+                .last()
+                .map_or(0, |message| calibration.estimate(message)) // map_or: no history = nothing to keep
         } else {
             0
         };
@@ -309,11 +380,18 @@ impl LlmDeliberationFaculty {
         // first as before.
         let acting = kind == TurnKind::Act;
         // Already in the allocation's tokens: her view's allocation estimate charges each block at this calibration.
-        let view_claims: Vec<_> = self.view_claims(&all_messages.streams, super::epoch::AllocationEstimate(calibration)).into_iter().map(|mut source| {
-            source.claim.max_tokens = source.claim.max_tokens.max(source.claim.floor_tokens);
-            source.claim.required = source.claim.required || acting;
-            source
-        }).collect();
+        let view_claims: Vec<_> = self
+            .view_claims(
+                &all_messages.streams,
+                super::epoch::AllocationEstimate(calibration),
+            )
+            .into_iter()
+            .map(|mut source| {
+                source.claim.max_tokens = source.claim.max_tokens.max(source.claim.floor_tokens);
+                source.claim.required = source.claim.required || acting;
+                source
+            })
+            .collect();
         let reply_need = reply.floor_tokens;
         // Her price and the model's trained context from the one binding snapshot this act is
         // priced on.
@@ -323,7 +401,10 @@ impl LlmDeliberationFaculty {
         let act = continuum_context::allocation::allocate(
             context_window,
             continuum_context::allocation::ActClaims {
-                framing: continuum_context::allocation::Head { held: framing_offer.held.clone(), ..continuum_context::allocation::Head::free(framing_offer.leveled.clone()) },
+                framing: continuum_context::allocation::Head {
+                    held: framing_offer.held.clone(),
+                    ..continuum_context::allocation::Head::free(framing_offer.leveled.clone())
+                },
                 // Input she must read: its whole is its hard limit.
                 required: Leveled::one(Rungs::whole(claim(required_tokens))),
                 newest: newest.charged(&newest_claim),
@@ -331,7 +412,11 @@ impl LlmDeliberationFaculty {
                 grounding: grounding_offer.leveled.clone(),
                 // The newest complete interaction is whole (goal 7): its whole is its hard limit.
                 last_move: Leveled::one(Rungs::whole(claim(history_floor))),
-                history: continuum_context::allocation::Span { floor: 0, min: 0, want: claim(optional_history.saturating_sub(history_floor)) },
+                history: continuum_context::allocation::Span {
+                    floor: 0,
+                    min: 0,
+                    want: claim(optional_history.saturating_sub(history_floor)),
+                },
                 reply,
                 view: view_claims,
                 // What holding context costs her act on this binding, measured from her own acts:
@@ -353,7 +438,9 @@ impl LlmDeliberationFaculty {
                     source: claim.source_id.clone(),
                     priority: claim.priority,
                     // A leveled part's floor is its hard limit, never the level this act chose.
-                    floor: act.hard_limit(&claim.source_id).unwrap_or(claim.floor_tokens), // unwrap_or: a part that is not leveled floors at its claim
+                    floor: act
+                        .hard_limit(&claim.source_id)
+                        .unwrap_or(claim.floor_tokens), // unwrap_or: a part that is not leveled floors at its claim
                     want: claim.max_tokens,
                     grant: act.granted(&claim.source_id),
                 })
@@ -366,12 +453,18 @@ impl LlmDeliberationFaculty {
         // reading on named, never a summary or a bare handle, goal 7), cut below once her view is
         // fitted, to the room its grant gives and the fit actually has beside it.
         let newest_page = match act.newest_shown() {
-            continuum_context::allocation::NewestShown::Page { tokens } => Some(newest_pricing.prompt_budget(tokens as usize)),
-            continuum_context::allocation::NewestShown::Whole | continuum_context::allocation::NewestShown::Absent => None,
+            continuum_context::allocation::NewestShown::Page { tokens } => {
+                Some(newest_pricing.prompt_budget(tokens as usize))
+            }
+            continuum_context::allocation::NewestShown::Whole
+            | continuum_context::allocation::NewestShown::Absent => None,
         };
         // The grounding at the levels the allocation chose: less of each under pressure, then
         // handles, never refusing the turn (`grounding.rs`).
-        let grounding_rungs = act.chosen(claim_id::GROUNDING).map(|choice| choice.rungs.clone()).unwrap_or_default(); // unwrap_or_default: an unchosen grounding left the turn
+        let grounding_rungs = act
+            .chosen(claim_id::GROUNDING)
+            .map(|choice| choice.rungs.clone())
+            .unwrap_or_default(); // unwrap_or_default: an unchosen grounding left the turn
         let grounding_grant = calibration.prompt_budget(act.granted(claim_id::GROUNDING) as usize);
         let ctx_floor = grounding_grant;
 
@@ -383,7 +476,10 @@ impl LlmDeliberationFaculty {
         // (`requirements_for`) or she waits.
         // Past the model's trained context it is a measurement defect, never a floor.
         if let Some(reg) = &self.working_set {
-            match continuum_context::allocation::NeedWindow::within(act.irreducible().saturating_add(reply_need), trained) {
+            match continuum_context::allocation::NeedWindow::within(
+                act.irreducible().saturating_add(reply_need),
+                trained,
+            ) {
                 Ok(irreducible_window) => reg.record_floor(
                     self.persona_id,
                     irreducible_window.tokens(),
@@ -423,7 +519,15 @@ impl LlmDeliberationFaculty {
         let tools_choice = self.granted_tools(ws, tools_offer, &framing_offer, &act, &claim);
         // Her framing at the menu levels the allocation chose: what the budget below charges.
         let framing_tokens = Self::framing_cost(
-            &self.compose_system_split(&tools_choice.menu, ws.directed_at_self(), ws.self_initiated, ws.now_ms, holds_live_work).stable,
+            &self
+                .compose_system_split(
+                    &tools_choice.menu,
+                    ws.directed_at_self(),
+                    ws.self_initiated,
+                    ws.now_ms,
+                    holds_live_work,
+                )
+                .stable,
         );
         // Her reply's grant is her measured need from the one allocation, the reserve her view is
         // sized beside (a pass's `max_tokens`; an act's cap is its room, `request_allowance`).
@@ -470,12 +574,16 @@ impl LlmDeliberationFaculty {
         let view_granted = act.view_granted();
         let view_room = act.room();
         // History and her view get their grants; the required input is never part of the trade.
-        let msg_budget = window_msg_budget.min(all_messages.required_tokens().saturating_add(calibration.prompt_budget(
-            act.granted(claim_id::LAST_MOVE)
-                .saturating_add(act.granted(claim_id::HISTORY))
-                .saturating_add(view_granted)
-                .saturating_add(view_room) as usize,
-        )));
+        let msg_budget = window_msg_budget.min(
+            all_messages.required_tokens().saturating_add(
+                calibration.prompt_budget(
+                    act.granted(claim_id::LAST_MOVE)
+                        .saturating_add(act.granted(claim_id::HISTORY))
+                        .saturating_add(view_granted)
+                        .saturating_add(view_room) as usize,
+                ),
+            ),
+        );
         // Her view within what the allocation granted its sources (`epoch.rs`): the only place
         // it is ever collapsed. A broken allocator contract refuses the turn (`budget_fault`),
         // never a prompt sent anyway. An overflow also says how far beyond its grant her view would
@@ -489,18 +597,38 @@ impl LlmDeliberationFaculty {
                 Ok(fitted) => (fitted.head_funded, None, None),
                 Err(super::epoch::ViewSizing::Start(start)) => {
                     let (needed, had) = start.needed_and_had();
-                    (false, None, Some(crate::cognition::workspace::PromptCapacityError { required_tokens: needed as usize, budget_tokens: had as usize }))
+                    (
+                        false,
+                        None,
+                        Some(crate::cognition::workspace::PromptCapacityError {
+                            required_tokens: needed as usize,
+                            budget_tokens: had as usize,
+                        }),
+                    )
                 }
-                Err(mismatch) => (false, Some(format!("her view could not be sized: {mismatch}")), None),
+                Err(mismatch) => (
+                    false,
+                    Some(format!("her view could not be sized: {mismatch}")),
+                    None,
+                ),
             };
         // Her tail judged against her view as fitted: a turnover re-renders from her sources, so
         // what her tail showed before it arrives whole again, and a repeat needs its whole held now.
         self.judge_tail(&mut all_messages, false);
         // The surface this act sends: her head's held set and levels, or, when this act started an
         // epoch of her view that funded it, the next head (`tools_epoch.rs`).
-        let (selected, menu) = self.retain_tools(tools_choice, start_refusal.is_some(), head_funded);
+        let (selected, menu) =
+            self.retain_tools(tools_choice, start_refusal.is_some(), head_funded);
         // The system message at the menu levels her head holds, composed once.
-        let system = self.compose_system_split(&menu, ws.directed_at_self(), ws.self_initiated, ws.now_ms, holds_live_work).stable;
+        let system = self
+            .compose_system_split(
+                &menu,
+                ws.directed_at_self(),
+                ws.self_initiated,
+                ws.now_ms,
+                holds_live_work,
+            )
+            .stable;
         let framing_tokens = Self::framing_cost(&system);
         // Her view as the allocation sized it: the fit below never cuts it.
         let view_len = all_messages.grounding_at;
@@ -566,8 +694,13 @@ impl LlmDeliberationFaculty {
         let view_messages: Vec<ChatMessage> = all_messages.history.drain(..view_len).collect();
         all_messages.grounding_at = all_messages.grounding_at.saturating_sub(view_len);
         let (view_pointers, tail_pointers): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut all_messages.result_pointers).into_iter().partition(|(index, _)| *index < view_len);
-        all_messages.result_pointers = tail_pointers.into_iter().map(|(index, pointer)| (index - view_len, pointer)).collect();
+            std::mem::take(&mut all_messages.result_pointers)
+                .into_iter()
+                .partition(|(index, _)| *index < view_len);
+        all_messages.result_pointers = tail_pointers
+            .into_iter()
+            .map(|(index, pointer)| (index - view_len, pointer))
+            .collect();
         let tail_budget = msg_budget.saturating_sub(calibration.estimate_all(&view_messages));
         // The page is cut to the space actually available: its grant, and never more than the
         // tail's budget leaves beside the rest of the required input, her last move and her
@@ -581,9 +714,16 @@ impl LlmDeliberationFaculty {
                 let beside = all_messages
                     .required_tokens()
                     .saturating_sub(newest_now)
-                    .saturating_add(calibration.prompt_budget(act.granted(claim_id::LAST_MOVE) as usize))
-                    .saturating_add(calibration.prompt_budget(act.granted(claim_id::HISTORY) as usize));
-                self.fit_newest_result(&mut all_messages, granted.min(tail_budget.saturating_sub(beside)))
+                    .saturating_add(
+                        calibration.prompt_budget(act.granted(claim_id::LAST_MOVE) as usize),
+                    )
+                    .saturating_add(
+                        calibration.prompt_budget(act.granted(claim_id::HISTORY) as usize),
+                    );
+                self.fit_newest_result(
+                    &mut all_messages,
+                    granted.min(tail_budget.saturating_sub(beside)),
+                )
             }
             None => false,
         };
@@ -663,7 +803,8 @@ impl LlmDeliberationFaculty {
             let fit_ok = capacity_error.is_none();
             use crate::cognition::working_set::NeedSample;
             use continuum_context::allocation::ActNeed;
-            let held = crate::cognition::working_set::need_sample(sent_tokens, framing, fit_ok).is_some();
+            let held =
+                crate::cognition::working_set::need_sample(sent_tokens, framing, fit_ok).is_some();
             let chosen = match act.need {
                 ActNeed::Chosen(window) => Some(NeedSample::Exact(window.tokens())),
                 ActNeed::Censored(window) => {
@@ -675,7 +816,9 @@ impl LlmDeliberationFaculty {
                         priced = ?act.priced,
                         "the priced point lies past her grant: her need is recorded as at least the window her act would have chosen"
                     );
-                    Some(NeedSample::AtLeast { at_least: window.tokens() })
+                    Some(NeedSample::AtLeast {
+                        at_least: window.tokens(),
+                    })
                 }
                 ActNeed::Unpriced => {
                     continuum_base::probe!(
@@ -717,7 +860,12 @@ impl LlmDeliberationFaculty {
             }
         }
         fitted.refit.grounding_len = 0;
-        let FittedMessages { mut refit, mut messages, grounding_at, .. } = fitted;
+        let FittedMessages {
+            mut refit,
+            mut messages,
+            grounding_at,
+            ..
+        } = fitted;
 
         // The assembled context at the levels the one allocation chose; its header and message
         // wrapper are priced in its most important item (`grounding.rs`).
@@ -779,7 +927,12 @@ impl LlmDeliberationFaculty {
         // calibrates the rest, as her view's allocation estimate prices it (`epoch/allocation_estimate.rs`).
         let estimated_prompt_tokens = calibration
             .estimate_system(&system)
-            .saturating_add(messages.iter().map(|message| calibration.estimate(message)).sum::<usize>())
+            .saturating_add(
+                messages
+                    .iter()
+                    .map(|message| calibration.estimate(message))
+                    .sum::<usize>(),
+            )
             .saturating_add(selected.tokens);
         // THE ONE BUDGET'S INVARIANT (`budget.rs`), at the one place the messages are final.
         // A required input that cannot fit is a capacity refusal, decided by the fit above.
@@ -795,9 +948,15 @@ impl LlmDeliberationFaculty {
                 messages: &messages,
                 view_len: grounding_at,
                 grounding_len: refit.grounding_len,
-                framing_grant: act.granted(claim_id::FRAMING).saturating_add(act.granted(claim_id::TOOLS)),
-                required_grant: act.granted(claim_id::REQUIRED).saturating_add(act.granted(claim_id::NEWEST)),
-                history_grant: act.granted(claim_id::LAST_MOVE).saturating_add(act.granted(claim_id::HISTORY)),
+                framing_grant: act
+                    .granted(claim_id::FRAMING)
+                    .saturating_add(act.granted(claim_id::TOOLS)),
+                required_grant: act
+                    .granted(claim_id::REQUIRED)
+                    .saturating_add(act.granted(claim_id::NEWEST)),
+                history_grant: act
+                    .granted(claim_id::LAST_MOVE)
+                    .saturating_add(act.granted(claim_id::HISTORY)),
                 grounding_grant: act.granted(claim_id::GROUNDING),
                 view_grant: view_granted.saturating_add(view_room),
             })
@@ -849,7 +1008,6 @@ impl LlmDeliberationFaculty {
             .collect()
     }
 
-
     /// The conversation as it stands BEFORE any budget is applied — every turn, every
     /// perception fact, every trailing proprioception block, in final render order.
     ///
@@ -859,7 +1017,11 @@ impl LlmDeliberationFaculty {
     /// unanswerable — which is precisely why the served window had to be sized by a
     /// constant instead of by demand. [`super::super::super::working_set`] measures this.
     #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn messages_unfitted(&self, ws: &Workspace, trailing_framing: Option<&str>) -> PromptMessages {
+    pub fn messages_unfitted(
+        &self,
+        ws: &Workspace,
+        trailing_framing: Option<&str>,
+    ) -> PromptMessages {
         let mut prompt = self.messages_with_visual_feedback(ws, trailing_framing, None);
         let whole = self.whole_view(&prompt.streams);
         prompt.grounding_at = whole.len();

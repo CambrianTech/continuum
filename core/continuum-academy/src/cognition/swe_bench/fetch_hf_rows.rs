@@ -53,7 +53,11 @@ pub(super) fn rows_cache_path(dataset: &str, config: &str, split: &str) -> std::
 /// The pre-JSONL cache written by every build before 2026-08-19. Read once and migrated rather
 /// than discarded — throwing away a correct 500-row cache to change a file extension would make
 /// the next fetch re-pull from the network for no reason.
-pub(super) fn legacy_array_cache_path(dataset: &str, config: &str, split: &str) -> std::path::PathBuf {
+pub(super) fn legacy_array_cache_path(
+    dataset: &str,
+    config: &str,
+    split: &str,
+) -> std::path::PathBuf {
     let slug = format!("{}__{config}__{split}", dataset.replace('/', "__"));
     swe_cache_dir().join(format!("{slug}.rows.json"))
 }
@@ -325,15 +329,26 @@ pub(crate) async fn run_env(
     // past the ceiling, or when this future is dropped (a core reboot cancels it mid-await),
     // the child and everything it started are ended deepest first, and what isn't confirmed
     // gone is named. It stays in the core's process group, so a stop ends it too.
-    let out = continuum_process::run_owned(cmd, Some(SUBPROCESS_CEILING), "grader", std::sync::Arc::default())
-        .await
-        .map_err(|e| format!("could not run `{program}`: {e}"))?;
+    let out = continuum_process::run_owned(
+        cmd,
+        Some(SUBPROCESS_CEILING),
+        "grader",
+        std::sync::Arc::default(),
+    )
+    .await
+    .map_err(|e| format!("could not run `{program}`: {e}"))?;
     if let (continuum_process::Ended::Exited(_), Some(note)) = (&out.ended, out.capture_note()) {
         // a test run whose output isn't whole can't be graded on it: an environment fault, never a verdict
-        return Err(format!("`{program}` exited but {note} — an environment fault, never a verdict"));
+        return Err(format!(
+            "`{program}` exited but {note} — an environment fault, never a verdict"
+        ));
     }
     match out.ended {
-        continuum_process::Ended::Exited(status) => Ok(std::process::Output { status, stdout: out.stdout.bytes, stderr: out.stderr.bytes }),
+        continuum_process::Ended::Exited(status) => Ok(std::process::Output {
+            status,
+            stdout: out.stdout.bytes,
+            stderr: out.stderr.bytes,
+        }),
         continuum_process::Ended::TimedOut { unconfirmed } => {
             continuum_base::probe!(
                 class = "benchmark.subprocess.ceiling",
@@ -347,7 +362,11 @@ pub(crate) async fn run_env(
                 "`{program}` exceeded the {}s subprocess ceiling and was ended with everything it \
                  started{} — a hung run is an environment fault, never a verdict (task #381)",
                 SUBPROCESS_CEILING.as_secs(),
-                if unconfirmed.is_empty() { String::new() } else { format!(" (not confirmed gone: {unconfirmed:?})") }
+                if unconfirmed.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (not confirmed gone: {unconfirmed:?})")
+                }
             ))
         }
     }
@@ -407,14 +426,23 @@ pub(super) fn refuse_unrecovered_checkouts(repo_dir: &Path) -> Result<(), String
     let entries = match std::fs::read_dir(parent) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(format!("cannot inspect interrupted staging at {}: {e}", parent.display())),
+        Err(e) => {
+            return Err(format!(
+                "cannot inspect interrupted staging at {}: {e}",
+                parent.display()
+            ))
+        }
     };
     let prefix = format!("{}.cloning-", name.to_string_lossy());
     for entry in entries {
         let entry = entry.map_err(|e| format!("cannot inspect interrupted staging: {e}"))?;
         if entry.file_name().to_string_lossy().starts_with(&prefix) {
             let path = entry.path();
-            if path.join(".git").try_exists().map_err(|e| format!("cannot inspect {}: {e}", path.display()))? {
+            if path
+                .join(".git")
+                .try_exists()
+                .map_err(|e| format!("cannot inspect {}: {e}", path.display()))?
+            {
                 return Err(format!(
                     "interrupted staging checkout {} requires recovery before restaging {}; preserved because it may contain citizen work",
                     path.display(), repo_dir.display()
@@ -449,7 +477,10 @@ pub async fn clone_at(instance: &SweInstance, repo_dir: &Path) -> Result<(), Str
     // harness bug rather than a filesystem one. Say which it is.
     if repo_dir.exists() {
         std::fs::remove_dir_all(repo_dir).map_err(|e| {
-            format!("could not clear the stale grade tree {}: {e}", repo_dir.display())
+            format!(
+                "could not clear the stale grade tree {}: {e}",
+                repo_dir.display()
+            )
         })?;
     }
     // The PARENT must exist first. `git clone` creates its target directory but not the chain
@@ -525,7 +556,10 @@ pub async fn clone_at(instance: &SweInstance, repo_dir: &Path) -> Result<(), Str
         let dead_prefix = format!("{}.cloning-", name.to_string_lossy());
         if let Ok(entries) = std::fs::read_dir(parent) {
             for entry in entries.flatten() {
-                if entry.file_name().to_string_lossy().starts_with(&dead_prefix)
+                if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(&dead_prefix)
                     && !entry.path().join(".git").exists()
                 {
                     let _ = std::fs::remove_dir_all(entry.path());
@@ -557,7 +591,10 @@ pub async fn clone_at(instance: &SweInstance, repo_dir: &Path) -> Result<(), Str
     // tree we just built.
     if repo_dir.exists() {
         std::fs::remove_dir_all(repo_dir).map_err(|e| {
-            format!("could not clear {} before staging the fresh clone: {e}", repo_dir.display())
+            format!(
+                "could not clear {} before staging the fresh clone: {e}",
+                repo_dir.display()
+            )
         })?;
     }
     std::fs::rename(&staging, repo_dir).map_err(|e| {
@@ -598,7 +635,10 @@ pub async fn clone_at(instance: &SweInstance, repo_dir: &Path) -> Result<(), Str
     // Record the staged base so "work" can be measured against it later — a committed fix on
     // a clean tree is work (staged_workspace::work_mtime_of). Best effort: an unwritable
     // record falls back to the reflog read.
-    let _ = std::fs::write(repo_dir.join(".git").join("continuum-base"), &instance.base_commit);
+    let _ = std::fs::write(
+        repo_dir.join(".git").join("continuum-base"),
+        &instance.base_commit,
+    );
     Ok(())
 }
 

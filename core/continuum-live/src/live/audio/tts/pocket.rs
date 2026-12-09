@@ -18,12 +18,12 @@
 
 use super::normalize;
 use super::{SynthesisResult, TTSError, TextToSpeech, VoiceInfo};
-use continuum_base::audio_constants::AUDIO_SAMPLE_RATE;
 use crate::clog_info;
 use crate::gpu::memory_manager::{GpuPriority, GpuSubsystem};
 use crate::gpu::tracker::GpuModelTracker;
 use crate::live::audio::reloadable::ReloadableModel;
 use async_trait::async_trait;
+use continuum_base::audio_constants::AUDIO_SAMPLE_RATE;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

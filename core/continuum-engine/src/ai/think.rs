@@ -38,7 +38,10 @@ pub struct DispatchTerms {
 impl DispatchTerms {
     /// Terms that state only a think: no admission beyond the lane's own window.
     pub fn thinking(think: Think) -> Self {
-        Self { admission: None, think }
+        Self {
+            admission: None,
+            think,
+        }
     }
 }
 
@@ -79,6 +82,18 @@ impl Think {
 /// c5fb32b7): on pinned 0d7dda6ae a zero budget does not bound the think. Only `-1` (never sent)
 /// means unlimited (`common/sampling.cpp`); the budget applies where the model's chat template
 /// declares thinking end tags (`server-common.cpp`, `thinking_end_tags`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    TS,
+    schemars::JsonSchema,
+)]
 #[ts(export, export_to = "../../../protocol/typescript/ai/ThinkBudget.ts")]
 pub struct ThinkBudget(pub u32);

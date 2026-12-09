@@ -92,9 +92,11 @@ use crate::system_resources::disk_reporters::TrackedDir;
 
 pub(crate) mod cargo_target;
 pub(crate) use cargo_target::is_cargo_target;
-use cargo_target::{hold_cargo_locks, take_target, ResidueKept, CARGO_CACHEDIR_SIGNATURE, PARKED_PREFIX};
 #[cfg(test)]
 use cargo_target::HeldCargoLocks;
+use cargo_target::{
+    hold_cargo_locks, take_target, ResidueKept, CARGO_CACHEDIR_SIGNATURE, PARKED_PREFIX,
+};
 
 /// A dormant citizen keeps her workspace for this long after her last activity. Long
 /// enough that a citizen despawned for a measurement window and re-seated the next day
@@ -138,7 +140,11 @@ pub fn workspaces_to_drop(
         .filter(|p| p.bytes > 0)
         .collect();
     // Largest first: the fewest trees removed for the bytes asked.
-    candidates.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.peer_id.cmp(&b.peer_id)));
+    candidates.sort_by(|a, b| {
+        b.bytes
+            .cmp(&a.bytes)
+            .then_with(|| a.peer_id.cmp(&b.peer_id))
+    });
     let mut taken = Vec::new();
     let mut freed = 0u64;
     for c in candidates {
@@ -180,7 +186,11 @@ pub fn residue_to_drop(
         .filter(|r| now_ms.saturating_sub(r.last_active_ms) >= DORMANT_AFTER_MS)
         .filter(|r| r.bytes > 0)
         .collect();
-    candidates.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.peer_id.cmp(&b.peer_id)));
+    candidates.sort_by(|a, b| {
+        b.bytes
+            .cmp(&a.bytes)
+            .then_with(|| a.peer_id.cmp(&b.peer_id))
+    });
     let mut taken = Vec::new();
     let mut freed = 0u64;
     for c in candidates {
@@ -265,7 +275,12 @@ impl CitizenWorkspacePool {
                 continue;
             }
             let (bytes, newest) = dir_bytes_and_newest_to(&target, u32::MAX);
-            out.push(BuildResidue { peer_id, target, bytes, last_active_ms: newest });
+            out.push(BuildResidue {
+                peer_id,
+                target,
+                bytes,
+                last_active_ms: newest,
+            });
         }
         out
     }
@@ -278,7 +293,9 @@ impl CitizenWorkspacePool {
         };
         let mut freed = 0u64;
         for peer in peers.flatten() {
-            let Ok(entries) = std::fs::read_dir(peer.path().join("workspace")) else { continue };
+            let Ok(entries) = std::fs::read_dir(peer.path().join("workspace")) else {
+                continue;
+            };
             for e in entries.flatten() {
                 if e.file_name().to_string_lossy().starts_with(PARKED_PREFIX) {
                     let (bytes, _) = dir_bytes_and_newest_to(&e.path(), u32::MAX);
@@ -300,9 +317,20 @@ impl CitizenWorkspacePool {
     /// The explicit reclaim (`system/reclaim-build-residue`): every stale cargo build tree under
     /// `root`, residents included, each reported. With `apply = false` nothing is touched: each
     /// tree is judged under the same gates and reported as it WOULD be decided.
-    pub fn reclaim_build_residue(root: &Path, home: &Path, now_ms: u64, apply: bool) -> Vec<ResidueOutcome> {
+    pub fn reclaim_build_residue(
+        root: &Path,
+        home: &Path,
+        now_ms: u64,
+        apply: bool,
+    ) -> Vec<ResidueOutcome> {
         let home = home.to_path_buf();
-        Self::reclaim_with_roster(root, &Self::roster(), now_ms, apply, &move || node_quiescence(&home, &mut super::process_tree::PassTable::new(super::process_tree::ProcessTable::read)).map_err(|refusal| refusal.to_string()))
+        Self::reclaim_with_roster(root, &Self::roster(), now_ms, apply, &move || {
+            node_quiescence(
+                &home,
+                &mut super::process_tree::PassTable::new(super::process_tree::ProcessTable::read),
+            )
+            .map_err(|refusal| refusal.to_string())
+        })
     }
 
     /// `quiescent` is the node-wide gate (Fable on #4528: "quiescent" must be enforced, not
@@ -316,15 +344,23 @@ impl CitizenWorkspacePool {
         quiescent: &dyn Fn() -> Result<(), String>,
     ) -> Vec<ResidueOutcome> {
         if *roster == Roster::Unreadable {
-            return vec![ResidueOutcome::refused_all("the persona roster could not be read, so nothing is touched")];
+            return vec![ResidueOutcome::refused_all(
+                "the persona roster could not be read, so nothing is touched",
+            )];
         }
         if let Err(why) = quiescent() {
             if apply {
-                return vec![ResidueOutcome::refused_all(&format!("the node is not quiescent: {why}"))];
+                return vec![ResidueOutcome::refused_all(&format!(
+                    "the node is not quiescent: {why}"
+                ))];
             }
             // a dry run still reports every tree, and says the apply would be refused now
-            let mut out = vec![ResidueOutcome::refused_all(&format!("an apply now would be refused: {why}"))];
-            out.extend(Self::reclaim_with_roster(root, roster, now_ms, false, &|| Ok(())).into_iter());
+            let mut out = vec![ResidueOutcome::refused_all(&format!(
+                "an apply now would be refused: {why}"
+            ))];
+            out.extend(
+                Self::reclaim_with_roster(root, roster, now_ms, false, &|| Ok(())).into_iter(),
+            );
             return out;
         }
         let mut out = Vec::new();
@@ -342,7 +378,9 @@ impl CitizenWorkspacePool {
                 continue;
             }
             // her hands for the whole transaction: no staged solve starts inside this tree
-            let Some(_hands) = crate::system_resources::hands_lease::PersonaHandsLease::try_take(r.peer_id) else {
+            let Some(_hands) =
+                crate::system_resources::hands_lease::PersonaHandsLease::try_take(r.peer_id)
+            else {
                 out.push(ResidueOutcome::of(&r, idle_days, Err("solve_live".into())));
                 continue;
             };
@@ -421,7 +459,10 @@ pub(crate) enum NotQuiescent {
 /// What the explicit reclaim decided for one tree (or for the whole pass).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/system/ResidueOutcome.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/system/ResidueOutcome.ts"
+)]
 pub struct ResidueOutcome {
     /// The citizen (her peer id), or empty for a pass-wide line.
     pub peer: String,
@@ -456,10 +497,24 @@ impl ResidueOutcome {
         }
     }
     fn swept(bytes: u64) -> Self {
-        Self { peer: String::new(), path: String::new(), bytes, idle_days: 0, decision: "swept".into(), why: None }
+        Self {
+            peer: String::new(),
+            path: String::new(),
+            bytes,
+            idle_days: 0,
+            decision: "swept".into(),
+            why: None,
+        }
     }
     fn refused_all(why: &str) -> Self {
-        Self { peer: String::new(), path: String::new(), bytes: 0, idle_days: 0, decision: "refused".into(), why: Some(why.into()) }
+        Self {
+            peer: String::new(),
+            path: String::new(),
+            bytes: 0,
+            idle_days: 0,
+            decision: "refused".into(),
+            why: Some(why.into()),
+        }
     }
 }
 
@@ -522,7 +577,10 @@ impl std::fmt::Display for PreserveFailed {
             Self::Git(e) => write!(f, "git: {e}"),
             Self::Archive(e) => write!(f, "archive: {e}"),
             Self::TooLarge { bytes, cap } => {
-                write!(f, "uncommitted work is {bytes} bytes, above the {cap} archive cap")
+                write!(
+                    f,
+                    "uncommitted work is {bytes} bytes, above the {cap} archive cap"
+                )
             }
         }
     }
@@ -544,7 +602,9 @@ fn repos_in(workspace: &Path) -> Vec<PathBuf> {
         if depth >= 3 {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for e in entries.flatten() {
             if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                 stack.push((e.path(), depth + 1));
@@ -605,13 +665,16 @@ fn loose_files(workspace: &Path, repos: &[PathBuf]) -> Vec<PathBuf> {
         if repos.iter().any(|r| dir.starts_with(r)) {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for e in entries.flatten() {
             let path = e.path();
             let name = e.file_name().to_string_lossy().to_string();
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
-                if DERIVED_DIRS.contains(&name.as_str()) || repos.iter().any(|r| path.starts_with(r))
+                if DERIVED_DIRS.contains(&name.as_str())
+                    || repos.iter().any(|r| path.starts_with(r))
                 {
                     continue;
                 }
@@ -650,7 +713,10 @@ fn preserve_workspace(workspace: &Path, dropped_dir: &Path) -> Result<usize, Pre
         }
         total = total.saturating_add(bytes_of(&repo, &paths));
         if total > PRESERVE_CAP_BYTES {
-            return Err(PreserveFailed::TooLarge { bytes: total, cap: PRESERVE_CAP_BYTES });
+            return Err(PreserveFailed::TooLarge {
+                bytes: total,
+                cap: PRESERVE_CAP_BYTES,
+            });
         }
         let head = std::process::Command::new("git")
             .arg("-C")
@@ -674,7 +740,10 @@ fn preserve_workspace(workspace: &Path, dropped_dir: &Path) -> Result<usize, Pre
         .sum();
     total = total.saturating_add(loose_bytes);
     if total > PRESERVE_CAP_BYTES {
-        return Err(PreserveFailed::TooLarge { bytes: total, cap: PRESERVE_CAP_BYTES });
+        return Err(PreserveFailed::TooLarge {
+            bytes: total,
+            cap: PRESERVE_CAP_BYTES,
+        });
     }
     if planned.is_empty() && loose.is_empty() {
         return Ok(0);
@@ -725,7 +794,11 @@ fn preserve_workspace(workspace: &Path, dropped_dir: &Path) -> Result<usize, Pre
             .unwrap_or(&repo)
             .to_string_lossy()
             .replace('/', "_");
-        let name = if name.is_empty() { "workspace".to_string() } else { name };
+        let name = if name.is_empty() {
+            "workspace".to_string()
+        } else {
+            name
+        };
         let tar = dropped_dir.join(format!("{name}.uncommitted.tar.gz"));
         let list = dropped_dir.join(format!("{name}.files"));
         continuum_host::durable::write_replace(&list, paths.join("\n").as_bytes())
@@ -768,8 +841,11 @@ fn preserve_workspace(workspace: &Path, dropped_dir: &Path) -> Result<usize, Pre
                 paths.len()
             )));
         }
-        continuum_host::durable::write_replace(&dropped_dir.join(format!("{name}.base")), base.as_bytes())
-            .map_err(|e| PreserveFailed::Archive(format!("write base sha: {e}")))?;
+        continuum_host::durable::write_replace(
+            &dropped_dir.join(format!("{name}.base")),
+            base.as_bytes(),
+        )
+        .map_err(|e| PreserveFailed::Archive(format!("write base sha: {e}")))?;
         archived += 1;
     }
     Ok(archived)
@@ -823,13 +899,18 @@ impl ResourcePool for CitizenWorkspacePool {
         let mut freed = 0u64;
         let mut archived_total = 0usize;
         for ws in &drop {
-            let Some(_hands) = crate::system_resources::hands_lease::PersonaHandsLease::try_take(ws.peer_id) else {
+            let Some(_hands) =
+                crate::system_resources::hands_lease::PersonaHandsLease::try_take(ws.peer_id)
+            else {
                 continue;
             };
             // Discovery publishes child ownership under these same hands. A
             // whole-workspace deletion cannot bypass the child's Cargo locks,
             // active-image checks, or separately observed broker accounting.
-            if !matches!(super::disk_reporters::citizen_has_cargo_owner(ws.peer_id), Ok(false)) {
+            if !matches!(
+                super::disk_reporters::citizen_has_cargo_owner(ws.peer_id),
+                Ok(false)
+            ) {
                 continue;
             }
             let dropped_dir = ws
@@ -837,9 +918,9 @@ impl ResourcePool for CitizenWorkspacePool {
                 .parent()
                 .map(|p| p.join("dropped"))
                 .unwrap_or_else(|| root.join("dropped")); // unwrap_or: a workspace with no parent cannot exist on disk; the root keeps the archive findable
-            // NOTHING IS DELETED UNLESS EVERYTHING IS PRESERVED. A failure here is not a
-            // reason to try harder or to proceed — it is the end of this workspace's
-            // eviction, said out loud.
+                                                          // NOTHING IS DELETED UNLESS EVERYTHING IS PRESERVED. A failure here is not a
+                                                          // reason to try harder or to proceed — it is the end of this workspace's
+                                                          // eviction, said out loud.
             match preserve_workspace(&ws.workspace, &dropped_dir) {
                 Ok(n) => archived_total += n,
                 Err(why) => {

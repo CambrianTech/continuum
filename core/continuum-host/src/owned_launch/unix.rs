@@ -14,13 +14,17 @@ impl Tree {
 
     pub(super) async fn wait(self) -> io::Result<ExitStatus> {
         let mut child = self.0;
-        tokio::task::spawn_blocking(move || child.wait()).await.map_err(io::Error::other)?
+        tokio::task::spawn_blocking(move || child.wait())
+            .await
+            .map_err(io::Error::other)?
     }
 }
 
 pub(super) fn launch(command: &mut Command, outputs: Outputs) -> io::Result<Tree> {
     if let Outputs::Files { stdout, stderr } = outputs {
-        command.stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr));
+        command
+            .stdout(Stdio::from(stdout))
+            .stderr(Stdio::from(stderr));
     }
     command.stdin(Stdio::null()).spawn().map(Tree)
 }
@@ -40,8 +44,16 @@ mod tests {
         let stderr = stdout.try_clone().expect("test: shared log");
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "echo out; echo err >&2; exit 3"]);
-        let status = launch(&mut command, Outputs::Files { stdout, stderr }).expect("test: launched").wait().await.expect("test: exited");
+        let status = launch(&mut command, Outputs::Files { stdout, stderr })
+            .expect("test: launched")
+            .wait()
+            .await
+            .expect("test: exited");
         assert_eq!(status.code(), Some(3), "the child's own exit");
-        assert_eq!(std::fs::read_to_string(&log).expect("test: read"), "out\nerr\n", "both outputs in the log");
+        assert_eq!(
+            std::fs::read_to_string(&log).expect("test: read"),
+            "out\nerr\n",
+            "both outputs in the log"
+        );
     }
 }

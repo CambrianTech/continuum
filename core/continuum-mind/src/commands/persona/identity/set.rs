@@ -31,10 +31,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::experience::role::RoleId;
 use crate::identity::citizen_path::{citizen_home_path, CitizenKind};
 use crate::live::avatar::types::AvatarGender;
 use crate::persona::card::PersonaCard;
-use crate::experience::role::RoleId;
 use crate::persona::seed::{write_seed_atomic, PersonaSeedFile};
 use crate::routing::CallerSource;
 use crate::sdk_codegen::CommandError;

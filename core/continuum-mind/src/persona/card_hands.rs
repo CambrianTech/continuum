@@ -9,8 +9,9 @@ use continuum_base::time::EpochMs;
 use uuid::Uuid;
 
 use crate::cognition::persona_workspace::{
-    acting_card_in, acting_root_in, claim_gone_verdict, close_acting_context, claim_has_ended, claimed_places_of, drive_create_workspace, focus_of,
-    note_acting_card_in, note_acting_root_in, set_focus, ActingHands,
+    acting_card_in, acting_root_in, claim_gone_verdict, claim_has_ended, claimed_places_of,
+    close_acting_context, drive_create_workspace, focus_of, note_acting_card_in,
+    note_acting_root_in, set_focus, ActingHands,
 };
 use crate::cognition::workspace_cycle::WorkspaceCycle;
 use crate::identity::hands_context::HandsContext;
@@ -79,7 +80,9 @@ pub(crate) async fn bind_held_card(
                 // (unsettled — said as unknown, the belief kept for the next read).
                 let now_ms = EpochMs::now().millis();
                 let row = citizen.card(believed).await;
-                let verdict = row.as_ref().map(|card| claim_gone_verdict(card, now_ms, peer_id));
+                let verdict = row
+                    .as_ref()
+                    .map(|card| claim_gone_verdict(card, now_ms, peer_id));
                 match verdict {
                     Some(None) => {
                         body.working_memory.take_restored_acting_card();
@@ -110,7 +113,11 @@ pub(crate) async fn bind_held_card(
     if let Some(live) = ActingHands::of(cycle) {
         let held_contexts: Vec<HandsContext> = held
             .iter()
-            .filter_map(|c| c.claim_id.map(|claim| HandsContext::for_claim(peer_id, c.card_id.as_uuid(), claim.as_uuid())))
+            .filter_map(|c| {
+                c.claim_id.map(|claim| {
+                    HandsContext::for_claim(peer_id, c.card_id.as_uuid(), claim.as_uuid())
+                })
+            })
             .collect();
         close_ended_claims(&live, &held_contexts, citizen.as_ref(), peer_id).await;
     }
@@ -213,7 +220,10 @@ pub async fn bind_card(
     };
     // Rooted ONCE: a context's place is fixed for its life, so a later turn finds it there.
     if acting_root_in(peer_id, Some(context)).as_deref() != Some(ws.as_path()) {
-        if let Err(e) = drive_create_workspace(&hands, &ws.to_string_lossy(), &[], "bind-card-hands", false).await {
+        if let Err(e) =
+            drive_create_workspace(&hands, &ws.to_string_lossy(), &[], "bind-card-hands", false)
+                .await
+        {
             tracing::warn!(error = %e, "could not root the card claim's hands at its checkout");
             // Nothing may act on the card, but the turn is still card-linked: it stages.
             return HeldCardTurn::unrooted(credit, peer_id, focus.card_id.as_uuid());
@@ -225,7 +235,8 @@ pub async fn bind_card(
     // Both room and work turns stamp only after binding succeeds (81097858).
     crate::cognition::handoff::note_held(peer_id, None, focus, EpochMs::now().millis());
     if let Some(body) = cycle.acting() {
-        body.working_memory.set_scope(Some(ws.to_string_lossy().to_string()));
+        body.working_memory
+            .set_scope(Some(ws.to_string_lossy().to_string()));
         // SAY WHERE SHE NOW STANDS when it is not where she was last told (card 822c4253):
         // staging a card's checkout moved Kimi from the career-wrangler/ tree she had built
         // at home into a per-card worktree on a card branch, and her next code/read of
@@ -233,7 +244,11 @@ pub async fn bind_card(
         // the line is pinned (Cormac on #4555).
         if !already_told(peer_id, &ws) {
             let branch = crate::code::card_branch::card_branch(focus);
-            body.working_memory.pin_fact_for_turns("rooted", &rooted_notice(&focus.repo.to_string(), &ws, &branch), 3);
+            body.working_memory.pin_fact_for_turns(
+                "rooted",
+                &rooted_notice(&focus.repo.to_string(), &ws, &branch),
+                3,
+            );
             mark_told(peer_id, &ws);
             continuum_base::probe!(
                 class = "persona.work.root_moved",
@@ -247,7 +262,11 @@ pub async fn bind_card(
     }
     HeldCardTurn {
         credit: Some(credit),
-        hands: Some(CardHands { context, hands, lease: std::sync::Arc::new(lease) }),
+        hands: Some(CardHands {
+            context,
+            hands,
+            lease: std::sync::Arc::new(lease),
+        }),
         unbound: None,
     }
 }
@@ -283,7 +302,9 @@ pub(crate) async fn close_ended_claims(
         }
     }
     for context in ended {
-        let Some(hands) = live.in_context(context) else { continue };
+        let Some(hands) = live.in_context(context) else {
+            continue;
+        };
         tokio::spawn(async move {
             // The release closes the hands to new work and waits out admitted work itself.
             let root = acting_root_in(hands.persona_id, Some(context));
@@ -296,7 +317,9 @@ pub(crate) async fn close_ended_claims(
                         set_focus(hands.persona_id, None);
                     }
                 }
-                Err(e) => tracing::warn!(error = %e, context = %context.id(), "a card claim's hands could not be released; they are kept closed for a retry"),
+                Err(e) => {
+                    tracing::warn!(error = %e, context = %context.id(), "a card claim's hands could not be released; they are kept closed for a retry")
+                }
             }
         });
     }
@@ -397,9 +420,19 @@ pub(crate) async fn end_card_turn(card: &CardHands, acts: usize) {
         );
         return;
     }
-    if let (Some(root), Some(card_id)) = (acting_root_in(hands.persona_id, hands.context), acting_card_in(hands.persona_id, hands.context)) {
+    if let (Some(root), Some(card_id)) = (
+        acting_root_in(hands.persona_id, hands.context),
+        acting_card_in(hands.persona_id, hands.context),
+    ) {
         // under the turn's own admission (see sync_after_act_for)
-        crate::persona::workspace_transfer::sync_after_act_for(std::sync::Arc::clone(&card.lease), hands.persona_id, &hands.persona_name, root, card_id).await;
+        crate::persona::workspace_transfer::sync_after_act_for(
+            std::sync::Arc::clone(&card.lease),
+            hands.persona_id,
+            &hands.persona_name,
+            root,
+            card_id,
+        )
+        .await;
     }
     // Her other held cards' committed work rides the carry owner, not this card's turn.
     crate::persona::card_carry::request();
@@ -417,7 +450,10 @@ pub(crate) struct CardSync {
 impl CardSync {
     /// No sync owed: the turn held no card, or its sync already ran.
     pub(crate) fn done() -> Self {
-        Self { hands: None, acts: 0 }
+        Self {
+            hands: None,
+            acts: 0,
+        }
     }
 
     /// Commit and push what the turn did in the card's checkout.
@@ -453,7 +489,11 @@ pub(crate) async fn drive_in_held_card(
     let mut capture = crate::persona::training_producer::ClaimFollowingCapture::new(
         held.credit.as_ref(),
         conversation.stream_citizen(),
-        crate::persona::training_producer::TurnCreditCapture::opener(persona_id, persona_name, stimulus),
+        crate::persona::training_producer::TurnCreditCapture::opener(
+            persona_id,
+            persona_name,
+            stimulus,
+        ),
     );
     let outcome = crate::cognition::act_observe::drive_to_settle_with_credit(
         cycle,
@@ -465,7 +505,10 @@ pub(crate) async fn drive_in_held_card(
     )
     .await;
     let credit = capture.into_credit();
-    let sync = CardSync { hands: held.hands, acts: outcome.acts };
+    let sync = CardSync {
+        hands: held.hands,
+        acts: outcome.acts,
+    };
     (outcome, credit, sync)
 }
 
@@ -486,7 +529,11 @@ impl HeldCardTurn {
     }
 
     /// The card is known and her hands did not reach it.
-    pub(crate) fn unrooted(credit: crate::persona::training_producer::CapturedCredit, persona: Uuid, card: Uuid) -> Self {
+    pub(crate) fn unrooted(
+        credit: crate::persona::training_producer::CapturedCredit,
+        persona: Uuid,
+        card: Uuid,
+    ) -> Self {
         Self {
             credit: Some(credit),
             hands: None,
@@ -509,13 +556,34 @@ mod tests {
         let kimi = Uuid::new_v4();
         let card = std::path::Path::new("/w/worktrees/af4e2cea");
         assert!(!already_told(kimi, card), "first rooting is news");
-        assert!(!already_told(kimi, card), "checking does not record: only a pinned line does");
+        assert!(
+            !already_told(kimi, card),
+            "checking does not record: only a pinned line does"
+        );
         mark_told(kimi, card);
-        assert!(already_told(kimi, card), "the same checkout next turn is not news");
-        assert!(!already_told(kimi, std::path::Path::new("/w/worktrees/b0b0b0b0")));
-        assert!(!already_told(Uuid::new_v4(), card), "per citizen, never shared");
-        let line = rooted_notice("CambrianTech/career-wrangler", card, "af4e2cea/a-real-product");
-        for want in ["/w/worktrees/af4e2cea", "af4e2cea/a-real-product", "docs/x.md", "home workspace is unchanged"] {
+        assert!(
+            already_told(kimi, card),
+            "the same checkout next turn is not news"
+        );
+        assert!(!already_told(
+            kimi,
+            std::path::Path::new("/w/worktrees/b0b0b0b0")
+        ));
+        assert!(
+            !already_told(Uuid::new_v4(), card),
+            "per citizen, never shared"
+        );
+        let line = rooted_notice(
+            "CambrianTech/career-wrangler",
+            card,
+            "af4e2cea/a-real-product",
+        );
+        for want in [
+            "/w/worktrees/af4e2cea",
+            "af4e2cea/a-real-product",
+            "docs/x.md",
+            "home workspace is unchanged",
+        ] {
             assert!(line.contains(want), "{want}: {line}");
         }
     }
@@ -528,14 +596,30 @@ mod tests {
     #[test]
     fn every_live_turn_drives_through_the_held_card_binding() {
         for (file, source) in [
-            ("service_loop/burst_fingerprint.rs", include_str!("service_loop/burst_fingerprint.rs")),
-            ("service_loop/turn_cycle.rs", include_str!("service_loop/turn_cycle.rs")),
+            (
+                "service_loop/burst_fingerprint.rs",
+                include_str!("service_loop/burst_fingerprint.rs"),
+            ),
+            (
+                "service_loop/turn_cycle.rs",
+                include_str!("service_loop/turn_cycle.rs"),
+            ),
             ("initiative_turn.rs", include_str!("initiative_turn.rs")),
         ] {
             let production = source.split("#[cfg(test)]").next().unwrap_or(source); // unwrap_or: split always yields a first piece; the whole file when it has no tests
-            assert!(production.contains("drive_in_held_card("), "{file}: a live turn drives through the held-card binding");
-            for unbound in ["drive_to_settle_with_input(", "drive_to_settle_with_credit(", "settle_step("] {
-                assert!(!production.contains(unbound), "{file} drives a turn with no hands bound: {unbound}");
+            assert!(
+                production.contains("drive_in_held_card("),
+                "{file}: a live turn drives through the held-card binding"
+            );
+            for unbound in [
+                "drive_to_settle_with_input(",
+                "drive_to_settle_with_credit(",
+                "settle_step(",
+            ] {
+                assert!(
+                    !production.contains(unbound),
+                    "{file} drives a turn with no hands bound: {unbound}"
+                );
             }
         }
     }

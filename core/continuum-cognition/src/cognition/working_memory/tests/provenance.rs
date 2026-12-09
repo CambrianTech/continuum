@@ -36,7 +36,12 @@ fn typed_receipt_threads_the_act_by_field_and_keeps_text_byte_stable() {
     let rendered = "code/search({\"query\":\"needle\"})\nResult:\nmatch at foo.rs:42\n\n";
 
     let typed = WorkingMemory::new(8);
-    typed.record_receipt_typed(std::slice::from_ref(&obs), rendered, None, crate::ai::types::ResultCustody::Unsaved);
+    typed.record_receipt_typed(
+        std::slice::from_ref(&obs),
+        rendered,
+        None,
+        crate::ai::types::ResultCustody::Unsaved,
+    );
     let legacy = WorkingMemory::new(8);
     legacy.record_receipt(rendered);
     assert_eq!(
@@ -44,7 +49,11 @@ fn typed_receipt_threads_the_act_by_field_and_keeps_text_byte_stable() {
         ["[action #1] code/search(query=needle)"],
         "the trail line is the act's call, stable however its result reads (#205)"
     );
-    assert_eq!(typed.last_action_full().map(|(_, full)| full), Some(rendered.trim().to_owned()), "the result is whole in its record");
+    assert_eq!(
+        typed.last_action_full().map(|(_, full)| full),
+        Some(rendered.trim().to_owned()),
+        "the result is whole in its record"
+    );
 
     let active = typed
         .active_act()
@@ -75,8 +84,16 @@ fn typed_receipt_threads_the_act_by_field_and_keeps_text_byte_stable() {
     let room = Uuid::new_v4();
     let original_calls = vec![obs.call.clone(), second.call.clone()];
     typed.record_native_action_statement("", room, &original_calls);
-    assert!(typed.action_statement(room).is_none(), "tool-only turns do not inherit old public speech");
-    typed.record_receipt_typed(&[obs.clone(), second], "two results", Some(room), crate::ai::types::ResultCustody::Unsaved);
+    assert!(
+        typed.action_statement(room).is_none(),
+        "tool-only turns do not inherit old public speech"
+    );
+    typed.record_receipt_typed(
+        &[obs.clone(), second],
+        "two results",
+        Some(room),
+        crate::ai::types::ResultCustody::Unsaved,
+    );
     let (seq, _) = typed.active_action_full().unwrap();
     let batch = typed.active_action_observations(seq);
     assert_eq!(batch.len(), 2);
@@ -84,23 +101,50 @@ fn typed_receipt_threads_the_act_by_field_and_keeps_text_byte_stable() {
     assert_eq!(batch[1].call.id, "call-43");
     assert_eq!(typed.active_action_native_calls(seq).len(), 2);
     let restored = WorkingMemory::new(8);
-    restored.restore(serde_json::from_slice(&serde_json::to_vec(&typed.snapshot()).unwrap()).unwrap());
+    restored
+        .restore(serde_json::from_slice(&serde_json::to_vec(&typed.snapshot()).unwrap()).unwrap());
     assert_eq!(restored.active_action_native_calls(seq)[1].id, "call-43");
     // A receipt consumes its decision once, even if later calls reuse an ID.
-    restored.record_receipt_typed(&[obs.clone()], "later unrecorded call", Some(room), crate::ai::types::ResultCustody::Unsaved);
+    restored.record_receipt_typed(
+        &[obs.clone()],
+        "later unrecorded call",
+        Some(room),
+        crate::ai::types::ResultCustody::Unsaved,
+    );
     let next = restored.active_action_full().unwrap().0;
     assert!(restored.active_action_native_calls(next).is_empty());
     restored.record_native_action_statement("", room, &original_calls);
-    restored.record_receipt_typed(&[obs.clone()], "other activity", Some(Uuid::new_v4()), crate::ai::types::ResultCustody::Unsaved);
-    assert!(restored.active_action_native_calls(restored.active_action_full().unwrap().0).is_empty());
+    restored.record_receipt_typed(
+        &[obs.clone()],
+        "other activity",
+        Some(Uuid::new_v4()),
+        crate::ai::types::ResultCustody::Unsaved,
+    );
+    assert!(restored
+        .active_action_native_calls(restored.active_action_full().unwrap().0)
+        .is_empty());
     restored.record_native_action_statement("", room, &original_calls);
     restored.record_native_action_statement("", room, &[]); // next decision uses a legacy envelope
-    restored.record_receipt_typed(&[obs.clone()], "legacy after failed native action", Some(room), crate::ai::types::ResultCustody::Unsaved);
-    assert!(restored.active_action_native_calls(restored.active_action_full().unwrap().0).is_empty());
+    restored.record_receipt_typed(
+        &[obs.clone()],
+        "legacy after failed native action",
+        Some(room),
+        crate::ai::types::ResultCustody::Unsaved,
+    );
+    assert!(restored
+        .active_action_native_calls(restored.active_action_full().unwrap().0)
+        .is_empty());
     restored.record_native_action_statement("", room, &original_calls);
     restored.set_scope(Some("another-root".into()));
-    restored.record_receipt_typed(&[obs.clone()], "other root", Some(room), crate::ai::types::ResultCustody::Unsaved);
-    assert!(restored.active_action_native_calls(restored.active_action_full().unwrap().0).is_empty());
+    restored.record_receipt_typed(
+        &[obs.clone()],
+        "other root",
+        Some(room),
+        crate::ai::types::ResultCustody::Unsaved,
+    );
+    assert!(restored
+        .active_action_native_calls(restored.active_action_full().unwrap().0)
+        .is_empty());
     assert!(typed.active_action_observations(seq - 1).is_empty());
     typed.set_scope(Some("another-workspace".into()));
     assert!(typed.active_action_observations(seq).is_empty());
@@ -108,7 +152,12 @@ fn typed_receipt_threads_the_act_by_field_and_keeps_text_byte_stable() {
     typed.set_scope(None);
     typed.record_settlement("observed", None);
     assert!(typed.active_action_observations(seq).is_empty());
-    typed.record_receipt_typed(&[obs], "new result", None, crate::ai::types::ResultCustody::Unsaved);
+    typed.record_receipt_typed(
+        &[obs],
+        "new result",
+        None,
+        crate::ai::types::ResultCustody::Unsaved,
+    );
     assert!(typed.active_action_observations(seq).is_empty());
     let (new_seq, _) = typed.active_action_full().unwrap();
     assert_eq!(typed.active_action_observations(new_seq).len(), 1);
@@ -137,7 +186,9 @@ fn result_provenance_survives_cross_activity_render_and_checkpoint() {
                 content: "same result".into(),
                 is_error: None,
                 custody: handle.map_or(crate::ai::types::ResultCustody::Unsaved, |h| {
-                    crate::ai::types::ResultCustody::Whole { handle: h.to_owned() }
+                    crate::ai::types::ResultCustody::Whole {
+                        handle: h.to_owned(),
+                    }
                 }),
             },
             verb: ToolVerb::classify(name),
@@ -166,9 +217,9 @@ fn result_provenance_survives_cross_activity_render_and_checkpoint() {
     );
     // #2 is the active result: it renders whole as the full-result message below, so
     // the ring shows only #1 rather than paying for #2 twice.
-    let expected = vec![
-        format!("[result #1; room {room_a}; operation code/search, code/read] same result"),
-    ];
+    let expected = vec![format!(
+        "[result #1; room {room_a}; operation code/search, code/read] same result"
+    )];
     let messages = wm.recent_results_messages();
     assert_eq!(
         messages.len(),
@@ -213,7 +264,12 @@ fn result_provenance_survives_cross_activity_render_and_checkpoint() {
     let memory = WorkingMemory::new(8);
     let mut read_observation = observation("read-274", "code/read", Some("read-274-output"));
     read_observation.output.result.content = read.clone();
-    memory.record_receipt_typed(&[read_observation], &read, Some(room_a), saved("read-274-output"));
+    memory.record_receipt_typed(
+        &[read_observation],
+        &read,
+        Some(room_a),
+        saved("read-274-output"),
+    );
     memory.record_receipt_typed(
         &[observation("poll-next", "shell/poll", None)],
         "process still running",
@@ -222,8 +278,14 @@ fn result_provenance_survives_cross_activity_render_and_checkpoint() {
     );
     let assert_whole_or_handle = |memory: &WorkingMemory| {
         let view = memory.recent_results_messages().join("\n");
-        assert!(view.contains("read-274-output") || view.contains(read.trim()), "the read is whole in view or reachable by its handle");
-        assert!(view.contains(&room_a.to_string()), "the view retains its room");
+        assert!(
+            view.contains("read-274-output") || view.contains(read.trim()),
+            "the read is whole in view or reachable by its handle"
+        );
+        assert!(
+            view.contains(&room_a.to_string()),
+            "the view retains its room"
+        );
         assert!(
             // The ring stores the receipt trimmed of surrounding whitespace, which is not
             // a cut: every line of the read must be there.
@@ -251,12 +313,21 @@ fn result_provenance_survives_cross_activity_render_and_checkpoint() {
 // read her own starved history as "I have nothing to contribute".
 fn her_acts_survive_ring_churn_and_roundtrip_the_snapshot() {
     let wm = WorkingMemory::new(2);
-    let lines = |wm: &WorkingMemory| -> Vec<String> { wm.actions.lock().records().filter_map(|record| record.head.clone()).collect() };
+    let lines = |wm: &WorkingMemory| -> Vec<String> {
+        wm.actions
+            .lock()
+            .records()
+            .filter_map(|record| record.head.clone())
+            .collect()
+    };
     wm.record_receipt("I ran code/shell(ls) Result: ok");
     for i in 0..10 {
         wm.record_fact(&format!("chatty fact {i}"));
     }
-    assert!(!wm.has_receipt(), "precondition: the ring entry must age out under churn");
+    assert!(
+        !wm.has_receipt(),
+        "precondition: the ring entry must age out under churn"
+    );
     assert_eq!(lines(&wm).len(), 1, "her act survives the churn");
     assert!(lines(&wm)[0].contains("code/shell(ls)"));
     for i in 0..2000 {
@@ -264,7 +335,11 @@ fn her_acts_survive_ring_churn_and_roundtrip_the_snapshot() {
     }
     let kept = lines(&wm);
     assert_eq!(kept.len(), 2001, "every act is kept, oldest first");
-    assert!(kept.last().is_some_and(|line| line.contains("f1999")), "{:?}", kept.last());
+    assert!(
+        kept.last().is_some_and(|line| line.contains("f1999")),
+        "{:?}",
+        kept.last()
+    );
     let fresh = WorkingMemory::new(2);
     fresh.restore(wm.snapshot());
     assert_eq!(lines(&fresh), kept);
@@ -291,17 +366,29 @@ fn an_old_snapshot_without_acts_restores_without_panic() {
     // #147/#165: a restore IS an interruption, so she wakes oriented, never blank).
     let texts = fresh.recent();
     assert_eq!(
-        fresh.thoughts().into_iter().filter_map(|record| record.text().map(str::to_owned)).collect::<Vec<_>>(),
+        fresh
+            .thoughts()
+            .into_iter()
+            .filter_map(|record| record.text().map(str::to_owned))
+            .collect::<Vec<_>>(),
         ["thinking about the tokenizer"],
         "the legacy ring thought restored into her thought log"
     );
-    assert!(!texts.iter().any(|t| t.contains("thinking about the tokenizer")), "and left the ring");
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("thinking about the tokenizer")),
+        "and left the ring"
+    );
     assert!(
         texts.iter().any(|t| t.contains("[action #1] code/list")),
         "the legacy receipt restored"
     );
     assert!(
-        fresh.pinned_facts().iter().any(|t| t.starts_with("[resumed]")),
+        fresh
+            .pinned_facts()
+            .iter()
+            .any(|t| t.starts_with("[resumed]")),
         "restore pins the wake-orientation notice"
     );
     assert!(

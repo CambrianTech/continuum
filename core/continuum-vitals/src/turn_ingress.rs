@@ -150,7 +150,13 @@ impl continuum_kernel::runtime::extensions::SettleBeforeStop for TurnsSettle {
     fn settle(
         &self,
         cap: std::time::Duration,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<continuum_kernel::runtime::HeldCustody>> + Send + 'static>> {
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Vec<continuum_kernel::runtime::HeldCustody>>
+                + Send
+                + 'static,
+        >,
+    > {
         Box::pin(async move {
             let s = settle(cap).await;
             continuum_base::probe!(
@@ -190,11 +196,15 @@ pub(crate) async fn settle(cap: std::time::Duration) -> TurnSettle {
     let in_flight_at_close = in_flight();
     let cap_ms = cap.as_millis().min(u128::from(u64::MAX)) as u64;
     let turns = crate::turn_ledger::in_flight_turns(EpochMs::now().millis());
-    let unconfirmed: Vec<(u64, Option<u64>)> =
-        turns.iter().filter(|t| !t.confirmed).map(|t| (t.elapsed_ms, t.typical_ms)).collect();
+    let unconfirmed: Vec<(u64, Option<u64>)> = turns
+        .iter()
+        .filter(|t| !t.confirmed)
+        .map(|t| (t.elapsed_ms, t.typical_ms))
+        .collect();
     // An admitted turn neither on the ledger nor a self-tick is a message turn still before
     // `begin_turn`: unknown, so it waits the cap, as before.
-    let uncounted = in_flight_at_close > turns.len() as u64 + crate::turn_ledger::self_ticks_in_flight();
+    let uncounted =
+        in_flight_at_close > turns.len() as u64 + crate::turn_ledger::self_ticks_in_flight();
     let bound_ms = settle_bound_ms(&unconfirmed, uncounted, cap_ms);
     let bound_source = if in_flight_at_close == 0 {
         "nothing_in_flight"
@@ -230,7 +240,10 @@ pub(crate) async fn settle(cap: std::time::Duration) -> TurnSettle {
 /// non-durable over turns the settle rightly left (card b5219023: the M5's "cognition drain
 /// Incomplete { in_flight: 3 }" counted every admitted turn).
 pub fn awaited() -> u64 {
-    outstanding(in_flight(), crate::turn_ledger::confirmed_in_flight() + crate::turn_ledger::self_ticks_in_flight())
+    outstanding(
+        in_flight(),
+        crate::turn_ledger::confirmed_in_flight() + crate::turn_ledger::self_ticks_in_flight(),
+    )
 }
 
 /// PURE: how many of `in_flight` admitted turns are owed a wait, given `not_waited` of them are
@@ -282,14 +295,30 @@ mod tests {
     #[test]
     fn the_settle_waits_the_measured_remaining_turn_and_never_past_the_cap() {
         const CAP: u64 = 300_000;
-        assert_eq!(settle_bound_ms(&[], false, CAP), 0, "nothing in flight: no wait");
+        assert_eq!(
+            settle_bound_ms(&[], false, CAP),
+            0,
+            "nothing in flight: no wait"
+        );
         // A 4-minute CPU turn one minute in: half again past the typical, minus elapsed.
-        assert_eq!(settle_bound_ms(&[(60_000, Some(240_000))], false, CAP), 300_000);
-        assert_eq!(settle_bound_ms(&[(200_000, Some(240_000))], false, CAP), 160_000);
+        assert_eq!(
+            settle_bound_ms(&[(60_000, Some(240_000))], false, CAP),
+            300_000
+        );
+        assert_eq!(
+            settle_bound_ms(&[(200_000, Some(240_000))], false, CAP),
+            160_000
+        );
         // Running long: a quarter turn, not an instant cut.
-        assert_eq!(settle_bound_ms(&[(500_000, Some(240_000))], false, CAP), 60_000);
+        assert_eq!(
+            settle_bound_ms(&[(500_000, Some(240_000))], false, CAP),
+            60_000
+        );
         // The longest of several decides; the cap bounds it.
-        assert_eq!(settle_bound_ms(&[(1_000, Some(20_000)), (0, Some(900_000))], false, CAP), CAP);
+        assert_eq!(
+            settle_bound_ms(&[(1_000, Some(20_000)), (0, Some(900_000))], false, CAP),
+            CAP
+        );
         // Unknown turns wait the cap.
         assert_eq!(settle_bound_ms(&[(1_000, None)], false, CAP), CAP);
         assert_eq!(settle_bound_ms(&[(1_000, Some(20_000))], true, CAP), CAP);
@@ -305,19 +334,39 @@ mod tests {
     #[test]
     fn the_settle_waits_only_for_turns_not_yet_confirmed() {
         assert_eq!(outstanding(0, 0), 0, "nothing in flight");
-        assert_eq!(outstanding(3, 3), 0, "every turn confirmed: handed back, not waited for");
-        assert_eq!(outstanding(3, 2), 1, "one admitted turn is not durable yet: wait for it");
+        assert_eq!(
+            outstanding(3, 3),
+            0,
+            "every turn confirmed: handed back, not waited for"
+        );
+        assert_eq!(
+            outstanding(3, 2),
+            1,
+            "one admitted turn is not durable yet: wait for it"
+        );
 
         let persona = uuid::Uuid::new_v4();
         let now = EpochMs::now().millis();
         let turn = crate::turn_ledger::begin_turn(persona, now);
         // Her own turn only: the global counts move under every other test thread (Fable on #5737).
         assert!(crate::turn_ledger::turn_in_flight(persona), "begun");
-        assert_eq!(crate::turn_ledger::confirmed_turns_of(persona), 0, "begun, not confirmed: the settle sizes its bound from it");
+        assert_eq!(
+            crate::turn_ledger::confirmed_turns_of(persona),
+            0,
+            "begun, not confirmed: the settle sizes its bound from it"
+        );
         turn.confirm();
-        assert_eq!(crate::turn_ledger::confirmed_turns_of(persona), 1, "confirmed: left out of the bound");
+        assert_eq!(
+            crate::turn_ledger::confirmed_turns_of(persona),
+            1,
+            "confirmed: left out of the bound"
+        );
         drop(turn);
-        assert_eq!(crate::turn_ledger::confirmed_turns_of(persona), 0, "the confirmation ends with the turn");
+        assert_eq!(
+            crate::turn_ledger::confirmed_turns_of(persona),
+            0,
+            "the confirmation ends with the turn"
+        );
     }
 
     // what this catches (stop-drain S4b, card 161d2590; the IntelMac 2026-11-03 07:31Z stop:
@@ -327,12 +376,24 @@ mod tests {
     // its mark ends with it.
     #[test]
     fn a_self_tick_is_never_waited_for() {
-        assert_eq!(outstanding(2, 2), 0, "one confirmed turn and one self-tick: nothing to wait for");
-        assert_eq!(outstanding(3, 2), 1, "plus one message turn not yet durable: wait for it");
+        assert_eq!(
+            outstanding(2, 2),
+            0,
+            "one confirmed turn and one self-tick: nothing to wait for"
+        );
+        assert_eq!(
+            outstanding(3, 2),
+            1,
+            "plus one message turn not yet durable: wait for it"
+        );
         let before = crate::turn_ledger::self_ticks_in_flight();
         let tick = crate::turn_ledger::begin_self_tick();
         assert_eq!(crate::turn_ledger::self_ticks_in_flight(), before + 1);
         drop(tick);
-        assert_eq!(crate::turn_ledger::self_ticks_in_flight(), before, "the mark ends with the self-tick");
+        assert_eq!(
+            crate::turn_ledger::self_ticks_in_flight(),
+            before,
+            "the mark ends with the self-tick"
+        );
     }
 }

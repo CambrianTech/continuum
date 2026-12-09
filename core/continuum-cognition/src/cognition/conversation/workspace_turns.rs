@@ -210,7 +210,12 @@ pub fn push_work_board_anchor(
 /// The room event an airc item is, from the metadata the airc source stamps (`event_id`,
 /// `room_id`, `lamport`). `None` for an item without it (a synthesized eval delivery).
 fn turn_source(metadata: &serde_json::Value) -> Option<crate::cognition::workspace::TurnSource> {
-    let id = |key: &str| metadata.get(key).and_then(|v| v.as_str()).and_then(|s| uuid::Uuid::parse_str(s).ok());
+    let id = |key: &str| {
+        metadata
+            .get(key)
+            .and_then(|v| v.as_str())
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+    };
     Some(crate::cognition::workspace::TurnSource {
         room: id("room_id")?,
         event: id("event_id")?,
@@ -243,9 +248,9 @@ pub fn build_workspace_turns(
                 .get("peer_id")
                 .and_then(|v| v.as_str())
                 .unwrap_or("peer"); // JUSTIFIED: an item with no peer id is an anonymous voice, labeled as one, never a named author
-            // is_self — the ONE structural fact role attribution turns on (own posts
-            // → assistant, peers → user). Carried here where the peer_id is intact,
-            // never re-derived from a `Name:` prefix downstream.
+                                    // is_self — the ONE structural fact role attribution turns on (own posts
+                                    // → assistant, peers → user). Carried here where the peer_id is intact,
+                                    // never re-derived from a `Name:` prefix downstream.
             let is_self = who_raw == own_peer;
             let author = if is_self {
                 agent_name
@@ -279,7 +284,12 @@ pub fn build_workspace_turns(
                 .get(trigger.peer_id)
                 .copied()
                 .unwrap_or(trigger.peer_id); // JUSTIFIED: a waking peer the roster cannot name is shown by her own id
-            let turn = BurstTurn::attributed(false, author, trigger.content.to_string(), Some(trigger.occurred_at_ms));
+            let turn = BurstTurn::attributed(
+                false,
+                author,
+                trigger.content.to_string(),
+                Some(trigger.occurred_at_ms),
+            );
             turns.push(match trigger.source {
                 Some(source) => turn.from_event(source),
                 None => turn,
@@ -374,11 +384,11 @@ pub fn build_workspace_turns(
         if !observed && turns.len() >= 6 {
             const TAIL_CYCLIC: usize = 4; // consecutive low-novelty turns to conclude cycling
             const CONVO_CONTAINMENT: f32 = 0.9; // stricter than self — the floor is lower
-            // Farewells are short; consecutiveness carries the safety a longer line gives.
+                                                // Farewells are short; consecutiveness carries the safety a longer line gives.
             const FAREWELL_WORDS: usize = 4;
-                                              // The full run is counted (not capped at TAIL_CYCLIC): every cyclic
-                                              // turn PAST first-fire depth is a turn the room traded after the
-                                              // observation was first derivable — the escalation evidence.
+            // The full run is counted (not capped at TAIL_CYCLIC): every cyclic
+            // turn PAST first-fire depth is a turn the room traded after the
+            // observation was first derivable — the escalation evidence.
             let mut cyclic = 0usize;
             let mut authors: std::collections::HashSet<&str> = std::collections::HashSet::new();
             for i in (1..turns.len()).rev() {
@@ -588,7 +598,7 @@ pub fn work_board_anchor(deliveries: &[crate::cognition::rag_budget::RagDelivery
         i.metadata
             .get("claim_live")
             .and_then(|v| v.as_bool())
-            .unwrap_or(true)  // unwrap_or: no card named = keep every thought
+            .unwrap_or(true) // unwrap_or: no card named = keep every thought
     }
     // AVAILABLE work is not just `Open` — it is anything nobody currently holds. A card
     // stuck in `Claimed` with a LAPSED lease is free to take, and treating it as taken is
@@ -645,7 +655,10 @@ pub fn work_board_anchor(deliveries: &[crate::cognition::rag_budget::RagDelivery
             [only] => Some((*only).to_string()),
             [first, rest @ ..] => Some(format!("{first} (and {} more unheld)", rest.len())),
         };
-        let facts: Vec<String> = unheld.into_iter().chain(in_flight.map(str::to_string)).collect();
+        let facts: Vec<String> = unheld
+            .into_iter()
+            .chain(in_flight.map(str::to_string))
+            .collect();
         format!(
             "[anchor] Open work exists on this room's board right now: {}. \
              Restating prior messages adds nothing; acting on a card would.",

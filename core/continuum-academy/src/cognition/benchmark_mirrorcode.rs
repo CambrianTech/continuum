@@ -349,7 +349,10 @@ pub fn parse_gold_row(program: &str, idx: usize, v: &serde_json::Value) -> Resul
     // staging it would grade against corruption, so refuse at conversion.
     if let Some(files) = tc.get("files").and_then(|x| x.as_object()) {
         for (path, f) in files {
-            let fmt = f.get("format").and_then(|x| x.as_str()).unwrap_or("<missing>"); // absent format IS the refusal case below — the placeholder only names it in the error
+            let fmt = f
+                .get("format")
+                .and_then(|x| x.as_str())
+                .unwrap_or("<missing>"); // absent format IS the refusal case below — the placeholder only names it in the error
             let content_ok = f.get("content").and_then(|x| x.as_str()).is_some();
             if !matches!(fmt, "str" | "bytes_base64") || !content_ok {
                 return Err(loud(&format!(
@@ -560,7 +563,14 @@ pub async fn materialize_gym(limit: Option<usize>) -> Result<(std::path::PathBuf
             .map_err(|e| format!("mirrorcode {program}: rename visible cases: {e}"))?;
 
         let has_docs = repo.join("mc").join(program).join("docs").is_dir();
-        let task = to_eval_task(program, target_cmd, visible_lines.len(), hidden, &repo, has_docs);
+        let task = to_eval_task(
+            program,
+            target_cmd,
+            visible_lines.len(),
+            hidden,
+            &repo,
+            has_docs,
+        );
         lines.push(
             serde_json::to_string(&task)
                 .map_err(|e| format!("mirrorcode {program}: serialize: {e}"))?,
@@ -605,15 +615,27 @@ mod tests {
         let repo = std::path::Path::new("/cache/mirrorcode-repo");
         let t = to_eval_task("choose", "choose", 127, 122, repo, true);
         assert_eq!(t.id, "mirrorcode-choose");
-        assert_eq!(t.solution_file.as_deref(), Some("mirrorcode/choose/src/main.rs"));
+        assert_eq!(
+            t.solution_file.as_deref(),
+            Some("mirrorcode/choose/src/main.rs")
+        );
         let dod = t.dod_shell.as_deref().unwrap();
         assert!(dod.starts_with("cd /cache/mirrorcode-repo &&"), "{dod}");
         assert!(dod.contains("mirrorcode_harness.py choose"), "{dod}");
         assert!(t.prompt.contains("mirrorcode/choose/src/main.rs"));
         assert!(t.prompt.contains("cases_visible.jsonl"));
-        assert!(t.prompt.contains("249 recorded"), "total = visible + hidden must be spoken");
-        assert!(t.prompt.contains("hidden duals"), "hardcoding deterrent must be declared");
-        assert!(t.prompt.contains("voids this exam"), "the behavior-only integrity rule");
+        assert!(
+            t.prompt.contains("249 recorded"),
+            "total = visible + hidden must be spoken"
+        );
+        assert!(
+            t.prompt.contains("hidden duals"),
+            "hardcoding deterrent must be declared"
+        );
+        assert!(
+            t.prompt.contains("voids this exam"),
+            "the behavior-only integrity rule"
+        );
         let setup = t.setup_shell.as_deref().unwrap();
         assert!(setup.contains("cp /cache/mirrorcode-repo/visible_cases/choose.jsonl"));
         assert!(t.prompt.contains("/cache/mirrorcode-repo/mc/choose/docs/"));
@@ -650,11 +672,18 @@ mod tests {
     #[test]
     fn hidden_rows_stay_out_of_the_agent_view_and_labels_are_stripped() {
         assert!(parse_gold_row("cal", 0, &gold(&["hidden"])).unwrap().hidden);
-        assert!(parse_gold_row("cal", 0, &gold(&["ablated"])).unwrap().hidden);
+        assert!(
+            parse_gold_row("cal", 0, &gold(&["ablated"]))
+                .unwrap()
+                .hidden
+        );
         let vis = parse_gold_row("cal", 0, &gold(&[])).unwrap();
         assert!(!vis.hidden);
         let v: serde_json::Value = serde_json::from_str(&vis.agent_view).unwrap(); // round-trips: we serialized it one line up
-        assert!(v["test_case"].get("labels").is_none(), "labels must be stripped");
+        assert!(
+            v["test_case"].get("labels").is_none(),
+            "labels must be stripped"
+        );
         assert!(v["test_case"].get("visible_duals").is_none());
         assert_eq!(v["expected"]["stdout"], "out\n");
         assert_eq!(v["expected"]["returncode"], 0);
@@ -671,14 +700,26 @@ mod tests {
     // sys.exit(1).
     #[test]
     fn harness_keeps_the_official_comparison_discipline() {
-        assert!(HARNESS_PY.contains("PER_CASE_TIMEOUT = 2"), "upstream's own per-case cap");
-        assert!(HARNESS_PY.contains("code % 256"), "signed/unsigned exit-code equivalence");
-        assert!(HARNESS_PY.contains("permissive_equals"), "exact match + trailing-newline tolerance");
+        assert!(
+            HARNESS_PY.contains("PER_CASE_TIMEOUT = 2"),
+            "upstream's own per-case cap"
+        );
+        assert!(
+            HARNESS_PY.contains("code % 256"),
+            "signed/unsigned exit-code equivalence"
+        );
+        assert!(
+            HARNESS_PY.contains("permissive_equals"),
+            "exact match + trailing-newline tolerance"
+        );
         assert!(
             !HARNESS_PY.contains("whitespace_insensitive"),
             "the verdict must never use upstream's whitespace-blind DIAGNOSTIC comparison"
         );
-        assert!(HARNESS_PY.contains("sys.exit(1)"), "any mismatch exits nonzero");
+        assert!(
+            HARNESS_PY.contains("sys.exit(1)"),
+            "any mismatch exits nonzero"
+        );
         assert!(
             HARNESS_PY.contains("env.pop(\"CARGO_TARGET_DIR\", None)"),
             "the shared cargo cache would swallow target/release/<prog>"
@@ -709,7 +750,13 @@ mod tests {
             .expect("valid base64");
         let toml = String::from_utf8(decoded).unwrap(); // manifest is ASCII by construction
         assert_eq!(toml, cargo_manifest("false"));
-        assert!(toml.contains("name = \"mirrorcode_false\""), "keyword-safe package name");
-        assert!(toml.contains("name = \"false\""), "bin target keeps the program name");
+        assert!(
+            toml.contains("name = \"mirrorcode_false\""),
+            "keyword-safe package name"
+        );
+        assert!(
+            toml.contains("name = \"false\""),
+            "bin target keeps the program name"
+        );
     }
 }

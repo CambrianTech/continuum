@@ -27,12 +27,24 @@ pub struct LlamaServer {
 impl LlamaServer {
     /// Drive an engine this replay launched: relaunches are observed and counted.
     pub fn launched(endpoint: Endpoint, seats: u32, process: EngineProcess, seed: u64) -> Self {
-        Self { endpoint, seats, process: Some(process), relaunches: 0, seed }
+        Self {
+            endpoint,
+            seats,
+            process: Some(process),
+            relaunches: 0,
+            seed,
+        }
     }
 
     /// Drive an engine someone else runs: relaunches cannot be observed.
     pub fn attached(endpoint: Endpoint, seats: u32, seed: u64) -> Self {
-        Self { endpoint, seats, process: None, relaunches: 0, seed }
+        Self {
+            endpoint,
+            seats,
+            process: None,
+            relaunches: 0,
+            seed,
+        }
     }
 
     pub fn ready_ms(&self) -> Option<f64> {
@@ -45,7 +57,12 @@ impl LlamaServer {
         if let Some(system) = &request.system {
             messages.push(serde_json::json!({"role": "system", "content": system}));
         }
-        messages.extend(request.messages.iter().map(|m| serde_json::json!({"role": m.role, "content": m.content})));
+        messages.extend(
+            request
+                .messages
+                .iter()
+                .map(|m| serde_json::json!({"role": m.role, "content": m.content})),
+        );
         let mut body = serde_json::json!({ "messages": messages });
         if !request.tools.is_empty() {
             body["tools"] = serde_json::Value::Array(request.tools.clone());
@@ -59,7 +76,8 @@ impl LlamaServer {
 }
 
 fn number(v: &serde_json::Value, what: &str) -> Result<f64, TargetError> {
-    v.as_f64().ok_or_else(|| TargetError(format!("engine answer lacks {what}")))
+    v.as_f64()
+        .ok_or_else(|| TargetError(format!("engine answer lacks {what}")))
 }
 
 impl SlotEngine for LlamaServer {
@@ -77,7 +95,9 @@ impl SlotEngine for LlamaServer {
     }
 
     fn save(&mut self, seat: u32, page: &str) -> Result<SavedPage, TargetError> {
-        let r = self.endpoint.post_ok(&format!("/slots/{seat}?action=save"), &page_body(page))?;
+        let r = self
+            .endpoint
+            .post_ok(&format!("/slots/{seat}?action=save"), &page_body(page))?;
         Ok(SavedPage {
             tokens: number(&r["n_saved"], "n_saved")? as u64,
             bytes: number(&r["n_written"], "n_written")? as u64,
@@ -86,7 +106,10 @@ impl SlotEngine for LlamaServer {
     }
 
     fn restore(&mut self, seat: u32, page: &str) -> Result<RestoredPage, TargetError> {
-        let r = self.endpoint.post_ok(&format!("/slots/{seat}?action=restore"), &serde_json::json!({"filename": page}))?;
+        let r = self.endpoint.post_ok(
+            &format!("/slots/{seat}?action=restore"),
+            &serde_json::json!({"filename": page}),
+        )?;
         Ok(RestoredPage {
             tokens: number(&r["n_restored"], "n_restored")? as u64,
             ms: number(&r["timings"]["restore_ms"], "timings.restore_ms")?,
@@ -105,7 +128,10 @@ impl SlotEngine for LlamaServer {
         });
         let r = self.endpoint.post_ok("/completion", &body)?;
         if r["id_slot"].as_u64() != Some(u64::from(seat)) {
-            return Err(TargetError(format!("act pinned to slot {seat} ran on slot {}", r["id_slot"])));
+            return Err(TargetError(format!(
+                "act pinned to slot {seat} ran on slot {}",
+                r["id_slot"]
+            )));
         }
         let t = &r["timings"];
         let cached = number(&t["cache_n"], "timings.cache_n")? as u64;
@@ -125,7 +151,11 @@ impl SlotEngine for LlamaServer {
             engine: "llama-server".into(),
             seats: self.seats,
             relaunches: self.process.as_ref().map(|_| self.relaunches),
-            argv: self.process.as_ref().map(|p| p.argv().to_vec()).unwrap_or_default(), // unwrap_or_default: an attached engine's command line is not ours to know
+            argv: self
+                .process
+                .as_ref()
+                .map(|p| p.argv().to_vec())
+                .unwrap_or_default(), // unwrap_or_default: an attached engine's command line is not ours to know
         }
     }
 }

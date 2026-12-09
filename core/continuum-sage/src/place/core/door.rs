@@ -33,17 +33,36 @@ pub struct Back<P> {
 impl<D: Domain> PlacerCore<D> {
     /// Take `ask.needs` now: granted as a claim the caller spends and commits (`Act::Commit`), recorded in
     /// its owner's table; or untaken, with nothing queued and nothing recorded.
-    pub fn take(&mut self, ask: TakeAsk<D::Place, D::Quantity>) -> Result<Claim<D::Place, D::Quantity>, Untaken<D::Place, D::Quantity>> {
-        let TakeAsk { ask, generation, needs } = ask;
+    pub fn take(
+        &mut self,
+        ask: TakeAsk<D::Place, D::Quantity>,
+    ) -> Result<Claim<D::Place, D::Quantity>, Untaken<D::Place, D::Quantity>> {
+        let TakeAsk {
+            ask,
+            generation,
+            needs,
+        } = ask;
         let claim = self.ledger.take(ask.owner, generation, &needs)?;
-        self.record(ask, generation, Some(claim.id()), Status::Granted(claim.clone()));
+        self.record(
+            ask,
+            generation,
+            Some(claim.id()),
+            Status::Granted(claim.clone()),
+        );
         Ok(claim)
     }
 
     /// Split part of `from`'s committed holding into the committed claim `into`.
     pub fn split(&mut self, split: SplitAsk<D::Place, D::Quantity>) -> Result<(), Refusal> {
-        let SplitAsk { from, moved, into, generation } = split;
-        let Some(id) = self.claim_of(from) else { return Err(Refusal::NoClaim) };
+        let SplitAsk {
+            from,
+            moved,
+            into,
+            generation,
+        } = split;
+        let Some(id) = self.claim_of(from) else {
+            return Err(Refusal::NoClaim);
+        };
         let new = self.ledger.split(id, moved, into.owner, generation)?;
         self.record(into, generation, Some(new), Status::Committed);
         if self.ledger.has_claim(id) {
@@ -71,7 +90,12 @@ impl<D: Domain> PlacerCore<D> {
     }
 
     fn claim_of(&self, ask: AskId) -> Option<super::super::claim::ClaimId> {
-        self.owners.get(&ask.owner)?.entries.iter().find(|entry| entry.seq == ask.seq)?.claim
+        self.owners
+            .get(&ask.owner)?
+            .entries
+            .iter()
+            .find(|entry| entry.seq == ask.seq)?
+            .claim
     }
 
     fn forget_claim(&mut self, ask: AskId, id: super::super::claim::ClaimId) {
@@ -82,9 +106,23 @@ impl<D: Domain> PlacerCore<D> {
         }
     }
 
-    fn record(&mut self, ask: AskId, generation: Generation, claim: Option<super::super::claim::ClaimId>, status: Status<D::Place, D::Quantity>) {
-        let table = self.owners.entry(ask.owner).or_insert_with(|| Table { generation, entries: Vec::new(), changed: false });
-        table.entries.push(Entry { seq: ask.seq, claim, status });
+    fn record(
+        &mut self,
+        ask: AskId,
+        generation: Generation,
+        claim: Option<super::super::claim::ClaimId>,
+        status: Status<D::Place, D::Quantity>,
+    ) {
+        let table = self.owners.entry(ask.owner).or_insert_with(|| Table {
+            generation,
+            entries: Vec::new(),
+            changed: false,
+        });
+        table.entries.push(Entry {
+            seq: ask.seq,
+            claim,
+            status,
+        });
         table.changed = true;
         if let Some(id) = claim {
             self.asks_of.insert(id, ask);
@@ -108,7 +146,11 @@ impl<D: Domain> PlacerCore<D> {
 
 impl<D: Domain> std::fmt::Debug for PlacerCore<D> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PlacerCore").field("ledger", &self.ledger).field("owners", &self.owners.len()).field("asks", &self.asks_of.len()).finish()
+        f.debug_struct("PlacerCore")
+            .field("ledger", &self.ledger)
+            .field("owners", &self.owners.len())
+            .field("asks", &self.asks_of.len())
+            .finish()
     }
 }
 
@@ -116,6 +158,9 @@ impl<D: Domain> PlacerCore<D> {
     /// How many asks the core holds across every owner's table, and how many claims it maps back to asks:
     /// what a churn test reads to prove nothing is left behind.
     pub fn held_entries(&self) -> (usize, usize) {
-        (self.owners.values().map(|table| table.entries.len()).sum(), self.asks_of.len())
+        (
+            self.owners.values().map(|table| table.entries.len()).sum(),
+            self.asks_of.len(),
+        )
     }
 }

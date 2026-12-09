@@ -31,7 +31,13 @@ use crate::experience::binding::ReviewPolicy;
 /// A passed code card is NOT done on the pass: it lands when its pull request merges
 /// (`pull_request`, the card's link). With none linked she is told the move that opens and links
 /// it, never that the work is done (the finishing chain's break 2, 2026-11-08).
-pub fn next_after_submission(latest: Option<Uuid>, state: ReviewState, graded_at_submit: bool, review: Option<WorkCardId>, pull_request: Option<&airc_work::PullRequestRef>) -> Option<String> {
+pub fn next_after_submission(
+    latest: Option<Uuid>,
+    state: ReviewState,
+    graded_at_submit: bool,
+    review: Option<WorkCardId>,
+    pull_request: Option<&airc_work::PullRequestRef>,
+) -> Option<String> {
     let submission = short8(latest?);
     let pr = pull_request.map(|pr| format!("{}#{}", pr.repo, pr.number));
     Some(if state.passed() {
@@ -65,7 +71,9 @@ pub fn next_after_submission(latest: Option<Uuid>, state: ReviewState, graded_at
             None => "No pull request is linked yet; work/submit again (the same patch) opens and links it".to_string(),
         };
         let counted = match state {
-            ReviewState::Awaiting { passes, required } if passes > 0 => format!(" {passes} of the {required} passing reviews this room requires are in."),
+            ReviewState::Awaiting { passes, required } if passes > 0 => {
+                format!(" {passes} of the {required} passing reviews this room requires are in.")
+            }
             _ => String::new(),
         };
         format!(
@@ -77,13 +85,26 @@ pub fn next_after_submission(latest: Option<Uuid>, state: ReviewState, graded_at
     })
 }
 
-pub fn submission_review_handoff(board: &airc_work::WorkBoardProjection, parent: WorkCardId, submission: Option<airc_work::SubmissionId>) -> Option<WorkCardId> {
+pub fn submission_review_handoff(
+    board: &airc_work::WorkBoardProjection,
+    parent: WorkCardId,
+    submission: Option<airc_work::SubmissionId>,
+) -> Option<WorkCardId> {
     let id = airc_work::submission_review_card_id(parent, submission?);
     board.review_request(id).map(|_| id)
 }
 
 /// The derived review state of `submission` on `board` under `policy`: the one call every surface
 /// that tells her where her work stands makes.
-pub fn review_state(board: &airc_work::WorkBoardProjection, submission: &airc_work::WorkSubmission, policy: &ReviewPolicy) -> ReviewState {
-    derive(submission, board.submission_reviews_for(submission.submission_id), policy, &super::review::minds())
+pub fn review_state(
+    board: &airc_work::WorkBoardProjection,
+    submission: &airc_work::WorkSubmission,
+    policy: &ReviewPolicy,
+) -> ReviewState {
+    derive(
+        submission,
+        board.submission_reviews_for(submission.submission_id),
+        policy,
+        &super::review::minds(),
+    )
 }

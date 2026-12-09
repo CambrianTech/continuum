@@ -10,9 +10,16 @@ use crate::genome::signature::GeneSignature;
 
 /// Mint the embedding-space signature of `examples`, named `name` (an inline dataset is named by
 /// its trait). `None` when the mint fails: the learning proceeds and the gene routes by fallback.
-pub(crate) async fn mint_signature<'a>(persona: uuid::Uuid, name: String, trait_kind: &str, examples: impl Iterator<Item = &'a TrainingExample> + Send) -> Option<GeneSignature> {
+pub(crate) async fn mint_signature<'a>(
+    persona: uuid::Uuid,
+    name: String,
+    trait_kind: &str,
+    examples: impl Iterator<Item = &'a TrainingExample> + Send,
+) -> Option<GeneSignature> {
     let mut trace = SignatureTrace::begin(persona);
-    let texts: Vec<String> = examples.map(|ex| format!("{}\n{}", ex.prompt, ex.completion)).collect();
+    let texts: Vec<String> = examples
+        .map(|ex| format!("{}\n{}", ex.prompt, ex.completion))
+        .collect();
     let joined = texts.join("\n");
     let corpus = crate::genome::corpus_ref::CorpusRef {
         name,
@@ -23,7 +30,13 @@ pub(crate) async fn mint_signature<'a>(persona: uuid::Uuid, name: String, trait_
     trace.reached("framed", texts.len(), joined.len());
     let embedder = crate::ai::embedding::resolve_recall_embedder_local().await;
     trace.reached("embedder_resolved", texts.len(), joined.len());
-    let minted = GeneSignature::mint(&texts, corpus, &embedder, continuum_base::time::EpochMs::now().millis()).await;
+    let minted = GeneSignature::mint(
+        &texts,
+        corpus,
+        &embedder,
+        continuum_base::time::EpochMs::now().millis(),
+    )
+    .await;
     trace.reached("embedded", texts.len(), joined.len());
     trace.done = true;
     match minted {
@@ -52,7 +65,13 @@ impl SignatureTrace {
     fn begin(persona: uuid::Uuid) -> Self {
         let now = std::time::Instant::now();
         continuum_base::probe!(class = "training.signature.stage", persona = %persona, stage = "begin", "a bucket's gene signature begins");
-        Self { persona, began: now, last: now, stage: "begin", done: false }
+        Self {
+            persona,
+            began: now,
+            last: now,
+            stage: "begin",
+            done: false,
+        }
     }
 
     fn reached(&mut self, stage: &'static str, texts: usize, bytes: usize) {
@@ -91,8 +110,16 @@ pub(crate) async fn decide(
     adoption: &Result<Adoption, crate::genome::gene_trial::AdoptRefusal>,
     in_flight: &[(uuid::Uuid, GeneSignature)],
 ) -> Result<Decision, String> {
-    let Asking { persona_id, persona_name, trait_kind, base_model, examples } = *asking;
-    use crate::genome::competence::{decide_with_pending, nearest_in_store, nearest_pending, Competence, Surprise, SIM_FORK};
+    let Asking {
+        persona_id,
+        persona_name,
+        trait_kind,
+        base_model,
+        examples,
+    } = *asking;
+    use crate::genome::competence::{
+        decide_with_pending, nearest_in_store, nearest_pending, Competence, Surprise, SIM_FORK,
+    };
     let competence = Competence {
         centroid: sig.centroid.clone(),
         members: (0..examples).collect(),
@@ -106,11 +133,10 @@ pub(crate) async fn decide(
         Err(refusal) => return Err(format!("her trial file has no place: {refusal}")),
     };
     let store_path = adoption.manifest().with_file_name("signatures.json");
-    let store = crate::genome::signature::SignatureStore::load_at(&store_path)
-        .unwrap_or_default(); // unwrap_or_default: no store yet = nothing near, which decides "mint" honestly
-    // HER TRIALS, read once and LOUD when unreadable (Cormac on #4794): a corrupt
-    // trial file read as empty would let a fork or a mint go ahead beside her open
-    // trial, and would offer a retired gene back. Nothing is decided blind.
+    let store = crate::genome::signature::SignatureStore::load_at(&store_path).unwrap_or_default(); // unwrap_or_default: no store yet = nothing near, which decides "mint" honestly
+                                                                                                    // HER TRIALS, read once and LOUD when unreadable (Cormac on #4794): a corrupt
+                                                                                                    // trial file read as empty would let a fork or a mint go ahead beside her open
+                                                                                                    // trial, and would offer a retired gene back. Nothing is decided blind.
     let trials = match adoption.trials().load() {
         Ok(t) => t,
         Err(e) => return Err(format!("her trial file could not be read: {e}")),
@@ -126,7 +152,10 @@ pub(crate) async fn decide(
     let resident: Vec<std::path::PathBuf> = trials
         .iter()
         .filter(hers)
-        .filter(|t| t.base_model_id == base_model && matches!(t.state, TrialState::Trial | TrialState::Promoted))
+        .filter(|t| {
+            t.base_model_id == base_model
+                && matches!(t.state, TrialState::Trial | TrialState::Promoted)
+        })
         .map(|t| t.path.clone())
         .collect();
     // A gene her work already decided against, or left unjudged, is never offered
@@ -145,8 +174,19 @@ pub(crate) async fn decide(
     let local = nearest_in_store(&competence, &store, &sig.embedder, &resident, &retired);
     let (nearest, source) = match local {
         Some(n) if n.similarity >= SIM_FORK => (Some(n), "store"),
-        local => match crate::commands::genome_share::nearest_on_hub(&competence, &sig.embedder, &base_model, None, 20, &retired).await {
-            Some(hub) if local.as_ref().is_none_or(|l| hub.similarity > l.similarity) => (Some(hub), "hub"),
+        local => match crate::commands::genome_share::nearest_on_hub(
+            &competence,
+            &sig.embedder,
+            &base_model,
+            None,
+            20,
+            &retired,
+        )
+        .await
+        {
+            Some(hub) if local.as_ref().is_none_or(|l| hub.similarity > l.similarity) => {
+                (Some(hub), "hub")
+            }
             _ => (local, "store"),
         },
     };
@@ -171,14 +211,19 @@ pub(crate) async fn decide(
         .filter(|t| t.base_model_id == base_model && t.alias == trait_kind && t.is_settling(now_ms))
         .map(|t| crate::genome::competence::Pending {
             id: t.id,
-            similarity: store.by_path.get(&t.path.display().to_string()).and_then(|s| s.similarity_in(&sig.embedder, &competence.centroid)).unwrap_or(1.0), // 1.0 = the key already says it is this competence; the number is a measurement when the signature exists
+            similarity: store
+                .by_path
+                .get(&t.path.display().to_string())
+                .and_then(|s| s.similarity_in(&sig.embedder, &competence.centroid))
+                .unwrap_or(1.0), // 1.0 = the key already says it is this competence; the number is a measurement when the signature exists
         })
         .max_by(|a, b| a.similarity.total_cmp(&b.similarity));
     // HER SURPRISE, read from her own strip: the verdict surprise (#4774, her stated
     // expectations against the room's verdicts, every activity folded by counts).
     // `S(C)` is this until the model surprise is measured per competence
     // (GENE-REUSE-FORK-MINT.md §3). Not yet judged is not low.
-    let surprise = crate::persona::senses::of(persona_id).and_then(|senses| senses.awareness(now_ms))
+    let surprise = crate::persona::senses::of(persona_id)
+        .and_then(|senses| senses.awareness(now_ms))
         .and_then(|a| a.verdict_surprise());
     let decision = decide_with_pending(
         surprise.map_or(Surprise::NotYetMeasured, |v| Surprise::Measured { s: v.s }),
@@ -219,11 +264,13 @@ pub(crate) async fn reuse(
     let path = match gene {
         GeneRef::Local { path } => path.clone(),
         GeneRef::Hub { repo } => {
-            let pulled = crate::commands::genome_share::pull_gene(&crate::commands::genome_share::GenomePullParams {
-                repo: repo.clone(),
-                base_model: asking.base_model.to_owned(),
-                alias: Some(asking.trait_kind.to_owned()),
-            })
+            let pulled = crate::commands::genome_share::pull_gene(
+                &crate::commands::genome_share::GenomePullParams {
+                    repo: repo.clone(),
+                    base_model: asking.base_model.to_owned(),
+                    alias: Some(asking.trait_kind.to_owned()),
+                },
+            )
             .await;
             match pulled {
                 Ok(r) => std::path::PathBuf::from(r.path),
@@ -241,10 +288,16 @@ pub(crate) async fn reuse(
             }
         }
     };
-    let adopted = adoption
-        .as_ref()
-        .map_err(Clone::clone)
-        .and_then(|a| a.adopt(asking.persona_id, asking.trait_kind, &path, asking.base_model, None, continuum_base::time::EpochMs::now().millis()));
+    let adopted = adoption.as_ref().map_err(Clone::clone).and_then(|a| {
+        a.adopt(
+            asking.persona_id,
+            asking.trait_kind,
+            &path,
+            asking.base_model,
+            None,
+            continuum_base::time::EpochMs::now().millis(),
+        )
+    });
     match adopted {
         Ok(trial) => {
             continuum_base::probe!(

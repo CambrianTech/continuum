@@ -26,5 +26,8 @@ pub fn record_speed(persona: &str, decode_tps: f64, prefill_tps: f64) {
 /// there is none or it is older (a stale needle is a lie, so the reader names the bound).
 pub fn fresh_speed(persona: Uuid, fresh: Duration) -> Option<(f64, f64)> {
     let pulse = SPEED_PULSE.lock().unwrap_or_else(|e| e.into_inner()); // unwrap_or_else: a poisoned pulse map still reads its last speeds
-    pulse.get(&persona).filter(|(_, _, at)| at.elapsed() < fresh).map(|(d, p, _)| (*d, *p))
+    pulse
+        .get(&persona)
+        .filter(|(_, _, at)| at.elapsed() < fresh)
+        .map(|(d, p, _)| (*d, *p))
 }

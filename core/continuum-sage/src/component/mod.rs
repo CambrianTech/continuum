@@ -63,7 +63,11 @@ pub trait Component: Send + Sized + 'static {
     /// Declare what it hears.
     fn wire(&self, wiring: &mut Wiring<'_, Self>);
     /// Handle one input: arithmetic on its own state, publishing through what it said it says.
-    fn handle(&mut self, input: Self::Input, ctx: &mut Ctx<Self>) -> impl Future<Output = ()> + Send;
+    fn handle(
+        &mut self,
+        input: Self::Input,
+        ctx: &mut Ctx<Self>,
+    ) -> impl Future<Output = ()> + Send;
     /// Rest: give back what it holds (drop or page its caches) because its owner rests or its
     /// memory is wanted elsewhere. Its next input wakes it. The default holds nothing and does
     /// nothing.

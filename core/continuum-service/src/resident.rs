@@ -16,17 +16,28 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 use crate::detect::{self, Reference, ServicePolicy, ServiceState, Verdict};
-use crate::sample::{Builds, Demand, EngineIncarnation, ServiceSample, ServingConfig, Warmup, Window, Workload, SCHEMA};
+use crate::sample::{
+    Builds, Demand, EngineIncarnation, ServiceSample, ServingConfig, Warmup, Window, Workload,
+    SCHEMA,
+};
 
 /// Why a resident's turn ended without completing, or ended parked after progress.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "class", rename_all = "snake_case")]
-#[ts(export, rename = "ResidentRefusal", export_to = "../../../protocol/typescript/grid/ResidentRefusal.ts")]
+#[ts(
+    export,
+    rename = "ResidentRefusal",
+    export_to = "../../../protocol/typescript/grid/ResidentRefusal.ts"
+)]
 pub enum Refusal {
     /// Her required prompt input did not fit the budget: refused before inference. She is
     /// parked until the binding, the placement or the window changes. `context_window` is the
     /// window the refusal's readiness observed; `None` when no readiness owner reported one.
-    PromptCapacity { required_tokens: u32, budget_tokens: u32, context_window: Option<u32> },
+    PromptCapacity {
+        required_tokens: u32,
+        budget_tokens: u32,
+        context_window: Option<u32>,
+    },
     /// The model call faulted and its retries were spent.
     InferenceFailed,
     /// She waited at the serving gate and never reached the model.
@@ -118,7 +129,13 @@ impl ResidentLedger {
     pub fn close(&mut self, span: Window, in_flight_since_ms: Option<u64>) -> ResidentWindow {
         let spanning = in_flight_since_ms.filter(|start| *start <= span.start_ms);
         let served = std::mem::take(&mut self.served);
-        ResidentWindow::of(std::mem::take(&mut self.turns), self.parked_on, spanning, &self.model, served)
+        ResidentWindow::of(
+            std::mem::take(&mut self.turns),
+            self.parked_on,
+            spanning,
+            &self.model,
+            served,
+        )
     }
 }
 
@@ -150,16 +167,29 @@ pub struct ResidentWindow {
 }
 
 impl ResidentWindow {
-    fn of(turns: Vec<Turn>, parked_on: Option<Refusal>, in_flight_since_ms: Option<u64>, model: &str, served: u32) -> Self {
-        let completed: Vec<&Completion> = turns.iter().filter_map(|t| t.completion.as_ref()).collect();
+    fn of(
+        turns: Vec<Turn>,
+        parked_on: Option<Refusal>,
+        in_flight_since_ms: Option<u64>,
+        model: &str,
+        served: u32,
+    ) -> Self {
+        let completed: Vec<&Completion> =
+            turns.iter().filter_map(|t| t.completion.as_ref()).collect();
         let refusals: Vec<Refusal> = turns.iter().filter_map(|t| t.refusal).collect();
         let mut wall: Vec<u64> = completed.iter().map(|c| c.wall_ms).collect();
         let mut prompt: Vec<u32> = completed.iter().map(|c| c.prompt_tokens).collect();
         let mut output: Vec<u32> = completed.iter().map(|c| c.output_tokens).collect();
-        let timed: Vec<&&Completion> = completed.iter().filter(|c| c.cached_tokens + c.prefilled_tokens > 0).collect();
+        let timed: Vec<&&Completion> = completed
+            .iter()
+            .filter(|c| c.cached_tokens + c.prefilled_tokens > 0)
+            .collect();
         let mut reuse_milli: Vec<u32> = timed
             .iter()
-            .map(|c| (u64::from(c.cached_tokens) * 1000 / u64::from(c.cached_tokens + c.prefilled_tokens)) as u32)
+            .map(|c| {
+                (u64::from(c.cached_tokens) * 1000
+                    / u64::from(c.cached_tokens + c.prefilled_tokens)) as u32
+            })
             .collect();
         let warmup = if timed.is_empty() {
             Warmup::Unknown
@@ -171,7 +201,10 @@ impl ResidentWindow {
         let dominant = dominant(&refusals).or(parked_on.map(|r| (r, 0)));
         Self {
             offered: (turns.len() as u32)
-                + u32::from(turns.is_empty() && (parked_on.is_some() || in_flight_since_ms.is_some() || served > 0)),
+                + u32::from(
+                    turns.is_empty()
+                        && (parked_on.is_some() || in_flight_since_ms.is_some() || served > 0),
+                ),
             completions: completed.len() as u32,
             generations: served,
             acts: completed.iter().map(|c| c.acts).sum(),
@@ -208,7 +241,10 @@ impl ResidentWindow {
             },
             // A resident's queue wait is inside her turn's wall time; the node's own sample
             // carries the queue.
-            demand: Demand { offered: self.offered, queued_ms_p50: 0 },
+            demand: Demand {
+                offered: self.offered,
+                queued_ms_p50: 0,
+            },
             generations: self.generations,
             acts: self.acts,
             failures: self.refused,
@@ -233,14 +269,24 @@ pub struct StreamFacts {
 }
 
 /// Judge one resident's closed window on her own stream.
-pub fn judge(state: &mut ServiceState, policy: &ServicePolicy, window: &ResidentWindow, span: Window, stream: &StreamFacts) -> Verdict {
+pub fn judge(
+    state: &mut ServiceState,
+    policy: &ServicePolicy,
+    window: &ResidentWindow,
+    span: Window,
+    stream: &StreamFacts,
+) -> Verdict {
     detect::observe(state, policy, &window.sample(stream, span))
 }
 
 /// What a stalled or regressed resident looks like on the beacon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-#[ts(export, rename = "ResidentAlarmState", export_to = "../../../protocol/typescript/grid/ResidentAlarmState.ts")]
+#[ts(
+    export,
+    rename = "ResidentAlarmState",
+    export_to = "../../../protocol/typescript/grid/ResidentAlarmState.ts"
+)]
 pub enum AlarmState {
     /// Work was asked and nothing completed.
     Stalled,
@@ -256,7 +302,10 @@ pub enum AlarmState {
 
 /// One resident's alarm: who, over which window, what was asked and done, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/grid/ResidentAlarm.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/grid/ResidentAlarm.ts"
+)]
 pub struct ResidentAlarm {
     #[ts(type = "string")]
     pub persona_id: Uuid,
@@ -280,7 +329,13 @@ pub struct ResidentAlarm {
 
 impl ResidentAlarm {
     /// The alarm a verdict raises: `Some` for a stall or a regression, `None` otherwise.
-    pub fn of(persona_id: Uuid, name: &str, window: &ResidentWindow, span: Window, verdict: &Verdict) -> Option<Self> {
+    pub fn of(
+        persona_id: Uuid,
+        name: &str,
+        window: &ResidentWindow,
+        span: Window,
+        verdict: &Verdict,
+    ) -> Option<Self> {
         let state = match verdict {
             Verdict::Stalled { .. } => AlarmState::Stalled,
             Verdict::Regressed(r) => AlarmState::Regressed {
@@ -313,15 +368,26 @@ impl ResidentAlarm {
     /// One line a human or a peer acts on.
     pub fn line(&self) -> String {
         let what = match self.state {
-            AlarmState::Stalled => format!("stalled: {} asked, {} completed", self.demand, self.completions),
-            AlarmState::Regressed { observed_p50_ms, slowest_healthy_p50_ms, streak } => format!(
+            AlarmState::Stalled => format!(
+                "stalled: {} asked, {} completed",
+                self.demand, self.completions
+            ),
+            AlarmState::Regressed {
+                observed_p50_ms,
+                slowest_healthy_p50_ms,
+                streak,
+            } => format!(
                 "regressed: median turn {} s vs {} s healthy, {streak} windows",
                 observed_p50_ms / 1000,
                 slowest_healthy_p50_ms / 1000
             ),
         };
         let why = match self.refusal {
-            Some(Refusal::PromptCapacity { required_tokens, budget_tokens, context_window }) => {
+            Some(Refusal::PromptCapacity {
+                required_tokens,
+                budget_tokens,
+                context_window,
+            }) => {
                 let at = match context_window {
                     Some(window) => format!(" at context {window}"),
                     None => String::new(),
@@ -334,7 +400,10 @@ impl ResidentAlarm {
         };
         let parked = if self.parked { ", parked" } else { "" };
         let in_flight = match self.in_flight_since_ms {
-            Some(start) => format!(", one turn in flight {} s", self.window_end_ms.saturating_sub(start) / 1000),
+            Some(start) => format!(
+                ", one turn in flight {} s",
+                self.window_end_ms.saturating_sub(start) / 1000
+            ),
             None => String::new(),
         };
         format!("{} {what}{why}{parked}{in_flight}", self.name)
@@ -351,7 +420,9 @@ fn dominant(refusals: &[Refusal]) -> Option<(Refusal, u32)> {
         }
     }
     let last = refusals.last()?;
-    classes.into_iter().max_by_key(|(r, count)| (*count, r.same_class(last)))
+    classes
+        .into_iter()
+        .max_by_key(|(r, count)| (*count, r.same_class(last)))
 }
 
 /// The `num/den` quantile of `values` (nearest rank); 0 for an empty window.

@@ -29,8 +29,8 @@
 //! semantics catches it — that's a wire-layer concern, not a
 //! revision-source concern.
 
-use std::collections::HashMap;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 
 /// In-process monotonic revision generator. Cheap to share via `Arc`.
 ///

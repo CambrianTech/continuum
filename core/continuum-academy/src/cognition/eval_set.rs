@@ -8,7 +8,10 @@
 /// a coursework set's content-addressed file (`cognition::coursework`). `None` = not a gym suite
 /// this node can resolve.
 pub fn eval_set_reference(suite: &str) -> Option<String> {
-    if let Some(spec) = crate::recipe::benchmark_catalog::known_benchmarks().iter().find(|b| b.name == suite) {
+    if let Some(spec) = crate::recipe::benchmark_catalog::known_benchmarks()
+        .iter()
+        .find(|b| b.name == suite)
+    {
         return spec.eval_set.map(str::to_string);
     }
     if let Some(committed) = crate::cognition::gym::committed_gym(suite) {

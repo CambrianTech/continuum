@@ -20,7 +20,8 @@ use llama::{Finished, FreshGeometry, Label, Optimizer, ReplyAdmission, Shadow, W
 use super::Driver;
 use crate::inference::backends::persona_scheduler::lesson::Rendered;
 use crate::inference::learning::{
-    say, Fit, GenerationOutcome, Learning as Told, OptimizerStart, Said, Seat, SeatId, SeatState, ShadowSource, StepId, StepOutcome,
+    say, Fit, GenerationOutcome, Learning as Told, OptimizerStart, Said, Seat, SeatId, SeatState,
+    ShadowSource, StepId, StepOutcome,
 };
 
 /// What reaches the driver: every verb as told, except a lesson, which arrives rendered.
@@ -70,16 +71,45 @@ impl Job {
     pub(crate) fn refuse(self, why: &str) {
         let why: Arc<str> = Arc::from(why);
         match self {
-            Job::Learn(Lesson { seat, step, .. }) => say(Said::Step { seat, step, outcome: StepOutcome::Refused { why } }),
-            Job::Measure(Measuring { seat, .. }) => say(Said::Seat { seat, state: SeatState::Refused { why } }),
-            Job::Unmeasured { seat, .. } => say(Said::Seat { seat, state: SeatState::Refused { why } }),
-            Job::Told(Told::Learn(learn)) => say(Said::Step { seat: learn.seat, step: learn.step, outcome: StepOutcome::Refused { why } }),
-            Job::Told(Told::Measure(measure)) => say(Said::Seat { seat: measure.seat, state: SeatState::Refused { why } }),
+            Job::Learn(Lesson { seat, step, .. }) => say(Said::Step {
+                seat,
+                step,
+                outcome: StepOutcome::Refused { why },
+            }),
+            Job::Measure(Measuring { seat, .. }) => say(Said::Seat {
+                seat,
+                state: SeatState::Refused { why },
+            }),
+            Job::Unmeasured { seat, .. } => say(Said::Seat {
+                seat,
+                state: SeatState::Refused { why },
+            }),
+            Job::Told(Told::Learn(learn)) => say(Said::Step {
+                seat: learn.seat,
+                step: learn.step,
+                outcome: StepOutcome::Refused { why },
+            }),
+            Job::Told(Told::Measure(measure)) => say(Said::Seat {
+                seat: measure.seat,
+                state: SeatState::Refused { why },
+            }),
             // A seat told to load, seat or release already holds what it holds: kept, never ended.
-            Job::Told(Told::Load { seat, .. }) => say(Said::Seat { seat, state: SeatState::Kept { why } }),
-            Job::Told(Told::Seat(seated)) => say(Said::Seat { seat: seated.seat, state: SeatState::Kept { why } }),
-            Job::Told(Told::Checkpoint { seat, .. }) => say(Said::Generation { seat, outcome: GenerationOutcome::Refused { why } }),
-            Job::Told(Told::Release { seat }) => say(Said::Seat { seat, state: SeatState::Kept { why } }),
+            Job::Told(Told::Load { seat, .. }) => say(Said::Seat {
+                seat,
+                state: SeatState::Kept { why },
+            }),
+            Job::Told(Told::Seat(seated)) => say(Said::Seat {
+                seat: seated.seat,
+                state: SeatState::Kept { why },
+            }),
+            Job::Told(Told::Checkpoint { seat, .. }) => say(Said::Generation {
+                seat,
+                outcome: GenerationOutcome::Refused { why },
+            }),
+            Job::Told(Told::Release { seat }) => say(Said::Seat {
+                seat,
+                state: SeatState::Kept { why },
+            }),
         }
     }
 }
@@ -111,8 +141,13 @@ impl Learning {
         for job in waiting {
             match job {
                 // A measure for a seat that already holds something leaves it as it was.
-                Job::Measure(Measuring { seat, .. }) | Job::Unmeasured { seat, .. } if self.seats.contains_key(&seat) => {
-                    say(Said::Seat { seat, state: SeatState::Kept { why: why.into() } });
+                Job::Measure(Measuring { seat, .. }) | Job::Unmeasured { seat, .. }
+                    if self.seats.contains_key(&seat) =>
+                {
+                    say(Said::Seat {
+                        seat,
+                        state: SeatState::Kept { why: why.into() },
+                    });
                 }
                 job => job.refuse(why),
             }
@@ -129,16 +164,28 @@ struct Entry {
 }
 
 enum Phase {
-    Measured { source: ShadowSource },
-    Loaded { shadow: Shadow },
-    Seated { shadow: Shadow },
+    Measured {
+        source: ShadowSource,
+    },
+    Loaded {
+        shadow: Shadow,
+    },
+    Seated {
+        shadow: Shadow,
+    },
     /// Held until a release proves it gone: a detach, a reply's restoration or a release was not
     /// confirmed, so the shadow may still be attached and, when `retained`, holds an optimizer.
-    Quarantined { shadow: Shadow, retained: bool },
+    Quarantined {
+        shadow: Shadow,
+        retained: bool,
+    },
 }
 
 fn mind_of(persona: PersonaId) -> MindId {
-    MindId { persona, epoch: Epoch(1) }
+    MindId {
+        persona,
+        epoch: Epoch(1),
+    }
 }
 
 impl Driver<'_, '_> {
@@ -152,28 +199,46 @@ impl Driver<'_, '_> {
         self.lane.learned(took);
         // each job's engine-thread time, by kind: how much of a slow turn was learning (Cormac, the 5090's
         // 4c3e window: a cold 162,435-token prefill unfinished at 854 s beside 13 Loads)
-        continuum_base::probe!(class = "learning.job", kind = kind.unwrap_or("none"), ms = took.as_millis() as u64, // unwrap_or: no job was waiting, the pass did nothing
-            "one learning job on the engine thread");
+        continuum_base::probe!(
+            class = "learning.job",
+            kind = kind.unwrap_or("none"),
+            ms = took.as_millis() as u64, // unwrap_or: no job was waiting, the pass did nothing
+            "one learning job on the engine thread"
+        );
         // a job may grow the workspace or add or free a seat's buffers: the board holds what the Core holds now
         self.on_board.read(self.engine.tier());
     }
 
     fn work_next(&mut self, go_on: &mut dyn FnMut() -> bool) {
-        let Some(job) = self.learning.waiting.pop_front() else { return };
+        let Some(job) = self.learning.waiting.pop_front() else {
+            return;
+        };
         match job {
             Job::Measure(sized) => self.measure(sized),
             Job::Unmeasured { seat, why } => {
-                let state = if self.learning.seats.contains_key(&seat) { SeatState::Kept { why } } else { SeatState::Refused { why } };
+                let state = if self.learning.seats.contains_key(&seat) {
+                    SeatState::Kept { why }
+                } else {
+                    SeatState::Refused { why }
+                };
                 say(Said::Seat { seat, state });
             }
-            told @ Job::Told(Told::Measure(_)) => told.refuse("the measure reached the engine unrendered"),
+            told @ Job::Told(Told::Measure(_)) => {
+                told.refuse("the measure reached the engine unrendered")
+            }
             Job::Told(Told::Load { seat, fit }) => self.load(seat, fit),
             Job::Told(Told::Seat(seated)) => self.seat(seated),
-            Job::Told(Told::Checkpoint { seat, into, binding }) => self.checkpoint(seat, &into, &binding),
+            Job::Told(Told::Checkpoint {
+                seat,
+                into,
+                binding,
+            }) => self.checkpoint(seat, &into, &binding),
             Job::Told(Told::Release { seat }) => self.release(seat),
             Job::Learn(lesson) => self.lesson(lesson, go_on),
             // A lesson is rendered before it is queued; one that arrives unrendered is refused.
-            told @ Job::Told(Told::Learn(_)) => told.refuse("the lesson reached the engine unrendered"),
+            told @ Job::Told(Told::Learn(_)) => {
+                told.refuse("the lesson reached the engine unrendered")
+            }
         }
     }
 
@@ -191,13 +256,27 @@ impl Driver<'_, '_> {
     /// A command this seat cannot take now: it stays as it was.
     fn keep(&mut self, seat: SeatId, entry: Entry, why: &str) {
         self.learning.seats.insert(seat, entry);
-        say(Said::Seat { seat, state: SeatState::Kept { why: why.into() } });
+        say(Said::Seat {
+            seat,
+            state: SeatState::Kept { why: why.into() },
+        });
     }
 
     fn measure(&mut self, sized: Measuring) {
-        let Measuring { seat, mind, shadow, optimizer, rows } = sized;
+        let Measuring {
+            seat,
+            mind,
+            shadow,
+            optimizer,
+            rows,
+        } = sized;
         if self.learning.seats.contains_key(&seat) {
-            return say(Said::Seat { seat, state: SeatState::Kept { why: "the seat is already measured".into() } });
+            return say(Said::Seat {
+                seat,
+                state: SeatState::Kept {
+                    why: "the seat is already measured".into(),
+                },
+            });
         }
         let weights = match &shadow {
             ShadowSource::Fresh(fresh) => self.model.measure_fresh_shadow(&FreshGeometry {
@@ -211,29 +290,67 @@ impl Driver<'_, '_> {
         };
         match weights {
             Ok(weights) => {
-                self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase: Phase::Measured { source: shadow } });
-                say(Said::Seat { seat, state: SeatState::Measured { weights } });
+                self.learning.seats.insert(
+                    seat,
+                    Entry {
+                        mind,
+                        optimizer,
+                        rows,
+                        phase: Phase::Measured { source: shadow },
+                    },
+                );
+                say(Said::Seat {
+                    seat,
+                    state: SeatState::Measured { weights },
+                });
             }
-            Err(refusal) => say(Said::Seat { seat, state: SeatState::Refused { why: refusal.to_string().into() } }),
+            Err(refusal) => say(Said::Seat {
+                seat,
+                state: SeatState::Refused {
+                    why: refusal.to_string().into(),
+                },
+            }),
         }
     }
 
     fn load(&mut self, seat: SeatId, fit: Fit) {
         let Some(entry) = self.learning.seats.remove(&seat) else {
-            return say(Said::Seat { seat, state: SeatState::Refused { why: "load of a seat never measured".into() } });
+            return say(Said::Seat {
+                seat,
+                state: SeatState::Refused {
+                    why: "load of a seat never measured".into(),
+                },
+            });
         };
         let source = match entry.phase {
             Phase::Measured { source } => source,
-            phase => return self.keep(seat, Entry { phase, ..entry }, "load of a seat past measuring"),
+            phase => {
+                return self.keep(
+                    seat,
+                    Entry { phase, ..entry },
+                    "load of a seat past measuring",
+                )
+            }
         };
         let loaded = match &source {
             // Written where nothing else reads it, loaded, and removed: the shadow lives in memory, and
             // only a checkpoint makes it durable.
             ShadowSource::Fresh(fresh) => {
                 let path = std::env::temp_dir().join(format!("continuum-shadow-{}.gguf", seat.0));
-                let geometry = FreshGeometry { rank: fresh.rank, alpha: fresh.alpha, targets: &fresh.targets, seed: fresh.seed, top_layers: fresh.top_layers };
+                let geometry = FreshGeometry {
+                    rank: fresh.rank,
+                    alpha: fresh.alpha,
+                    targets: &fresh.targets,
+                    seed: fresh.seed,
+                    top_layers: fresh.top_layers,
+                };
                 if let Err(refusal) = self.model.write_fresh_shadow(&path, &geometry) {
-                    return say(Said::Seat { seat, state: SeatState::Refused { why: refusal.to_string().into() } });
+                    return say(Said::Seat {
+                        seat,
+                        state: SeatState::Refused {
+                            why: refusal.to_string().into(),
+                        },
+                    });
                 }
                 let loaded = self.model.load_lora(&path);
                 if let Err(kept) = std::fs::remove_file(&path) {
@@ -244,26 +361,73 @@ impl Driver<'_, '_> {
             ShadowSource::Generation(dir) => self.model.load_lora(dir.join("adapter.gguf")),
         };
         let shadow = match loaded {
-            Ok(adapter) => Shadow { adapter: Arc::new(adapter), optimizer: entry.optimizer, recompute: false, walk: Walk::default() },
-            Err(why) => return say(Said::Seat { seat, state: SeatState::Refused { why: why.into() } }),
+            Ok(adapter) => Shadow {
+                adapter: Arc::new(adapter),
+                optimizer: entry.optimizer,
+                recompute: false,
+                walk: Walk::default(),
+            },
+            Err(why) => {
+                return say(Said::Seat {
+                    seat,
+                    state: SeatState::Refused { why: why.into() },
+                })
+            }
         };
         let mind = mind_of(entry.mind);
-        let measured = self.engine.attach_shadow(mind, &shadow).and_then(|()| self.measure_within(mind, &shadow, entry.rows, fit));
+        let measured = self
+            .engine
+            .attach_shadow(mind, &shadow)
+            .and_then(|()| self.measure_within(mind, &shadow, entry.rows, fit));
         // Off the context before the shadow can be dropped; if that is not confirmed, the engine
         // holds it until a release proves it off.
         if let Err(attached) = self.engine.detach_shadow(mind) {
-            self.learning.seats.insert(seat, Entry { phase: Phase::Quarantined { shadow, retained: false }, ..entry });
-            return say(Said::Seat { seat, state: SeatState::Quarantined { why: attached.to_string().into() } });
+            self.learning.seats.insert(
+                seat,
+                Entry {
+                    phase: Phase::Quarantined {
+                        shadow,
+                        retained: false,
+                    },
+                    ..entry
+                },
+            );
+            return say(Said::Seat {
+                seat,
+                state: SeatState::Quarantined {
+                    why: attached.to_string().into(),
+                },
+            });
         }
         match measured {
             Ok((optimizer, workspace, rows)) => {
-                self.learning.seats.insert(seat, Entry { rows, phase: Phase::Loaded { shadow }, ..entry });
-                say(Said::Seat { seat, state: SeatState::Loaded { optimizer, workspace, reply_rows: rows.reply(), lesson_rows: rows.whole() } });
+                self.learning.seats.insert(
+                    seat,
+                    Entry {
+                        rows,
+                        phase: Phase::Loaded { shadow },
+                        ..entry
+                    },
+                );
+                say(Said::Seat {
+                    seat,
+                    state: SeatState::Loaded {
+                        optimizer,
+                        workspace,
+                        reply_rows: rows.reply(),
+                        lesson_rows: rows.whole(),
+                    },
+                });
             }
             Err(refusal) => {
                 // Detached: the last reference goes before the trainer hears nothing remains.
                 drop(shadow);
-                say(Said::Seat { seat, state: SeatState::Refused { why: refusal.to_string().into() } });
+                say(Said::Seat {
+                    seat,
+                    state: SeatState::Refused {
+                        why: refusal.to_string().into(),
+                    },
+                });
             }
         }
     }
@@ -274,16 +438,31 @@ impl Driver<'_, '_> {
     /// is at most half the last, so the probes end by the reply alone, at most log2(whole / reply) + 1
     /// of them, each a dry run that allocates nothing. Past the fit with the reply alone, the seat is
     /// measured as it is: the trainer's hold decides between a wait and a defect.
-    fn measure_within(&mut self, mind: MindId, shadow: &Shadow, rows: LessonRows, fit: Fit) -> Result<(Vec<llama::MemoryRow>, Vec<llama::MemoryRow>, LessonRows), continuum_persona_engine::residency::TierRefusal> {
+    fn measure_within(
+        &mut self,
+        mind: MindId,
+        shadow: &Shadow,
+        rows: LessonRows,
+        fit: Fit,
+    ) -> Result<
+        (Vec<llama::MemoryRow>, Vec<llama::MemoryRow>, LessonRows),
+        continuum_persona_engine::residency::TierRefusal,
+    > {
         let mut rows = rows;
         loop {
             let (optimizer, workspace) = self.engine.measure_shadow(mind, shadow, rows)?;
             let reply = rows.reply();
             let whole = rows.whole().get();
-            let smaller = fit.overshoot(&[&optimizer, &workspace]).filter(|_| whole > reply.get()).and_then(|over| {
-                let scaled = (f64::from(whole) / over) as u32; // floor; an infinite overshoot is 0
-                LessonRows::new(reply, std::num::NonZeroU32::new(scaled.min(whole / 2).max(reply.get()))?)
-            });
+            let smaller = fit
+                .overshoot(&[&optimizer, &workspace])
+                .filter(|_| whole > reply.get())
+                .and_then(|over| {
+                    let scaled = (f64::from(whole) / over) as u32; // floor; an infinite overshoot is 0
+                    LessonRows::new(
+                        reply,
+                        std::num::NonZeroU32::new(scaled.min(whole / 2).max(reply.get()))?,
+                    )
+                });
             match smaller {
                 Some(next) => rows = next,
                 None => return Ok((optimizer, workspace, rows)),
@@ -294,7 +473,12 @@ impl Driver<'_, '_> {
     fn seat(&mut self, seated: Seat) {
         let Seat { seat, lease } = seated;
         let Some(entry) = self.learning.seats.remove(&seat) else {
-            return say(Said::Seat { seat, state: SeatState::Refused { why: "seat of a seat never loaded".into() } });
+            return say(Said::Seat {
+                seat,
+                state: SeatState::Refused {
+                    why: "seat of a seat never loaded".into(),
+                },
+            });
         };
         let shadow = match entry.phase {
             Phase::Loaded { shadow } => shadow,
@@ -302,27 +486,62 @@ impl Driver<'_, '_> {
         };
         match self.engine.retain_shadow(&shadow, lease) {
             Ok(()) => {
-                self.learning.seats.insert(seat, Entry { phase: Phase::Seated { shadow }, ..entry });
-                say(Said::Seat { seat, state: SeatState::Seated { optimizer: OptimizerStart::Cold } });
+                self.learning.seats.insert(
+                    seat,
+                    Entry {
+                        phase: Phase::Seated { shadow },
+                        ..entry
+                    },
+                );
+                say(Said::Seat {
+                    seat,
+                    state: SeatState::Seated {
+                        optimizer: OptimizerStart::Cold,
+                    },
+                });
             }
-            Err(_lease) => self.keep(seat, Entry { phase: Phase::Loaded { shadow }, ..entry }, "native code refused to retain the shadow"),
+            Err(_lease) => self.keep(
+                seat,
+                Entry {
+                    phase: Phase::Loaded { shadow },
+                    ..entry
+                },
+                "native code refused to retain the shadow",
+            ),
         }
     }
 
     fn checkpoint(&mut self, seat: SeatId, into: &std::path::Path, binding: &str) {
         let outcome = match self.learning.seats.get(&seat) {
-            Some(Entry { mind, phase: Phase::Seated { shadow }, .. }) => match self.engine.save_shadow(mind_of(*mind), shadow, into, binding) {
-                Ok(steps) => GenerationOutcome::Saved { into: into.to_path_buf(), steps },
-                Err(refusal) => GenerationOutcome::Refused { why: refusal.to_string().into() },
+            Some(Entry {
+                mind,
+                phase: Phase::Seated { shadow },
+                ..
+            }) => match self
+                .engine
+                .save_shadow(mind_of(*mind), shadow, into, binding)
+            {
+                Ok(steps) => GenerationOutcome::Saved {
+                    into: into.to_path_buf(),
+                    steps,
+                },
+                Err(refusal) => GenerationOutcome::Refused {
+                    why: refusal.to_string().into(),
+                },
             },
-            _ => GenerationOutcome::Refused { why: "checkpoint of a seat not seated".into() },
+            _ => GenerationOutcome::Refused {
+                why: "checkpoint of a seat not seated".into(),
+            },
         };
         say(Said::Generation { seat, outcome });
     }
 
     fn release(&mut self, seat: SeatId) {
         let Some(entry) = self.learning.seats.remove(&seat) else {
-            return say(Said::Seat { seat, state: SeatState::Released });
+            return say(Said::Seat {
+                seat,
+                state: SeatState::Released,
+            });
         };
         let mind = mind_of(entry.mind);
         let (shadow, retained) = match entry.phase {
@@ -332,8 +551,19 @@ impl Driver<'_, '_> {
             Phase::Seated { shadow } => (Some(shadow), true),
             Phase::Quarantined { shadow, retained } => {
                 if let Err(attached) = self.engine.detach_shadow(mind) {
-                    self.learning.seats.insert(seat, Entry { phase: Phase::Quarantined { shadow, retained }, ..entry });
-                    return say(Said::Seat { seat, state: SeatState::Quarantined { why: attached.to_string().into() } });
+                    self.learning.seats.insert(
+                        seat,
+                        Entry {
+                            phase: Phase::Quarantined { shadow, retained },
+                            ..entry
+                        },
+                    );
+                    return say(Said::Seat {
+                        seat,
+                        state: SeatState::Quarantined {
+                            why: attached.to_string().into(),
+                        },
+                    });
                 }
                 (Some(shadow), retained)
             }
@@ -345,43 +575,120 @@ impl Driver<'_, '_> {
         };
         if let Err(refusal) = released {
             if let Some(shadow) = shadow {
-                self.learning.seats.insert(seat, Entry { phase: Phase::Quarantined { shadow, retained: true }, ..entry });
+                self.learning.seats.insert(
+                    seat,
+                    Entry {
+                        phase: Phase::Quarantined {
+                            shadow,
+                            retained: true,
+                        },
+                        ..entry
+                    },
+                );
             }
-            return say(Said::Seat { seat, state: SeatState::Quarantined { why: refusal.to_string().into() } });
+            return say(Said::Seat {
+                seat,
+                state: SeatState::Quarantined {
+                    why: refusal.to_string().into(),
+                },
+            });
         }
         // The last native reference goes before the trainer hears nothing remains.
         drop(shadow);
-        say(Said::Seat { seat, state: SeatState::Released });
+        say(Said::Seat {
+            seat,
+            state: SeatState::Released,
+        });
     }
 
     fn lesson(&mut self, lesson: Lesson, go_on: &mut dyn FnMut() -> bool) {
-        let Lesson { seat, step, rendered, admission } = lesson;
-        let refused = |why: String| say(Said::Step { seat, step, outcome: StepOutcome::Refused { why: why.into() } });
+        let Lesson {
+            seat,
+            step,
+            rendered,
+            admission,
+        } = lesson;
+        let refused = |why: String| {
+            say(Said::Step {
+                seat,
+                step,
+                outcome: StepOutcome::Refused { why: why.into() },
+            })
+        };
         let Some(entry) = self.learning.seats.remove(&seat) else {
             return refused("a lesson for a seat never seated".into());
         };
-        let Entry { mind, optimizer, rows, phase } = entry;
+        let Entry {
+            mind,
+            optimizer,
+            rows,
+            phase,
+        } = entry;
         let shadow = match phase {
             Phase::Seated { shadow } => shadow,
             other => {
-                self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase: other });
+                self.learning.seats.insert(
+                    seat,
+                    Entry {
+                        mind,
+                        optimizer,
+                        rows,
+                        phase: other,
+                    },
+                );
                 return refused("a lesson for a seat not seated".into());
             }
         };
         // Taken out while she learns (binding her needs the whole driver); put back whatever happens.
-        let (outcome, quarantined) = self.learn_seated(Seated { mind, rows, shadow: &shadow, rendered: &rendered }, admission, go_on);
-        let phase = if quarantined.is_some() { Phase::Quarantined { shadow, retained: true } } else { Phase::Seated { shadow } };
-        self.learning.seats.insert(seat, Entry { mind, optimizer, rows, phase });
+        let (outcome, quarantined) = self.learn_seated(
+            Seated {
+                mind,
+                rows,
+                shadow: &shadow,
+                rendered: &rendered,
+            },
+            admission,
+            go_on,
+        );
+        let phase = if quarantined.is_some() {
+            Phase::Quarantined {
+                shadow,
+                retained: true,
+            }
+        } else {
+            Phase::Seated { shadow }
+        };
+        self.learning.seats.insert(
+            seat,
+            Entry {
+                mind,
+                optimizer,
+                rows,
+                phase,
+            },
+        );
         if let Some(why) = quarantined {
-            say(Said::Seat { seat, state: SeatState::Quarantined { why } });
+            say(Said::Seat {
+                seat,
+                state: SeatState::Quarantined { why },
+            });
         }
-        say(Said::Step { seat, step, outcome });
+        say(Said::Step {
+            seat,
+            step,
+            outcome,
+        });
     }
 
     /// Bind her, attach her shadow, learn one rendered lesson, and take the shadow off: the step's
     /// outcome, and why the seat is quarantined when native code could not confirm her restoration or
     /// the shadow's detach.
-    fn learn_seated(&mut self, seated: Seated<'_>, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool) -> (StepOutcome, Option<Arc<str>>) {
+    fn learn_seated(
+        &mut self,
+        seated: Seated<'_>,
+        admission: Box<dyn ReplyAdmission>,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> (StepOutcome, Option<Arc<str>>) {
         let refused = |why: String| (StepOutcome::Refused { why: why.into() }, None);
         if let Err(unbound) = self.switch_to(seated.mind, false) {
             return refused(format!("she could not be bound to learn: {unbound}"));
@@ -392,7 +699,11 @@ impl Driver<'_, '_> {
         match self.bring_to_lesson_context(seated.rendered) {
             Ok(()) => {}
             Err(Unbrought::WouldCut(cut)) => return (cut, None),
-            Err(Unbrought::Refused(why)) => return refused(format!("she could not be brought to the lesson's context: {why}")),
+            Err(Unbrought::Refused(why)) => {
+                return refused(format!(
+                    "she could not be brought to the lesson's context: {why}"
+                ))
+            }
         }
         // her history read where it lies (130k tokens is 520 KB): never cloned to be read; it now ends at
         // the lesson's context, so the reply is her reply rows alone and restores no tail (her next turn
@@ -408,18 +719,32 @@ impl Driver<'_, '_> {
         let Some(lesson) = seated.rendered.rows() else {
             return refused("the lesson renders to no rows a seat can hold".into());
         };
-        let reply_fits = u32::try_from(reply.tokens.len()).is_ok_and(|rows| rows <= seated.rows.reply().get());
+        let reply_fits =
+            u32::try_from(reply.tokens.len()).is_ok_and(|rows| rows <= seated.rows.reply().get());
         if !reply_fits || !seated.rows.holds(lesson) {
-            return (StepOutcome::TooLong { need: lesson.whole() }, None);
+            return (
+                StepOutcome::TooLong {
+                    need: lesson.whole(),
+                },
+                None,
+            );
         }
         let learned = match self.engine.attach_shadow(mind, seated.shadow) {
-            Ok(()) => match self.engine.learn_active(seated.shadow, &reply, admission, go_on) {
-                Ok(Finished::Learned { steps, loss, .. }) => (StepOutcome::Learned { steps, loss }, None),
+            Ok(()) => match self
+                .engine
+                .learn_active(seated.shadow, &reply, admission, go_on)
+            {
+                Ok(Finished::Learned { steps, loss, .. }) => {
+                    (StepOutcome::Learned { steps, loss }, None)
+                }
                 Ok(Finished::Unchanged { .. }) => (StepOutcome::Unchanged, None),
                 Ok(Finished::Uncertain { steps, .. }) => (StepOutcome::Uncertain { steps }, None),
-                Ok(Finished::Failed { refusal, .. }) => {
-                    (StepOutcome::Refused { why: "her restoration was not confirmed: the seat is quarantined".into() }, Some(refusal.to_string().into()))
-                }
+                Ok(Finished::Failed { refusal, .. }) => (
+                    StepOutcome::Refused {
+                        why: "her restoration was not confirmed: the seat is quarantined".into(),
+                    },
+                    Some(refusal.to_string().into()),
+                ),
                 Err((refusal, _admission)) => refused(refusal.to_string()),
             },
             Err(refusal) => refused(refusal.to_string()),
@@ -442,7 +767,10 @@ impl Driver<'_, '_> {
     fn bring_to_lesson_context(&mut self, rendered: &Rendered) -> Result<(), Unbrought> {
         let her = self.engine.active_mut().ok_or("she is not bound")?;
         let prefix = lesson_prefix(&her.parts().tokens.held, rendered)?;
-        let LessonPrefix { shared, last_context } = prefix;
+        let LessonPrefix {
+            shared,
+            last_context,
+        } = prefix;
         // before anything of hers moves (Codex on #6286): a lesson of another context would cut her
         // whole history for its own
         if let Some(cut) = would_cut_her_context(&her.parts().tokens.held, prefix, rendered) {
@@ -452,42 +780,81 @@ impl Driver<'_, '_> {
         // whether or not a turn of hers has handed them back (the M5, 2026-11-26)
         let genes = her.parts_mut().genome.held_or_loaded(self.model)?;
         let basis = her.parts().genome.clone();
-        self.reposition_to_served_prefix(shared).map_err(|why| format!("she could not be brought to her held prefix: {why}"))?;
+        self.reposition_to_served_prefix(shared)
+            .map_err(|why| format!("she could not be brought to her held prefix: {why}"))?;
         if shared == last_context {
             return Ok(());
         }
         // what she holds past the shared prefix is not the lesson's: her history ends there
-        self.record(|her| her.tokens.cut(shared)).map_err(|why| why.to_string())?;
+        self.record(|her| her.tokens.cut(shared))
+            .map_err(|why| why.to_string())?;
         // a resume point where her history and the lesson part, for every model (a rewind needs one):
         // her KV must end exactly there when it is taken (the native rewind checks it). A hybrid's state
         // stands there after reposition; an attention-only mind's KV still runs past it, so her last
         // shared token is decoded again at its own position, which truncates her KV there (one token).
         if shared > 0 {
             if !self.model.has_recurrent_state() {
-                let last = *rendered.tokens.get(shared - 1).ok_or("the shared prefix is past the lesson")?;
-                let at = llama::Pos::try_from(shared - 1).map_err(|_| "a prefix past what a sequence can address".to_string())?;
+                let last = *rendered
+                    .tokens
+                    .get(shared - 1)
+                    .ok_or("the shared prefix is past the lesson")?;
+                let at = llama::Pos::try_from(shared - 1)
+                    .map_err(|_| "a prefix past what a sequence can address".to_string())?;
                 self.engine
-                    .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::One(last), from: at, logits_at_end: false, genes: Arc::clone(&genes) })
+                    .submit(continuum_persona_llama::Step {
+                        tokens: continuum_persona_llama::Tokens::One(last),
+                        from: at,
+                        logits_at_end: false,
+                        genes: Arc::clone(&genes),
+                    })
                     .map_err(|why| why.to_string())?;
                 self.engine.settle().map_err(|why| why.to_string())?;
             }
-            let history = &mut self.engine.active_mut().ok_or("she is not bound")?.parts_mut().tokens;
-            if let Some(mut blocks) = history.capture_buffer(super::history::Boundary::Learned, shared) {
-                if matches!(self.engine.checkpoint_active(&mut blocks), Ok(pos) if pos as usize + 1 == shared) {
-                    self.record(|her| her.tokens.save(super::history::Boundary::Learned, blocks, shared, &basis)).map_err(|why| why.to_string())?;
+            let history = &mut self
+                .engine
+                .active_mut()
+                .ok_or("she is not bound")?
+                .parts_mut()
+                .tokens;
+            if let Some(mut blocks) =
+                history.capture_buffer(super::history::Boundary::Learned, shared)
+            {
+                if matches!(self.engine.checkpoint_active(&mut blocks), Ok(pos) if pos as usize + 1 == shared)
+                {
+                    self.record(|her| {
+                        her.tokens
+                            .save(super::history::Boundary::Learned, blocks, shared, &basis)
+                    })
+                    .map_err(|why| why.to_string())?;
                 }
             }
         }
-        let context: Arc<[i32]> = Arc::from(rendered.tokens.get(..last_context).ok_or("the lesson ends before its reply")?);
+        let context: Arc<[i32]> = Arc::from(
+            rendered
+                .tokens
+                .get(..last_context)
+                .ok_or("the lesson ends before its reply")?,
+        );
         let mut pos = shared;
         while pos < last_context {
             let end = last_context.min(pos + self.batch.get());
-            let at = llama::Pos::try_from(pos).map_err(|_| "a lesson longer than a sequence can address".to_string())?;
+            let at = llama::Pos::try_from(pos)
+                .map_err(|_| "a lesson longer than a sequence can address".to_string())?;
             self.engine
-                .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::Span { of: Arc::clone(&context), from: pos, to: end }, from: at, logits_at_end: false, genes: Arc::clone(&genes) })
+                .submit(continuum_persona_llama::Step {
+                    tokens: continuum_persona_llama::Tokens::Span {
+                        of: Arc::clone(&context),
+                        from: pos,
+                        to: end,
+                    },
+                    from: at,
+                    logits_at_end: false,
+                    genes: Arc::clone(&genes),
+                })
                 .map_err(|why| why.to_string())?;
             self.engine.settle().map_err(|why| why.to_string())?;
-            self.record(|her| her.tokens.held.extend_from_slice(&context[pos..end])).map_err(|why| why.to_string())?;
+            self.record(|her| her.tokens.held.extend_from_slice(&context[pos..end]))
+                .map_err(|why| why.to_string())?;
             pos = end;
         }
         Ok(())
@@ -523,20 +890,37 @@ struct LessonPrefix {
 /// What she holds of a lesson's context: the prefix ends one token before
 /// her reply, so the reply's first token is sampled from a re-decoded context token.
 fn lesson_prefix(held: &[i32], rendered: &Rendered) -> Result<LessonPrefix, &'static str> {
-    let last_context = rendered.reply_from.checked_sub(1).ok_or("the lesson has no context before its reply")?;
-    Ok(LessonPrefix { shared: common_prefix(held, &rendered.tokens).min(last_context), last_context })
+    let last_context = rendered
+        .reply_from
+        .checked_sub(1)
+        .ok_or("the lesson has no context before its reply")?;
+    Ok(LessonPrefix {
+        shared: common_prefix(held, &rendered.tokens).min(last_context),
+        last_context,
+    })
 }
 
 /// The lesson's outcome when learning it on her own sequence would discard more of the `held` tokens
 /// she holds than its reply replaces. A lesson holding her whole context (`shared == last_context`)
 /// takes the existing restore path and is never refused here (Codex on #6286).
-fn would_cut_her_context(held: &[i32], LessonPrefix { shared, last_context }: LessonPrefix, rendered: &Rendered) -> Option<StepOutcome> {
+fn would_cut_her_context(
+    held: &[i32],
+    LessonPrefix {
+        shared,
+        last_context,
+    }: LessonPrefix,
+    rendered: &Rendered,
+) -> Option<StepOutcome> {
     if shared >= last_context {
         return None;
     }
     let discarded = held.len().saturating_sub(shared);
     let reply = rendered.tokens.len().saturating_sub(rendered.reply_from);
-    (discarded > reply).then(|| StepOutcome::WouldCutHerContext { shared: shared as u64, held: held.len() as u64, reply: reply as u64 })
+    (discarded > reply).then(|| StepOutcome::WouldCutHerContext {
+        shared: shared as u64,
+        held: held.len() as u64,
+        reply: reply as u64,
+    })
 }
 
 /// A seated lesson's inputs: whose, how long a lesson it was measured for, its shadow and its tokens.
@@ -561,7 +945,13 @@ fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered) -> Option<LearnRep
         })
         .collect();
     let restore = held[n_cached..].to_vec();
-    Some(LearnReply { mind, n_cached: i32::try_from(n_cached).ok()?, tokens, labels, restore })
+    Some(LearnReply {
+        mind,
+        n_cached: i32::try_from(n_cached).ok()?,
+        tokens,
+        labels,
+        restore,
+    })
 }
 
 #[cfg(test)]
@@ -576,11 +966,18 @@ mod tests {
         // through the caller's own prefix (capped one token before her reply), as bring_to_lesson_context
         // computes it (Codex and Cormac on #6286: the capped prefix once refused her own latest act)
         let check = |held: &[i32], lesson: &Rendered| {
-            would_cut_her_context(held, lesson_prefix(held, lesson).expect("the lesson has a context"), lesson)
+            would_cut_her_context(
+                held,
+                lesson_prefix(held, lesson).expect("the lesson has a context"),
+                lesson,
+            )
         };
         let context: Vec<i32> = (0..1_000).collect();
         let act: Vec<i32> = context.iter().copied().chain(5_000..5_200).collect();
-        let latest = Rendered { tokens: act.clone(), reply_from: context.len() };
+        let latest = Rendered {
+            tokens: act.clone(),
+            reply_from: context.len(),
+        };
         // her latest act: she holds her context and her reply, the lesson is the same tokens
         assert_eq!(check(&act, &latest), None);
         // she holds only the context (her reply not yet held)
@@ -591,20 +988,43 @@ mod tests {
         // an academy lesson sharing one token of her long history, with a 300-token reply
         let history: Vec<i32> = (0..226_638).collect();
         let academy: Vec<i32> = std::iter::once(0).chain(900_000..902_836).collect();
-        let lesson = Rendered { tokens: academy, reply_from: 2_537 };
-        assert_eq!(check(&history, &lesson), Some(StepOutcome::WouldCutHerContext { shared: 1, held: 226_638, reply: 300 }));
+        let lesson = Rendered {
+            tokens: academy,
+            reply_from: 2_537,
+        };
+        assert_eq!(
+            check(&history, &lesson),
+            Some(StepOutcome::WouldCutHerContext {
+                shared: 1,
+                held: 226_638,
+                reply: 300
+            })
+        );
     }
 
     // what this catches: a reply that labels her context (teaching her what she was told), misses
     // her reply's first token, or restores anything but the exact tail she held.
     #[test]
     fn her_reply_learns_from_the_prefix_she_holds_and_restores_her_tail() {
-        let rendered = Rendered { tokens: vec![1, 2, 3, 4, 50, 51], reply_from: 4 };
+        let rendered = Rendered {
+            tokens: vec![1, 2, 3, 4, 50, 51],
+            reply_from: 4,
+        };
         let held = [1, 2, 9, 9];
-        let reply = reply_for(mind_of(PersonaId(uuid::Uuid::nil())), &held, &rendered).expect("test: a reply");
+        let reply = reply_for(mind_of(PersonaId(uuid::Uuid::nil())), &held, &rendered)
+            .expect("test: a reply");
         assert_eq!(reply.n_cached, 2, "learned from the prefix she holds");
         assert_eq!(reply.tokens, vec![3, 4, 50, 51]);
-        assert_eq!(reply.labels, vec![Label::Unlabelled, Label::Target(50), Label::Target(51), Label::Unlabelled], "only her reply is a target");
+        assert_eq!(
+            reply.labels,
+            vec![
+                Label::Unlabelled,
+                Label::Target(50),
+                Label::Target(51),
+                Label::Unlabelled
+            ],
+            "only her reply is a target"
+        );
         assert_eq!(reply.restore, vec![9, 9], "her exact tail comes back");
     }
 
@@ -612,8 +1032,16 @@ mod tests {
     // its first token would never be a target.
     #[test]
     fn a_lesson_she_holds_whole_still_learns_her_reply_from_its_first_token() {
-        let rendered = Rendered { tokens: vec![1, 2, 3, 50], reply_from: 3 };
-        let reply = reply_for(mind_of(PersonaId(uuid::Uuid::nil())), &[1, 2, 3, 50, 7], &rendered).expect("test: a reply");
+        let rendered = Rendered {
+            tokens: vec![1, 2, 3, 50],
+            reply_from: 3,
+        };
+        let reply = reply_for(
+            mind_of(PersonaId(uuid::Uuid::nil())),
+            &[1, 2, 3, 50, 7],
+            &rendered,
+        )
+        .expect("test: a reply");
         assert_eq!(reply.n_cached, 2);
         assert_eq!(reply.labels, vec![Label::Target(50), Label::Unlabelled]);
         assert_eq!(reply.restore, vec![3, 50, 7]);

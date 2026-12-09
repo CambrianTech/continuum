@@ -30,12 +30,22 @@ fn a_malformed_record_fails_the_checked_census_and_only_that_one() {
         placement: None,
     };
     record_in(dir.path(), &good).expect("write");
-    assert_eq!(records_checked_in(dir.path()).expect("clean registry").len(), 1);
+    assert_eq!(
+        records_checked_in(dir.path())
+            .expect("clean registry")
+            .len(),
+        1
+    );
     std::fs::write(dir.path().join("garbage.lane"), "{not json").expect("write");
     assert_eq!(records_in(dir.path()).len(), 1, "the lenient read drops it");
-    assert!(records_checked_in(dir.path()).is_err(), "the checked read refuses");
+    assert!(
+        records_checked_in(dir.path()).is_err(),
+        "the checked read refuses"
+    );
     let missing = dir.path().join("never-made");
-    assert!(records_checked_in(&missing).expect("missing dir is empty, not an error").is_empty());
+    assert!(records_checked_in(&missing)
+        .expect("missing dir is empty, not an error")
+        .is_empty());
 }
 
 // what this catches (Codex on #5270): a placement written over a lane that changed after
@@ -46,20 +56,45 @@ fn a_malformed_record_fails_the_checked_census_and_only_that_one() {
 fn a_restamp_writes_only_onto_the_record_it_read() {
     use crate::inference::llama_server::LanePlacement;
     let dir = tempfile::tempdir().expect("tempdir");
-    let kept = LaneRecord { started_s: 7, ..rec(10, 58057, LaneRole::Live) };
+    let kept = LaneRecord {
+        started_s: 7,
+        ..rec(10, 58057, LaneRole::Live)
+    };
     record_in(dir.path(), &kept).expect("write");
-    let other = LaneRecord { started_s: 9, ..rec(11, 58058, LaneRole::Ephemeral) };
+    let other = LaneRecord {
+        started_s: 9,
+        ..rec(11, 58058, LaneRole::Ephemeral)
+    };
     record_in(dir.path(), &other).expect("write");
     assert!(restamp_placement_in(dir.path(), &kept, LanePlacement::Cpu).expect("restamp"));
     let after = records_in(dir.path());
-    assert!(after.contains(&LaneRecord { placement: Some(LanePlacement::Cpu), ..kept.clone() }));
+    assert!(after.contains(&LaneRecord {
+        placement: Some(LanePlacement::Cpu),
+        ..kept.clone()
+    }));
     assert!(after.contains(&other), "no other record is touched");
-    assert!(!restamp_placement_in(dir.path(), &kept, LanePlacement::Gpu).expect("restamp"), "the record changed since it was read");
-    let replaced = LaneRecord { started_s: 8, ..kept.clone() };
-    assert!(!restamp_placement_in(dir.path(), &replaced, LanePlacement::Cpu).expect("restamp"), "another incarnation's read");
+    assert!(
+        !restamp_placement_in(dir.path(), &kept, LanePlacement::Gpu).expect("restamp"),
+        "the record changed since it was read"
+    );
+    let replaced = LaneRecord {
+        started_s: 8,
+        ..kept.clone()
+    };
+    assert!(
+        !restamp_placement_in(dir.path(), &replaced, LanePlacement::Cpu).expect("restamp"),
+        "another incarnation's read"
+    );
     remove_under_lock(dir.path(), &kept);
-    assert!(!restamp_placement_in(dir.path(), &kept, LanePlacement::Cpu).expect("restamp"), "a removed record");
-    assert_eq!(records_in(dir.path()), vec![other], "a removed record is never recreated");
+    assert!(
+        !restamp_placement_in(dir.path(), &kept, LanePlacement::Cpu).expect("restamp"),
+        "a removed record"
+    );
+    assert_eq!(
+        records_in(dir.path()),
+        vec![other],
+        "a removed record is never recreated"
+    );
 }
 
 /// A unique temp lanes dir per test — NEVER the real `~/.continuum/run/lanes/`,
@@ -98,7 +133,13 @@ fn reap_retains_record_until_exit_is_observed() {
     let live = rec(std::process::id(), 58200, LaneRole::Live);
     record_in(dir.path(), &live).expect("record");
     let path = record_path(dir.path(), live.pid);
-    assert_eq!(finish_reap(&path, &live), SweepOutcome::ExitUnconfirmed { pid: live.pid, port: live.port });
+    assert_eq!(
+        finish_reap(&path, &live),
+        SweepOutcome::ExitUnconfirmed {
+            pid: live.pid,
+            port: live.port
+        }
+    );
     assert!(path.exists(), "survivor ownership must remain recoverable");
     // A second Live registration deliberately supersedes the first. Use
     // an independent ephemeral record to test cleanup isolation.
@@ -106,9 +147,18 @@ fn reap_retains_record_until_exit_is_observed() {
     record_in(dir.path(), &dead).expect("dead record");
     let dead_path = record_path(dir.path(), dead.pid);
     assert!(!continuum_cli_lifecycle::process::is_alive(dead.pid));
-    assert_eq!(finish_reap(&dead_path, &dead), SweepOutcome::ReapedEphemeral { pid: dead.pid, port: dead.port });
+    assert_eq!(
+        finish_reap(&dead_path, &dead),
+        SweepOutcome::ReapedEphemeral {
+            pid: dead.pid,
+            port: dead.port
+        }
+    );
     assert!(!dead_path.exists());
-    assert!(path.exists(), "cleaning a dead lane must preserve the survivor");
+    assert!(
+        path.exists(),
+        "cleaning a dead lane must preserve the survivor"
+    );
 }
 
 // A true survivor remains owned; later exit and PID reuse cannot erase a replacement.
@@ -167,16 +217,26 @@ async fn shutdown_confirmation_waits_for_exit_and_preserves_replacements() {
     );
     assert!(path.exists(), "true survivor ownership retained");
     let denied = finish_signal(&path, &lane, Err("native access denied (5)".into()));
-    assert_eq!(denied, SweepOutcome::TerminationRefused {
-        pid, started_s, reason: "native access denied (5)".into(),
-    });
-    assert!(path.exists(), "denied termination retains exact ownership evidence");
+    assert_eq!(
+        denied,
+        SweepOutcome::TerminationRefused {
+            pid,
+            started_s,
+            reason: "native access denied (5)".into(),
+        }
+    );
+    assert!(
+        path.exists(),
+        "denied termination retains exact ownership evidence"
+    );
 
     let recycled = crate::system_resources::process_tree::ProcessIdentity {
         start_time: started_s + 1,
         ..identity
     };
-    assert!(!continuum_process::signal_if_same(recycled).expect("replaced identity is not signalled"));
+    assert!(
+        !continuum_process::signal_if_same(recycled).expect("replaced identity is not signalled")
+    );
     assert!(child.try_wait().expect("child status").is_none());
     assert!(
         continuum_process::confirm_gone(vec![recycled], continuum_process::KILL_POLL)
@@ -226,17 +286,24 @@ async fn shutdown_confirmation_waits_for_exit_and_preserves_replacements() {
     let mut signalled = command.spawn().expect("second fixture child");
     let signal_pid = signalled.id().expect("child pid");
     table.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[Pid::from_u32(signal_pid)]), true,
+        ProcessesToUpdate::Some(&[Pid::from_u32(signal_pid)]),
+        true,
         ProcessRefreshKind::nothing(),
     );
     let signal_identity = crate::system_resources::process_tree::ProcessIdentity {
         pid: signal_pid,
-        start_time: table.process(Pid::from_u32(signal_pid)).expect("live child").start_time(),
+        start_time: table
+            .process(Pid::from_u32(signal_pid))
+            .expect("live child")
+            .start_time(),
     };
-    assert!(continuum_process::signal_if_same(signal_identity).expect("native termination accepted"));
+    assert!(
+        continuum_process::signal_if_same(signal_identity).expect("native termination accepted")
+    );
     tokio::time::timeout(Duration::from_secs(5), signalled.wait())
-        .await.expect("bounded signalled exit").expect("reaped child");
-
+        .await
+        .expect("bounded signalled exit")
+        .expect("reaped child");
 }
 
 // what this catches: record_in → the file exists and round-trips through JSON;
@@ -255,7 +322,10 @@ fn record_round_trips_and_remove_is_idempotent() {
 
     assert!(remove_under_lock(&dir, &r));
     assert!(!record_path(&dir, 4242).exists(), "removed");
-    assert!(!remove_under_lock(&dir, &r), "idempotent: nothing left to remove");
+    assert!(
+        !remove_under_lock(&dir, &r),
+        "idempotent: nothing left to remove"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -264,12 +334,28 @@ fn record_round_trips_and_remove_is_idempotent() {
 #[test]
 fn removing_an_original_never_deletes_the_replacement_under_its_reused_pid() {
     let dir = tempfile::tempdir().expect("test: tempdir");
-    let original = LaneRecord { started_s: 7, ..rec(4243, 58_201, LaneRole::Ephemeral) };
-    let replacement = LaneRecord { started_s: 8, ..original.clone() };
+    let original = LaneRecord {
+        started_s: 7,
+        ..rec(4243, 58_201, LaneRole::Ephemeral)
+    };
+    let replacement = LaneRecord {
+        started_s: 8,
+        ..original.clone()
+    };
     record_in(dir.path(), &replacement).expect("test: the replacement's record");
-    assert!(!remove_under_lock(dir.path(), &original), "the original's teardown finds another incarnation");
-    assert_eq!(records_in(dir.path()), vec![replacement.clone()], "the replacement's record survives");
-    assert!(remove_under_lock(dir.path(), &replacement), "its own teardown removes it");
+    assert!(
+        !remove_under_lock(dir.path(), &original),
+        "the original's teardown finds another incarnation"
+    );
+    assert_eq!(
+        records_in(dir.path()),
+        vec![replacement.clone()],
+        "the replacement's record survives"
+    );
+    assert!(
+        remove_under_lock(dir.path(), &replacement),
+        "its own teardown removes it"
+    );
 }
 
 // what this catches: a LIVE lane is singular — recording a new live lane
@@ -561,19 +647,37 @@ async fn the_live_lane_watch_publishes_only_the_verified_incarnation() {
         .spawn()
         .expect("test: spawn");
     let pid = child.id();
-    let started_s = crate::inference::engine_residency::process_start_s(pid).expect("test: its start time");
+    let started_s =
+        crate::inference::engine_residency::process_start_s(pid).expect("test: its start time");
     let live = LiveLane::new();
     let mut waiter = live.subscribe();
     std::fs::write(&pidfile, pid.to_string()).expect("test: pidfile");
 
     // the same image under the same pid but another start time: a recycled pid, never published
-    record_in(&dir, &LaneRecord { started_s: started_s + 1, ..rec(pid, 58_081, LaneRole::Live) }).expect("test: record");
+    record_in(
+        &dir,
+        &LaneRecord {
+            started_s: started_s + 1,
+            ..rec(pid, 58_081, LaneRole::Live)
+        },
+    )
+    .expect("test: record");
     sync_live_locked(&dir, &pidfile, &live);
-    assert!(!waiter.has_changed().expect("test: watch open"), "a start-time mismatch publishes nothing");
+    assert!(
+        !waiter.has_changed().expect("test: watch open"),
+        "a start-time mismatch publishes nothing"
+    );
     assert_eq!(*waiter.borrow(), None);
 
     // the adopted engine verifies: the waiter that subscribed at None wakes with its exact incarnation
-    record_in(&dir, &LaneRecord { started_s, ..rec(pid, 58_081, LaneRole::Live) }).expect("test: record");
+    record_in(
+        &dir,
+        &LaneRecord {
+            started_s,
+            ..rec(pid, 58_081, LaneRole::Live)
+        },
+    )
+    .expect("test: record");
     sync_live_locked(&dir, &pidfile, &live);
     assert!(
         waiter.has_changed().expect("test: watch open"),
@@ -582,28 +686,62 @@ async fn the_live_lane_watch_publishes_only_the_verified_incarnation() {
         lane_process::is_llama_server(pid),
         crate::inference::engine_residency::process_start_s(pid),
     );
-    assert_eq!(*waiter.borrow_and_update(), Some(crate::inference::engine_residency::EngineIncarnation { pid, started_s, port: 58_081 }));
+    assert_eq!(
+        *waiter.borrow_and_update(),
+        Some(crate::inference::engine_residency::EngineIncarnation {
+            pid,
+            started_s,
+            port: 58_081
+        })
+    );
 
-    let engine = crate::inference::engine_residency::EngineIncarnation { pid, started_s, port: 58_081 };
-    assert!(live.trusts(Some(engine)), "a published engine whose exit is awaited is trusted without a probe");
+    let engine = crate::inference::engine_residency::EngineIncarnation {
+        pid,
+        started_s,
+        port: 58_081,
+    };
+    assert!(
+        live.trusts(Some(engine)),
+        "a published engine whose exit is awaited is trusted without a probe"
+    );
 
     // the record removed: cleared in the same step
     std::fs::remove_file(record_path(&dir, pid)).expect("test: remove the record");
     sync_live_locked(&dir, &pidfile, &live);
-    assert!(waiter.has_changed().expect("test: watch open"), "the removal wakes the waiter");
-    assert_eq!(*waiter.borrow_and_update(), None, "no live lane once its record is gone");
+    assert!(
+        waiter.has_changed().expect("test: watch open"),
+        "the removal wakes the waiter"
+    );
+    assert_eq!(
+        *waiter.borrow_and_update(),
+        None,
+        "no live lane once its record is gone"
+    );
 
     // published again; then the engine EXITS with its pidfile and record unchanged: the exit revokes it
-    record_in(&dir, &LaneRecord { started_s, ..rec(pid, 58_081, LaneRole::Live) }).expect("test: record");
+    record_in(
+        &dir,
+        &LaneRecord {
+            started_s,
+            ..rec(pid, 58_081, LaneRole::Live)
+        },
+    )
+    .expect("test: record");
     sync_live_locked(&dir, &pidfile, &live);
     assert_eq!(*waiter.borrow_and_update(), Some(engine));
     child.kill().expect("test: end the fixture process");
     child.wait().expect("test: reap it");
-    tokio::time::timeout(std::time::Duration::from_secs(10), waiter.wait_for(Option::is_none)) // test watchdog only
-        .await
-        .expect("the engine's exit revokes it, with its files unchanged")
-        .expect("test: watch open");
-    assert!(!live.trusts(Some(engine)), "a dead engine is never trusted from its unchanged files");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        waiter.wait_for(Option::is_none),
+    ) // test watchdog only
+    .await
+    .expect("the engine's exit revokes it, with its files unchanged")
+    .expect("test: watch open");
+    assert!(
+        !live.trusts(Some(engine)),
+        "a dead engine is never trusted from its unchanged files"
+    );
     std::fs::remove_dir_all(&dir).expect("test: clean up");
 }
 
@@ -626,23 +764,44 @@ fn an_exit_watch_whose_waiter_never_runs_stops_being_trusted() {
         .spawn()
         .expect("test: spawn");
     let pid = child.id();
-    let started_s = crate::inference::engine_residency::process_start_s(pid).expect("test: its start time");
+    let started_s =
+        crate::inference::engine_residency::process_start_s(pid).expect("test: its start time");
     std::fs::write(&pidfile, pid.to_string()).expect("test: pidfile");
-    record_in(&dir, &LaneRecord { started_s, ..rec(pid, 58_082, LaneRole::Live) }).expect("test: record");
-    let engine = crate::inference::engine_residency::EngineIncarnation { pid, started_s, port: 58_082 };
+    record_in(
+        &dir,
+        &LaneRecord {
+            started_s,
+            ..rec(pid, 58_082, LaneRole::Live)
+        },
+    )
+    .expect("test: record");
+    let engine = crate::inference::engine_residency::EngineIncarnation {
+        pid,
+        started_s,
+        port: 58_082,
+    };
 
     let live = LiveLane::new();
     // a runtime nobody drives: the waiter is spawned but never polled
-    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("test: runtime");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("test: runtime");
     {
         let _entered = runtime.enter();
         let _writes = writes();
         sync_live_locked(&dir, &pidfile, &live);
     }
-    assert_eq!(*live.subscribe().borrow(), Some(engine), "armed, then published");
+    assert_eq!(
+        *live.subscribe().borrow(),
+        Some(engine),
+        "armed, then published"
+    );
     assert!(live.trusts(Some(engine)), "trusted while its waiter exists");
     drop(runtime); // the waiter is dropped before its first poll
-    assert!(!live.trusts(Some(engine)), "its guard cleared the watch: no longer trusted without a probe");
+    assert!(
+        !live.trusts(Some(engine)),
+        "its guard cleared the watch: no longer trusted without a probe"
+    );
 
     child.kill().expect("test: end the fixture process");
     child.wait().expect("test: reap it");
@@ -662,11 +821,21 @@ async fn an_unobservable_exit_watch_is_armed_once_and_never_trusted() {
             &self,
             pid: u32,
             _is_expected: &dyn Fn() -> bool,
-        ) -> Result<std::pin::Pin<Box<dyn std::future::Future<Output = continuum_host::process_exit::ExitObserved> + Send>>, continuum_host::process_exit::ArmRefusal> {
+        ) -> Result<
+            std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = continuum_host::process_exit::ExitObserved>
+                        + Send,
+                >,
+            >,
+            continuum_host::process_exit::ArmRefusal,
+        > {
             self.0.fetch_add(1, Ordering::SeqCst);
-            Ok(Box::pin(std::future::ready(continuum_host::process_exit::ExitObserved::Unobservable(
-                continuum_host::process_exit::Unobservable::WatcherLost { pid },
-            ))))
+            Ok(Box::pin(std::future::ready(
+                continuum_host::process_exit::ExitObserved::Unobservable(
+                    continuum_host::process_exit::Unobservable::WatcherLost { pid },
+                ),
+            )))
         }
     }
 
@@ -683,10 +852,22 @@ async fn an_unobservable_exit_watch_is_armed_once_and_never_trusted() {
         .spawn()
         .expect("test: spawn");
     let pid = child.id();
-    let started_s = crate::inference::engine_residency::process_start_s(pid).expect("test: its start time");
+    let started_s =
+        crate::inference::engine_residency::process_start_s(pid).expect("test: its start time");
     std::fs::write(&pidfile, pid.to_string()).expect("test: pidfile");
-    record_in(&dir, &LaneRecord { started_s, ..rec(pid, 58_083, LaneRole::Live) }).expect("test: record");
-    let engine = crate::inference::engine_residency::EngineIncarnation { pid, started_s, port: 58_083 };
+    record_in(
+        &dir,
+        &LaneRecord {
+            started_s,
+            ..rec(pid, 58_083, LaneRole::Live)
+        },
+    )
+    .expect("test: record");
+    let engine = crate::inference::engine_residency::EngineIncarnation {
+        pid,
+        started_s,
+        port: 58_083,
+    };
 
     let arms = std::sync::Arc::new(AtomicUsize::new(0));
     let live = LiveLane::with_watcher(Box::new(FailingWatcher(arms.clone())));
@@ -700,8 +881,16 @@ async fn an_unobservable_exit_watch_is_armed_once_and_never_trusted() {
         sync(&live);
         tokio::task::yield_now().await;
     }
-    assert_eq!(arms.load(Ordering::SeqCst), 1, "one arm attempt in all: an unobservable engine is never re-armed");
-    assert_eq!(*live.subscribe().borrow(), Some(engine), "still published: it is verified live on every sync");
+    assert_eq!(
+        arms.load(Ordering::SeqCst),
+        1,
+        "one arm attempt in all: an unobservable engine is never re-armed"
+    );
+    assert_eq!(
+        *live.subscribe().borrow(),
+        Some(engine),
+        "still published: it is verified live on every sync"
+    );
     assert!(!live.trusts(Some(engine)), "never trusted without a probe");
 
     child.kill().expect("test: end the fixture process");

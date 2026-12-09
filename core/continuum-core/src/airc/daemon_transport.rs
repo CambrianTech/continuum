@@ -45,11 +45,11 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::airc::event_transport::AircEventTransport;
-use crate::routing::airc_realtime::AircRealtimeDelivery;
 use crate::airc::realtime_store::{
     AircRealtimePublishParams, AircRealtimePublishResult, AircRealtimeReplayParams,
     AircRealtimeReplayResult, AircRealtimeStore, InMemoryAircRealtimeStore,
 };
+use crate::routing::airc_realtime::AircRealtimeDelivery;
 use crate::routing::airc_realtime_wire::{
     body_for_envelope, envelope_from_event, frame_kind_for_delivery, headers_for_envelope,
 };
@@ -224,7 +224,10 @@ impl AircEventTransport for DaemonAircEventTransport {
             .inbox(InboxRequest {
                 // TranscriptCursor → IpcCursor via the airc#1096 From impl; the cursor's id is
                 // typed, so the conversion cannot fail.
-                since: params.after_cursor.as_ref().map(|cursor| cursor.to_airc().into()),
+                since: params
+                    .after_cursor
+                    .as_ref()
+                    .map(|cursor| cursor.to_airc().into()),
                 channel: Some(RoomId::from_uuid(params.room_id)),
                 // The caller's page; with none, the daemon's own page.
                 limit: params.limit,
@@ -242,7 +245,10 @@ impl AircEventTransport for DaemonAircEventTransport {
 
         // IpcCursor → TranscriptCursor via the airc#1096 From impl.
         let newest = response.newest.map(|cursor| {
-            crate::routing::airc_realtime::AircReplayCursor::from_airc(params.room_id, cursor.into())
+            crate::routing::airc_realtime::AircReplayCursor::from_airc(
+                params.room_id,
+                cursor.into(),
+            )
         });
 
         // Holds exactly the page the daemon returned.

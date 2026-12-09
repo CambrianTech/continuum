@@ -35,8 +35,8 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use continuum_experience::experience::ledger::CardLedger;
 use continuum_cli_lifecycle::deploy_claim::DeployClaim;
+use continuum_experience::experience::ledger::CardLedger;
 
 /// WHY a volatile write happens — the one fact the handoff needs that the memory itself
 /// cannot know. A periodic write says "the stop, if one comes, is unknown"; a seam write is
@@ -437,8 +437,7 @@ pub fn render_on_wake(h: &Handoff, current_build: &str, now_ms: u64) -> String {
             } else {
                 format!(
                     "a deploy to {} interrupted you; it did NOT land — you are running {}",
-                    claim.target_sha,
-                    current_build
+                    claim.target_sha, current_build
                 )
             }
         }
@@ -447,28 +446,24 @@ pub fn render_on_wake(h: &Handoff, current_build: &str, now_ms: u64) -> String {
                              checkpoint, up to one interval stale"
             .to_string(),
     };
-    let mut out = format!(
-        "[handoff] written {age} on build {}: {torn}.",
-        h.build_sha
-    );
+    let mut out = format!("[handoff] written {age} on build {}: {torn}.", h.build_sha);
     match &h.card {
         Some(card) => {
             let id8 = airc_core::shown_id::shown_form(card.card_id.as_uuid());
-            let claim =
-                match (card.claim_id, card.claim_expires_at_ms) {
-                    (Some(c), Some(exp)) => {
-                        format!(
-                    "claim {} whose lease {} — holding is UNVERIFIED until the board answers",
-                    airc_core::shown_id::shown_form(c.as_uuid()),
-                    lease_phrase(exp, now_ms)
-                )
-                    }
-                    (Some(c), None) => format!(
-                        "claim {} with no lease edge recorded",
-                        airc_core::shown_id::shown_form(c.as_uuid())
-                    ),
-                    _ => "no claim recorded on the card".to_string(),
-                };
+            let claim = match (card.claim_id, card.claim_expires_at_ms) {
+                (Some(c), Some(exp)) => {
+                    format!(
+                        "claim {} whose lease {} — holding is UNVERIFIED until the board answers",
+                        airc_core::shown_id::shown_form(c.as_uuid()),
+                        lease_phrase(exp, now_ms)
+                    )
+                }
+                (Some(c), None) => format!(
+                    "claim {} with no lease edge recorded",
+                    airc_core::shown_id::shown_form(c.as_uuid())
+                ),
+                _ => "no claim recorded on the card".to_string(),
+            };
             out.push_str(&format!(
                 "\n  You were working card {id8} ({}) in state {:?}; {claim}.",
                 card.title.trim(),

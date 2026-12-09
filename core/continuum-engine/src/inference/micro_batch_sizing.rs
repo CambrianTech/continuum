@@ -88,10 +88,10 @@ impl DeviceClass {
 /// buffers well within limits.
 pub fn watchdog_bound_secs(device_class: DeviceClass) -> f64 {
     match device_class {
-        DeviceClass::MetalIntelMac => 44.0,   // IntelMac Radeon Pro: measured pass at ~39 s
+        DeviceClass::MetalIntelMac => 44.0, // IntelMac Radeon Pro: measured pass at ~39 s
         DeviceClass::MetalAppleSilicon => 120.0, // M-series: no timeout seen in serving
-        DeviceClass::Cuda => 60.0,              // Conservative for CUDA devices
-        DeviceClass::Cpu => f64::MAX,           // No command buffer on CPU
+        DeviceClass::Cuda => 60.0,          // Conservative for CUDA devices
+        DeviceClass::Cpu => f64::MAX,       // No command buffer on CPU
     }
 }
 
@@ -213,7 +213,10 @@ mod tests {
 
     #[test]
     fn zero_tps_returns_default() {
-        assert_eq!(max_ubatch_from_prefill_tps(0.0, DeviceClass::MetalIntelMac), UBATCH_TOKENS);
+        assert_eq!(
+            max_ubatch_from_prefill_tps(0.0, DeviceClass::MetalIntelMac),
+            UBATCH_TOKENS
+        );
     }
 
     #[test]
@@ -236,7 +239,10 @@ mod tests {
         let implied_tps = 1.0 / (39.0 / (0.9 * 512.0));
         let computed_ub = max_ubatch_from_prefill_tps(implied_tps, DeviceClass::MetalIntelMac);
         // With r ≈ 0.0846: max_ubatch = floor(44 / (0.9 * 0.0846)) = floor(578) ≈ 512-578 range
-        assert!(computed_ub >= 512 && computed_ub <= 600,
-            "formula should permit ub=512 pass case; got {}", computed_ub);
+        assert!(
+            computed_ub >= 512 && computed_ub <= 600,
+            "formula should permit ub=512 pass case; got {}",
+            computed_ub
+        );
     }
 }

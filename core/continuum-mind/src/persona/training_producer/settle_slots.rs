@@ -90,11 +90,17 @@ impl SettleSlots {
             r.draining = true;
             self.to_abort.extend(r.abort.clone());
             *self.cuts.entry(key.clone()).or_default() += 1;
-            return Admit::Cut { victim: key.clone() };
+            return Admit::Cut {
+                victim: key.clone(),
+            };
         }
         let persona = key.0;
         if self.running.keys().filter(|k| k.0 == persona).count() >= self.per_persona {
-            if self.running.iter().any(|(k, r)| k.0 == persona && r.draining) {
+            if self
+                .running
+                .iter()
+                .any(|(k, r)| k.0 == persona && r.draining)
+            {
                 return Admit::Full; // a slot is already freeing: one abort at a time
             }
             let overdue = self
@@ -102,7 +108,9 @@ impl SettleSlots {
                 .iter_mut()
                 .filter(|(k, r)| k.0 == persona && now.duration_since(r.started) > r.quantum)
                 .max_by_key(|(_, r)| now.duration_since(r.started) - r.quantum);
-            let Some((victim, r)) = overdue else { return Admit::Full };
+            let Some((victim, r)) = overdue else {
+                return Admit::Full;
+            };
             r.draining = true;
             self.to_abort.extend(r.abort.clone());
             let victim = victim.clone();
@@ -112,14 +120,29 @@ impl SettleSlots {
         let generation = self.next_generation;
         self.next_generation += 1;
         let doublings = self.cuts.get(key).copied().unwrap_or(0); // unwrap_or: never cut, the base quantum
-        let quantum = self.base_quantum.saturating_mul(1u32.checked_shl(doublings).unwrap_or(u32::MAX)); // unwrap_or: past 31 doublings, the largest quantum
-        self.running.insert(key.clone(), Running { generation, started: now, quantum, abort: None, draining: false });
+        let quantum = self
+            .base_quantum
+            .saturating_mul(1u32.checked_shl(doublings).unwrap_or(u32::MAX)); // unwrap_or: past 31 doublings, the largest quantum
+        self.running.insert(
+            key.clone(),
+            Running {
+                generation,
+                started: now,
+                quantum,
+                abort: None,
+                draining: false,
+            },
+        );
         Admit::Start { generation }
     }
 
     /// The settle `generation` of `key` ended, however it ended.
     fn finished(&mut self, key: &Key, generation: u64) {
-        if self.running.get(key).is_some_and(|r| r.generation == generation) {
+        if self
+            .running
+            .get(key)
+            .is_some_and(|r| r.generation == generation)
+        {
             self.running.remove(key);
         }
     }
@@ -179,12 +202,21 @@ fn abort_all(aborts: Vec<AbortHandle>) {
 }
 
 /// Admit `key` at `now` and, when it may start, run `settle` as its own owned task.
-pub(super) fn try_start(slots: &Shared, key: &Key, now: Instant, settle: impl Future<Output = ()> + Send + 'static) -> Admit {
+pub(super) fn try_start(
+    slots: &Shared,
+    key: &Key,
+    now: Instant,
+    settle: impl Future<Output = ()> + Send + 'static,
+) -> Admit {
     let (admit, aborts) = {
         let mut held = slots.lock();
         let admit = held.admit(key, now);
         if let Admit::Start { generation } = admit {
-            let guard = SlotGuard { slots: Arc::downgrade(slots), key: key.clone(), generation };
+            let guard = SlotGuard {
+                slots: Arc::downgrade(slots),
+                key: key.clone(),
+                generation,
+            };
             let task = tokio::spawn(async move {
                 let _slot = guard;
                 settle.await;
@@ -241,23 +273,55 @@ mod tests {
         let slots = SettleSlots::shared(8, base);
         let t0 = Instant::now();
         for n in 0..8 {
-            assert!(matches!(try_start(&slots, &key(her, n), t0, std::future::pending()), Admit::Start { .. }));
+            assert!(matches!(
+                try_start(&slots, &key(her, n), t0, std::future::pending()),
+                Admit::Start { .. }
+            ));
         }
-        assert_eq!(try_start(&slots, &key(her, 0), t0, async {}), Admit::Running, "one settle per decision");
-        assert_eq!(try_start(&slots, &key(her, 8), t0 + base, async {}), Admit::Full, "within their quantum the hung keep their slots");
+        assert_eq!(
+            try_start(&slots, &key(her, 0), t0, async {}),
+            Admit::Running,
+            "one settle per decision"
+        );
+        assert_eq!(
+            try_start(&slots, &key(her, 8), t0 + base, async {}),
+            Admit::Full,
+            "within their quantum the hung keep their slots"
+        );
         let Admit::Cut { victim } = try_start(&slots, &key(her, 8), t0 + base * 2, async {}) else {
             panic!("test: a hung settle past its quantum yields to the waiting decision")
         };
-        assert_eq!(slots.lock().in_flight(her), 8, "the aborted settle still holds its slot until its task has ended");
-        assert_eq!(try_start(&slots, &key(her, 8), t0 + base * 2, async {}), Admit::Full, "one abort at a time");
+        assert_eq!(
+            slots.lock().in_flight(her),
+            8,
+            "the aborted settle still holds its slot until its task has ended"
+        );
+        assert_eq!(
+            try_start(&slots, &key(her, 8), t0 + base * 2, async {}),
+            Admit::Full,
+            "one abort at a time"
+        );
         settle_tasks().await;
-        assert_eq!(slots.lock().in_flight(her), 7, "its task ended, so its slot is free");
+        assert_eq!(
+            slots.lock().in_flight(her),
+            7,
+            "its task ended, so its slot is free"
+        );
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-        assert!(matches!(try_start(&slots, &key(her, 8), t0 + base * 2, async move { let _ = done_tx.send(()); }), Admit::Start { .. }));
+        assert!(matches!(
+            try_start(&slots, &key(her, 8), t0 + base * 2, async move {
+                let _ = done_tx.send(());
+            }),
+            Admit::Start { .. }
+        ));
         assert!(done_rx.await.is_ok(), "the ninth, healthy decision settles");
         settle_tasks().await;
         assert_eq!(slots.lock().in_flight(her), 7, "and frees its slot");
-        assert_eq!(try_start(&slots, &victim, t0 + base * 2, async {}), Admit::Start { generation: 9 }, "the cut one runs again when a slot is free");
+        assert_eq!(
+            try_start(&slots, &victim, t0 + base * 2, async {}),
+            Admit::Start { generation: 9 },
+            "the cut one runs again when a slot is free"
+        );
     }
 
     // what this catches (card a4e8756d, the Windows 01:58Z cut; Codex on #5547 at 1162e72b2): a
@@ -271,26 +335,83 @@ mod tests {
         let base = Duration::from_secs(5);
         let slots = SettleSlots::shared(1, base);
         let t0 = Instant::now();
-        assert_eq!(try_start(&slots, &key(her, 0), t0, std::future::pending()), Admit::Start { generation: 0 });
-        assert_eq!(try_start(&slots, &key(her, 0), t0 + base, async {}), Admit::Running, "within its quantum it runs on");
+        assert_eq!(
+            try_start(&slots, &key(her, 0), t0, std::future::pending()),
+            Admit::Start { generation: 0 }
+        );
+        assert_eq!(
+            try_start(&slots, &key(her, 0), t0 + base, async {}),
+            Admit::Running,
+            "within its quantum it runs on"
+        );
         let past = t0 + base + Duration::from_millis(1);
-        assert_eq!(try_start(&slots, &key(her, 0), past, async {}), Admit::Cut { victim: key(her, 0) }, "a hung settle is cut with nothing waiting behind it");
-        assert_eq!(try_start(&slots, &key(her, 0), past, async {}), Admit::Running, "draining until its task has ended");
-        assert_eq!(try_start(&slots, &key(her, 1), past, async {}), Admit::Full, "one cut at a time");
+        assert_eq!(
+            try_start(&slots, &key(her, 0), past, async {}),
+            Admit::Cut {
+                victim: key(her, 0)
+            },
+            "a hung settle is cut with nothing waiting behind it"
+        );
+        assert_eq!(
+            try_start(&slots, &key(her, 0), past, async {}),
+            Admit::Running,
+            "draining until its task has ended"
+        );
+        assert_eq!(
+            try_start(&slots, &key(her, 1), past, async {}),
+            Admit::Full,
+            "one cut at a time"
+        );
         settle_tasks().await;
-        assert_eq!(slots.lock().in_flight(her), 0, "its task ended, so its slot is free");
+        assert_eq!(
+            slots.lock().in_flight(her),
+            0,
+            "its task ended, so its slot is free"
+        );
         let t1 = past;
-        assert_eq!(try_start(&slots, &key(her, 0), t1, std::future::pending()), Admit::Start { generation: 1 }, "retried under the same decision");
-        assert_eq!(try_start(&slots, &key(her, 0), t1 + base * 2, async {}), Admit::Running, "cut once, its quantum doubled");
-        assert_eq!(try_start(&slots, &key(her, 0), t1 + base * 2 + Duration::from_millis(1), async {}), Admit::Cut { victim: key(her, 0) });
+        assert_eq!(
+            try_start(&slots, &key(her, 0), t1, std::future::pending()),
+            Admit::Start { generation: 1 },
+            "retried under the same decision"
+        );
+        assert_eq!(
+            try_start(&slots, &key(her, 0), t1 + base * 2, async {}),
+            Admit::Running,
+            "cut once, its quantum doubled"
+        );
+        assert_eq!(
+            try_start(
+                &slots,
+                &key(her, 0),
+                t1 + base * 2 + Duration::from_millis(1),
+                async {}
+            ),
+            Admit::Cut {
+                victim: key(her, 0)
+            }
+        );
         settle_tasks().await;
         let t2 = t1 + base * 2 + Duration::from_millis(1);
-        assert!(matches!(try_start(&slots, &key(her, 0), t2, std::future::pending()), Admit::Start { generation: 2 }));
-        assert_eq!(try_start(&slots, &key(her, 0), t2 + base * 4, async {}), Admit::Running, "cut twice: a settle up to 4x base completes");
+        assert!(matches!(
+            try_start(&slots, &key(her, 0), t2, std::future::pending()),
+            Admit::Start { generation: 2 }
+        ));
+        assert_eq!(
+            try_start(&slots, &key(her, 0), t2 + base * 4, async {}),
+            Admit::Running,
+            "cut twice: a settle up to 4x base completes"
+        );
         slots.lock().finished(&key(her, 0), 0);
-        assert_eq!(slots.lock().in_flight(her), 1, "a cut task's late end never frees its successor's slot");
+        assert_eq!(
+            slots.lock().in_flight(her),
+            1,
+            "a cut task's late end never frees its successor's slot"
+        );
         slots.lock().settled(&key(her, 0));
-        assert!(!slots.lock().cuts.contains_key(&key(her, 0)), "a settled decision forgets its count");
+        assert!(
+            !slots.lock().cuts.contains_key(&key(her, 0)),
+            "a settled decision forgets its count"
+        );
     }
 
     // what this catches (Codex on #5547): a persona that left and is never ticked again kept her
@@ -312,11 +433,21 @@ mod tests {
             drop(other_tx);
         });
         release_departed(&slots, |p| p == other);
-        assert!(her_rx.await.is_err(), "her task was aborted (its sender dropped unsent)");
+        assert!(
+            her_rx.await.is_err(),
+            "her task was aborted (its sender dropped unsent)"
+        );
         settle_tasks().await;
         assert_eq!(slots.lock().in_flight(her), 0, "and her slot is free");
-        assert_eq!(slots.lock().in_flight(other), 1, "a present persona's settle runs on");
+        assert_eq!(
+            slots.lock().in_flight(other),
+            1,
+            "a present persona's settle runs on"
+        );
         drop(slots);
-        assert!(other_rx.await.is_err(), "dropping the slots aborts the rest");
+        assert!(
+            other_rx.await.is_err(),
+            "dropping the slots aborts the rest"
+        );
     }
 }

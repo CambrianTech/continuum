@@ -152,7 +152,10 @@ pub struct RoomDoctrineSource {
     /// Bounded by the persona's subscribed rooms, which is a handful; a room she
     /// never takes a turn in never gets an entry.
     observed: std::sync::Mutex<
-        crate::cognition::bounded_room_ledger::BoundedRoomLedger<Option<uuid::Uuid>, (Outcome, u64)>,
+        crate::cognition::bounded_room_ledger::BoundedRoomLedger<
+            Option<uuid::Uuid>,
+            (Outcome, u64),
+        >,
     >,
 }
 
@@ -359,15 +362,17 @@ impl RagSource for RoomDoctrineSource {
         });
         // The doctrine has no expand verb today, so the pointer says so rather than
         // naming one: collapsing it leaves a marker, not a way back.
-        let mut item = RagItem::whole("doctrine", card.body.as_str(), metadata)
-            .with_pointer(format!("[room doctrine {} (no expand verb; shown whole when the view has room)]", card.version));
+        let mut item =
+            RagItem::whole("doctrine", card.body.as_str(), metadata).with_pointer(format!(
+                "[room doctrine {} (no expand verb; shown whole when the view has room)]",
+                card.version
+            ));
         if let Some(first) = Self::first_block(&card.body) {
             item = item.with_summary(first);
         }
         // One current contract per room; no pagination.
         RagDelivery::of(ROOM_DOCTRINE, vec![item], false)
     }
-
 }
 
 #[cfg(test)]
@@ -552,7 +557,6 @@ mod tests {
             // not either room.
             assert_eq!(src.observed_in(None), Outcome::Unobserved);
         }
-
     }
 
     // what this catches: #443 — a citizen taking a turn in a per-run BENCH room
@@ -594,7 +598,10 @@ mod tests {
         let ctx = RagContext::for_persona_in_room(persona(), 1_000_000, uuid::Uuid::nil());
         let out = src.deliver(&ctx).await;
 
-        assert!(out.items.is_empty(), "a nil-room context must receive no doctrine");
+        assert!(
+            out.items.is_empty(),
+            "a nil-room context must receive no doctrine"
+        );
         assert_eq!(
             reader.asked_room(),
             None,
@@ -611,9 +618,7 @@ mod tests {
             "This is a coordination room. Respond sparingly; do not chat.",
         ))));
         let source = RoomDoctrineSource::new(persona(), reader);
-        let delivery = source
-            .deliver(&ctx())
-            .await;
+        let delivery = source.deliver(&ctx()).await;
         assert_eq!(delivery.items.len(), 1);
         assert!(delivery.items[0].content.contains("Respond sparingly"));
         assert_eq!(delivery.items[0].metadata["version"], "v1abc");
@@ -626,9 +631,7 @@ mod tests {
     async fn no_doctrine_delivers_nothing() {
         let reader = Arc::new(StubReader::new(None));
         let source = RoomDoctrineSource::new(persona(), reader);
-        let delivery = source
-            .deliver(&ctx())
-            .await;
+        let delivery = source.deliver(&ctx()).await;
         assert!(delivery.items.is_empty());
         assert_eq!(delivery.tokens_used, 0);
     }
@@ -640,9 +643,7 @@ mod tests {
         let reader = Arc::new(StubReader::new(Some(card("body"))));
         reader.set_fail(true);
         let source = RoomDoctrineSource::new(persona(), reader);
-        let delivery = source
-            .deliver(&ctx())
-            .await;
+        let delivery = source.deliver(&ctx()).await;
         assert!(delivery.items.is_empty());
     }
 

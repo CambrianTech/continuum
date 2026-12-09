@@ -11,12 +11,12 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 use super::{EvalTask, GenomeTeach, GenomeTeachParams, GenomeTeachResult};
+use crate::cognition::inbox_admission::content_hash_sha256;
 use crate::commands::training_trigger::submit::SubmitParams;
-use crate::genome::training_outcome::SubmitOutcome;
 use crate::genome::fine_tuning::{TrainingDataset, TrainingSource};
+use crate::genome::training_outcome::SubmitOutcome;
 use crate::identity::PersonaRef;
 use crate::modules::dataset::{CandidateReservation, DatasetCandidate, DatasetService};
-use crate::cognition::inbox_admission::content_hash_sha256;
 use crate::runtime::InProcessTransport;
 use crate::sdk_codegen::{CommandError, Ctx};
 
@@ -674,7 +674,8 @@ mod tests {
         assert_eq!(
             next_owner
                 .state
-                .bucket_example_count(recipient, "code", "fixture-base").await,
+                .bucket_example_count(recipient, "code", "fixture-base")
+                .await,
             Some(1)
         );
         let mut changed = params.clone();
@@ -738,7 +739,8 @@ mod tests {
         assert_eq!(
             next_owner
                 .state
-                .bucket_example_count(recipient, "code", "fixture-base").await,
+                .bucket_example_count(recipient, "code", "fixture-base")
+                .await,
             Some(1)
         );
     }

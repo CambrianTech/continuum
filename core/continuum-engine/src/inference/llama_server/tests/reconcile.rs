@@ -15,7 +15,11 @@ async fn already_serving_does_not_relaunch() {
         "no relaunch when already serving"
     );
     // card 22aa3379: an adopted lane records its placement, so training can name its pool.
-    assert_eq!(ctrl.placements_recorded.load(Ordering::SeqCst), 1, "adoption records the placement");
+    assert_eq!(
+        ctrl.placements_recorded.load(Ordering::SeqCst),
+        1,
+        "adoption records the placement"
+    );
 }
 
 // what this catches: THE 2026-08-19 DEFECT — a PAST FORM OF OURSELF being reaped
@@ -55,9 +59,12 @@ async fn a_past_form_of_ourself_serving_enough_lanes_is_adopted_not_reaped() {
 // all runtime matters now (Joel: "Slot counts should never require shutdown").
 #[tokio::test]
 async fn a_window_or_lane_change_never_relaunches_an_engine_on_the_shared_pool() {
-    for (served_lanes, served_window, plan_lanes, plan_window) in
-        [(1, 32_768, 4, 32_768), (2, 2_048, 2, 32_768), (5, 58_112, 1, 87_410), (2, 81_920, 1, 87_410)]
-    {
+    for (served_lanes, served_window, plan_lanes, plan_window) in [
+        (1, 32_768, 4, 32_768),
+        (2, 2_048, 2, 32_768),
+        (5, 58_112, 1, 87_410),
+        (2, 81_920, 1, 87_410),
+    ] {
         let ctrl = FakeControl::probe(Ok(Some("coder-14b".into())))
             .owned()
             .launched_with_cache(1)
@@ -67,8 +74,16 @@ async fn a_window_or_lane_change_never_relaunches_an_engine_on_the_shared_pool()
         t.lanes = plan_lanes;
         t.context_window = plan_window;
         let outcome = ensure_model_serving(&ctrl, &t, false).await;
-        assert_eq!(outcome, EnsureOutcome::AlreadyServing, "served {served_lanes} x {served_window}, plan {plan_lanes} x {plan_window}");
-        assert_eq!(ctrl.serves.load(Ordering::SeqCst), 0, "served {served_lanes} x {served_window}, plan {plan_lanes} x {plan_window}");
+        assert_eq!(
+            outcome,
+            EnsureOutcome::AlreadyServing,
+            "served {served_lanes} x {served_window}, plan {plan_lanes} x {plan_window}"
+        );
+        assert_eq!(
+            ctrl.serves.load(Ordering::SeqCst),
+            0,
+            "served {served_lanes} x {served_window}, plan {plan_lanes} x {plan_window}"
+        );
     }
 }
 
@@ -81,7 +96,10 @@ async fn an_engine_on_fixed_slots_moves_to_the_shared_pool_once() {
         .owned()
         .launched_partitioned();
     let outcome = ensure_model_serving(&ctrl, &target("coder-14b"), false).await;
-    assert!(matches!(outcome, EnsureOutcome::Spawned { .. }), "got {outcome:?}");
+    assert!(
+        matches!(outcome, EnsureOutcome::Spawned { .. }),
+        "got {outcome:?}"
+    );
 }
 
 // what this catches: an orphan that answers /v1/models with the RIGHT model
@@ -108,7 +126,11 @@ async fn wedged_orphan_rejected_and_respawned() {
         "wedged orphan → fresh spawn"
     );
     // A respawned lane's launch stamps its placement; the rejected orphan's engine is not asked.
-    assert_eq!(ctrl.placements_recorded.load(Ordering::SeqCst), 0, "no adoption, no observed stamp");
+    assert_eq!(
+        ctrl.placements_recorded.load(Ordering::SeqCst),
+        0,
+        "no adoption, no observed stamp"
+    );
 }
 
 // what this catches (card 59052747, 2026-09-20 20:44Z on the IntelMac): an adoptee
@@ -122,14 +144,25 @@ async fn a_busy_adoptee_that_misses_the_probe_is_adopted_not_reaped() {
         .decode_wedged()
         .slots_busy();
     let outcome = ensure_model_serving(&ctrl, &target("coder-14b"), false).await;
-    assert_eq!(outcome, EnsureOutcome::AlreadyServing, "its slots moved during the probe: alive by its own account");
-    assert_eq!(ctrl.serves.load(Ordering::SeqCst), 0, "nothing respawned over a working lane");
+    assert_eq!(
+        outcome,
+        EnsureOutcome::AlreadyServing,
+        "its slots moved during the probe: alive by its own account"
+    );
+    assert_eq!(
+        ctrl.serves.load(Ordering::SeqCst),
+        0,
+        "nothing respawned over a working lane"
+    );
     // The same shape on an OWNED child the heartbeat flagged (force_probe): still busy, still kept.
     let ctrl = FakeControl::probe(Ok(Some("coder-14b".into())))
         .owned()
         .decode_wedged()
         .slots_busy();
-    assert_eq!(ensure_model_serving(&ctrl, &target("coder-14b"), true).await, EnsureOutcome::AlreadyServing);
+    assert_eq!(
+        ensure_model_serving(&ctrl, &target("coder-14b"), true).await,
+        EnsureOutcome::AlreadyServing
+    );
 }
 
 // what this catches (card 977842fd, the 5090 2026-09-21 00:33Z): a healthy engine
@@ -140,23 +173,39 @@ async fn a_busy_adoptee_that_misses_the_probe_is_adopted_not_reaped() {
 #[tokio::test]
 async fn an_adopted_lane_on_last_deploys_kv_decision_relaunches_onto_this_ones() {
     let planned = crate::inference::kv_cache_plan::resolve();
-    let other = if planned.cache_type == crate::inference::kv_cache_plan::Q8_0 { None } else { Some(crate::inference::kv_cache_plan::Q8_0) };
+    let other = if planned.cache_type == crate::inference::kv_cache_plan::Q8_0 {
+        None
+    } else {
+        Some(crate::inference::kv_cache_plan::Q8_0)
+    };
     // Launched on the OTHER decision: stale, relaunched.
-    let stale = FakeControl::probe(Ok(Some("coder-14b".into()))).owned().launched_with(other, !planned.flash_attn);
+    let stale = FakeControl::probe(Ok(Some("coder-14b".into())))
+        .owned()
+        .launched_with(other, !planned.flash_attn);
     assert_eq!(
         ensure_model_serving(&stale, &target("coder-14b"), false).await,
-        EnsureOutcome::Spawned { model: "coder-14b".into() },
+        EnsureOutcome::Spawned {
+            model: "coder-14b".into()
+        },
         "a different KV decision is a stale lane"
     );
     assert_eq!(stale.serves.load(Ordering::SeqCst), 1);
     // Launched on THIS decision: adopted, nothing respawned.
     let same_type = planned.launcher_cache_type();
-    let fresh = FakeControl::probe(Ok(Some("coder-14b".into()))).owned().launched_with(same_type, planned.flash_attn);
-    assert_eq!(ensure_model_serving(&fresh, &target("coder-14b"), false).await, EnsureOutcome::AlreadyServing);
+    let fresh = FakeControl::probe(Ok(Some("coder-14b".into())))
+        .owned()
+        .launched_with(same_type, planned.flash_attn);
+    assert_eq!(
+        ensure_model_serving(&fresh, &target("coder-14b"), false).await,
+        EnsureOutcome::AlreadyServing
+    );
     assert_eq!(fresh.serves.load(Ordering::SeqCst), 0);
     // Unknown launch (no argv): not a mismatch.
     let unknown = FakeControl::probe(Ok(Some("coder-14b".into()))).owned();
-    assert_eq!(ensure_model_serving(&unknown, &target("coder-14b"), false).await, EnsureOutcome::AlreadyServing);
+    assert_eq!(
+        ensure_model_serving(&unknown, &target("coder-14b"), false).await,
+        EnsureOutcome::AlreadyServing
+    );
 }
 
 // what this catches: #175 self-heal. A child WE OWN that is compute-wedged (decode
@@ -300,7 +349,11 @@ async fn a_new_gene_joins_a_capable_engine_in_place_and_a_busy_retire_waits() {
         )
         .await;
         assert_eq!(got, EnsureOutcome::AlreadyServing, "{shown}");
-        assert_eq!(ctrl.serves.load(Ordering::SeqCst), 0, "{shown}: no relaunch");
+        assert_eq!(
+            ctrl.serves.load(Ordering::SeqCst),
+            0,
+            "{shown}: no relaunch"
+        );
     }
     // The staged name: a bare .gguf the engine's confinement accepts, and two genes
     // sharing a file name in different folders never collide.
@@ -308,7 +361,11 @@ async fn a_new_gene_joins_a_capable_engine_in_place_and_a_busy_retire_waits() {
     let b = gene_stage_name(std::path::Path::new("/genome/asha/adapter.gguf"));
     assert_ne!(a, b);
     assert!(a.starts_with("gene-") && a.ends_with(".gguf"));
-    assert_eq!(a, gene_stage_name(std::path::Path::new("/genome/kimi/adapter.gguf")), "the same gene stages under the same name");
+    assert_eq!(
+        a,
+        gene_stage_name(std::path::Path::new("/genome/kimi/adapter.gguf")),
+        "the same gene stages under the same name"
+    );
     assert!(!a.contains('/') && !a.contains("..") && a.len() <= 200);
 }
 
@@ -317,14 +374,30 @@ async fn a_new_gene_joins_a_capable_engine_in_place_and_a_busy_retire_waits() {
 #[tokio::test]
 async fn a_catalog_owner_refusal_keeps_the_engine_degraded() {
     use super::genome_catalog::CatalogRefusal;
-    for why in [CatalogRefusal::NoOwner, CatalogRefusal::EngineReplaced, CatalogRefusal::AwaitingMemory("vram".into())] {
+    for why in [
+        CatalogRefusal::NoOwner,
+        CatalogRefusal::EngineReplaced,
+        CatalogRefusal::AwaitingMemory("vram".into()),
+    ] {
         let shown = format!("{why:?}");
         let ctrl = FakeControl::probe(Ok(Some("coder-14b".into())))
             .with_active_adapters(vec!["/genes/a.gguf".into()])
             .with_in_place(GenomeInPlace::Refused(why));
-        let got = ensure_model_serving(&ctrl, &target_with_adapters("coder-14b", &["/genes/b.gguf"]), false).await;
-        assert!(matches!(got, EnsureOutcome::Degraded { .. }), "{shown}: {got:?}");
-        assert_eq!(ctrl.serves.load(Ordering::SeqCst), 0, "{shown}: no relaunch over retained KV");
+        let got = ensure_model_serving(
+            &ctrl,
+            &target_with_adapters("coder-14b", &["/genes/b.gguf"]),
+            false,
+        )
+        .await;
+        assert!(
+            matches!(got, EnsureOutcome::Degraded { .. }),
+            "{shown}: {got:?}"
+        );
+        assert_eq!(
+            ctrl.serves.load(Ordering::SeqCst),
+            0,
+            "{shown}: no relaunch over retained KV"
+        );
     }
 }
 
@@ -333,7 +406,11 @@ async fn a_catalog_owner_refusal_keeps_the_engine_degraded() {
 #[tokio::test]
 async fn failed_genome_mutation_preserves_the_running_engine() {
     for owns in [false, true] {
-        for fault in ["engine incarnation is required", "residency not registered", "reply lost after mutation"] {
+        for fault in [
+            "engine incarnation is required",
+            "residency not registered",
+            "reply lost after mutation",
+        ] {
             let mut ctrl = FakeControl::probe(Ok(Some("coder-14b".into())))
                 .with_active_adapters(vec!["/genes/a.gguf".into()])
                 .slots_busy();
@@ -342,9 +419,20 @@ async fn failed_genome_mutation_preserves_the_running_engine() {
             let desired = target_with_adapters("coder-14b", &["/genes/b.gguf"]);
             for _ in 0..3 {
                 let got = ensure_model_serving(&ctrl, &desired, false).await;
-                assert!(matches!(got, EnsureOutcome::Degraded { ref reason } if reason.contains(fault)), "{got:?}");
-                assert_eq!(ctrl.serves.load(Ordering::SeqCst), 0, "a mutation failure must not request replacement");
-                assert_eq!(ctrl.placements_recorded.load(Ordering::SeqCst), 0, "the requested genome was not adopted");
+                assert!(
+                    matches!(got, EnsureOutcome::Degraded { ref reason } if reason.contains(fault)),
+                    "{got:?}"
+                );
+                assert_eq!(
+                    ctrl.serves.load(Ordering::SeqCst),
+                    0,
+                    "a mutation failure must not request replacement"
+                );
+                assert_eq!(
+                    ctrl.placements_recorded.load(Ordering::SeqCst),
+                    0,
+                    "the requested genome was not adopted"
+                );
             }
         }
     }
@@ -359,16 +447,31 @@ async fn failed_genome_mutation_preserves_the_running_engine() {
 fn an_adopted_engines_report_reads_back_as_the_genes_it_holds() {
     let kimi = "/genome/kimi/adapter.gguf".to_string();
     let asha = "/genome/asha/adapter.gguf".to_string();
-    let staged = format!("/cache/engine-train/{}", gene_stage_name(std::path::Path::new(&asha)));
+    let staged = format!(
+        "/cache/engine-train/{}",
+        gene_stage_name(std::path::Path::new(&asha))
+    );
     let dropped = "/genome/old/retired.gguf".to_string();
     let mut genes = vec![kimi.clone(), asha.clone()];
     genes.sort();
     let held = genome_paths_of(&[(0, kimi.clone()), (2, staged.clone())], &genes);
-    assert_eq!(held, genes, "launch path and staged name both read back as the target's genes");
-    let with_dropped = genome_paths_of(&[(0, kimi.clone()), (1, dropped.clone()), (2, staged)], &genes);
-    assert!(with_dropped.contains(&dropped), "a gene the target dropped stays visible to retire: {with_dropped:?}");
+    assert_eq!(
+        held, genes,
+        "launch path and staged name both read back as the target's genes"
+    );
+    let with_dropped = genome_paths_of(
+        &[(0, kimi.clone()), (1, dropped.clone()), (2, staged)],
+        &genes,
+    );
+    assert!(
+        with_dropped.contains(&dropped),
+        "a gene the target dropped stays visible to retire: {with_dropped:?}"
+    );
     assert_ne!(with_dropped, genes);
-    assert!(genome_paths_of(&[], &genes).is_empty(), "an engine with nothing loaded holds nothing");
+    assert!(
+        genome_paths_of(&[], &genes).is_empty(),
+        "an engine with nothing loaded holds nothing"
+    );
 }
 
 // what this catches (Codex on #5817): a train-dir answer standing in for a binary that was never
@@ -378,14 +481,37 @@ fn an_adopted_engines_report_reads_back_as_the_genes_it_holds() {
 #[test]
 fn a_train_dir_answer_is_about_the_binary_asked_and_no_other() {
     let probes = std::collections::BTreeMap::from([
-        ("/slots/engine-a/llama-server".to_string(), ProbeOutcome::Answered { train_dir: true }),
-        ("/slots/engine-b/llama-server".to_string(), ProbeOutcome::Unanswered),
+        (
+            "/slots/engine-a/llama-server".to_string(),
+            ProbeOutcome::Answered { train_dir: true },
+        ),
+        (
+            "/slots/engine-b/llama-server".to_string(),
+            ProbeOutcome::Unanswered,
+        ),
     ]);
-    assert_eq!(answer_for(&probes, "/slots/engine-a/llama-server"), Some(true));
-    assert!(!needs_asking(&probes, "/slots/engine-a/llama-server"), "answered: never asked again");
-    assert_eq!(answer_for(&probes, "/slots/engine-b/llama-server"), Some(false), "unanswered reads no for now");
-    assert!(needs_asking(&probes, "/slots/engine-b/llama-server"), "and is asked again at its next use");
-    assert_eq!(answer_for(&probes, "/slots/engine-c/llama-server"), None, "a promoted binary is unasked, never inherits");
+    assert_eq!(
+        answer_for(&probes, "/slots/engine-a/llama-server"),
+        Some(true)
+    );
+    assert!(
+        !needs_asking(&probes, "/slots/engine-a/llama-server"),
+        "answered: never asked again"
+    );
+    assert_eq!(
+        answer_for(&probes, "/slots/engine-b/llama-server"),
+        Some(false),
+        "unanswered reads no for now"
+    );
+    assert!(
+        needs_asking(&probes, "/slots/engine-b/llama-server"),
+        "and is asked again at its next use"
+    );
+    assert_eq!(
+        answer_for(&probes, "/slots/engine-c/llama-server"),
+        None,
+        "a promoted binary is unasked, never inherits"
+    );
 }
 
 // what this catches (Codex on #5817): the in-place gene path reading a probe that did not answer as
@@ -394,13 +520,23 @@ fn a_train_dir_answer_is_about_the_binary_asked_and_no_other() {
 #[test]
 fn an_in_place_decision_rests_only_on_an_answer() {
     let probes = std::collections::BTreeMap::from([
-        ("answered-yes".to_string(), ProbeOutcome::Answered { train_dir: true }),
-        ("answered-no".to_string(), ProbeOutcome::Answered { train_dir: false }),
+        (
+            "answered-yes".to_string(),
+            ProbeOutcome::Answered { train_dir: true },
+        ),
+        (
+            "answered-no".to_string(),
+            ProbeOutcome::Answered { train_dir: false },
+        ),
         ("timed-out".to_string(), ProbeOutcome::Unanswered),
     ]);
     assert_eq!(train_dir_known(&probes, "answered-yes"), Some(true));
     assert_eq!(train_dir_known(&probes, "answered-no"), Some(false));
-    assert_eq!(train_dir_known(&probes, "timed-out"), None, "a probe that did not answer is asked again, never read as no");
+    assert_eq!(
+        train_dir_known(&probes, "timed-out"),
+        None,
+        "a probe that did not answer is asked again, never read as no"
+    );
     assert_eq!(train_dir_known(&probes, "never-asked"), None);
 }
 
@@ -410,13 +546,26 @@ fn an_in_place_decision_rests_only_on_an_answer() {
 #[tokio::test]
 async fn a_failed_probe_of_another_binary_leaves_the_first_binarys_answer() {
     let (a, b) = ("test-probe-a/llama-server", "test-probe-b/llama-server");
-    let says = |help: &str| { let mut command = tokio::process::Command::new("echo"); command.arg(help); command };
+    let says = |help: &str| {
+        let mut command = tokio::process::Command::new("echo");
+        command.arg(help);
+        command
+    };
     ensure_engine_kv_support_recorded(a, says("--train-dir")).await;
     assert_eq!(train_dir_support(a), Some(true), "A lists the flag");
-    ensure_engine_kv_support_recorded(b, tokio::process::Command::new("/nonexistent/test-probe-b")).await;
-    assert_eq!(train_dir_support(b), Some(false), "B did not answer: no, for now");
+    ensure_engine_kv_support_recorded(b, tokio::process::Command::new("/nonexistent/test-probe-b"))
+        .await;
+    assert_eq!(
+        train_dir_support(b),
+        Some(false),
+        "B did not answer: no, for now"
+    );
     ensure_engine_kv_support_recorded(a, says("no-flags-here")).await;
-    assert_eq!(train_dir_support(a), Some(true), "A keeps its own answer and is not asked again");
+    assert_eq!(
+        train_dir_support(a),
+        Some(true),
+        "A keeps its own answer and is not asked again"
+    );
 }
 
 // what this catches: nothing running (Unreachable) is NOT an error — it's
@@ -458,20 +607,33 @@ async fn a_refused_replacement_keeps_a_verified_incumbent_and_only_that() {
     let healthy = FakeControl::probe(Ok(Some("coder-14b".into())))
         .launched_partitioned()
         .retirement_refused();
-    assert_eq!(ensure_model_serving(&healthy, &target("coder-14b"), false).await, EnsureOutcome::AlreadyServing);
-    assert_eq!(healthy.serves.load(Ordering::SeqCst), 1, "the replacement was attempted, and refused");
+    assert_eq!(
+        ensure_model_serving(&healthy, &target("coder-14b"), false).await,
+        EnsureOutcome::AlreadyServing
+    );
+    assert_eq!(
+        healthy.serves.load(Ordering::SeqCst),
+        1,
+        "the replacement was attempted, and refused"
+    );
 
     let condemned = FakeControl::probe(Ok(Some("coder-14b".into())))
         .decode_wedged()
         .retirement_refused();
     assert!(
-        matches!(ensure_model_serving(&condemned, &target("coder-14b"), false).await, EnsureOutcome::Degraded { .. }),
+        matches!(
+            ensure_model_serving(&condemned, &target("coder-14b"), false).await,
+            EnsureOutcome::Degraded { .. }
+        ),
         "a wedged incumbent is never kept as ready"
     );
 
     let other_model = FakeControl::probe(Ok(Some("other-model".into()))).retirement_refused();
     assert!(
-        matches!(ensure_model_serving(&other_model, &target("coder-14b"), false).await, EnsureOutcome::Degraded { .. }),
+        matches!(
+            ensure_model_serving(&other_model, &target("coder-14b"), false).await,
+            EnsureOutcome::Degraded { .. }
+        ),
         "another model is never reported as the target"
     );
 
@@ -481,15 +643,20 @@ async fn a_refused_replacement_keeps_a_verified_incumbent_and_only_that() {
         .with_active_adapters(vec!["/genes/old.gguf".into()])
         .retirement_refused();
     assert!(
-        matches!(ensure_model_serving(&other_genes, &target("coder-14b"), false).await, EnsureOutcome::Degraded { .. }),
+        matches!(
+            ensure_model_serving(&other_genes, &target("coder-14b"), false).await,
+            EnsureOutcome::Degraded { .. }
+        ),
         "the target's genes are never reported as loaded on an incumbent that holds others"
     );
     let unknown_genes = FakeControl::probe(Ok(Some("coder-14b".into())))
         .adapters_unreadable()
         .retirement_refused();
     assert!(
-        matches!(ensure_model_serving(&unknown_genes, &target("coder-14b"), false).await, EnsureOutcome::Degraded { .. }),
+        matches!(
+            ensure_model_serving(&unknown_genes, &target("coder-14b"), false).await,
+            EnsureOutcome::Degraded { .. }
+        ),
         "an unknown gene set is never assumed to be the target's"
     );
 }
-

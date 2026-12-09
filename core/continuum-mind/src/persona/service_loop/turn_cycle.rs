@@ -63,7 +63,13 @@ pub(super) async fn run_turn_cycle(
             // c4905d7f). Unreadable: the genome she has. The receipt names the genes that ran
             // (GenerationReceipt::genes).
             let need = crate::cognition::recall_faculty::focused_query(&workspace_burst.rendered);
-            cycle.compose_genes(ctx.identity.peer_id.as_uuid(), &ctx.identity.agent_name, need).await;
+            cycle
+                .compose_genes(
+                    ctx.identity.peer_id.as_uuid(),
+                    &ctx.identity.agent_name,
+                    need,
+                )
+                .await;
             // Run the mind over the metadata-rich burst built above
             // (WHO/WHEN/WHAT per inbox item, own posts attributed, room as the
             // WHERE). Recall (the persona's own memories) is injected by the
@@ -196,7 +202,8 @@ pub(super) async fn run_turn_cycle(
                 // and got no record, so nothing on disk ever described a lived turn.
                 // The driver stays a driver: no learning policy at any call site.
                 turn_act_count = outcome.acts;
-                let (step, metrics, receipts) = crate::cognition::act_observe::SettleStep::from_settled(outcome);
+                let (step, metrics, receipts) =
+                    crate::cognition::act_observe::SettleStep::from_settled(outcome);
                 (step, metrics, receipts, credit, card_sync)
             };
             // The credit is the turn's held CARD, captured with it, NOT read back out of
@@ -250,10 +257,10 @@ pub(super) async fn run_turn_cycle(
                 }
                 crate::cognition::act_observe::SettleStep::Spoke(text) => {
                     CycleVerdict::Spoke(SpokenTurn {
-                    response_text: text,
-                    turn_credit,
-                    turn_generation_receipts,
-                    card_sync,
+                        response_text: text,
+                        turn_credit,
+                        turn_generation_receipts,
+                        card_sync,
                     })
                 }
                 crate::cognition::act_observe::SettleStep::Acted { calls, intent } => {
@@ -276,7 +283,9 @@ pub(super) async fn run_turn_cycle(
                 // Every turn ends on a probe (Kimi, 5090, 2026-10-04: a turn on an
                 // addressed line ended with no outcome on the probe stream, so a
                 // chosen silence and a failed act read the same).
-                crate::cognition::act_observe::SettleStep::ActUnfulfilled { calls, intent, .. }
+                crate::cognition::act_observe::SettleStep::ActUnfulfilled {
+                    calls, intent, ..
+                }
                 | crate::cognition::act_observe::SettleStep::WouldAct { calls, intent, .. } => {
                     continuum_base::probe!(
                         class = "persona.turn.act_unfulfilled",

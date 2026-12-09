@@ -231,10 +231,19 @@ fn plan_serving_into(
     let (per_lane_floor, floor_term) = [
         (BOOTSTRAP_WORKING_SET, FloorTerm::Bootstrap),
         // no sent prompt measured yet = no floor from it, the bootstrap prior stands
-        (demand.typical_prompt_floor().unwrap_or(0), FloorTerm::TypicalPrompt), // JUSTIFIED unwrap_or: an absent median contributes no floor; 0 never wins the max
+        (
+            demand.typical_prompt_floor().unwrap_or(0),
+            FloorTerm::TypicalPrompt,
+        ), // JUSTIFIED unwrap_or: an absent median contributes no floor; 0 never wins the max
     ]
     .into_iter()
-    .fold((0, FloorTerm::Bootstrap), |best, term| if term.0 > best.0 { term } else { best });
+    .fold((0, FloorTerm::Bootstrap), |best, term| {
+        if term.0 > best.0 {
+            term
+        } else {
+            best
+        }
+    });
     // THE GOVERNED SIZE (card 2eec3977, Joel 2026-09-20: "context must go along with
     // required governed size"): when the roster's requirements are known, lanes × window
     // are the allocator's — every served mind at her requirement, minds shed before the
@@ -246,7 +255,12 @@ fn plan_serving_into(
     let (model, allocation) = if demand.requirements.is_empty() {
         (model, None)
     } else {
-        match crate::inference::planning::window_allocator::allocate(&demand.requirements, candidates, host, demand_lanes.max(1)) {
+        match crate::inference::planning::window_allocator::allocate(
+            &demand.requirements,
+            candidates,
+            host,
+            demand_lanes.max(1),
+        ) {
             Ok(a) => {
                 *training_growth = Some(a.training_growth.clone());
                 let chosen = candidates
@@ -356,7 +370,11 @@ fn plan_serving_into(
             Some(s) if s >= a.window && s <= window_for(lanes as u64) => s,
             _ => a.window,
         },
-        None => choose_served_window(window_for(lanes as u64), demand.window_target(), demand.sticky_window),
+        None => choose_served_window(
+            window_for(lanes as u64),
+            demand.window_target(),
+            demand.sticky_window,
+        ),
     };
     // The honest per-lane compute reserve AT the chosen window (floor + window-scaled),
     // reused by the packing math below AND reported to the board via
@@ -451,8 +469,12 @@ pub fn plan_serving_stable_traced(
     demand: &ServingDemand,
 ) -> Option<TracedPlan> {
     let mut training_growth = None;
-    plan_serving_stable_into(host, candidates, incumbent, demand, &mut training_growth)
-        .map(|plan| TracedPlan { plan, training_growth })
+    plan_serving_stable_into(host, candidates, incumbent, demand, &mut training_growth).map(
+        |plan| TracedPlan {
+            plan,
+            training_growth,
+        },
+    )
 }
 
 fn plan_serving_stable_into(
@@ -500,8 +522,12 @@ pub fn plan_serving_at_rest_traced(
     demand: &ServingDemand,
 ) -> Option<TracedPlan> {
     let mut training_growth = None;
-    plan_serving_at_rest_into(at_rest, candidates, incumbent, demand, &mut training_growth)
-        .map(|plan| TracedPlan { plan, training_growth })
+    plan_serving_at_rest_into(at_rest, candidates, incumbent, demand, &mut training_growth).map(
+        |plan| TracedPlan {
+            plan,
+            training_growth,
+        },
+    )
 }
 
 /// The at-rest body. `training_growth` receives the decision of whichever plan it returns.

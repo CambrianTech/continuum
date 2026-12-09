@@ -14,9 +14,9 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use super::{wire_name, CallForm, CommandSpec, VerbRef};
-use continuum_base::tool_disclosure::Disclosure;
-pub use continuum_airc_protocol::refusal::{Category, NoMove};
 use continuum_airc_protocol::refusal as wire;
+pub use continuum_airc_protocol::refusal::{Category, NoMove};
+use continuum_base::tool_disclosure::Disclosure;
 
 /// A tool's typed reason for refusing a call. Each tool's own error enum implements it; its
 /// chain of causes is `Error::source`.
@@ -34,7 +34,10 @@ pub struct CommandId {
 
 impl CommandId {
     fn of<C: CommandSpec>(_verb: VerbRef<C>) -> Self {
-        Self { name: C::NAME, disclosure: C::DISCLOSURE }
+        Self {
+            name: C::NAME,
+            disclosure: C::DISCLOSURE,
+        }
     }
 
     /// The canonical command name, for matching a resolved call; never for her text.
@@ -73,14 +76,26 @@ pub struct NextCallArgs {
 impl NextCall {
     /// The call `verb(params)`, with `why` it would make progress. `params` is the command's own
     /// params type, serialized here beside the verb it belongs to, so the two cannot drift.
-    pub fn new<C>(verb: VerbRef<C>, params: &C::Params, why: &'static str) -> Result<Self, NextCallArgs>
+    pub fn new<C>(
+        verb: VerbRef<C>,
+        params: &C::Params,
+        why: &'static str,
+    ) -> Result<Self, NextCallArgs>
     where
         C: CommandSpec,
         C::Params: Serialize,
     {
-        let refused = |problem: String| NextCallArgs { verb: C::NAME, problem };
-        match serde_json::to_value(params).map_err(|e| refused(e.to_string()))? { // boundary: her tool-call wire, the arguments object she sends back as a call
-            serde_json::Value::Object(args) => Ok(Self { verb: CommandId::of(verb), args, why }),
+        let refused = |problem: String| NextCallArgs {
+            verb: C::NAME,
+            problem,
+        };
+        match serde_json::to_value(params).map_err(|e| refused(e.to_string()))? {
+            // boundary: her tool-call wire, the arguments object she sends back as a call
+            serde_json::Value::Object(args) => Ok(Self {
+                verb: CommandId::of(verb),
+                args,
+                why,
+            }),
             other => Err(refused(format!("they serialized as {other}"))),
         }
     }
@@ -112,13 +127,19 @@ impl std::fmt::Display for NextCall {
 /// What she can do after a refusal: at least one call, or the typed reason there is none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NextMoves {
-    Calls { first: NextCall, more: Vec<NextCall> },
+    Calls {
+        first: NextCall,
+        more: Vec<NextCall>,
+    },
     None(NoMove),
 }
 
 impl NextMoves {
     pub fn call(first: NextCall) -> Self {
-        NextMoves::Calls { first, more: Vec::new() }
+        NextMoves::Calls {
+            first,
+            more: Vec::new(),
+        }
     }
 
     /// Every call, first first; empty for [`NextMoves::None`].
@@ -140,7 +161,10 @@ pub struct Refusal {
 
 impl Refusal {
     pub fn new(cause: impl RefusalCause, next: NextMoves) -> Self {
-        Self { cause: Box::new(cause), next }
+        Self {
+            cause: Box::new(cause),
+            next,
+        }
     }
 
     pub fn category(&self) -> Category {
@@ -193,10 +217,16 @@ impl Refusal {
             why: call.why.to_owned(),
         };
         let next = match &self.next {
-            NextMoves::Calls { first, more } => wire::NextMoves::calls(suggested(first), more.iter().map(suggested).collect()),
+            NextMoves::Calls { first, more } => {
+                wire::NextMoves::calls(suggested(first), more.iter().map(suggested).collect())
+            }
             NextMoves::None(none) => wire::NextMoves::None(*none),
         };
-        wire::CommandRefusal { category: self.category(), cause, next }
+        wire::CommandRefusal {
+            category: self.category(),
+            cause,
+            next,
+        }
     }
 }
 
@@ -204,7 +234,9 @@ impl Refusal {
 /// same rendered cause and next moves.
 impl PartialEq for Refusal {
     fn eq(&self, other: &Self) -> bool {
-        self.category() == other.category() && self.next == other.next && self.cause.to_string() == other.cause.to_string()
+        self.category() == other.category()
+            && self.next == other.next
+            && self.cause.to_string() == other.cause.to_string()
     }
 }
 

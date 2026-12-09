@@ -59,9 +59,7 @@ impl VoiceState {
     /// Is a voice session live for this canonical call/room id? The reply
     /// speaker asks this before turning a room line into speech.
     pub fn has_active_session(&self, call_id: &str) -> bool {
-        self.active_sessions
-            .lock()
-            .contains(call_id)
+        self.active_sessions.lock().contains(call_id)
     }
 
     /// Synthesize `text` in `user_id`'s voice into the call (LiveKit track) and
@@ -93,9 +91,7 @@ impl VoiceState {
     }
 
     pub(super) fn canonical_call_id(&self, id: &str) -> String {
-        let aliases = self
-            .legacy_call_aliases
-            .lock();
+        let aliases = self.legacy_call_aliases.lock();
         aliases.get(id).cloned().unwrap_or_else(|| id.to_string())
     }
 }
@@ -152,8 +148,7 @@ pub(super) async fn perception_ingest_drain(
             call_id = frame.call_id.as_str(),
             speaker = frame.speaker_id.as_str(),
             received_at_ms = frame.received_at_ms,
-            admission_delay_ms = EpochMs::now().millis()
-                .saturating_sub(frame.received_at_ms),
+            admission_delay_ms = EpochMs::now().millis().saturating_sub(frame.received_at_ms),
             viewers = viewers.len() as u64,
             "bridge receipt to perception fan-out (not remote capture latency)"
         );

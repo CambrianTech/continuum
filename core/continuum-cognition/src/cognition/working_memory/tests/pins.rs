@@ -16,39 +16,87 @@ fn a_claim_gone_while_she_slept_is_said_from_the_boards_verdict_and_unknown_is_n
     snap.acting_card = Some(believed);
     let woke = WorkingMemory::new(3);
     woke.restore(snap);
-    assert_eq!(woke.peek_restored_acting_card(), Some(believed), "peek keeps the belief for a read with no verdict");
+    assert_eq!(
+        woke.peek_restored_acting_card(),
+        Some(believed),
+        "peek keeps the belief for a read with no verdict"
+    );
     assert_eq!(woke.peek_restored_acting_card(), Some(believed));
-    assert_eq!(woke.take_restored_acting_card(), Some(believed), "take consumes it once the board answered");
+    assert_eq!(
+        woke.take_restored_acting_card(),
+        Some(believed),
+        "take consumes it once the board answered"
+    );
     assert_eq!(woke.take_restored_acting_card(), None, "and only once");
 
     let peer = uuid::Uuid::new_v4();
     let facts = |wm: &WorkingMemory| wm.pinned_facts().join("\n");
 
-    woke.note_claim_gone(believed, ClaimGone::HeldBy { peer, expires_at_ms: Some(1_790_000_000_000) });
+    woke.note_claim_gone(
+        believed,
+        ClaimGone::HeldBy {
+            peer,
+            expires_at_ms: Some(1_790_000_000_000),
+        },
+    );
     let f = facts(&woke);
-    assert!(f.contains("NO LONGER YOURS") && f.contains(&peer.simple().to_string()[..8]) && f.contains("lease edge"), "{f}");
-    assert!(f.contains("board now shows") && !f.contains("took it") && !f.contains("lapsed"), "observed state, not a story: {f}");
-    assert!(f.contains("only when it reads claimable") && f.contains("untouched"), "{f}");
+    assert!(
+        f.contains("NO LONGER YOURS")
+            && f.contains(&peer.simple().to_string()[..8])
+            && f.contains("lease edge"),
+        "{f}"
+    );
+    assert!(
+        f.contains("board now shows") && !f.contains("took it") && !f.contains("lapsed"),
+        "observed state, not a story: {f}"
+    );
+    assert!(
+        f.contains("only when it reads claimable") && f.contains("untouched"),
+        "{f}"
+    );
 
-    woke.note_claim_gone(believed, ClaimGone::Lapsed { expired_at_ms: None });
+    woke.note_claim_gone(
+        believed,
+        ClaimGone::Lapsed {
+            expired_at_ms: None,
+        },
+    );
     let f = facts(&woke);
-    assert!(f.contains("nobody holds it") && f.contains(&format!("work/claim {believed}")), "{f}");
+    assert!(
+        f.contains("nobody holds it") && f.contains(&format!("work/claim {believed}")),
+        "{f}"
+    );
     assert!(!f.contains("lease edge"), "no edge invented: {f}");
 
     woke.note_claim_gone(believed, ClaimGone::MovedOn { state: "review" });
     let f = facts(&woke);
-    assert!(f.contains("shows it in review") && f.contains("not a lapse") && !f.contains("work/claim"), "{f}");
+    assert!(
+        f.contains("shows it in review") && f.contains("not a lapse") && !f.contains("work/claim"),
+        "{f}"
+    );
 
     woke.note_claim_gone(believed, ClaimGone::Unknown);
     let f = facts(&woke);
-    assert!(f.contains("no board you stand in shows it") && f.contains("before assuming"), "{f}");
-    assert!(!f.contains("nobody holds it") && !f.contains("took it"), "unknown is not vacant and names no thief: {f}");
+    assert!(
+        f.contains("no board you stand in shows it") && f.contains("before assuming"),
+        "{f}"
+    );
+    assert!(
+        !f.contains("nobody holds it") && !f.contains("took it"),
+        "unknown is not vacant and names no thief: {f}"
+    );
 
     // Two work turns, then gone — the wake's turn and the one that decides the pull.
     woke.end_of_work_turn();
-    assert!(facts(&woke).contains("[claim]"), "still there for the pull decision");
+    assert!(
+        facts(&woke).contains("[claim]"),
+        "still there for the pull decision"
+    );
     woke.end_of_work_turn();
-    assert!(!facts(&woke).contains("[claim]"), "and not a standing condition");
+    assert!(
+        !facts(&woke).contains("[claim]"),
+        "and not a standing condition"
+    );
 
     // A snapshot rooted nowhere has nothing to compare.
     let home = WorkingMemory::new(3);
@@ -124,5 +172,12 @@ fn a_tally_lists_after_every_notice_that_holds() {
     wm.pin_tally("recent-action-distribution", "[investigation] code/read ×3");
     wm.pin_fact("hands", "[hands] rooted at /c");
     wm.record_fact("a fact");
-    assert_eq!(wm.notices(), vec!["[hands] rooted at /c", "a fact", "[investigation] code/read ×3"]);
+    assert_eq!(
+        wm.notices(),
+        vec![
+            "[hands] rooted at /c",
+            "a fact",
+            "[investigation] code/read ×3"
+        ]
+    );
 }

@@ -664,12 +664,7 @@ impl CallManager {
     /// reached them. One lookup, then the existing `push_audio` does speech-end
     /// detection and spawns transcription exactly as before — no second
     /// pipeline ([[the-same-bug-at-two-sites-is-a-missing-constraint-not-two-bugs]]).
-    pub async fn push_remote_human_audio(
-        &self,
-        call_id: &str,
-        user_id: &str,
-        samples: Vec<i16>,
-    ) {
+    pub async fn push_remote_human_audio(&self, call_id: &str, user_id: &str, samples: Vec<i16>) {
         let call = {
             let calls = self.calls.read().await;
             calls.get(call_id).cloned()

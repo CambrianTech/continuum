@@ -17,11 +17,11 @@
 //! `Err` to the chat substrate; the substrate already handles "no rater
 //! responded" by skipping peer-review for that round (no degraded scoring).
 
+use crate::ai::adapter::{generate_text, global_registry};
 use crate::ai::{ChatMessage, MessageContent, TextGenerationRequest};
 use crate::cognition::rate_proposals::parser::{parse_ratings_from_ai_response, ParseConfig};
 use crate::cognition::rate_proposals::prompt::build_rating_prompt;
 use crate::cognition::rate_proposals::types::{ProposalRating, RatingContext};
-use crate::ai::adapter::{generate_text, global_registry};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -128,8 +128,9 @@ pub async fn rate_proposals_with_ai(
     let terms = crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::ModelDefault);
     let response = generate_text(&registry_guard, inference_request, terms).await?;
 
-    let ratings = parse_ratings_from_ai_response(&response.text, &context.proposals, &ParseConfig::default())
-        .map_err(|e| e.to_string())?;
+    let ratings =
+        parse_ratings_from_ai_response(&response.text, &context.proposals, &ParseConfig::default())
+            .map_err(|e| e.to_string())?;
 
     Ok(RateProposalsResponse { ratings })
 }

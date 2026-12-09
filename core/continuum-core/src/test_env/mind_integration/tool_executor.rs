@@ -24,7 +24,9 @@ use crate::runtime::ModuleRegistry;
 #[tokio::test]
 async fn persona_executes_ping_via_typed_object_path() {
     let registry = Arc::new(ModuleRegistry::new());
-    registry.register(Arc::new(crate::modules::health::HealthModule::new(registry.readiness())));
+    registry.register(Arc::new(crate::modules::health::HealthModule::new(
+        registry.readiness(),
+    )));
     let exec = exec_over(registry, Uuid::new_v4());
 
     let calls = vec![NativeToolCall {
@@ -33,7 +35,13 @@ async fn persona_executes_ping_via_typed_object_path() {
         input: json!({}),
     }];
     let out = exec
-        .execute_native_batch(&crate::ai::types::CallBatch::classify(calls.iter().cloned(), crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished)), &ctx())
+        .execute_native_batch(
+            &crate::ai::types::CallBatch::classify(
+                calls.iter().cloned(),
+                crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+            ),
+            &ctx(),
+        )
         .await
         .expect("batch ok");
 

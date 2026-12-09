@@ -4,7 +4,10 @@
 
 #[cfg_attr(any(target_os = "macos", target_os = "linux"), path = "unix.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), path = "other.rs")]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", windows)),
+    path = "other.rs"
+)]
 mod os;
 
 /// One incarnation of a process: its pid and its start time (Unix seconds), as the process table
@@ -24,7 +27,10 @@ pub fn kill(pid: u32) {
 /// whatever holds its pid now is left alone. `still_present` is the caller's identity check,
 /// run where the OS has no handle that pins an incarnation (Unix); Windows pins it with a handle
 /// and checks its creation time itself, so it never reads the process table for this.
-pub fn end(incarnation: Incarnation, still_present: impl FnOnce(Incarnation) -> bool) -> Result<bool, Refusal> {
+pub fn end(
+    incarnation: Incarnation,
+    still_present: impl FnOnce(Incarnation) -> bool,
+) -> Result<bool, Refusal> {
     os::end(incarnation, still_present)
 }
 
@@ -32,7 +38,11 @@ pub fn end(incarnation: Incarnation, still_present: impl FnOnce(Incarnation) -> 
 #[derive(Debug)]
 pub enum Refusal {
     /// The OS would not open, inspect or signal it (access denied, a fault): which call, and its error.
-    Os { call: &'static str, incarnation: Incarnation, source: std::io::Error },
+    Os {
+        call: &'static str,
+        incarnation: Incarnation,
+        source: std::io::Error,
+    },
     /// Its creation time precedes the Unix epoch: no time this record could name.
     BeforeEpoch { incarnation: Incarnation },
 }
@@ -40,8 +50,20 @@ pub enum Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Os { call, incarnation, source } => write!(f, "{call} pid={} started={}: {source}", incarnation.pid, incarnation.start_time),
-            Self::BeforeEpoch { incarnation } => write!(f, "pid={}: its creation time precedes the Unix epoch", incarnation.pid),
+            Self::Os {
+                call,
+                incarnation,
+                source,
+            } => write!(
+                f,
+                "{call} pid={} started={}: {source}",
+                incarnation.pid, incarnation.start_time
+            ),
+            Self::BeforeEpoch { incarnation } => write!(
+                f,
+                "pid={}: its creation time precedes the Unix epoch",
+                incarnation.pid
+            ),
         }
     }
 }
@@ -63,7 +85,13 @@ mod tests {
     // recorded incarnation (on Unix the check is the caller's; on Windows the handle's creation time).
     #[test]
     fn an_incarnation_that_is_gone_is_never_signalled() {
-        let gone = Incarnation { pid: i32::MAX as u32, start_time: 1 };
-        assert!(matches!(end(gone, |_| false), Ok(false)), "a gone incarnation is reported gone, never signalled");
+        let gone = Incarnation {
+            pid: i32::MAX as u32,
+            start_time: 1,
+        };
+        assert!(
+            matches!(end(gone, |_| false), Ok(false)),
+            "a gone incarnation is reported gone, never signalled"
+        );
     }
 }

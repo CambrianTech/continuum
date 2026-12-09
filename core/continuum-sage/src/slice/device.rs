@@ -79,7 +79,11 @@ impl Device for Dedicated {
 impl Unified {
     /// The M5 (Qwen3.6-35B-A3B, q4_0 KV, flash attention) at a 64k context: stock llama-bench 741b0175b measured
     /// prefill 968 / 650 / 304 tok/s at depth 0 / 16k / 64k (2026-10-28).
-    pub const M5_AT_64K: Unified = Unified { prefill: PrefillRate { tokens_per_s: 304.0 } };
+    pub const M5_AT_64K: Unified = Unified {
+        prefill: PrefillRate {
+            tokens_per_s: 304.0,
+        },
+    };
 }
 
 impl Dedicated {
@@ -87,6 +91,11 @@ impl Dedicated {
     /// 42,065 ms, about 380-400 tok/s (Codex, 2f8bd03a1f window 17:01-17:16Z, 2026-11-26). The link is measured per
     /// node and passed in; it has no default here.
     pub fn rtx_5090(link_bytes_per_s: f64) -> Self {
-        Self { prefill: PrefillRate { tokens_per_s: 16_031.0 / 42.296 }, link_bytes_per_s }
+        Self {
+            prefill: PrefillRate {
+                tokens_per_s: 16_031.0 / 42.296,
+            },
+            link_bytes_per_s,
+        }
     }
 }

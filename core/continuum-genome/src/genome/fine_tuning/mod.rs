@@ -16,9 +16,13 @@ pub mod training_demand;
 pub mod types;
 
 pub(crate) fn native_jobs_defaults() -> (types::LoRAHyperparams, types::ScheduleParams) {
-    (lora_defaults::default_lora(), lora_defaults::default_schedule())
+    (
+        lora_defaults::default_lora(),
+        lora_defaults::default_schedule(),
+    )
 }
 
 pub use types::{
-    LivedCall, LoRAHyperparams, ScheduleParams, TrainingDataset, TrainingExample, TrainingJobRequest, TrainingSource,
+    LivedCall, LoRAHyperparams, ScheduleParams, TrainingDataset, TrainingExample,
+    TrainingJobRequest, TrainingSource,
 };

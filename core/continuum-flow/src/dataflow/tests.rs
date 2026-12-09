@@ -420,7 +420,9 @@ mod dataflow {
         let (produces, subscribes) = artifact::<u32, &'static str>(WARM);
         let mut second = subscribes.clone();
         produces.fail("refused");
-        assert!(matches!(second.settled().await.settled, Settled::Failed(why) if *why == "refused"));
+        assert!(
+            matches!(second.settled().await.settled, Settled::Failed(why) if *why == "refused")
+        );
         assert!(matches!(subscribes.now(), Some(Settled::Failed(_))));
     }
 
@@ -432,7 +434,10 @@ mod dataflow {
         assert!(matches!(consumer.settled().await.settled, Settled::Ready(v) if v == vec![1, 2]));
         let (produces, consumer) = handoff::<Vec<u8>, &'static str>(WARM);
         drop(produces);
-        assert!(matches!(consumer.settled().await.settled, Settled::Abandoned));
+        assert!(matches!(
+            consumer.settled().await.settled,
+            Settled::Abandoned
+        ));
     }
 
     struct Joins;
@@ -445,10 +450,7 @@ mod dataflow {
         fn produces(&self) -> TopicName {
             TopicName("test/joined")
         }
-        async fn run(
-            self,
-            inputs: <Self::Inputs as Inputs>::Settled,
-        ) -> Result<u32, &'static str> {
+        async fn run(self, inputs: <Self::Inputs as Inputs>::Settled) -> Result<u32, &'static str> {
             let (result, warm) = inputs;
             let Settled::Ready(result) = result.settled else {
                 return Err("no result");
@@ -519,19 +521,45 @@ mod topics {
             if let Ok(permit) = self.gate.acquire().await {
                 permit.forget();
             }
-            assert!(self.seen.send(input.0).is_ok(), "the test reads every value its part is handed");
+            assert!(
+                self.seen.send(input.0).is_ok(),
+                "the test reads every value its part is handed"
+            );
         }
     }
 
-    fn part(open: bool) -> (crate::StageInput<Seen>, crate::StageWorker<Seen>, mpsc::UnboundedReceiver<u64>, Arc<Semaphore>) {
+    fn part(
+        open: bool,
+    ) -> (
+        crate::StageInput<Seen>,
+        crate::StageWorker<Seen>,
+        mpsc::UnboundedReceiver<u64>,
+        Arc<Semaphore>,
+    ) {
         let (seen, rx) = mpsc::unbounded_channel();
-        let gate = Arc::new(Semaphore::new(if open { Semaphore::MAX_PERMITS } else { 0 }));
-        let (input, worker) = spawn_stage(Listener { seen, gate: Arc::clone(&gate) }, Capacity::granted(std::num::NonZeroUsize::MIN));
+        let gate = Arc::new(Semaphore::new(if open {
+            Semaphore::MAX_PERMITS
+        } else {
+            0
+        }));
+        let (input, worker) = spawn_stage(
+            Listener {
+                seen,
+                gate: Arc::clone(&gate),
+            },
+            Capacity::granted(std::num::NonZeroUsize::MIN),
+        );
         (input, worker, rx, gate)
     }
 
     fn by() -> Provenance {
-        Provenance { by: RunId { incarnation: incarnation(1), seq: 1 }, from: Vec::new() }
+        Provenance {
+            by: RunId {
+                incarnation: incarnation(1),
+                seq: 1,
+            },
+            from: Vec::new(),
+        }
     }
 
     // what this catches: a part woken by polling a state, or replaying every intermediate value of
@@ -547,7 +575,11 @@ mod topics {
         reader.clone().attach(&input);
         drop(input); // the delivery holds the only other handle: the part ends with its publisher
         gate.add_permits(1);
-        assert_eq!(seen.recv().await, Some(1), "handed the current value on attach");
+        assert_eq!(
+            seen.recv().await,
+            Some(1),
+            "handed the current value on attach"
+        );
         // Busy: the part holds no permit while 2, 3 and 4 are published.
         for value in 2..=4 {
             publisher.publish(value, by());
@@ -561,7 +593,10 @@ mod topics {
         assert_eq!(after.last(), Some(&4), "the newest value always arrives");
         assert!(after.len() < 3, "intermediate values coalesce: {after:?}");
         assert_eq!(reader.latest().map(|s| s.revision.through), Some(4));
-        assert!(worker.join().await.is_ok(), "the part ends with its last producer");
+        assert!(
+            worker.join().await.is_ok(),
+            "the part ends with its last producer"
+        );
     }
 
     // what this catches: one subscriber holding back the producer and every other subscriber (the
@@ -587,7 +622,11 @@ mod topics {
             assert_eq!(emitter.emit(value).through, value);
         }
         for expected in 1..=20 {
-            assert_eq!(fast.recv().await, Some(expected), "the fast part is handed every event, in order, while the slow one is busy");
+            assert_eq!(
+                fast.recv().await,
+                Some(expected),
+                "the fast part is handed every event, in order, while the slow one is busy"
+            );
         }
         slow_gate.add_permits(Semaphore::MAX_PERMITS);
         let mut got = Vec::new();
@@ -599,7 +638,10 @@ mod topics {
         }
         assert_eq!(got.last(), Some(&20), "the slow part ends on the newest");
         assert!(got.windows(2).all(|w| w[0] < w[1]), "in order: {got:?}");
-        assert!(got.len() < 20, "a part a whole window behind lost its oldest, visible as a gap: {got:?}");
+        assert!(
+            got.len() < 20,
+            "a part a whole window behind lost its oldest, visible as a gap: {got:?}"
+        );
     }
 
     // what this catches: a window fixed at wiring, so a consumer whose budget changed (a capture
@@ -626,7 +668,13 @@ mod topics {
             }
         }
         assert_eq!(got.last(), Some(&12), "it ends on the newest");
-        assert!(got.iter().filter(|v| **v >= 9).count() <= 4, "after the shrink it keeps only the newest: {got:?}");
-        assert!(got.len() < 12, "the shrink and the smaller window let the oldest go: {got:?}");
+        assert!(
+            got.iter().filter(|v| **v >= 9).count() <= 4,
+            "after the shrink it keeps only the newest: {got:?}"
+        );
+        assert!(
+            got.len() < 12,
+            "the shrink and the smaller window let the oldest go: {got:?}"
+        );
     }
 }

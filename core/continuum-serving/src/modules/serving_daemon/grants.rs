@@ -5,7 +5,9 @@
 //! 2026-11-03: "System accommodates it doesn't do stupid division"). Published on every tick
 //! that moves a grant; the re-home reconciler binds each mind to hers.
 use super::*;
-use crate::capacity::window_grant::{Demand, DispatchWait, Excluded, GrantEvaluation, NoGrants, PoolGrants, Waiting};
+use crate::capacity::window_grant::{
+    Demand, DispatchWait, Excluded, GrantEvaluation, NoGrants, PoolGrants, Waiting,
+};
 
 /// What one evaluation grants from: the demands, the pool and one sequence's cap, each
 /// requirement that entered no demand, and the least the grants hold (`live_pool::need_floor`).
@@ -38,15 +40,26 @@ impl ServingDaemonModule {
             (next, changed)
         };
         let (((next, changed), tickets), nobody, excluded, waiting) = match self.grant_inputs() {
-            Ok(GrantInputs { demands, pool, cap, excluded, .. }) => {
+            Ok(GrantInputs {
+                demands,
+                pool,
+                cap,
+                excluded,
+                ..
+            }) => {
                 // One fair-state lock across the publish and the read of its queue, so the queue
                 // positions are the ones this publish left.
                 let mut fair = self.fair_grants.lock();
                 let published = crate::capacity::window_grant::publish_at_the_act(
-                    &mut fair, &demands, pool, cap, engine,
-                    || self.grants_tx.borrow().clone(), |next| publish(Some(next)),
+                    &mut fair,
+                    &demands,
+                    pool,
+                    cap,
+                    engine,
+                    || self.grants_tx.borrow().clone(),
+                    |next| publish(Some(next)),
                 );
-                let granted = published.0.0.as_ref();
+                let granted = published.0 .0.as_ref();
                 let waiting = demands
                     .iter()
                     .filter(|d| granted.and_then(|g| g.grant_for(d.mind)).is_none())
@@ -55,7 +68,10 @@ impl ServingDaemonModule {
                 (published, None, excluded, waiting)
             }
             Err(nobody) => (
-                (crate::capacity::window_grant::honoring_reservations(engine, |_| publish(None)), Vec::new()),
+                (
+                    crate::capacity::window_grant::honoring_reservations(engine, |_| publish(None)),
+                    Vec::new(),
+                ),
                 Some(nobody),
                 Default::default(),
                 Default::default(),
@@ -65,12 +81,23 @@ impl ServingDaemonModule {
         // her grant from one evaluation and its reason from another (Codex on the C2 design).
         self.evaluations_tx.send_modify(|evaluation| {
             let seq = evaluation.as_ref().map_or(1, |previous| previous.seq + 1);
-            *evaluation = Some(GrantEvaluation { seq, started, cadence: TICK, engine, grants: next.clone(), nobody, excluded, waiting });
+            *evaluation = Some(GrantEvaluation {
+                seq,
+                started,
+                cadence: TICK,
+                engine,
+                grants: next.clone(),
+                nobody,
+                excluded,
+                waiting,
+            });
         });
         for ticket in tickets {
             // The endpoint owns preparation and IO; dropping this observer cannot cancel them.
             let _receipt = crate::inference::slots::reclaim_grant(
-                reqwest::Client::new(), crate::inference::llama_server::serving_root(), ticket,
+                reqwest::Client::new(),
+                crate::inference::llama_server::serving_root(),
+                ticket,
             );
         }
         if let (true, Some(grants)) = (changed, next.as_ref()) {
@@ -115,7 +142,9 @@ impl ServingDaemonModule {
             .active_model
             .as_deref()
             .and_then(|id| (self.model_resolver)(id))
-            .and_then(|model| crate::inference::planning::window_allocator::Tokens::new(model.context_window))
+            .and_then(|model| {
+                crate::inference::planning::window_allocator::Tokens::new(model.context_window)
+            })
             .ok_or(NoGrants::ModelUnresolved)?;
         // The most one sequence may hold, as the engine reports it (one slot under fixed slots, the
         // pool under a shared one), never a division read off how it was launched (CONTINUUM-ENGINE.md,
@@ -130,7 +159,12 @@ impl ServingDaemonModule {
         let mut excluded = std::collections::BTreeMap::new();
         let mut demands = Vec::new();
         for r in &self.serving_demand().requirements {
-            match Demand::of(r, trained, per_sequence_cap, crate::cognition::turn_ledger::turn_in_flight(r.persona)) {
+            match Demand::of(
+                r,
+                trained,
+                per_sequence_cap,
+                crate::cognition::turn_ledger::turn_in_flight(r.persona),
+            ) {
                 Ok(demand) => demands.push(demand),
                 Err(why) => {
                     excluded.insert(r.persona, why);
@@ -146,7 +180,9 @@ impl ServingDaemonModule {
         // holds. Divided as one shared stream, five minds whose blocks each held 262,144 tokens were
         // served 18,898 to 35,238 and turned over every act or two (the M5, 2026-11-25 22:45Z).
         let per_mind = self.served_per_mind.load(Ordering::Relaxed);
-        let floor_of = |demands: &[Demand<uuid::Uuid>]| super::live_pool::need_floor(demands, self.grants_tx.borrow().as_ref());
+        let floor_of = |demands: &[Demand<uuid::Uuid>]| {
+            super::live_pool::need_floor(demands, self.grants_tx.borrow().as_ref())
+        };
         let engine = self.server.served_incarnation();
         let (pool, floor) = if per_mind {
             let pool = offer_whole_sequences(&mut demands, per_sequence_cap);
@@ -154,9 +190,18 @@ impl ServingDaemonModule {
             (pool.max(floor), floor)
         } else {
             let floor = floor_of(&demands);
-            (self.live_pool.borrow().pool(pool_tokens, floor, engine), floor)
+            (
+                self.live_pool.borrow().pool(pool_tokens, floor, engine),
+                floor,
+            )
         };
-        Ok(GrantInputs { demands, pool, cap: per_sequence_cap, excluded, floor })
+        Ok(GrantInputs {
+            demands,
+            pool,
+            cap: per_sequence_cap,
+            excluded,
+            floor,
+        })
     }
 }
 
@@ -165,7 +210,10 @@ impl ServingDaemonModule {
 fn waiting_reason(d: &Demand<uuid::Uuid>, pool: u32, waits: Option<DispatchWait>) -> Waiting {
     let need = d.need.get();
     match waits {
-        _ if need > d.ceiling => Waiting::NeedAboveCeiling { need, ceiling: d.ceiling },
+        _ if need > d.ceiling => Waiting::NeedAboveCeiling {
+            need,
+            ceiling: d.ceiling,
+        },
         _ if need > pool => Waiting::NeedAbovePool { need, pool },
         _ if crate::capacity::window_grant::is_grant_retiring(d.mind) => Waiting::Reclaiming,
         Some(DispatchWait::Reclaiming) => Waiting::ForReclaim,
@@ -177,20 +225,25 @@ fn waiting_reason(d: &Demand<uuid::Uuid>, pool: u32, waits: Option<DispatchWait>
 /// Under per-mind holding: every demand's target and wish is the whole of one sequence (her block is
 /// sized for it; the price decides what she holds), and the pool holds every one of them.
 fn offer_whole_sequences(demands: &mut [Demand<uuid::Uuid>], per_sequence_cap: u32) -> u32 {
-    if let Some(whole) = crate::inference::planning::window_allocator::Tokens::new(per_sequence_cap) {
+    if let Some(whole) = crate::inference::planning::window_allocator::Tokens::new(per_sequence_cap)
+    {
         for demand in demands.iter_mut() {
             (demand.target, demand.wish) = (whole, whole);
         }
     }
     // the pool is counted in u32 tokens: a product past it saturates, never wraps
-    let pool = u64::from(per_sequence_cap).saturating_mul(demands.len() as u64).min(u64::from(u32::MAX));
+    let pool = u64::from(per_sequence_cap)
+        .saturating_mul(demands.len() as u64)
+        .min(u64::from(u32::MAX));
     pool as u32 // lossless: clamped to u32 above
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inference::planning::window_allocator::{observed::Observed, LaneRequirement, Tokens};
+    use crate::inference::planning::window_allocator::{
+        observed::Observed, LaneRequirement, Tokens,
+    };
 
     fn t(n: u32) -> Tokens {
         Tokens::new(n).expect("test: a nonzero size") // expect: every size here is a positive literal
@@ -206,18 +259,71 @@ mod tests {
     fn an_unheld_wish_above_the_ceiling_is_granted_the_ceiling_and_a_held_floor_still_waits() {
         let (ceiling, pool, trained) = (58_112, 116_224, t(262_144));
         let her = uuid::Uuid::from_u128(1);
-        let wished = Demand::of(&LaneRequirement::wished(her, t(127_103), 1.0), trained, ceiling, false).expect("test: a wish is a demand"); // expect: a wished requirement always has a need, target and wish
-        assert_eq!(wished.need.get(), ceiling, "her wish is granted all one sequence holds");
-        assert!(!matches!(waiting_reason(&wished, pool, None), Waiting::NeedAboveCeiling { .. }), "never parked above the ceiling");
+        let wished = Demand::of(
+            &LaneRequirement::wished(her, t(127_103), 1.0),
+            trained,
+            ceiling,
+            false,
+        )
+        .expect("test: a wish is a demand"); // expect: a wished requirement always has a need, target and wish
+        assert_eq!(
+            wished.need.get(),
+            ceiling,
+            "her wish is granted all one sequence holds"
+        );
+        assert!(
+            !matches!(
+                waiting_reason(&wished, pool, None),
+                Waiting::NeedAboveCeiling { .. }
+            ),
+            "never parked above the ceiling"
+        );
         let held = LaneRequirement::wished(her, t(127_103), 1.0).held(Observed::Exact(t(100_000)));
-        let held = Demand::of(&held, trained, ceiling, false).expect("test: a held need is a demand"); // expect: a held requirement always has a need
-        assert_eq!(held.need.get(), 100_000, "a floor her turns measured is her need");
-        assert!(matches!(waiting_reason(&held, pool, None), Waiting::NeedAboveCeiling { .. }), "a measured floor past the ceiling still waits, as before");
-        let below = Demand::of(&LaneRequirement::wished(her, t(20_000), 1.0), trained, ceiling, false).expect("test: a wish is a demand"); // expect: a wished requirement always has a need, target and wish
-        assert_eq!(below.need.get(), 20_000, "a wish within the ceiling is untouched");
-        let declared = Demand::of(&LaneRequirement::declared(her, t(100_000)), trained, ceiling, false).expect("test: a declaration is a demand"); // expect: a declared requirement always has a need, target and wish
-        assert_eq!(declared.need.get(), 100_000, "a declared size is an authored floor, never clamped");
-        assert!(matches!(waiting_reason(&declared, pool, None), Waiting::NeedAboveCeiling { .. }), "a declared floor past the ceiling waits, as an authored requirement");
+        let held =
+            Demand::of(&held, trained, ceiling, false).expect("test: a held need is a demand"); // expect: a held requirement always has a need
+        assert_eq!(
+            held.need.get(),
+            100_000,
+            "a floor her turns measured is her need"
+        );
+        assert!(
+            matches!(
+                waiting_reason(&held, pool, None),
+                Waiting::NeedAboveCeiling { .. }
+            ),
+            "a measured floor past the ceiling still waits, as before"
+        );
+        let below = Demand::of(
+            &LaneRequirement::wished(her, t(20_000), 1.0),
+            trained,
+            ceiling,
+            false,
+        )
+        .expect("test: a wish is a demand"); // expect: a wished requirement always has a need, target and wish
+        assert_eq!(
+            below.need.get(),
+            20_000,
+            "a wish within the ceiling is untouched"
+        );
+        let declared = Demand::of(
+            &LaneRequirement::declared(her, t(100_000)),
+            trained,
+            ceiling,
+            false,
+        )
+        .expect("test: a declaration is a demand"); // expect: a declared requirement always has a need, target and wish
+        assert_eq!(
+            declared.need.get(),
+            100_000,
+            "a declared size is an authored floor, never clamped"
+        );
+        assert!(
+            matches!(
+                waiting_reason(&declared, pool, None),
+                Waiting::NeedAboveCeiling { .. }
+            ),
+            "a declared floor past the ceiling waits, as an authored requirement"
+        );
     }
 
     // what this catches (the M5, 2026-11-25 22:45Z: five per-mind KV blocks of 262,144 tokens each,
@@ -227,11 +333,32 @@ mod tests {
     #[test]
     fn per_mind_blocks_each_offer_the_whole_sequence() {
         let tokens = t;
-        let demand = |need| Demand { mind: uuid::Uuid::new_v4(), need: tokens(need), target: tokens(need + 4_000), wish: tokens(need), in_flight: false, settled: true, ceiling: 262_144 };
+        let demand = |need| Demand {
+            mind: uuid::Uuid::new_v4(),
+            need: tokens(need),
+            target: tokens(need + 4_000),
+            wish: tokens(need),
+            in_flight: false,
+            settled: true,
+            ceiling: 262_144,
+        };
         let mut demands = vec![demand(20_000), demand(30_000), demand(150_000)];
         let pool = offer_whole_sequences(&mut demands, 262_144);
-        assert_eq!(pool, 3 * 262_144, "the pool holds every mind's whole sequence");
-        assert!(demands.iter().all(|d| d.target.get() == 262_144 && d.wish.get() == 262_144), "each targets the whole sequence");
-        assert_eq!(demands.iter().map(|d| d.need.get()).collect::<Vec<_>>(), vec![20_000, 30_000, 150_000], "needs stay as measured");
+        assert_eq!(
+            pool,
+            3 * 262_144,
+            "the pool holds every mind's whole sequence"
+        );
+        assert!(
+            demands
+                .iter()
+                .all(|d| d.target.get() == 262_144 && d.wish.get() == 262_144),
+            "each targets the whole sequence"
+        );
+        assert_eq!(
+            demands.iter().map(|d| d.need.get()).collect::<Vec<_>>(),
+            vec![20_000, 30_000, 150_000],
+            "needs stay as measured"
+        );
     }
 }

@@ -20,13 +20,13 @@ use std::sync::Arc;
 use airc_core::PeerId;
 use airc_test_fixtures::TwoAircLoopback;
 use async_trait::async_trait;
+use continuum_core::modules::grid::GridTrustAuthPolicy;
 use continuum_core::persona::command_inbound_pump::{
     build_grant_authorizer, PersonaCommandInboundPump,
 };
 use continuum_core::routing::grant_issuance::{issue_grant, IssueGrantParams};
 use continuum_core::routing::presented_grant_store::InMemoryPresentedGrantStore;
 use continuum_core::routing::{route, AircTransport, CommandUri, Transport};
-use continuum_core::modules::grid::{GridTrustAuthPolicy};
 use continuum_core::runtime::command_executor::CommandExecutor;
 use continuum_core::runtime::{
     CommandResult, ModuleConfig, ModuleContext, ModulePriority, ModuleRegistry, ServiceModule,
@@ -94,16 +94,15 @@ async fn owner_signed_grant_lets_grantee_run_a_tier_denied_command() {
         .expect("owner builds its grant authorizer");
     // The pump watches the runtime's membership epoch and exits only when the sender drops; hold it.
     let (_membership_tx, membership_rx) = tokio::sync::watch::channel(0u64);
-    let pump =
-        PersonaCommandInboundPump::spawn(
-            owner_id,
-            Arc::clone(owner),
-            executor,
-            grant_authorizer,
-            membership_rx,
-        )
-            .await
-            .expect("install owner command pump");
+    let pump = PersonaCommandInboundPump::spawn(
+        owner_id,
+        Arc::clone(owner),
+        executor,
+        grant_authorizer,
+        membership_rx,
+    )
+    .await
+    .expect("install owner command pump");
 
     let decision = || {
         route(

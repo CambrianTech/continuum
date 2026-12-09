@@ -11,7 +11,9 @@
 
 use std::process::ExitCode;
 
-use continuum_cli_lifecycle::deploy_hold_file::{acquire, describe, release, renew, Acquired, ByToken, LeaseAsk};
+use continuum_cli_lifecycle::deploy_hold_file::{
+    acquire, describe, release, renew, Acquired, ByToken, LeaseAsk,
+};
 
 fn main() -> ExitCode {
     // The home is resolved here, where a failure is reported as the process exits; no error type
@@ -37,8 +39,14 @@ fn main() -> ExitCode {
 enum HoldCommandError {
     /// A required argument is absent: which one.
     Missing(&'static str),
-    TtlNotSeconds { text: String, cause: std::num::ParseIntError },
-    NotAToken { text: String, cause: uuid::Error },
+    TtlNotSeconds {
+        text: String,
+        cause: std::num::ParseIntError,
+    },
+    NotAToken {
+        text: String,
+        cause: uuid::Error,
+    },
     File(std::io::Error),
     Usage,
 }
@@ -71,11 +79,17 @@ fn run(state: &std::path::Path, args: Vec<String>) -> Result<ExitCode, HoldComma
         let text = arg(at, "a TTL in seconds")?;
         text.parse::<u64>()
             .map(|s| s.saturating_mul(1000))
-            .map_err(|cause| HoldCommandError::TtlNotSeconds { text: text.clone(), cause })
+            .map_err(|cause| HoldCommandError::TtlNotSeconds {
+                text: text.clone(),
+                cause,
+            })
     };
     let token = |at: usize| -> Result<uuid::Uuid, HoldCommandError> {
         let text = arg(at, "the token acquire printed")?;
-        uuid::Uuid::parse_str(text).map_err(|cause| HoldCommandError::NotAToken { text: text.clone(), cause })
+        uuid::Uuid::parse_str(text).map_err(|cause| HoldCommandError::NotAToken {
+            text: text.clone(),
+            cause,
+        })
     };
     let done = |what: &str, outcome: ByToken| match outcome {
         ByToken::Done => {
@@ -87,7 +101,9 @@ fn run(state: &std::path::Path, args: Vec<String>) -> Result<ExitCode, HoldComma
             ExitCode::from(4)
         }
         ByToken::NotYours => {
-            eprintln!("not this acquisition's: the hold is someone else's, or this lease already ended");
+            eprintln!(
+                "not this acquisition's: the hold is someone else's, or this lease already ended"
+            );
             ExitCode::from(3)
         }
     };
@@ -95,7 +111,15 @@ fn run(state: &std::path::Path, args: Vec<String>) -> Result<ExitCode, HoldComma
         Some("acquire") => {
             let who = arg(1, "who is measuring")?;
             let build = arg(2, "the build being measured")?;
-            match acquire(state, &LeaseAsk { who, build, ttl_ms: secs(3)? }, &clock)? {
+            match acquire(
+                state,
+                &LeaseAsk {
+                    who,
+                    build,
+                    ttl_ms: secs(3)?,
+                },
+                &clock,
+            )? {
                 Acquired::Leased { token } => {
                     println!("{token}");
                     Ok(ExitCode::SUCCESS)

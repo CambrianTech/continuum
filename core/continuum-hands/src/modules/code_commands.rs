@@ -41,12 +41,12 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::code::CodeState;
+use crate::code::hands::HandsKey;
 use crate::code::shell_types::{ShellExecuteResponse, ShellExecutionStatus};
 use crate::code::types::{
     DirEntry, ExistsResult, FsEntryKind, GlobResult, ListResult, ReadResult, SearchMatch,
     SearchResult, TreeResult, WriteResult,
 };
-use crate::code::hands::HandsKey;
 use crate::code::{search, tree, EditMode, FileEngine, PathSecurity, ShellSession};
 use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx, DynCommand, ToolVerdict};
 
@@ -73,8 +73,8 @@ mod code_verbs;
 pub use code_verbs::*;
 mod code_shell_kill_result;
 pub use code_shell_kill_result::*;
-mod outcomes;
 mod edit_params;
+mod outcomes;
 pub use edit_params::CodeEditParams;
 
 #[cfg(test)]

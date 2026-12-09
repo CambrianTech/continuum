@@ -29,7 +29,11 @@ fn store_over(rows: Vec<Value>) -> StubDataModule {
                 .map(|key| {
                     let field = key["field"].as_str().unwrap_or_default();
                     let order = a[field].as_str().cmp(&b[field].as_str());
-                    if key["direction"] == "desc" { order.reverse() } else { order }
+                    if key["direction"] == "desc" {
+                        order.reverse()
+                    } else {
+                        order
+                    }
                 })
                 .find(|o| o.is_ne())
                 .unwrap_or(std::cmp::Ordering::Equal)
@@ -37,7 +41,10 @@ fn store_over(rows: Vec<Value>) -> StubDataModule {
         if let Some(limit) = params["limit"].as_u64() {
             hits.truncate(limit as usize);
         }
-        let data: Vec<Value> = hits.into_iter().map(|row| json!({ "id": row["id"], "data": row })).collect();
+        let data: Vec<Value> = hits
+            .into_iter()
+            .map(|row| json!({ "id": row["id"], "data": row }))
+            .collect();
         json!({ "success": true, "data": data })
     })
 }
@@ -55,13 +62,20 @@ fn tied_room(room: Uuid, other: Uuid) -> (Vec<Value>, Vec<Value>) {
         all.push(row);
         all.push(json!({ "id": Uuid::new_v4().to_string(), "roomId": other.to_string(), "timestamp": stamp }));
     }
-    let key = |r: &Value| (r["timestamp"].as_str().map(str::to_owned), r["id"].as_str().map(str::to_owned));
+    let key = |r: &Value| {
+        (
+            r["timestamp"].as_str().map(str::to_owned),
+            r["id"].as_str().map(str::to_owned),
+        )
+    };
     mine.sort_by_key(key);
     (mine, all)
 }
 
 fn ids(rows: &[Value]) -> Vec<String> {
-    rows.iter().map(|r| r["id"].as_str().unwrap_or_default().to_string()).collect()
+    rows.iter()
+        .map(|r| r["id"].as_str().unwrap_or_default().to_string())
+        .collect()
 }
 
 // what this catches: scroll-back that skips, repeats or never ends. Starting from the
@@ -80,13 +94,21 @@ pub(super) async fn scroll_back_pages_walk_the_room_once_from_newest_to_first() 
     let mut before = None;
     loop {
         let page = chat
-            .poll(ChatPollParams { room_id: Some(room), before_message_id: before, limit: Some(limit), ..Default::default() })
+            .poll(ChatPollParams {
+                room_id: Some(room),
+                before_message_id: before,
+                limit: Some(limit),
+                ..Default::default()
+            })
             .await
             .expect("a page of a room that exists");
         if let Some(oldest) = held.first() {
             let anchor = (oldest["timestamp"].as_str(), oldest["id"].as_str());
             for row in &page.messages {
-                assert!((row["timestamp"].as_str(), row["id"].as_str()) < anchor, "page row not older than its anchor");
+                assert!(
+                    (row["timestamp"].as_str(), row["id"].as_str()) < anchor,
+                    "page row not older than its anchor"
+                );
             }
         }
         let mut next = page.messages.clone();
@@ -95,9 +117,16 @@ pub(super) async fn scroll_back_pages_walk_the_room_once_from_newest_to_first() 
         if page.count < limit {
             break;
         }
-        before = held.first().and_then(|r| r["id"].as_str()).map(|id| Uuid::parse_str(id).expect("stored ids are uuids"));
+        before = held
+            .first()
+            .and_then(|r| r["id"].as_str())
+            .map(|id| Uuid::parse_str(id).expect("stored ids are uuids"));
     }
-    assert_eq!(ids(&held), ids(&expected), "every row of the room once, in order, and no other room's");
+    assert_eq!(
+        ids(&held),
+        ids(&expected),
+        "every row of the room once, in order, and no other room's"
+    );
 }
 
 // what this catches: the live catch-up (`afterMessageId`) has the same tie edge as
@@ -111,9 +140,17 @@ pub(super) async fn catch_up_pages_walk_the_room_once_from_first_to_newest() {
 
     let mut held = vec![expected[0].clone()];
     loop {
-        let after = held.last().and_then(|r| r["id"].as_str()).map(|id| Uuid::parse_str(id).expect("stored ids are uuids"));
+        let after = held
+            .last()
+            .and_then(|r| r["id"].as_str())
+            .map(|id| Uuid::parse_str(id).expect("stored ids are uuids"));
         let page = chat
-            .poll(ChatPollParams { room_id: Some(room), after_message_id: after, limit: Some(4), ..Default::default() })
+            .poll(ChatPollParams {
+                room_id: Some(room),
+                after_message_id: after,
+                limit: Some(4),
+                ..Default::default()
+            })
             .await
             .expect("a page after a row that exists");
         if page.count == 0 {

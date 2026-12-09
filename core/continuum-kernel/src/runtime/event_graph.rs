@@ -52,13 +52,17 @@ pub fn orphans(modules: &[ModuleEdges], external_sinks: &[ArtifactSelector]) -> 
     let mut out = GraphOrphans::default();
     for m in modules {
         for want in &m.consumes {
-            let fed = modules.iter().any(|p| p.emits.iter().any(|e| overlaps(e, want)));
+            let fed = modules
+                .iter()
+                .any(|p| p.emits.iter().any(|e| overlaps(e, want)));
             if !fed {
                 out.unfed.push((m.module, want.clone()));
             }
         }
         for made in &m.emits {
-            let read = modules.iter().any(|c| c.consumes.iter().any(|w| overlaps(w, made)))
+            let read = modules
+                .iter()
+                .any(|c| c.consumes.iter().any(|w| overlaps(w, made)))
                 || external_sinks.iter().any(|s| overlaps(s, made));
             if !read {
                 out.unread.push((m.module, made.clone()));
@@ -99,14 +103,42 @@ mod tests {
     #[test]
     fn one_sided_wires_are_named_and_closed_ones_are_not() {
         let modules = vec![
-            ModuleEdges { module: "knee", emits: vec![exact("serving/knee")], consumes: vec![] },
-            ModuleEdges { module: "planner", emits: vec![exact("serving/plan")], consumes: vec![prefix("serving/kn")] },
-            ModuleEdges { module: "teacher", emits: vec![], consumes: vec![exact("genome/curriculum")] },
-            ModuleEdges { module: "view", emits: vec![exact("positron/serving")], consumes: vec![] },
-            ModuleEdges { module: "loop", emits: vec![exact("loop/tick")], consumes: vec![exact("loop/tick")] },
+            ModuleEdges {
+                module: "knee",
+                emits: vec![exact("serving/knee")],
+                consumes: vec![],
+            },
+            ModuleEdges {
+                module: "planner",
+                emits: vec![exact("serving/plan")],
+                consumes: vec![prefix("serving/kn")],
+            },
+            ModuleEdges {
+                module: "teacher",
+                emits: vec![],
+                consumes: vec![exact("genome/curriculum")],
+            },
+            ModuleEdges {
+                module: "view",
+                emits: vec![exact("positron/serving")],
+                consumes: vec![],
+            },
+            ModuleEdges {
+                module: "loop",
+                emits: vec![exact("loop/tick")],
+                consumes: vec![exact("loop/tick")],
+            },
         ];
         let got = orphans(&modules, &[prefix("positron/")]);
-        assert_eq!(got.unfed, vec![("teacher", exact("genome/curriculum"))], "a consumer nobody feeds");
-        assert_eq!(got.unread, vec![("planner", exact("serving/plan"))], "a production nobody reads");
+        assert_eq!(
+            got.unfed,
+            vec![("teacher", exact("genome/curriculum"))],
+            "a consumer nobody feeds"
+        );
+        assert_eq!(
+            got.unread,
+            vec![("planner", exact("serving/plan"))],
+            "a production nobody reads"
+        );
     }
 }

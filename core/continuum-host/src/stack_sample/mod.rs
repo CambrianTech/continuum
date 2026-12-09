@@ -36,7 +36,11 @@ mod tests {
         let out = Path::new("/tmp/engine-stall.txt");
         if let Some(s) = sampler(4242, 2, out) {
             assert!(s.args.iter().any(|a| a == "4242"), "{s:?}");
-            assert_eq!(s.writes_out, s.args.iter().any(|a| a == &out.to_string_lossy()), "{s:?}");
+            assert_eq!(
+                s.writes_out,
+                s.args.iter().any(|a| a == &out.to_string_lossy()),
+                "{s:?}"
+            );
         }
     }
 }

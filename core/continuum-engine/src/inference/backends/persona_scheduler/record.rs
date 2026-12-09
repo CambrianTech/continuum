@@ -121,12 +121,27 @@ pub(super) struct Record {
 impl Record {
     pub(super) fn new(incarnation: u64, published: watch::Sender<EngineSnapshot>) -> Self {
         let now = Instant::now();
-        Self { incarnation, steps: 0, window_start: now, busy: Duration::ZERO, last_end: now, longest_idle: Duration::ZERO, published }
+        Self {
+            incarnation,
+            steps: 0,
+            window_start: now,
+            busy: Duration::ZERO,
+            last_end: now,
+            longest_idle: Duration::ZERO,
+            published,
+        }
     }
 
     /// The snapshot before any window closes.
     pub(super) fn empty(incarnation: u64) -> EngineSnapshot {
-        EngineSnapshot { incarnation, frame: 0, observed_at_ms: 0, gpu_busy_permille: 0, longest_idle_ms: 0, minds: Vec::new() }
+        EngineSnapshot {
+            incarnation,
+            frame: 0,
+            observed_at_ms: 0,
+            gpu_busy_permille: 0,
+            longest_idle_ms: 0,
+            minds: Vec::new(),
+        }
     }
 
     fn close_window(&mut self, now: Instant) {
@@ -163,7 +178,9 @@ impl Stage for Record {
             Fact::Busy { started, ended } => {
                 self.steps += 1;
                 let started = started.max(self.last_end); // steps arrive in order; overlap counts once
-                self.longest_idle = self.longest_idle.max(started.saturating_duration_since(self.last_end));
+                self.longest_idle = self
+                    .longest_idle
+                    .max(started.saturating_duration_since(self.last_end));
                 self.busy += ended.saturating_duration_since(started);
                 self.last_end = self.last_end.max(ended);
             }
@@ -176,7 +193,10 @@ impl Stage for Record {
             }
             Fact::Barrier(written) => {
                 if written.send(()).is_err() {
-                    continuum_base::probe!(class = "persona.engine.barrier_unheard", "a stop stopped waiting for its records to be written");
+                    continuum_base::probe!(
+                        class = "persona.engine.barrier_unheard",
+                        "a stop stopped waiting for its records to be written"
+                    );
                 }
             }
         }

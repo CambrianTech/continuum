@@ -22,9 +22,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use continuum_host::local_stream::{self, ClientStream, Listener, ServerStream};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
-use continuum_host::local_stream::{self, ClientStream, Listener, ServerStream};
 use tokio::sync::broadcast;
 
 use super::engine_residency::EngineIncarnation;
@@ -51,7 +51,12 @@ impl Default for Config {
         let line_bytes = 4096;
         // derived-or-floor: a FLOOR on simultaneous readers of one engine's log: the core, plus room for an operator's look.
         let subscribers = 4;
-        Self { queue, line_bytes, heartbeat: Duration::from_secs(1), subscribers }
+        Self {
+            queue,
+            line_bytes,
+            heartbeat: Duration::from_secs(1),
+            subscribers,
+        }
     }
 }
 
@@ -76,7 +81,11 @@ pub struct Heartbeat {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Frame {
-    Line { seq: u64, text: String, truncated: bool },
+    Line {
+        seq: u64,
+        text: String,
+        truncated: bool,
+    },
     Heartbeat(Heartbeat),
 }
 
@@ -115,7 +124,8 @@ impl State {
     }
 
     fn heartbeat(&self) -> Heartbeat {
-        let expires = u64::try_from(self.config.heartbeat.as_millis().saturating_mul(3)).unwrap_or(u64::MAX); // unwrap_or: an expiry past u64 ms never expires early
+        let expires =
+            u64::try_from(self.config.heartbeat.as_millis().saturating_mul(3)).unwrap_or(u64::MAX); // unwrap_or: an expiry past u64 ms never expires early
         Heartbeat {
             seq_last: self.seq.load(Ordering::Relaxed),
             dropped_slow: self.dropped_slow.load(Ordering::Relaxed),
@@ -124,7 +134,9 @@ impl State {
             relay_started_ms: self.relay_started_ms,
             incarnation: self.incarnation,
             subscribers_refused: self.subscribers_refused.load(Ordering::Relaxed),
-            expires_at_ms: continuum_base::time::EpochMs::now().millis().saturating_add(expires),
+            expires_at_ms: continuum_base::time::EpochMs::now()
+                .millis()
+                .saturating_add(expires),
         }
     }
 }
@@ -147,9 +159,16 @@ struct Publish(Arc<State>);
 impl super::child_log::LineWatch for Publish {
     fn observe(&mut self, line: &str) {
         let seq = self.0.seq.fetch_add(1, Ordering::Relaxed) + 1;
-        self.0.last_line_ms.store(continuum_base::time::EpochMs::now().millis(), Ordering::Relaxed);
+        self.0.last_line_ms.store(
+            continuum_base::time::EpochMs::now().millis(),
+            Ordering::Relaxed,
+        );
         let (text, truncated) = cut(line, self.0.config.line_bytes);
-        let frame = Frame::Line { seq, text, truncated };
+        let frame = Frame::Line {
+            seq,
+            text,
+            truncated,
+        };
         let mut startup = self.0.startup.lock();
         if let Some(held) = startup.as_mut() {
             if held.len() >= self.0.config.queue.max(1) {
@@ -174,7 +193,13 @@ pub struct RelayEnd {
 
 /// Run a relay for `incarnation`: drain `stderr` into the archive at `log` and serve frames on
 /// `socket`. Returns when `stderr` ends, that is when every writer has closed it.
-pub async fn run<R>(stderr: R, incarnation: EngineIncarnation, log: &Path, socket: &Path, config: Config) -> io::Result<RelayEnd>
+pub async fn run<R>(
+    stderr: R,
+    incarnation: EngineIncarnation,
+    log: &Path,
+    socket: &Path,
+    config: Config,
+) -> io::Result<RelayEnd>
 where
     R: AsyncRead + Unpin,
 {
@@ -182,18 +207,30 @@ where
     let state = Arc::new(State::new(config, incarnation));
     let (shutdown, ended) = tokio::sync::watch::channel(false);
     let serving = tokio::spawn(serve(listener, Arc::clone(&state), ended));
-    let drained = super::child_log::pump(stderr, log, Box::new(Publish(Arc::clone(&state))), Arc::new(AtomicU64::new(0))).await;
+    let drained = super::child_log::pump(
+        stderr,
+        log,
+        Box::new(Publish(Arc::clone(&state))),
+        Arc::new(AtomicU64::new(0)),
+    )
+    .await;
     // Every writer has closed: every subscriber is ended (its connection closes, so its reader
     // sees the end) before the endpoint goes.
     let _ = shutdown.send(true);
     let _ = serving.await; // a serving task that panicked has nothing left to end
     owned.remove();
-    drained.map(|()| RelayEnd { lines: state.seq.load(Ordering::Relaxed) })
+    drained.map(|()| RelayEnd {
+        lines: state.seq.load(Ordering::Relaxed),
+    })
 }
 
 /// Accept connections up to the bound, each one an owned task, until shutdown; then end every
 /// one, blocked writes included, and wait for them.
-async fn serve(mut listener: Listener, state: Arc<State>, mut shutdown: tokio::sync::watch::Receiver<bool>) {
+async fn serve(
+    mut listener: Listener,
+    state: Arc<State>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
     let mut subscribers = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
@@ -214,7 +251,10 @@ async fn serve(mut listener: Listener, state: Arc<State>, mut shutdown: tokio::s
     while subscribers.join_next().await.is_some() {}
 }
 
-async fn write_frame<W: tokio::io::AsyncWrite + Unpin>(stream: &mut W, frame: &Frame) -> io::Result<()> {
+async fn write_frame<W: tokio::io::AsyncWrite + Unpin>(
+    stream: &mut W,
+    frame: &Frame,
+) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(frame).map_err(io::Error::other)?; // wire protocol: one JSON frame per line on the relay's local socket
     bytes.push(b'\n');
     stream.write_all(&bytes).await
@@ -231,7 +271,10 @@ async fn subscriber(stream: ServerStream, state: Arc<State>) {
         let mut startup = state.startup.lock();
         (state.lines.subscribe(), startup.take())
     };
-    if write_frame(&mut writer, &Frame::Heartbeat(state.heartbeat())).await.is_err() {
+    if write_frame(&mut writer, &Frame::Heartbeat(state.heartbeat()))
+        .await
+        .is_err()
+    {
         return;
     }
     for frame in held.into_iter().flatten() {
@@ -275,13 +318,17 @@ pub struct Subscription {
 
 impl Subscription {
     pub async fn connect(socket: &Path) -> io::Result<Self> {
-        Ok(Self { frames: BufReader::new(local_stream::connect(socket).await?).lines() })
+        Ok(Self {
+            frames: BufReader::new(local_stream::connect(socket).await?).lines(),
+        })
     }
 
     /// The next frame, or `None` when the relay has ended.
     pub async fn next(&mut self) -> io::Result<Option<Frame>> {
         match self.frames.next_line().await? {
-            Some(line) => serde_json::from_str(&line).map(Some).map_err(io::Error::other), // wire protocol: one JSON frame per line on the relay's local socket
+            Some(line) => serde_json::from_str(&line)
+                .map(Some)
+                .map_err(io::Error::other), // wire protocol: one JSON frame per line on the relay's local socket
             None => Ok(None),
         }
     }

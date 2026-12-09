@@ -23,7 +23,6 @@ use async_trait::async_trait;
 
 // ─── Vector Math ───────────────────────────────────────────────────────────────
 
-
 // ─── Deterministic Embedding Provider (for testing) ───────────────────────────
 
 /// Test embedding provider that produces deterministic, word-overlap-sensitive vectors.

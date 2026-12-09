@@ -46,7 +46,9 @@ fn size(path: &Path) -> Option<u64> {
 
 impl CapturesPool {
     pub fn new(class: &ClassWriter) -> Self {
-        Self { class: class.clone() }
+        Self {
+            class: class.clone(),
+        }
     }
 
     /// Every generation of every owner, live ones included, as (index, frames, its owner's newest).
@@ -60,9 +62,19 @@ impl CapturesPool {
                 let newest = gens.last().copied();
                 gens.into_iter()
                     .filter_map(move |generation| {
-                        let index = scoped.path(Path::new(&format!("{generation:016}.index"))).ok()?;
-                        let frames = scoped.path(Path::new(&format!("{generation:016}.frames"))).ok()?;
-                        Some((index, frames, Some(generation) == newest, scoped.clone(), generation))
+                        let index = scoped
+                            .path(Path::new(&format!("{generation:016}.index")))
+                            .ok()?;
+                        let frames = scoped
+                            .path(Path::new(&format!("{generation:016}.frames")))
+                            .ok()?;
+                        Some((
+                            index,
+                            frames,
+                            Some(generation) == newest,
+                            scoped.clone(),
+                            generation,
+                        ))
                     })
                     .collect::<Vec<_>>()
             })
@@ -79,10 +91,23 @@ impl CapturesPool {
                 let modified = std::fs::metadata(&frames).and_then(|m| m.modified()).ok()?;
                 let (index_bytes, frames_bytes) = (size(&index)?, size(&frames)?);
                 // an emptied newest holds nothing to free
-                (index_bytes + frames_bytes > 0).then_some(Closed { index_bytes, frames_bytes, index, frames, modified, newest, scoped, generation })
+                (index_bytes + frames_bytes > 0).then_some(Closed {
+                    index_bytes,
+                    frames_bytes,
+                    index,
+                    frames,
+                    modified,
+                    newest,
+                    scoped,
+                    generation,
+                })
             })
             .collect();
-        closed.sort_by(|a, b| a.modified.cmp(&b.modified).then_with(|| a.frames.cmp(&b.frames))); // equal times: the lower generation first
+        closed.sort_by(|a, b| {
+            a.modified
+                .cmp(&b.modified)
+                .then_with(|| a.frames.cmp(&b.frames))
+        }); // equal times: the lower generation first
         closed
     }
 }
@@ -102,7 +127,11 @@ impl ResourcePool for CapturesPool {
     }
 
     fn usage_bytes(&self) -> u64 {
-        self.generations().iter().flat_map(|(index, frames, ..)| [size(index), size(frames)]).flatten().sum()
+        self.generations()
+            .iter()
+            .flat_map(|(index, frames, ..)| [size(index), size(frames)])
+            .flatten()
+            .sum()
     }
 
     fn evict_at_least(&self, want_bytes: u64) -> u64 {
@@ -138,7 +167,14 @@ impl CapturesPool {
             }
             // the index first: a removal cut short leaves frames no reader lists. The owner's newest is
             // emptied in place instead, so its number is never reused.
-            let let_go = |path: &Path, suffix: &str| if gen.newest { gen.scoped.replace(Path::new(&format!("{:016}.{suffix}", gen.generation)), b"") } else { std::fs::remove_file(path) };
+            let let_go = |path: &Path, suffix: &str| {
+                if gen.newest {
+                    gen.scoped
+                        .replace(Path::new(&format!("{:016}.{suffix}", gen.generation)), b"")
+                } else {
+                    std::fs::remove_file(path)
+                }
+            };
             if let_go(&gen.index, "index").is_err() {
                 continue;
             }
@@ -146,8 +182,10 @@ impl CapturesPool {
             match let_go(&gen.frames, "frames") {
                 Ok(()) => freed = freed.saturating_add(gen.frames_bytes),
                 // its index is gone, so no reader lists these frames, but their bytes are still held
-                Err(error) => continuum_base::probe!(class = "capture.generation.frames_kept", frames = %gen.frames.display(), error = %error,
-                    "a capture generation's index was removed but its frames file was not: unlisted bytes remain"),
+                Err(error) => {
+                    continuum_base::probe!(class = "capture.generation.frames_kept", frames = %gen.frames.display(), error = %error,
+                    "a capture generation's index was removed but its frames file was not: unlisted bytes remain")
+                }
             }
             continuum_base::probe!(class = "capture.generation.evicted", frames = %gen.frames.display(), bytes = gen.index_bytes + gen.frames_bytes,
                 "a closed capture generation was removed under disk pressure, oldest first");
@@ -173,22 +211,35 @@ mod tests {
         let owner = uuid::Uuid::new_v4();
         for _ in 0..2 {
             let mut closed = CaptureLog::open(class.owned_by(owner)).expect("test: open");
-            closed.append(FrameKind::Submitted, &("r",), &[&[7u8; 1024]], 1).expect("test: append");
+            closed
+                .append(FrameKind::Submitted, &("r",), &[&[7u8; 1024]], 1)
+                .expect("test: append");
         } // generations 0 and 1, both closed
         let mut live = CaptureLog::open(class.owned_by(owner)).expect("test: live");
-        live.append(FrameKind::Submitted, &("r",), &[&[7u8; 1024]], 2).expect("test: append");
+        live.append(FrameKind::Submitted, &("r",), &[&[7u8; 1024]], 2)
+            .expect("test: append");
 
-        let pool = CapturesPool::new(&TrackedDir::new("captures-pool-test", dir.path().to_path_buf()).writer());
+        let pool = CapturesPool::new(
+            &TrackedDir::new("captures-pool-test", dir.path().to_path_buf()).writer(),
+        );
         let before = pool.usage_bytes();
         let freed = pool.evict_at_least(1);
         assert!(freed > 0, "asked for bytes, it frees a closed generation");
         let left = capture_log::generations(&class.owned_by(owner)).expect("test: generations");
         assert_eq!(left, vec![1, 2], "the oldest closed generation went first");
-        assert_eq!(pool.usage_bytes(), before - freed, "it frees exactly what it reports");
+        assert_eq!(
+            pool.usage_bytes(),
+            before - freed,
+            "it frees exactly what it reports"
+        );
 
         pool.evict_at_least(u64::MAX);
         let left = capture_log::generations(&class.owned_by(owner)).expect("test: generations");
-        assert_eq!(left, vec![2], "however much is asked, the live generation stays");
+        assert_eq!(
+            left,
+            vec![2],
+            "however much is asked, the live generation stays"
+        );
         drop(live);
     }
 
@@ -198,15 +249,27 @@ mod tests {
     #[test]
     fn a_pool_reclaims_history_another_pools_roll_closed() {
         let dir = tempfile::tempdir().expect("test: dir");
-        let class = TrackedDir::new("captures-pool-concurrent-test", dir.path().to_path_buf()).writer();
+        let class =
+            TrackedDir::new("captures-pool-concurrent-test", dir.path().to_path_buf()).writer();
         let owner = uuid::Uuid::new_v4();
         let logs = crate::capture_log::OpenLogs::shared();
-        let record = crate::capture_log::CaptureRecord { owner, kind: FrameKind::Submitted, header: vec![0x90], runs: vec![std::sync::Arc::from(&[7u8; 1024][..])], captured_at_ms: 1 };
+        let record = crate::capture_log::CaptureRecord {
+            owner,
+            kind: FrameKind::Submitted,
+            header: vec![0x90],
+            runs: vec![std::sync::Arc::from(&[7u8; 1024][..])],
+            captured_at_ms: 1,
+        };
         logs.append(&class, &record).expect("test: a record");
 
-        let pool = CapturesPool::new(&TrackedDir::new("captures-pool-concurrent-test", dir.path().to_path_buf()).writer());
+        let pool = CapturesPool::new(
+            &TrackedDir::new("captures-pool-concurrent-test", dir.path().to_path_buf()).writer(),
+        );
         ANOTHER_ROLL_FIRST.with(|first| first.set(true)); // its first look finds the log open; the other roll lands next
-        assert!(pool.evict_at_least(u64::MAX) > 1024, "this root's history, closed by the other roll, is still reclaimed");
+        assert!(
+            pool.evict_at_least(u64::MAX) > 1024,
+            "this root's history, closed by the other roll, is still reclaimed"
+        );
     }
 
     // what this catches (Codex on #6236): a playback that has already read an owner's calls and,
@@ -218,17 +281,50 @@ mod tests {
         let dir = tempfile::tempdir().expect("test: dir");
         let persona = uuid::Uuid::new_v4();
         let sink = FramePromptCaptureSink::at(dir.path(), persona);
-        let call = PromptCall { request_id: "r".into(), persona_id: persona, room_id: uuid::Uuid::new_v4(), cycle_id: Some(1), context_window: Some(8192), cause: "synthetic", cause_root: None, replay_of: None, thread: None };
+        let call = PromptCall {
+            request_id: "r".into(),
+            persona_id: persona,
+            room_id: uuid::Uuid::new_v4(),
+            cycle_id: Some(1),
+            context_window: Some(8192),
+            cause: "synthetic",
+            cause_root: None,
+            replay_of: None,
+            thread: None,
+        };
         let request = continuum_engine::ai::types::TextGenerationRequest::default();
         let token = sink.submitted(&call, &request).expect("test: submitted");
-        sink.terminal(token, crate::call_frames::CallStatus::Completed, None, None, 1);
+        sink.terminal(
+            token,
+            crate::call_frames::CallStatus::Completed,
+            None,
+            None,
+            1,
+        );
 
         let playback = crate::call_playback::Playback::at(dir.path(), persona);
         let ten = std::num::NonZeroUsize::new(10).expect("ten");
-        assert_eq!(playback.page(None, false, ten).expect("test: page").entries.len(), 1, "warmed: it has read the call");
-        assert!(CapturesPool::new(&crate::capture::fixture_class(dir.path())).evict_at_least(u64::MAX) > 0, "pressure took it");
-        let after = playback.page(None, false, ten).expect("test: the next page reads");
-        assert!(after.entries.is_empty() && after.issues.is_empty(), "the next page lists nothing gone: {after:?}");
+        assert_eq!(
+            playback
+                .page(None, false, ten)
+                .expect("test: page")
+                .entries
+                .len(),
+            1,
+            "warmed: it has read the call"
+        );
+        assert!(
+            CapturesPool::new(&crate::capture::fixture_class(dir.path())).evict_at_least(u64::MAX)
+                > 0,
+            "pressure took it"
+        );
+        let after = playback
+            .page(None, false, ten)
+            .expect("test: the next page reads");
+        assert!(
+            after.entries.is_empty() && after.issues.is_empty(),
+            "the next page lists nothing gone: {after:?}"
+        );
     }
 
     // what this catches (Codex on #6236): a long-running node that can never reclaim its own capture
@@ -240,14 +336,35 @@ mod tests {
         let class = TrackedDir::new("captures-pool-roll-test", dir.path().to_path_buf()).writer();
         let owner = uuid::Uuid::new_v4();
         let logs = crate::capture_log::OpenLogs::shared();
-        let record = || crate::capture_log::CaptureRecord { owner, kind: FrameKind::Submitted, header: vec![0x90], runs: vec![std::sync::Arc::from(&[7u8; 1024][..])], captured_at_ms: 1 };
-        logs.append(&class, &record()).expect("test: the running writer's first record");
+        let record = || crate::capture_log::CaptureRecord {
+            owner,
+            kind: FrameKind::Submitted,
+            header: vec![0x90],
+            runs: vec![std::sync::Arc::from(&[7u8; 1024][..])],
+            captured_at_ms: 1,
+        };
+        logs.append(&class, &record())
+            .expect("test: the running writer's first record");
 
-        let pool = CapturesPool::new(&TrackedDir::new("captures-pool-roll-test", dir.path().to_path_buf()).writer());
-        assert!(pool.evict_at_least(u64::MAX) > 1024, "the writer's own open generation rolled and was reclaimed");
-        assert_eq!(capture_log::generations(&class.owned_by(owner)).expect("test: generations"), vec![0], "its bytes are gone; its number stays, emptied, so it is never reused");
+        let pool = CapturesPool::new(
+            &TrackedDir::new("captures-pool-roll-test", dir.path().to_path_buf()).writer(),
+        );
+        assert!(
+            pool.evict_at_least(u64::MAX) > 1024,
+            "the writer's own open generation rolled and was reclaimed"
+        );
+        assert_eq!(
+            capture_log::generations(&class.owned_by(owner)).expect("test: generations"),
+            vec![0],
+            "its bytes are gone; its number stays, emptied, so it is never reused"
+        );
 
-        logs.append(&class, &record()).expect("test: the writer records again after the roll");
-        assert_eq!(capture_log::generations(&class.owned_by(owner)).expect("test: generations"), vec![0, 1], "into its next generation, the emptied one keeping its number");
+        logs.append(&class, &record())
+            .expect("test: the writer records again after the roll");
+        assert_eq!(
+            capture_log::generations(&class.owned_by(owner)).expect("test: generations"),
+            vec![0, 1],
+            "into its next generation, the emptied one keeping its number"
+        );
     }
 }

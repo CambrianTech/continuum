@@ -27,7 +27,10 @@ impl Drop for Alarm {
     fn drop(&mut self) {
         // A clock that has ended holds no alarms to cancel.
         if self.commands.send(Command::Cancel(self.id)).is_err() {
-            continuum_base::probe!(class = "sage.clock.ended", "an alarm was dropped after the node's clock ended");
+            continuum_base::probe!(
+                class = "sage.clock.ended",
+                "an alarm was dropped after the node's clock ended"
+            );
         }
     }
 }
@@ -47,10 +50,19 @@ static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 pub fn at(at: Instant, wake: impl FnOnce() + Send + 'static) -> Alarm {
     let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     CLOCK.with_borrow_mut(|clock| {
-        let mut command = Command::At { at, id, wake: Box::new(wake) };
+        let mut command = Command::At {
+            at,
+            id,
+            wake: Box::new(wake),
+        };
         if let Some(commands) = clock.as_ref() {
             match commands.send(command) {
-                Ok(()) => return Alarm { id, commands: commands.clone() },
+                Ok(()) => {
+                    return Alarm {
+                        id,
+                        commands: commands.clone(),
+                    }
+                }
                 // This thread's last runtime ended, and its clock with it: start one on this one.
                 Err(mpsc::error::SendError(returned)) => command = returned,
             }

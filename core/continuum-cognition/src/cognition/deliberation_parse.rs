@@ -61,12 +61,17 @@ pub fn decision_from_response(text: &str, own_name: Option<&str>, present: &[Str
             chars = trimmed.chars().count() as u64,
             "response reflected the turn's own framing — a pass, never posted"
         );
-        return Decision::gate_refused("framing_echo", marker, "the response reflects the turn's own prompt");
+        return Decision::gate_refused(
+            "framing_echo",
+            marker,
+            "the response reflects the turn's own prompt",
+        );
     }
     // A first-person claim of a PRESENT peer's name (card d41b6fc1) — the framing
     // gate keys on HER name; this keys on everyone else's she can see. Same seam,
     // same remedy: a pass with the reason kept, never a post under another citizen.
-    if let Some(peer) = super::framing_echo::claims_a_present_peers_name(trimmed, own_name, present) {
+    if let Some(peer) = super::framing_echo::claims_a_present_peers_name(trimmed, own_name, present)
+    {
         continuum_base::probe!(
             class = "cognition.identity_claim",
             claimed = %peer,
@@ -74,7 +79,11 @@ pub fn decision_from_response(text: &str, own_name: Option<&str>, present: &[Str
             chars = trimmed.chars().count() as u64,
             "response spoke in the first person under a present peer's name — a pass, never posted"
         );
-        return Decision::gate_refused("identity_claim", "present_peers_name", "the response claims a present peer's name");
+        return Decision::gate_refused(
+            "identity_claim",
+            "present_peers_name",
+            "the response claims a present peer's name",
+        );
     }
     // A reply that is not speech at all — a raw tool envelope, or another peer's
     // transcript line worn as her own — is a PASS for the same reason and at the same
@@ -97,7 +106,11 @@ pub fn decision_from_response(text: &str, own_name: Option<&str>, present: &[Str
             chars = trimmed.chars().count() as u64,
             "response was not first-person prose addressed to the room — a pass, never posted"
         );
-        return Decision::gate_refused("not_speech", marker, "the response is a tool envelope or another peer's voice");
+        return Decision::gate_refused(
+            "not_speech",
+            marker,
+            "the response is a tool envelope or another peer's voice",
+        );
     }
     if trimmed.is_empty()
         || looks_like_silence_token(trimmed)
@@ -399,11 +412,29 @@ mod tests {
     // sentence that mentions the verb still speaks.
     #[test]
     fn the_yield_verb_written_as_a_call_yields_at_the_live_seam() {
-        for written in ["yield_turn({})", "yield_turn()", "  yield_turn( {} )\n", "pass_turn({})"] {
-            assert_eq!(decision_from_response(written, Some("Benchy"), &[]), Decision::pass(), "{written:?} must yield");
+        for written in [
+            "yield_turn({})",
+            "yield_turn()",
+            "  yield_turn( {} )\n",
+            "pass_turn({})",
+        ] {
+            assert_eq!(
+                decision_from_response(written, Some("Benchy"), &[]),
+                Decision::pass(),
+                "{written:?} must yield"
+            );
         }
-        for speech in ["I'd call yield_turn({}) here, but there is a review to answer.", "yield_turn({}) is how a citizen stays quiet."] {
-            assert!(matches!(decision_from_response(speech, Some("Benchy"), &[]), Decision::Speak { .. }), "{speech:?} must speak");
+        for speech in [
+            "I'd call yield_turn({}) here, but there is a review to answer.",
+            "yield_turn({}) is how a citizen stays quiet.",
+        ] {
+            assert!(
+                matches!(
+                    decision_from_response(speech, Some("Benchy"), &[]),
+                    Decision::Speak { .. }
+                ),
+                "{speech:?} must speak"
+            );
         }
     }
 
@@ -436,22 +467,35 @@ mod tests {
     // live seam (never a Speak), while a peer-agreeing "You are right" still speaks.
     #[test]
     fn a_reflected_wake_prompt_is_a_reasoned_pass_at_the_live_seam() {
-        let d = decision_from_response("[wake] You are Paige, awake on the continuum grid.", Some("Paige"), &[]);
-        assert_eq!(d.gate_refusal(), Some(("framing_echo", "wake_tag")), "typed: {d:?}");
+        let d = decision_from_response(
+            "[wake] You are Paige, awake on the continuum grid.",
+            Some("Paige"),
+            &[],
+        );
+        assert_eq!(
+            d.gate_refusal(),
+            Some(("framing_echo", "wake_tag")),
+            "typed: {d:?}"
+        );
         // and her OWN pass is never a gate refusal
-        assert_eq!(decision_from_response("PASS: blocked — no env", Some("Paige"), &[]).gate_refusal(), None);
+        assert_eq!(
+            decision_from_response("PASS: blocked — no env", Some("Paige"), &[]).gate_refusal(),
+            None
+        );
         // card d41b6fc1: a present peer's name claimed in the first person is refused at
         // THIS seam with its own gate name; the same words with nobody present pass through.
         let present = vec!["Lorcan".to_string()];
         assert_eq!(
-            decision_from_response("I'm Lorcan, taking sympy-22456.", Some("Paige"), &present).gate_refusal(),
+            decision_from_response("I'm Lorcan, taking sympy-22456.", Some("Paige"), &present)
+                .gate_refusal(),
             Some(("identity_claim", "present_peers_name"))
         );
         assert!(matches!(
             decision_from_response("I'm Lorcan, taking sympy-22456.", Some("Paige"), &[]),
             Decision::Speak { .. }
         ));
-        match decision_from_response("You are right, Kimi — the lane is up.", Some("Paige"), &[]) {
+        match decision_from_response("You are right, Kimi — the lane is up.", Some("Paige"), &[])
+        {
             Decision::Speak { text } => assert_eq!(text, "You are right, Kimi — the lane is up."),
             other => panic!("expected speech, got {other:?}"),
         }
@@ -461,7 +505,10 @@ mod tests {
     fn decision_parsing_maps_pass_and_speak() {
         // A bare token / empty generation → anonymous silence, no reason.
         assert_eq!(decision_from_response("PASS", None, &[]), Decision::pass());
-        assert_eq!(decision_from_response("  PASS.  ", None, &[]), Decision::pass());
+        assert_eq!(
+            decision_from_response("  PASS.  ", None, &[]),
+            Decision::pass()
+        );
         assert_eq!(decision_from_response("", None, &[]), Decision::pass());
         // Small models leak trailing prose after PASS — still silence, and now
         // that trailing prose is CAPTURED as the pass reason (a pass is
@@ -588,7 +635,10 @@ mod tests {
             "I've been repeating myself without adding value. Otherwise, PASS",
         ] {
             assert!(
-                matches!(decision_from_response(live, None, &[]), Decision::Pass { .. }),
+                matches!(
+                    decision_from_response(live, None, &[]),
+                    Decision::Pass { .. }
+                ),
                 "must silence: {live:?}"
             );
         }
@@ -625,7 +675,10 @@ mod tests {
             "Otherwise, I will PASS and continue to monitor any new developments that arise.",
         ] {
             assert!(
-                matches!(decision_from_response(still_speaks, None, &[]), Decision::Speak { .. }),
+                matches!(
+                    decision_from_response(still_speaks, None, &[]),
+                    Decision::Speak { .. }
+                ),
                 "must stay speech — reading intent out of a sentence is the verb's job now, \
                  not this parser's: {still_speaks:?}"
             );
@@ -651,7 +704,10 @@ mod tests {
             "Grep for PASS_TOKEN if you want the constant's call sites.",
         ] {
             assert!(
-                matches!(decision_from_response(speak, None, &[]), Decision::Speak { .. }),
+                matches!(
+                    decision_from_response(speak, None, &[]),
+                    Decision::Speak { .. }
+                ),
                 "must stay speech: {speak:?}"
             );
         }
@@ -713,7 +769,10 @@ mod tests {
              silent (PASS) for now.",
         ] {
             assert!(
-                matches!(decision_from_response(drift, None, &[]), Decision::Pass { .. }),
+                matches!(
+                    decision_from_response(drift, None, &[]),
+                    Decision::Pass { .. }
+                ),
                 "must silence: {drift:?}"
             );
         }
@@ -781,8 +840,12 @@ mod tests {
     // is a pass; a refusal that carries a reason is speech.
     #[test]
     fn a_bare_canned_refusal_is_a_pass_and_a_reasoned_one_is_speech() {
-        assert!(is_narrated_pass("I'm sorry, but I can't assist with that request."));
-        assert!(is_narrated_pass("I’m sorry, but I can’t help with this request"));
+        assert!(is_narrated_pass(
+            "I'm sorry, but I can't assist with that request."
+        ));
+        assert!(is_narrated_pass(
+            "I’m sorry, but I can’t help with this request"
+        ));
         assert!(!is_narrated_pass("I can't assist with that request: the card names no repository, and I will not guess one."));
         assert!(!is_narrated_pass("I'm sorry, but I can't assist with that request — the file it names does not exist; here is what does: src/lib.rs"));
     }

@@ -19,7 +19,10 @@
 //! `CONTINUUM_AIRC_HOME`) and targets the substrate's peer UUID via
 //! `--peer` / `CONTINUUM_PEER_ID`. Auto-discovery is pending — see
 //! task #143 follow-ups.
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 use std::env;
 use std::path::PathBuf;

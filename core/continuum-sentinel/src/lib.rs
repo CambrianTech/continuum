@@ -11,7 +11,10 @@
 //! - **Observable**: All output streamed to logs in real-time
 //! - **Event-driven**: Emits sentinel:{handle}:log events for real-time streaming
 //! - **Pipeline Support**: Multi-step pipelines with LLM, conditions, loops
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 #![deny(clippy::await_holding_lock, clippy::significant_drop_in_scrutinee)] // clean on 2026-11-08 (#5858 CI); CI's clippy step enforces it
 
 pub mod checkpoint;
@@ -34,11 +37,11 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+use continuum_kernel::runtime::params::Params;
 use continuum_kernel::runtime::{
     message_bus::MessageBus, CommandResult, LateBound, ModuleConfig, ModuleContext, ModulePriority,
     ModuleRegistry, ServiceModule,
 };
-use continuum_kernel::runtime::params::Params;
 
 mod global_sentinel;
 pub use global_sentinel::*;

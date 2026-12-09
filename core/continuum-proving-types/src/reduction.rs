@@ -167,18 +167,9 @@ pub struct AllocationReduction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Delivery {
-    Completed {
-        elapsed_ms: u64,
-        attempts: u32,
-    },
-    Cancelled {
-        elapsed_ms: u64,
-        failure: Slug,
-    },
-    Failed {
-        elapsed_ms: u64,
-        failure: Slug,
-    },
+    Completed { elapsed_ms: u64, attempts: u32 },
+    Cancelled { elapsed_ms: u64, failure: Slug },
+    Failed { elapsed_ms: u64, failure: Slug },
 }
 
 /// What the act did, as the producer reports it (HOW-A-MIND section 7), never read from text.
@@ -278,7 +269,11 @@ mod tests {
     #[test]
     fn a_reduction_round_trips() {
         let r: ActReduction = serde_json::from_value(reduction_json()).expect("a reduction");
-        assert_eq!(r.reasoning_budget.exact(), None, "ambiguous carries no budget");
+        assert_eq!(
+            r.reasoning_budget.exact(),
+            None,
+            "ambiguous carries no budget"
+        );
         let back = serde_json::to_value(&r).expect("ser");
         assert_eq!(serde_json::from_value::<ActReduction>(back).expect("de"), r);
     }
@@ -311,11 +306,19 @@ mod tests {
                 };
             }
             *at = sentence.clone();
-            assert!(serde_json::from_value::<ActReduction>(v).is_err(), "words parsed at {path:?}");
+            assert!(
+                serde_json::from_value::<ActReduction>(v).is_err(),
+                "words parsed at {path:?}"
+            );
         }
         // An unknown field anywhere is refused, not ignored: the pre-commit check parses the file
         // on disk, so a field serde skipped would pass the check with its words still committed.
-        for nest in [&[][..], &["identity"][..], &["request", "messages", "0"][..], &["response", "value", "timing", "value"][..]] {
+        for nest in [
+            &[][..],
+            &["identity"][..],
+            &["request", "messages", "0"][..],
+            &["response", "value", "timing", "value"][..],
+        ] {
             let mut v = reduction_json();
             let mut at = &mut v;
             for key in nest {
@@ -325,7 +328,10 @@ mod tests {
                 };
             }
             at["note"] = sentence.clone();
-            assert!(serde_json::from_value::<ActReduction>(v).is_err(), "an unknown field carried words at {nest:?}");
+            assert!(
+                serde_json::from_value::<ActReduction>(v).is_err(),
+                "an unknown field carried words at {nest:?}"
+            );
         }
     }
 }

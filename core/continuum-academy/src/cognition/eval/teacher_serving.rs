@@ -19,5 +19,8 @@ pub struct TeacherBatchRequest {
 /// The serving owner's exclusive teacher window: only a corpus comes back.
 #[async_trait::async_trait]
 pub trait TeacherServing: Send + Sync {
-    async fn run_teacher_batch(&self, request: TeacherBatchRequest) -> Result<RemediationCorpus, CommandError>;
+    async fn run_teacher_batch(
+        &self,
+        request: TeacherBatchRequest,
+    ) -> Result<RemediationCorpus, CommandError>;
 }

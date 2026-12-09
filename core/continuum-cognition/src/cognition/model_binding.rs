@@ -38,7 +38,9 @@ impl ModelBinding {
     /// key the request carries. A spawn binding starts with `model: None`, and the receipt
     /// said "no decode rate" for a lane with a fresh curve (card b406e901).
     pub fn requested_model(&self) -> &str {
-        self.model.as_deref().unwrap_or_else(|| self.adapter.default_model()) // unwrap_or_else: an omitted model selects the adapter default, the same one request construction sends
+        self.model
+            .as_deref()
+            .unwrap_or_else(|| self.adapter.default_model()) // unwrap_or_else: an omitted model selects the adapter default, the same one request construction sends
     }
 
     /// The trained context of the model this binding is served by, as its model row reports it

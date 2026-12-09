@@ -69,7 +69,11 @@ pub struct PersonaWakeReport {
 fn resting_view() -> Vec<RestingSeatView> {
     crate::persona::resting_seat::resting()
         .into_iter()
-        .map(|s| RestingSeatView { agent_name: s.agent_name, reason: s.reason, since_ms: s.since_ms })
+        .map(|s| RestingSeatView {
+            agent_name: s.agent_name,
+            reason: s.reason,
+            since_ms: s.since_ms,
+        })
         .collect()
 }
 
@@ -77,9 +81,15 @@ fn dormant_view() -> Vec<RestingSeatView> {
     crate::persona::dormancy::dormant()
         .into_iter()
         .filter_map(|r| match r.state {
-            Wakefulness::Dormant { since_ms, reason, by } => {
-                Some(RestingSeatView { agent_name: r.agent_name, reason: format!("{reason} (by {by})"), since_ms })
-            }
+            Wakefulness::Dormant {
+                since_ms,
+                reason,
+                by,
+            } => Some(RestingSeatView {
+                agent_name: r.agent_name,
+                reason: format!("{reason} (by {by})"),
+                since_ms,
+            }),
             Wakefulness::Awake { .. } => None,
         })
         .collect()

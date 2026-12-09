@@ -8,8 +8,8 @@ use crate::ai::types::{
     EmbeddingRequest, EmbeddingResponse, HealthStatus, ModelInfo, TextGenerationRequest,
     TextGenerationResponse,
 };
-use crate::inference::airc_remote::AircRemoteInferenceAdapter;
 use crate::cognition::home::PersonaHome;
+use crate::inference::airc_remote::AircRemoteInferenceAdapter;
 use crate::persona::inference_profile::PersonaInferenceProfile;
 use crate::persona::model_override::PersonaModelOverride;
 use crate::persona::supervisor::PersonaAdapterFactory;
@@ -18,7 +18,6 @@ use async_trait::async_trait;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use uuid::Uuid;
-
 
 /// No home capability known yet: every u8 rank is a real value, so the sentinel lives
 /// outside the u8 range.
@@ -139,7 +138,8 @@ impl PlacementSwitch {
 
     /// Remember the capability of the plan this node serves her on (see `home_capability`).
     pub fn note_home_capability(&self, rank: u8) {
-        self.home_capability.store(u16::from(rank), Ordering::Relaxed);
+        self.home_capability
+            .store(u16::from(rank), Ordering::Relaxed);
     }
     /// Her home capability, `None` until this node has published a plan in this life.
     pub fn home_capability(&self) -> Option<u8> {
@@ -147,7 +147,11 @@ impl PlacementSwitch {
     }
 
     pub fn seat(&self) -> Seat {
-        if self.seat.load(Ordering::Relaxed) == Seat::Home as u8 { Seat::Home } else { Seat::Remote }
+        if self.seat.load(Ordering::Relaxed) == Seat::Home as u8 {
+            Seat::Home
+        } else {
+            Seat::Remote
+        }
     }
     pub fn peer(&self) -> Option<Uuid> {
         *self.peer.read().unwrap_or_else(|p| p.into_inner()) // JUSTIFIED unwrap_or_else: a poisoned lock still holds the value; the switch is bookkeeping, never truth
@@ -156,7 +160,10 @@ impl PlacementSwitch {
         self.persona_id
     }
     fn remote_adapter(&self) -> Option<Arc<AircRemoteInferenceAdapter>> {
-        self.remote.read().unwrap_or_else(|p| p.into_inner()).clone() // JUSTIFIED unwrap_or_else: a poisoned lock still holds the value; the switch is bookkeeping, never truth
+        self.remote
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone() // JUSTIFIED unwrap_or_else: a poisoned lock still holds the value; the switch is bookkeeping, never truth
     }
     pub fn persona_name(&self) -> &str {
         &self.persona_name
@@ -556,7 +563,10 @@ impl AIProviderAdapter for PlacementSwitch {
         self.current().counts_prompts_exactly()
     }
     /// The template overhead of the engine her request goes to now, like every capability here.
-    fn template_overhead(&self, model: &str) -> continuum_engine::inference::llama_server::TemplateMeasurement {
+    fn template_overhead(
+        &self,
+        model: &str,
+    ) -> continuum_engine::inference::llama_server::TemplateMeasurement {
         self.current().template_overhead(model)
     }
     /// Asked of the adapter her request actually goes to, like every other capability here: a
@@ -583,7 +593,9 @@ impl AIProviderAdapter for PlacementSwitch {
         sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
         dispatched: crate::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, crate::ai::inference_error::InferenceError> {
-        self.current().generate_stream_checked(request, sink, dispatched).await
+        self.current()
+            .generate_stream_checked(request, sink, dispatched)
+            .await
     }
     async fn generate_text(
         &self,
@@ -598,7 +610,9 @@ impl AIProviderAdapter for PlacementSwitch {
         sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
         dispatched: crate::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, String> {
-        self.current().generate_stream(request, sink, dispatched).await
+        self.current()
+            .generate_stream(request, sink, dispatched)
+            .await
     }
     async fn create_embedding(
         &self,

@@ -191,4 +191,3 @@ pub struct LlamaCppAdapter {
     /// exactly as serving launched it (then the knobs above are unused).
     plan: engine_start::LoadPlan,
 }
-

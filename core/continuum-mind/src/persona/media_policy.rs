@@ -109,11 +109,9 @@ impl MediaPolicy {
         media: &'a [MediaItemLite],
         model_caps: &HashSet<Capability>,
     ) -> MediaPlan<'a> {
-        let winner = media
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(i, item)| native_kind(item, model_caps).map(|kind| (i, Attachable { item, kind })));
+        let winner = media.iter().enumerate().rev().find_map(|(i, item)| {
+            native_kind(item, model_caps).map(|kind| (i, Attachable { item, kind }))
+        });
 
         let attachable_idx = winner.map(|(i, _)| i);
         let attachable = winner.map(|(_, a)| a);

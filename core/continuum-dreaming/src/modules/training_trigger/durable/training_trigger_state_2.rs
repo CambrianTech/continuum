@@ -1,7 +1,3 @@
 use super::*;
 
-impl TrainingTriggerState {
-
-
-}
-
+impl TrainingTriggerState {}

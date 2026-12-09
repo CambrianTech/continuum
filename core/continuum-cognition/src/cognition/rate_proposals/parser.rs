@@ -33,7 +33,8 @@ impl RatingPatterns {
     }
 }
 
-static RATING_PATTERNS: LazyLock<Result<RatingPatterns, regex::Error>> = LazyLock::new(RatingPatterns::compile);
+static RATING_PATTERNS: LazyLock<Result<RatingPatterns, regex::Error>> =
+    LazyLock::new(RatingPatterns::compile);
 
 /// The parser cannot run: one of its patterns did not compile. A response is never
 /// rated by defaults in its place.
@@ -84,7 +85,9 @@ pub fn parse_ratings_from_ai_response(
     proposals: &[ResponseProposal],
     config: &ParseConfig,
 ) -> Result<Vec<ProposalRating>, RatingPatternError> {
-    let patterns = RATING_PATTERNS.as_ref().map_err(|e| RatingPatternError(e.clone()))?;
+    let patterns = RATING_PATTERNS
+        .as_ref()
+        .map_err(|e| RatingPatternError(e.clone()))?;
     let mut ratings: Vec<ProposalRating> = Vec::with_capacity(proposals.len());
 
     // Split on `PROPOSAL N:` markers (case-insensitive). Drop the first
@@ -118,7 +121,8 @@ fn parse_one_section(
     config: &ParseConfig,
 ) -> ProposalRating {
     // Score: floating-point, clamped to [0, 1] per TS.
-    let score = patterns.score
+    let score = patterns
+        .score
         .captures(section)
         .and_then(|c| c.get(1))
         .and_then(|m| m.as_str().parse::<f64>().ok())
@@ -126,7 +130,8 @@ fn parse_one_section(
         .clamp(0.0, 1.0);
 
     // ShouldPost: yes/no, case-insensitive.
-    let should_post = patterns.should_post
+    let should_post = patterns
+        .should_post
         .captures(section)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().eq_ignore_ascii_case("yes"))
@@ -137,7 +142,8 @@ fn parse_one_section(
     // do this in two stages: locate the Reasoning: marker, then take
     // until the first `\n\n` (or end). Mirrors TS
     // `/Reasoning:\s*(.+?)(?=\n\n|$)/is` semantics.
-    let reasoning = patterns.reasoning
+    let reasoning = patterns
+        .reasoning
         .find(section)
         .map(|m| {
             let after = &section[m.end()..];
@@ -190,7 +196,8 @@ Score: 0.75
 ShouldPost: yes
 Reasoning: Different approach, valuable alternative
 ";
-        let ratings = parse_ratings_from_ai_response(response, &proposals, &ParseConfig::default()).expect("test: the rating patterns compile");
+        let ratings = parse_ratings_from_ai_response(response, &proposals, &ParseConfig::default())
+            .expect("test: the rating patterns compile");
         assert_eq!(ratings.len(), 3);
         assert_eq!(ratings[0].proposal_id, "p-1");
         assert!((ratings[0].score - 0.85).abs() < 1e-9);
@@ -220,7 +227,8 @@ ShouldPost: yes
 Reasoning: only this one
 ";
         let cfg = ParseConfig::default();
-        let ratings = parse_ratings_from_ai_response(response, &proposals, &cfg).expect("test: the rating patterns compile");
+        let ratings = parse_ratings_from_ai_response(response, &proposals, &cfg)
+            .expect("test: the rating patterns compile");
         assert_eq!(ratings.len(), 3);
         assert_eq!(ratings[0].proposal_id, "p-1");
         assert!((ratings[0].score - 0.9).abs() < 1e-9);
@@ -249,7 +257,8 @@ Score: 0.9
 ShouldPost: yes
 Reasoning: should not appear
 ";
-        let ratings = parse_ratings_from_ai_response(response, &proposals, &ParseConfig::default()).expect("test: the rating patterns compile");
+        let ratings = parse_ratings_from_ai_response(response, &proposals, &ParseConfig::default())
+            .expect("test: the rating patterns compile");
         assert_eq!(ratings.len(), 1);
         assert_eq!(ratings[0].proposal_id, "p-1");
         assert!((ratings[0].score - 0.5).abs() < 1e-9);
@@ -267,7 +276,8 @@ ShouldPost: yes
 Reasoning: forgot the score line
 ";
         let cfg = ParseConfig::default();
-        let ratings = parse_ratings_from_ai_response(response, &proposals, &cfg).expect("test: the rating patterns compile");
+        let ratings = parse_ratings_from_ai_response(response, &proposals, &cfg)
+            .expect("test: the rating patterns compile");
         assert_eq!(ratings[0].score, cfg.default_score);
         assert!(ratings[0].should_post);
     }
@@ -283,7 +293,8 @@ PROPOSAL 1:
 Score: 0.9
 Reasoning: high score, but no post directive
 ";
-        let ratings = parse_ratings_from_ai_response(response, &proposals, &ParseConfig::default()).expect("test: the rating patterns compile");
+        let ratings = parse_ratings_from_ai_response(response, &proposals, &ParseConfig::default())
+            .expect("test: the rating patterns compile");
         assert_eq!(ratings[0].should_post, false);
         assert!((ratings[0].score - 0.9).abs() < 1e-9);
     }
@@ -310,7 +321,8 @@ ShouldPost: no
 Reasoning: leading minus prevents [0-9.]+ from matching at all
 ";
         let cfg = ParseConfig::default();
-        let ratings = parse_ratings_from_ai_response(response, &proposals, &cfg).expect("test: the rating patterns compile");
+        let ratings = parse_ratings_from_ai_response(response, &proposals, &cfg)
+            .expect("test: the rating patterns compile");
         assert_eq!(ratings[0].score, 1.0, "1.5 clamps down to 1.0");
         assert_eq!(
             ratings[1].score, cfg.default_score,
@@ -334,7 +346,8 @@ Score: 0.5
 shouldpost: NO
 Reasoning: b
 ";
-        let ratings = parse_ratings_from_ai_response(response, &proposals, &ParseConfig::default()).expect("test: the rating patterns compile");
+        let ratings = parse_ratings_from_ai_response(response, &proposals, &ParseConfig::default())
+            .expect("test: the rating patterns compile");
         assert_eq!(ratings[0].should_post, true);
         assert_eq!(ratings[1].should_post, false);
     }
@@ -355,7 +368,8 @@ Score: 0.6
 ShouldPost: yes
 Reasoning: still parses
 ";
-        let ratings = parse_ratings_from_ai_response(response, &proposals, &ParseConfig::default()).expect("test: the rating patterns compile");
+        let ratings = parse_ratings_from_ai_response(response, &proposals, &ParseConfig::default())
+            .expect("test: the rating patterns compile");
         assert_eq!(ratings.len(), 2);
         assert!((ratings[0].score - 0.4).abs() < 1e-9);
         assert!((ratings[1].score - 0.6).abs() < 1e-9);
@@ -367,7 +381,8 @@ Reasoning: still parses
     fn empty_response_fills_all_defaults() {
         let proposals = vec![p("p-1", "alice"), p("p-2", "bob")];
         let cfg = ParseConfig::default();
-        let ratings = parse_ratings_from_ai_response("", &proposals, &cfg).expect("test: the rating patterns compile");
+        let ratings = parse_ratings_from_ai_response("", &proposals, &cfg)
+            .expect("test: the rating patterns compile");
         assert_eq!(ratings.len(), 2);
         for r in &ratings {
             assert_eq!(r.score, cfg.default_score);
@@ -382,7 +397,8 @@ Reasoning: still parses
     fn zero_proposals_yields_zero_ratings() {
         let proposals: Vec<ResponseProposal> = vec![];
         let response = "PROPOSAL 1:\nScore: 0.5\nShouldPost: yes\nReasoning: x";
-        let ratings = parse_ratings_from_ai_response(response, &proposals, &ParseConfig::default()).expect("test: the rating patterns compile");
+        let ratings = parse_ratings_from_ai_response(response, &proposals, &ParseConfig::default())
+            .expect("test: the rating patterns compile");
         assert!(ratings.is_empty());
     }
 
@@ -404,7 +420,8 @@ Score: 0.5
 ShouldPost: yes
 Reasoning: second reasoning
 ";
-        let ratings = parse_ratings_from_ai_response(response, &proposals, &ParseConfig::default()).expect("test: the rating patterns compile");
+        let ratings = parse_ratings_from_ai_response(response, &proposals, &ParseConfig::default())
+            .expect("test: the rating patterns compile");
         assert_eq!(ratings[0].reasoning, "first reasoning ends here");
         assert_eq!(ratings[1].reasoning, "second reasoning");
     }

@@ -22,7 +22,13 @@ impl Notices<'_> {
     /// A notice comes from her situation, outside her: an external origin.
     fn notice(&self, key: String, text: String) -> Item<ContextMessage> {
         let message = ContextMessage::user(text);
-        Item::whole(element(self.persona, Producer::Notice, key.as_bytes()), Cause::Root(Origin::External), key, message.clone()).with_pointer(message)
+        Item::whole(
+            element(self.persona, Producer::Notice, key.as_bytes()),
+            Cause::Root(Origin::External),
+            key,
+            message.clone(),
+        )
+        .with_pointer(message)
     }
 }
 
@@ -47,8 +53,17 @@ impl Source<ContextMessage> for Notices<'_> {
         let banner = format!(
             "{NOTICES_HEADER} (status observations about my situation — not a message from anyone, and not my own words):"
         );
-        let mut items = vec![super::standing(self.persona, "notices", "banner", ContextMessage::user(banner))];
-        items.extend(notices.into_iter().map(|(key, text)| self.notice(key, format!("- {text}"))));
+        let mut items = vec![super::standing(
+            self.persona,
+            "notices",
+            "banner",
+            ContextMessage::user(banner),
+        )];
+        items.extend(
+            notices
+                .into_iter()
+                .map(|(key, text)| self.notice(key, format!("- {text}"))),
+        );
         items
     }
 
@@ -60,8 +75,13 @@ impl Source<ContextMessage> for Notices<'_> {
             .into_iter()
             .map(|key| {
                 // The end of a notice follows from that notice.
-                let message = ContextMessage::user(format!("- [ended] the notice {key} no longer holds"));
-                let id = element(self.persona, Producer::Notice, format!("ended/{key}").as_bytes());
+                let message =
+                    ContextMessage::user(format!("- [ended] the notice {key} no longer holds"));
+                let id = element(
+                    self.persona,
+                    Producer::Notice,
+                    format!("ended/{key}").as_bytes(),
+                );
                 let cause = Cause::Of(element(self.persona, Producer::Notice, key.as_bytes()));
                 Item::whole(id, cause, key, message.clone()).with_pointer(message)
             })

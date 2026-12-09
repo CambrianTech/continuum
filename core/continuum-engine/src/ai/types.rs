@@ -117,8 +117,8 @@ pub struct VideoInput {
 // ============================================================================
 
 pub use continuum_tool_protocol::{
-    CallBatch, CallEnding, CallOrigin, CommittedCall, Disposed, GenerationEnd, HeldCall, NativeToolSpec, ToolCall, ToolInputSchema,
-    UnparsedArguments, UnreadableMarker,
+    CallBatch, CallEnding, CallOrigin, CommittedCall, Disposed, GenerationEnd, HeldCall,
+    NativeToolSpec, ToolCall, ToolInputSchema, UnparsedArguments, UnreadableMarker,
 };
 
 /// Tool result to send back to AI after execution
@@ -398,7 +398,10 @@ pub enum ResponseFormat {
 /// A named JSON schema for [`ResponseFormat::JsonSchema`]; serializes as the OpenAI wire's
 /// `{"type":"json_schema","json_schema":{"name":…,"schema":…}}`.
 #[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/ai/JsonSchemaFormat.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/ai/JsonSchemaFormat.ts"
+)]
 pub struct JsonSchemaFormat {
     pub name: String,
     #[ts(type = "Record<string, unknown>")]
@@ -519,7 +522,9 @@ impl FinishReason {
             FinishReason::Length => continuum_tool_protocol::GenerationEnd::OutputLimit,
             FinishReason::Unreported => continuum_tool_protocol::GenerationEnd::Unreported,
             FinishReason::Error => continuum_tool_protocol::GenerationEnd::Failed,
-            FinishReason::Stop | FinishReason::ToolUse => continuum_tool_protocol::GenerationEnd::Finished,
+            FinishReason::Stop | FinishReason::ToolUse => {
+                continuum_tool_protocol::GenerationEnd::Finished
+            }
         }
     }
 }
@@ -894,10 +899,18 @@ mod tests {
     #[test]
     fn a_json_schema_format_serializes_as_the_openai_wire() {
         let format = ResponseFormat::JsonSchema {
-            json_schema: JsonSchemaFormat { name: "lesson".into(), schema: serde_json::json!({ "type": "object" }) },
+            json_schema: JsonSchemaFormat {
+                name: "lesson".into(),
+                schema: serde_json::json!({ "type": "object" }),
+            },
         };
-        let Ok(wire) = serde_json::to_value(&format) else { panic!("a format serializes") };
-        assert_eq!(wire, serde_json::json!({ "type": "json_schema", "json_schema": { "name": "lesson", "schema": { "type": "object" } } }));
+        let Ok(wire) = serde_json::to_value(&format) else {
+            panic!("a format serializes")
+        };
+        assert_eq!(
+            wire,
+            serde_json::json!({ "type": "json_schema", "json_schema": { "name": "lesson", "schema": { "type": "object" } } })
+        );
     }
 
     // what this catches: command/module route stamping used to reconstruct the

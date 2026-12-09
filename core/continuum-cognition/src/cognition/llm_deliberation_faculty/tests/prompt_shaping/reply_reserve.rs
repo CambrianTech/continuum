@@ -51,9 +51,13 @@ fn prompt_plus_completion_cap_never_exceeds_the_served_window() {
     let cap = request
         .max_tokens
         .expect("deliberation must bound generation to the reserved room");
-    assert_eq!(cap, view.completion_reserve, "the generation cap IS the reserved room — one source of truth");
+    assert_eq!(
+        cap, view.completion_reserve,
+        "the generation cap IS the reserved room — one source of truth"
+    );
     // The closed invariant: prompt-at-ceiling + the generation cap fits n_ctx.
-    let prompt_tokens = estimate_guard_tokens(&view.system) + estimate_guard_tokens(&view.user_text());
+    let prompt_tokens =
+        estimate_guard_tokens(&view.system) + estimate_guard_tokens(&view.user_text());
     assert!(
         prompt_tokens + cap as usize <= window as usize,
         "prompt ({prompt_tokens}) + completion cap ({cap}) must fit the served \
@@ -82,25 +86,23 @@ fn an_unmeasured_mind_reserves_a_reply_not_a_fraction_of_her_window() {
     // carries the room its prompt leaves, once), never a share of the window, at any size.
     let prior = 1; // the cell a reply begins in
     for window in [
-        4_096,
-        8_192,
-        16_384,
-        32_768,
-        65_536,
-        101_120,
-        262_144,
-        1_048_576,
+        4_096, 8_192, 16_384, 32_768, 65_536, 101_120, 262_144, 1_048_576,
     ] {
-        let faculty =
-            LlmDeliberationFaculty::new(Uuid::new_v4(), "Iris", "You are Iris.", Arc::clone(&adapter))
-                .with_context_window(window);
+        let faculty = LlmDeliberationFaculty::new(
+            Uuid::new_v4(),
+            "Iris",
+            "You are Iris.",
+            Arc::clone(&adapter),
+        )
+        .with_context_window(window);
         // Grounding that wants more than the whole window, in pieces that each
         // fit: the reply competes with the world for the room.
         let mut ws = Workspace::new("who are you, and what are you working on?");
         for piece in 0..32 {
             ws.broadcast.push(Contribution::context(
                 FacultyId::Recall,
-                format!("a remembered detail {piece} of the project; ").repeat(window as usize / 256),
+                format!("a remembered detail {piece} of the project; ")
+                    .repeat(window as usize / 256),
                 0.9,
                 "recalled",
             ));
@@ -110,15 +112,27 @@ fn an_unmeasured_mind_reserves_a_reply_not_a_fraction_of_her_window() {
 
         // (1) THE LAW, on every lane: an unmeasured reply never costs more than a
         //     reply when the world wants the room.
-        assert!(reply <= prior, "window {window} granted {reply}, above the reply-sized prior {prior}");
+        assert!(
+            reply <= prior,
+            "window {window} granted {reply}, above the reply-sized prior {prior}"
+        );
 
         // (2) Above the degenerate low end it is FLAT — the same reply on a 32k
         //     laptop lane and a 1M frontier seat — to within one level of the grounding it
         //     competes with: the act's search trades the reply's last tokens against a whole
         //     grounding level by priority, never against a fraction of the window.
         if window >= prior * 4 {
-            let offer = super::super::super::prompt::grounding::GroundingOffer::of(&ws, &|tokens| tokens as u32);
-            let step = offer.leveled.items().iter().flat_map(|item| item.costs().windows(2).map(|w| w[0] - w[1])).max().unwrap_or(0); // unwrap_or: a grounding with one level moves nothing
+            let offer =
+                super::super::super::prompt::grounding::GroundingOffer::of(&ws, &|tokens| {
+                    tokens as u32
+                });
+            let step = offer
+                .leveled
+                .items()
+                .iter()
+                .flat_map(|item| item.costs().windows(2).map(|w| w[0] - w[1]))
+                .max()
+                .unwrap_or(0); // unwrap_or: a grounding with one level moves nothing
             assert!(prior - reply <= step, "the reply tracked the window at {window}: {reply} of {prior}, beyond one grounding level ({step})");
             // (3) The consequence that actually broke a citizen: prompt room. As a
             //     RATIO, so it holds on every window size.
@@ -130,7 +144,9 @@ fn an_unmeasured_mind_reserves_a_reply_not_a_fraction_of_her_window() {
             );
             // The world rides her messages (after her view), never the system message.
             assert!(
-                view.messages.iter().any(|m| m.content_text().contains("a remembered detail")),
+                view.messages
+                    .iter()
+                    .any(|m| m.content_text().contains("a remembered detail")),
                 "and the world got that room"
             );
         }
@@ -164,11 +180,22 @@ fn measured_emissions_size_the_reserve_and_capped_turns_grow_it_back() {
     .with_context_window(window)
     .with_working_set(reg.clone());
     let wanted = |who: Uuid, pending: u32| {
-        reply_claim(TurnKind::Pass, reg.need_of(who), pending, false, false, None).max_tokens
+        reply_claim(
+            TurnKind::Pass,
+            reg.need_of(who),
+            pending,
+            false,
+            false,
+            None,
+        )
+        .max_tokens
     };
 
     let cold = wanted(persona, 0);
-    assert_eq!(cold, 1, "nothing measured on this node: only the cell a reply begins in, never a guessed size");
+    assert_eq!(
+        cold, 1,
+        "nothing measured on this node: only the cell a reply begins in, never a guessed size"
+    );
     // (a) one landed turn is measured: its p90 is that turn, and it replaces the prior
     reg.record_emission_in_memory(persona, 2_500, 0, EmissionStop::Landed, 1);
     assert_eq!(wanted(persona, 0), 2_500);
@@ -184,13 +211,21 @@ fn measured_emissions_size_the_reserve_and_capped_turns_grow_it_back() {
     for t in 1..=3 {
         reg.record_emission_in_memory(quiet, 40, 0, EmissionStop::Landed, t);
     }
-    assert_eq!(wanted(quiet, 0), 40, "her measured answer, never a constant floor");
+    assert_eq!(
+        wanted(quiet, 0),
+        40,
+        "her measured answer, never a constant floor"
+    );
     // (d) a turn cut mid-answer at 5,000 is a bound of 5,000: her answer's room is the
     // median past it, 10,000 — a citizen who needs the room has it on the next turn.
     reg.record_emission_in_memory(persona, 5_000, 0, EmissionStop::CutMidAnswer, 4);
     assert_eq!(wanted(persona, 0), 10_000);
     let view = faculty.prompt_view_within(&Workspace::new("continue"), window);
-    assert!(view.completion_reserve >= 10_000, "the grant holds the grown claim: {}", view.completion_reserve);
+    assert!(
+        view.completion_reserve >= 10_000,
+        "the grant holds the grown claim: {}",
+        view.completion_reserve
+    );
 
     // (e) cf9e: a 2,276-token cut followed by short successful read replies.
     // The existing channel split measured peak 3,587; the concern keeps that
@@ -213,15 +248,27 @@ fn measured_emissions_size_the_reserve_and_capped_turns_grow_it_back() {
     assert_eq!(cut.peak_tokens, 2276, "the peak is what was written");
     wm.retain_truncated_emission(room, cut.peak_tokens);
     // Past her whole ring of reads, so the cut's bound ages out of the ordinary need too.
-    let reads = [871, 1120, 400].into_iter().chain(std::iter::repeat(300).take(crate::cognition::working_set::NEED_SAMPLES));
+    let reads = [871, 1120, 400]
+        .into_iter()
+        .chain(std::iter::repeat(300).take(crate::cognition::working_set::NEED_SAMPLES));
     for (tick, tokens) in reads.enumerate() {
         reg.record_emission_in_memory(quiet, tokens, 0, EmissionStop::Landed, 11 + tick as u64);
-        assert!(wanted(quiet, wm.pending_emission_peak(room)) >= cut.peak_tokens,
-            "the claim retains at least the measured cut as demand through intermediate reads");
-        assert!(quiet_faculty.prompt_view_within(&concern, window).completion_reserve >= cut.peak_tokens,
-            "the one allocation grants it under measured capacity");
+        assert!(
+            wanted(quiet, wm.pending_emission_peak(room)) >= cut.peak_tokens,
+            "the claim retains at least the measured cut as demand through intermediate reads"
+        );
+        assert!(
+            quiet_faculty
+                .prompt_view_within(&concern, window)
+                .completion_reserve
+                >= cut.peak_tokens,
+            "the one allocation grants it under measured capacity"
+        );
     }
-    assert!(wanted(quiet, 0) < cut.peak_tokens, "ordinary measurements still decay");
+    assert!(
+        wanted(quiet, 0) < cut.peak_tokens,
+        "ordinary measurements still decay"
+    );
     let small = quiet_faculty.prompt_view_within(&concern, 4096);
     assert!(small.capacity_error.is_none(), "{:?}", small.capacity_error);
     assert!(
@@ -232,7 +279,10 @@ fn measured_emissions_size_the_reserve_and_capped_turns_grow_it_back() {
     );
     wm.record_settlement("answered this concern", Some(room));
     assert_eq!(wm.pending_emission_peak(room), 0);
-    assert_eq!(wanted(quiet, wm.pending_emission_peak(room)), wanted(quiet, 0));
+    assert_eq!(
+        wanted(quiet, wm.pending_emission_peak(room)),
+        wanted(quiet, 0)
+    );
 }
 
 // Capture 932f6b81:37 ended at 16,384 tokens with no answer or tool call. Its
@@ -245,7 +295,13 @@ fn measured_reserve_recovers_past_a_censored_large_reply() {
     let persona = Uuid::new_v4();
     let reg = crate::cognition::working_set::WorkingSetRegistry::new();
     for tick in 1..=3 {
-        reg.record_emission_in_memory(persona, 16_384, 0, crate::cognition::working_set::EmissionStop::CutMidAnswer, tick);
+        reg.record_emission_in_memory(
+            persona,
+            16_384,
+            0,
+            crate::cognition::working_set::EmissionStop::CutMidAnswer,
+            tick,
+        );
     }
     // A censored sample is a bound; the need is the median past it, twice what was written.
     let need = reg.need_of(persona).expect("three measured turns");
@@ -260,13 +316,20 @@ fn measured_reserve_recovers_past_a_censored_large_reply() {
         .with_context_window(window)
         .with_working_set(reg.clone());
         let view = faculty.prompt_view_within(&Workspace::new("finish the migration"), window);
-        assert!(view.capacity_error.is_none(), "{window}: {:?}", view.capacity_error);
+        assert!(
+            view.capacity_error.is_none(),
+            "{window}: {:?}",
+            view.capacity_error
+        );
         assert!(
             view.estimated_prompt_tokens + view.completion_reserve as usize <= window as usize,
             "{window}: never permission to overrun a smaller seat"
         );
         if window >= 67_072 {
-            assert!(view.completion_reserve >= need.total(), "{window}: recovered past the censored 16,384");
+            assert!(
+                view.completion_reserve >= need.total(),
+                "{window}: recovered past the censored 16,384"
+            );
         }
     }
 }
@@ -304,11 +367,7 @@ fn stable_framing_serializes_before_higher_salience_volatile_grounding() {
     );
 
     // Generous budget so BOTH fit — this isolates ORDER, not truncation.
-    let block = faculty.render_assembled_context_within(
-        &ws,
-        4096,
-        ContextComposition::default(),
-    );
+    let block = faculty.render_assembled_context_within(&ws, 4096, ContextComposition::default());
     let roster_at = block.find("[room-roster]").expect("roster present");
     let recall_at = block.find("[recall]").expect("recall present");
     assert!(
@@ -365,11 +424,7 @@ fn stable_tier_bytes_are_identical_however_salience_ranks_them() {
             );
         }
         // Generous budget so all three fit — this isolates ORDER, never truncation.
-        faculty.render_assembled_context_within(
-            &ws,
-            4096,
-            ContextComposition::default(),
-        )
+        faculty.render_assembled_context_within(&ws, 4096, ContextComposition::default())
     };
 
     let turn0 = render([0.90, 0.50, 0.30], [0, 1, 2]);
@@ -420,11 +475,7 @@ fn stable_tier_bytes_are_identical_however_salience_ranks_them() {
             sal.1,
             "felt",
         ));
-        faculty.render_assembled_context_within(
-            &ws,
-            4096,
-            ContextComposition::default(),
-        )
+        faculty.render_assembled_context_within(&ws, 4096, ContextComposition::default())
     };
     let recall_leads = volatile((0.9, 0.2));
     let work_leads = volatile((0.2, 0.9));
@@ -468,7 +519,9 @@ fn a_long_conversation_cannot_starve_grounding_to_zero() {
     // The board rides her messages (after her view), never the system message.
     let text = view.user_text();
     assert!(
-        view.messages.iter().any(|m| m.content_text().contains("[room-kanban]")),
+        view.messages
+            .iter()
+            .any(|m| m.content_text().contains("[room-kanban]")),
         "grounding must survive a conversation that would otherwise take every \
                  token — this is the exact live failure: window grew, board still gone\n{}",
         &text[text.len().saturating_sub(1200)..]
@@ -491,11 +544,7 @@ fn a_truncated_block_names_the_exact_verb_that_yields_the_rest() {
     let total = board.parts.len();
     ws.broadcast.push(board);
 
-    let block = faculty.render_assembled_context_within(
-        &ws,
-        120,
-        ContextComposition::default(),
-    );
+    let block = faculty.render_assembled_context_within(&ws, 120, ContextComposition::default());
     assert!(
         block.contains("run `work/list`"),
         "the notice must name the verb verbatim, not describe it\n{block}"
@@ -523,20 +572,50 @@ fn a_block_its_source_cut_short_says_so_even_when_every_part_fits() {
         faculty.render_assembled_context_within(&ws, budget, ContextComposition::default())
     };
 
-    let fits = render(board_like(2).with_expand_command(Some("work/list")).with_source_truncated(true), 4_000);
-    assert!(fits.contains("…more not shown (context budget) — run `work/list` to see all"), "a whole block the source cut must still say so\n{fits}");
-    let cut = render(board_like(60).with_expand_command(Some("work/list")).with_source_truncated(true), 120);
-    assert!(cut.contains("+ more not shown (context budget)"), "a further cut must count what it left out PLUS the source's remainder\n{cut}");
-    assert!(!cut.contains("to see all 62"), "the delivered parts are not the source's total\n{cut}");
-    let empty = render(
-        Contribution::context(FacultyId::Custom("room-board".to_string()), String::new(), 0.5, "nothing fit".to_string())
+    let fits = render(
+        board_like(2)
             .with_expand_command(Some("work/list"))
             .with_source_truncated(true),
         4_000,
     );
-    assert!(empty.contains("…more not shown (context budget) — run `work/list` to see all"), "an empty partial delivery keeps its notice\n{empty}");
+    assert!(
+        fits.contains("…more not shown (context budget) — run `work/list` to see all"),
+        "a whole block the source cut must still say so\n{fits}"
+    );
+    let cut = render(
+        board_like(60)
+            .with_expand_command(Some("work/list"))
+            .with_source_truncated(true),
+        120,
+    );
+    assert!(
+        cut.contains("+ more not shown (context budget)"),
+        "a further cut must count what it left out PLUS the source's remainder\n{cut}"
+    );
+    assert!(
+        !cut.contains("to see all 62"),
+        "the delivered parts are not the source's total\n{cut}"
+    );
+    let empty = render(
+        Contribution::context(
+            FacultyId::Custom("room-board".to_string()),
+            String::new(),
+            0.5,
+            "nothing fit".to_string(),
+        )
+        .with_expand_command(Some("work/list"))
+        .with_source_truncated(true),
+        4_000,
+    );
+    assert!(
+        empty.contains("…more not shown (context budget) — run `work/list` to see all"),
+        "an empty partial delivery keeps its notice\n{empty}"
+    );
     let honest = render(board_like(2).with_expand_command(Some("work/list")), 4_000);
-    assert!(!honest.contains("more not shown"), "a complete block carries no notice\n{honest}");
+    assert!(
+        !honest.contains("more not shown"),
+        "a complete block carries no notice\n{honest}"
+    );
 }
 
 // what this catches: the other half — a source with genuinely nothing more
@@ -551,11 +630,7 @@ fn a_source_with_no_expansion_verb_states_only_the_omission() {
     let mut ws = Workspace::new("anything open?");
     ws.broadcast.push(board_like(60)); // expand_command defaults to None
 
-    let block = faculty.render_assembled_context_within(
-        &ws,
-        120,
-        ContextComposition::default(),
-    );
+    let block = faculty.render_assembled_context_within(&ws, 120, ContextComposition::default());
     assert!(
         block.contains("more not shown"),
         "still says it truncated\n{block}"
@@ -586,11 +661,7 @@ fn a_divisible_grounding_block_contributes_its_leads_when_the_whole_will_not_fit
     // A budget FAR under the whole board — the live shape (55 vs 5,364).
     let budget = 120;
     assert!(whole > budget * 10, "fixture must reproduce the live ratio");
-    let block = faculty.render_assembled_context_within(
-        &ws,
-        budget,
-        ContextComposition::default(),
-    );
+    let block = faculty.render_assembled_context_within(&ws, budget, ContextComposition::default());
 
     assert!(
         block.contains("[room-kanban]"),
@@ -668,11 +739,7 @@ fn an_indivisible_top_salience_block_can_lose_its_slot_to_a_cheaper_lesser_one()
         "fixture must reproduce the live ratio (map {} tok vs budget {budget})",
         estimate_guard_tokens(&map_body)
     );
-    let block = faculty.render_assembled_context_within(
-        &ws,
-        budget,
-        ContextComposition::default(),
-    );
+    let block = faculty.render_assembled_context_within(&ws, budget, ContextComposition::default());
 
     assert!(
         !block.contains("[workspace-map]"),
@@ -707,11 +774,7 @@ fn an_indivisible_contribution_is_still_dropped_whole_never_cut_mid_content() {
         "recalled",
     ));
 
-    let block = faculty.render_assembled_context_within(
-        &ws,
-        40,
-        ContextComposition::default(),
-    );
+    let block = faculty.render_assembled_context_within(&ws, 40, ContextComposition::default());
     assert!(
         !block.contains("[recall]"),
         "an over-budget INDIVISIBLE contribution must be dropped whole, not \
@@ -735,11 +798,7 @@ fn a_budget_too_small_for_even_one_unit_emits_no_header_at_all() {
     let mut ws = Workspace::new("anything open?");
     ws.broadcast.push(board_like(60));
 
-    let block = faculty.render_assembled_context_within(
-        &ws,
-        4,
-        ContextComposition::default(),
-    );
+    let block = faculty.render_assembled_context_within(&ws, 4, ContextComposition::default());
     assert!(
         !block.contains("[room-kanban]"),
         "no unit fits, so there must be no header — a labelled empty block is a \
@@ -843,9 +902,19 @@ fn trailing_proprioception_renders_in_the_tail_not_the_system_prefix() {
 // measured rate, and the want adds no second factor on top of it.
 #[test]
 fn a_cut_answer_floor_holds_its_median_past_the_bound() {
-    let need = crate::cognition::working_set::OutputNeed { reasoning: 400, answer: 200, turns: 16, reasoning_at_least: None, answer_at_least: Some(300) };
+    let need = crate::cognition::working_set::OutputNeed {
+        reasoning: 400,
+        answer: 200,
+        turns: 16,
+        reasoning_at_least: None,
+        answer_at_least: Some(300),
+    };
     for time_term in [Some(10_000), None] {
         let claim = reply_claim(TurnKind::Act, Some(need), 0, false, false, time_term);
-        assert_eq!((claim.min_tokens, claim.max_tokens), (1_000, 1_000), "her think plus the cut answer's median, once ({time_term:?})");
+        assert_eq!(
+            (claim.min_tokens, claim.max_tokens),
+            (1_000, 1_000),
+            "her think plus the cut answer's median, once ({time_term:?})"
+        );
     }
 }

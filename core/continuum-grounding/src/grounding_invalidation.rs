@@ -68,17 +68,21 @@ pub fn mutates_workspace(command: &str) -> bool {
 /// moved to a card's checkout, or back home) re-renders the map even though no
 /// command mutated the workspace. Without it the map kept rendering her home
 /// while her shell stood inside the checkout (2026-09-05).
-static WORKSPACE_MAP_DIRTY: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<uuid::Uuid, WeakDirtyHandle>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+static WORKSPACE_MAP_DIRTY: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<uuid::Uuid, WeakDirtyHandle>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
 pub fn register_workspace_map_dirty(persona_id: uuid::Uuid, dirty: WeakDirtyHandle) {
-    WORKSPACE_MAP_DIRTY.lock().unwrap_or_else(|e| e.into_inner()).insert(persona_id, dirty);  // poisoned lock = read the last state, same policy as every lock in this crate
+    WORKSPACE_MAP_DIRTY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(persona_id, dirty); // poisoned lock = read the last state, same policy as every lock in this crate
 }
 
 pub fn mark_workspace_map_dirty(persona_id: uuid::Uuid) -> bool {
     WORKSPACE_MAP_DIRTY
         .lock()
-        .unwrap_or_else(|e| e.into_inner())  // poisoned lock = read the last state, same policy as every lock in this crate
+        .unwrap_or_else(|e| e.into_inner()) // poisoned lock = read the last state, same policy as every lock in this crate
         .get(&persona_id)
         .is_some_and(|d| d.mark())
 }
@@ -103,7 +107,9 @@ pub fn spawn_workspace_invalidator(bus: Arc<MessageBus>, dirty: WeakDirtyHandle)
             if event.name != COMMAND_COMPLETED_TOPIC {
                 continue;
             }
-            let Ok(ev) = serde_json::from_value::<CommandCompletedEvent>((*event.payload).clone()) else { // typed decode needs owned; one copy at THIS consumer, not per receiver
+            let Ok(ev) = serde_json::from_value::<CommandCompletedEvent>((*event.payload).clone())
+            else {
+                // typed decode needs owned; one copy at THIS consumer, not per receiver
                 continue;
             };
             if !mutates_workspace(&ev.command_name) {

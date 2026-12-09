@@ -11,9 +11,9 @@
 //!   field, never a guess: the old normalizer read `{end_line, new_content}` as "from line 1",
 //!   which replaced the top of the file (Benchy, the M5, 2026-11-05).
 
+use schemars::JsonSchema;
 use serde::de::{self, value::MapAccessDeserializer, Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
-use schemars::JsonSchema;
 use ts_rs::TS;
 
 use crate::code::EditMode;
@@ -124,12 +124,20 @@ impl Wire {
         let flat = self.flat();
         // The modes whose fields hold everything she sent.
         let admits = |fields: &[&str]| flat.iter().all(|f| fields.contains(f));
-        let complete = |fields: &'static [&'static str]| required(fields).all(|f| flat.contains(&f));
+        let complete =
+            |fields: &'static [&'static str]| required(fields).all(|f| flat.contains(&f));
         let (mode, fields) = match named {
-            Some(name) => *MODES.iter().find(|(mode, _)| *mode == name).ok_or_else(|| E::unknown_variant(name, MODE_TAGS))?,
+            Some(name) => *MODES
+                .iter()
+                .find(|(mode, _)| *mode == name)
+                .ok_or_else(|| E::unknown_variant(name, MODE_TAGS))?,
             None => {
-                let candidates: Vec<_> = MODES.iter().filter(|(_, fields)| admits(fields)).collect();
-                let done: Vec<_> = candidates.iter().filter(|(_, fields)| complete(fields)).collect();
+                let candidates: Vec<_> =
+                    MODES.iter().filter(|(_, fields)| admits(fields)).collect();
+                let done: Vec<_> = candidates
+                    .iter()
+                    .filter(|(_, fields)| complete(fields))
+                    .collect();
                 match (done.as_slice(), candidates.as_slice()) {
                     ([only], _) => ***only,
                     ([], [only]) if !flat.is_empty() => **only,
@@ -143,8 +151,11 @@ impl Wire {
         if let Some(absent) = required(fields).find(|f| !flat.contains(f)) {
             return Err(E::missing_field(absent));
         }
-        let have = |value: Option<String>, field: &'static str| value.ok_or_else(|| E::missing_field(field));
-        let at = |value: Option<u32>, field: &'static str| value.ok_or_else(|| E::missing_field(field));
+        let have = |value: Option<String>, field: &'static str| {
+            value.ok_or_else(|| E::missing_field(field))
+        };
+        let at =
+            |value: Option<u32>, field: &'static str| value.ok_or_else(|| E::missing_field(field));
         Ok(match mode {
             "search_replace" => EditMode::SearchReplace {
                 search: have(self.search, "search")?,
@@ -156,8 +167,13 @@ impl Wire {
                 end_line: at(self.end_line, "end_line")?,
                 new_content: have(self.new_content, "new_content")?,
             },
-            "insert_at" => EditMode::InsertAt { line: at(self.line, "line")?, content: have(self.content, "content")? },
-            _ => EditMode::Append { content: have(self.content, "content")? },
+            "insert_at" => EditMode::InsertAt {
+                line: at(self.line, "line")?,
+                content: have(self.content, "content")?,
+            },
+            _ => EditMode::Append {
+                content: have(self.content, "content")?,
+            },
         })
     }
 }
@@ -165,16 +181,26 @@ impl Wire {
 impl<'de> Deserialize<'de> for CodeEditParams {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut wire = Wire::deserialize(deserializer)?;
-        let (file_path, description) = (std::mem::take(&mut wire.file_path), wire.description.take());
+        let (file_path, description) =
+            (std::mem::take(&mut wire.file_path), wire.description.take());
         let edit_mode = match wire.edit_mode.take() {
             Some(ModeInput::Op(op)) => match wire.flat().first() {
                 // A flat field beside a tagged operation: two edits, not one.
-                Some(stray) => return Err(de::Error::unknown_field(stray, &["file_path", "edit_mode", "description"])),
+                Some(stray) => {
+                    return Err(de::Error::unknown_field(
+                        stray,
+                        &["file_path", "edit_mode", "description"],
+                    ))
+                }
                 None => op,
             },
             Some(ModeInput::Named(name)) => wire.into_edit(Some(&name))?,
             None => wire.into_edit(None)?,
         };
-        Ok(CodeEditParams { file_path, edit_mode, description })
+        Ok(CodeEditParams {
+            file_path,
+            edit_mode,
+            description,
+        })
     }
 }

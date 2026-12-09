@@ -23,14 +23,21 @@ pub enum WiringDefect {
          type-only, so it needs none of the module's deps — see BenchmarkDispatch for the \
          pattern)."
     )]
-    MissingDescriptor { command: &'static str, module: &'static str },
+    MissingDescriptor {
+        command: &'static str,
+        module: &'static str,
+    },
     /// A module claims a command name another module already registered.
     #[error(
         "duplicate command object '{command}' — module '{module}' claims a name already \
          registered (prev descriptor: '{previous}'). Command names must be unique across \
          the whole registry."
     )]
-    DuplicateCommand { command: &'static str, module: &'static str, previous: &'static str },
+    DuplicateCommand {
+        command: &'static str,
+        module: &'static str,
+        previous: &'static str,
+    },
     /// A command declaration the descriptor registry could not describe.
     #[error(transparent)]
     Codegen(#[from] crate::sdk_codegen::CodegenDefect),

@@ -1,12 +1,13 @@
 use super::{Armless, Unobservable};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, HANDLE, WAIT_OBJECT_0};
-use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE,
+};
 
 /// Windows has no zombie: a retained terminated handle is the presence probe's to read.
 pub(super) fn exited_unreaped(_pid: u32) -> bool {
     false
 }
-
 
 /// A synchronize-only process handle: bound to the process that held the pid when it was opened.
 pub(super) struct Armed {
@@ -32,11 +33,16 @@ pub(super) fn arm(pid: u32) -> Result<Armed, Armless> {
     let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
     if handle.is_null() {
         let error = std::io::Error::last_os_error();
-        return Err(if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
-            Armless::AlreadyExited
-        } else {
-            Armless::Unobservable(Unobservable::Refused { pid, error: error.to_string() })
-        });
+        return Err(
+            if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+                Armless::AlreadyExited
+            } else {
+                Armless::Unobservable(Unobservable::Refused {
+                    pid,
+                    error: error.to_string(),
+                })
+            },
+        );
     }
     Ok(Armed { handle, pid })
 }
@@ -48,6 +54,9 @@ pub(super) fn wait(armed: Armed) -> Result<(), Unobservable> {
     if state == WAIT_OBJECT_0 {
         Ok(())
     } else {
-        Err(Unobservable::Refused { pid: armed.pid, error: std::io::Error::last_os_error().to_string() })
+        Err(Unobservable::Refused {
+            pid: armed.pid,
+            error: std::io::Error::last_os_error().to_string(),
+        })
     }
 }

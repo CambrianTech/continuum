@@ -28,8 +28,12 @@ crate::action_command! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::airc::{AircRealtimePublishParams, InMemoryAircRealtimeStore, StoreAircEventTransport};
-    use crate::routing::airc_realtime::{AircPresenceEvent, AircPresenceState, AircRealtimeEnvelope, AircRealtimePayload};
+    use crate::airc::{
+        AircRealtimePublishParams, InMemoryAircRealtimeStore, StoreAircEventTransport,
+    };
+    use crate::routing::airc_realtime::{
+        AircPresenceEvent, AircPresenceState, AircRealtimeEnvelope, AircRealtimePayload,
+    };
     use crate::sdk_codegen::{ActionCommand, Ctx};
     use uuid::Uuid;
 

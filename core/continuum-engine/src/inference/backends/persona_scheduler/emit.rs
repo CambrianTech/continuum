@@ -30,11 +30,19 @@ pub(super) struct AnswerSeq(pub u64);
 pub(super) enum Out {
     /// An answer starts: where its pieces go, the sequences that end it, and the flag that tells
     /// the engine to stop decoding for it.
-    Open { answer: AnswerSeq, sink: UnboundedSender<TokenEvent>, stops: Arc<[String]>, cancel: Arc<AtomicBool> },
+    Open {
+        answer: AnswerSeq,
+        sink: UnboundedSender<TokenEvent>,
+        stops: Arc<[String]>,
+        cancel: Arc<AtomicBool>,
+    },
     /// The next token the engine decoded for it.
     Token { answer: AnswerSeq, token: i32 },
     /// The answer ended (done or refused), after its last token.
-    End { answer: AnswerSeq, event: TokenEvent },
+    End {
+        answer: AnswerSeq,
+        event: TokenEvent,
+    },
 }
 
 /// An answer's stops, sorted when it opens.
@@ -56,7 +64,10 @@ impl Stops {
                 None => texts.push(stop.as_bytes().into()),
             }
         }
-        Self { tokens: tokens.into(), texts: texts.into() }
+        Self {
+            tokens: tokens.into(),
+            texts: texts.into(),
+        }
     }
 
     /// The bytes of the longest text stop: all of the tail that can ever end with one.
@@ -74,7 +85,10 @@ struct Tail {
 
 impl Tail {
     fn with_capacity(capacity: usize) -> Self {
-        Self { bytes: vec![0; capacity].into(), len: 0 }
+        Self {
+            bytes: vec![0; capacity].into(),
+            len: 0,
+        }
     }
 
     /// Append `piece`, keeping only the newest bytes the buffer holds.
@@ -109,7 +123,12 @@ struct Open {
 impl Open {
     /// Whether `token`, whose piece was just added to the tail, ends the answer.
     fn stopped_by(&self, token: i32) -> bool {
-        self.stops.tokens.contains(&token) || self.stops.texts.iter().any(|stop| self.tail.ends_with(stop))
+        self.stops.tokens.contains(&token)
+            || self
+                .stops
+                .texts
+                .iter()
+                .any(|stop| self.tail.ends_with(stop))
     }
 }
 
@@ -120,7 +139,10 @@ pub(super) struct Emit {
 
 impl Emit {
     pub(super) fn new(model: Arc<Model>) -> Self {
-        Self { model, open: HashMap::new() }
+        Self {
+            model,
+            open: HashMap::new(),
+        }
     }
 
     /// The one control token `stop` is, if it is one.
@@ -138,13 +160,29 @@ impl Stage for Emit {
 
     async fn handle(&mut self, out: Out) {
         match out {
-            Out::Open { answer, sink, stops, cancel } => {
+            Out::Open {
+                answer,
+                sink,
+                stops,
+                cancel,
+            } => {
                 let stops = Stops::of(&stops, |stop| self.control_token(stop));
                 let tail = Tail::with_capacity(stops.longest());
-                self.open.insert(answer, Open { sink, stops, cancel, tail, piece: Vec::new() });
+                self.open.insert(
+                    answer,
+                    Open {
+                        sink,
+                        stops,
+                        cancel,
+                        tail,
+                        piece: Vec::new(),
+                    },
+                );
             }
             Out::Token { answer, token } => {
-                let Some(open) = self.open.get_mut(&answer) else { return };
+                let Some(open) = self.open.get_mut(&answer) else {
+                    return;
+                };
                 if open.cancel.load(Ordering::Acquire) {
                     return; // stopped: tokens the engine decoded before it saw the flag are not shown
                 }
@@ -152,8 +190,10 @@ impl Stage for Emit {
                 if !open.stops.texts.is_empty() {
                     match self.model.piece_into(token, &mut open.piece) {
                         Ok(piece) => open.tail.push(piece),
-                        Err(refused) => continuum_base::probe!(class = "persona.engine.piece_refused", token, reason = %refused,
-                            "a token's bytes were not rendered: its text stops are not checked on it"),
+                        Err(refused) => {
+                            continuum_base::probe!(class = "persona.engine.piece_refused", token, reason = %refused,
+                            "a token's bytes were not rendered: its text stops are not checked on it")
+                        }
                     }
                 }
                 let hung_up = open.sink.send(TokenEvent::Token(token)).is_err();
@@ -162,9 +202,15 @@ impl Stage for Emit {
                 }
             }
             Out::End { answer, event } => {
-                let ended = self.open.remove(&answer).map(|open| open.sink.send(event).is_ok());
+                let ended = self
+                    .open
+                    .remove(&answer)
+                    .map(|open| open.sink.send(event).is_ok());
                 if ended == Some(false) {
-                    continuum_base::probe!(class = "persona.engine.caller_gone", "a turn's caller hung up before its end");
+                    continuum_base::probe!(
+                        class = "persona.engine.caller_gone",
+                        "a turn's caller hung up before its end"
+                    );
                 }
             }
         }

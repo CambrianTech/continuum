@@ -10,9 +10,7 @@ use uuid::Uuid;
 use crate::cognition::act_observe::test_support::{admission, ActThenSpeak, RecordingExecutor};
 use crate::cognition::act_observe::{settle_step, ActChain};
 use crate::cognition::working_memory::WorkingMemory;
-use crate::cognition::workspace::{
-    SalienceArbiter, Situation, TurnFraming,
-};
+use crate::cognition::workspace::{SalienceArbiter, Situation, TurnFraming};
 use crate::cognition::workspace_cycle::{ActingBody, WorkspaceCycle};
 
 // Regression17d3e6ff: real card lookup must resolve admitted hands before
@@ -107,10 +105,7 @@ async fn bound_card_activity_is_shared_by_perception_and_execution() {
     ));
     let board = RagSourceFaculty::new(persona, board_source, SaliencePolicy::StandingFraming);
     let cycle = WorkspaceCycle::new(
-        vec![
-            Arc::new(board),
-            Arc::new(ActThenSpeak::new()),
-        ],
+        vec![Arc::new(board), Arc::new(ActThenSpeak::new())],
         Arc::new(SalienceArbiter),
     )
     .with_acting(Arc::new(ActingBody {

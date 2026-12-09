@@ -28,7 +28,10 @@ impl Calibration {
             .collect();
         let mut called = vec![0.0f32; edges.len() + 1];
         let mut seen = vec![0.0f32; edges.len() + 1];
-        let mut calibration = Self { edges, rates: Vec::new() };
+        let mut calibration = Self {
+            edges,
+            rates: Vec::new(),
+        };
         for (relevance, was_called) in examples {
             let bin = calibration.bin(*relevance);
             seen[bin] += 1.0;
@@ -36,12 +39,19 @@ impl Calibration {
                 called[bin] += 1.0;
             }
         }
-        calibration.rates = called.iter().zip(&seen).map(|(called, seen)| (called + 1.0) / (seen + 2.0)).collect();
+        calibration.rates = called
+            .iter()
+            .zip(&seen)
+            .map(|(called, seen)| (called + 1.0) / (seen + 2.0))
+            .collect();
         calibration
     }
 
     fn bin(&self, relevance: f32) -> usize {
-        self.edges.iter().position(|edge| relevance < *edge).unwrap_or(self.edges.len()) // unwrap_or: above every edge is the last bin
+        self.edges
+            .iter()
+            .position(|edge| relevance < *edge)
+            .unwrap_or(self.edges.len()) // unwrap_or: above every edge is the last bin
     }
 
     pub fn chance(&self, relevance: f32) -> f32 {
@@ -57,7 +67,11 @@ pub struct ColdStart<R: Relevance> {
 
 impl<R: Relevance> ColdStart<R> {
     pub fn new(relevance: R, calibration: Calibration, pricing: Pricing) -> Self {
-        Self { relevance, calibration, pricing }
+        Self {
+            relevance,
+            calibration,
+            pricing,
+        }
     }
 }
 
@@ -71,7 +85,11 @@ impl<R: Relevance> WorkingSetPolicy for ColdStart<R> {
         let chance: Vec<f32> = if context.is_empty() {
             Vec::new()
         } else {
-            self.relevance.relevance(&context).into_iter().map(|relevance| self.calibration.chance(relevance)).collect()
+            self.relevance
+                .relevance(&context)
+                .into_iter()
+                .map(|relevance| self.calibration.chance(relevance))
+                .collect()
         };
         self.pricing.head(history, &chance, budget_tokens)
     }

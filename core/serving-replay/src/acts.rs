@@ -63,11 +63,16 @@ pub fn available_reuse(previous: Option<&ActRequest>, current: &ActRequest) -> f
 }
 
 fn head_chars(r: &ActRequest) -> usize {
-    r.system.as_ref().map_or(0, String::len) + r.tools.iter().map(|t| t.to_string().len()).sum::<usize>()
+    r.system.as_ref().map_or(0, String::len)
+        + r.tools.iter().map(|t| t.to_string().len()).sum::<usize>()
 }
 
 fn request_chars(r: &ActRequest) -> usize {
-    head_chars(r) + r.messages.iter().map(|m| m.role.len() + m.content.len()).sum::<usize>()
+    head_chars(r)
+        + r.messages
+            .iter()
+            .map(|m| m.role.len() + m.content.len())
+            .sum::<usize>()
 }
 
 fn common_prefix_chars(a: &str, b: &str) -> usize {
@@ -93,7 +98,13 @@ mod tests {
     fn req(msgs: &[(&str, &str)]) -> ActRequest {
         ActRequest {
             system: Some("sys".into()),
-            messages: msgs.iter().map(|(r, c)| Message { role: (*r).into(), content: (*c).into() }).collect(),
+            messages: msgs
+                .iter()
+                .map(|(r, c)| Message {
+                    role: (*r).into(),
+                    content: (*c).into(),
+                })
+                .collect(),
             tools: vec![],
             n_predict: 1,
         }
@@ -111,7 +122,10 @@ mod tests {
         let total = request_chars(&appended) as f64;
         assert_eq!(available_reuse(Some(&a), &appended), (total - 5.0) / total);
         let edited_total = request_chars(&edited) as f64;
-        assert_eq!(available_reuse(Some(&a), &edited), (3.0 + 4.0 + 6.0) / edited_total);
+        assert_eq!(
+            available_reuse(Some(&a), &edited),
+            (3.0 + 4.0 + 6.0) / edited_total
+        );
         let mut other_system = appended.clone();
         other_system.system = Some("zzz".into());
         assert_eq!(available_reuse(Some(&a), &other_system), 0.0);

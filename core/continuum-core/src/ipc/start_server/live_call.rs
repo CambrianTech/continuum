@@ -281,10 +281,12 @@ pub(super) fn register_voice_module(
     // voice, so both sides of a call are protected together. Only under
     // `avatar-3d`: without the renderer there is no residency to account or shed.
     #[cfg(feature = "avatar-3d")]
-    resource_daemon.add_consumer(Arc::new(continuum_live::consumers::bevy_consumer::BevyConsumer::new(
-        voice_state.resource_lifecycle.clone(),
-        gpu_manager.clone(),
-    )));
+    resource_daemon.add_consumer(Arc::new(
+        continuum_live::consumers::bevy_consumer::BevyConsumer::new(
+            voice_state.resource_lifecycle.clone(),
+            gpu_manager.clone(),
+        ),
+    ));
     // Live-call perception joins as a peer consumer (#56): it holds RAM — the per-source
     // frame rings every persona perceives from — read live from the process-global
     // PerceptionRegistry. Under pressure it evicts oldest ring frames, always keeping each

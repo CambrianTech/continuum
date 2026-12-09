@@ -1,8 +1,10 @@
 //! The one HTTP server: every format's route through the same handler.
 
-use crate::stop::{Signal, STOPPING};
 use crate::route::{self, RouteError};
-use crate::wire::{anthropic::Anthropic, chat::Chat, responses::Responses, BadRequest, ErrorKind, Wire};
+use crate::stop::{Signal, STOPPING};
+use crate::wire::{
+    anthropic::Anthropic, chat::Chat, responses::Responses, BadRequest, ErrorKind, Wire,
+};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::sse::{KeepAlive, Sse};
@@ -19,7 +21,10 @@ pub(crate) fn router(abandoned: Signal) -> Router {
         .route("/v1/chat/completions", post(serve::<Chat>))
         .route("/v1/responses", post(serve::<Responses>))
         .route("/v1/models", get(models))
-        .route("/health", get(|| async { Json(json!({"status": "ok", "service": "continuum-gateway"})) }))
+        .route(
+            "/health",
+            get(|| async { Json(json!({"status": "ok", "service": "continuum-gateway"})) }),
+        )
         .with_state(abandoned)
 }
 
@@ -34,10 +39,16 @@ async fn models() -> Json<Value> {
 }
 
 /// Decode, select, generate, encode: the same for every format.
-async fn serve<W: Wire>(State(abandoned): State<Signal>, headers: axum::http::HeaderMap, Json(body): Json<Value>) -> Response {
+async fn serve<W: Wire>(
+    State(abandoned): State<Signal>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
     let mut call = match W::decode(body) {
         Ok(call) => call,
-        Err(BadRequest(why)) => return refuse::<W>(StatusCode::BAD_REQUEST, ErrorKind::InvalidRequest, &why),
+        Err(BadRequest(why)) => {
+            return refuse::<W>(StatusCode::BAD_REQUEST, ErrorKind::InvalidRequest, &why)
+        }
     };
     let model = call.request.model.clone().unwrap_or_default(); // unwrap_or_default: every decoder requires a model
     let adapter = match route::select(&model).await {
@@ -50,7 +61,10 @@ async fn serve<W: Wire>(State(abandoned): State<Signal>, headers: axum::http::He
     // Opt-in (`x-continuum-session: on`) until a driver mind is seated by MindMemory instead of
     // queueing behind resident pins: on by default it measured a 61 s steady-state step against
     // 18 s without (card e3ce65f9, M5 2026-10-27).
-    let remembered = headers.get("x-continuum-session").and_then(|v| v.to_str().ok()) == Some("on");
+    let remembered = headers
+        .get("x-continuum-session")
+        .and_then(|v| v.to_str().ok())
+        == Some("on");
     if remembered {
         call.request.persona_id = Some(session.to_string());
     }
@@ -85,19 +99,34 @@ async fn serve<W: Wire>(State(abandoned): State<Signal>, headers: axum::http::He
         crate::session::settle(&mut lease, &outcome);
         outcome
     };
-    streamed(crate::answer::Answer::new(W::streamer(&model, &id), generation, received, abandoned.raised()))
+    streamed(crate::answer::Answer::new(
+        W::streamer(&model, &id),
+        generation,
+        received,
+        abandoned.raised(),
+    ))
 }
 
 /// A streamed answer as the SSE response its body is.
 pub(crate) fn streamed<W: Wire>(answer: crate::answer::Answer<W>) -> Response {
-    let events = tokio_stream::StreamExt::map(answer, |frame| Ok::<_, std::convert::Infallible>(frame.into_event()));
-    Sse::new(events).keep_alive(KeepAlive::default()).into_response()
+    let events = tokio_stream::StreamExt::map(answer, |frame| {
+        Ok::<_, std::convert::Infallible>(frame.into_event())
+    });
+    Sse::new(events)
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 /// The capture could not be opened: the call is refused, since serving it would leave a
 /// generation the act inspector, replay and Dreaming can never read.
-pub(crate) fn capture_refused<W: Wire>(unavailable: &crate::session::CaptureUnavailable) -> Response {
-    refuse::<W>(StatusCode::SERVICE_UNAVAILABLE, ErrorKind::CaptureUnavailable, &unavailable.to_string())
+pub(crate) fn capture_refused<W: Wire>(
+    unavailable: &crate::session::CaptureUnavailable,
+) -> Response {
+    refuse::<W>(
+        StatusCode::SERVICE_UNAVAILABLE,
+        ErrorKind::CaptureUnavailable,
+        &unavailable.to_string(),
+    )
 }
 
 fn refused<W: Wire>(error: RouteError) -> Response {
@@ -105,15 +134,23 @@ fn refused<W: Wire>(error: RouteError) -> Response {
         RouteError::UnknownModel { model, served } => refuse::<W>(
             StatusCode::NOT_FOUND,
             ErrorKind::NotFound,
-            &format!("model `{model}` is not served here; served: {}", served.join(", ")),
+            &format!(
+                "model `{model}` is not served here; served: {}",
+                served.join(", ")
+            ),
         ),
         RouteError::Engine(why) => refuse::<W>(StatusCode::BAD_GATEWAY, ErrorKind::Engine, &why),
     }
 }
 
 fn refuse<W: Wire>(status: StatusCode, kind: ErrorKind, message: &str) -> Response {
-    continuum_base::probe!(class = "gateway.refused", wire = W::NAME, status = status.as_u16() as u64, reason = message,
-        "the gateway refused an agent's call");
+    continuum_base::probe!(
+        class = "gateway.refused",
+        wire = W::NAME,
+        status = status.as_u16() as u64,
+        reason = message,
+        "the gateway refused an agent's call"
+    );
     (status, Json(W::error(kind, message))).into_response()
 }
 

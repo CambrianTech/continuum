@@ -52,16 +52,29 @@ pub trait Publisher: Send + Sync {
     /// Does `dest` already hold this bundle? `Ok(Some)` names where (the caller still verifies
     /// it by read-back); `Ok(None)` ONLY for a definite absence (a 404); anything else (auth,
     /// network, timeout) is `Err(Uncertain)`, never read as absent.
-    async fn find(&self, dest: &RepoId, bundle: &GeneBundle) -> Result<Option<PublicationReceipt>, PublishError>;
+    async fn find(
+        &self,
+        dest: &RepoId,
+        bundle: &GeneBundle,
+    ) -> Result<Option<PublicationReceipt>, PublishError>;
 
     /// Deliver the bundle's identity files to `dest`, creating or REPAIRING (overwriting a
     /// partial copy of the same bundle). Idempotent. The receipt's digest is the staged one;
     /// [`publish_to`] proves it by read-back.
-    async fn deliver(&self, dest: &RepoId, bundle: &GeneBundle) -> Result<PublicationReceipt, PublishError>;
+    async fn deliver(
+        &self,
+        dest: &RepoId,
+        bundle: &GeneBundle,
+    ) -> Result<PublicationReceipt, PublishError>;
 
     /// Fetch what `receipt` names at `dest` into `into`, returning the directory that holds
     /// the flat bundle files (manifest included). A failure to fetch is `Err(Uncertain)`.
-    async fn fetch(&self, dest: &RepoId, receipt: &PublicationReceipt, into: &Path) -> Result<PathBuf, PublishError>;
+    async fn fetch(
+        &self,
+        dest: &RepoId,
+        receipt: &PublicationReceipt,
+        into: &Path,
+    ) -> Result<PathBuf, PublishError>;
 }
 
 /// What reading a receipt back found.
@@ -74,16 +87,28 @@ enum ReadBack {
 
 /// Read `receipt` back from `dest`. `Err` is uncertainty (the fetch or a read failed), which
 /// is never treated as corruption.
-async fn read_back(publisher: &dyn Publisher, dest: &RepoId, bundle: &GeneBundle, receipt: &PublicationReceipt) -> Result<ReadBack, PublishError> {
+async fn read_back(
+    publisher: &dyn Publisher,
+    dest: &RepoId,
+    bundle: &GeneBundle,
+    receipt: &PublicationReceipt,
+) -> Result<ReadBack, PublishError> {
     let transport = publisher.name().to_string();
     let into = std::env::temp_dir().join(format!("continuum-readback-{}", uuid::Uuid::new_v4()));
     let judged = async {
         let dir = publisher.fetch(dest, receipt, &into).await?;
         Ok::<_, PublishError>(match gene_bundle::verify_dir(&dir) {
             Ok(served) if served == bundle.digest => ReadBack::Intact,
-            Ok(served) => ReadBack::Corrupt(format!("serves bundle {served}, not {}", bundle.digest)),
+            Ok(served) => {
+                ReadBack::Corrupt(format!("serves bundle {served}, not {}", bundle.digest))
+            }
             Err(Custody::Corrupt(d)) => ReadBack::Corrupt(d),
-            Err(Custody::Unreadable(detail)) => return Err(PublishError::Uncertain { transport: transport.clone(), detail }),
+            Err(Custody::Unreadable(detail)) => {
+                return Err(PublishError::Uncertain {
+                    transport: transport.clone(),
+                    detail,
+                })
+            }
         })
     }
     .await;
@@ -96,7 +121,11 @@ async fn read_back(publisher: &dyn Publisher, dest: &RepoId, bundle: &GeneBundle
 /// - a copy positively read as corrupt is repaired by delivering again, then re-verified;
 /// - anything uncertain (find or read-back could not judge) returns `Uncertain` and
 ///   overwrites nothing.
-pub async fn publish_to(publisher: &dyn Publisher, dest: &RepoId, bundle: &GeneBundle) -> Result<PublicationReceipt, PublishError> {
+pub async fn publish_to(
+    publisher: &dyn Publisher,
+    dest: &RepoId,
+    bundle: &GeneBundle,
+) -> Result<PublicationReceipt, PublishError> {
     if let Some(existing) = publisher.find(dest, bundle).await? {
         if let ReadBack::Intact = read_back(publisher, dest, bundle, &existing).await? {
             return Ok(existing);
@@ -121,7 +150,8 @@ pub fn publisher_for(target: &str) -> Result<Box<dyn Publisher>, PublishError> {
         "github" | "gh" => Ok(Box::new(super::gh_publisher::GhPublisher::new())),
         other => Err(PublishError::Transport {
             transport: other.to_string(),
-            detail: "unknown publish target; the publishers are 'huggingface' and 'github'".to_string(),
+            detail: "unknown publish target; the publishers are 'huggingface' and 'github'"
+                .to_string(),
         }),
     }
 }
@@ -129,7 +159,16 @@ pub fn publisher_for(target: &str) -> Result<Box<dyn Publisher>, PublishError> {
 /// Stage `req` ONCE and publish that same bundle to every target. Each target succeeds or
 /// fails on its own (a partial success is reported per target, and a retry reconciles the
 /// ones that already landed rather than re-uploading them).
-pub async fn publish_everywhere(req: &PublishRequest, targets: &[String]) -> Result<(GeneBundle, Vec<(String, Result<PublicationReceipt, PublishError>)>), PublishError> {
+pub async fn publish_everywhere(
+    req: &PublishRequest,
+    targets: &[String],
+) -> Result<
+    (
+        GeneBundle,
+        Vec<(String, Result<PublicationReceipt, PublishError>)>,
+    ),
+    PublishError,
+> {
     let staging = std::env::temp_dir().join(format!("continuum-bundle-{}", uuid::Uuid::new_v4()));
     let bundle = gene_bundle::stage(req, &staging)?;
     let mut results = Vec::with_capacity(targets.len());
@@ -164,7 +203,10 @@ mod tests {
     }
 
     fn uncertain(detail: &str) -> PublishError {
-        PublishError::Uncertain { transport: "memory".into(), detail: detail.into() }
+        PublishError::Uncertain {
+            transport: "memory".into(),
+            detail: detail.into(),
+        }
     }
 
     impl MemoryPublisher {
@@ -178,18 +220,31 @@ mod tests {
         fn name(&self) -> &'static str {
             "memory"
         }
-        async fn find(&self, dest: &RepoId, bundle: &GeneBundle) -> Result<Option<PublicationReceipt>, PublishError> {
+        async fn find(
+            &self,
+            dest: &RepoId,
+            bundle: &GeneBundle,
+        ) -> Result<Option<PublicationReceipt>, PublishError> {
             if self.find_fails {
                 return Err(uncertain("401 from the destination"));
             }
             let location = Self::location(dest, bundle);
-            Ok(self.store.lock().unwrap().contains_key(&location).then(|| PublicationReceipt {
-                transport: "memory".into(),
-                location,
-                digest: bundle.digest.clone(),
-            }))
+            Ok(self
+                .store
+                .lock()
+                .unwrap()
+                .contains_key(&location)
+                .then(|| PublicationReceipt {
+                    transport: "memory".into(),
+                    location,
+                    digest: bundle.digest.clone(),
+                }))
         }
-        async fn deliver(&self, dest: &RepoId, bundle: &GeneBundle) -> Result<PublicationReceipt, PublishError> {
+        async fn deliver(
+            &self,
+            dest: &RepoId,
+            bundle: &GeneBundle,
+        ) -> Result<PublicationReceipt, PublishError> {
             *self.deliveries.lock().unwrap() += 1;
             let mut files = HashMap::new();
             for path in bundle.files() {
@@ -197,18 +252,37 @@ mod tests {
                 if self.corrupt && path.file_name().unwrap() == bundle.manifest.gene.as_str() {
                     bytes.push(b'!');
                 }
-                files.insert(path.file_name().unwrap().to_string_lossy().into_owned(), bytes);
+                files.insert(
+                    path.file_name().unwrap().to_string_lossy().into_owned(),
+                    bytes,
+                );
             }
             let location = Self::location(dest, bundle);
             self.store.lock().unwrap().insert(location.clone(), files);
-            Ok(PublicationReceipt { transport: "memory".into(), location, digest: bundle.digest.clone() })
+            Ok(PublicationReceipt {
+                transport: "memory".into(),
+                location,
+                digest: bundle.digest.clone(),
+            })
         }
-        async fn fetch(&self, _dest: &RepoId, receipt: &PublicationReceipt, into: &Path) -> Result<PathBuf, PublishError> {
+        async fn fetch(
+            &self,
+            _dest: &RepoId,
+            receipt: &PublicationReceipt,
+            into: &Path,
+        ) -> Result<PathBuf, PublishError> {
             if self.fetch_fails {
                 return Err(uncertain("connection reset"));
             }
             std::fs::create_dir_all(into).unwrap();
-            for (name, bytes) in self.store.lock().unwrap().get(&receipt.location).cloned().unwrap_or_default() {
+            for (name, bytes) in self
+                .store
+                .lock()
+                .unwrap()
+                .get(&receipt.location)
+                .cloned()
+                .unwrap_or_default()
+            {
                 std::fs::write(into.join(name), bytes).unwrap();
             }
             Ok(into.to_path_buf())
@@ -227,7 +301,12 @@ mod tests {
                 lift: 0.05,
                 provenance_json: Some({
                     let key = crate::contracts::signing::ContractSigningKey::from_bytes(&[7u8; 32]);
-                    let pv = crate::forge::provenance::GenomeProvenance::sign(&key, b"GGUF-lora", vec!["aaaa".into()]).unwrap();
+                    let pv = crate::forge::provenance::GenomeProvenance::sign(
+                        &key,
+                        b"GGUF-lora",
+                        vec!["aaaa".into()],
+                    )
+                    .unwrap();
                     serde_json::to_string(&pv).unwrap()
                 }),
                 parent_alloy_hashes: vec!["aaaa".into()],
@@ -250,19 +329,40 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (dest, bundle) = staged(dir.path());
         let good = MemoryPublisher::default();
-        let first = publish_to(&good, &dest, &bundle).await.expect("test: published");
+        let first = publish_to(&good, &dest, &bundle)
+            .await
+            .expect("test: published");
         assert_eq!(first.digest, bundle.digest);
-        publish_to(&good, &dest, &bundle).await.expect("test: retry");
-        assert_eq!(*good.deliveries.lock().unwrap(), 1, "an intact copy is reused, never re-uploaded");
+        publish_to(&good, &dest, &bundle)
+            .await
+            .expect("test: retry");
+        assert_eq!(
+            *good.deliveries.lock().unwrap(),
+            1,
+            "an intact copy is reused, never re-uploaded"
+        );
 
         // a copy positively read as partial (the gene missing) is repaired by delivering again
-        good.store.lock().unwrap().get_mut(&first.location).unwrap().remove(&bundle.manifest.gene);
-        publish_to(&good, &dest, &bundle).await.expect("test: repaired");
+        good.store
+            .lock()
+            .unwrap()
+            .get_mut(&first.location)
+            .unwrap()
+            .remove(&bundle.manifest.gene);
+        publish_to(&good, &dest, &bundle)
+            .await
+            .expect("test: repaired");
         assert_eq!(*good.deliveries.lock().unwrap(), 2);
 
         // a destination serving a tampered gene fails read-back: never reported as published
-        let bad = MemoryPublisher { corrupt: true, ..Default::default() };
-        assert!(publish_to(&bad, &dest, &bundle).await.is_err(), "wrong bytes served is not a publication");
+        let bad = MemoryPublisher {
+            corrupt: true,
+            ..Default::default()
+        };
+        assert!(
+            publish_to(&bad, &dest, &bundle).await.is_err(),
+            "wrong bytes served is not a publication"
+        );
     }
 
     // what this catches (Codex, Cormac on #4529): find mapped auth and network errors to
@@ -272,15 +372,38 @@ mod tests {
     async fn uncertainty_never_overwrites_a_copy_it_could_not_judge() {
         let dir = tempfile::tempdir().unwrap();
         let (dest, bundle) = staged(dir.path());
-        let find_fails = MemoryPublisher { find_fails: true, ..Default::default() };
-        assert!(matches!(publish_to(&find_fails, &dest, &bundle).await, Err(PublishError::Uncertain { .. })));
-        assert_eq!(*find_fails.deliveries.lock().unwrap(), 0, "an uncertain find delivers nothing");
+        let find_fails = MemoryPublisher {
+            find_fails: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            publish_to(&find_fails, &dest, &bundle).await,
+            Err(PublishError::Uncertain { .. })
+        ));
+        assert_eq!(
+            *find_fails.deliveries.lock().unwrap(),
+            0,
+            "an uncertain find delivers nothing"
+        );
 
         let flaky = MemoryPublisher::default();
-        publish_to(&flaky, &dest, &bundle).await.expect("test: first publish");
-        let flaky = MemoryPublisher { fetch_fails: true, store: Mutex::new(flaky.store.into_inner().unwrap()), ..Default::default() };
-        assert!(matches!(publish_to(&flaky, &dest, &bundle).await, Err(PublishError::Uncertain { .. })));
-        assert_eq!(*flaky.deliveries.lock().unwrap(), 0, "an intact mirror is never rewritten because read-back was unsure");
+        publish_to(&flaky, &dest, &bundle)
+            .await
+            .expect("test: first publish");
+        let flaky = MemoryPublisher {
+            fetch_fails: true,
+            store: Mutex::new(flaky.store.into_inner().unwrap()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            publish_to(&flaky, &dest, &bundle).await,
+            Err(PublishError::Uncertain { .. })
+        ));
+        assert_eq!(
+            *flaky.deliveries.lock().unwrap(),
+            0,
+            "an intact mirror is never rewritten because read-back was unsure"
+        );
     }
 
     // what this catches: a caller naming a provider type directly (genome/push hardcoded HF).

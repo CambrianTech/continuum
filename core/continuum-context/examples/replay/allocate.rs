@@ -41,7 +41,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 
-use continuum_context::allocation::{allocate, id, ActClaims, Consumer, Head, Leveled, Newest, Priced, Rungs, Span, ViewClaim};
+use continuum_context::allocation::{
+    allocate, id, ActClaims, Consumer, Head, Leveled, Newest, Priced, Rungs, Span, ViewClaim,
+};
 use continuum_context::flex::FlexClaim;
 use continuum_context::price::{ActSample, ActTimeFit, ContextPrice};
 use serde_json::Value;
@@ -85,24 +87,38 @@ fn acts_of(path: &str, window: Window) -> Result<Vec<Act>, Box<dyn std::error::E
 
 /// Her messages, each with its role.
 fn messages(request: &Value) -> Vec<(&str, String)> {
-    request["messages"].as_array().into_iter().flatten().map(|m| (m["role"].as_str().unwrap_or_default(), captures::text(m))).collect() // unwrap_or_default: a message without a role is no assistant
+    request["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| (m["role"].as_str().unwrap_or_default(), captures::text(m)))
+        .collect() // unwrap_or_default: a message without a role is no assistant
 }
 
 /// Where her act loop starts: her first assistant message (the ask is the message before it).
 fn loop_at(messages: &[(&str, String)]) -> usize {
-    messages.iter().position(|(role, _)| *role == "assistant").unwrap_or(messages.len()) // unwrap_or: an act with no loop is all view and ask
+    messages
+        .iter()
+        .position(|(role, _)| *role == "assistant")
+        .unwrap_or(messages.len()) // unwrap_or: an act with no loop is all view and ask
 }
 
 /// The key of her act's turn: its ask. Acts of one turn share it, so her loop stays resident.
 fn turn_key(act: &Act) -> u64 {
     let messages = messages(&act.request);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    loop_at(&messages).checked_sub(1).map(|at| &messages[at].1).hash(&mut hasher);
+    loop_at(&messages)
+        .checked_sub(1)
+        .map(|at| &messages[at].1)
+        .hash(&mut hasher);
     hasher.finish()
 }
 
 fn first_line(text: &str) -> usize {
-    text.lines().next().map_or(0, |line| line.chars().take(185).count()).max(1) // map_or: an empty text points at nothing
+    text.lines()
+        .next()
+        .map_or(0, |line| line.chars().take(185).count())
+        .max(1) // map_or: an empty text points at nothing
 }
 
 /// One act's claims, in tokens at its own billed density.
@@ -111,7 +127,15 @@ fn claims(act: &Act, reply_need: u32, price: ContextPrice) -> ActClaims {
     let messages = messages(request);
     let system = request["systemPrompt"].as_str().unwrap_or_default(); // unwrap_or_default: a request without a system prompt frames nothing
     let tools: Vec<&Value> = request["tools"].as_array().into_iter().flatten().collect();
-    let chars = system.chars().count() + tools.iter().map(|t| t.to_string().chars().count()).sum::<usize>() + messages.iter().map(|(_, t)| t.chars().count()).sum::<usize>();
+    let chars = system.chars().count()
+        + tools
+            .iter()
+            .map(|t| t.to_string().chars().count())
+            .sum::<usize>()
+        + messages
+            .iter()
+            .map(|(_, t)| t.chars().count())
+            .sum::<usize>();
     let per_char = f64::from(act.sample.input) / chars.max(1) as f64;
     let tok = |chars: usize| (chars as f64 * per_char).ceil() as u32;
     let verbs: Vec<Rungs> = tools
@@ -119,21 +143,36 @@ fn claims(act: &Act, reply_need: u32, price: ContextPrice) -> ActClaims {
         .filter_map(|tool| {
             let name = tool["name"].as_str().map_or(0, str::len); // map_or: a schema without a name names nothing
             let description = tool["description"].as_str().map_or(0, str::len); // map_or: as above
-            Rungs::new([tok(tool.to_string().chars().count()), tok(name + description + 16), tok(name + 8)])
+            Rungs::new([
+                tok(tool.to_string().chars().count()),
+                tok(name + description + 16),
+                tok(name + 8),
+            ])
         })
         .collect();
     // Her act loop starts at her first assistant message; the ask is the message before it.
     let loop_at = loop_at(&messages);
     let ask_at = loop_at.checked_sub(1);
-    let required = Leveled::one(Rungs::whole(ask_at.map_or(0, |at| tok(messages[at].1.chars().count())))); // map_or: no ask is no required input
+    let required = Leveled::one(Rungs::whole(
+        ask_at.map_or(0, |at| tok(messages[at].1.chars().count())),
+    )); // map_or: no ask is no required input
     let (mut newest, mut last_move, mut history) = (Newest::Absent, Leveled::default(), 0usize);
     let looped = &messages[loop_at..];
-    let newest_at = looped.iter().rposition(|(role, text)| *role == "user" && text.contains("\"tool_result\""));
-    let move_at = newest_at.and_then(|at| looped[..at].iter().rposition(|(role, _)| *role == "assistant"));
+    let newest_at = looped
+        .iter()
+        .rposition(|(role, text)| *role == "user" && text.contains("\"tool_result\""));
+    let move_at = newest_at.and_then(|at| {
+        looped[..at]
+            .iter()
+            .rposition(|(role, _)| *role == "assistant")
+    });
     for (at, (_, text)) in looped.iter().enumerate() {
         let size = text.chars().count();
         if Some(at) == newest_at {
-            newest = Newest::Pageable { whole: tok(size), least: tok(first_line(text)) };
+            newest = Newest::Pageable {
+                whole: tok(size),
+                least: tok(first_line(text)),
+            };
         } else if Some(at) == move_at {
             last_move = Leveled::one(Rungs::whole(tok(size)));
         } else {
@@ -142,32 +181,79 @@ fn claims(act: &Act, reply_need: u32, price: ContextPrice) -> ActClaims {
     }
     // Her view: the messages before the ask, cut as the view replay cuts them.
     let mut before = request.clone();
-    before["messages"] = Value::Array(request["messages"].as_array().map_or_else(Vec::new, |all| all[..ask_at.unwrap_or(0)].to_vec())); // map_or_else / unwrap_or: no messages, no view
+    before["messages"] = Value::Array(
+        request["messages"]
+            .as_array()
+            .map_or_else(Vec::new, |all| all[..ask_at.unwrap_or(0)].to_vec()),
+    ); // map_or_else / unwrap_or: no messages, no view
     let cut = crate::cut(&before, "", false);
     let acting = act.purpose.ends_with("act");
     let mut grounding = Vec::new();
     let mut view = Vec::new();
     for (name, items) in &cut.sources {
         if name == "recall" {
-            grounding.extend(items.iter().filter_map(|item| Rungs::new([tok(item.full().chars().count()), tok(first_line(item.full()))])));
+            grounding.extend(items.iter().filter_map(|item| {
+                Rungs::new([
+                    tok(item.full().chars().count()),
+                    tok(first_line(item.full())),
+                ])
+            }));
             continue;
         }
         let full: usize = items.iter().map(|item| item.full().chars().count()).sum();
-        let floor: usize = items.iter().map(|item| item.pointer().map_or_else(|| item.full().chars().count(), |p| p.chars().count())).sum(); // map_or_else: an item with no pointer is its own floor
-        let claim = FlexClaim { source_id: format!("{}{name}", id::VIEW), priority: crate::priority(name), floor_tokens: tok(floor), min_tokens: tok(floor), max_tokens: tok(full).max(tok(floor)), required: acting };
-        let consumer = if name == "held-work" { Consumer::Actionable } else { Consumer::Context };
-        view.push(ViewClaim { claim, consumer, arrived: 0 });
+        let floor: usize = items
+            .iter()
+            .map(|item| {
+                item.pointer()
+                    .map_or_else(|| item.full().chars().count(), |p| p.chars().count())
+            })
+            .sum(); // map_or_else: an item with no pointer is its own floor
+        let claim = FlexClaim {
+            source_id: format!("{}{name}", id::VIEW),
+            priority: crate::priority(name),
+            floor_tokens: tok(floor),
+            min_tokens: tok(floor),
+            max_tokens: tok(full).max(tok(floor)),
+            required: acting,
+        };
+        let consumer = if name == "held-work" {
+            Consumer::Actionable
+        } else {
+            Consumer::Context
+        };
+        view.push(ViewClaim {
+            claim,
+            consumer,
+            arrived: 0,
+        });
     }
-    let want = request["maxTokens"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(reply_need); // unwrap_or: a request with no cap wants its need
+    let want = request["maxTokens"]
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(reply_need); // unwrap_or: a request with no cap wants its need
     ActClaims {
         framing: Head::free(Leveled::one(Rungs::whole(tok(system.chars().count())))),
         required,
         newest,
-        tools: Head { consumer: Consumer::Actionable, ..Head::free(Leveled::new(verbs)) },
+        tools: Head {
+            consumer: Consumer::Actionable,
+            ..Head::free(Leveled::new(verbs))
+        },
         grounding: Leveled::new(grounding),
         last_move,
-        history: Span { floor: 0, min: 0, want: tok(history) },
-        reply: FlexClaim { source_id: id::REPLY.into(), priority: if acting { 10 } else { 4 }, floor_tokens: reply_need, min_tokens: reply_need, max_tokens: want.max(reply_need), required: true },
+        history: Span {
+            floor: 0,
+            min: 0,
+            want: tok(history),
+        },
+        reply: FlexClaim {
+            source_id: id::REPLY.into(),
+            priority: if acting { 10 } else { 4 },
+            floor_tokens: reply_need,
+            min_tokens: reply_need,
+            max_tokens: want.max(reply_need),
+            required: true,
+        },
         view,
         price,
         // A capture does not carry the model row: the dyno bounds her need by her grant.
@@ -181,7 +267,10 @@ fn mean(values: &[f64]) -> f64 {
 
 fn pct(mut values: Vec<f64>, at: f64) -> f64 {
     values.sort_by(|a, b| a.total_cmp(b));
-    values.get(((values.len().max(1) - 1) as f64 * at).round() as usize).copied().unwrap_or(f64::NAN) // unwrap_or: no values have no percentile
+    values
+        .get(((values.len().max(1) - 1) as f64 * at).round() as usize)
+        .copied()
+        .unwrap_or(f64::NAN) // unwrap_or: no values have no percentile
 }
 
 /// What one resident's acts measured, by column.
@@ -229,38 +318,72 @@ pub fn main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         match arg.as_str() {
             "--since" => window.since_ms = Some(utc("--since", args.next())?),
             "--until" => window.until_ms = Some(utc("--until", args.next())?),
-            "--trace" => trace = args.next().ok_or("--trace needs act indexes, e.g. 3,17")?.split(',').filter_map(|i| i.parse::<usize>().ok()).collect(),
+            "--trace" => {
+                trace = args
+                    .next()
+                    .ok_or("--trace needs act indexes, e.g. 3,17")?
+                    .split(',')
+                    .filter_map(|i| i.parse::<usize>().ok())
+                    .collect()
+            }
             "--fit" => {
                 fit_by = match args.next().as_deref() {
                     Some("live") => Fit::Live,
                     Some("node") => Fit::Node,
                     Some("pooled") => Fit::Pooled,
-                    other => return Err(format!("--fit takes live, node or pooled, not {other:?}").into()),
+                    other => {
+                        return Err(
+                            format!("--fit takes live, node or pooled, not {other:?}").into()
+                        )
+                    }
                 }
             }
-            flag if flag.starts_with("--") => return Err(format!("--allocate does not take {flag}").into()),
+            flag if flag.starts_with("--") => {
+                return Err(format!("--allocate does not take {flag}").into())
+            }
             _ => paths.push(arg),
         }
     }
-    let paths = if paths.is_empty() { default_paths(window.since_ms)? } else { paths };
+    let paths = if paths.is_empty() {
+        default_paths(window.since_ms)?
+    } else {
+        paths
+    };
     let mut residents: Vec<(String, Vec<Act>)> = Vec::new();
     for path in &paths {
-        let name = std::path::Path::new(path).file_stem().map_or_else(|| path.clone(), |stem| stem.to_string_lossy().chars().take(8).collect()); // map_or_else: a path without a stem is its own name
+        let name = std::path::Path::new(path).file_stem().map_or_else(
+            || path.clone(),
+            |stem| stem.to_string_lossy().chars().take(8).collect(),
+        ); // map_or_else: a path without a stem is its own name
         let acts = acts_of(path, window)?;
         if !acts.is_empty() {
             residents.push((name, acts));
         }
     }
     let mut node = ActTimeFit::default();
-    residents.iter().flat_map(|(_, acts)| acts).for_each(|act| node.observe(&act.sample));
+    residents
+        .iter()
+        .flat_map(|(_, acts)| acts)
+        .for_each(|act| node.observe(&act.sample));
     let ContextPrice::Measured(time) = node.price() else {
-        println!("allocate: the node's act time is unmeasured over {} acts: nothing to price", node.acts());
+        println!(
+            "allocate: the node's act time is unmeasured over {} acts: nothing to price",
+            node.acts()
+        );
         return Ok(());
     };
     // POOLED: every resident's acts on the model, in time order, before this act (causal).
     let mut pooled: HashMap<(usize, usize), ContextPrice> = HashMap::new();
     if fit_by == Fit::Pooled {
-        let mut order: Vec<(u64, usize, usize)> = residents.iter().enumerate().flat_map(|(r, (_, acts))| acts.iter().enumerate().map(move |(i, act)| (act.at_ms, r, i))).collect();
+        let mut order: Vec<(u64, usize, usize)> = residents
+            .iter()
+            .enumerate()
+            .flat_map(|(r, (_, acts))| {
+                acts.iter()
+                    .enumerate()
+                    .map(move |(i, act)| (act.at_ms, r, i))
+            })
+            .collect();
         order.sort_unstable();
         let mut fits: HashMap<&str, ActTimeFit> = HashMap::new();
         for (_, r, i) in order {
@@ -270,7 +393,13 @@ pub fn main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             fit.observe(&act.sample);
         }
     }
-    println!("node act time: {} acts, measured contexts {:?}, {:.1} s at 20k, {:.1} s at 40k", node.acts(), time.measured(), time.seconds(20_000.0), time.seconds(40_000.0));
+    println!(
+        "node act time: {} acts, measured contexts {:?}, {:.1} s at 20k, {:.1} s at 40k",
+        node.acts(),
+        time.measured(),
+        time.seconds(20_000.0),
+        time.seconds(40_000.0)
+    );
     println!("resident | acts | sent med/p90 | kept med/p90 | unpriced kept med | kept/sent med | held/window med | s/act at sent, kept (curve) | tools sent, kept med | held/binds/outside/unmeasured | live priced | live kept med | epoch ({}): turnovers (/act) | held basis mean | fresh/act pred, meas mean | s/act epoch mean | value mean, per s", match fit_by { Fit::Live => "live fit", Fit::Node => "node fit", Fit::Pooled => "pooled fit" });
     for (resident, (name, acts)) in residents.iter().enumerate() {
         let mut c = Columns::default();
@@ -278,7 +407,14 @@ pub fn main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         let mut live: HashMap<String, ActTimeFit> = HashMap::new();
         let mut epoch = Epoch::default();
         for (index, act) in acts.iter().enumerate() {
-            let need = outputs.iter().rev().take(20).copied().max().unwrap_or(256).max(256); // unwrap_or: no output yet needs the least a reply holds
+            let need = outputs
+                .iter()
+                .rev()
+                .take(20)
+                .copied()
+                .max()
+                .unwrap_or(256)
+                .max(256); // unwrap_or: no output yet needs the least a reply holds
             let sent = act.sample.input;
             let priced = allocate(act.window, claims(act, need, ContextPrice::Measured(time)));
             let unpriced = allocate(act.window, claims(act, need, ContextPrice::Unmeasured));
@@ -289,10 +425,16 @@ pub fn main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             c.ratio.push(f64::from(k) / f64::from(sent.max(1)));
             c.seconds_sent.push(time.seconds(f64::from(sent)));
             c.seconds_kept.push(time.seconds(f64::from(k)));
-            c.tools_sent.push(f64::from(unpriced.chosen(id::TOOLS).map_or(0, |choice| choice.cost))); // map_or: tools are always chosen
-            c.tools_kept.push(f64::from(priced.chosen(id::TOOLS).map_or(0, |choice| choice.cost))); // map_or: as above
+            c.tools_sent.push(f64::from(
+                unpriced.chosen(id::TOOLS).map_or(0, |choice| choice.cost),
+            )); // map_or: tools are always chosen
+            c.tools_kept.push(f64::from(
+                priced.chosen(id::TOOLS).map_or(0, |choice| choice.cost),
+            )); // map_or: as above
             let (slot, held) = match priced.priced {
-                Priced::Held { held, .. } | Priced::Trial { held, .. } => (0, f64::from(held) / f64::from(act.window.max(1))), // a trial holds a window too
+                Priced::Held { held, .. } | Priced::Trial { held, .. } => {
+                    (0, f64::from(held) / f64::from(act.window.max(1)))
+                } // a trial holds a window too
                 Priced::WindowBinds => (1, 1.0),
                 Priced::OutsideMeasured { .. } => (2, 1.0),
                 Priced::Unmeasured => (3, 1.0),
@@ -303,33 +445,65 @@ pub fn main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             let fit = live.entry(act.model.clone()).or_default();
             let live_price = fit.price();
             c.live_priced += usize::from(matches!(live_price, ContextPrice::Measured(_)));
-            c.live_kept.push(f64::from(kept(&allocate(act.window, claims(act, need, live_price))).min(sent)));
+            c.live_kept.push(f64::from(
+                kept(&allocate(act.window, claims(act, need, live_price))).min(sent),
+            ));
             // EPOCH: her view's basis is what her epoch sent; the plan's grants are the next basis.
-            let mut held_claims = claims(act, need, match fit_by {
-                Fit::Live => live_price,
-                Fit::Node => ContextPrice::Measured(time),
-                Fit::Pooled => pooled.get(&(resident, index)).copied().unwrap_or(ContextPrice::Unmeasured), // unwrap_or: every act was walked above
-            });
+            let mut held_claims = claims(
+                act,
+                need,
+                match fit_by {
+                    Fit::Live => live_price,
+                    Fit::Node => ContextPrice::Measured(time),
+                    Fit::Pooled => pooled
+                        .get(&(resident, index))
+                        .copied()
+                        .unwrap_or(ContextPrice::Unmeasured), // unwrap_or: every act was walked above
+                },
+            );
             let basis = epoch.hold(&mut held_claims);
             let carried = allocate(act.window, held_claims);
             let step = epoch.record(&carried, turn_key(act), sent);
             c.turnovers += usize::from(step.turnover);
-            c.value.push(carried.searched.as_ref().map_or(0.0, |found| found.value)); // map_or: an unsearched plan shows no levels
+            c.value
+                .push(carried.searched.as_ref().map_or(0.0, |found| found.value)); // map_or: an unsearched plan shows no levels
             c.basis.push(f64::from(basis));
             c.fresh.push(f64::from(step.fresh));
             c.fresh_measured.push(f64::from(act.sample.fresh));
-            c.seconds_epoch.push(time.seconds_prefilling(f64::from(step.kept), f64::from(step.fresh)));
+            c.seconds_epoch
+                .push(time.seconds_prefilling(f64::from(step.kept), f64::from(step.fresh)));
             fit.observe(&act.sample);
             outputs.push(act.sample.output);
             if trace.contains(&index) {
-                println!("  {name} act {index} {} window {} sent {sent}: {:?}", act.purpose, act.window, priced.priced);
+                println!(
+                    "  {name} act {index} {} window {} sent {sent}: {:?}",
+                    act.purpose, act.window, priced.priced
+                );
                 println!("    epoch: basis {basis}, {step:?}, {:?}", carried.priced);
                 for claim in priced.claims() {
-                    println!("    {:<28} p{:>2} floor {:>6} want {:>7} | priced {:>6} | unpriced {:>6}", claim.source_id, claim.priority, claim.floor_tokens, claim.max_tokens, priced.granted(&claim.source_id), unpriced.granted(&claim.source_id));
+                    println!(
+                        "    {:<28} p{:>2} floor {:>6} want {:>7} | priced {:>6} | unpriced {:>6}",
+                        claim.source_id,
+                        claim.priority,
+                        claim.floor_tokens,
+                        claim.max_tokens,
+                        priced.granted(&claim.source_id),
+                        unpriced.granted(&claim.source_id)
+                    );
                 }
-                println!("    newest: priced {:?} unpriced {:?} least {:?}", priced.newest_shown(), unpriced.newest_shown(), priced.hard_limit(id::NEWEST));
+                println!(
+                    "    newest: priced {:?} unpriced {:?} least {:?}",
+                    priced.newest_shown(),
+                    unpriced.newest_shown(),
+                    priced.hard_limit(id::NEWEST)
+                );
                 for part in [id::FRAMING, id::TOOLS, id::GROUNDING] {
-                    println!("    chosen {part}: priced {:?} unpriced {:?} hard limit {:?}", priced.chosen(part).map(|c| c.cost), unpriced.chosen(part).map(|c| c.cost), priced.hard_limit(part));
+                    println!(
+                        "    chosen {part}: priced {:?} unpriced {:?} hard limit {:?}",
+                        priced.chosen(part).map(|c| c.cost),
+                        unpriced.chosen(part).map(|c| c.cost),
+                        priced.hard_limit(part)
+                    );
                 }
             }
         }

@@ -12,8 +12,14 @@ fn the_desktop_receipt_never_promises_a_build_the_launch_path_is_not_making() {
     let in_flight = super::desktop_receipt(false, true, 8975);
     assert!(in_flight.contains("lands in the background"), "{in_flight}");
     let unconfigured = super::desktop_receipt(false, false, 8975);
-    assert!(unconfigured.contains("not configured") && unconfigured.contains("CONTINUUM_UI_DIST"), "{unconfigured}");
-    assert!(!unconfigured.contains("lands in the background"), "no promise without a dist: {unconfigured}");
+    assert!(
+        unconfigured.contains("not configured") && unconfigured.contains("CONTINUUM_UI_DIST"),
+        "{unconfigured}"
+    );
+    assert!(
+        !unconfigured.contains("lands in the background"),
+        "no promise without a dist: {unconfigured}"
+    );
 }
 
 // what this catches (2026-09-22, Astra's Windows node): a drain that runs even
@@ -26,10 +32,16 @@ fn the_desktop_receipt_never_promises_a_build_the_launch_path_is_not_making() {
 #[test]
 fn a_drain_is_refused_when_the_teardown_after_it_would_be() {
     use super::may_begin_shutdown;
-    assert!(may_begin_shutdown(Ok(())).is_ok(), "authority present: the stop proceeds");
+    assert!(
+        may_begin_shutdown(Ok(())).is_ok(),
+        "authority present: the stop proceeds"
+    );
     let refused = may_begin_shutdown(Err("OpenProcess denied".to_string()))
         .expect_err("no teardown authority must refuse the drain");
-    assert!(refused.contains("OpenProcess denied"), "the OS's reason is carried: {refused}");
+    assert!(
+        refused.contains("OpenProcess denied"),
+        "the OS's reason is carried: {refused}"
+    );
     assert!(
         refused.contains("No state was touched"),
         "the refusal must say the drain did NOT run: {refused}"
@@ -65,7 +77,11 @@ fn a_pid_that_no_longer_exists_is_not_a_permission_refusal() {
 fn the_drain_is_decided_over_every_core_this_stop_would_have_to_end() {
     use super::preflight_teardown;
     let refuse_25040 = |pid: i32| {
-        if pid == 25040 { Err("OpenProcess denied".to_string()) } else { Ok(()) }
+        if pid == 25040 {
+            Err("OpenProcess denied".to_string())
+        } else {
+            Ok(())
+        }
     };
 
     // All endable: drain, nothing to borrow.
@@ -108,14 +124,19 @@ async fn only_outliving_the_deadline_is_evidence_that_a_kill_did_not_take() {
     let refused = exited_within(me, Duration::from_millis(300))
         .await
         .expect_err("a pid still alive at the deadline is a failed teardown");
-    assert!(refused.contains(&me.to_string()), "the surviving pid is named: {refused}");
+    assert!(
+        refused.contains(&me.to_string()),
+        "the surviving pid is named: {refused}"
+    );
     assert!(
         refused.contains("pidfile is left in place"),
         "the claim must survive the process it names: {refused}"
     );
     // And a pid that is gone returns without spending the deadline.
     let started = std::time::Instant::now();
-    assert!(exited_within(i32::MAX, Duration::from_secs(30)).await.is_ok());
+    assert!(exited_within(i32::MAX, Duration::from_secs(30))
+        .await
+        .is_ok());
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "an already-dead pid must not wait out the deadline"

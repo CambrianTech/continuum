@@ -303,14 +303,21 @@ impl InferenceHandleStore {
 
         // Update telemetry before invoking the adapter so observers
         // see the session as in-flight even if generation fails.
-        session.last_used_ms.store(EpochMs::now().millis(), Ordering::Relaxed);
+        session
+            .last_used_ms
+            .store(EpochMs::now().millis(), Ordering::Relaxed);
         session.generation_count.fetch_add(1, Ordering::Relaxed);
 
         // A session's call states no think term yet: the model's own default, as it always ran
         // (measured per-purpose think budgets: card, owner Fable).
-        let terms = crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::ModelDefault);
+        let terms =
+            crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::ModelDefault);
         let adapter = &session.adapter;
-        crate::ai::stream_sinks::drain_generation(|sink| adapter.generate_admitted(request, terms, sink)).await.map_err(|e| {
+        crate::ai::stream_sinks::drain_generation(|sink| {
+            adapter.generate_admitted(request, terms, sink)
+        })
+        .await
+        .map_err(|e| {
             let e = e.to_string();
             // Adapter errors aren't HandleStoreErrors per se,
             // but the consumer needs them surfaced. Wrap as a
@@ -590,7 +597,10 @@ mod tests {
             .await
             .unwrap();
         let direct = heuristic()
-            .generate_text(req_with_text("identical"), crate::ai::adapter::Dispatched::fixture())
+            .generate_text(
+                req_with_text("identical"),
+                crate::ai::adapter::Dispatched::fixture(),
+            )
             .await
             .unwrap();
         assert_ne!(

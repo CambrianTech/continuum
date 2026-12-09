@@ -50,7 +50,10 @@ pub fn hydrate_artifact_sizes(model: &mut Model) {
 /// OOM'd for six silent hours. A split shard is named `-NNNNN-of-MMMMM.gguf`;
 /// sum every sibling that shares the prefix. A single-file GGUF is its own size.
 pub fn total_gguf_bytes(first: &std::path::Path) -> u64 {
-    shard_set(first).iter().map(|shard| fs::metadata(shard).map(|m| m.len()).unwrap_or(0)).sum() // unwrap_or: an unreadable shard adds 0, an undercount fails safe (smaller window)
+    shard_set(first)
+        .iter()
+        .map(|shard| fs::metadata(shard).map(|m| m.len()).unwrap_or(0))
+        .sum() // unwrap_or: an unreadable shard adds 0, an undercount fails safe (smaller window)
 }
 
 /// Every file of the GGUF `first` names: its sibling shards (`…-00001-of-00028.gguf`), or `first`
@@ -60,14 +63,26 @@ pub fn shard_set(first: &std::path::Path) -> Vec<PathBuf> {
     let name = first.file_name().and_then(|n| n.to_str()).unwrap_or(""); // unwrap_or: non-utf8 name = not a split pattern, single file below
     let single = || vec![first.to_path_buf()];
     // "-00001-of-00028.gguf" → prefix "…-", suffix "-of-00028.gguf"
-    let Some(idx) = name.rfind("-of-") else { return single() };
-    if idx < 6 || !name.ends_with(".gguf") { return single(); }
+    let Some(idx) = name.rfind("-of-") else {
+        return single();
+    };
+    if idx < 6 || !name.ends_with(".gguf") {
+        return single();
+    }
     let (head, _tail) = name.split_at(idx);
-    let Some(dash) = head.rfind('-') else { return single() };
-    if !head[dash + 1..].chars().all(|c| c.is_ascii_digit()) { return single(); }
+    let Some(dash) = head.rfind('-') else {
+        return single();
+    };
+    if !head[dash + 1..].chars().all(|c| c.is_ascii_digit()) {
+        return single();
+    }
     let prefix = &head[..dash + 1];
-    let Some(dir) = first.parent() else { return single() };
-    let Ok(entries) = fs::read_dir(dir) else { return single() };
+    let Some(dir) = first.parent() else {
+        return single();
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return single();
+    };
     let mut shards: Vec<PathBuf> = entries
         .flatten()
         .filter(|e| {
@@ -78,7 +93,11 @@ pub fn shard_set(first: &std::path::Path) -> Vec<PathBuf> {
         .map(|e| e.path())
         .collect();
     shards.sort();
-    if shards.is_empty() { single() } else { shards }
+    if shards.is_empty() {
+        single()
+    } else {
+        shards
+    }
 }
 
 pub fn resolve_gguf_for_model(model: &Model) -> Option<PathBuf> {
@@ -180,7 +199,10 @@ pub fn gguf_has_embedded_mtp(gguf: &Path) -> bool {
     let scan = || -> candle_core::Result<bool> {
         let mut file = std::fs::File::open(gguf)?;
         let content = candle_core::quantized::gguf_file::Content::read(&mut file)?;
-        Ok(content.tensor_infos.keys().any(|name| name.contains(".nextn.")))
+        Ok(content
+            .tensor_infos
+            .keys()
+            .any(|name| name.contains(".nextn.")))
     };
     match scan() {
         Ok(found) => found,
@@ -266,7 +288,11 @@ pub fn names_the_same_base(served_id: &str, requested: &str) -> bool {
     names_the_same_base_in(crate::model_registry::try_global(), served_id, requested)
 }
 
-fn names_the_same_base_in(registry: Option<&crate::model_registry::Registry>, served_id: &str, requested: &str) -> bool {
+fn names_the_same_base_in(
+    registry: Option<&crate::model_registry::Registry>,
+    served_id: &str,
+    requested: &str,
+) -> bool {
     served_id == requested
         || registry
             .and_then(|registry| registry.model(served_id))
@@ -319,7 +345,11 @@ fn resolve_gguf(model_id: &str, hint: Option<&str>, explicit: Option<&Path>) -> 
     Some(hot_tier::hot_copy(&stored).unwrap_or(stored)) // unwrap_or: no complete hot copy, the stored file is the one
 }
 
-fn resolve_stored_gguf(model_id: &str, hint: Option<&str>, explicit: Option<&Path>) -> Option<PathBuf> {
+fn resolve_stored_gguf(
+    model_id: &str,
+    hint: Option<&str>,
+    explicit: Option<&Path>,
+) -> Option<PathBuf> {
     if let Some(path) = explicit {
         let expanded = expand_user_path(path);
         if expanded.exists() {
@@ -406,7 +436,11 @@ fn local_model_roots() -> Vec<PathBuf> {
         crate::paths::configured_storage_root().map(crate::paths::ContinuumLayout::at),
     ];
     let mut out: Vec<PathBuf> = Vec::new();
-    for models in layouts.into_iter().flatten().map(|layout| layout.genome_models()) {
+    for models in layouts
+        .into_iter()
+        .flatten()
+        .map(|layout| layout.genome_models())
+    {
         if !out.contains(&models) {
             out.push(models);
         }

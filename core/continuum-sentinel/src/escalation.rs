@@ -61,7 +61,10 @@ use uuid::Uuid;
 
 use continuum_kernel::runtime::CommandExecutor;
 
-use super::types::{default_escalation_rules, EscalationAction, EscalationCondition, EscalationRule, SentinelEscalation};
+use super::types::{
+    default_escalation_rules, EscalationAction, EscalationCondition, EscalationRule,
+    SentinelEscalation,
+};
 
 // ─── Public event surface ────────────────────────────────────────────
 

@@ -461,14 +461,19 @@ impl SemanticDistiller {
 /// probe, replaces this prior (next slice). Unmeasured (no act of hers has landed since boot) is
 /// typed and defers the pass: the cluster stays for a later dream, never a guessed bound (Fable on
 /// #5811: a constant for an unknown).
-pub(super) fn lens_terms(persona_id: Option<Uuid>) -> Result<(u32, crate::ai::types::Think), DistillError> {
+pub(super) fn lens_terms(
+    persona_id: Option<Uuid>,
+) -> Result<(u32, crate::ai::types::Think), DistillError> {
     use crate::ai::types::{Think, ThinkBudget};
-    let need = persona_id.and_then(|persona| crate::cognition::working_set::global().need_of(persona));
+    let need =
+        persona_id.and_then(|persona| crate::cognition::working_set::global().need_of(persona));
     let Some(need) = need else {
         continuum_base::probe!(class = "dream.distill.unmeasured", persona = ?persona_id,
             "no measured act need yet: the distillation waits for her first act, its cluster kept");
         return Err(DistillError::Unmeasured);
     };
-    let think = need.reasoning_at_least.map_or(need.reasoning, |at_least| at_least.max(need.reasoning));
+    let think = need
+        .reasoning_at_least
+        .map_or(need.reasoning, |at_least| at_least.max(need.reasoning));
     Ok((need.act_room(), Think::Budget(ThinkBudget(think))))
 }

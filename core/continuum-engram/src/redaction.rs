@@ -418,7 +418,9 @@ mod tests {
         assert_eq!(d.answer_count(), 2);
         let spans = d.detect("edit Service_Loop.RS and set port 3000");
         assert_eq!(spans.len(), 2);
-        assert!(spans.iter().all(|s| s.class == RedactionClass::HeldOutAnswer));
+        assert!(spans
+            .iter()
+            .all(|s| s.class == RedactionClass::HeldOutAnswer));
     }
 
     // ── The core guarantee: keep the experience, excise only the key ──
@@ -495,7 +497,10 @@ mod tests {
     // fail-loud signal the command surfaces, never a silent all-clear).
     #[test]
     fn empty_holdout_set_is_inert_and_reports_zero() {
-        let d = HeldOutAnswerDetector::new(Vec::<String>::new(), HeldOutAnswerDetector::DEFAULT_MIN_LEN);
+        let d = HeldOutAnswerDetector::new(
+            Vec::<String>::new(),
+            HeldOutAnswerDetector::DEFAULT_MIN_LEN,
+        );
         assert_eq!(d.answer_count(), 0);
         assert!(d.detect("anything at all service_loop.rs 3000").is_empty());
     }

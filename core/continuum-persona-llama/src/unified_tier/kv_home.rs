@@ -24,7 +24,9 @@ pub enum KvHome {
     /// mind ever holds device memory of her own for her life (the 5090, 2026-11-27: every resumed mind's
     /// stream-sized reservation beside the stream's own oversubscribed the card; Codex's review: the bound
     /// mind's place is the stream's own backing).
-    Mapped { instance: continuum_blocks::Instance },
+    Mapped {
+        instance: continuum_blocks::Instance,
+    },
     /// The fork's own memory, moved by copy (a context that is not the Core's shape; examples).
     Native,
 }
@@ -35,7 +37,11 @@ pub(super) enum KvMemory {
     /// Her mapped file. `owned` while it is this core's (in its instance directory: it goes with her); not while a
     /// restore verifies a file still at the path a manifest names, nor once a stop has handed it over (either way
     /// it is the next start's, and is never removed here).
-    Mapped { block: Option<Block<MindId>>, path: PathBuf, owned: bool },
+    Mapped {
+        block: Option<Block<MindId>>,
+        path: PathBuf,
+        owned: bool,
+    },
 }
 
 impl KvMemory {
@@ -50,31 +56,65 @@ impl KvMemory {
     }
 
     /// A block over a new file at `path`, `bytes` rounded to whole pages, for `mind`; this core's.
-    pub(super) fn mapped(mind: MindId, path: PathBuf, bytes: usize) -> io::Result<(Self, NonNull<u8>, usize)> {
+    pub(super) fn mapped(
+        mind: MindId,
+        path: PathBuf,
+        bytes: usize,
+    ) -> io::Result<(Self, NonNull<u8>, usize)> {
         let len = Self::mapped_len(bytes);
-        let region = Region::mapped(TierKind::Unified, &path, len).map_err(|refused| io::Error::other(refused.to_string()))?;
+        let region = Region::mapped(TierKind::Unified, &path, len)
+            .map_err(|refused| io::Error::other(refused.to_string()))?;
         let at = region.as_ptr();
-        Ok((Self::Mapped { block: Some(Block::new(mind, region)), path, owned: true }, at, len))
+        Ok((
+            Self::Mapped {
+                block: Some(Block::new(mind, region)),
+                path,
+                owned: true,
+            },
+            at,
+            len,
+        ))
     }
 
     /// A block over the file a stop handed over at `path`, mapped where it is and not yet this core's: its
     /// length must be exactly what `bytes` of storage maps (a file of another layout or a torn one is refused
     /// before it is mapped). No byte is read until a page is touched.
-    pub(super) fn handed(mind: MindId, path: PathBuf, bytes: usize) -> io::Result<(Self, NonNull<u8>, usize)> {
+    pub(super) fn handed(
+        mind: MindId,
+        path: PathBuf,
+        bytes: usize,
+    ) -> io::Result<(Self, NonNull<u8>, usize)> {
         let len = Self::mapped_len(bytes);
         let found = std::fs::metadata(&path)?.len();
         if found != len as u64 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} holds {found} bytes, her storage maps {len}", path.display())));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{} holds {found} bytes, her storage maps {len}",
+                    path.display()
+                ),
+            ));
         }
-        let region = Region::mapped(TierKind::Unified, &path, len).map_err(|refused| io::Error::other(refused.to_string()))?;
+        let region = Region::mapped(TierKind::Unified, &path, len)
+            .map_err(|refused| io::Error::other(refused.to_string()))?;
         let at = region.as_ptr();
-        Ok((Self::Mapped { block: Some(Block::new(mind, region)), path, owned: false }, at, len))
+        Ok((
+            Self::Mapped {
+                block: Some(Block::new(mind, region)),
+                path,
+                owned: false,
+            },
+            at,
+            len,
+        ))
     }
 
     /// Take a verified handed-over file into this core's directory at `to`: one durable rename, before
     /// any byte of it can change. From here a crash leaves the manifest's path empty, so she starts cold.
     pub(super) fn adopt(&mut self, to: &Path) -> io::Result<()> {
-        let Self::Mapped { path, owned, .. } = self else { return Ok(()) };
+        let Self::Mapped { path, owned, .. } = self else {
+            return Ok(());
+        };
         continuum_host::durable::replace(path, to)?;
         *path = to.to_path_buf();
         *owned = true;
@@ -85,7 +125,9 @@ impl KvMemory {
     /// mapping dropped (Windows refuses to rename a file mapped here), then one durable rename. The
     /// caller has released the fork's view of it. `false` when her storage is no file of hers.
     pub(super) fn hand_over(&mut self, to: &Path) -> io::Result<bool> {
-        let Self::Mapped { block, path, owned } = self else { return Ok(false) };
+        let Self::Mapped { block, path, owned } = self else {
+            return Ok(false);
+        };
         if let Some(held) = block.take() {
             if let Backing::Mapped(map) = held.region().backing() {
                 map.flush()?;

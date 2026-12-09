@@ -13,7 +13,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use super::{need_key, node, presence_key, start, Bus, Component, Need, Profiler, Telemetry, Teller, NEED, TELEMETRY};
+use super::{
+    need_key, node, presence_key, start, Bus, Component, Need, Profiler, Telemetry, Teller, NEED,
+    TELEMETRY,
+};
 use continuum_flow::dataflow::{OwnerId, Reader};
 
 /// Where an owner's parts hear and say: the node's bus, or one the owner holds (a mind's own).
@@ -45,12 +48,24 @@ impl Owner {
     /// The node's owner, on the node's bus, as `id` in its `epoch` (a restart is a new epoch).
     pub fn of_node(id: OwnerId, epoch: u64) -> Self {
         let profiler = super::profile::node_profiler();
-        Self { bus: Holds::Node(node()), id, epoch, parts: Vec::new(), profiler }
+        Self {
+            bus: Holds::Node(node()),
+            id,
+            epoch,
+            parts: Vec::new(),
+            profiler,
+        }
     }
 
     /// An owner with a bus of its own (a mind's): her parts hear and say there, and nowhere else.
     pub fn with_bus(bus: Arc<Bus>, id: OwnerId, epoch: u64) -> Self {
-        Self { bus: Holds::Own(bus), id, epoch, parts: Vec::new(), profiler: Profiler::default() }
+        Self {
+            bus: Holds::Own(bus),
+            id,
+            epoch,
+            parts: Vec::new(),
+            profiler: Profiler::default(),
+        }
     }
 
     /// Start `component` as one of this owner's parts; it runs until the owner drops. Returns a
@@ -59,7 +74,12 @@ impl Owner {
         let running = start(component, self.bus(), self.id, self.epoch);
         let teller = running.teller();
         let resting = teller.clone();
-        self.profiler.add(self.id, P::NAME, self.bus().reader::<Telemetry>(TELEMETRY, presence_key(P::NAME)));
+        self.profiler.add(
+            self.id,
+            P::NAME,
+            self.bus()
+                .reader::<Telemetry>(TELEMETRY, presence_key(P::NAME)),
+        );
         self.parts.push(Part {
             _running: Box::new(running),
             need: self.bus().reader::<Need>(NEED, need_key(P::NAME)),
@@ -186,8 +206,15 @@ mod tests {
         assert!(echo.tell(7).await, "a running part takes an act");
         assert_eq!(values.recv().await, Some(7));
         drop(owner);
-        assert!(!echo.tell(8).await, "its owner gone, the part is stopped and says so");
-        assert_eq!(values.recv().await, None, "nothing reached it after its owner dropped");
+        assert!(
+            !echo.tell(8).await,
+            "its owner gone, the part is stopped and says so"
+        );
+        assert_eq!(
+            values.recv().await,
+            None,
+            "nothing reached it after its owner dropped"
+        );
     }
 
     // what this catches: a mind's need assembled by hand, or read by waiting on her parts. Her need is
@@ -207,7 +234,11 @@ mod tests {
         while need.latest().map(|n| n.value.urgency) != Some(Urgency::Urgent) {
             let _ = need.changed().await;
         }
-        assert_eq!(owner.need().urgency, Urgency::Urgent, "the loudest part decides");
+        assert_eq!(
+            owner.need().urgency,
+            Urgency::Urgent,
+            "the loudest part decides"
+        );
         assert!(owner.rest().await, "every part takes the rest");
     }
 
@@ -221,14 +252,26 @@ mod tests {
         owner.start(Quiet);
         assert!(echo.tell(1).await);
         assert_eq!(values.recv().await, Some(1));
-        let mut telemetry = owner.bus().reader::<Telemetry>(TELEMETRY, presence_key("echo"));
+        let mut telemetry = owner
+            .bus()
+            .reader::<Telemetry>(TELEMETRY, presence_key("echo"));
         while telemetry.latest().map(|t| t.value.handled) != Some(1) {
             let _ = telemetry.changed().await;
         }
         let profile = owner.profile();
         assert_eq!(profile.len(), 2, "every part is in it: {profile:?}");
-        let echo = profile.iter().find(|(name, _)| *name == "echo").map(|(_, t)| t.handled);
-        let quiet = profile.iter().find(|(name, _)| *name == "quiet").map(|(_, t)| t.handled);
-        assert_eq!((echo, quiet), (Some(1), Some(0)), "measured parts carry their numbers; an idle one reads zero");
+        let echo = profile
+            .iter()
+            .find(|(name, _)| *name == "echo")
+            .map(|(_, t)| t.handled);
+        let quiet = profile
+            .iter()
+            .find(|(name, _)| *name == "quiet")
+            .map(|(_, t)| t.handled);
+        assert_eq!(
+            (echo, quiet),
+            (Some(1), Some(0)),
+            "measured parts carry their numbers; an idle one reads zero"
+        );
     }
 }

@@ -22,7 +22,8 @@ pub struct CallerCardBoards;
 impl CardBoards for CallerCardBoards {
     async fn boards(&self, ctx: &Ctx) -> Result<Vec<Arc<BoardSnapshot>>, BoardsUnread> {
         let registry = PersonaAircRuntimeRegistry::try_global().ok_or(BoardsUnread::NoRoster)?;
-        let runtime = persona_runtime(&registry, ctx, CodeGithubPrMerge::NAME).map_err(BoardsUnread::NoIdentity)?;
+        let runtime = persona_runtime(&registry, ctx, CodeGithubPrMerge::NAME)
+            .map_err(BoardsUnread::NoIdentity)?;
         boards(runtime.airc()).await.map_err(BoardsUnread::Board)
     }
 }

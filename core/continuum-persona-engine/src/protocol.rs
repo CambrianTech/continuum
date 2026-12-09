@@ -58,7 +58,12 @@ pub enum Span<M> {
     /// through the activity's marks and rewinds and released with them. `basis` names the
     /// projector revision it was encoded under, so a stale chunk is refused, not decoded.
     /// `positions` is what the engine reports the chunk occupies, which is not its token count.
-    Media { chunk: M, kind: MediaKind, basis: u64, positions: u32 },
+    Media {
+        chunk: M,
+        kind: MediaKind,
+        basis: u64,
+        positions: u32,
+    },
 }
 
 /// What a mind asks of the engine. `S` is the engine's sampler specification and `M` its media
@@ -67,11 +72,20 @@ pub enum Span<M> {
 pub enum Command<S, M> {
     /// Append spans to the activity, in order. The engine prefills them as soon as it schedules
     /// the activity, whether or not she has asked to think yet.
-    Extend { activity: Activity, spans: Vec<Span<M>> },
+    Extend {
+        activity: Activity,
+        spans: Vec<Span<M>>,
+    },
     /// Think on: generate from the activity's current end. `credit` is how many tokens may be
     /// in flight to the consumer unacknowledged (see [`Command::Credit`]); the engine never
     /// holds a frame for a consumer, it stops producing for that answer until credit returns.
-    Think { activity: Activity, answer: AnswerId, sampling: S, max_tokens: u32, credit: u32 },
+    Think {
+        activity: Activity,
+        answer: AnswerId,
+        sampling: S,
+        max_tokens: u32,
+        credit: u32,
+    },
     /// Return credit for `tokens` more of an answer's tokens.
     Credit { answer: AnswerId, tokens: u32 },
     /// Stop an answer. What was decoded stays in her history; the answer ends `Cancelled`.
@@ -136,12 +150,24 @@ pub enum Event {
     /// The next token of an answer.
     Token { answer: AnswerId, token: i32 },
     /// An answer ended, with how many tokens it produced.
-    Done { answer: AnswerId, generated: u32, ended: Ended },
+    Done {
+        answer: AnswerId,
+        generated: u32,
+        ended: Ended,
+    },
     /// A mark's checkpoint exists at `position` (tokens held through it).
-    Marked { activity: Activity, mark: MarkId, position: u32 },
+    Marked {
+        activity: Activity,
+        mark: MarkId,
+        position: u32,
+    },
     /// A command could not be applied; the activity is as it was before it. `answer` is set when
     /// the command concerned one.
-    Refused { activity: Activity, operation: Operation, reason: Refusal },
+    Refused {
+        activity: Activity,
+        operation: Operation,
+        reason: Refusal,
+    },
 }
 
 /// Where a mind's state is.

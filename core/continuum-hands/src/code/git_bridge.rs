@@ -19,7 +19,8 @@ use super::types::GitStatusInfo;
 /// Returns branch name, modified/added/deleted/untracked files.
 pub async fn git_status(workspace_root: &Path) -> GitStatusInfo {
     // Get current branch
-    let branch = run_git(workspace_root, &["rev-parse", "--abbrev-ref", "HEAD"]).await
+    let branch = run_git(workspace_root, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .await
         .ok()
         .map(|s| s.trim().to_string());
 
@@ -47,7 +48,8 @@ pub async fn git_status(workspace_root: &Path) -> GitStatusInfo {
     for line in status_output.lines() {
         // Porcelain v1: the index status, the work-tree status, a space, then the path.
         let mut chars = line.chars();
-        let (Some(index), Some(tree), Some(' ')) = (chars.next(), chars.next(), chars.next()) else {
+        let (Some(index), Some(tree), Some(' ')) = (chars.next(), chars.next(), chars.next())
+        else {
             continue;
         };
         let file_path = chars.as_str().trim().to_string();
@@ -60,7 +62,9 @@ pub async fn git_status(workspace_root: &Path) -> GitStatusInfo {
             // M modified, R renamed, C copied, T type changed, U unmerged: the path's content
             // differs from HEAD. `!` is an ignored path (not reported). Porcelain v1 has no
             // other codes, so the match names every one.
-            _ if either('M') || either('R') || either('C') || either('T') || either('U') => modified.push(file_path),
+            _ if either('M') || either('R') || either('C') || either('T') || either('U') => {
+                modified.push(file_path)
+            }
             ('!', '!') => {}
             (index, tree) => {
                 return GitStatusInfo {
@@ -90,7 +94,18 @@ pub async fn git_status(workspace_root: &Path) -> GitStatusInfo {
 // A resident's edits are checkpointed into wip(...) commits every act, so a working-tree-only
 // diff is always empty and read as "my edits were phantom" (Aiko re-read the same files for 80
 // minutes, 2026-11-02). These doc lines are the schema text every mind reads: keep them short.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema, ts_rs::TS)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+    ts_rs::TS,
+)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../../protocol/typescript/code/DiffScope.ts")]
 pub enum DiffScope {
@@ -111,8 +126,14 @@ pub struct Diff {
 /// base and refuses without one; it never falls back to a comparison that would read empty.
 pub async fn git_diff(workspace_root: &Path, scope: DiffScope) -> Result<Diff, String> {
     match scope {
-        DiffScope::Unstaged => Ok(Diff { text: run_git(workspace_root, &["diff"]).await?, against: "the index".into() }),
-        DiffScope::Staged => Ok(Diff { text: run_git(workspace_root, &["diff", "--cached"]).await?, against: "HEAD (staged)".into() }),
+        DiffScope::Unstaged => Ok(Diff {
+            text: run_git(workspace_root, &["diff"]).await?,
+            against: "the index".into(),
+        }),
+        DiffScope::Staged => Ok(Diff {
+            text: run_git(workspace_root, &["diff", "--cached"]).await?,
+            against: "HEAD (staged)".into(),
+        }),
         DiffScope::YourWork => {
             let base = work_base(workspace_root).await?;
             Ok(Diff {
@@ -138,17 +159,24 @@ pub struct WorkBase {
 /// record (one airc did not allocate) has no known base, and says so; git failures propagate.
 pub async fn work_base(workspace_root: &Path) -> Result<WorkBase, String> {
     let root = workspace_root.to_path_buf();
-    let evidence = tokio::task::spawn_blocking(move || airc_lib::work_worktree::allocation_evidence(&root))
-        .await
-        .map_err(|e| format!("reading the checkout's allocation record: {e}"))??
-        .ok_or_else(|| {
-            "this checkout has no allocation record, so where its work starts is unknown; \
+    let evidence =
+        tokio::task::spawn_blocking(move || airc_lib::work_worktree::allocation_evidence(&root))
+            .await
+            .map_err(|e| format!("reading the checkout's allocation record: {e}"))??
+            .ok_or_else(|| {
+                "this checkout has no allocation record, so where its work starts is unknown; \
              ask for scope `unstaged` or `staged`"
-                .to_owned()
-        })?;
+                    .to_owned()
+            })?;
     let from = evidence.start_ref;
-    let sha = run_git(workspace_root, &["merge-base", "HEAD", &from]).await?.trim().to_owned();
-    let short = run_git(workspace_root, &["rev-parse", "--short", &sha]).await?.trim().to_owned();
+    let sha = run_git(workspace_root, &["merge-base", "HEAD", &from])
+        .await?
+        .trim()
+        .to_owned();
+    let short = run_git(workspace_root, &["rev-parse", "--short", &sha])
+        .await?
+        .trim()
+        .to_owned();
     Ok(WorkBase { sha, short, from })
 }
 
@@ -164,7 +192,9 @@ pub async fn work_base(workspace_root: &Path) -> Result<WorkBase, String> {
 /// `git init`, a local-only clone), and a caller that can still pass `repo` explicitly
 /// should get that chance before anything fails.
 pub async fn origin_repo_slug(workspace_root: &Path) -> Option<String> {
-    let url = run_git(workspace_root, &["remote", "get-url", "origin"]).await.ok()?;
+    let url = run_git(workspace_root, &["remote", "get-url", "origin"])
+        .await
+        .ok()?;
     repo_slug_from_remote_url(url.trim())
 }
 
@@ -226,7 +256,8 @@ pub async fn git_log(workspace_root: &Path, count: u32) -> Result<String, String
     run_git(
         workspace_root,
         &["log", &format!("-{}", count), "--oneline", "--no-decorate"],
-    ).await
+    )
+    .await
 }
 
 /// Stage files for commit.
@@ -241,13 +272,19 @@ pub async fn git_add(workspace_root: &Path, paths: &[&str]) -> Result<String, St
 /// Create a commit with the given message, made by `actor` (author AND committer).
 ///
 /// Returns the full commit hash on success.
-pub async fn git_commit(workspace_root: &Path, actor: &GitActor, message: &str) -> Result<String, String> {
+pub async fn git_commit(
+    workspace_root: &Path,
+    actor: &GitActor,
+    message: &str,
+) -> Result<String, String> {
     // Commit through the repository's normal hook path. AI-authored commits
     // must fail loudly when validation fails; callers surface the git stderr.
     run_git_as(workspace_root, actor, &["commit", "-m", message]).await?;
 
     // Return the commit hash
-    run_git(workspace_root, &["rev-parse", "HEAD"]).await.map(|s| s.trim().to_string())
+    run_git(workspace_root, &["rev-parse", "HEAD"])
+        .await
+        .map(|s| s.trim().to_string())
 }
 
 /// Apply a unified diff to the working tree (`git apply`). `check_only` runs
@@ -256,13 +293,24 @@ pub async fn git_commit(workspace_root: &Path, actor: &GitActor, message: &str) 
 /// RECEIVING end of diffs-over-the-room: one citizen `code/git/diff`s, posts the
 /// patch, another applies it — the consolidation verb the Conway team asked for
 /// (2026-07-11) before the full branch/merge rails exist.
-pub async fn git_apply(workspace_root: &Path, patch: &str, check_only: bool) -> Result<String, String> {
+pub async fn git_apply(
+    workspace_root: &Path,
+    patch: &str,
+    check_only: bool,
+) -> Result<String, String> {
     let mut args = vec!["apply", "--whitespace=nowarn"];
     if check_only {
         args.push("--check");
     }
     // the patch goes in on stdin; a patch git didn't take whole is not an applied patch
-    run_git_input(workspace_root, None, &args, &[], Some(patch.as_bytes().to_vec())).await?;
+    run_git_input(
+        workspace_root,
+        None,
+        &args,
+        &[],
+        Some(patch.as_bytes().to_vec()),
+    )
+    .await?;
     Ok(if check_only {
         "patch applies cleanly (checked, not applied)".to_string()
     } else {
@@ -281,12 +329,20 @@ pub async fn git_init_if_needed(workspace_root: &Path, actor: &GitActor) -> Resu
     if workspace_root.join(".git").exists() {
         return Ok(false);
     }
-    run_git(workspace_root, &["init"]).await.map_err(|e| format!("git init failed: {e}"))?;
-    run_git(workspace_root, &["add", "-A"]).await.map_err(|e| format!("workspace initial add failed: {e}"))?;
-    // An empty dir still gets a root commit so diffs have a base.
-    run_git_as(workspace_root, actor, &["commit", "--allow-empty", "-m", "workspace: initial state"])
+    run_git(workspace_root, &["init"])
         .await
-        .map_err(|e| format!("workspace initial commit failed: {e}"))?;
+        .map_err(|e| format!("git init failed: {e}"))?;
+    run_git(workspace_root, &["add", "-A"])
+        .await
+        .map_err(|e| format!("workspace initial add failed: {e}"))?;
+    // An empty dir still gets a root commit so diffs have a base.
+    run_git_as(
+        workspace_root,
+        actor,
+        &["commit", "--allow-empty", "-m", "workspace: initial state"],
+    )
+    .await
+    .map_err(|e| format!("workspace initial commit failed: {e}"))?;
     Ok(true)
 }
 
@@ -342,7 +398,8 @@ pub async fn git_sync_from_shared(
     // could overwrite her edits (Kimi's card 63855189: five autosaves swept 3,026 files into
     // the branch and both its PRs were closed). A card branch reconciles with canary through
     // card staging, never here, so the sync leaves it untouched and says why.
-    let branch = run_git(workspace_root, &["symbolic-ref", "--short", "-q", "HEAD"]).await
+    let branch = run_git(workspace_root, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .await
         .unwrap_or_default() // unwrap_or_default: a detached HEAD (symbolic-ref exits 1) is on no card branch
         .trim()
         .to_string();
@@ -374,7 +431,8 @@ pub async fn git_sync_from_shared(
         run_git_as(workspace_root, actor, &["commit", "-m", "workspace: autosave persona work before shared sync"]).await
             .map_err(|e| format!("could not commit your work to preserve it, so the workspace was not synced (your work is staged, untouched): {e}"))?;
     }
-    let before = run_git(workspace_root, &["rev-parse", "HEAD"]).await
+    let before = run_git(workspace_root, &["rev-parse", "HEAD"])
+        .await
         .unwrap_or_default() // unwrap_or_default: an unborn HEAD has no commit, so nothing reads as synced
         .trim()
         .to_string();
@@ -384,7 +442,8 @@ pub async fn git_sync_from_shared(
     run_git(
         workspace_root,
         &["fetch", "--no-tags", shared.as_ref(), "HEAD"],
-    ).await
+    )
+    .await
     .map_err(|e| format!("fetch from shared checkout '{shared}' failed: {e}"))?;
 
     // 3. Merge shared in — shared wins framework conflicts, persona files kept.
@@ -399,7 +458,9 @@ pub async fn git_sync_from_shared(
             "theirs",
             "FETCH_HEAD",
         ],
-    ).await {
+    )
+    .await
+    {
         // Two conflict shapes live outside `-X theirs` and stranded every citizen
         // workspace stale (glass-boxed 2026-08-03, rounds 1+2): diverged SUBMODULE
         // pointers (git refuses non-trivial gitlink merges outright) and
@@ -427,14 +488,22 @@ pub async fn git_sync_from_shared(
         }
     }
 
-    let after = run_git(workspace_root, &["rev-parse", "HEAD"]).await
-        .map_err(|e| format!("merged shared in, but could not read the workspace's HEAD after it: {e}"))?
+    let after = run_git(workspace_root, &["rev-parse", "HEAD"])
+        .await
+        .map_err(|e| {
+            format!("merged shared in, but could not read the workspace's HEAD after it: {e}")
+        })?
         .trim()
         .to_string();
     let synced = !before.is_empty() && before != after;
     let summary = if synced {
         // The sync is done; a count that cannot be read says so in its summary.
-        let count = match run_git(workspace_root, &["rev-list", "--count", &format!("{before}..{after}")]).await {
+        let count = match run_git(
+            workspace_root,
+            &["rev-list", "--count", &format!("{before}..{after}")],
+        )
+        .await
+        {
             Ok(count) => count.trim().to_string(),
             Err(e) => format!("an uncounted number of (could not count them: {e})"),
         };
@@ -465,7 +534,10 @@ pub async fn git_sync_from_shared(
 ///
 /// Returns Ok(true) on a concluded merge, Ok(false) when there was nothing
 /// staged to salvage (caller aborts loud).
-async fn resolve_conflicts_shared_wins(workspace_root: &Path, actor: &GitActor) -> Result<bool, String> {
+async fn resolve_conflicts_shared_wins(
+    workspace_root: &Path,
+    actor: &GitActor,
+) -> Result<bool, String> {
     let unmerged = run_git(workspace_root, &["ls-files", "-u"]).await?;
     if unmerged.trim().is_empty() {
         return Ok(false); // merge failed before staging conflicts — nothing to salvage
@@ -491,15 +563,18 @@ async fn resolve_conflicts_shared_wins(workspace_root: &Path, actor: &GitActor) 
             // Content/gitlink present on shared's side — adopt it. `checkout
             // FETCH_HEAD --` covers both regular files and gitlinks (updates the
             // index entry; for gitlinks the pointer, for files the blob).
-            run_git(workspace_root, &["checkout", "FETCH_HEAD", "--", p]).await
+            run_git(workspace_root, &["checkout", "FETCH_HEAD", "--", p])
+                .await
                 .map_err(|e| format!("shared-wins resolve of '{p}' failed: {e}"))?;
         } else {
             // Deleted in shared (modify/delete) — the deletion wins the tree.
-            run_git(workspace_root, &["rm", "-f", "--", p]).await
+            run_git(workspace_root, &["rm", "-f", "--", p])
+                .await
                 .map_err(|e| format!("shared-wins delete of '{p}' failed: {e}"))?;
         }
     }
-    run_git_as(workspace_root, actor, &["commit", "--no-edit"]).await
+    run_git_as(workspace_root, actor, &["commit", "--no-edit"])
+        .await
         .map_err(|e| format!("concluding merge after shared-wins resolve failed: {e}"))?;
     Ok(true)
 }
@@ -534,7 +609,11 @@ pub(crate) fn deadline() -> Option<tokio::time::Instant> {
 pub async fn keep_submodule_pins(root: &Path) -> Result<Vec<String>, String> {
     // `--raw -z`: each entry is `:<old mode> <new mode> <old sha> <new sha> <status>` NUL `<path>` NUL,
     // so a path with any character parses whole. 160000 is a gitlink's mode.
-    let staged = run_git(root, &["diff", "--cached", "--raw", "-z", "--no-renames", "HEAD"]).await?;
+    let staged = run_git(
+        root,
+        &["diff", "--cached", "--raw", "-z", "--no-renames", "HEAD"],
+    )
+    .await?;
     let mut fields = staged.split('\0');
     let mut pins = Vec::new();
     while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
@@ -572,14 +651,22 @@ pub async fn run_git(workspace_root: &Path, args: &[&str]) -> Result<String, Str
 }
 
 /// [`run_git`] for a git that writes a commit: made by `actor`, author and committer.
-pub async fn run_git_as(workspace_root: &Path, actor: &GitActor, args: &[&str]) -> Result<String, String> {
+pub async fn run_git_as(
+    workspace_root: &Path,
+    actor: &GitActor,
+    args: &[&str],
+) -> Result<String, String> {
     Ok(run_git_input(workspace_root, Some(actor), args, &[], None).await?)
 }
 
 /// [`run_git`] with extra environment for this one invocation (the citizen layer lifts the
 /// discovery ceiling by name). Same hygiene; the env is applied after it. Identity is never
 /// passed here: it is the `actor` of [`run_git_input`].
-pub async fn run_git_with_env(workspace_root: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
+pub async fn run_git_with_env(
+    workspace_root: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Result<String, String> {
     Ok(run_git_input(workspace_root, None, args, env, None).await?)
 }
 
@@ -618,7 +705,12 @@ pub struct GitError {
 
 impl GitError {
     fn ended(end: GitEnd, message: String) -> Self {
-        Self { end, code: None, stdout: String::new(), message }
+        Self {
+            end,
+            code: None,
+            stdout: String::new(),
+            message,
+        }
     }
 
     /// Did its deadline stop it before it started, or end it mid-run?
@@ -648,7 +740,13 @@ impl From<GitError> for String {
 /// THE ONE ACTOR OWNER: a git that writes a commit runs as `actor`, author AND committer, set
 /// after every other variable; one that names no actor is refused before it runs
 /// ([`GitEnd::NoActor`]), so no commit ever falls to the node's global identity.
-pub async fn run_git_input(workspace_root: &Path, actor: Option<&GitActor>, args: &[&str], env: &[(&str, &str)], input: Option<Vec<u8>>) -> Result<String, GitError> {
+pub async fn run_git_input(
+    workspace_root: &Path,
+    actor: Option<&GitActor>,
+    args: &[&str],
+    env: &[(&str, &str)],
+    input: Option<Vec<u8>>,
+) -> Result<String, GitError> {
     use continuum_process::{run_owned_with_input, Answer, Why};
     if actor.is_none() && super::git_actor::commits(args) {
         return Err(GitError::ended(
@@ -660,7 +758,10 @@ pub async fn run_git_input(workspace_root: &Path, actor: Option<&GitActor>, args
         Some(at) => {
             let left = at.saturating_duration_since(tokio::time::Instant::now());
             if left.is_zero() {
-                return Err(GitError::ended(GitEnd::NeverRan, format!("git {} {NOT_STARTED}", args.join(" "))));
+                return Err(GitError::ended(
+                    GitEnd::NeverRan,
+                    format!("git {} {NOT_STARTED}", args.join(" ")),
+                ));
             }
             Some(left)
         }
@@ -703,7 +804,13 @@ pub async fn run_git_input(workspace_root: &Path, actor: Option<&GitActor>, args
         .env_remove("GIT_AUTHOR_EMAIL")
         .env_remove("GIT_COMMITTER_NAME")
         .env_remove("GIT_COMMITTER_EMAIL")
-        .env("GIT_CEILING_DIRECTORIES", workspace_root.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(workspace_root)) // unwrap_or: a root with no parent is its own ceiling
+        .env(
+            "GIT_CEILING_DIRECTORIES",
+            workspace_root
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(workspace_root),
+        ) // unwrap_or: a root with no parent is its own ceiling
         // A headless core has no terminal: a fetch or push that would ask for
         // credentials must FAIL (a named outcome) rather than hang the turn on a prompt
         // nobody will answer.
@@ -735,10 +842,20 @@ pub async fn run_git_input(workspace_root: &Path, actor: Option<&GitActor>, args
             }
         };
         let stdout = String::from_utf8_lossy(&unanswered.stdout.bytes).into_owned();
-        return Err(GitError { end, code, stdout, message: format!("git {}{at_deadline}: {unanswered}", args.join(" ")) });
+        return Err(GitError {
+            end,
+            code,
+            stdout,
+            message: format!("git {}{at_deadline}: {unanswered}", args.join(" ")),
+        });
     }
     // it exited 0 with everything read whole, but what it said isn't text: what it did is unknown
-    String::from_utf8(out.stdout.bytes).map_err(|e| GitError::ended(GitEnd::Unknown, format!("git {}: invalid UTF-8 in its output: {e}", args.join(" "))))
+    String::from_utf8(out.stdout.bytes).map_err(|e| {
+        GitError::ended(
+            GitEnd::Unknown,
+            format!("git {}: invalid UTF-8 in its output: {e}", args.join(" ")),
+        )
+    })
 }
 
 /// [`continuum_git::index_lock::settle`] for a citizen's workspace, off the async threads (its

@@ -63,7 +63,9 @@ impl Scalar {
 
     fn holds(self, value: &Value) -> bool {
         match (self, value) {
-            (Scalar::String, Value::String(_)) | (Scalar::Boolean, Value::Bool(_)) | (Scalar::Number, Value::Number(_)) => true,
+            (Scalar::String, Value::String(_))
+            | (Scalar::Boolean, Value::Bool(_))
+            | (Scalar::Number, Value::Number(_)) => true,
             (Scalar::Integer, Value::Number(n)) => n.is_i64() || n.is_u64(),
             _ => false,
         }
@@ -128,13 +130,24 @@ pub fn read(schema: &Value, arguments: &Value) -> Option<Accepted> {
     let mut value: Option<Map<String, Value>> = None;
     let mut shapes = Vec::new();
     for (name, property_schema) in properties {
-        let Some(scalar) = declared_scalar(property_schema, schema, false) else { continue };
-        let Some(original) = sent.get(name) else { continue };
-        let Some((read_as, mut read_shapes)) = read_property(name, scalar, original) else { continue };
+        let Some(scalar) = declared_scalar(property_schema, schema, false) else {
+            continue;
+        };
+        let Some(original) = sent.get(name) else {
+            continue;
+        };
+        let Some((read_as, mut read_shapes)) = read_property(name, scalar, original) else {
+            continue;
+        };
         shapes.append(&mut read_shapes);
-        value.get_or_insert_with(|| sent.clone()).insert(name.clone(), read_as);
+        value
+            .get_or_insert_with(|| sent.clone())
+            .insert(name.clone(), read_as);
     }
-    value.map(|map| Accepted { value: Value::Object(map), shapes })
+    value.map(|map| Accepted {
+        value: Value::Object(map),
+        shapes,
+    })
 }
 
 /// The one scalar a property schema declares, through `$ref`, a `["T", "null"]` type list, or an
@@ -146,7 +159,9 @@ fn declared_scalar(property: &Value, root: &Value, followed_ref: bool) -> Option
         if followed_ref {
             return None;
         }
-        let name = reference.strip_prefix("#/definitions/").or_else(|| reference.strip_prefix("#/$defs/"))?;
+        let name = reference
+            .strip_prefix("#/definitions/")
+            .or_else(|| reference.strip_prefix("#/$defs/"))?;
         let target = root
             .get("definitions")
             .and_then(|d| d.get(name))
@@ -156,7 +171,10 @@ fn declared_scalar(property: &Value, root: &Value, followed_ref: bool) -> Option
     match property.get("type") {
         Some(Value::String(name)) => return Scalar::of_type_name(name),
         Some(Value::Array(names)) => {
-            let mut not_null = names.iter().filter_map(Value::as_str).filter(|n| *n != "null");
+            let mut not_null = names
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|n| *n != "null");
             return match (not_null.next(), not_null.next()) {
                 (Some(only), None) => Scalar::of_type_name(only),
                 _ => None,
@@ -165,8 +183,13 @@ fn declared_scalar(property: &Value, root: &Value, followed_ref: bool) -> Option
         Some(_) => return None,
         None => {}
     }
-    let union = property.get("anyOf").or_else(|| property.get("oneOf"))?.as_array()?;
-    let mut not_null = union.iter().filter(|s| s.get("type").and_then(Value::as_str) != Some("null"));
+    let union = property
+        .get("anyOf")
+        .or_else(|| property.get("oneOf"))?
+        .as_array()?;
+    let mut not_null = union
+        .iter()
+        .filter(|s| s.get("type").and_then(Value::as_str) != Some("null"));
     match (not_null.next(), not_null.next()) {
         (Some(only), None) => declared_scalar(only, root, followed_ref),
         _ => None,
@@ -178,7 +201,12 @@ fn read_property(name: &str, scalar: Scalar, sent: &Value) -> Option<(Value, Vec
     if scalar.holds(sent) {
         return None;
     }
-    let shape = |reading, from| AcceptedShape { property: name.to_string(), reading, from, to: scalar };
+    let shape = |reading, from| AcceptedShape {
+        property: name.to_string(),
+        reading,
+        from,
+        to: scalar,
+    };
     if let Value::Object(wrapper) = sent {
         let (key, inner) = match (wrapper.len(), wrapper.iter().next()) {
             (1, Some(entry)) => entry,
@@ -188,7 +216,14 @@ fn read_property(name: &str, scalar: Scalar, sent: &Value) -> Option<(Value, Vec
         if !own_name && !names_a_part_of(key, name) {
             return None;
         }
-        let unwrapped = shape(if own_name { Reading::WrappedInOwnName } else { Reading::WrappedInOneKey }, JsonKind::Object);
+        let unwrapped = shape(
+            if own_name {
+                Reading::WrappedInOwnName
+            } else {
+                Reading::WrappedInOneKey
+            },
+            JsonKind::Object,
+        );
         if scalar.holds(inner) {
             return Some((inner.clone(), vec![unwrapped]));
         }
@@ -198,10 +233,16 @@ fn read_property(name: &str, scalar: Scalar, sent: &Value) -> Option<(Value, Vec
             return None;
         }
         let converted = convert(scalar, inner)?;
-        return Some((converted, vec![unwrapped, shape(reading_of(scalar), JsonKind::of(inner))]));
+        return Some((
+            converted,
+            vec![unwrapped, shape(reading_of(scalar), JsonKind::of(inner))],
+        ));
     }
     let converted = convert(scalar, sent)?;
-    Some((converted, vec![shape(reading_of(scalar), JsonKind::of(sent))]))
+    Some((
+        converted,
+        vec![shape(reading_of(scalar), JsonKind::of(sent))],
+    ))
 }
 
 /// Keys that say how a value is ENCODED, never what it is: `content: {"base64": "…"}` holds base64
@@ -288,7 +329,9 @@ pub fn decode_accepting<'a, T>(
         Ok(decoded) => return Ok((decoded, Cow::Borrowed(arguments))),
         Err(refusal) => refusal,
     };
-    let Some(accepted) = read(schema, arguments) else { return Err(refusal) };
+    let Some(accepted) = read(schema, arguments) else {
+        return Err(refusal);
+    };
     let decoded = decode(&accepted.value)?;
     record(command, &accepted.shapes);
     Ok((decoded, Cow::Owned(accepted.value)))
@@ -308,7 +351,12 @@ static ACCEPTED: LazyLock<DashMap<CountKey, u64>> = LazyLock::new(DashMap::new);
 
 fn record(command: &'static str, shapes: &[AcceptedShape]) {
     for shape in shapes {
-        let key = CountKey { command, property: shape.property.clone(), reading: shape.reading, from: shape.from };
+        let key = CountKey {
+            command,
+            property: shape.property.clone(),
+            reading: shape.reading,
+            from: shape.from,
+        };
         let count = {
             let mut entry = ACCEPTED.entry(key).or_default();
             *entry += 1;

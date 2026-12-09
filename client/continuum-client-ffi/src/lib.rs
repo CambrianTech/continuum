@@ -24,7 +24,10 @@
 //! This module is the tool-agnostic Rust core. The uniffi `.udl` / annotations
 //! and the wasm-bindgen layer are thin per-target shells over `ContinuumClient`
 //! + the boundary helpers below.
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 use std::sync::Arc;
 
@@ -437,7 +440,9 @@ mod tests {
             .await
             .expect_err("refused");
         match err {
-            FfiError::Refused { command, reason, .. } => {
+            FfiError::Refused {
+                command, reason, ..
+            } => {
                 assert_eq!(command, "danger");
                 assert_eq!(reason, "not allowed");
             }

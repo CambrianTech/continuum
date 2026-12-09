@@ -22,7 +22,10 @@ pub fn open_fds() -> Option<usize> {
 pub fn fd_soft_limit() -> Option<u64> {
     #[cfg(unix)]
     {
-        let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        let mut lim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
         // SAFETY: getrlimit writes into the struct we own and reads nothing else.
         let rc = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) };
         if rc != 0 || lim.rlim_cur == libc::RLIM_INFINITY {
@@ -56,7 +59,10 @@ pub fn fd_soft_limit() -> Option<u64> {
 pub fn raise_fd_soft_limit() -> Option<u64> {
     #[cfg(unix)]
     {
-        let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        let mut lim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
         // SAFETY: getrlimit writes into the struct we own and reads nothing else.
         if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
             return None;
@@ -106,7 +112,10 @@ pub struct FdReading {
 
 impl FdReading {
     pub fn take() -> Option<Self> {
-        Some(Self { open: open_fds()?, soft_limit: fd_soft_limit() })
+        Some(Self {
+            open: open_fds()?,
+            soft_limit: fd_soft_limit(),
+        })
     }
 
     /// Percent of the soft limit in use; `None` without a limit.
@@ -138,7 +147,10 @@ mod tests {
         let before = fd_soft_limit();
         let after = raise_fd_soft_limit();
         if let (Some(b), Some(a)) = (before, after) {
-            assert!(a >= b, "the raise must never LOWER the fd soft limit: {a} < {b}");
+            assert!(
+                a >= b,
+                "the raise must never LOWER the fd soft limit: {a} < {b}"
+            );
         }
     }
 
@@ -150,11 +162,24 @@ mod tests {
     fn the_gauge_reads_this_process_and_names_the_high_water_mark() {
         let r = FdReading::take().expect("this process can count its own descriptors");
         assert!(r.open >= 3, "stdin/stdout/stderr at least: {r:?}");
-        let half = FdReading { open: 50, soft_limit: Some(100) };
+        let half = FdReading {
+            open: 50,
+            soft_limit: Some(100),
+        };
         assert_eq!(half.pct(), Some(50));
         assert!(half.is_high());
-        let low = FdReading { open: 49, soft_limit: Some(100) };
+        let low = FdReading {
+            open: 49,
+            soft_limit: Some(100),
+        };
         assert!(!low.is_high());
-        assert_eq!(FdReading { open: 5, soft_limit: None }.pct(), None);
+        assert_eq!(
+            FdReading {
+                open: 5,
+                soft_limit: None
+            }
+            .pct(),
+            None
+        );
     }
 }

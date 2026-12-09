@@ -50,20 +50,32 @@ pub struct InitEstimate {
 impl InitEstimate {
     fn first(sample: SlowestHealthyInit) -> Self {
         let r = sample.ms as f64;
-        Self { smoothed_ms: r, deviation_ms: r / 2.0, worst_excess_ms: r / 2.0, last: sample }
+        Self {
+            smoothed_ms: r,
+            deviation_ms: r / 2.0,
+            worst_excess_ms: r / 2.0,
+            last: sample,
+        }
     }
 
     fn update(&self, sample: SlowestHealthyInit) -> Self {
         let r = sample.ms as f64;
-        let deviation_ms = (1.0 - RFC6298_BETA) * self.deviation_ms + RFC6298_BETA * (self.smoothed_ms - r).abs();
+        let deviation_ms =
+            (1.0 - RFC6298_BETA) * self.deviation_ms + RFC6298_BETA * (self.smoothed_ms - r).abs();
         let smoothed_ms = (1.0 - RFC6298_ALPHA) * self.smoothed_ms + RFC6298_ALPHA * r;
         let worst_excess_ms = self.worst_excess_ms.max(r - self.smoothed_ms);
-        Self { smoothed_ms, deviation_ms, worst_excess_ms, last: sample }
+        Self {
+            smoothed_ms,
+            deviation_ms,
+            worst_excess_ms,
+            last: sample,
+        }
     }
 
     fn deadline(&self) -> InitDeadline {
         InitDeadline::Measured {
-            ms: (self.smoothed_ms + (RFC6298_K * self.deviation_ms).max(self.worst_excess_ms)).ceil() as u64,
+            ms: (self.smoothed_ms + (RFC6298_K * self.deviation_ms).max(self.worst_excess_ms))
+                .ceil() as u64,
             smoothed_ms: self.smoothed_ms.round() as u64,
             deviation_ms: self.deviation_ms.round() as u64,
             slowest_module: self.last.module.clone(),
@@ -75,8 +87,9 @@ struct ModuleInitRecord;
 impl SavedState for ModuleInitRecord {
     const KIND: &'static str = "module-init";
     const FORMAT: u32 = 2; // 2: worst_excess_ms; a format-1 record is no prior (one Unmeasured boot)
-    const RETENTION: Retention =
-        Retention::PerKey { bound: "one file per node, rewritten by every boot" };
+    const RETENTION: Retention = Retention::PerKey {
+        bound: "one file per node, rewritten by every boot",
+    };
     type Key = Singleton;
     type Contract = ();
     type Value = InitEstimate;
@@ -103,7 +116,9 @@ impl InitRecordStore {
     /// The deadline this boot uses: from the estimate, or the typed backstop when this node has
     /// no record yet.
     pub fn deadline(&self) -> InitDeadline {
-        self.prior.as_ref().map_or_else(InitDeadline::unmeasured, InitEstimate::deadline)
+        self.prior
+            .as_ref()
+            .map_or_else(InitDeadline::unmeasured, InitEstimate::deadline)
     }
 
     /// Fold this boot's slowest healthy init into the prior and write it. Called again when a
@@ -132,7 +147,10 @@ mod tests {
     use super::*;
 
     fn boot(dir: &Path, ms: u64) -> InitDeadline {
-        InitRecordStore::under_home(dir).save(&SlowestHealthyInit { module: "serving-daemon".into(), ms });
+        InitRecordStore::under_home(dir).save(&SlowestHealthyInit {
+            module: "serving-daemon".into(),
+            ms,
+        });
         InitRecordStore::under_home(dir).deadline()
     }
 
@@ -143,9 +161,16 @@ mod tests {
     #[test]
     fn each_boot_moves_the_next_deadline_both_ways_and_none_is_typed() {
         let dir = tempfile::tempdir().expect("tempdir");
-        assert_eq!(InitRecordStore::under_home(dir.path()).deadline(), InitDeadline::unmeasured());
+        assert_eq!(
+            InitRecordStore::under_home(dir.path()).deadline(),
+            InitDeadline::unmeasured()
+        );
 
-        assert_eq!(boot(dir.path(), 1495).duration().as_millis(), 4485, "first sample: 3R");
+        assert_eq!(
+            boot(dir.path(), 1495).duration().as_millis(),
+            4485,
+            "first sample: 3R"
+        );
         assert_eq!(boot(dir.path(), 1537).duration().as_millis(), 3785);
         let after_slow = boot(dir.path(), 1843).duration().as_millis();
         assert_eq!(after_slow, 3600);
@@ -153,8 +178,14 @@ mod tests {
         for _ in 0..8 {
             steady = boot(dir.path(), 1843).duration().as_millis();
         }
-        assert!(steady < after_slow, "steady boots shrink the deviation term: {steady} vs {after_slow}");
-        assert!(steady > 1843, "and never below the samples themselves: {steady}");
+        assert!(
+            steady < after_slow,
+            "steady boots shrink the deviation term: {steady} vs {after_slow}"
+        );
+        assert!(
+            steady > 1843,
+            "and never below the samples themselves: {steady}"
+        );
 
         // The floor (Cormac on #5842): after 50 identical boots the deviation term has decayed
         // to nothing, yet a boot 10% slower than usual still fits, because the term never falls
@@ -164,20 +195,33 @@ mod tests {
         for _ in 0..50 {
             settled = boot(fresh.path(), 1843);
         }
-        assert!(settled.duration().as_millis() >= 1843 * 11 / 10, "a 10% slower boot stays Ready: {settled:?}");
+        assert!(
+            settled.duration().as_millis() >= 1843 * 11 / 10,
+            "a 10% slower boot stays Ready: {settled:?}"
+        );
 
         // Two saves in one boot fold into the same prior: the second replaces the first.
         let store = InitRecordStore::under_home(dir.path());
-        store.save(&SlowestHealthyInit { module: "a".into(), ms: 1843 });
+        store.save(&SlowestHealthyInit {
+            module: "a".into(),
+            ms: 1843,
+        });
         let once = InitRecordStore::under_home(dir.path()).deadline();
-        store.save(&SlowestHealthyInit { module: "a".into(), ms: 1843 });
+        store.save(&SlowestHealthyInit {
+            module: "a".into(),
+            ms: 1843,
+        });
         assert_eq!(InitRecordStore::under_home(dir.path()).deadline(), once);
 
         // A corrupt record is no prior. Written into a home this process never read: the saved-state
         // store reads each file once per process, so a write under it would never be seen (#5847).
         let corrupt = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(corrupt.path().join("state")).expect("state dir");
-        std::fs::write(corrupt.path().join("state/module-init.json"), b"{ not json").expect("corrupt");
-        assert_eq!(InitRecordStore::under_home(corrupt.path()).deadline(), InitDeadline::unmeasured());
+        std::fs::write(corrupt.path().join("state/module-init.json"), b"{ not json")
+            .expect("corrupt");
+        assert_eq!(
+            InitRecordStore::under_home(corrupt.path()).deadline(),
+            InitDeadline::unmeasured()
+        );
     }
 }

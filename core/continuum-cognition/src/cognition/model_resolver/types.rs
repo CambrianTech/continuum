@@ -6,8 +6,8 @@
 //! sit in their own readable file. All types re-exported at the parent
 //! path; external callers see no API change.
 
-use crate::resources::throughput_class::TargetSilicon;
 use crate::model_registry::types::{Arch, Capability};
+use crate::resources::throughput_class::TargetSilicon;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use ts_rs::TS;

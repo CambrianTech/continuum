@@ -77,7 +77,10 @@ impl UnparsedArguments {
         match serde_json::from_str(&raw) {
             Ok(value) => Ok(value),
             Err(_) if end == GenerationEnd::OutputLimit => Err(UnparsedArguments::Cut { raw }),
-            Err(error) => Err(UnparsedArguments::Malformed { parse_error: error.to_string(), raw }),
+            Err(error) => Err(UnparsedArguments::Malformed {
+                parse_error: error.to_string(),
+                raw,
+            }),
         }
     }
 
@@ -91,8 +94,12 @@ impl UnparsedArguments {
             UnparsedArguments::Malformed { parse_error, raw } => {
                 serde_json::json!({ "kind": "malformed", "parse_error": parse_error, "raw": raw })
             }
-            UnparsedArguments::Errored { raw } => serde_json::json!({ "kind": "errored", "raw": raw }),
-            UnparsedArguments::Unexplained { raw } => serde_json::json!({ "kind": "unexplained", "raw": raw }),
+            UnparsedArguments::Errored { raw } => {
+                serde_json::json!({ "kind": "errored", "raw": raw })
+            }
+            UnparsedArguments::Unexplained { raw } => {
+                serde_json::json!({ "kind": "unexplained", "raw": raw })
+            }
         };
         let mut input = serde_json::Map::new();
         input.insert(Self::MARKER.to_string(), marker);
@@ -103,7 +110,11 @@ impl UnparsedArguments {
     pub fn of(input: &Value) -> Result<Option<UnparsedArguments>, UnreadableMarker> {
         input
             .get(Self::MARKER)
-            .map(|marker| UnparsedArguments::deserialize(marker).map_err(|e| UnreadableMarker { parse_error: e.to_string() }))
+            .map(|marker| {
+                UnparsedArguments::deserialize(marker).map_err(|e| UnreadableMarker {
+                    parse_error: e.to_string(),
+                })
+            })
             .transpose()
     }
 
@@ -138,10 +149,17 @@ impl ToolCall {
     /// How this call ended, given why its generation stopped.
     pub fn ending(&self, end: GenerationEnd) -> CallEnding {
         match (end, UnparsedArguments::of(&self.input)) {
-            (GenerationEnd::OutputLimit, _) | (_, Ok(Some(UnparsedArguments::Cut { .. }))) => CallEnding::Cut,
-            (GenerationEnd::Failed, _) | (_, Ok(Some(UnparsedArguments::Errored { .. }))) => CallEnding::Failed,
-            (GenerationEnd::Unreported, _) | (_, Ok(Some(UnparsedArguments::Unexplained { .. }))) => CallEnding::Unreported,
-            (GenerationEnd::Finished, Ok(Some(UnparsedArguments::Malformed { .. })) | Err(_)) => CallEnding::Malformed,
+            (GenerationEnd::OutputLimit, _) | (_, Ok(Some(UnparsedArguments::Cut { .. }))) => {
+                CallEnding::Cut
+            }
+            (GenerationEnd::Failed, _) | (_, Ok(Some(UnparsedArguments::Errored { .. }))) => {
+                CallEnding::Failed
+            }
+            (GenerationEnd::Unreported, _)
+            | (_, Ok(Some(UnparsedArguments::Unexplained { .. }))) => CallEnding::Unreported,
+            (GenerationEnd::Finished, Ok(Some(UnparsedArguments::Malformed { .. })) | Err(_)) => {
+                CallEnding::Malformed
+            }
             (GenerationEnd::Finished, Ok(None)) => CallEnding::Committed,
         }
     }
@@ -152,8 +170,13 @@ mod tests {
     use super::*;
 
     fn call(raw: &str, end: GenerationEnd) -> ToolCall {
-        let input = UnparsedArguments::parse(raw.to_string(), end).unwrap_or_else(UnparsedArguments::into_input);
-        ToolCall { id: "t".into(), name: "code/edit".into(), input }
+        let input = UnparsedArguments::parse(raw.to_string(), end)
+            .unwrap_or_else(UnparsedArguments::into_input);
+        ToolCall {
+            id: "t".into(),
+            name: "code/edit".into(),
+            input,
+        }
     }
 
     const COMPLETE: &str = r#"{"file_path":"a.rs"}"#;
@@ -165,10 +188,22 @@ mod tests {
     // read as a cut hides her own mistake.
     #[test]
     fn each_cell_of_parse_by_finish_is_its_own_ending() {
-        assert_eq!(call(BROKEN, GenerationEnd::OutputLimit).ending(GenerationEnd::OutputLimit), CallEnding::Cut);
-        assert_eq!(call(COMPLETE, GenerationEnd::OutputLimit).ending(GenerationEnd::OutputLimit), CallEnding::Cut);
-        assert_eq!(call(BROKEN, GenerationEnd::Finished).ending(GenerationEnd::Finished), CallEnding::Malformed);
-        assert_eq!(call(COMPLETE, GenerationEnd::Finished).ending(GenerationEnd::Finished), CallEnding::Committed);
+        assert_eq!(
+            call(BROKEN, GenerationEnd::OutputLimit).ending(GenerationEnd::OutputLimit),
+            CallEnding::Cut
+        );
+        assert_eq!(
+            call(COMPLETE, GenerationEnd::OutputLimit).ending(GenerationEnd::OutputLimit),
+            CallEnding::Cut
+        );
+        assert_eq!(
+            call(BROKEN, GenerationEnd::Finished).ending(GenerationEnd::Finished),
+            CallEnding::Malformed
+        );
+        assert_eq!(
+            call(COMPLETE, GenerationEnd::Finished).ending(GenerationEnd::Finished),
+            CallEnding::Committed
+        );
     }
 
     // what this catches: a finish the engine never reported as complete (no marker, or an error)
@@ -176,14 +211,27 @@ mod tests {
     // complete-but-unframed call would run. Both hold, parsed or not, with the raw text kept.
     #[test]
     fn an_unreported_or_errored_finish_never_commits_parsed_or_not() {
-        for (end, held) in [(GenerationEnd::Unreported, CallEnding::Unreported), (GenerationEnd::Failed, CallEnding::Failed)] {
+        for (end, held) in [
+            (GenerationEnd::Unreported, CallEnding::Unreported),
+            (GenerationEnd::Failed, CallEnding::Failed),
+        ] {
             for raw in [COMPLETE, BROKEN] {
                 let c = call(raw, end);
                 assert_eq!(c.ending(end), held, "{end:?} {raw}");
-                assert_eq!(UnparsedArguments::of(&c.input).ok().flatten().map(|u| u.raw().to_string()), Some(raw.to_string()));
+                assert_eq!(
+                    UnparsedArguments::of(&c.input)
+                        .ok()
+                        .flatten()
+                        .map(|u| u.raw().to_string()),
+                    Some(raw.to_string())
+                );
             }
             // A call another adapter handed on parsed is still held.
-            let parsed = ToolCall { id: "t".into(), name: "code/edit".into(), input: serde_json::json!({"file_path": "a.rs"}) };
+            let parsed = ToolCall {
+                id: "t".into(),
+                name: "code/edit".into(),
+                input: serde_json::json!({"file_path": "a.rs"}),
+            };
             assert_eq!(parsed.ending(end), held);
         }
     }
@@ -194,7 +242,11 @@ mod tests {
     fn an_unreadable_marker_is_malformed_never_absent() {
         let input = serde_json::json!({ UnparsedArguments::MARKER: { "kind": "renamed_in_a_later_build", "raw": "{" } });
         assert!(UnparsedArguments::of(&input).is_err());
-        let call = ToolCall { id: "t".into(), name: "code/edit".into(), input };
+        let call = ToolCall {
+            id: "t".into(),
+            name: "code/edit".into(),
+            input,
+        };
         assert_eq!(call.ending(GenerationEnd::Finished), CallEnding::Malformed);
     }
 
@@ -202,9 +254,18 @@ mod tests {
     // call's input, so the reader would have to guess from a parse error string.
     #[test]
     fn the_marker_carries_its_cause_and_the_whole_raw_text() {
-        let input = UnparsedArguments::parse(BROKEN.to_string(), GenerationEnd::OutputLimit).unwrap_err().into_input();
-        assert_eq!(UnparsedArguments::of(&input), Ok(Some(UnparsedArguments::Cut { raw: BROKEN.to_string() })));
-        let input = UnparsedArguments::parse(BROKEN.to_string(), GenerationEnd::Finished).unwrap_err().into_input();
+        let input = UnparsedArguments::parse(BROKEN.to_string(), GenerationEnd::OutputLimit)
+            .unwrap_err()
+            .into_input();
+        assert_eq!(
+            UnparsedArguments::of(&input),
+            Ok(Some(UnparsedArguments::Cut {
+                raw: BROKEN.to_string()
+            }))
+        );
+        let input = UnparsedArguments::parse(BROKEN.to_string(), GenerationEnd::Finished)
+            .unwrap_err()
+            .into_input();
         match UnparsedArguments::of(&input) {
             Ok(Some(UnparsedArguments::Malformed { parse_error, raw })) => {
                 assert!(!parse_error.is_empty());
@@ -214,13 +275,28 @@ mod tests {
         }
         // Every variant written by hand in `into_input` reads back as itself through serde.
         for marker in [
-            UnparsedArguments::Cut { raw: BROKEN.to_string() },
-            UnparsedArguments::Malformed { parse_error: "eof".to_string(), raw: BROKEN.to_string() },
-            UnparsedArguments::Errored { raw: COMPLETE.to_string() },
-            UnparsedArguments::Unexplained { raw: COMPLETE.to_string() },
+            UnparsedArguments::Cut {
+                raw: BROKEN.to_string(),
+            },
+            UnparsedArguments::Malformed {
+                parse_error: "eof".to_string(),
+                raw: BROKEN.to_string(),
+            },
+            UnparsedArguments::Errored {
+                raw: COMPLETE.to_string(),
+            },
+            UnparsedArguments::Unexplained {
+                raw: COMPLETE.to_string(),
+            },
         ] {
-            assert_eq!(UnparsedArguments::of(&marker.clone().into_input()), Ok(Some(marker)));
+            assert_eq!(
+                UnparsedArguments::of(&marker.clone().into_input()),
+                Ok(Some(marker))
+            );
         }
-        assert_eq!(UnparsedArguments::of(&serde_json::json!({"file_path": "a.rs"})), Ok(None));
+        assert_eq!(
+            UnparsedArguments::of(&serde_json::json!({"file_path": "a.rs"})),
+            Ok(None)
+        );
     }
 }

@@ -19,14 +19,12 @@ pub(super) const DEFAULT_HOST: &str = "127.0.0.1";
 /// a distinct port and keep scanning — see [`EphemeralServingLane`].)
 pub(super) const DEFAULT_PORT: u16 = 58057;
 
-
 /// Compile-time default OpenAI `/v1` base for the local llama-server provider spec
 /// ([`crate::model_registry::catalog`]). A placeholder only: the adapter is
 /// repointed at the serving daemon's live snapshot `base_url` (== [`serving_v1_url`])
 /// at registration. Mirrors [`DEFAULT_PORT`]; operator override is
 /// `LLAMA_SERVER_BASE_URL`. Owned HERE.
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:58057/v1";
-
 
 /// How many ports above a base an EPHEMERAL measurement lane scans for a free one
 /// ([`first_free_port`], used only by [`EphemeralServingLane`]) before giving up
@@ -38,7 +36,6 @@ pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:58057/v1";
 /// over-engineering for now.
 pub(super) const PORT_SCAN_WINDOW: u16 = 64;
 
-
 /// How long we wait for a freshly-spawned server to answer `/health` with 200
 /// before declaring the launch degraded. Model load (mmap + Metal warm) can take
 /// many seconds for a large GGUF; this is generous but bounded so a wedged
@@ -48,7 +45,6 @@ pub(super) const PORT_SCAN_WINDOW: u16 = 64;
 /// often than a relaunch can finish, so the observation window that justifies one
 /// is derived from THIS ([`crate::modules::serving_daemon`]).
 pub const READY_TIMEOUT: Duration = Duration::from_secs(90);
-
 
 /// Readiness budget for an EPHEMERAL lane ([`EphemeralServingLane`]) — the eval /
 /// teacher measurement lanes. These cold-load a SECOND large GGUF (a 24B Devstral)
@@ -64,7 +60,6 @@ pub const READY_TIMEOUT: Duration = Duration::from_secs(90);
 /// wedged lane fails loud. Scoped to ephemeral lanes via `is_live_lane` so the live
 /// lane's tighter fail-loud budget is untouched.
 pub(super) const EPHEMERAL_READY_TIMEOUT: Duration = Duration::from_secs(240);
-
 
 /// Bounded per-request timeout for control-plane probes (`/v1/models` in
 /// [`active_model`], `/health` in [`wait_ready`]). A healthy llama-server answers
@@ -82,7 +77,6 @@ pub(super) const EPHEMERAL_READY_TIMEOUT: Duration = Duration::from_secs(240);
 /// serving daemon's reconcile cadence so a probe never overruns its own tick.
 pub(super) const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 
-
 /// Bound for the decode SMOKE-PROBE (one-token generation in [`decode_smoke_ok`]).
 /// Unlike a control-plane read, this queues behind the inference slots and runs an
 /// actual decode, so it is given more room than [`PROBE_TIMEOUT`] — but still
@@ -96,7 +90,6 @@ pub(super) const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 /// night (heartbeat → not-ready → kill+respawn → bind race → "crash loop"). A probe's
 /// job is truth, not speed — it runs on a slow cadence; let it wait out the queue.
 pub(super) const DECODE_SMOKE_TIMEOUT: Duration = Duration::from_secs(75);
-
 
 /// Resolve the serving root (`http://host:port`). Deployment shape (which host /
 /// port llama-server listens on) is legitimately env-configurable per the
@@ -118,7 +111,6 @@ pub fn serving_root() -> String {
     format!("http://{DEFAULT_HOST}:{}", chosen_port())
 }
 
-
 /// The live lane's serving port: the PINNED canonical [`DEFAULT_PORT`]. We do NOT
 /// scan for the live lane — pinning is what makes a crashed predecessor's orphan
 /// reclaimable (the fresh core looks here, adopts-or-reaps, binds the same port)
@@ -135,7 +127,6 @@ pub(super) fn chosen_port() -> u16 {
     DEFAULT_PORT
 }
 
-
 /// Scan `[base, base + PORT_SCAN_WINDOW)` for a port we can bind right now, through the
 /// one probe ([`crate::system_resources::ports::first_bindable`]). The brief TOCTOU gap until
 /// llama-server claims it is absorbed by the readiness poll (a lost race surfaces
@@ -143,15 +134,17 @@ pub(super) fn chosen_port() -> u16 {
 /// window is free we return `base` and let the spawn fail loud
 /// ([[fallbacks-are-illegal-fail-loud]]).
 pub(super) fn first_free_port(base: u16) -> u16 {
-    crate::system_resources::ports::first_bindable(DEFAULT_HOST, base..base.saturating_add(PORT_SCAN_WINDOW)).unwrap_or(base) // unwrap_or: nothing free in the window -> base, so the spawn's bind fails LOUD (never a silent wrong port)
+    crate::system_resources::ports::first_bindable(
+        DEFAULT_HOST,
+        base..base.saturating_add(PORT_SCAN_WINDOW),
+    )
+    .unwrap_or(base) // unwrap_or: nothing free in the window -> base, so the spawn's bind fails LOUD (never a silent wrong port)
 }
-
 
 /// The OpenAI-compatible base url personas' inference adapters point at.
 pub fn serving_v1_url() -> String {
     format!("{}/v1", serving_root())
 }
-
 
 /// The daemon-owned MoE glass-box file locations for the lane on `port` — ONE
 /// pure derivation shared by the spawn (which hands them to the child process
@@ -177,7 +170,6 @@ pub struct MoeGlassBoxPaths {
     pub trace: PathBuf,
 }
 
-
 /// See [`MoeGlassBoxPaths`]. Lives beside the per-port stderr logs
 /// (`~/.continuum/logs/llama-server-{port}.log`) — same dir, same lifecycle.
 pub fn moe_glass_box_paths(port: u16) -> Option<MoeGlassBoxPaths> {
@@ -189,7 +181,6 @@ pub fn moe_glass_box_paths(port: u16) -> Option<MoeGlassBoxPaths> {
     })
 }
 
-
 /// Port of a serving `base_url` (`http://127.0.0.1:58057/v1` → `58057`) — THE
 /// derivation every [`moe_glass_box_paths`] consumer uses to key the per-port
 /// glass-box files off a [`ServingSnapshot`]. One place (compression principle):
@@ -200,7 +191,6 @@ pub fn port_of_base_url(url: &str) -> Option<u16> {
     let host_port = after_scheme.split('/').next()?;
     host_port.rsplit_once(':')?.1.parse().ok()
 }
-
 
 /// Split `http://host:port` into (`host`, `port`). Falls back to the defaults
 /// for any part we can't parse — deployment shape, not a substrate threshold.
@@ -223,10 +213,8 @@ pub(super) fn split_host_port(root: &str) -> (String, u16) {
     }
 }
 
-
 /// llama-server announces a debug build on its own output ("warning: DEBUG BUILD
 /// (asserts enabled) -- performance numbers from this process are not valid").
 pub(super) fn is_debug_build(version_output: &str) -> bool {
     version_output.contains("DEBUG BUILD")
 }
-

@@ -4,9 +4,9 @@
 //! Useful for validating TTS pipeline without actual synthesis.
 
 use super::{SynthesisResult, TTSError, TextToSpeech, VoiceInfo};
-use continuum_base::audio_constants::AUDIO_SAMPLE_RATE;
 use crate::{clog_debug, clog_info};
 use async_trait::async_trait;
+use continuum_base::audio_constants::AUDIO_SAMPLE_RATE;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Duration per character (milliseconds)

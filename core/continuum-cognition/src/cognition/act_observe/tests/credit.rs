@@ -1,14 +1,14 @@
 #![cfg(test)]
 
 use super::*;
+use crate::ai::types::ToolCall;
+use crate::cognition::working_memory::WorkingMemory;
+use crate::cognition::workspace::SalienceArbiter;
 use crate::cognition::workspace::TurnFraming;
 use crate::cognition::workspace_cycle::WorkspaceCycle;
-use crate::cognition::workspace::SalienceArbiter;
-use crate::ai::types::ToolCall;
-use uuid::Uuid;
 use std::sync::Arc;
 use std::sync::Mutex;
-use crate::cognition::working_memory::WorkingMemory;
+use uuid::Uuid;
 
 // what this catches: c5910be2 — an ordinary room drive could not see coaching
 // until it settled. Inject through the conversation DURING a real tool action,
@@ -19,10 +19,10 @@ async fn live_room_input_reaches_next_action_without_replacing_task_or_room() {
     use crate::ai::types::{
         FinishReason, TextGenerationRequest, TextGenerationResponse, UsageMetrics,
     };
-    use crate::cognition::llm_deliberation_faculty::LlmDeliberationFaculty;
-    use crate::cognition::workspace::{Burst, BurstTurn, Cause, TurnAttention};
     use crate::cognition::conversation::scripted_conversation::ScriptedConversation;
     use crate::cognition::conversation::{IncomingMessage, PersonaConversation};
+    use crate::cognition::llm_deliberation_faculty::LlmDeliberationFaculty;
+    use crate::cognition::workspace::{Burst, BurstTurn, Cause, TurnAttention};
 
     for framing in [
         TurnFraming::message(TurnAttention::Addressed),
@@ -48,8 +48,7 @@ async fn live_room_input_reaches_next_action_without_replacing_task_or_room() {
                 event_id: Uuid::new_v4(),
                 lamport: 1,
                 peer_id: colleague,
-                text: "Another activity has a question when you have attention available."
-                    .into(),
+                text: "Another activity has a question when you have attention available.".into(),
                 room_id: other_room,
             },
         ];
@@ -66,12 +65,9 @@ async fn live_room_input_reaches_next_action_without_replacing_task_or_room() {
         let mut conversation = ScriptedConversation::new().require_prime_before_next_message();
         conversation.prime().await.unwrap();
         let exec = Arc::new(
-            ScriptedExecutor::new([
-                "FIRST_COMPLETE_TOOL_RESULT",
-                "SECOND_COMPLETE_TOOL_RESULT",
-            ])
-            .with_incoming(conversation.event_feed(), messages.clone())
-            .with_incoming(conversation.event_feed(), vec![later_message.clone()]),
+            ScriptedExecutor::new(["FIRST_COMPLETE_TOOL_RESULT", "SECOND_COMPLETE_TOOL_RESULT"])
+                .with_incoming(conversation.event_feed(), messages.clone())
+                .with_incoming(conversation.event_feed(), vec![later_message.clone()]),
         );
         let mut responses = Vec::new();
         for step in 0..3 {
@@ -130,13 +126,8 @@ async fn live_room_input_reaches_next_action_without_replacing_task_or_room() {
                         definitions: None,
                     },
                 }]);
-        let cycle = WorkspaceCycle::new(
-            vec![
-                Arc::new(faculty),
-            ],
-            Arc::new(SalienceArbiter),
-        )
-        .with_acting(body);
+        let cycle = WorkspaceCycle::new(vec![Arc::new(faculty)], Arc::new(SalienceArbiter))
+            .with_acting(body);
         let task = "Review the original src/lib.rs change and report a reproducible defect.";
         let cause = Cause::Stimulus(Uuid::new_v4());
         let burst = Burst::from_turns_at(
@@ -151,8 +142,14 @@ async fn live_room_input_reaches_next_action_without_replacing_task_or_room() {
             cause,
         );
         let original_world = burst.rendered.clone();
-        let outcome =
-            drive_to_settle_with_input(&cycle, burst, crate::cognition::act_observe::TurnBudget::Steps(8), framing, &mut conversation).await;
+        let outcome = drive_to_settle_with_input(
+            &cycle,
+            burst,
+            crate::cognition::act_observe::TurnBudget::Steps(8),
+            framing,
+            &mut conversation,
+        )
+        .await;
         assert!(
             outcome.inference_error.is_none(),
             "{:?}",
@@ -166,7 +163,10 @@ async fn live_room_input_reaches_next_action_without_replacing_task_or_room() {
         // lived record is built from this outcome, so its half of the test can only be as
         // true as these.
         for update in messages.iter().chain(std::iter::once(&later_message)) {
-            assert!(outcome.room_updates.iter().any(|u| **u == *update), "the driver's outcome lost a room update");
+            assert!(
+                outcome.room_updates.iter().any(|u| **u == *update),
+                "the driver's outcome lost a room update"
+            );
         }
         assert_eq!(*exec.rooms.lock().unwrap(), vec![room, room]);
         let engrams = adm.recall_recent(adm.engram_count());
@@ -203,7 +203,9 @@ async fn live_room_input_reaches_next_action_without_replacing_task_or_room() {
                             .iter()
                             .map(|p| match p {
                                 crate::ai::types::ContentPart::Text { text } => text.clone(),
-                                crate::ai::types::ContentPart::ToolResult { content, .. } => content.clone(),
+                                crate::ai::types::ContentPart::ToolResult { content, .. } => {
+                                    content.clone()
+                                }
                                 _ => String::new(),
                             })
                             .collect::<Vec<_>>()
@@ -231,11 +233,14 @@ async fn live_room_input_reaches_next_action_without_replacing_task_or_room() {
                     }
                 }
                 if index > 0 {
-                    assert!(text.contains(if index == 1 {
-                        "FIRST_COMPLETE_TOOL_RESULT"
-                    } else {
-                        "SECOND_COMPLETE_TOOL_RESULT"
-                    }), "act {index}'s prompt lacks the previous complete result:\n{text}");
+                    assert!(
+                        text.contains(if index == 1 {
+                            "FIRST_COMPLETE_TOOL_RESULT"
+                        } else {
+                            "SECOND_COMPLETE_TOOL_RESULT"
+                        }),
+                        "act {index}'s prompt lacks the previous complete result:\n{text}"
+                    );
                 }
             }
         }

@@ -231,21 +231,25 @@ pub(super) async fn run_self_cycle(
             now_ms,
         );
     }
-    let focus_room = if wake_room.is_some() { wake_room } else { match conversation.stream_citizen() {
-        Some(citizen) => match super::super::work_focus::focus_room(citizen.as_ref()).await {
-            Ok(room) => room,
-            Err(error) => {
-                continuum_base::probe!(
-                    class = "persona.selftick.focus_unavailable",
-                    persona = %ctx.identity.agent_name,
-                    error = %error,
-                    "cannot resolve held work room; preserve work and retry next self-cycle",
-                );
-                return;
-            }
-        },
-        None => None,
-    } };
+    let focus_room = if wake_room.is_some() {
+        wake_room
+    } else {
+        match conversation.stream_citizen() {
+            Some(citizen) => match super::super::work_focus::focus_room(citizen.as_ref()).await {
+                Ok(room) => room,
+                Err(error) => {
+                    continuum_base::probe!(
+                        class = "persona.selftick.focus_unavailable",
+                        persona = %ctx.identity.agent_name,
+                        error = %error,
+                        "cannot resolve held work room; preserve work and retry next self-cycle",
+                    );
+                    return;
+                }
+            },
+            None => None,
+        }
+    };
     if let Some(room) = focus_room {
         if room != ctx.identity.default_room {
             continuum_base::probe!(
@@ -295,7 +299,8 @@ pub(super) async fn run_self_cycle(
     let initiative = if wake_room.is_none() {
         crate::persona::initiative_turn::Initiative::on_beat(
             pending.initiative_passed_at_ms(),
-            crate::persona::senses::of(ctx.identity.peer_id.as_uuid()).and_then(|senses| senses.moved_at_ms()),
+            crate::persona::senses::of(ctx.identity.peer_id.as_uuid())
+                .and_then(|senses| senses.moved_at_ms()),
         )
     } else {
         crate::persona::initiative_turn::Initiative::NotOffered
@@ -330,11 +335,7 @@ pub(super) async fn run_self_cycle(
         let cognition = &ctx.cognition;
         // Passing None here is what made idle ticks blind to the board (#331 / #127).
         cognition
-            .compose_for_turn(
-                now_ms,
-                Some(work_room.as_uuid()),
-                thread,
-            )
+            .compose_for_turn(now_ms, Some(work_room.as_uuid()), thread)
             .await
     };
     // Collapse loop-filler BEFORE anything reasons over the burst (task #16). Two idle
@@ -605,9 +606,7 @@ pub(super) async fn run_self_cycle(
             // A self-cycle answers no one — the audience is the room the tick
             // ran IN (her claim's focus room when working, else her default) —
             // the same room the cycle framed its context against.
-            if let Err(e) =
-                publish_own_speech(conversation, tick_room, &text).await
-            {
+            if let Err(e) = publish_own_speech(conversation, tick_room, &text).await {
                 tracing::warn!(persona = %ctx.identity.agent_name, error = %e, "self-cycle say failed");
                 return;
             }

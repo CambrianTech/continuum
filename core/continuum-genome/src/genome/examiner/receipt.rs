@@ -31,12 +31,18 @@ pub enum RestartEvidence {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ExamOutcome {
-    Admitted { verdict: ExamVerdict },
-    Rejected { verdict: ExamVerdict },
+    Admitted {
+        verdict: ExamVerdict,
+    },
+    Rejected {
+        verdict: ExamVerdict,
+    },
     /// No honest sitting exists for this gene (its training provenance is unknown, so no task
     /// can be proven unseen; or no task is left once its trained tasks are held out). It
     /// stays in her head as it was, unjudged, and the reason is here.
-    Unexaminable { why: String },
+    Unexaminable {
+        why: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, crate::orm::Entity)]
@@ -78,22 +84,46 @@ pub fn receipt_id(trial: Uuid) -> Uuid {
 
 impl GeneExamReceipt {
     /// The receipt of a first sitting.
-    pub fn of_sitting(trial: &crate::genome::gene_trial::GeneTrial, s: &ExamSitting, v: ExamVerdict, boot: Uuid, now_ms: u64) -> Self {
+    pub fn of_sitting(
+        trial: &crate::genome::gene_trial::GeneTrial,
+        s: &ExamSitting,
+        v: ExamVerdict,
+        boot: Uuid,
+        now_ms: u64,
+    ) -> Self {
         let admitted = v.admit;
         Self {
             correction: s.correction.clone(),
             unseen: Some(s.unseen.clone()),
             unrelated: Some(s.unrelated.clone()),
             nll: Some(s.nll.clone()),
-            restart: if admitted { RestartEvidence::Due { examined_boot: boot } } else { RestartEvidence::NotApplicable },
-            outcome: if admitted { ExamOutcome::Admitted { verdict: v } } else { ExamOutcome::Rejected { verdict: v } },
+            restart: if admitted {
+                RestartEvidence::Due {
+                    examined_boot: boot,
+                }
+            } else {
+                RestartEvidence::NotApplicable
+            },
+            outcome: if admitted {
+                ExamOutcome::Admitted { verdict: v }
+            } else {
+                ExamOutcome::Rejected { verdict: v }
+            },
             ..Self::blank(trial, boot, now_ms)
         }
     }
 
     /// The receipt of a gene no honest sitting exists for.
-    pub fn unexaminable(trial: &crate::genome::gene_trial::GeneTrial, why: String, boot: Uuid, now_ms: u64) -> Self {
-        Self { outcome: ExamOutcome::Unexaminable { why }, ..Self::blank(trial, boot, now_ms) }
+    pub fn unexaminable(
+        trial: &crate::genome::gene_trial::GeneTrial,
+        why: String,
+        boot: Uuid,
+        now_ms: u64,
+    ) -> Self {
+        Self {
+            outcome: ExamOutcome::Unexaminable { why },
+            ..Self::blank(trial, boot, now_ms)
+        }
     }
 
     fn blank(trial: &crate::genome::gene_trial::GeneTrial, boot: Uuid, now_ms: u64) -> Self {
@@ -119,7 +149,9 @@ impl GeneExamReceipt {
     pub fn deciding_verdict(&self) -> Option<&ExamVerdict> {
         match (&self.restart, &self.outcome) {
             (RestartEvidence::Sat { verdict, .. }, _) => Some(verdict),
-            (_, ExamOutcome::Admitted { verdict } | ExamOutcome::Rejected { verdict }) => Some(verdict),
+            (_, ExamOutcome::Admitted { verdict } | ExamOutcome::Rejected { verdict }) => {
+                Some(verdict)
+            }
             (_, ExamOutcome::Unexaminable { .. }) => None,
         }
     }

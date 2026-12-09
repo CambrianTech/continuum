@@ -20,7 +20,10 @@ mod tests;
 pub fn plain(relative: &Path) -> io::Result<&Path> {
     let mut parts = relative.components().peekable();
     if parts.peek().is_none() || !parts.all(|part| matches!(part, Component::Normal(_))) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not a path of plain names", relative.display())));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a path of plain names", relative.display()),
+        ));
     }
     Ok(relative)
 }

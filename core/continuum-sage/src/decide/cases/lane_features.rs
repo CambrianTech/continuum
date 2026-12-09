@@ -38,14 +38,23 @@ pub const TARGETS: usize = 2;
 /// (relative error 1.6 to 2.1 in the simulation once a chunk paid 12 ms). 0 when unpredicted.
 fn finishing<K: Copy + PartialEq>(situation: &Situation<K>, mind: &Mind<K>) -> f64 {
     // nothing left, or nothing measured, finishes nothing
-    let (Some(left), Some(per_token)) = (mind.remaining.value().and_then(std::num::NonZeroU64::new), mind.step.value()) else { return 0.0 };
+    let (Some(left), Some(per_token)) = (
+        mind.remaining.value().and_then(std::num::NonZeroU64::new),
+        mind.step.value(),
+    ) else {
+        return 0.0;
+    };
     let chunk = match mind.phase {
         Phase::Prefill { .. } => super::lane::step_tokens(situation, mind, left),
         Phase::Decode => 1,
     };
     let fixed = mind.overhead.value().unwrap_or(Duration::ZERO); // unwrap_or: an unmeasured fixed part is a cost not yet seen
     let time = fixed + per_token.mul_f64(chunk as f64);
-    if time.is_zero() { 0.0 } else { (chunk as f64 / left.get() as f64) / time.as_secs_f64() }
+    if time.is_zero() {
+        0.0
+    } else {
+        (chunk as f64 / left.get() as f64) / time.as_secs_f64()
+    }
 }
 
 fn against(time: Duration, bound: Duration) -> f64 {
@@ -67,7 +76,9 @@ fn prefilling<K>(mind: &Mind<K>) -> f64 {
 impl<K: Copy + Debug + PartialEq + Send + 'static> Featured<FEATURES, TARGETS> for Lane<K> {
     fn features(situation: &Situation<K>, action: Action) -> [f64; FEATURES] {
         let ready = &situation.ready[..situation.ready.len().min(SLOTS)];
-        let pressed = ready.iter().max_by(|a, b| pressure(a).total_cmp(&pressure(b)));
+        let pressed = ready
+            .iter()
+            .max_by(|a, b| pressure(a).total_cmp(&pressure(b)));
         let mut x = [0.0; FEATURES];
         x[0] = 1.0;
         match action {
@@ -88,7 +99,12 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Featured<FEATURES, TARGETS> f
                     x[8] = against(measured(target.step), target.scale());
                     x[9] = prefilling(target);
                     x[13] = finishing(situation, target);
-                    x[10] = ready.iter().enumerate().filter(|(other, _)| *other != usize::from(slot)).map(|(_, mind)| pressure(mind)).fold(0.0, f64::max);
+                    x[10] = ready
+                        .iter()
+                        .enumerate()
+                        .filter(|(other, _)| *other != usize::from(slot))
+                        .map(|(_, mind)| pressure(mind))
+                        .fold(0.0, f64::max);
                 }
             }
             Action::Batch(_) => x[11] = 1.0,
@@ -100,6 +116,11 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Featured<FEATURES, TARGETS> f
     fn measured(outcome: &Outcome) -> Option<[f64; TARGETS]> {
         let engine = outcome.engine.as_secs_f64();
         let served = outcome.served.value()?;
-        (engine > 0.0).then(|| [served / engine, against(outcome.worst_wait, outcome.worst_deadline)])
+        (engine > 0.0).then(|| {
+            [
+                served / engine,
+                against(outcome.worst_wait, outcome.worst_deadline),
+            ]
+        })
     }
 }

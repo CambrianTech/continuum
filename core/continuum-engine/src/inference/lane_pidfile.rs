@@ -66,7 +66,9 @@ pub fn pidfile_path() -> Option<PathBuf> {
     // Through the one home owner, never `dirs::home_dir()`: on Windows that reads the profile
     // folder from the OS and ignores a test's pinned home, so a live fixture wrote BigMama's real
     // pidfile and her resident engine read as no lane at all (card e3082752).
-    crate::paths::continuum_home().ok().map(|home| home.join("run").join("llama-lane.pid"))
+    crate::paths::continuum_home()
+        .ok()
+        .map(|home| home.join("run").join("llama-lane.pid"))
 }
 
 /// Record the live lane's `llama-server` child pid at the canonical path so a
@@ -209,9 +211,19 @@ mod tests {
     fn the_pidfile_and_lane_records_resolve_under_the_one_home_owner() {
         let _home = crate::paths::test_home::HomeGuard::preserve_blocking();
         let home = crate::paths::continuum_home().expect("test: a test build has a home");
-        assert_eq!(pidfile_path(), Some(home.join("run").join("llama-lane.pid")));
-        assert_eq!(crate::inference::lane_registry::lanes_dir(), Some(home.join("run").join("lanes")));
-        assert_ne!(dirs::home_dir().map(|h| h.join(".continuum")), Some(home), "a test build never resolves the node's own home");
+        assert_eq!(
+            pidfile_path(),
+            Some(home.join("run").join("llama-lane.pid"))
+        );
+        assert_eq!(
+            crate::inference::lane_registry::lanes_dir(),
+            Some(home.join("run").join("lanes"))
+        );
+        assert_ne!(
+            dirs::home_dir().map(|h| h.join(".continuum")),
+            Some(home),
+            "a test build never resolves the node's own home"
+        );
     }
 
     /// A unique temp pidfile path per test, under the system temp dir — NEVER the

@@ -30,17 +30,34 @@ fn release_tag(bundle: &GeneBundle) -> String {
 /// A definite absence (no such release or repo), as opposed to auth, network or rate limits,
 /// which are uncertainty and never read as absent (Cormac, Codex on #4529).
 fn is_definitely_absent(error: &str) -> bool {
-    ["release not found", "HTTP 404", "Not Found"].iter().any(|m| error.contains(m))
+    ["release not found", "HTTP 404", "Not Found"]
+        .iter()
+        .any(|m| error.contains(m))
 }
 
 fn view_args(repo: &str, tag: &str) -> Vec<String> {
-    vec!["release".into(), "view".into(), tag.into(), "--repo".into(), repo.into(), "--json".into(), "tagName".into()]
+    vec![
+        "release".into(),
+        "view".into(),
+        tag.into(),
+        "--repo".into(),
+        repo.into(),
+        "--json".into(),
+        "tagName".into(),
+    ]
 }
 
 fn create_args(repo: &str, tag: &str, title: &str, notes: &str, files: &[String]) -> Vec<String> {
     let mut args = vec!["release".into(), "create".into(), tag.into()];
     args.extend(files.iter().cloned());
-    args.extend(["--repo".into(), repo.into(), "--title".into(), title.into(), "--notes-file".into(), notes.into()]);
+    args.extend([
+        "--repo".into(),
+        repo.into(),
+        "--title".into(),
+        title.into(),
+        "--notes-file".into(),
+        notes.into(),
+    ]);
     args
 }
 
@@ -53,7 +70,16 @@ fn upload_args(repo: &str, tag: &str, files: &[String]) -> Vec<String> {
 }
 
 fn download_args(repo: &str, tag: &str, dir: &str) -> Vec<String> {
-    vec!["release".into(), "download".into(), tag.into(), "--repo".into(), repo.into(), "--dir".into(), dir.into(), "--clobber".into()]
+    vec![
+        "release".into(),
+        "download".into(),
+        tag.into(),
+        "--repo".into(),
+        repo.into(),
+        "--dir".into(),
+        dir.into(),
+        "--clobber".into(),
+    ]
 }
 
 /// Publishes to GitHub releases through the `gh` CLI.
@@ -72,16 +98,25 @@ impl GhPublisher {
     }
 
     fn uncertain(&self, detail: String) -> PublishError {
-        PublishError::Uncertain { transport: self.name().to_string(), detail }
+        PublishError::Uncertain {
+            transport: self.name().to_string(),
+            detail,
+        }
     }
 
     /// One `gh` call through the shared client. `--repo` names the destination explicitly, so
     /// the working directory is only a neutral place to run from.
     async fn gh(&self, args: &[String]) -> Result<String, GhFailure> {
-        crate::commands::code::github::run_gh(std::env::temp_dir(), args.to_vec()).await.map_err(|e| {
-            let text = e.to_string();
-            if is_definitely_absent(&text) { GhFailure::Absent } else { GhFailure::Other(text) }
-        })
+        crate::commands::code::github::run_gh(std::env::temp_dir(), args.to_vec())
+            .await
+            .map_err(|e| {
+                let text = e.to_string();
+                if is_definitely_absent(&text) {
+                    GhFailure::Absent
+                } else {
+                    GhFailure::Other(text)
+                }
+            })
     }
 
     fn receipt(&self, dest: &RepoId, tag: &str, digest: &str) -> PublicationReceipt {
@@ -93,7 +128,10 @@ impl GhPublisher {
     }
 
     fn tag_of(receipt: &PublicationReceipt) -> Option<&str> {
-        receipt.location.rsplit_once("/releases/tag/").map(|(_, tag)| tag)
+        receipt
+            .location
+            .rsplit_once("/releases/tag/")
+            .map(|(_, tag)| tag)
     }
 }
 
@@ -103,7 +141,11 @@ impl Publisher for GhPublisher {
         "github"
     }
 
-    async fn find(&self, dest: &RepoId, bundle: &GeneBundle) -> Result<Option<PublicationReceipt>, PublishError> {
+    async fn find(
+        &self,
+        dest: &RepoId,
+        bundle: &GeneBundle,
+    ) -> Result<Option<PublicationReceipt>, PublishError> {
         let tag = release_tag(bundle);
         match self.gh(&view_args(dest.as_str(), &tag)).await {
             Ok(_) => Ok(Some(self.receipt(dest, &tag, &bundle.digest))),
@@ -112,9 +154,17 @@ impl Publisher for GhPublisher {
         }
     }
 
-    async fn deliver(&self, dest: &RepoId, bundle: &GeneBundle) -> Result<PublicationReceipt, PublishError> {
+    async fn deliver(
+        &self,
+        dest: &RepoId,
+        bundle: &GeneBundle,
+    ) -> Result<PublicationReceipt, PublishError> {
         let tag = release_tag(bundle);
-        let files: Vec<String> = bundle.files().iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let files: Vec<String> = bundle
+            .files()
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
         let exists = match self.gh(&view_args(dest.as_str(), &tag)).await {
             Ok(_) => true,
             Err(GhFailure::Absent) => false,
@@ -122,12 +172,17 @@ impl Publisher for GhPublisher {
         };
         if exists {
             // the release exists and was read back as corrupt: repair every asset in place
-            self.gh(&upload_args(dest.as_str(), &tag, &files)).await.map_err(|f| match f {
-                GhFailure::Absent => self.uncertain(format!("release {tag} vanished during repair")),
-                GhFailure::Other(detail) => self.uncertain(detail),
-            })?;
+            self.gh(&upload_args(dest.as_str(), &tag, &files))
+                .await
+                .map_err(|f| match f {
+                    GhFailure::Absent => {
+                        self.uncertain(format!("release {tag} vanished during repair"))
+                    }
+                    GhFailure::Other(detail) => self.uncertain(detail),
+                })?;
         } else {
-            let notes = std::env::temp_dir().join(format!("continuum-gh-notes-{}.md", uuid::Uuid::new_v4()));
+            let notes = std::env::temp_dir()
+                .join(format!("continuum-gh-notes-{}.md", uuid::Uuid::new_v4()));
             // GitHub's card: the shared card plus GitHub's own fetch instructions (outside identity)
             let card = format!(
                 "{}## Quick Start\n\n```bash\ngh release download {tag} --repo {}\n# page it into llama-server with:  --lora ./{}\n```\n",
@@ -135,22 +190,45 @@ impl Publisher for GhPublisher {
                 dest.as_str(),
                 bundle.manifest.gene
             );
-            tokio::fs::write(&notes, card).await.map_err(|e| self.uncertain(format!("could not write release notes: {e}")))?;
+            tokio::fs::write(&notes, card)
+                .await
+                .map_err(|e| self.uncertain(format!("could not write release notes: {e}")))?;
             let title = format!("gene {} {}", bundle.manifest.trait_kind, bundle.short());
-            let created = self.gh(&create_args(dest.as_str(), &tag, &title, &notes.to_string_lossy(), &files)).await;
+            let created = self
+                .gh(&create_args(
+                    dest.as_str(),
+                    &tag,
+                    &title,
+                    &notes.to_string_lossy(),
+                    &files,
+                ))
+                .await;
             let _ = tokio::fs::remove_file(&notes).await;
             created.map_err(|f| match f {
-                GhFailure::Absent => self.uncertain(format!("repo {} not found or not writable", dest.as_str())),
+                GhFailure::Absent => {
+                    self.uncertain(format!("repo {} not found or not writable", dest.as_str()))
+                }
                 GhFailure::Other(detail) => self.uncertain(detail),
             })?;
         }
         Ok(self.receipt(dest, &tag, &bundle.digest))
     }
 
-    async fn fetch(&self, dest: &RepoId, receipt: &PublicationReceipt, into: &Path) -> Result<PathBuf, PublishError> {
-        let tag = Self::tag_of(receipt).ok_or_else(|| self.uncertain(format!("not a release location: {}", receipt.location)))?;
-        std::fs::create_dir_all(into).map_err(|e| self.uncertain(format!("{}: {e}", into.display())))?;
-        match self.gh(&download_args(dest.as_str(), tag, &into.to_string_lossy())).await {
+    async fn fetch(
+        &self,
+        dest: &RepoId,
+        receipt: &PublicationReceipt,
+        into: &Path,
+    ) -> Result<PathBuf, PublishError> {
+        let tag = Self::tag_of(receipt).ok_or_else(|| {
+            self.uncertain(format!("not a release location: {}", receipt.location))
+        })?;
+        std::fs::create_dir_all(into)
+            .map_err(|e| self.uncertain(format!("{}: {e}", into.display())))?;
+        match self
+            .gh(&download_args(dest.as_str(), tag, &into.to_string_lossy()))
+            .await
+        {
             // an absent release fetches nothing, and verify_dir reports that as corrupt custody
             Ok(_) | Err(GhFailure::Absent) => Ok(into.to_path_buf()),
             Err(GhFailure::Other(detail)) => Err(self.uncertain(detail)),
@@ -169,15 +247,58 @@ mod tests {
     #[test]
     fn gh_args_address_one_release_per_bundle() {
         let digest = "0123456789abcdef0123456789abcdef";
-        assert!(is_definitely_absent("code/github: `gh release view` failed (exit Some(1)): release not found"));
-        assert!(!is_definitely_absent("code/github: `gh release view` failed: HTTP 401: Bad credentials"), "auth is uncertainty, never absence");
-        let files = vec!["/b/adapter.gguf".to_string(), "/b/manifest.json".to_string()];
-        assert_eq!(
-            create_args("CambrianTech/genes", "gene-code-01", "gene code 01", "/n.md", &files),
-            vec!["release", "create", "gene-code-01", "/b/adapter.gguf", "/b/manifest.json", "--repo", "CambrianTech/genes", "--title", "gene code 01", "--notes-file", "/n.md"]
+        assert!(is_definitely_absent(
+            "code/github: `gh release view` failed (exit Some(1)): release not found"
+        ));
+        assert!(
+            !is_definitely_absent(
+                "code/github: `gh release view` failed: HTTP 401: Bad credentials"
+            ),
+            "auth is uncertainty, never absence"
         );
-        assert_eq!(upload_args("o/r", "t", &files).last().map(String::as_str), Some("--clobber"));
-        assert_eq!(download_args("o/r", "t", "/d"), vec!["release", "download", "t", "--repo", "o/r", "--dir", "/d", "--clobber"]);
+        let files = vec![
+            "/b/adapter.gguf".to_string(),
+            "/b/manifest.json".to_string(),
+        ];
+        assert_eq!(
+            create_args(
+                "CambrianTech/genes",
+                "gene-code-01",
+                "gene code 01",
+                "/n.md",
+                &files
+            ),
+            vec![
+                "release",
+                "create",
+                "gene-code-01",
+                "/b/adapter.gguf",
+                "/b/manifest.json",
+                "--repo",
+                "CambrianTech/genes",
+                "--title",
+                "gene code 01",
+                "--notes-file",
+                "/n.md"
+            ]
+        );
+        assert_eq!(
+            upload_args("o/r", "t", &files).last().map(String::as_str),
+            Some("--clobber")
+        );
+        assert_eq!(
+            download_args("o/r", "t", "/d"),
+            vec![
+                "release",
+                "download",
+                "t",
+                "--repo",
+                "o/r",
+                "--dir",
+                "/d",
+                "--clobber"
+            ]
+        );
         let dest = RepoId::parse("o/r").unwrap();
         let receipt = GhPublisher::new().receipt(&dest, "gene-code-01", digest);
         assert_eq!(GhPublisher::tag_of(&receipt), Some("gene-code-01"));

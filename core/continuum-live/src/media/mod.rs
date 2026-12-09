@@ -24,8 +24,8 @@
 //! every scaled cell / mip level is built from — and [`frame`], the content-hash
 //! `MediaFrame` that caches derivatives on `SharedCompute` (compute-once, shared).
 
-pub mod frame;
 pub mod artifact;
+pub mod frame;
 pub mod image_ops;
 pub mod perception_buffer;
 pub mod perception_ingest;

@@ -52,10 +52,11 @@ pub const AWARENESS: TopicName = TopicName("mind/awareness");
 
 /// How many room events her parts keep unheard while busy: as many as her room view keeps
 /// unperceived, so the stage before her senses never holds less than they do.
-const UNHEARD: std::num::NonZeroUsize = match std::num::NonZeroUsize::new(super::perception_region::UNPERCEIVED_CAP) {
-    Some(unheard) => unheard,
-    None => std::num::NonZeroUsize::MIN,
-};
+const UNHEARD: std::num::NonZeroUsize =
+    match std::num::NonZeroUsize::new(super::perception_region::UNPERCEIVED_CAP) {
+        Some(unheard) => unheard,
+        None => std::num::NonZeroUsize::MIN,
+    };
 
 /// Where her verbs and readers reach her senses. Cheap to clone.
 #[derive(Clone)]
@@ -85,7 +86,14 @@ impl Handle {
     /// When anything she perceives last moved (the newest timed event across her activities);
     /// `None` before any has.
     pub fn moved_at_ms(&self) -> Option<u64> {
-        self.awareness.latest()?.value.lines.iter().map(|line| line.last_activity_ms).filter(|ms| *ms > 0).max()
+        self.awareness
+            .latest()?
+            .value
+            .lines
+            .iter()
+            .map(|line| line.last_activity_ms)
+            .filter(|ms| *ms > 0)
+            .max()
     }
 
     /// What calls her now.
@@ -95,7 +103,12 @@ impl Handle {
 
     /// Her thread of `room` as it is now: the revision a turn pins. `None` before she joined it.
     pub fn thread(&self, room: Uuid) -> Option<Arc<continuum_grounding::room_thread::RoomThread>> {
-        let reader = self.bus.reader::<continuum_grounding::room_thread::RoomThread>(crate::cognition::room::thread::THREAD, Key::of(room));
+        let reader = self
+            .bus
+            .reader::<continuum_grounding::room_thread::RoomThread>(
+                crate::cognition::room::thread::THREAD,
+                Key::of(room),
+            );
         reader.latest().map(|snapshot| snapshot.value)
     }
 
@@ -104,7 +117,11 @@ impl Handle {
     pub async fn tell(&self, act: Sensed) -> bool {
         if let Sensed::Joined(rooms) = &act {
             let rooms = rooms.iter().map(|(room, _)| *room).collect();
-            if !self.thread.tell(crate::cognition::room::thread::Threading::Joined(rooms)).await {
+            if !self
+                .thread
+                .tell(crate::cognition::room::thread::Threading::Joined(rooms))
+                .await
+            {
                 return false;
             }
         }
@@ -162,17 +179,27 @@ pub fn start(
     persona: Uuid,
     agent_name: &str,
     mut region: PerceptionRegion,
-    reader: Option<Arc<dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader>>,
+    reader: Option<
+        Arc<dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader>,
+    >,
 ) -> Result<Resident, Taken> {
     let now = EpochMs::now().millis();
     // A saved continuation calls her with `Resume` first; asking the region once takes it.
-    let resume_pending = matches!(region.wake_for(now), Some(crate::cognition::conversation::Wake::Resume));
+    let resume_pending = matches!(
+        region.wake_for(now),
+        Some(crate::cognition::conversation::Wake::Resume)
+    );
     let bus = Arc::new(Bus::new());
     let calling = bus.reader::<Calling>(CALLING, Key::ONE);
     let awareness = bus.reader::<AwarenessSnapshot>(AWARENESS, Key::ONE);
     // Her thread starts with the rooms her saved mind state holds, so no line in them can reach the
     // feed before she threads it.
-    let thread = crate::cognition::room::thread::Thread::new(Arc::clone(&bus), reader, UNHEARD, &region.activities())?;
+    let thread = crate::cognition::room::thread::Thread::new(
+        Arc::clone(&bus),
+        reader,
+        UNHEARD,
+        &region.activities(),
+    )?;
     let senses = Senses {
         persona,
         peer: airc_core::PeerId::from_uuid(persona),
@@ -201,15 +228,33 @@ pub fn start(
             built: continuum_sage::component::LastSeen::default(),
         });
     }
-    let handle = Handle { senses, thread, bus, awareness, calling, profiler: parts.profiler() };
+    let handle = Handle {
+        senses,
+        thread,
+        bus,
+        awareness,
+        calling,
+        profiler: parts.profiler(),
+    };
     RESIDENTS.write().insert(persona, handle.clone());
     continuum_base::probe!(class = "mind.feed.registered", persona = %persona, "her senses are on the one feed");
-    Ok(Resident { persona, handle, parts })
+    Ok(Resident {
+        persona,
+        handle,
+        parts,
+    })
 }
 
 /// Every resident's parts' numbers, the longest-waiting part first in each.
-pub fn profiles() -> Vec<(Uuid, Vec<(&'static str, continuum_sage::component::Telemetry)>)> {
-    RESIDENTS.read().iter().map(|(persona, handle)| (*persona, handle.profiler.read())).collect()
+pub fn profiles() -> Vec<(
+    Uuid,
+    Vec<(&'static str, continuum_sage::component::Telemetry)>,
+)> {
+    RESIDENTS
+        .read()
+        .iter()
+        .map(|(persona, handle)| (*persona, handle.profiler.read()))
+        .collect()
 }
 
 /// Her senses on this core; `None` when she is not resident here.
@@ -219,15 +264,27 @@ pub fn of(persona: Uuid) -> Option<Handle> {
 
 /// Where her durable mind state lives: her peer dir beside the rest of what is hers.
 pub fn mind_dir(persona: Uuid) -> Option<std::path::PathBuf> {
-    crate::paths::continuum_home().ok().map(|home| home.join("personas").join(persona.to_string()))
+    crate::paths::continuum_home()
+        .ok()
+        .map(|home| home.join("personas").join(persona.to_string()))
 }
 
 /// She took in `room` up to this line: her view of it drains and her cursor advances. Her
 /// verbs call this from synchronous code, so it is handed over without waiting; her senses
 /// take it in order with everything else.
-pub fn mark_perceived(persona: Uuid, room: Uuid, lamport: u64, event_id: Option<Uuid>, _now_ms: u64) {
+pub fn mark_perceived(
+    persona: Uuid,
+    room: Uuid,
+    lamport: u64,
+    event_id: Option<Uuid>,
+    _now_ms: u64,
+) {
     let Some(handle) = of(persona) else { return };
-    let cursor = super::mind_state::ActivityCursor { chat_lamport: lamport, chat_event_id: event_id, views: Default::default() };
+    let cursor = super::mind_state::ActivityCursor {
+        chat_lamport: lamport,
+        chat_event_id: event_id,
+        views: Default::default(),
+    };
     tokio::spawn(async move {
         if !handle.tell(Sensed::Perceived { room, cursor }).await {
             continuum_base::probe!(class = "mind.senses.stopped", persona = %persona, "her senses stopped before taking in a room she perceived");

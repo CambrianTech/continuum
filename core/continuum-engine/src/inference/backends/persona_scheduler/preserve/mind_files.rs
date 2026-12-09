@@ -31,7 +31,12 @@ pub(in crate::inference::backends::persona_scheduler) enum RestoreRefusal {
     #[error("her token history {}: {source}", path.display())]
     Tokens { path: PathBuf, source: io::Error },
     #[error("her token history {} holds {found} bytes, the manifest's {count} tokens take {expected}", path.display())]
-    TokenLength { path: PathBuf, found: u64, count: u64, expected: u64 },
+    TokenLength {
+        path: PathBuf,
+        found: u64,
+        count: u64,
+        expected: u64,
+    },
     #[error(transparent)]
     Tier(#[from] TierRefusal),
 }
@@ -95,7 +100,11 @@ enum CheckpointLoss {
 }
 
 /// Her checkpoint is the one the manifest can name: it holds exactly `end` tokens, all of them hers.
-fn holds_exactly(checkpoint: &PersonaCheckpoint, end: usize, held: usize) -> Result<(), CheckpointLoss> {
+fn holds_exactly(
+    checkpoint: &PersonaCheckpoint,
+    end: usize,
+    held: usize,
+) -> Result<(), CheckpointLoss> {
     if end > held {
         return Err(CheckpointLoss::Beyond { end, held });
     }
@@ -113,21 +122,33 @@ impl Preserved {
         if self.custody.contains_key(&persona) {
             return Ok(());
         }
-        let lock = continuum_host::durable::lock_path(&self.dir.join(format!("{persona}.custody")), false)?;
+        let lock = continuum_host::durable::lock_path(
+            &self.dir.join(format!("{persona}.custody")),
+            false,
+        )?;
         self.custody.insert(persona, lock);
         Ok(())
     }
 
     /// Her blocks and token history back from the files `mind` names, under her custody.
-    pub(in crate::inference::backends::persona_scheduler) fn restore(&mut self, tier: &mut UnifiedTier<'_, '_>, mind: &PreservedMind) -> Result<Restored, RestoreRefusal> {
-        self.take_custody(mind.persona).map_err(RestoreRefusal::Custody)?;
+    pub(in crate::inference::backends::persona_scheduler) fn restore(
+        &mut self,
+        tier: &mut UnifiedTier<'_, '_>,
+        mind: &PreservedMind,
+    ) -> Result<Restored, RestoreRefusal> {
+        self.take_custody(mind.persona)
+            .map_err(RestoreRefusal::Custody)?;
         let held = match &mind.tokens {
             Tokens::File { name, count } => self.read_tokens(name, *count)?,
             Tokens::Migrating(held) => held.clone(),
         };
-        let id = MindId { persona: PersonaId(mind.persona), epoch: Epoch(mind.epoch) };
+        let id = MindId {
+            persona: PersonaId(mind.persona),
+            epoch: Epoch(mind.epoch),
+        };
         let kv = mind.kv.as_deref().map(|name| self.path(name));
-        let mut blocks = tier.restore(id, &self.path(&mind.record), kv.as_deref(), mind.generation)?;
+        let mut blocks =
+            tier.restore(id, &self.path(&mind.record), kv.as_deref(), mind.generation)?;
         let checkpoint = mind.checkpoint.as_ref().and_then(|kept| {
             let end = kept.end as usize;
             let restored = self.restore_checkpoint(&mut blocks, kept, mind.generation, held.len());
@@ -136,11 +157,21 @@ impl Preserved {
                 .ok()
                 .map(|blocks| RestoredCheckpoint { blocks, end })
         });
-        Ok(Restored { blocks, held, checkpoint })
+        Ok(Restored {
+            blocks,
+            held,
+            checkpoint,
+        })
     }
 
     /// Her checkpoint from `kept`, read into her restored blocks and holding exactly its end within her history.
-    fn restore_checkpoint(&self, blocks: &mut Blocks, kept: &PreservedCheckpoint, generation: u64, held: usize) -> Result<PersonaCheckpoint, CheckpointLoss> {
+    fn restore_checkpoint(
+        &self,
+        blocks: &mut Blocks,
+        kept: &PreservedCheckpoint,
+        generation: u64,
+        held: usize,
+    ) -> Result<PersonaCheckpoint, CheckpointLoss> {
         let mut checkpoint = PersonaCheckpoint::new().ok_or(CheckpointLoss::NoMemory)?;
         blocks.restore_checkpoint(&mut checkpoint, &self.path(&kept.file), generation)?;
         holds_exactly(&checkpoint, kept.end as usize, held)?;
@@ -152,26 +183,48 @@ impl Preserved {
     fn read_tokens(&self, name: &str, count: u64) -> Result<Vec<i32>, RestoreRefusal> {
         use std::io::Read;
         let path = self.path(name);
-        let refused = |source| RestoreRefusal::Tokens { path: path.clone(), source };
+        let refused = |source| RestoreRefusal::Tokens {
+            path: path.clone(),
+            source,
+        };
         let mut file = std::fs::File::open(&path).map_err(refused)?;
         let found = file.metadata().map_err(refused)?.len();
         let expected = count.saturating_mul(TOKEN_BYTES as u64);
         if found != expected {
-            return Err(RestoreRefusal::TokenLength { path, found, count, expected });
+            return Err(RestoreRefusal::TokenLength {
+                path,
+                found,
+                count,
+                expected,
+            });
         }
         let mut held = vec![0_i32; count as usize];
-        file.read_exact(bytemuck::cast_slice_mut(&mut held)).map_err(refused)?;
+        file.read_exact(bytemuck::cast_slice_mut(&mut held))
+            .map_err(refused)?;
         Ok(held)
     }
 
     /// Hand one mind over in `generation`: her history, then her blocks (record durable, KV file synced,
     /// unmapped and renamed), all under her custody. Returns her manifest entry, published with the stop's.
-    pub(in crate::inference::backends::persona_scheduler) fn hand_over(&mut self, her: Leaving<'_>, generation: Generation) -> Result<PreservedMind, HandOverError> {
-        let Leaving { persona, epoch, basis, genes, blocks, held, checkpoint } = her;
+    pub(in crate::inference::backends::persona_scheduler) fn hand_over(
+        &mut self,
+        her: Leaving<'_>,
+        generation: Generation,
+    ) -> Result<PreservedMind, HandOverError> {
+        let Leaving {
+            persona,
+            epoch,
+            basis,
+            genes,
+            blocks,
+            held,
+            checkpoint,
+        } = her;
         self.take_custody(persona).map_err(HandOverError::Custody)?;
         let tokens = generation.tokens(persona);
         // her history's own bytes, written as they lie in memory: no per-token encode, no staging copy
-        continuum_host::durable::write_replace(&self.path(&tokens), bytemuck::cast_slice(held)).map_err(HandOverError::Tokens)?;
+        continuum_host::durable::write_replace(&self.path(&tokens), bytemuck::cast_slice(held))
+            .map_err(HandOverError::Tokens)?;
         // her checkpoint before her blocks go: the fork checks it against them as they are
         let checkpoint = checkpoint.and_then(|kept| {
             let file = generation.checkpoint(persona);
@@ -191,7 +244,10 @@ impl Preserved {
             generation: generation.number(),
             record,
             kv: in_kv.then_some(kv),
-            tokens: Tokens::File { name: tokens, count: held.len() as u64 },
+            tokens: Tokens::File {
+                name: tokens,
+                count: held.len() as u64,
+            },
             checkpoint,
         })
     }
@@ -211,13 +267,21 @@ mod tests {
         let her = uuid::Uuid::from_u128(9);
         let mut first = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
         let mut second = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
-        first.take_custody(her).expect("test: the first core takes her"); // expect: the test's own precondition
+        first
+            .take_custody(her)
+            .expect("test: the first core takes her"); // expect: the test's own precondition
         first.take_custody(her).expect("test: held already is held"); // expect: the test's own precondition
-        let refused = second.take_custody(her).expect_err("test: the second core is refused"); // expect: the test's own precondition
+        let refused = second
+            .take_custody(her)
+            .expect_err("test: the second core is refused"); // expect: the test's own precondition
         assert_eq!(refused.kind(), io::ErrorKind::WouldBlock, "{refused}");
-        second.take_custody(uuid::Uuid::from_u128(10)).expect("test: another mind is free"); // expect: the test's own precondition
+        second
+            .take_custody(uuid::Uuid::from_u128(10))
+            .expect("test: another mind is free"); // expect: the test's own precondition
         drop(first); // the holding core ends (its process exits): the OS releases her lock
-        second.take_custody(her).expect("test: then the second core takes her"); // expect: the test's own precondition
+        second
+            .take_custody(her)
+            .expect("test: then the second core takes her"); // expect: the test's own precondition
     }
 
     // what this catches: a torn or foreign token history taken as hers. Its length must be exactly the
@@ -227,9 +291,26 @@ mod tests {
         let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
         let preserved = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
         let held: [i32; 3] = [151_644, -1, 7];
-        std::fs::write(preserved.path("her.tok"), bytemuck::cast_slice(&held)).expect("test: write"); // expect: the test's own precondition
-        assert_eq!(preserved.read_tokens("her.tok", 3).expect("test: whole"), held.to_vec()); // expect: the test's own precondition
-        let torn = preserved.read_tokens("her.tok", 4).expect_err("test: torn is refused"); // expect: the test's own precondition
-        assert!(matches!(torn, RestoreRefusal::TokenLength { found: 12, count: 4, expected: 16, .. }), "{torn}");
+        std::fs::write(preserved.path("her.tok"), bytemuck::cast_slice(&held))
+            .expect("test: write"); // expect: the test's own precondition
+        assert_eq!(
+            preserved.read_tokens("her.tok", 3).expect("test: whole"),
+            held.to_vec()
+        ); // expect: the test's own precondition
+        let torn = preserved
+            .read_tokens("her.tok", 4)
+            .expect_err("test: torn is refused"); // expect: the test's own precondition
+        assert!(
+            matches!(
+                torn,
+                RestoreRefusal::TokenLength {
+                    found: 12,
+                    count: 4,
+                    expected: 16,
+                    ..
+                }
+            ),
+            "{torn}"
+        );
     }
 }

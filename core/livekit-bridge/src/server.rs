@@ -10,10 +10,10 @@ use crate::agent::{AgentManager, EventWithPayload};
 use continuum_bridge_protocol::{BridgeCommand, BridgeResponse};
 
 use std::io::{Read, Write};
-#[cfg(unix)]
-use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(windows)]
 use std::net::{TcpListener as UnixListener, TcpStream as UnixStream};
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
@@ -202,9 +202,7 @@ fn handle_client(
                                 .chunks_exact(2)
                                 .map(|c| i16::from_le_bytes([c[0], c[1]]))
                                 .collect();
-                            if let Err(e) =
-                                rt.block_on(manager.speak(call_id, user_id, samples))
-                            {
+                            if let Err(e) = rt.block_on(manager.speak(call_id, user_id, samples)) {
                                 warn!("🌉 media speak failed on ch {}: {}", channel, e);
                             }
                         }
@@ -213,11 +211,7 @@ fn handle_client(
                                 continuum_bridge_protocol::parse_video_payload(payload)
                             {
                                 if let Err(e) = rt.block_on(manager.publish_video_frame(
-                                    call_id,
-                                    user_id,
-                                    rgba,
-                                    w as u32,
-                                    h as u32,
+                                    call_id, user_id, rgba, w as u32, h as u32,
                                 )) {
                                     warn!("🌉 media video failed on ch {}: {}", channel, e);
                                 }
@@ -228,7 +222,10 @@ fn handle_client(
                         }
                     },
                     None => {
-                        warn!("🌉 media frame on unbound out-channel {} — dropped", channel)
+                        warn!(
+                            "🌉 media frame on unbound out-channel {} — dropped",
+                            channel
+                        )
                     }
                 }
                 pending.drain(..4 + frame_len);
@@ -267,8 +264,7 @@ fn handle_client(
                             data: Some(serde_json::json!({ "opened": true })),
                         };
                         let resp_json = serde_json::to_vec(&response).unwrap_or_default();
-                        let resp_frame =
-                            continuum_bridge_protocol::encode_frame(&resp_json, None);
+                        let resp_frame = continuum_bridge_protocol::encode_frame(&resp_json, None);
                         let mut w = writer.lock();
                         if w.write_all(&resp_frame).is_err() {
                             return Ok(());
@@ -313,12 +309,14 @@ async fn dispatch_command(
     binary: Option<&[u8]>,
 ) -> BridgeResponse {
     let result = match command {
-        BridgeCommand::JoinRoom { call_id, user_id, display_name } => {
-            match manager.join_room(&call_id, &user_id, &display_name).await {
-                Ok(sid) => Ok(serde_json::json!({ "audio_track_sid": sid })),
-                Err(e) => Err(e),
-            }
-        }
+        BridgeCommand::JoinRoom {
+            call_id,
+            user_id,
+            display_name,
+        } => match manager.join_room(&call_id, &user_id, &display_name).await {
+            Ok(sid) => Ok(serde_json::json!({ "audio_track_sid": sid })),
+            Err(e) => Err(e),
+        },
         BridgeCommand::LeaveRoom { call_id, user_id } => {
             manager.leave_room(&call_id, &user_id).await;
             Ok(serde_json::json!({ "left": true }))
@@ -327,53 +325,87 @@ async fn dispatch_command(
             manager.leave_all(&call_id).await;
             Ok(serde_json::json!({ "left_all": true }))
         }
-        BridgeCommand::StartListener { call_id } => {
-            manager.start_listener(&call_id).await
-                .map(|_| serde_json::json!({ "listening": true }))
-        }
+        BridgeCommand::StartListener { call_id } => manager
+            .start_listener(&call_id)
+            .await
+            .map(|_| serde_json::json!({ "listening": true })),
         BridgeCommand::StopListener { call_id } => {
             manager.stop_listener(&call_id).await;
             Ok(serde_json::json!({ "stopped": true }))
         }
-        BridgeCommand::Speak { call_id, user_id, sample_count } => {
+        BridgeCommand::Speak {
+            call_id,
+            user_id,
+            sample_count,
+        } => {
             let samples = decode_i16_samples(binary, sample_count);
-            manager.speak(&call_id, &user_id, samples).await
+            manager
+                .speak(&call_id, &user_id, samples)
+                .await
                 .map(|_| serde_json::json!({ "spoken": true }))
         }
-        BridgeCommand::InjectAudio { call_id, user_id, sample_count } => {
+        BridgeCommand::InjectAudio {
+            call_id,
+            user_id,
+            sample_count,
+        } => {
             let samples = decode_i16_samples(binary, sample_count);
-            manager.speak(&call_id, &user_id, samples).await
+            manager
+                .speak(&call_id, &user_id, samples)
+                .await
                 .map(|_| serde_json::json!({ "injected": true }))
         }
-        BridgeCommand::PublishVideoFrame { call_id, user_id, width, height } => {
+        BridgeCommand::PublishVideoFrame {
+            call_id,
+            user_id,
+            width,
+            height,
+        } => {
             if let Some(rgba) = binary {
-                manager.publish_video_frame(&call_id, &user_id, rgba, width, height).await
+                manager
+                    .publish_video_frame(&call_id, &user_id, rgba, width, height)
+                    .await
                     .map(|_| serde_json::json!({ "published": true }))
             } else {
                 Err("Missing RGBA binary payload".to_string())
             }
         }
-        BridgeCommand::PublishTranscription { call_id, user_id, text, .. } => {
-            manager.publish_transcription(&call_id, &user_id, &text).await
-                .map(|_| serde_json::json!({ "published": true }))
-        }
+        BridgeCommand::PublishTranscription {
+            call_id,
+            user_id,
+            text,
+            ..
+        } => manager
+            .publish_transcription(&call_id, &user_id, &text)
+            .await
+            .map(|_| serde_json::json!({ "published": true })),
         BridgeCommand::SetCognitiveState { .. } => Ok(serde_json::json!({ "ack": true })),
-        BridgeCommand::AddAmbient { .. } |
-        BridgeCommand::InjectAmbient { .. } |
-        BridgeCommand::RemoveAmbient { .. } => Ok(serde_json::json!({ "ack": true })),
+        BridgeCommand::AddAmbient { .. }
+        | BridgeCommand::InjectAmbient { .. }
+        | BridgeCommand::RemoveAmbient { .. } => Ok(serde_json::json!({ "ack": true })),
         // Bound inline in handle_client (where the out-channel map lives);
         // reaching here means a caller bypassed that path — refuse loudly.
-        BridgeCommand::OpenMediaOut { channel, .. } => {
-            Err(format!("OpenMediaOut ch {channel} must bind in handle_client"))
-        }
+        BridgeCommand::OpenMediaOut { channel, .. } => Err(format!(
+            "OpenMediaOut ch {channel} must bind in handle_client"
+        )),
         BridgeCommand::SnapshotRoom | BridgeCommand::SnapshotParticipant { .. } => {
             Ok(serde_json::json!({ "snapshot": "not_implemented" }))
         }
     };
 
     match result {
-        Ok(data) => BridgeResponse { request_id, success: true, error: None, data: Some(data) },
-        Err(e) => BridgeResponse { request_id, success: false, error: Some(e), data: None },
+        Ok(data) => BridgeResponse {
+            request_id,
+            success: true,
+            error: None,
+            data: Some(data),
+        },
+        Err(e) => BridgeResponse {
+            request_id,
+            success: false,
+            error: Some(e),
+            data: None,
+        },
     }
 }
 

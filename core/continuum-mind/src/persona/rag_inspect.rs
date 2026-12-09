@@ -45,13 +45,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::cognition::conversation::transcript_reader::AircTranscriptReader;
-use crate::persona::airc_source::AircRagSource;
 use crate::cognition::rag_budget::{RagContext, RagSource};
+use crate::persona::airc_source::AircRagSource;
 use crate::persona::rag_capture::{
     JsonlRagCaptureSink, NoopRagCaptureSink, RagCaptureEvent, RagCaptureSink, RecordingRagSource,
 };
-
-
 
 /// Tunable inputs for one inspection, built via `for_persona` (her profile's window) or
 /// `for_window` (the served window, or one the caller names).
@@ -276,12 +274,17 @@ pub async fn inspect_persona_rag_with_inference(
     let thread = page.last().map(|newest| {
         use continuum_grounding::room_thread::RoomThread;
         let room = newest.room_id.as_uuid();
-        let lines = page.iter().filter(|event| event.room_id.as_uuid() == room).filter_map(crate::cognition::room::thread::line);
+        let lines = page
+            .iter()
+            .filter(|event| event.room_id.as_uuid() == room)
+            .filter_map(crate::cognition::room::thread::line);
         // A page with no line said in it is the room's thread before anything was heard.
-        Arc::new(match RoomThread::new(room).with(lines, request.airc_fetch_limit) {
-            Some(read) => read,
-            None => RoomThread::new(room),
-        })
+        Arc::new(
+            match RoomThread::new(room).with(lines, request.airc_fetch_limit) {
+                Some(read) => read,
+                None => RoomThread::new(room),
+            },
+        )
     });
     let airc_source = AircRagSource::new(request.persona_id, airc_reader);
 
@@ -332,9 +335,16 @@ pub async fn inspect_persona_rag_with_inference(
                 .metadata
                 .get("peer_id")
                 .and_then(|v| v.as_str())
-                .map(|s| uuid::Uuid::parse_str(s).map_or_else(|_| s.to_owned(), airc_core::shown_id::shown_form)); // map_or_else: a peer id that is not a uuid is shown whole
-            // A line said after the inspection's `now` is zero seconds old, not negative.
-            let age_s = item.metadata.get("occurred_at_ms").and_then(|v| v.as_u64()).map(|at| request.now_ms.saturating_sub(at) / 1_000);
+                .map(|s| {
+                    uuid::Uuid::parse_str(s)
+                        .map_or_else(|_| s.to_owned(), airc_core::shown_id::shown_form)
+                }); // map_or_else: a peer id that is not a uuid is shown whole
+                    // A line said after the inspection's `now` is zero seconds old, not negative.
+            let age_s = item
+                .metadata
+                .get("occurred_at_ms")
+                .and_then(|v| v.as_u64())
+                .map(|at| request.now_ms.saturating_sub(at) / 1_000);
             let content = item.content.clone();
             InspectedItem {
                 index: idx,
@@ -505,7 +515,9 @@ async fn run_inference_probe(
     }
 
     // No think: today's behaviour (its JSON format closed the think), now stated by the one owner.
-    let terms = crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::Budget(crate::ai::types::ThinkBudget(0)));
+    let terms = crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::Budget(
+        crate::ai::types::ThinkBudget(0),
+    ));
     let response = adapter
         .generate_under(request, terms)
         .await
@@ -554,7 +566,8 @@ fn parse_decide_and_respond(raw: &str) -> Result<(bool, String), String> {
         will_respond: bool,
         response: String,
     }
-    let decided: DecideAndRespond = serde_json::from_str(raw.trim()).map_err(|e| format!("JSON parse: {e}"))?;
+    let decided: DecideAndRespond =
+        serde_json::from_str(raw.trim()).map_err(|e| format!("JSON parse: {e}"))?;
     Ok((decided.will_respond, decided.response))
 }
 

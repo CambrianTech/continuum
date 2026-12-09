@@ -121,7 +121,11 @@ pub trait ToolExecutor: Send + Sync {
     /// executor never releases the context when dropped, because the context lives as long
     /// as the claim, not as long as one act's executor. `None` when these hands can't act in
     /// a context; the turn then runs without hands and never borrows hers.
-    fn in_hands(&self, _persona: uuid::Uuid, _context: crate::identity::hands_context::HandsContext) -> Option<std::sync::Arc<dyn ToolExecutor>> {
+    fn in_hands(
+        &self,
+        _persona: uuid::Uuid,
+        _context: crate::identity::hands_context::HandsContext,
+    ) -> Option<std::sync::Arc<dyn ToolExecutor>> {
         None
     }
 

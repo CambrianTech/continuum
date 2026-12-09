@@ -59,7 +59,10 @@ mod tests {
     // "unknown command" refusal; and it stays Privileged like the generate it guards.
     #[test]
     fn the_reserve_verb_answers_under_the_name_the_spiller_asks_by() {
-        assert_eq!(PersonaPlacementReserve::NAME, crate::persona::placement_reservation::RESERVE_PATH);
+        assert_eq!(
+            PersonaPlacementReserve::NAME,
+            crate::persona::placement_reservation::RESERVE_PATH
+        );
         assert_eq!(PersonaPlacementReserve::ACCESS, AccessLevel::Privileged);
     }
 }

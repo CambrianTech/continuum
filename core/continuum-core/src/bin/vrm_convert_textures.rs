@@ -59,7 +59,8 @@ fn main() -> Result<(), String> {
     assert_eq!(bin_type, 0x004E4942, "Expected BIN chunk type");
     let bin_data = &data[bin_chunk_start + 8..bin_chunk_start + 8 + bin_len];
 
-    let mut json: serde_json::Value = serde_json::from_slice(json_bytes).map_err(|e| format!("Invalid JSON: {e}"))?;
+    let mut json: serde_json::Value =
+        serde_json::from_slice(json_bytes).map_err(|e| format!("Invalid JSON: {e}"))?;
 
     let mut modified = false;
 
@@ -211,7 +212,8 @@ fn main() -> Result<(), String> {
     }
 
     // Serialize updated JSON, pad to 4-byte boundary (GLB requirement)
-    let mut new_json = serde_json::to_vec(&json).map_err(|e| format!("JSON serialize failed: {e}"))?;
+    let mut new_json =
+        serde_json::to_vec(&json).map_err(|e| format!("JSON serialize failed: {e}"))?;
     while new_json.len() % 4 != 0 {
         new_json.push(b' ');
     }

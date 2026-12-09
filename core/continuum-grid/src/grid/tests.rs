@@ -385,8 +385,8 @@ mod reticulum_transport_integration {
 #[cfg(test)]
 mod registry_integration {
     use crate::grid::node::*;
-    use crate::routing::trust_level::TrustLevel;
     use crate::grid::registry::NodeRegistry;
+    use crate::routing::trust_level::TrustLevel;
 
     // what this catches: an org-room line ([memory], [fleet]) that doesn't say whose
     // node it is about. IntelMac's "this node's 32 GB" read to Kimi on the 5090 as her
@@ -399,7 +399,10 @@ mod registry_integration {
             format!("[MacBookPro] {line}"),
             "the short host name, without the domain, leads the line"
         );
-        assert_eq!(crate::grid::signed_by_this_node(Some("BIGMAMA"), line), format!("[BIGMAMA] {line}"));
+        assert_eq!(
+            crate::grid::signed_by_this_node(Some("BIGMAMA"), line),
+            format!("[BIGMAMA] {line}")
+        );
         assert_eq!(
             crate::grid::signed_by_this_node(None, line),
             format!("[unnamed node] {line}"),
@@ -667,9 +670,9 @@ mod audit_integration {
 #[cfg(test)]
 mod router_integration {
     use crate::grid::node::*;
-    use crate::routing::trust_level::TrustLevel;
     use crate::grid::registry::NodeRegistry;
     use crate::grid::router::{GridRouter, RouteDecision};
+    use crate::routing::trust_level::TrustLevel;
 
     fn setup_router_with_5090() -> (GridRouter, NodeRegistry) {
         let dir = std::env::temp_dir().join("grid-test-router-int");
@@ -723,7 +726,9 @@ mod router_integration {
                 assert_eq!(node.node_id, "100.124.122.107");
                 assert_eq!(reason, "no local GPU");
             }
-            RouteDecision::Local | RouteDecision::Refused(_) => panic!("Should route to 5090, not local"),
+            RouteDecision::Local | RouteDecision::Refused(_) => {
+                panic!("Should route to 5090, not local")
+            }
         }
     }
 

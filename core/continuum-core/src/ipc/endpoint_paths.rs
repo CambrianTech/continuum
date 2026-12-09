@@ -43,9 +43,7 @@ pub fn core_socket_path() -> String {
 /// requested artifact/socket"), as did `continuum start`, all while the core answered on the
 /// receipt's socket the whole time.
 fn select_core_socket(explicit: Option<String>, installed: Option<String>) -> String {
-    explicit
-        .or(installed)
-        .unwrap_or_else(default_core_socket)
+    explicit.or(installed).unwrap_or_else(default_core_socket)
 }
 
 /// The socket the active release receipt records, on Windows. A node with no receipt (a
@@ -176,20 +174,39 @@ mod tests {
     #[test]
     fn an_installed_node_dials_the_socket_its_active_release_records() {
         let home = tempfile::tempdir().expect("test: home");
-        assert_eq!(receipt_socket_in(home.path()), Ok(None), "no receipt: no installed socket");
+        assert_eq!(
+            receipt_socket_in(home.path()),
+            Ok(None),
+            "no receipt: no installed socket"
+        );
         std::fs::write(
             home.path().join("install-active.json"),
             r#"{"release":{"artifact":"a","socket":"D:\\cold\\tmp\\continuum-core.sock"},"hashes":{}}"#,
         )
         .expect("test: receipt");
         let installed = receipt_socket_in(home.path()).expect("test: readable");
-        assert_eq!(installed.as_deref(), Some("D:\\cold\\tmp\\continuum-core.sock"));
-        assert_eq!(select_core_socket(None, installed.clone()), "D:\\cold\\tmp\\continuum-core.sock");
-        assert_eq!(select_core_socket(Some("/custom/core.sock".into()), installed), "/custom/core.sock");
+        assert_eq!(
+            installed.as_deref(),
+            Some("D:\\cold\\tmp\\continuum-core.sock")
+        );
+        assert_eq!(
+            select_core_socket(None, installed.clone()),
+            "D:\\cold\\tmp\\continuum-core.sock"
+        );
+        assert_eq!(
+            select_core_socket(Some("/custom/core.sock".into()), installed),
+            "/custom/core.sock"
+        );
         assert_eq!(select_core_socket(None, None), default_core_socket());
-        std::fs::write(home.path().join("install-active.json"), r#"{"release":{"artifact":"a"}}"#)
-            .expect("test: receipt");
-        assert!(receipt_socket_in(home.path()).is_err(), "a receipt with no socket is named, not defaulted");
+        std::fs::write(
+            home.path().join("install-active.json"),
+            r#"{"release":{"artifact":"a"}}"#,
+        )
+        .expect("test: receipt");
+        assert!(
+            receipt_socket_in(home.path()).is_err(),
+            "a receipt with no socket is named, not defaulted"
+        );
     }
 
     // what this catches: the env override is the documented way to run two cores side by side;

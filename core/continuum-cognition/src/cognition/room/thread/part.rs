@@ -8,9 +8,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use continuum_sage::component::{Bus, Component, Ctx, Key, Wiring};
 use continuum_flow::dataflow::{Emitter, Event, Publisher, TopicName};
 use continuum_flow::Qos;
+use continuum_sage::component::{Bus, Component, Ctx, Key, Wiring};
 use uuid::Uuid;
 
 use continuum_grounding::room_thread::{RoomThread, Seed, Unread};
@@ -35,7 +35,11 @@ pub enum Threading {
     /// Her memberships: the rooms she is in.
     Joined(Vec<Uuid>),
     /// One airc page of a room, read off her worker: the answer to her `reading`th read of it.
-    Read { room: Uuid, reading: u64, page: Result<Vec<airc_core::TranscriptEvent>, Unread> },
+    Read {
+        room: Uuid,
+        reading: u64,
+        page: Result<Vec<airc_core::TranscriptEvent>, Unread>,
+    },
 }
 
 impl From<Event<Arrival>> for Threading {
@@ -61,13 +65,20 @@ impl Room {
 
     /// The next revision from the answer to read `reading`; `None` when a newer read started since
     /// (its answer is the one taken).
-    fn read_back(&self, reading: u64, page: Result<Vec<airc_core::TranscriptEvent>, Unread>) -> Option<RoomThread> {
+    fn read_back(
+        &self,
+        reading: u64,
+        page: Result<Vec<airc_core::TranscriptEvent>, Unread>,
+    ) -> Option<RoomThread> {
         if reading != self.reading {
             return None;
         }
         Some(match page {
             // A page with nothing new leaves the lines as they are; only the seed changes.
-            Ok(page) => match self.now.with(page.iter().filter_map(line), continuum_context::history::ROOM_HISTORY_NEED) {
+            Ok(page) => match self.now.with(
+                page.iter().filter_map(line),
+                continuum_context::history::ROOM_HISTORY_NEED,
+            ) {
                 Some(merged) => merged.seeded(Seed::Read),
                 None => self.now.seeded(Seed::Read),
             },
@@ -99,9 +110,22 @@ pub struct Thread {
 impl Thread {
     /// Her threads on `bus`, hearing the one feed with `window` of slack, already threading `rooms`
     /// (the rooms her saved mind state holds), so no line in them can arrive before she threads it.
-    pub fn new(bus: Arc<Bus>, reader: Option<Arc<dyn AircTranscriptReader>>, window: std::num::NonZeroUsize, rooms: &[Uuid]) -> Result<Self, continuum_sage::component::Taken> {
+    pub fn new(
+        bus: Arc<Bus>,
+        reader: Option<Arc<dyn AircTranscriptReader>>,
+        window: std::num::NonZeroUsize,
+        rooms: &[Uuid],
+    ) -> Result<Self, continuum_sage::component::Taken> {
         let forward = bus.emitter::<Threaded>(THREADED)?;
-        let mut thread = Self { bus, reader, forward, rooms: HashMap::new(), unread: Vec::new(), heard_through: 0, window };
+        let mut thread = Self {
+            bus,
+            reader,
+            forward,
+            rooms: HashMap::new(),
+            unread: Vec::new(),
+            heard_through: 0,
+            window,
+        };
         for room in rooms {
             thread.take(*room);
         }
@@ -118,7 +142,14 @@ impl Thread {
         // it again rather than claiming a second writer.
         match self.bus.publisher::<RoomThread>(THREAD, Key::of(room)) {
             Ok(publisher) => {
-                self.rooms.insert(room, Room { publisher, now: RoomThread::new(room), reading: 0 });
+                self.rooms.insert(
+                    room,
+                    Room {
+                        publisher,
+                        now: RoomThread::new(room),
+                        reading: 0,
+                    },
+                );
                 self.unread.push(room);
                 true
             }
@@ -133,7 +164,11 @@ impl Thread {
     fn read_taken(&mut self, ctx: &Ctx<Self>) {
         for room in std::mem::take(&mut self.unread) {
             // A line heard in it since already published its first revision.
-            if let Some(entry) = self.rooms.get_mut(&room).filter(|entry| entry.now.revision == 0) {
+            if let Some(entry) = self
+                .rooms
+                .get_mut(&room)
+                .filter(|entry| entry.now.revision == 0)
+            {
                 let now = entry.now.clone();
                 Self::publish(entry, now, ctx);
             }
@@ -148,7 +183,9 @@ impl Thread {
 
     /// Read one page of `room` off her worker; it comes back as [`Threading::Read`].
     fn read(&mut self, room: Uuid, ctx: &Ctx<Self>) {
-        let Some(entry) = self.rooms.get_mut(&room) else { return };
+        let Some(entry) = self.rooms.get_mut(&room) else {
+            return;
+        };
         let reading = entry.reading();
         let Some(reader) = self.reader.clone() else {
             self.read_back(room, reading, Err(Unread::NoRuntime), ctx);
@@ -157,8 +194,18 @@ impl Thread {
         let runtime = tokio::runtime::Handle::current();
         let needs = continuum_context::history::ROOM_HISTORY_NEED;
         ctx.off(
-            move || runtime.block_on(reader.page_recent_in(Some(airc_core::RoomId::from_uuid(room)), needs)).map_err(|error| Unread::Airc(Arc::new(error))),
-            move |page| Threading::Read { room, reading, page },
+            move || {
+                runtime
+                    .block_on(
+                        reader.page_recent_in(Some(airc_core::RoomId::from_uuid(room)), needs),
+                    )
+                    .map_err(|error| Unread::Airc(Arc::new(error)))
+            },
+            move |page| Threading::Read {
+                room,
+                reading,
+                page,
+            },
         );
     }
 
@@ -172,7 +219,11 @@ impl Thread {
         let through = event.revision.through;
         if self.heard_through != 0 && through > self.heard_through + 1 {
             // She missed feed events: any of her rooms may lack lines until read again.
-            continuum_base::probe!(class = "mind.thread.gap", missed = through - self.heard_through - 1, "her feed window overran; her threads read their rooms again");
+            continuum_base::probe!(
+                class = "mind.thread.gap",
+                missed = through - self.heard_through - 1,
+                "her feed window overran; her threads read their rooms again"
+            );
             let rooms: Vec<Uuid> = self.rooms.keys().copied().collect();
             for room in rooms {
                 if let Some(entry) = self.rooms.get_mut(&room) {
@@ -184,18 +235,34 @@ impl Thread {
         }
         self.heard_through = through;
         let room = event.value.event.event().room_id.as_uuid();
-        let Some(entry) = self.rooms.get_mut(&room) else { return };
-        if let Some(next) = line(event.value.event.event()).and_then(|line| entry.now.with([line], continuum_context::history::ROOM_HISTORY_NEED)) {
+        let Some(entry) = self.rooms.get_mut(&room) else {
+            return;
+        };
+        if let Some(next) = line(event.value.event.event()).and_then(|line| {
+            entry
+                .now
+                .with([line], continuum_context::history::ROOM_HISTORY_NEED)
+        }) {
             Self::publish(entry, next, ctx);
         }
         ctx.emit(&mut self.forward, Threaded(Arc::clone(&event.value)));
     }
 
-    fn read_back(&mut self, room: Uuid, reading: u64, page: Result<Vec<airc_core::TranscriptEvent>, Unread>, ctx: &Ctx<Self>) {
-        let Some(entry) = self.rooms.get_mut(&room) else { return };
+    fn read_back(
+        &mut self,
+        room: Uuid,
+        reading: u64,
+        page: Result<Vec<airc_core::TranscriptEvent>, Unread>,
+        ctx: &Ctx<Self>,
+    ) {
+        let Some(entry) = self.rooms.get_mut(&room) else {
+            return;
+        };
         match entry.read_back(reading, page) {
             Some(next) => Self::publish(entry, next, ctx),
-            None => continuum_base::probe!(class = "mind.thread.read_superseded", room = %room, reading, newest = entry.reading, "a newer read of her room started; this answer is not taken"),
+            None => {
+                continuum_base::probe!(class = "mind.thread.read_superseded", room = %room, reading, newest = entry.reading, "a newer read of her room started; this answer is not taken")
+            }
         }
     }
 }
@@ -213,7 +280,11 @@ impl Component for Thread {
         match input {
             Threading::Heard(event) => self.heard(event, ctx),
             Threading::Joined(rooms) => self.joined(rooms),
-            Threading::Read { room, reading, page } => self.read_back(room, reading, page, ctx),
+            Threading::Read {
+                room,
+                reading,
+                page,
+            } => self.read_back(room, reading, page, ctx),
         }
         self.read_taken(ctx);
     }
@@ -234,25 +305,48 @@ mod tests {
     fn only_the_newest_read_of_a_room_is_taken_whatever_order_the_answers_come_in() {
         let bus = Bus::new();
         let room = Uuid::from_u128(9);
-        for (a, b, a_first) in [(Ok(vec![]), Err(refused()), false), (Err(refused()), Ok(vec![]), false), (Ok(vec![]), Err(refused()), true), (Err(refused()), Ok(vec![]), true)] {
-            let mut entry = Room { publisher: bus.publisher(THREAD, Key::of(Uuid::new_v4())).unwrap(), now: RoomThread::new(room), reading: 0 };
+        for (a, b, a_first) in [
+            (Ok(vec![]), Err(refused()), false),
+            (Err(refused()), Ok(vec![]), false),
+            (Ok(vec![]), Err(refused()), true),
+            (Err(refused()), Ok(vec![]), true),
+        ] {
+            let mut entry = Room {
+                publisher: bus.publisher(THREAD, Key::of(Uuid::new_v4())).unwrap(),
+                now: RoomThread::new(room),
+                reading: 0,
+            };
             let seed = entry.reading();
             entry.now = entry.now.gapped();
             let reread = entry.reading();
             let b_read = b.is_ok();
-            let (first, second) = if a_first { ((seed, a), (reread, b)) } else { ((reread, b), (seed, a)) };
+            let (first, second) = if a_first {
+                ((seed, a), (reread, b))
+            } else {
+                ((reread, b), (seed, a))
+            };
             for (reading, page) in [first, second] {
                 let stale = reading == seed;
                 match entry.read_back(reading, page) {
                     Some(next) => {
-                        assert!(!stale, "the seed read began before the gap; its answer is not taken");
+                        assert!(
+                            !stale,
+                            "the seed read began before the gap; its answer is not taken"
+                        );
                         entry.now = next;
                     }
                     None => assert!(stale, "the newest read's answer is taken"),
                 }
             }
-            assert_eq!(entry.now.seed == Seed::Read, b_read, "the thread says what the newest read found");
-            assert_eq!(entry.now.gapped, !b_read, "only a read begun after the gap closes it");
+            assert_eq!(
+                entry.now.seed == Seed::Read,
+                b_read,
+                "the thread says what the newest read found"
+            );
+            assert_eq!(
+                entry.now.gapped, !b_read,
+                "only a read begun after the gap closes it"
+            );
         }
     }
 }

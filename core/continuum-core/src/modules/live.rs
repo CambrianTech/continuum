@@ -12,17 +12,20 @@
 //!
 //! Priority: Realtime — voice operations are time-critical.
 
-use continuum_base::time::EpochMs;
 use crate::live::audio::buffer::AudioBufferPool;
 use crate::live::audio::resource_lifecycle::AudioResourceLifecycle;
 use crate::live::session::voice_service::VoiceService;
 use crate::live::transport::bridge_client::LiveKitAgentManager;
 use crate::live::{UtteranceEvent, VoiceParticipant};
 use crate::logging::TimingGuard;
-use crate::runtime::{CommandExecutor, CommandResult, LateBound, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
 use crate::runtime::params::Params;
+use crate::runtime::{
+    CommandExecutor, CommandResult, LateBound, ModuleConfig, ModuleContext, ModulePriority,
+    ServiceModule,
+};
 use crate::{log_error, log_info};
 use async_trait::async_trait;
+use continuum_base::time::EpochMs;
 use serde_json::Value;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};

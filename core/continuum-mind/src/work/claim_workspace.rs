@@ -83,7 +83,10 @@ where
     Fut: std::future::Future<Output = Staging>,
 {
     match existing {
-        Some(path) => Staging::Ready { path, arrival: None },
+        Some(path) => Staging::Ready {
+            path,
+            arrival: None,
+        },
         None => stage().await,
     }
 }

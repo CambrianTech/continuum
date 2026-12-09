@@ -111,8 +111,11 @@ impl LlamaCppAdapter {
             model_path: launch.gguf_path.clone(),
             last_throughput_tok_s: Arc::new(RwLock::new(0.0)),
             default_model: launch.model_id.clone(),
-            generation: GenerationSupport::Enabled { context: launch.context.get() },
-            kv_quant_policy: crate::inference::kv_quant::KvQuantPolicy::default().with_active(launch.kv.k, launch.kv.v),
+            generation: GenerationSupport::Enabled {
+                context: launch.context.get(),
+            },
+            kv_quant_policy: crate::inference::kv_quant::KvQuantPolicy::default()
+                .with_active(launch.kv.k, launch.kv.v),
             n_seq_max_override: None,
             n_ubatch_override: None,
             n_gpu_layers_override: None,
@@ -124,7 +127,9 @@ impl LlamaCppAdapter {
     /// size it from this one place, so the engine serving started is the engine a turn reaches.
     pub(super) fn allocation(&self) -> Result<GenerationAllocation, String> {
         match self.generation {
-            GenerationSupport::EmbeddingOnly => Err("embedding-only adapter does not support text generation".into()),
+            GenerationSupport::EmbeddingOnly => {
+                Err("embedding-only adapter does not support text generation".into())
+            }
             GenerationSupport::Enabled { context } => Ok(GenerationAllocation::new(
                 std::num::NonZeroU32::new(context).ok_or("invalid zero generation allocation")?,
             )),

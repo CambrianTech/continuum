@@ -12,8 +12,12 @@ impl ReviewedCreditState {
             ReviewedCreditState::FailedReview => CreditOutcome::FailedReview,
             ReviewedCreditState::UnknownReview => CreditOutcome::UnknownReview,
             ReviewedCreditState::AwaitingAcceptance => CreditOutcome::AwaitingAcceptance,
-            ReviewedCreditState::IndependentReviewRequired => CreditOutcome::IndependentReviewRequired,
-            ReviewedCreditState::Unbound | ReviewedCreditState::ProvenanceHeld => CreditOutcome::Held,
+            ReviewedCreditState::IndependentReviewRequired => {
+                CreditOutcome::IndependentReviewRequired
+            }
+            ReviewedCreditState::Unbound | ReviewedCreditState::ProvenanceHeld => {
+                CreditOutcome::Held
+            }
             ReviewedCreditState::IneligibleEvidence => CreditOutcome::Ineligible,
             ReviewedCreditState::AwaitingReview
             | ReviewedCreditState::PolicyUnavailable

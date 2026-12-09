@@ -9,18 +9,28 @@ use crate::report::ModelLabel;
 
 pub fn label(model: &Path, llama_src: &Path) -> ModelLabel {
     let arch = gguf_architecture(model).ok();
-    let hybrid = match (&arch, std::fs::read_to_string(llama_src.join("src/llama-arch.cpp"))) {
-        (Some(arch), Ok(source)) => hybrid_arches(&source).map(|list| list.iter().any(|a| a == arch)),
+    let hybrid = match (
+        &arch,
+        std::fs::read_to_string(llama_src.join("src/llama-arch.cpp")),
+    ) {
+        (Some(arch), Ok(source)) => {
+            hybrid_arches(&source).map(|list| list.iter().any(|a| a == arch))
+        }
         _ => None,
     };
-    ModelLabel { path: model.display().to_string(), arch, hybrid }
+    ModelLabel {
+        path: model.display().to_string(),
+        arch,
+        hybrid,
+    }
 }
 
 /// `general.architecture` from a GGUF header. GGUF writers put it first among the
 /// key-values; the scan stops at the first non-string value rather than parse every type.
 pub fn gguf_architecture(path: &Path) -> Result<String, String> {
     const GGUF_TYPE_STRING: u32 = 8;
-    let mut f = std::fs::File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let mut f =
+        std::fs::File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     if read_n::<4>(&mut f)? != *b"GGUF" {
         return Err(format!("{} is not GGUF", path.display()));
     }
@@ -37,12 +47,16 @@ pub fn gguf_architecture(path: &Path) -> Result<String, String> {
             return Ok(value);
         }
     }
-    Err(format!("{} has no general.architecture before its first non-string key", path.display()))
+    Err(format!(
+        "{} has no general.architecture before its first non-string key",
+        path.display()
+    ))
 }
 
 fn read_n<const N: usize>(r: &mut impl Read) -> Result<[u8; N], String> {
     let mut buf = [0u8; N];
-    r.read_exact(&mut buf).map_err(|e| format!("short GGUF header: {e}"))?;
+    r.read_exact(&mut buf)
+        .map_err(|e| format!("short GGUF header: {e}"))?;
     Ok(buf)
 }
 
@@ -54,7 +68,8 @@ fn read_string(r: &mut impl Read) -> Result<String, String> {
         return Err(format!("GGUF string of {len} bytes in the header"));
     }
     let mut bytes = vec![0u8; len as usize];
-    r.read_exact(&mut bytes).map_err(|e| format!("short GGUF header: {e}"))?;
+    r.read_exact(&mut bytes)
+        .map_err(|e| format!("short GGUF header: {e}"))?;
     String::from_utf8(bytes).map_err(|e| format!("GGUF string is not UTF-8: {e}"))
 }
 
@@ -106,8 +121,14 @@ mod tests {
                         return false;
                 }
             }"#;
-        assert_eq!(hybrid_arches(source), Some(vec!["lfm2".to_owned(), "qwen35".to_owned()]));
-        assert_eq!(hybrid_arches("bool llm_arch_is_hybrid( case LLM_ARCH_X: default:"), None);
+        assert_eq!(
+            hybrid_arches(source),
+            Some(vec!["lfm2".to_owned(), "qwen35".to_owned()])
+        );
+        assert_eq!(
+            hybrid_arches("bool llm_arch_is_hybrid( case LLM_ARCH_X: default:"),
+            None
+        );
 
         let dir = std::env::temp_dir().join(format!("serving-replay-gguf-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir"); // expect: a test without a temp dir cannot run

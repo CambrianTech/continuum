@@ -88,7 +88,10 @@ impl VoiceModule {
         })))
     }
 
-    pub(super) async fn cmd_synthesize_handle(&self, p: &Params<'_>) -> Result<CommandResult, String> {
+    pub(super) async fn cmd_synthesize_handle(
+        &self,
+        p: &Params<'_>,
+    ) -> Result<CommandResult, String> {
         let _timer = TimingGuard::new("module", "voice_synthesize_handle");
         let text = p.str("text")?;
         let voice = p.str_opt("voice");
@@ -147,8 +150,8 @@ impl VoiceModule {
         })?;
 
         let sample_count = samples.len();
-        let duration_ms =
-            (sample_count as u64 * 1000) / continuum_base::audio_constants::AUDIO_SAMPLE_RATE as u64;
+        let duration_ms = (sample_count as u64 * 1000)
+            / continuum_base::audio_constants::AUDIO_SAMPLE_RATE as u64;
 
         self.state
             .livekit_manager

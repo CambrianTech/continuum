@@ -37,7 +37,8 @@ impl SourceRule for PromptMessagesOutsideTheView {
             return Vec::new();
         }
         sites(file, self.name(), |code| {
-            (code.contains("ChatMessage::text(") || code.contains("ChatMessage::tool_results(")).then(|| "a message pushed by hand".to_owned())
+            (code.contains("ChatMessage::text(") || code.contains("ChatMessage::tool_results("))
+                .then(|| "a message pushed by hand".to_owned())
         })
     }
 }
@@ -49,7 +50,8 @@ impl SourceRule for CollapseOutsideTheView {
 
     fn check(&self, file: &SourceFile) -> Vec<Violation> {
         sites(file, self.name(), |code| {
-            (code.contains(".collapse_over(") || code.contains("collapse_results_over_cap()")).then(|| "a collapse outside the view".to_owned())
+            (code.contains(".collapse_over(") || code.contains("collapse_results_over_cap()"))
+                .then(|| "a collapse outside the view".to_owned())
         })
     }
 }
@@ -60,7 +62,10 @@ impl SourceRule for HandChurnLabels {
     }
 
     fn check(&self, file: &SourceFile) -> Vec<Violation> {
-        sites(file, self.name(), |code| code.contains("churn_of(").then(|| "an order by label".to_owned()))
+        sites(file, self.name(), |code| {
+            code.contains("churn_of(")
+                .then(|| "an order by label".to_owned())
+        })
     }
 }
 
@@ -69,26 +74,35 @@ mod tests {
     use super::*;
     use crate::scan;
 
-    const RECIPE: &str = "The recipe: docs/architecture/CONTINUUM-ENGINE.md, section 5, \"How to add a layer\".";
+    const RECIPE: &str =
+        "The recipe: docs/architecture/CONTINUUM-ENGINE.md, section 5, \"How to add a layer\".";
 
     fn hold(rule: &dyn SourceRule, instead: &str) {
         let violations = scan(&[rule]);
         let count = violations.len();
-        crate::ratchet::hold_sites(rule.name(), &violations, crate::ratchet::Touched::EndsClean, || {
-            format!(
+        crate::ratchet::hold_sites(
+            rule.name(),
+            &violations,
+            crate::ratchet::Touched::EndsClean,
+            || {
+                format!(
                 "{} rose to {count}. {instead} {RECIPE}\nFirst {} of {count} (not necessarily new):\n{}",
                 rule.name(),
                 count.min(20),
                 violations.iter().take(20).map(|v| format!("  {}:{}  {}", v.file, v.line, v.source)).collect::<Vec<_>>().join("\n")
             )
-        });
+            },
+        );
     }
 
     // what this catches: a prompt block pushed by hand, outside the view's append-only epoch,
     // which shifts everything after it and re-prefills it every act.
     #[test]
     fn prompt_messages_outside_the_view_never_increase() {
-        hold(&PromptMessagesOutsideTheView, "Make the block a continuum_context Source and add it to the view's sources.");
+        hold(
+            &PromptMessagesOutsideTheView,
+            "Make the block a continuum_context Source and add it to the view's sources.",
+        );
     }
 
     // what this catches: a second allocator deciding what she sees (working memory collapsed her
@@ -112,13 +126,57 @@ mod tests {
     // what this catches: the predicates that make the rules useful rather than noise.
     #[test]
     fn each_rule_catches_its_shape_and_spares_its_definition() {
-        let count = |rule: &dyn SourceRule, rel: &str, src: &str| rule.check(&SourceFile::for_test(rel, src)).len();
+        let count = |rule: &dyn SourceRule, rel: &str, src: &str| {
+            rule.check(&SourceFile::for_test(rel, src)).len()
+        };
         let prompt = "cognition/llm_deliberation_faculty/prompt/messages.rs";
-        assert_eq!(count(&PromptMessagesOutsideTheView, prompt, "messages.push(ChatMessage::text(\"user\", fact));"), 1);
-        assert_eq!(count(&PromptMessagesOutsideTheView, "cognition/other.rs", "ChatMessage::text(\"user\", x)"), 0);
-        assert_eq!(count(&CollapseOutsideTheView, "cognition/wm.rs", "self.collapse_results_over_cap();"), 1);
-        assert_eq!(count(&CollapseOutsideTheView, "cognition/wm.rs", "pub fn collapse_over(&mut self, cap: usize) -> Collapsed {"), 0);
-        assert_eq!(count(&HandChurnLabels, "cognition/a.rs", "churn_of(&block.faculty) < PromptChurn::Claims"), 1);
-        assert_eq!(count(&HandChurnLabels, "cognition/a.rs", "pub(super) fn churn_of(faculty: &str) -> PromptChurn {"), 0);
+        assert_eq!(
+            count(
+                &PromptMessagesOutsideTheView,
+                prompt,
+                "messages.push(ChatMessage::text(\"user\", fact));"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &PromptMessagesOutsideTheView,
+                "cognition/other.rs",
+                "ChatMessage::text(\"user\", x)"
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &CollapseOutsideTheView,
+                "cognition/wm.rs",
+                "self.collapse_results_over_cap();"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &CollapseOutsideTheView,
+                "cognition/wm.rs",
+                "pub fn collapse_over(&mut self, cap: usize) -> Collapsed {"
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &HandChurnLabels,
+                "cognition/a.rs",
+                "churn_of(&block.faculty) < PromptChurn::Claims"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &HandChurnLabels,
+                "cognition/a.rs",
+                "pub(super) fn churn_of(faculty: &str) -> PromptChurn {"
+            ),
+            0
+        );
     }
 }

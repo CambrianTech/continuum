@@ -59,7 +59,10 @@ pub fn parse_resident_manifest(json: &str) -> Option<ResidentTier> {
 /// every `*.resident.json` manifest under `dir` in path order (deterministic across runs).
 /// Each manifest's artifact is the file it sits beside (`<out>.resident.json` → `<out>`);
 /// a manifest whose GGUF vanished is dropped — a tier we can't load is not a tier.
-pub fn discover_resident_tiers(dir: &Path, native_resident_bytes: u64) -> Vec<ResidentTierArtifact> {
+pub fn discover_resident_tiers(
+    dir: &Path,
+    native_resident_bytes: u64,
+) -> Vec<ResidentTierArtifact> {
     let mut out = vec![ResidentTierArtifact {
         tier: ResidentTier {
             label: NATIVE_TIER_LABEL.to_string(),
@@ -172,8 +175,13 @@ impl DivisionActuator {
         if divisions.is_empty() {
             return None;
         }
-        let bandit =
-            DivisionBandit::warm_start(divisions, coverage, shape, PRIOR_H2D_BPS, PRIOR_COMPUTE_FLOOR_S);
+        let bandit = DivisionBandit::warm_start(
+            divisions,
+            coverage,
+            shape,
+            PRIOR_H2D_BPS,
+            PRIOR_COMPUTE_FLOOR_S,
+        );
         let served_tier_idx = served_tier_index(&tiers, served_resident_path);
         Some(Self {
             model_id: model_id.to_string(),
@@ -222,7 +230,10 @@ impl DivisionActuator {
             return None;
         }
         let tok_s = delta as f64 / elapsed;
-        let tier_idx = self.tiers.get(self.served_tier_idx).map(|_| self.served_tier_idx)?;
+        let tier_idx = self
+            .tiers
+            .get(self.served_tier_idx)
+            .map(|_| self.served_tier_idx)?;
         self.bandit.observe(tier_idx, tok_s);
         Some(tok_s)
     }
@@ -339,9 +350,13 @@ mod tests {
         )
         .unwrap();
         let t0 = Instant::now();
-        assert!(act.observe_tick(1000, t0).is_none(), "seed tick never rewards");
         assert!(
-            act.observe_tick(1010, t0 + std::time::Duration::from_secs(5)).is_none(),
+            act.observe_tick(1000, t0).is_none(),
+            "seed tick never rewards"
+        );
+        assert!(
+            act.observe_tick(1010, t0 + std::time::Duration::from_secs(5))
+                .is_none(),
             "10-token delta is noise, not a measurement"
         );
         let tok_s = act

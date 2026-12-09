@@ -419,7 +419,8 @@ mod tests {
     fn a_fact_too_short_to_be_discriminating_can_never_silence_her() {
         let terse = "You are Paige.";
         assert!(
-            crate::cognition::self_repeat::containment(terse, terse) >= PARROT_CONTAINMENT_THRESHOLD,
+            crate::cognition::self_repeat::containment(terse, terse)
+                >= PARROT_CONTAINMENT_THRESHOLD,
             "precondition: a terse fact DOES score past the threshold — the floor is the \
              only thing standing between that score and a silenced citizen"
         );

@@ -901,14 +901,27 @@ mod tests {
             let none = context_with(None).storage("ports").err();
             assert_eq!(none.as_deref(), Some("ports requires the data module"));
             let silent = context_with(Some(Data(None))).storage("recipe").err();
-            assert_eq!(silent.as_deref(), Some("recipe: the data module offers no storage"));
+            assert_eq!(
+                silent.as_deref(),
+                Some("recipe: the data module offers no storage")
+            );
 
             let provider: Arc<dyn StorageProvider> = Arc::new(Provider);
             let ctx = context_with(Some(Data(Some(provider.clone()))));
-            let (a, b) = (ctx.storage("genome").expect("bound"), ctx.storage("training-trigger").expect("bound")); // expect: test-only
-            assert!(Arc::ptr_eq(&a, &provider) && Arc::ptr_eq(&b, &provider), "one provider for every caller");
+            let (a, b) = (
+                ctx.storage("genome").expect("bound"),
+                ctx.storage("training-trigger").expect("bound"),
+            ); // expect: test-only
+            assert!(
+                Arc::ptr_eq(&a, &provider) && Arc::ptr_eq(&b, &provider),
+                "one provider for every caller"
+            );
             let unready = a.adapter("main").await.err();
-            assert_eq!(unready.as_deref(), Some("main is not ready"), "an unresolved adapter stays an error, never a fallback");
+            assert_eq!(
+                unready.as_deref(),
+                Some("main is not ready"),
+                "an unresolved adapter stays an error, never a fallback"
+            );
         }
     }
 }

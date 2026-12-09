@@ -234,16 +234,17 @@ pub fn sustained_buckets() -> usize {
 pub(crate) fn note_lane_sample(lanes: u64) {
     let now = EpochMs::now().millis();
     // First sample of the window opens the bucketing clock.
-    let _ = LEDGER
-        .lane_window_start_ms
-        .compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
+    let _ =
+        LEDGER
+            .lane_window_start_ms
+            .compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
     let start = LEDGER.lane_window_start_ms.load(Ordering::Relaxed);
     let idx = now
         .saturating_sub(start)
         .checked_div(LANE_BUCKET_MS)
         .unwrap_or(0) as usize; // JUSTIFIED unwrap_or: LANE_BUCKET_MS is a non-zero const, so the division cannot fail
-    // Past the window's end, keep folding into the last bucket rather than wrapping
-    // onto bucket 0 and contaminating the start of the hour.
+                                // Past the window's end, keep folding into the last bucket rather than wrapping
+                                // onto bucket 0 and contaminating the start of the hour.
     LEDGER.lane_bucket_max[idx.min(LANE_BUCKETS - 1)].fetch_max(lanes, Ordering::Relaxed);
 }
 
@@ -300,8 +301,12 @@ pub fn note_generation(cached: u32, prefilled: u32) {
     if cached == 0 && prefilled == 0 {
         return;
     }
-    LEDGER.prompt_cached.fetch_add(u64::from(cached), Ordering::Relaxed);
-    LEDGER.prompt_prefilled.fetch_add(u64::from(prefilled), Ordering::Relaxed);
+    LEDGER
+        .prompt_cached
+        .fetch_add(u64::from(cached), Ordering::Relaxed);
+    LEDGER
+        .prompt_prefilled
+        .fetch_add(u64::from(prefilled), Ordering::Relaxed);
     // The same split, per turn, for the prefill knee's median (card e370a673).
     continuum_engine::inference::prefill_knee::note_turn(cached, prefilled);
 }
@@ -353,7 +358,8 @@ pub struct MindHour {
     pub credit_outcomes: CreditOutcomeCounts,
 }
 
-pub(crate) static MINDS: std::sync::LazyLock<dashmap::DashMap<uuid::Uuid, MindHour>> = std::sync::LazyLock::new(dashmap::DashMap::new);
+pub(crate) static MINDS: std::sync::LazyLock<dashmap::DashMap<uuid::Uuid, MindHour>> =
+    std::sync::LazyLock::new(dashmap::DashMap::new);
 
 /// A Speak verdict was decided for a mind (the faculty's `verdict` seam).
 pub fn note_verdict_of(persona: uuid::Uuid, agent_name: &str, gate_refused: bool) {
@@ -407,7 +413,9 @@ pub fn rotation_candidates(
     let mut out: Vec<(uuid::Uuid, MindHour)> = residents
         .iter()
         .filter(|(_, m)| m.acts == 0 && m.writes == 0)
-        .filter(|(_, m)| seated_since(&m.agent_name).is_some_and(|at| now_ms.saturating_sub(at) >= window))
+        .filter(|(_, m)| {
+            seated_since(&m.agent_name).is_some_and(|at| now_ms.saturating_sub(at) >= window)
+        })
         .cloned()
         .collect();
     out.sort_by_key(|(_, m)| (m.lane_grants, m.verdicts));
@@ -418,12 +426,18 @@ pub fn rotation_candidates(
 /// The caller counts each (review, outcome) once (continuum-mind's `count_outcome_once`).
 pub fn note_credit_outcome_of(persona: uuid::Uuid, outcome: CreditOutcome) {
     LEDGER.learning.note_outcome(outcome);
-    MINDS.entry(persona).or_default().credit_outcomes.note(outcome);
+    MINDS
+        .entry(persona)
+        .or_default()
+        .credit_outcomes
+        .note(outcome);
 }
 
 /// Her credit's outcomes this hour: the per-mind read of [`note_credit_outcome_of`].
 pub fn credit_outcomes_of(persona: uuid::Uuid) -> CreditOutcomeCounts {
-    MINDS.get(&persona).map_or_else(CreditOutcomeCounts::default, |m| m.credit_outcomes) // map_or_else: no row this hour = nothing decided, the truth
+    MINDS
+        .get(&persona)
+        .map_or_else(CreditOutcomeCounts::default, |m| m.credit_outcomes) // map_or_else: no row this hour = nothing decided, the truth
 }
 
 /// A board submission was bound to her staged credit (a fresh binding, never a replay).
@@ -437,7 +451,10 @@ pub fn note_boundary_processed() {
 }
 
 pub fn snapshot_minds_and_reset() -> Vec<(uuid::Uuid, MindHour)> {
-    let out: Vec<(uuid::Uuid, MindHour)> = MINDS.iter().map(|e| (*e.key(), e.value().clone())).collect();
+    let out: Vec<(uuid::Uuid, MindHour)> = MINDS
+        .iter()
+        .map(|e| (*e.key(), e.value().clone()))
+        .collect();
     MINDS.clear();
     out
 }
@@ -520,7 +537,9 @@ pub struct CitizenHealth {
 /// `impl` block would make it read as unwired machinery to the production-reachability
 /// guard (which is right — one more `impl` on a type nothing outside constructs).
 pub fn prefix_reuse_pct(h: &CitizenHealth) -> Option<u64> {
-    let total = h.prompt_cached_tokens.saturating_add(h.prompt_prefill_tokens);
+    let total = h
+        .prompt_cached_tokens
+        .saturating_add(h.prompt_prefill_tokens);
     (total > 0).then(|| h.prompt_cached_tokens.saturating_mul(100) / total)
 }
 
@@ -536,38 +555,61 @@ pub enum Verdict {
     Healthy,
     /// More minds than the lanes can turn in the window, and the planner has lanes to
     /// give (no knee, or lanes below it).
-    Starved { resident: u64, lanes: u64 },
+    Starved {
+        resident: u64,
+        lanes: u64,
+    },
     /// More minds than the lanes can turn, and the lanes are AT the measured decode
     /// knee: one more lane would make every stream slower than the minds it was added
     /// for. The roster pages (the restore economy); what is owed is fewer seats on
     /// this box or more decode (a faster tier, another node) — never more lanes here.
-    AtKnee { resident: u64, lanes: u64, knee: u64 },
+    AtKnee {
+        resident: u64,
+        lanes: u64,
+        knee: u64,
+    },
     /// THE PIPE IS BROKEN, NOT THE MINDS (card ebce2ba0). Too large a share of this
     /// hour's generations were dropped in flight — the model was producing and the
     /// awaiting side went away. It outranks [`Verdict::Reading`] deliberately: 18 of 50
     /// generations cancelled on the M5 2026-09-20 rendered as "READING: n acts, no
     /// writes — the governor owes a delivery", which points a reader at the citizens.
     /// The citizens were writing; a bound above them was taking it back.
-    Dropping { dropped: u64, generations: u64 },
+    Dropping {
+        dropped: u64,
+        generations: u64,
+    },
     /// Acts without writes: reading and re-orienting, never delivering.
-    Reading { acts: u64 },
+    Reading {
+        acts: u64,
+    },
     /// Residents, no acts observed in the window. Observational only: zero acts names no
     /// cause (she may hold a card while inference, tools or context stall), and no
     /// benchmark round is "owed" an idle roster (no harness, Joel 2026-10-19).
-    Idle { resident: u64 },
+    Idle {
+        resident: u64,
+    },
     /// Writes happen, but too few for the roster: fewer than one write per
     /// [`RESIDENTS_PER_WRITE_HOUR`] residents in the hour.
-    Slow { writes: u64, resident: u64 },
+    Slow {
+        writes: u64,
+        resident: u64,
+    },
     /// No residents at the tick. Not a health verdict — a legible absence: a
     /// lane-donor node under the one-roster rule reads EMPTY with lanes offered; a
     /// node that lost its roster reads EMPTY with the grants it made before it did.
     /// It never reads "healthy" (Intel Mac 2026-09-15 10:2xZ: "resident 0 · lanes 0
     /// · lane grants 41 — healthy" after five despawns).
-    Empty { lanes: u64, lanes_granted: u64 },
+    Empty {
+        lanes: u64,
+        lanes_granted: u64,
+    },
     /// The engine was held for live work (a mind's training, say) and nothing acted: a
     /// deliberate hold, not a dead or empty node (card a18452d6; enrico 2026-10-27 read EMPTY
     /// twice while Delia's gene trained on its only engine).
-    Held { resident: u64, hold: continuum_engine::inference::llama_server::serving_hold::ServingHold },
+    Held {
+        resident: u64,
+        hold: continuum_engine::inference::llama_server::serving_hold::ServingHold,
+    },
 }
 
 impl Verdict {
@@ -605,14 +647,26 @@ pub const RESIDENTS_PER_WRITE_HOUR: u64 = 4;
 /// The rule. Pure so the five shapes are hand-computed tests.
 pub fn verdict(h: &CitizenHealth) -> Verdict {
     // A held engine explains an hour in which nothing acted; it outranks EMPTY and IDLE.
-    if let Some(hold) = h.held_for.as_ref().filter(|_| h.resident == 0 || h.acts == 0) {
-        return Verdict::Held { resident: h.resident, hold: hold.clone() };
+    if let Some(hold) = h
+        .held_for
+        .as_ref()
+        .filter(|_| h.resident == 0 || h.acts == 0)
+    {
+        return Verdict::Held {
+            resident: h.resident,
+            hold: hold.clone(),
+        };
     }
     if h.resident == 0 {
-        return Verdict::Empty { lanes: h.lanes, lanes_granted: h.lanes_granted };
+        return Verdict::Empty {
+            lanes: h.lanes,
+            lanes_granted: h.lanes_granted,
+        };
     }
     if h.acts == 0 {
-        return Verdict::Idle { resident: h.resident };
+        return Verdict::Idle {
+            resident: h.resident,
+        };
     }
     // STARVED IS MEASURED, NEVER A RATIO (Joel, 2026-11-22: "Remember we're one slot"). Many
     // minds share one slot by switching their KV in and out between frames, so minds per lane
@@ -621,10 +675,15 @@ pub fn verdict(h: &CitizenHealth) -> Verdict {
     // SUSTAINED, NOT PEAK (card `6d444769`): the variants carry the lanes the hour held.
     if h.lane_starved > h.acts {
         return match h.knee {
-            Some(knee) if h.lanes_sustained >= knee => {
-                Verdict::AtKnee { resident: h.resident, lanes: h.lanes_sustained, knee }
-            }
-            _ => Verdict::Starved { resident: h.resident, lanes: h.lanes_sustained },
+            Some(knee) if h.lanes_sustained >= knee => Verdict::AtKnee {
+                resident: h.resident,
+                lanes: h.lanes_sustained,
+                knee,
+            },
+            _ => Verdict::Starved {
+                resident: h.resident,
+                lanes: h.lanes_sustained,
+            },
         };
     }
     // BEFORE blaming the minds: did the substrate throw their work away? When the pipe drops
@@ -633,13 +692,19 @@ pub fn verdict(h: &CitizenHealth) -> Verdict {
     // (the line still counts every drop): two drops in a 66-act hour must not hide
     // "Reading, 0 writes" (Cormac on #5713). Derived from the window's own generations.
     if h.generations_dropped > h.generations.saturating_sub(h.generations_dropped) {
-        return Verdict::Dropping { dropped: h.generations_dropped, generations: h.generations };
+        return Verdict::Dropping {
+            dropped: h.generations_dropped,
+            generations: h.generations,
+        };
     }
     if h.writes == 0 {
         return Verdict::Reading { acts: h.acts };
     }
     if h.writes.saturating_mul(RESIDENTS_PER_WRITE_HOUR) < h.resident {
-        return Verdict::Slow { writes: h.writes, resident: h.resident };
+        return Verdict::Slow {
+            writes: h.writes,
+            resident: h.resident,
+        };
     }
     Verdict::Healthy
 }
@@ -652,13 +717,18 @@ fn held_by(by: &continuum_engine::inference::llama_server::serving_hold::HoldCau
         HoldCause::Resident { work } => format!(
             "the engine hosts live work: {}",
             work.iter()
-                .map(|w| format!("job {} ({}) on engine pid {}", w.job, w.consumer, w.engine_pid))
+                .map(|w| format!(
+                    "job {} ({}) on engine pid {}",
+                    w.job, w.consumer, w.engine_pid
+                ))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
         // No work is confirmed here: the residency record could not be read, so serving holds
         // rather than risk replacing an engine that may host some (Codex on #5543).
-        HoldCause::Unknown { reason } => format!("the engine's ownership is unknown, so serving holds it ({reason})"),
+        HoldCause::Unknown { reason } => {
+            format!("the engine's ownership is unknown, so serving holds it ({reason})")
+        }
     }
 }
 
@@ -863,12 +933,28 @@ mod tests {
     #[test]
     fn every_stop_class_is_counted_once_in_its_own_counter() {
         let stops = StopCounters::new();
-        for stop in [Stop::CutThink, Stop::CutThink, Stop::CutThink, Stop::Landed, Stop::Empty, Stop::ThinkEnded, Stop::CutAnswer, Stop::ThinkBudget] {
+        for stop in [
+            Stop::CutThink,
+            Stop::CutThink,
+            Stop::CutThink,
+            Stop::Landed,
+            Stop::Empty,
+            Stop::ThinkEnded,
+            Stop::CutAnswer,
+            Stop::ThinkBudget,
+        ] {
             stops.note(stop);
         }
         assert_eq!(
             stops.read(|c| c.load(Ordering::Relaxed)),
-            StopCounts { landed: 1, empty: 1, think_ended: 1, cut_answer: 1, cut_think: 3, think_budget: 1 }
+            StopCounts {
+                landed: 1,
+                empty: 1,
+                think_ended: 1,
+                cut_answer: 1,
+                cut_think: 3,
+                think_budget: 1
+            }
         );
     }
 
@@ -882,7 +968,10 @@ mod tests {
         let peek = stops.read(|c| c.load(Ordering::Relaxed));
         assert_eq!(peek.cut_think, 1);
         assert_eq!(stops.read(|c| c.swap(0, Ordering::Relaxed)).cut_think, 1);
-        assert_eq!(stops.read(|c| c.load(Ordering::Relaxed)), StopCounts::default());
+        assert_eq!(
+            stops.read(|c| c.load(Ordering::Relaxed)),
+            StopCounts::default()
+        );
     }
 
     // what this catches: the refusals-per-act gauge reading another mind's counts, or a

@@ -2,7 +2,8 @@ use super::*;
 
 /// The process's monitor's published snapshots, for a waiter that cannot hold the monitor's handle
 /// (an engine lane waiting out a pressure spike). Set by the first [`MemoryPressureMonitor::start`].
-static PUBLISHED: std::sync::OnceLock<watch::Receiver<PressureSnapshot>> = std::sync::OnceLock::new();
+static PUBLISHED: std::sync::OnceLock<watch::Receiver<PressureSnapshot>> =
+    std::sync::OnceLock::new();
 
 impl MemoryPressureMonitor {
     /// Start the monitor on its own tokio task.
@@ -163,9 +164,9 @@ impl MemoryPressureMonitor {
 
         // Sort by priority (highest first), then by utilization (most stressed first)
         consumers.sort_by(|a, b| {
-            b.priority.cmp(&a.priority).then(
-                b.utilization.total_cmp(&a.utilization)
-            )
+            b.priority
+                .cmp(&a.priority)
+                .then(b.utilization.total_cmp(&a.utilization))
         });
 
         let total_budgeted = consumers.iter().map(|c| c.budget_bytes).sum();
@@ -197,7 +198,19 @@ impl MemoryPressureMonitor {
         use sysinfo::ProcessesToUpdate;
 
         // --- Phase 1: brief lock — ingest + plan. ---
-        let Ingested { total, available, swap_used, rss, pressure, level, consecutive_at_level, live, compressed, deficit, headroom } = {
+        let Ingested {
+            total,
+            available,
+            swap_used,
+            rss,
+            pressure,
+            level,
+            consecutive_at_level,
+            live,
+            compressed,
+            deficit,
+            headroom,
+        } = {
             let mut st = self.state.lock();
 
             // Drain new reporters (added via add_reporter()).
@@ -253,7 +266,8 @@ impl MemoryPressureMonitor {
             let host = continuum_host::host_memory::read();
             let swap_rate = st.swap_activity.observe(
                 std::time::Instant::now(),
-                host.as_ref().map(crate::system_resources::swap_activity::SwapTraffic::of),
+                host.as_ref()
+                    .map(crate::system_resources::swap_activity::SwapTraffic::of),
             );
             let verdict = st.host_deficit.observe(host.as_ref(), swap_used);
             let (deficit, headroom) = (verdict.owed_bytes(), verdict.headroom());
@@ -275,8 +289,14 @@ impl MemoryPressureMonitor {
             // a large elective allocation can veto against real headroom, not the ratio;
             // with it, what THIS process holds of host memory, read in this same poll (its
             // own bytes, mapped files excluded: one sample epoch per place, card c964c4c3).
-            let ours = crate::resources::Reading::from(continuum_host::process_usage::footprint(std::process::id()));
-            publish_host(HostFrame { free: available, ours, observed });
+            let ours = crate::resources::Reading::from(continuum_host::process_usage::footprint(
+                std::process::id(),
+            ));
+            publish_host(HostFrame {
+                free: available,
+                ours,
+                observed,
+            });
 
             // Hysteresis.
             if level == st.prev_level {
@@ -304,7 +324,8 @@ impl MemoryPressureMonitor {
             // opens — held zero rows while swap was full. A row on every level change,
             // and every 30 polls (60 s) while High or Critical.
             let should_probe = consecutive_at_level == 1
-                || (level.to_u8() >= PressureLevel::High.to_u8() && st.log_counter.is_multiple_of(30));
+                || (level.to_u8() >= PressureLevel::High.to_u8()
+                    && st.log_counter.is_multiple_of(30));
             if should_probe {
                 continuum_base::probe!(
                     class = "memory.pressure",
@@ -343,7 +364,8 @@ impl MemoryPressureMonitor {
                     // named pid 48653 (a rustc stopped at ~17:15Z) at 18:05Z with its last
                     // RSS — a sensor reading with no age, and two peers chased it. A dead
                     // process holds nothing; the table must say so before the scan reads it.
-                    st.sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+                    st.sys
+                        .refresh_processes(sysinfo::ProcessesToUpdate::All, true);
                     let floor = total / 4;
                     let mut named = 0u32;
                     for (pid, proc) in st.sys.processes() {
@@ -402,7 +424,19 @@ impl MemoryPressureMonitor {
                 }
             }
 
-            Ingested { total, available, swap_used, rss, pressure, level, consecutive_at_level, live, compressed, deficit, headroom }
+            Ingested {
+                total,
+                available,
+                swap_used,
+                rss,
+                pressure,
+                level,
+                consecutive_at_level,
+                live,
+                compressed,
+                deficit,
+                headroom,
+            }
         };
 
         // --- Phase 2: off-lock report fan-out — each reporter on the blocking
@@ -414,7 +448,9 @@ impl MemoryPressureMonitor {
         let mut results: Vec<(usize, ReporterCallOutcome)> = Vec::with_capacity(live.len());
         for (idx, reporter) in live {
             let handle = tokio::task::spawn_blocking(move || {
-                std::panic::catch_unwind(AssertUnwindSafe(|| (reporter.report(), reporter.priority())))
+                std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    (reporter.report(), reporter.priority())
+                }))
             });
             let outcome = match tokio::time::timeout(REPORTER_TIMEOUT, handle).await {
                 Ok(Ok(Ok((report, priority)))) => ReporterCallOutcome::Report(report, priority),
@@ -441,9 +477,15 @@ impl MemoryPressureMonitor {
                         // Only what can shed shares an overrun: an unsheddable reporter would claim a
                         // share it never frees (Cormac on #5697).
                         if report.can_shed {
-                            match held_by_priority.iter_mut().find(|held| held.priority == priority) {
+                            match held_by_priority
+                                .iter_mut()
+                                .find(|held| held.priority == priority)
+                            {
                                 Some(held) => held.bytes += report.bytes,
-                                None => held_by_priority.push(HeldAtPriority { priority, bytes: report.bytes }),
+                                None => held_by_priority.push(HeldAtPriority {
+                                    priority,
+                                    bytes: report.bytes,
+                                }),
                             }
                         }
                         module_reports.push(report);
@@ -608,13 +650,18 @@ impl MemoryPressureMonitor {
         let mut offered = headroom;
         for reporter in take_again_targets {
             let Some(room) = offered else { break };
-            offered = std::num::NonZeroU64::new(room.get().saturating_sub(reporter.take_again(room)));
+            offered =
+                std::num::NonZeroU64::new(room.get().saturating_sub(reporter.take_again(room)));
         }
     }
 }
 
 fn recovery_targets(entries: &[ReporterEntry]) -> Vec<Arc<dyn MemoryReporter>> {
-    entries.iter().filter(|entry| !entry.disabled).map(|entry| entry.reporter.clone()).collect()
+    entries
+        .iter()
+        .filter(|entry| !entry.disabled)
+        .map(|entry| entry.reporter.clone())
+        .collect()
 }
 
 #[cfg(test)]

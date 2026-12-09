@@ -49,7 +49,6 @@
 //!   identity across restarts is a follow-up slice that adds
 //!   on-disk seed storage.
 
-
 use continuum_base::time::EpochMs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -147,7 +146,9 @@ impl PersonaInstanceInfo {
     /// identity by hand ([[strong-typing-across-boundaries]]).
     /// `PersonaIdentity` is cheap to clone, so returning an owned value
     /// is fine on the per-tick service loop.
-    pub fn persona_identity(&self) -> crate::cognition::conversation::persona_identity::PersonaIdentity {
+    pub fn persona_identity(
+        &self,
+    ) -> crate::cognition::conversation::persona_identity::PersonaIdentity {
         crate::cognition::conversation::persona_identity::PersonaIdentity::new(
             self.peer_id.as_uuid(),
             &self.agent_name,
@@ -316,7 +317,8 @@ impl PersonaBirth {
                     // A card minted before role threading (#199 later slice)
                     // carries no role — an honest generic line beats an empty
                     // bio (the "devoid of all info" citizen this slice kills).
-                    .unwrap_or_else(|| { // a role-less card: an honest generic bio, never an empty one
+                    .unwrap_or_else(|| {
+                        // a role-less card: an honest generic bio, never an empty one
                         format!(
                             "I'm {}, a continuum persona living on this grid. My role card \
                              hasn't been threaded yet — talk to me and find out what I do.",
@@ -404,7 +406,8 @@ impl PersonaBirth {
         // `persona/spawn` command). Best-effort: skip silently if the bus isn't
         // installed yet (a boot-only window); the birth already succeeded.
         if let Some(bus) = self.bus.get() {
-            match serde_json::to_value(&info) { // boundary: the event bus's JSON payload, forwarded to clients over IPC
+            match serde_json::to_value(&info) {
+                // boundary: the event bus's JSON payload, forwarded to clients over IPC
                 Ok(payload) => bus.publish_async_only(PERSONA_BORN_EVENT, payload),
                 Err(e) => tracing::warn!(error = %e, "failed to serialize persona:born payload"),
             }
@@ -501,7 +504,10 @@ impl PersonaInstanceManagerModule {
     /// DEGRADED state, not a dead manager. The ledger stays uninstalled and the held set
     /// unloaded, so the draw resumes no home from disk (fail closed, probed per draw), while
     /// `persona/spawn`, `despawn` and `wake` keep serving; the failure is probed loudly here.
-    pub async fn load_dormancy(&self, adapter: Result<Arc<dyn crate::orm::StorageAdapter>, String>) -> DormancyBoot {
+    pub async fn load_dormancy(
+        &self,
+        adapter: Result<Arc<dyn crate::orm::StorageAdapter>, String>,
+    ) -> DormancyBoot {
         match self.open_dormancy(adapter).await {
             Ok(dormant) => DormancyBoot::Loaded { dormant },
             Err(error) => {
@@ -516,19 +522,39 @@ impl PersonaInstanceManagerModule {
         }
     }
 
-    async fn open_dormancy(&self, adapter: Result<Arc<dyn crate::orm::StorageAdapter>, String>) -> Result<usize, String> {
+    async fn open_dormancy(
+        &self,
+        adapter: Result<Arc<dyn crate::orm::StorageAdapter>, String>,
+    ) -> Result<usize, String> {
         use crate::persona::dormancy::{DormancyLedger, Home, Migration};
-        let ledger = DormancyLedger::open(adapter?).await.map_err(|e| e.to_string())?;
-        let homes: Vec<Home> = crate::persona::resume_or_mint_provider::scan_homes(&self.continuum_root)
+        let ledger = DormancyLedger::open(adapter?)
             .await
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .map(|i| Home { id: crate::identity::PeerId::from_uuid(i.persona_id), agent_name: i.agent_name })
+            .map_err(|e| e.to_string())?;
+        let homes: Vec<Home> =
+            crate::persona::resume_or_mint_provider::scan_homes(&self.continuum_root)
+                .await
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|i| Home {
+                    id: crate::identity::PeerId::from_uuid(i.persona_id),
+                    agent_name: i.agent_name,
+                })
+                .collect();
+        let online: Vec<String> = self
+            .registry
+            .iter()
+            .map(|rt| rt.agent_name().to_string())
             .collect();
-        let online: Vec<String> = self.registry.iter().map(|rt| rt.agent_name().to_string()).collect();
         let hold = crate::persona::roster_hold::last_recorded();
         let dormant = ledger
-            .load(&homes, Migration { hold: hold.as_ref(), online: &online, now_ms: continuum_base::time::EpochMs::now().millis() })
+            .load(
+                &homes,
+                Migration {
+                    hold: hold.as_ref(),
+                    online: &online,
+                    now_ms: continuum_base::time::EpochMs::now().millis(),
+                },
+            )
             .await
             .map_err(|e| e.to_string())?;
         self.dormancy.install(Arc::new(ledger));

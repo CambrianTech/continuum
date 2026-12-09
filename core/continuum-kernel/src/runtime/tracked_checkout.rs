@@ -41,8 +41,16 @@ pub enum CheckoutError {
 impl std::fmt::Display for CheckoutError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Gone(p) => write!(f, "checkout {} is gone (set {TRACK_REPO_DIR_KEY} to a durable clone)", p.display()),
-            Self::NotARepo(p, why) => write!(f, "{} is not a git checkout ({why}); set {TRACK_REPO_DIR_KEY}", p.display()),
+            Self::Gone(p) => write!(
+                f,
+                "checkout {} is gone (set {TRACK_REPO_DIR_KEY} to a durable clone)",
+                p.display()
+            ),
+            Self::NotARepo(p, why) => write!(
+                f,
+                "{} is not a git checkout ({why}); set {TRACK_REPO_DIR_KEY}",
+                p.display()
+            ),
         }
     }
 }
@@ -71,17 +79,33 @@ pub fn durable_checkout_of(candidate: &Path) -> Result<PathBuf, CheckoutError> {
     let dir = candidate.to_string_lossy().into_owned();
     let out = crate::system_resources::bounded_command::probe(
         "git",
-        &["-C", &dir, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        &[
+            "-C",
+            &dir,
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ],
         GIT_TIMEOUT,
     );
-    let Some(common) = out.stdout_if_ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
-        return Err(CheckoutError::NotARepo(candidate.to_path_buf(), out.outcome().to_string()));
+    let Some(common) = out
+        .stdout_if_ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(CheckoutError::NotARepo(
+            candidate.to_path_buf(),
+            out.outcome().to_string(),
+        ));
     };
     // `<main>/.git` for a checkout or any of its worktrees; its parent is the main tree.
     let common = PathBuf::from(common);
     match common.parent() {
         Some(main) if main.is_dir() => Ok(main.to_path_buf()),
-        _ => Err(CheckoutError::NotARepo(candidate.to_path_buf(), format!("common dir {} has no parent tree", common.display()))),
+        _ => Err(CheckoutError::NotARepo(
+            candidate.to_path_buf(),
+            format!("common dir {} has no parent tree", common.display()),
+        )),
     }
 }
 
@@ -105,8 +129,18 @@ mod tests {
     use super::*;
 
     fn git(dir: &Path, args: &[&str]) {
-        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().expect("git runs");
-        assert!(out.status.success(), "git {args:?} in {}: {}", dir.display(), String::from_utf8_lossy(&out.stderr));
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?} in {}: {}",
+            dir.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     // what this catches (card 790c6bcb): a core built in a lease worktree tracking the lease.
@@ -119,20 +153,57 @@ mod tests {
         let main = tmp.path().join("main");
         std::fs::create_dir(&main).unwrap();
         git(&main, &["init", "-q", "-b", "canary"]);
-        git(&main, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "root"]);
+        git(
+            &main,
+            &[
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "root",
+            ],
+        );
         let lease = tmp.path().join("lease");
         git(&main, &["worktree", "add", "-q", lease.to_str().unwrap()]);
 
         let main_canon = main.canonicalize().unwrap();
-        assert_eq!(durable_checkout_of(&lease).unwrap().canonicalize().unwrap(), main_canon, "a lease resolves to its main checkout");
-        assert_eq!(durable_checkout_of(&main).unwrap().canonicalize().unwrap(), main_canon, "the main checkout resolves to itself");
+        assert_eq!(
+            durable_checkout_of(&lease).unwrap().canonicalize().unwrap(),
+            main_canon,
+            "a lease resolves to its main checkout"
+        );
+        assert_eq!(
+            durable_checkout_of(&main).unwrap().canonicalize().unwrap(),
+            main_canon,
+            "the main checkout resolves to itself"
+        );
 
-        git(&main, &["worktree", "remove", "--force", lease.to_str().unwrap()]);
-        assert_eq!(durable_checkout_of(&lease), Err(CheckoutError::Gone(lease.clone())), "a pruned lease is GONE by path");
-        assert!(durable_checkout_of(&lease).unwrap_err().to_string().contains(TRACK_REPO_DIR_KEY), "the error names the fix");
+        git(
+            &main,
+            &["worktree", "remove", "--force", lease.to_str().unwrap()],
+        );
+        assert_eq!(
+            durable_checkout_of(&lease),
+            Err(CheckoutError::Gone(lease.clone())),
+            "a pruned lease is GONE by path"
+        );
+        assert!(
+            durable_checkout_of(&lease)
+                .unwrap_err()
+                .to_string()
+                .contains(TRACK_REPO_DIR_KEY),
+            "the error names the fix"
+        );
 
         let plain = tmp.path().join("plain");
         std::fs::create_dir(&plain).unwrap();
-        assert!(matches!(durable_checkout_of(&plain), Err(CheckoutError::NotARepo(p, _)) if p == plain), "a directory that is no checkout is named as such");
+        assert!(
+            matches!(durable_checkout_of(&plain), Err(CheckoutError::NotARepo(p, _)) if p == plain),
+            "a directory that is no checkout is named as such"
+        );
     }
 }

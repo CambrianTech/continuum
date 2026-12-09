@@ -41,7 +41,9 @@ pub enum NoLoginName {
 impl std::fmt::Display for NoLoginName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotInDatabase { uid } => write!(f, "account {uid} is not in the account database"),
+            Self::NotInDatabase { uid } => {
+                write!(f, "account {uid} is not in the account database")
+            }
             Self::NotUtf8 { uid } => write!(f, "account {uid}'s name is not UTF-8"),
         }
     }

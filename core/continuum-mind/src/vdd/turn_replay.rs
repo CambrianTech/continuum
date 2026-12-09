@@ -128,7 +128,9 @@ impl LiveTurnReplayWriter {
     /// Production default: `vdd/` under the one continuum home (`paths::continuum_home`), the
     /// same root as `ArtifactWriter::continuum_default()` and core's VDD reader.
     pub fn continuum_default() -> Result<Self, String> {
-        let home = crate::paths::continuum_home().map_err(|e| format!("no continuum home: cannot place VDD turn-replay artifacts ({e})"))?;
+        let home = crate::paths::continuum_home().map_err(|e| {
+            format!("no continuum home: cannot place VDD turn-replay artifacts ({e})")
+        })?;
         Ok(Self::new(home.join("vdd")))
     }
 

@@ -33,7 +33,11 @@ use super::shared_compute::SharedCompute;
 /// does X" — succeed, fail, sleep, look at the world mid-dispatch — register this
 /// rather than a private mock.
 pub struct CannedModule {
-    script: Arc<dyn Fn(&str, Value) -> futures::future::BoxFuture<'static, Result<CommandResult, String>> + Send + Sync>,
+    script: Arc<
+        dyn Fn(&str, Value) -> futures::future::BoxFuture<'static, Result<CommandResult, String>>
+            + Send
+            + Sync,
+    >,
     calls: std::sync::atomic::AtomicUsize,
 }
 
@@ -50,9 +54,15 @@ impl CannedModule {
 
     /// Every command runs `script(command, params)`.
     pub fn scripted(
-        script: impl Fn(&str, Value) -> futures::future::BoxFuture<'static, Result<CommandResult, String>> + Send + Sync + 'static,
+        script: impl Fn(&str, Value) -> futures::future::BoxFuture<'static, Result<CommandResult, String>>
+            + Send
+            + Sync
+            + 'static,
     ) -> Self {
-        Self { script: Arc::new(script), calls: std::sync::atomic::AtomicUsize::new(0) }
+        Self {
+            script: Arc::new(script),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        }
     }
 
     /// How many dispatches reached this module.

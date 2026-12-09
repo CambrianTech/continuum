@@ -152,18 +152,28 @@ mod tests {
         drop(writer);
         let reader = reader.await;
         for (name, value) in &original {
-            assert_eq!(std::env::var_os(name), *value, "reader sees restored {name}");
+            assert_eq!(
+                std::env::var_os(name),
+                *value,
+                "reader sees restored {name}"
+            );
         }
         let writer = HomeGuard::set(dir.path());
         tokio::pin!(writer);
         assert!(futures::poll!(&mut writer).is_pending());
         for (name, value) in &original {
-            assert_eq!(std::env::var_os(name), *value, "pending writer cannot alter {name}");
+            assert_eq!(
+                std::env::var_os(name),
+                *value,
+                "pending writer cannot alter {name}"
+            );
         }
         drop(reader);
         let writer = writer.await;
-        assert_eq!(std::env::var_os("HOME"), Some(dir.path().as_os_str().to_owned()));
+        assert_eq!(
+            std::env::var_os("HOME"),
+            Some(dir.path().as_os_str().to_owned())
+        );
         drop(writer);
     }
-
 }

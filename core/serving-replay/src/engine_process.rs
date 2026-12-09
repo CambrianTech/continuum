@@ -23,12 +23,24 @@ const READY_POLL: Duration = Duration::from_millis(250);
 
 impl EngineProcess {
     /// Launch `argv` (program first), logging to `log`, and wait until `endpoint` is ready.
-    pub fn launch(argv: Vec<String>, log: PathBuf, endpoint: &Endpoint) -> Result<Self, TargetError> {
+    pub fn launch(
+        argv: Vec<String>,
+        log: PathBuf,
+        endpoint: &Endpoint,
+    ) -> Result<Self, TargetError> {
         if endpoint.get("/health").is_ok() {
-            return Err(TargetError(format!("something already answers on {}: pick another --port", endpoint.0)));
+            return Err(TargetError(format!(
+                "something already answers on {}: pick another --port",
+                endpoint.0
+            )));
         }
         let child = spawn(&argv, &log)?;
-        let mut process = Self { argv, log, child, ready_ms: 0.0 };
+        let mut process = Self {
+            argv,
+            log,
+            child,
+            ready_ms: 0.0,
+        };
         process.wait_ready(endpoint)?;
         Ok(process)
     }
@@ -55,7 +67,10 @@ impl EngineProcess {
         let started = Instant::now();
         loop {
             if let Ok(Some(status)) = self.child.try_wait() {
-                return Err(TargetError(format!("engine exited during load ({status}); see {}", self.log.display())));
+                return Err(TargetError(format!(
+                    "engine exited during load ({status}); see {}",
+                    self.log.display()
+                )));
             }
             if endpoint.get("/health").is_ok_and(|r| r.status == 200) {
                 self.ready_ms = started.elapsed().as_secs_f64() * 1e3;
@@ -67,13 +82,17 @@ impl EngineProcess {
 }
 
 fn spawn(argv: &[String], log: &Path) -> Result<Child, TargetError> {
-    let (program, args) = argv.split_first().ok_or_else(|| TargetError("empty engine command".into()))?;
+    let (program, args) = argv
+        .split_first()
+        .ok_or_else(|| TargetError("empty engine command".into()))?;
     let out = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(log)
         .map_err(|e| TargetError(format!("cannot open engine log {}: {e}", log.display())))?;
-    let err = out.try_clone().map_err(|e| TargetError(format!("cannot share engine log: {e}")))?;
+    let err = out
+        .try_clone()
+        .map_err(|e| TargetError(format!("cannot share engine log: {e}")))?;
     Command::new(program)
         .args(args)
         .stdin(Stdio::null())

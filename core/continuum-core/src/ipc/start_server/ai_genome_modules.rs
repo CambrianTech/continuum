@@ -24,16 +24,24 @@ pub(super) fn register_ai_provider_and_genome_modules(
         // not held for the engine's lifetime (card 4114a2c6). Its examples are already pending.
         match crate::paths::continuum_home() {
             Ok(home) => {
-                tokio::spawn(crate::genome::fine_tuning::batch_wind_down::wind_down(home, resource_daemon.clone()));
+                tokio::spawn(crate::genome::fine_tuning::batch_wind_down::wind_down(
+                    home,
+                    resource_daemon.clone(),
+                ));
             }
-            Err(error) => continuum_base::probe!(class = "training.batch_wind_down.no_home", error = %error,
-                "no continuum home: no residency record can be read, so no batch run is wound down"),
+            Err(error) => {
+                continuum_base::probe!(class = "training.batch_wind_down.no_home", error = %error,
+                "no continuum home: no residency record can be read, so no batch run is wound down")
+            }
         }
 
         // genome/teach and genome/recall. Her learning runs in place in the training trigger.
         runtime.register(Arc::new(
-            crate::modules::genome::GenomeModule::new()
-                .with_teacher_serving(Arc::new(crate::modules::serving_daemon::academy_batch::ServingTeacher(serving_daemon.clone()))),
+            crate::modules::genome::GenomeModule::new().with_teacher_serving(Arc::new(
+                crate::modules::serving_daemon::academy_batch::ServingTeacher(
+                    serving_daemon.clone(),
+                ),
+            )),
         ));
 
         // Port leases for citizen services (card 0c42c0bf): a dev server or database a citizen
@@ -80,10 +88,16 @@ pub(super) fn register_ai_provider_and_genome_modules(
         )
         .is_err()
         {
-            log_info!("ipc", "server", "GeneCatalog: an owner was already installed in this process; it stays");
+            log_info!(
+                "ipc",
+                "server",
+                "GeneCatalog: an owner was already installed in this process; it stays"
+            );
         }
         let authority = authority();
-        let trigger = Arc::new(crate::modules::training_trigger::TrainingTriggerModule::new(authority, model_catalog));
+        let trigger = Arc::new(
+            crate::modules::training_trigger::TrainingTriggerModule::new(authority, model_catalog),
+        );
         // The trainer is built here, where its inputs exist, and started by main on the node's owner,
         // which owns its life; the module keeps only what it says on (arrivals).
         match trigger.trainer(continuum_sage::component::node()) {

@@ -93,7 +93,7 @@ impl RotationLogPool {
         let root = self.tracked.path();
         let live = std::fs::metadata(root.join(&self.live_file))
             .map(|m| m.len())
-            .unwrap_or(0);  // unwrap_or: a live file that is not there yet weighs nothing — nothing to govern, not an error
+            .unwrap_or(0); // unwrap_or: a live file that is not there yet weighs nothing — nothing to govern, not an error
         live + Self::generations_of(root, &self.live_file)
             .iter()
             .map(|(_, _, size)| *size)
@@ -155,7 +155,11 @@ impl RotationLogPool {
                 }
                 let name = e.file_name();
                 let name = name.to_str()?;
-                let generation: usize = name.strip_prefix(live_file)?.strip_prefix('.')?.parse().ok()?;
+                let generation: usize = name
+                    .strip_prefix(live_file)?
+                    .strip_prefix('.')?
+                    .parse()
+                    .ok()?;
                 Some((generation, path, meta.len()))
             })
             .collect();
@@ -193,7 +197,10 @@ impl ResourcePool for RotationLogPool {
         // `.1` holds the window just before the live file began: the minutes before a restart, which
         // every deploy's comparison reads (the plan's rule 3). The IntelMac 2026-11-28 06:59:55Z: relief
         // took .1 and .2 26 s after a boot, 16 MB toward a 58 GB want, and that window was gone (75ba2d17).
-        for (_generation, path, size) in Self::generations_of(&root, &self.live_file).into_iter().filter(|(generation, _, _)| *generation > 1) {
+        for (_generation, path, size) in Self::generations_of(&root, &self.live_file)
+            .into_iter()
+            .filter(|(generation, _, _)| *generation > 1)
+        {
             if freed >= want_bytes.max(1) {
                 break;
             }
@@ -214,10 +221,13 @@ impl ResourcePool for RotationLogPool {
             // Asked to free, nothing of mine to free: say so, and name what IS in the
             // directory — an owner that cannot own is the 2026-07-13 class one layer
             // down, and on 2026-09-07 it silently ate the probe ledger's history.
-            let now = continuum_base::time::EpochMs::now().millis();  // pre-1970 reads 0: pre-epoch clock — rate limit degrades to "every call", never a panic
-            let last = self.last_blocked_ms.load(std::sync::atomic::Ordering::Relaxed);
+            let now = continuum_base::time::EpochMs::now().millis(); // pre-1970 reads 0: pre-epoch clock — rate limit degrades to "every call", never a panic
+            let last = self
+                .last_blocked_ms
+                .load(std::sync::atomic::Ordering::Relaxed);
             if now.saturating_sub(last) >= BLOCKED_PROBE_INTERVAL_MS {
-                self.last_blocked_ms.store(now, std::sync::atomic::Ordering::Relaxed);
+                self.last_blocked_ms
+                    .store(now, std::sync::atomic::Ordering::Relaxed);
                 let (stranger_bytes, largest) = self.strangers();
                 continuum_base::probe!(
                     class = "disk.pool.evict_blocked",
@@ -295,15 +305,25 @@ mod tests {
 
         let freed = pool.evict_at_least(u64::MAX);
 
-        assert_eq!(freed, 200, "the older generations are reclaimable, never .1");
+        assert_eq!(
+            freed, 200,
+            "the older generations are reclaimable, never .1"
+        );
         assert!(
             root.join("continuum-probes.jsonl").exists(),
             "the live file must survive unbounded eviction pressure"
         );
-        assert!(root.join("continuum-probes.jsonl.1").exists(), ".1 holds the window before the live file");
+        assert!(
+            root.join("continuum-probes.jsonl.1").exists(),
+            ".1 holds the window before the live file"
+        );
         assert!(!root.join("continuum-probes.jsonl.2").exists());
         assert!(!root.join("continuum-probes.jsonl.3").exists());
-        assert_eq!(pool.evict_at_least(u64::MAX), 0, "asked again, nothing older is left to give");
+        assert_eq!(
+            pool.evict_at_least(u64::MAX),
+            0,
+            "asked again, nothing older is left to give"
+        );
         assert!(root.join("continuum-probes.jsonl.1").exists());
     }
 
@@ -400,13 +420,30 @@ mod tests {
         std::fs::write(root.join("probes.jsonl"), vec![b'S'; 10_000]).expect("stranger");
         tracked.set_bytes(10_300);
         let pool = RotationLogPool::new(tracked, 500, "continuum-probes.jsonl");
-        assert_eq!(pool.usage_bytes(), 300, "usage is the ledger, not the directory");
-        assert!(pool.pressure() < 1.0, "a stranger must not put the pool over budget");
+        assert_eq!(
+            pool.usage_bytes(),
+            300,
+            "usage is the ledger, not the directory"
+        );
+        assert!(
+            pool.pressure() < 1.0,
+            "a stranger must not put the pool over budget"
+        );
         let freed = pool.evict_at_least(5_000);
-        assert_eq!(freed, 100, "only the ledger's own older generation is reclaimable (.1 is held)");
-        assert!(root.join("probes.jsonl").exists(), "the stranger is not the pool's to delete");
+        assert_eq!(
+            freed, 100,
+            "only the ledger's own older generation is reclaimable (.1 is held)"
+        );
+        assert!(
+            root.join("probes.jsonl").exists(),
+            "the stranger is not the pool's to delete"
+        );
         assert!(root.join("continuum-probes.jsonl").exists());
         assert!(root.join("continuum-probes.jsonl.1").exists());
-        assert_eq!(pool.evict_at_least(5_000), 0, "nothing left of mine — freed 0, named in a probe");
+        assert_eq!(
+            pool.evict_at_least(5_000),
+            0,
+            "nothing left of mine — freed 0, named in a probe"
+        );
     }
 }

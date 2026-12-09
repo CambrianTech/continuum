@@ -32,8 +32,8 @@ use crate::genome::training_outcome::SubmitOutcome;
 use crate::log_info;
 use crate::logging::TimingGuard;
 use crate::memory::MemoryRecord;
-use crate::orm::list_result::DataListResult;
 use crate::modules::memory::MemoryState;
+use crate::orm::list_result::DataListResult;
 use crate::persona::domain_classifier::DomainClassifier;
 use crate::persona::training_producer::{
     received_submission_id, received_submission_params, submit_training,

@@ -24,10 +24,7 @@ use ts_rs::TS;
 use crate::ai::types::{ToolCall, ToolResult};
 use crate::cognition::result_store::reopen::Reopen;
 
-use super::recency::{
-    humanize_result_content, render_act_for_recall,
-    render_call_args,
-};
+use super::recency::{humanize_result_content, render_act_for_recall, render_call_args};
 
 /// Semantic class of a tool verb. Produced ONCE from `ToolCall.name` at the act
 /// seam; every predicate that used to grep the rendered receipt for a verb
@@ -86,10 +83,18 @@ impl ToolVerb {
             "code/read" => ToolVerb::Read,
             // the board, and the forge: a PR, its comments and an issue are her output to
             // the world as surely as a submission is (her #4812 comment counted as reading)
-            "work/submit" | "work/review" | "work/note" | "work/create" | "code/github/pr-create"
-            | "code/github/pr-comment" | "code/github/issue-create" => ToolVerb::Publish,
-            "interface/screenshot" | "interface/capture" | "perception/observe"
-            | "perception/look" | "vision/look" => ToolVerb::Screenshot,
+            "work/submit"
+            | "work/review"
+            | "work/note"
+            | "work/create"
+            | "code/github/pr-create"
+            | "code/github/pr-comment"
+            | "code/github/issue-create" => ToolVerb::Publish,
+            "interface/screenshot"
+            | "interface/capture"
+            | "perception/observe"
+            | "perception/look"
+            | "vision/look" => ToolVerb::Screenshot,
             _ => ToolVerb::Other,
         }
     }
@@ -243,8 +248,7 @@ impl Observation {
         use crate::sdk_codegen::ActVerdict;
         matches!(self.status, ActStatus::Executed)
             && !self.is_err()
-            && (self.output.verdict.succeeded()
-                || self.output.verdict == ActVerdict::Unprojected)
+            && (self.output.verdict.succeeded() || self.output.verdict == ActVerdict::Unprojected)
     }
 
     pub(crate) fn mutated_workspace(&self) -> bool {
@@ -279,7 +283,11 @@ impl Observation {
     pub fn render_recency(&self) -> String {
         // No reason clause: her intent reaches her whole as her own thought, and #5611's causes
         // link each result to its act, so a result carries its call and its output only.
-        format!("{}\nResult:\n{}\n\n", self.call_line(), self.body_text().trim())
+        format!(
+            "{}\nResult:\n{}\n\n",
+            self.call_line(),
+            self.body_text().trim()
+        )
     }
 
     /// This act as one part of a batch receipt's summary level: the recency header (its name and
@@ -314,9 +322,7 @@ impl Observation {
             &self.body_text(),
         );
         if let Some(handle) = self.output.result.custody.handle() {
-            recall.push_str(&format!(
-                "Saved result: {}\n\n", Reopen::Output(handle)
-            ));
+            recall.push_str(&format!("Saved result: {}\n\n", Reopen::Output(handle)));
         }
         recall
     }
@@ -349,7 +355,6 @@ pub fn extract_paths(input: &serde_json::Value) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-
 
     use super::*;
 
@@ -415,8 +420,8 @@ mod tests {
     /// the room.
     mod verdict_reaches_the_receipt {
         // The enclosing `tests` mod does not glob its parent, so name what we use.
-        use crate::ai::types::{ToolCall, ToolResult};
         use super::super::{ActStatus, Observation, ToolOutput, ToolVerb};
+        use crate::ai::types::{ToolCall, ToolResult};
         use crate::sdk_codegen::{ActVerdict, ToolVerdict};
 
         fn obs(verdict: ActVerdict, is_error: Option<bool>, content: &str) -> Observation {
@@ -511,17 +516,27 @@ mod tests {
             use crate::ai::types::ResultCustody;
             let handle = "8472d4bd946023ac";
             let content = format!("header\n{}END_OF_SAVED_RESULT", "source line\n".repeat(100));
-            for verdict in [ToolVerdict::Succeeded, ToolVerdict::Failed, ToolVerdict::Running] {
+            for verdict in [
+                ToolVerdict::Succeeded,
+                ToolVerdict::Failed,
+                ToolVerdict::Running,
+            ] {
                 let mut o = obs(ActVerdict::Declared(verdict), None, &content);
                 assert!(!o.render_recall("").contains("Saved result:"));
                 for custody in [
-                    ResultCustody::Whole { handle: handle.into() },
-                    ResultCustody::Pointer { handle: handle.into() },
+                    ResultCustody::Whole {
+                        handle: handle.into(),
+                    },
+                    ResultCustody::Pointer {
+                        handle: handle.into(),
+                    },
                 ] {
                     o.output.result.custody = custody;
                     let recall = o.render_recall("");
                     assert!(!recall.contains("END_OF_SAVED_RESULT"));
-                    assert!(recall.contains(&format!(r#"Saved result: tool_output({{"outputId":"{handle}"}})"#)));
+                    assert!(recall.contains(&format!(
+                        r#"Saved result: tool_output({{"outputId":"{handle}"}})"#
+                    )));
                     assert_eq!(o.output.result.content, content);
                 }
             }

@@ -132,7 +132,9 @@ impl LlamaCppAdapter {
             model_path: launch.gguf_path.clone(),
             last_throughput_tok_s: Arc::new(RwLock::new(0.0)),
             default_model: launch.model_id.clone(),
-            generation: GenerationSupport::Enabled { context: launch.context_length },
+            generation: GenerationSupport::Enabled {
+                context: launch.context_length,
+            },
             kv_quant_policy: crate::inference::kv_quant::KvQuantPolicy::default(),
             n_seq_max_override: Some(launch.n_seq_max),
             n_ubatch_override: Some(launch.n_ubatch),
@@ -300,7 +302,8 @@ impl LlamaCppAdapter {
         // smoke binaries that don't carry a profile yet).
         let n_gpu_layers: i32 = self
             .n_gpu_layers_override
-            .unwrap_or_else(|| match std::env::var("CONTINUUM_TIER").as_deref() { // unwrap_or_else: no override places by the node tier
+            .unwrap_or_else(|| match std::env::var("CONTINUUM_TIER").as_deref() {
+                // unwrap_or_else: no override places by the node tier
                 Ok("mac_intel_discrete") => 0,
                 _ => -1,
             });
@@ -414,7 +417,6 @@ impl LlamaCppAdapter {
         *guard = Some(arc.clone());
         Ok(arc)
     }
-
 }
 
 impl Default for LlamaCppAdapter {

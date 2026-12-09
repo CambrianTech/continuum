@@ -13,11 +13,23 @@ use llama::Model;
 const AROUND: usize = 96;
 
 /// Probe a divergence inside what she holds; a prompt that extends all of it (an append) is silent.
-pub(super) fn probe(model: &Model, persona: PersonaId, held: &[i32], prompt: &[i32], shared: usize) {
+pub(super) fn probe(
+    model: &Model,
+    persona: PersonaId,
+    held: &[i32],
+    prompt: &[i32],
+    shared: usize,
+) {
     if shared >= held.len() {
         return;
     }
-    let words = |tokens: Option<&[i32]>| tokens.unwrap_or(&[]).iter().map(|&token| model.token_to_piece(token)).collect::<String>(); // unwrap_or: a range past the end reads as nothing
+    let words = |tokens: Option<&[i32]>| {
+        tokens
+            .unwrap_or(&[])
+            .iter()
+            .map(|&token| model.token_to_piece(token))
+            .collect::<String>()
+    }; // unwrap_or: a range past the end reads as nothing
     let before = words(held.get(shared.saturating_sub(AROUND)..shared));
     let held_after = words(held.get(shared..held.len().min(shared + AROUND)));
     let prompt_after = words(prompt.get(shared..prompt.len().min(shared + AROUND)));

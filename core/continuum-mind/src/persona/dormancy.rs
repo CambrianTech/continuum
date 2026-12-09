@@ -29,7 +29,8 @@ use crate::identity::PeerId;
 use crate::orm::{OrmStore, OrmStoreError, StorageAdapter};
 
 /// The reason the first boot with durable dormancy writes for every home the hold kept down.
-pub const MIGRATION_REASON: &str = "population decision 2026-10-25, migrated from the expiring hold";
+pub const MIGRATION_REASON: &str =
+    "population decision 2026-10-25, migrated from the expiring hold";
 
 /// A mind's wakefulness. Awake is the default (no row); Dormant names when, why and who.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,7 +39,11 @@ pub enum Wakefulness {
     #[serde(rename_all = "camelCase")]
     Awake { since_ms: u64, by: String },
     #[serde(rename_all = "camelCase")]
-    Dormant { since_ms: u64, reason: String, by: String },
+    Dormant {
+        since_ms: u64,
+        reason: String,
+        by: String,
+    },
 }
 
 /// One mind's wakefulness row.
@@ -100,7 +105,9 @@ impl Default for DormantSet {
 impl DormantSet {
     pub fn contains(&self, agent_name: &str) -> bool {
         match self {
-            DormantSet::Known(rows) => rows.iter().any(|r| r.agent_name.eq_ignore_ascii_case(agent_name)),
+            DormantSet::Known(rows) => rows
+                .iter()
+                .any(|r| r.agent_name.eq_ignore_ascii_case(agent_name)),
             DormantSet::Unavailable => false,
         }
     }
@@ -162,11 +169,24 @@ impl DormancyLedger {
 
     /// Boot: read every row, migrate from the hold when the table is empty, and hold the
     /// dormant minds whose homes are on this node. Probes each mind it keeps down.
-    pub async fn load(&self, homes: &[Home], migration: Migration<'_>) -> Result<Vec<PersonaWakefulness>, DormancyError> {
-        let mut rows: Vec<PersonaWakefulness> = self.store.find_all().await?.into_iter().map(|(_, r)| r).collect();
+    pub async fn load(
+        &self,
+        homes: &[Home],
+        migration: Migration<'_>,
+    ) -> Result<Vec<PersonaWakefulness>, DormancyError> {
+        let mut rows: Vec<PersonaWakefulness> = self
+            .store
+            .find_all()
+            .await?
+            .into_iter()
+            .map(|(_, r)| r)
+            .collect();
         if rows.is_empty() && !homes.is_empty() {
             rows = migrate_from_hold(homes, migration);
-            let ops = rows.iter().map(|r| self.store.create_op(r.id.as_uuid(), r)).collect::<Result<Vec<_>, _>>()?;
+            let ops = rows
+                .iter()
+                .map(|r| self.store.create_op(r.id.as_uuid(), r))
+                .collect::<Result<Vec<_>, _>>()?;
             crate::orm::store::commit(&self.adapter, ops).await?;
             continuum_base::probe!(
                 class = "persona.dormancy.migrated",
@@ -181,7 +201,12 @@ impl DormancyLedger {
             .filter(|r| r.is_dormant() && homes.iter().any(|h| h.id == r.id))
             .collect();
         for r in &dormant {
-            if let Wakefulness::Dormant { reason, by, since_ms } = &r.state {
+            if let Wakefulness::Dormant {
+                reason,
+                by,
+                since_ms,
+            } = &r.state
+            {
                 continuum_base::probe!(
                     class = "persona.dormancy.kept_down",
                     agent = %r.agent_name,
@@ -197,9 +222,22 @@ impl DormancyLedger {
     }
 
     /// Record her wakefulness (the newest change wins), then update the held set.
-    pub async fn set(&self, id: PeerId, agent_name: &str, state: Wakefulness, now_ms: u64) -> Result<(), DormancyError> {
-        let row = PersonaWakefulness { id, agent_name: agent_name.to_string(), state, changed_at_ms: now_ms };
-        self.store.save_monotonic(id.as_uuid(), &row, "changedAtMs").await?;
+    pub async fn set(
+        &self,
+        id: PeerId,
+        agent_name: &str,
+        state: Wakefulness,
+        now_ms: u64,
+    ) -> Result<(), DormancyError> {
+        let row = PersonaWakefulness {
+            id,
+            agent_name: agent_name.to_string(),
+            state,
+            changed_at_ms: now_ms,
+        };
+        self.store
+            .save_monotonic(id.as_uuid(), &row, "changedAtMs")
+            .await?;
         // Only a loaded set is updated: a write never marks an unloaded ledger as answered.
         if let Some(held) = HELD.write().as_mut() {
             held.retain(|r| r.id != id);
@@ -209,7 +247,6 @@ impl DormancyLedger {
         }
         Ok(())
     }
-
 }
 
 /// What the first boot with durable dormancy migrates from.
@@ -233,16 +270,27 @@ pub fn migrate_from_hold(homes: &[Home], m: Migration<'_>) -> Vec<PersonaWakeful
     homes
         .iter()
         .map(|home| {
-            let online = m.online.iter().any(|n| n.eq_ignore_ascii_case(&home.agent_name));
+            let online = m
+                .online
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(&home.agent_name));
             let state = match hold {
                 Some(h) if !online && !h.allows(&home.agent_name) => Wakefulness::Dormant {
                     since_ms: m.now_ms,
                     reason: MIGRATION_REASON.to_string(),
                     by: format!("migration of the hold '{}'", h.reason),
                 },
-                _ => Wakefulness::Awake { since_ms: m.now_ms, by: "migration".to_string() },
+                _ => Wakefulness::Awake {
+                    since_ms: m.now_ms,
+                    by: "migration".to_string(),
+                },
             };
-            PersonaWakefulness { id: home.id, agent_name: home.agent_name.clone(), state, changed_at_ms: m.now_ms }
+            PersonaWakefulness {
+                id: home.id,
+                agent_name: home.agent_name.clone(),
+                state,
+                changed_at_ms: m.now_ms,
+            }
         })
         .collect()
 }

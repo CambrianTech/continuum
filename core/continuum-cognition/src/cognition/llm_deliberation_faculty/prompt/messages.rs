@@ -1,5 +1,5 @@
-use super::*;
 use super::grounding::{Body, GroundingPiece};
+use super::*;
 
 impl LlmDeliberationFaculty {
     /// A standing block this cycle gathered replaces its last version in this room; one it did
@@ -18,18 +18,25 @@ impl LlmDeliberationFaculty {
         let mut held = self.held_blocks.lock();
         // Only the room being carried is held: a block is never carried across rooms, so another
         // room's would only grow with every room she visits, at full text (Cormac on #5756).
-        held.retain(|(held_room, faculty), _| *held_room == room && !ended.contains(&faculty.as_str()));
+        held.retain(|(held_room, faculty), _| {
+            *held_room == room && !ended.contains(&faculty.as_str())
+        });
         for block in &blocks {
             held.insert((room, block.faculty.clone()), block.clone());
         }
-        let gathered: std::collections::HashSet<&str> = blocks.iter().map(|block| block.faculty.as_str()).collect();
+        let gathered: std::collections::HashSet<&str> =
+            blocks.iter().map(|block| block.faculty.as_str()).collect();
         let carried: Vec<_> = held
             .iter()
-            .filter(|((held_room, faculty), _)| *held_room == room && !gathered.contains(faculty.as_str()))
+            .filter(|((held_room, faculty), _)| {
+                *held_room == room && !gathered.contains(faculty.as_str())
+            })
             .map(|(_, block)| block.clone())
             .collect();
         blocks.extend(carried);
-        blocks.sort_by(|a, b| deliberation_prompt::stable_prefix_order(a.faculty.as_str(), b.faculty.as_str()));
+        blocks.sort_by(|a, b| {
+            deliberation_prompt::stable_prefix_order(a.faculty.as_str(), b.faculty.as_str())
+        });
         blocks
     }
 }
@@ -76,7 +83,10 @@ impl LlmDeliberationFaculty {
         input.update((ws.held.holds.len() as u64).to_le_bytes());
         for held in &ws.held.holds {
             field(&mut input, held.card.card_id.as_uuid().as_bytes());
-            field(&mut input, crate::cognition::card_facts::state_str(&held.card.state).as_bytes());
+            field(
+                &mut input,
+                crate::cognition::card_facts::state_str(&held.card.state).as_bytes(),
+            );
         }
         for ended in &ws.held.ended {
             field(&mut input, ended.card.as_uuid().as_bytes());
@@ -147,7 +157,9 @@ impl LlmDeliberationFaculty {
             if turn.voice == TurnVoice::Perception && Some(index) != stimulus_index {
                 // A fact, like every other fact: not part of the request's input identity, so
                 // diagnostic churn never reads as new input to a retained refusal.
-                perceived.push(crate::cognition::context_streams::facts::Fact::event(&key, line));
+                perceived.push(crate::cognition::context_streams::facts::Fact::event(
+                    &key, line,
+                ));
                 continue;
             }
             if Some(index) == stimulus_index {
@@ -157,7 +169,12 @@ impl LlmDeliberationFaculty {
                 stimulus = Some(crate::cognition::context_streams::tail::Ask { key, role, line });
                 continue;
             }
-            turns.push(crate::cognition::context_streams::conversation::Turn { key, role, line, pointer: None });
+            turns.push(crate::cognition::context_streams::conversation::Turn {
+                key,
+                role,
+                line,
+                pointer: None,
+            });
         }
         // Messages that reached her room during this turn are conversation too, after the
         // burst, keyed by their event: in her view they append like any turn, and one
@@ -171,7 +188,12 @@ impl LlmDeliberationFaculty {
             }
             let line = update.render_room_update();
             arrived = Some(key.clone());
-            turns.push(crate::cognition::context_streams::conversation::Turn { key, role: crate::cognition::context_streams::Role::User, line, pointer: None });
+            turns.push(crate::cognition::context_streams::conversation::Turn {
+                key,
+                role: crate::cognition::context_streams::Role::User,
+                line,
+                pointer: None,
+            });
         }
         // One line after them that never collapses: how many arrived and where the rest
         // are. An update her window cannot hold whole then leaves only this, never
@@ -220,9 +242,12 @@ impl LlmDeliberationFaculty {
         };
         let mut facts = perceived;
         facts.extend(
-            super::super::super::perception_facts::render_facts(&fact_cx, &super::super::super::perception_facts::FactPolicy::default())
-                .into_iter()
-                .map(|(id, text)| crate::cognition::context_streams::facts::Fact::state(id, text)),
+            super::super::super::perception_facts::render_facts(
+                &fact_cx,
+                &super::super::super::perception_facts::FactPolicy::default(),
+            )
+            .into_iter()
+            .map(|(id, text)| crate::cognition::context_streams::facts::Fact::state(id, text)),
         );
         // MESSAGE ORDER IS MONOTONE IN STABILITY (2026-08-23, the byte-diff
         // verdict). Consecutive-act prompt captures showed the flickering
@@ -298,7 +323,9 @@ impl LlmDeliberationFaculty {
             .filter(|c| c.decision.is_none() && c.fault.is_none() && c.trailing)
             .filter(|c| !c.content.trim().is_empty())
             .collect();
-        pieces.sort_by(|a, b| deliberation_prompt::stable_prefix_order(a.faculty.as_str(), b.faculty.as_str()));
+        pieces.sort_by(|a, b| {
+            deliberation_prompt::stable_prefix_order(a.faculty.as_str(), b.faculty.as_str())
+        });
         let blocks: Vec<crate::cognition::context_streams::blocks::Grounding> = pieces
             .into_iter()
             .map(|c| {
@@ -314,7 +341,11 @@ impl LlmDeliberationFaculty {
                 // A source that delivered keyed units is state: one item per unit (`blocks`).
                 let body = if c.units.is_empty() {
                     let text = render(GroundingPiece::whole(c));
-                    let minimum = if c.standing_grounding { render(GroundingPiece::minimum(c)) } else { text.clone() };
+                    let minimum = if c.standing_grounding {
+                        render(GroundingPiece::minimum(c))
+                    } else {
+                        text.clone()
+                    };
                     Body::Atomic { text, minimum }
                 } else {
                     let more = c.source_truncated.then(|| {
@@ -322,16 +353,29 @@ impl LlmDeliberationFaculty {
                         GroundingPiece::append_notice(c, 0, &mut notice);
                         notice
                     });
-                    Body::Units { units: std::sync::Arc::clone(&c.units), expand: c.expand_command, more }
+                    Body::Units {
+                        units: std::sync::Arc::clone(&c.units),
+                        expand: c.expand_command,
+                        more,
+                    }
                 };
-                Grounding { persona: self.persona_id, faculty: c.faculty.as_str().to_owned(), body }
+                Grounding {
+                    persona: self.persona_id,
+                    faculty: c.faculty.as_str().to_owned(),
+                    body,
+                }
             })
             .collect();
         // A faculty that ran this cycle and said nothing has ended: its held version goes.
         let ended: Vec<&str> = ws
             .broadcast
             .iter()
-            .filter(|c| c.decision.is_none() && c.fault.is_none() && c.trailing && c.content.trim().is_empty())
+            .filter(|c| {
+                c.decision.is_none()
+                    && c.fault.is_none()
+                    && c.trailing
+                    && c.content.trim().is_empty()
+            })
             .map(|c| c.faculty.as_str())
             .collect();
         let blocks = self.carry_held_blocks(ws.activity_room_id, blocks, &ended);
@@ -368,10 +412,20 @@ impl LlmDeliberationFaculty {
             // receipt, never refused on every act after (her mind stopped: Aiko refused 32 times,
             // Benchy 12, on every build, 06:36-06:41Z) and never given ids it did not have.
             let call_ids: Vec<&str> = calls.iter().map(|call| call.id.as_str()).collect();
-            let result_ids: Vec<&str> = observations.iter().map(|o| o.output.result.tool_use_id.as_str()).collect();
-            let uncorrelated = !calls.is_empty() && !super::types::native_ids_correlate(&call_ids, &result_ids);
+            let result_ids: Vec<&str> = observations
+                .iter()
+                .map(|o| o.output.result.tool_use_id.as_str())
+                .collect();
+            let uncorrelated =
+                !calls.is_empty() && !super::types::native_ids_correlate(&call_ids, &result_ids);
             if uncorrelated {
-                continuum_base::probe!(class = "delib.receipt.uncorrelated", seq = seq, calls = calls.len() as u64, results = observations.len() as u64, "a native exchange without paired ids is carried as its receipt");
+                continuum_base::probe!(
+                    class = "delib.receipt.uncorrelated",
+                    seq = seq,
+                    calls = calls.len() as u64,
+                    results = observations.len() as u64,
+                    "a native exchange without paired ids is carried as its receipt"
+                );
             }
             // Her calls are carried only with the native exchange they belong to.
             let calls = if uncorrelated { Vec::new() } else { calls };
@@ -384,7 +438,11 @@ impl LlmDeliberationFaculty {
                 for observation in &observations {
                     field(&mut input, observation.output.result.tool_use_id.as_bytes());
                     field(&mut input, observation.output.result.content.as_bytes());
-                    input.update([match observation.output.result.is_error { None => 0, Some(false) => 1, Some(true) => 2 }]);
+                    input.update([match observation.output.result.is_error {
+                        None => 0,
+                        Some(false) => 1,
+                        Some(true) => 2,
+                    }]);
                 }
                 for call in &calls {
                     field(&mut input, call.id.as_bytes());
@@ -393,13 +451,23 @@ impl LlmDeliberationFaculty {
                 }
                 // Producer-owned whole-or-pointer payloads, never spill handles expanded or
                 // native protocol reconstructed from receipt prose.
-                Results::Native { results: observations.iter().map(|o| o.output.result.clone()).collect(), label: wm.result_label(seq) }
+                Results::Native {
+                    results: observations
+                        .iter()
+                        .map(|o| o.output.result.clone())
+                        .collect(),
+                    label: wm.result_label(seq),
+                }
             };
             // HER TURN AS SHE WROTE IT: her words, then her calls, one assistant message
             // (the template renders it `words\n\n<tool_call>…`, as she generated it).
             // Two messages rendered an `<|im_end|>` and a second assistant header
             // between them that she never wrote.
-            let words = if calls.is_empty() { None } else { wm.statement_of_act(seq, ws.activity_room_id) };
+            let words = if calls.is_empty() {
+                None
+            } else {
+                wm.statement_of_act(seq, ws.activity_room_id)
+            };
             // Legacy checkpoints can still own pixels without original native call
             // provenance. Either representation carries them while it is newest.
             let mut attachments = Vec::new();
@@ -407,13 +475,18 @@ impl LlmDeliberationFaculty {
                 for (hash, part) in &visual.parts {
                     field(&mut input, hash.as_bytes());
                     match part {
-                        crate::ai::types::ContentPart::Text { text } => field(&mut input, text.as_bytes()),
+                        crate::ai::types::ContentPart::Text { text } => {
+                            field(&mut input, text.as_bytes())
+                        }
                         _ => field(&mut input, b"native-image"),
                     }
                     attachments.push(part.clone());
                 }
             }
-            let actions = crate::cognition::context_streams::actions::Actions { memory: wm, persona: self.persona_id };
+            let actions = crate::cognition::context_streams::actions::Actions {
+                memory: wm,
+                persona: self.persona_id,
+            };
             Some(crate::cognition::context_streams::tail::Acted {
                 seq,
                 newest: actions.newest(),
@@ -435,12 +508,18 @@ impl LlmDeliberationFaculty {
         // single-message shape the faculty sent before this refactor. NOT a fallback
         // hiding a defect ([[fallbacks-are-illegal-fail-loud]]): zero turns is a
         // real, valid input, and this is its faithful representation.
-        let world = (framing.is_none() && facts.is_empty() && stimulus.is_none() && acted.is_none()).then(|| {
-            field(&mut input, ws.world_state.as_bytes());
-            ws.world_state.clone()
-        });
+        let world =
+            (framing.is_none() && facts.is_empty() && stimulus.is_none() && acted.is_none()).then(
+                || {
+                    field(&mut input, ws.world_state.as_bytes());
+                    ws.world_state.clone()
+                },
+            );
         input.update([acted.is_some() as u8]);
-        let statement = self.working_memory.as_ref().and_then(|memory| memory.action_statement(ws.activity_room_id));
+        let statement = self
+            .working_memory
+            .as_ref()
+            .and_then(|memory| memory.action_statement(ws.activity_room_id));
         if let Some(text) = &statement {
             field(&mut input, text.as_bytes());
         }
@@ -459,10 +538,20 @@ impl LlmDeliberationFaculty {
             input_identity: input.finalize().into(),
             history: Vec::new(),
             streams: super::types::Streams {
-                conversation: crate::cognition::context_streams::conversation::Conversation { persona: self.persona_id, turns, arrived },
+                conversation: crate::cognition::context_streams::conversation::Conversation {
+                    persona: self.persona_id,
+                    turns,
+                    arrived,
+                },
                 blocks,
-                held: crate::cognition::context_streams::held_work::HeldWorkStream { persona: self.persona_id, work: std::sync::Arc::clone(&ws.held) },
-                facts: crate::cognition::context_streams::facts::Facts { persona: self.persona_id, facts },
+                held: crate::cognition::context_streams::held_work::HeldWorkStream {
+                    persona: self.persona_id,
+                    work: std::sync::Arc::clone(&ws.held),
+                },
+                facts: crate::cognition::context_streams::facts::Facts {
+                    persona: self.persona_id,
+                    facts,
+                },
                 tail,
             },
             result_pointers: Vec::new(),
@@ -474,7 +563,9 @@ impl LlmDeliberationFaculty {
             pricing: self.prompt_fit(&self.binding.load()).1,
         };
         // Her tail whole until her view, once placed, judges it (`judge_tail`).
-        let whole = continuum_context::view::Judged::unheld(&prompt.streams.tail, |_| continuum_context::level::Level::Full);
+        let whole = continuum_context::view::Judged::unheld(&prompt.streams.tail, |_| {
+            continuum_context::level::Level::Full
+        });
         prompt.place_tail(whole);
         prompt
     }

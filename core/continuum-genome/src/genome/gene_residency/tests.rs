@@ -3,7 +3,12 @@
 use super::*;
 
 fn seat(id: i64, name: &str, on_device: bool, n_bytes: Option<u64>) -> GeneSeat {
-    GeneSeat { id, path: format!("/g/{name}.gguf"), on_device, n_bytes }
+    GeneSeat {
+        id,
+        path: format!("/g/{name}.gguf"),
+        on_device,
+        n_bytes,
+    }
 }
 
 fn path(name: &str) -> String {
@@ -14,7 +19,12 @@ fn phenotype(names: &[(&str, f64)]) -> Phenotype {
     Phenotype {
         genes: names
             .iter()
-            .map(|(n, s)| ActiveAdapterRequest { name: n.to_string(), path: path(n), domain: String::new(), scale: *s })
+            .map(|(n, s)| ActiveAdapterRequest {
+                name: n.to_string(),
+                path: path(n),
+                domain: String::new(),
+                scale: *s,
+            })
             .collect(),
     }
 }
@@ -23,9 +33,20 @@ fn phenotype(names: &[(&str, f64)]) -> Phenotype {
 // the engine's on-demand page-in. The prefetch brings back exactly the pinned host genes.
 #[test]
 fn the_prefetch_pages_in_exactly_the_genes_minds_run() {
-    let seats = [seat(0, "a", false, Some(9)), seat(1, "b", false, Some(9)), seat(2, "c", true, Some(9))];
+    let seats = [
+        seat(0, "a", false, Some(9)),
+        seat(1, "b", false, Some(9)),
+        seat(2, "c", true, Some(9)),
+    ];
     let pinned: BTreeSet<String> = [path("a"), path("c")].into_iter().collect();
-    assert_eq!(prefetch(&seats, &pinned), vec![PageMove { id: 0, path: path("a"), to_device: true }]);
+    assert_eq!(
+        prefetch(&seats, &pinned),
+        vec![PageMove {
+            id: 0,
+            path: path("a"),
+            to_device: true
+        }]
+    );
 }
 
 // what this catches: relieving the budget by paging out a gene a mind is running (her next
@@ -44,14 +65,36 @@ fn victims_are_the_coldest_unpinned_genes_with_known_bytes() {
     ];
     let pinned: BTreeSet<String> = [path("pinned")].into_iter().collect();
     let mut heat = HashMap::new();
-    heat.insert(path("twice"), Heat { last_ms: 50, prior_ms: 40, uses: 2 });
-    heat.insert(path("once"), Heat { last_ms: 90, prior_ms: 0, uses: 1 });
+    heat.insert(
+        path("twice"),
+        Heat {
+            last_ms: 50,
+            prior_ms: 40,
+            uses: 2,
+        },
+    );
+    heat.insert(
+        path("once"),
+        Heat {
+            last_ms: 90,
+            prior_ms: 0,
+            uses: 1,
+        },
+    );
     let (moves, freed) = victims(&seats, &pinned, &heat, 150);
     let ids: Vec<i64> = moves.iter().map(|m| m.id).collect();
-    assert_eq!(ids, vec![3, 2], "never-used first, then the once-used; the twice-used stays");
+    assert_eq!(
+        ids,
+        vec![3, 2],
+        "never-used first, then the once-used; the twice-used stays"
+    );
     assert_eq!(freed, 200);
     assert!(moves.iter().all(|m| !m.to_device));
-    assert_eq!(victims(&seats, &pinned, &heat, 10_000).0.len(), 3, "never the pinned, unsized or host gene");
+    assert_eq!(
+        victims(&seats, &pinned, &heat, 10_000).0.len(),
+        3,
+        "never the pinned, unsized or host gene"
+    );
 }
 
 // what this catches: a turn that does not pin the genes it runs, or a mind that runs nothing

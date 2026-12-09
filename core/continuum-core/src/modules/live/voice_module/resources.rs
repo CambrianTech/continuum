@@ -3,7 +3,10 @@
 use super::super::*;
 
 impl VoiceModule {
-    pub(super) async fn cmd_resource_status(&self, _p: &Params<'_>) -> Result<CommandResult, String> {
+    pub(super) async fn cmd_resource_status(
+        &self,
+        _p: &Params<'_>,
+    ) -> Result<CommandResult, String> {
         let _timer = TimingGuard::new("module", "voice_resource_status");
 
         // Collect STT adapter status
@@ -51,7 +54,10 @@ impl VoiceModule {
         })))
     }
 
-    pub(super) async fn cmd_resource_unload(&self, _p: &Params<'_>) -> Result<CommandResult, String> {
+    pub(super) async fn cmd_resource_unload(
+        &self,
+        _p: &Params<'_>,
+    ) -> Result<CommandResult, String> {
         let _timer = TimingGuard::new("module", "voice_resource_unload");
 
         log_info!(

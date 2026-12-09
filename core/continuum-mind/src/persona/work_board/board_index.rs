@@ -206,7 +206,10 @@ impl BoardIndex {
                 Step::Wait(mut flight) => {
                     // The leader's result, when it lands. A failed or cancelled leader leaves
                     // this asker to lead its own read, so its error is its own typed error.
-                    let landed = flight.wait_for(|f| !matches!(f, Flight::Pending)).await.map(|f| f.clone());
+                    let landed = flight
+                        .wait_for(|f| !matches!(f, Flight::Pending))
+                        .await
+                        .map(|f| f.clone());
                     if let Ok(Flight::Done(board)) = landed {
                         return Ok(board);
                     }
@@ -325,14 +328,23 @@ impl BoardIndex {
         let result = fetched.map(Arc::new);
         let me = self.me;
         self.state.send_modify(|state| {
-            if state.flights.get(&channel).is_some_and(|(flight_at, _)| *flight_at == at) {
+            if state
+                .flights
+                .get(&channel)
+                .is_some_and(|(flight_at, _)| *flight_at == at)
+            {
                 state.flights.remove(&channel);
             }
             if let Ok(board) = &result {
                 state.reads.insert(
                     channel,
                     RoomRead {
-                        mine: board.cards.iter().filter(|c| c.owner == Some(me)).cloned().collect(),
+                        mine: board
+                            .cards
+                            .iter()
+                            .filter(|c| c.owner == Some(me))
+                            .cloned()
+                            .collect(),
                         next_lease_crossing_ms: next_lease_crossing(board, now_ms),
                         board: Arc::clone(board),
                         at,
@@ -376,7 +388,11 @@ static INDEXES: LazyLock<Mutex<HashMap<PeerId, Arc<BoardIndex>>>> = LazyLock::ne
 /// The index of `peer`'s boards (created empty on first ask: every room first-sight).
 pub(crate) fn for_peer(peer: PeerId) -> Arc<BoardIndex> {
     let mut indexes = INDEXES.lock().unwrap_or_else(|e| e.into_inner()); // poisoned lock = read the last state, same policy as every lock in this crate
-    Arc::clone(indexes.entry(peer).or_insert_with(|| Arc::new(BoardIndex::new(peer))))
+    Arc::clone(
+        indexes
+            .entry(peer)
+            .or_insert_with(|| Arc::new(BoardIndex::new(peer))),
+    )
 }
 
 /// A work event for `room` crossed the core's ONE FEED (`airc::inbound_attach`, the seam every
@@ -409,7 +425,12 @@ pub fn wrote_card(airc: &Airc, card: WorkCardId) {
 
 /// The rooms `airc`'s scope subscribes to, in subscription order.
 async fn subscribed_rooms(airc: &Airc) -> Result<Vec<Room>, AircError> {
-    Ok(airc.subscription_set().await?.all().map(|sub| sub.as_room()).collect())
+    Ok(airc
+        .subscription_set()
+        .await?
+        .all()
+        .map(|sub| sub.as_room())
+        .collect())
 }
 
 /// Every card the boards she stands in show with owner = her, in ANY state, whole, with its
@@ -423,7 +444,10 @@ pub async fn scoped_board_owned_by(airc: &Airc) -> Result<Vec<(Room, WorkCard)>,
     let rooms = subscribed_rooms(airc).await?;
     let mut owned = index.owned(airc, &rooms, now_ms).await;
     let walked_rooms: Vec<uuid::Uuid> = rooms.iter().map(|room| room.channel.as_uuid()).collect();
-    let walked_cards: Vec<uuid::Uuid> = owned.iter().map(|(_, card)| card.card_id.as_uuid()).collect();
+    let walked_cards: Vec<uuid::Uuid> = owned
+        .iter()
+        .map(|(_, card)| card.card_id.as_uuid())
+        .collect();
     let followed = followed_beyond_rooms(
         &walked_rooms,
         &walked_cards,
@@ -444,14 +468,21 @@ pub async fn scoped_board_owned_by(airc: &Airc) -> Result<Vec<(Room, WorkCard)>,
 /// board carries each: renewal must never infer a room from her changing current room.
 pub async fn scoped_board_held_by(airc: &Airc) -> Result<Vec<(Room, WorkCard)>, AircError> {
     let now_ms = EpochMs::now().millis(); // pre-1970 reads 0: every lease then reads live, the conservative side
-    Ok(crate::cognition::card_holder::held_of_owned(scoped_board_owned_by(airc).await?, now_ms))
+    Ok(crate::cognition::card_holder::held_of_owned(
+        scoped_board_owned_by(airc).await?,
+        now_ms,
+    ))
 }
 
 /// The cards she holds, by the board alone. The one source for "her held work": the pull's
 /// WIP=1 guard, the renewal loop, anything that asks. Never the work roster: it is rebuilt
 /// after a boot and reads empty for its first seconds (2026-09-13 08:40:50Z, a second pull).
 pub async fn board_held_by(airc: &Airc) -> Result<Vec<WorkCard>, AircError> {
-    Ok(scoped_board_held_by(airc).await?.into_iter().map(|(_, card)| card).collect())
+    Ok(scoped_board_held_by(airc)
+        .await?
+        .into_iter()
+        .map(|(_, card)| card)
+        .collect())
 }
 
 /// ONE card as the boards she stands in carry it, with its room: the wake's "what became of my
@@ -464,7 +495,12 @@ pub async fn card(airc: &Airc, card_id: WorkCardId) -> Option<(Room, WorkCard)> 
         .await
         .into_iter()
         .find_map(|(room, board)| {
-            board.cards.iter().find(|c| c.card_id == card_id).cloned().map(|card| (room, card))
+            board
+                .cards
+                .iter()
+                .find(|c| c.card_id == card_id)
+                .cloned()
+                .map(|card| (room, card))
         })
 }
 
@@ -473,12 +509,20 @@ pub async fn card(airc: &Airc, card_id: WorkCardId) -> Option<(Room, WorkCard)> 
 pub async fn boards(airc: &Airc) -> Result<Vec<Arc<BoardSnapshot>>, AircError> {
     let rooms = subscribed_rooms(airc).await?;
     let now_ms = EpochMs::now().millis(); // pre-1970 reads 0: leases read as not yet crossed
-    Ok(for_peer(airc.peer_id()).boards(airc, &rooms, now_ms).await.into_iter().map(|(_, board)| board).collect())
+    Ok(for_peer(airc.peer_id())
+        .boards(airc, &rooms, now_ms)
+        .await
+        .into_iter()
+        .map(|(_, board)| board)
+        .collect())
 }
 
 /// The board of one subscribed room, through her index. `None` names the scope's current room.
 /// A room she is not subscribed to is `NotSubscribed`, never another room's board.
-pub async fn room_board(airc: &Airc, room: Option<uuid::Uuid>) -> Result<Arc<BoardSnapshot>, AircError> {
+pub async fn room_board(
+    airc: &Airc,
+    room: Option<uuid::Uuid>,
+) -> Result<Arc<BoardSnapshot>, AircError> {
     let room = match room {
         Some(id) => subscribed_rooms(airc)
             .await?

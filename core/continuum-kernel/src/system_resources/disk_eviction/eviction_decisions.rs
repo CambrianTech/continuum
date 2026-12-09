@@ -7,44 +7,44 @@
 
 /// Classes with an OWNER pool that really evicts them.
 pub(super) const OWNED: &[&str] = &[
-        "cargo-target",
-        // Same owner and the same rule as the shared target: derived build output,
-        // re-creatable by definition, evicted oldest-artifact-first under pressure.
-        "cargo-target-wt",
-        // Same owner, same loop, same reasoning — the airc build tree is derived
-        // artifacts like its two siblings, so it is OWNED rather than deferred.
-        "cargo-target-airc",
-        // Owner: CitizenWorkspacePool — dormant, non-resident WORKSPACES only, and
-        // only after complete verified preservation. Memory is never evicted.
-        "citizens",
-        // Owner: DevWorktreePool: clean, pushed, idle, unborrowed checkouts only (git's facts).
-        "worktrees",
-        // Owner: AircWorktreePool: airc's own drain removes checkouts of Merged/Closed cards only;
-        // a claimed or reviewed card stays however clean (81 GB sat in no pool on the IntelMac,
-        // 2026-11-24, while relief wanted 74 GB and freed 67 KB).
-        "airc-worktrees",
-        "genome-models",
-        "logs",
-        "probes",
-        // Owner: perception::eye_reaper. A profile whose browser is gone is dead
-        // weight the instant the browser dies, so eviction is not age-based — the
-        // reaper removes every profile no live process names, at boot and on the
-        // pressure edge.
-        "eye-profiles",
-        // Owner: the `tool-output-spill` FilesystemTierPool (pressure_broker_wiring), oldest
-        // first, through `spill::evict_unless_live`: a handle a live mind or her persisted
-        // checkpoint names is never deleted. Each persona's `archive/` (her acts after they left
-        // RAM, `working_memory/archive.rs`) is in this class too: under disk pressure its oldest
-        // segments go first, which is her history's retention; it also drains itself (compaction
-        // past her measured reopen horizon, and bodies no archived line names deleted).
-        "tool-output",
-        // Owner: `inference::slots::KvPageStorePool` (continuum-engine, registered in
-        // pressure_broker_wiring). Value order: pages of model dirs no live slot pool serves,
-        // then pages the serving pool's ledger does not confirm, then (under the store's own
-        // budget or a critical volume only: `ColdPages`) the coldest confirmed pages of minds no
-        // slot holds, each forgotten through `note_page_lost` before its file goes. Never a resident's page, never `saved-ledger.json`, never a served page
-        // while page IO is in flight. The save-side trim still bounds the one live dir.
-        "kv-pages",
+    "cargo-target",
+    // Same owner and the same rule as the shared target: derived build output,
+    // re-creatable by definition, evicted oldest-artifact-first under pressure.
+    "cargo-target-wt",
+    // Same owner, same loop, same reasoning — the airc build tree is derived
+    // artifacts like its two siblings, so it is OWNED rather than deferred.
+    "cargo-target-airc",
+    // Owner: CitizenWorkspacePool — dormant, non-resident WORKSPACES only, and
+    // only after complete verified preservation. Memory is never evicted.
+    "citizens",
+    // Owner: DevWorktreePool: clean, pushed, idle, unborrowed checkouts only (git's facts).
+    "worktrees",
+    // Owner: AircWorktreePool: airc's own drain removes checkouts of Merged/Closed cards only;
+    // a claimed or reviewed card stays however clean (81 GB sat in no pool on the IntelMac,
+    // 2026-11-24, while relief wanted 74 GB and freed 67 KB).
+    "airc-worktrees",
+    "genome-models",
+    "logs",
+    "probes",
+    // Owner: perception::eye_reaper. A profile whose browser is gone is dead
+    // weight the instant the browser dies, so eviction is not age-based — the
+    // reaper removes every profile no live process names, at boot and on the
+    // pressure edge.
+    "eye-profiles",
+    // Owner: the `tool-output-spill` FilesystemTierPool (pressure_broker_wiring), oldest
+    // first, through `spill::evict_unless_live`: a handle a live mind or her persisted
+    // checkpoint names is never deleted. Each persona's `archive/` (her acts after they left
+    // RAM, `working_memory/archive.rs`) is in this class too: under disk pressure its oldest
+    // segments go first, which is her history's retention; it also drains itself (compaction
+    // past her measured reopen horizon, and bodies no archived line names deleted).
+    "tool-output",
+    // Owner: `inference::slots::KvPageStorePool` (continuum-engine, registered in
+    // pressure_broker_wiring). Value order: pages of model dirs no live slot pool serves,
+    // then pages the serving pool's ledger does not confirm, then (under the store's own
+    // budget or a critical volume only: `ColdPages`) the coldest confirmed pages of minds no
+    // slot holds, each forgotten through `note_page_lost` before its file goes. Never a resident's page, never `saved-ledger.json`, never a served page
+    // while page IO is in flight. The save-side trim still bounds the one live dir.
+    "kv-pages",
 ];
 
 /// Classes whose eviction is deferred, each with the reason and the task that owns it.

@@ -162,13 +162,20 @@ impl SubmitOutcome {
     }
 
     pub fn batch_appended(current_count: u32) -> Self {
-        Self { outcome: Some("BatchAppended".into()), current_count: Some(current_count), ..Self::base(true) }
+        Self {
+            outcome: Some("BatchAppended".into()),
+            current_count: Some(current_count),
+            ..Self::base(true)
+        }
     }
 
     /// A fill held without a job of its own: appended, and the outcome names what the
     /// examples wait for.
     pub fn batch_held(current_count: u32, took: Took) -> Self {
-        Self { held_by: Some(took), ..Self::batch_appended(current_count) }
+        Self {
+            held_by: Some(took),
+            ..Self::batch_appended(current_count)
+        }
     }
 
     pub fn refused(kind: &str, error: String) -> Self {

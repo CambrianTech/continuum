@@ -24,21 +24,39 @@ pub struct OpenPullRequest {
 
 /// The open pull request whose head is `branch`, asked of GitHub once. `repo` (`owner/name`) names
 /// the repository when the caller knows it; otherwise `gh` reads it from `root`'s remote.
-pub async fn open_pull_request_for(root: &Path, repo: Option<&str>, branch: &str) -> Result<Option<OpenPullRequest>, GhRunError> {
-    let mut args: Vec<String> = ["pr", "list", "--state", "open", "--head", branch, "--json", "number,url,headRefName,baseRefName"]
-        .map(str::to_string)
-        .to_vec();
+pub async fn open_pull_request_for(
+    root: &Path,
+    repo: Option<&str>,
+    branch: &str,
+) -> Result<Option<OpenPullRequest>, GhRunError> {
+    let mut args: Vec<String> = [
+        "pr",
+        "list",
+        "--state",
+        "open",
+        "--head",
+        branch,
+        "--json",
+        "number,url,headRefName,baseRefName",
+    ]
+    .map(str::to_string)
+    .to_vec();
     if let Some(repo) = repo {
         args.extend(["--repo".to_string(), repo.to_string()]);
     }
     let listed = run_gh_owned(root, &args, None).await?;
-    first_listed(&listed).map_err(|why| GhRunError::Incomplete { args: args.join(" "), code: Some(0), note: why })
+    first_listed(&listed).map_err(|why| GhRunError::Incomplete {
+        args: args.join(" "),
+        code: Some(0),
+        note: why,
+    })
 }
 
 /// `gh pr list --json`'s answer: the first open PR, or none. A list that is not that JSON is said,
 /// never read as "no PR".
 fn first_listed(listed: &str) -> Result<Option<OpenPullRequest>, String> {
-    let open: Vec<OpenPullRequest> = serde_json::from_str(listed.trim()).map_err(|e| format!("gh pr list did not answer a PR list: {e}"))?;
+    let open: Vec<OpenPullRequest> = serde_json::from_str(listed.trim())
+        .map_err(|e| format!("gh pr list did not answer a PR list: {e}"))?;
     Ok(open.into_iter().next())
 }
 
@@ -58,9 +76,23 @@ pub struct NewPullRequest<'a> {
 }
 
 /// Open `pr` (`gh pr create`) from `root`. Returns the PR's URL.
-pub async fn create_pull_request(root: &Path, pr: NewPullRequest<'_>) -> Result<String, GhRunError> {
-    let mut args = vec!["pr".to_string(), "create".to_string(), "--title".to_string(), pr.title.to_string(), "--body".to_string(), pr.body.to_string()];
-    for (flag, value) in [("--base", pr.base), ("--head", pr.head), ("--repo", pr.repo)] {
+pub async fn create_pull_request(
+    root: &Path,
+    pr: NewPullRequest<'_>,
+) -> Result<String, GhRunError> {
+    let mut args = vec![
+        "pr".to_string(),
+        "create".to_string(),
+        "--title".to_string(),
+        pr.title.to_string(),
+        "--body".to_string(),
+        pr.body.to_string(),
+    ];
+    for (flag, value) in [
+        ("--base", pr.base),
+        ("--head", pr.head),
+        ("--repo", pr.repo),
+    ] {
         if let Some(value) = value {
             args.extend([flag.to_string(), value.to_string()]);
         }
@@ -95,7 +127,14 @@ impl PullRequestHost for GhHost<'_> {
     }
 
     async fn create(&self, pr: NewPullRequest<'_>) -> Result<String, GhRunError> {
-        create_pull_request(self.root, NewPullRequest { repo: Some(self.repo), ..pr }).await
+        create_pull_request(
+            self.root,
+            NewPullRequest {
+                repo: Some(self.repo),
+                ..pr
+            },
+        )
+        .await
     }
 }
 
@@ -120,20 +159,31 @@ impl InMemoryPullRequestHost {
 #[async_trait::async_trait]
 impl PullRequestHost for InMemoryPullRequestHost {
     async fn open_for(&self, branch: &str) -> Result<Option<OpenPullRequest>, GhRunError> {
-        let open = self.open.lock().map_err(|e| GhRunError::Spawn(e.to_string()))?;
+        let open = self
+            .open
+            .lock()
+            .map_err(|e| GhRunError::Spawn(e.to_string()))?;
         Ok(open.iter().find(|pr| pr.head == branch).cloned())
     }
 
     async fn create(&self, pr: NewPullRequest<'_>) -> Result<String, GhRunError> {
-        let number = 101 + self.opened.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let number = 101
+            + self
+                .opened
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let url = format!("https://github.com/in-memory/pull/{number}");
-        let head = pr.head.ok_or_else(|| GhRunError::Spawn("the in-memory host opens a PR only for a named head".into()))?;
-        self.open.lock().map_err(|e| GhRunError::Spawn(e.to_string()))?.push(OpenPullRequest {
-            number,
-            url: url.clone(),
-            head: head.to_string(),
-            base: pr.base.unwrap_or("main").to_string(), // the in-memory repository's default branch, as gh uses the real one's
-        });
+        let head = pr.head.ok_or_else(|| {
+            GhRunError::Spawn("the in-memory host opens a PR only for a named head".into())
+        })?;
+        self.open
+            .lock()
+            .map_err(|e| GhRunError::Spawn(e.to_string()))?
+            .push(OpenPullRequest {
+                number,
+                url: url.clone(),
+                head: head.to_string(),
+                base: pr.base.unwrap_or("main").to_string(), // the in-memory repository's default branch, as gh uses the real one's
+            });
         Ok(url)
     }
 }
@@ -158,7 +208,10 @@ mod tests {
             }))
         );
         assert_eq!(first_listed("[]\n"), Ok(None));
-        assert!(first_listed("").is_err(), "an empty answer is not an empty list");
+        assert!(
+            first_listed("").is_err(),
+            "an empty answer is not an empty list"
+        );
         assert!(first_listed("5718 https://x").is_err());
     }
 }

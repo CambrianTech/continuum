@@ -51,12 +51,37 @@ mod tests {
     // its real owner still runs.
     #[test]
     fn only_a_verified_dead_owner_releases_a_close() {
-        let close = HandoffClose { token: Uuid::from_u128(1), owner: ProcessIncarnation { pid: 4242, started_s: 1_793_160_000 } };
+        let close = HandoffClose {
+            token: Uuid::from_u128(1),
+            owner: ProcessIncarnation {
+                pid: 4242,
+                started_s: 1_793_160_000,
+            },
+        };
         assert_eq!(verdict(None, |_| ProcessProbe::Absent), CloseVerdict::Open);
-        assert_eq!(verdict(Some(&close), |_| ProcessProbe::Present(1_793_160_000)), CloseVerdict::Closed, "its owner runs");
-        assert_eq!(verdict(Some(&close), |_| ProcessProbe::Absent), CloseVerdict::OwnerGone, "its owner exited");
-        assert_eq!(verdict(Some(&close), |_| ProcessProbe::Present(1_793_169_999)), CloseVerdict::OwnerGone, "the pid now names a later process");
-        assert_eq!(verdict(Some(&close), |_| ProcessProbe::Unreadable), CloseVerdict::Closed, "an unreadable table is not a death");
-        assert_eq!(verdict(Some(&close), |_| ProcessProbe::Present(0)), CloseVerdict::Closed);
+        assert_eq!(
+            verdict(Some(&close), |_| ProcessProbe::Present(1_793_160_000)),
+            CloseVerdict::Closed,
+            "its owner runs"
+        );
+        assert_eq!(
+            verdict(Some(&close), |_| ProcessProbe::Absent),
+            CloseVerdict::OwnerGone,
+            "its owner exited"
+        );
+        assert_eq!(
+            verdict(Some(&close), |_| ProcessProbe::Present(1_793_169_999)),
+            CloseVerdict::OwnerGone,
+            "the pid now names a later process"
+        );
+        assert_eq!(
+            verdict(Some(&close), |_| ProcessProbe::Unreadable),
+            CloseVerdict::Closed,
+            "an unreadable table is not a death"
+        );
+        assert_eq!(
+            verdict(Some(&close), |_| ProcessProbe::Present(0)),
+            CloseVerdict::Closed
+        );
     }
 }

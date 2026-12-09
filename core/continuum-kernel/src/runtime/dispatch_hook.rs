@@ -31,7 +31,10 @@ pub trait DispatchHook: Send + Sync + 'static {
     fn name(&self) -> &'static str;
 
     /// Before the gate: `Ok(None)` when this call is not its concern, `Err` to refuse it.
-    fn enter(&self, caller: Option<&CallerIdentity>) -> Result<Option<Arc<dyn DispatchScope>>, String>;
+    fn enter(
+        &self,
+        caller: Option<&CallerIdentity>,
+    ) -> Result<Option<Arc<dyn DispatchScope>>, String>;
 }
 
 /// What a hook holds for one command it entered.
@@ -57,7 +60,8 @@ pub trait DispatchScope: Send + Sync {
 }
 
 // parking_lot: no poisoning, so no recovery path to justify; the list only grows by whole entries.
-static HOOKS: parking_lot::RwLock<Vec<(std::any::TypeId, Arc<dyn DispatchHook>)>> = parking_lot::RwLock::new(Vec::new());
+static HOOKS: parking_lot::RwLock<Vec<(std::any::TypeId, Arc<dyn DispatchHook>)>> =
+    parking_lot::RwLock::new(Vec::new());
 
 /// Install `hook` for every dispatch in this process. A hook is identified by its type: a
 /// second install of the same type keeps the first (boot may run more than once in tests, and
@@ -71,8 +75,14 @@ pub fn install<H: DispatchHook>(hook: Arc<H>) {
 }
 
 /// Enter every installed hook for one dispatch, in install order. The first refusal ends it.
-pub(crate) fn enter_all(caller: Option<&CallerIdentity>) -> Result<Vec<Arc<dyn DispatchScope>>, String> {
-    let hooks: Vec<Arc<dyn DispatchHook>> = HOOKS.read().iter().map(|(_, hook)| Arc::clone(hook)).collect();
+pub(crate) fn enter_all(
+    caller: Option<&CallerIdentity>,
+) -> Result<Vec<Arc<dyn DispatchScope>>, String> {
+    let hooks: Vec<Arc<dyn DispatchHook>> = HOOKS
+        .read()
+        .iter()
+        .map(|(_, hook)| Arc::clone(hook))
+        .collect();
     let mut scopes = Vec::new();
     for hook in hooks {
         if let Some(scope) = hook.enter(caller)? {
@@ -101,15 +111,25 @@ mod tests {
     #[test]
     fn a_hands_bound_call_with_no_admission_installed_is_refused() {
         let peer = crate::identity::PeerId::from_uuid(uuid::Uuid::from_u128(7));
-        let bound = CallerIdentity::airc(peer).in_hands(crate::identity::hands_context::HandsContext::fresh());
+        let bound = CallerIdentity::airc(peer)
+            .in_hands(crate::identity::hands_context::HandsContext::fresh());
         let refused = enter_all(Some(&bound)).err().unwrap_or_default();
         assert!(refused.contains("no admission installed"), "{refused}");
-        assert!(enter_all(Some(&CallerIdentity::airc(peer))).is_ok(), "a call with no hands is not this gate's concern");
+        assert!(
+            enter_all(Some(&CallerIdentity::airc(peer))).is_ok(),
+            "a call with no hands is not this gate's concern"
+        );
         assert!(enter_all(None).is_ok());
     }
 }
 
 /// Run `work` inside every scope, the first installed outermost.
-pub(crate) fn wrap_all<'a>(scopes: &[Arc<dyn DispatchScope>], work: DispatchFuture<'a>) -> DispatchFuture<'a> {
-    scopes.iter().rev().fold(work, |inner, scope| Arc::clone(scope).wrap(inner))
+pub(crate) fn wrap_all<'a>(
+    scopes: &[Arc<dyn DispatchScope>],
+    work: DispatchFuture<'a>,
+) -> DispatchFuture<'a> {
+    scopes
+        .iter()
+        .rev()
+        .fold(work, |inner, scope| Arc::clone(scope).wrap(inner))
 }

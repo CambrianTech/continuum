@@ -34,33 +34,33 @@ pub mod crate_policy;
 pub mod crate_wiring;
 pub mod dev_only_deps;
 pub mod error_text_match;
+pub mod file_size;
 pub mod fixed_rooms;
 pub mod grab_bag;
-pub mod file_size;
 pub mod identity_discipline;
 pub mod layer_discipline;
 pub mod lexer;
 pub mod module_cycles;
 pub mod os_branches;
+pub mod outside_sage;
 pub mod planner_floor;
 pub mod production_reachability;
 pub mod ratchet;
-pub mod tenant_neutrality;
-pub mod time_bounds;
-pub mod test_mod_singularity;
-pub mod tls_stack;
-pub mod ts_bindings;
-pub mod sql_outside_the_orm;
-pub mod row_decode;
-pub mod outside_sage;
-pub mod subprocess_spawn;
-pub mod swallowed_errors;
-pub mod unwrap_justification;
-pub mod vendor_pin;
 pub mod required_inputs;
 pub mod resident_bounds;
+pub mod row_decode;
 pub mod shapes;
+pub mod sql_outside_the_orm;
 pub mod store_reads;
+pub mod subprocess_spawn;
+pub mod swallowed_errors;
+pub mod tenant_neutrality;
+pub mod test_mod_singularity;
+pub mod time_bounds;
+pub mod tls_stack;
+pub mod ts_bindings;
+pub mod unwrap_justification;
+pub mod vendor_pin;
 pub mod wall_clock;
 
 use std::path::{Path, PathBuf};
@@ -95,7 +95,12 @@ impl SourceFile {
     /// An in-memory file for a rule's own tests.
     #[cfg(test)]
     pub fn fixture(rel: &str, production: &str, raw: &str) -> Self {
-        Self { rel: rel.to_owned(), production: production.to_owned(), raw: raw.to_owned(), repo: format!("fixture/{rel}") }
+        Self {
+            rel: rel.to_owned(),
+            production: production.to_owned(),
+            raw: raw.to_owned(),
+            repo: format!("fixture/{rel}"),
+        }
     }
 
     /// The module a file's code belongs to, as the path that names it: `x` for `x.rs`,
@@ -167,15 +172,23 @@ pub trait SourceRule {
 /// violations of `rule`, located by repository path. A function's SIGNATURE is a definition,
 /// not a use, so it is never a site; its body is code like any other, including a body on
 /// the signature's own line (`fn cap(&self) -> usize { self.grant.take(8) }`, Codex on #5609).
-pub fn sites(file: &SourceFile, rule: &'static str, hit: impl Fn(&str) -> Option<String>) -> Vec<Violation> {
+pub fn sites(
+    file: &SourceFile,
+    rule: &'static str,
+    hit: impl Fn(&str) -> Option<String>,
+) -> Vec<Violation> {
     file.production_lines()
         .filter_map(|(line, text)| {
             let code = without_signature(split_code_and_comment(text).0);
-            hit(code).map(|what| Violation { rule, file: file.repo.clone(), line, source: format!("{what}: {}", text.trim()) })
+            hit(code).map(|what| Violation {
+                rule,
+                file: file.repo.clone(),
+                line,
+                source: format!("{what}: {}", text.trim()),
+            })
         })
         .collect()
 }
-
 
 /// `src/` of this crate, resolved from the manifest so the scan is independent of
 /// the process's working directory (a test's cwd is not the crate root under every
@@ -209,8 +222,15 @@ fn audited_crate_root() -> PathBuf {
 
 /// The root of the checkout under audit (head, or the base tree a ratchet measures).
 pub(crate) fn scanned_checkout() -> PathBuf {
-    let Some(checkout) = audited_crate_root().ancestors().nth(2).map(Path::to_path_buf) else {
-        panic!("{} has no checkout above core/: repository paths cannot be named", audited_crate_root().display());
+    let Some(checkout) = audited_crate_root()
+        .ancestors()
+        .nth(2)
+        .map(Path::to_path_buf)
+    else {
+        panic!(
+            "{} has no checkout above core/: repository paths cannot be named",
+            audited_crate_root().display()
+        );
     };
     checkout
 }
@@ -225,7 +245,10 @@ pub(crate) const AUDITED_CRATE: &str = "continuum-core";
 /// per-path rule stays unambiguous. Derived from the workspace ([`crate_policy`]).
 pub fn split_crates() -> Result<Vec<String>, crate_policy::PolicyError> {
     let (members, policy) = crate_policy::workspace()?;
-    Ok(crate_policy::split(members, policy).iter().map(|m| m.dir.clone()).collect())
+    Ok(crate_policy::split(members, policy)
+        .iter()
+        .map(|m| m.dir.clone())
+        .collect())
 }
 
 /// Crates cut out of `continuum-core` that keep core's module names: `continuum-kernel`'s
@@ -237,7 +260,10 @@ pub fn split_crates() -> Result<Vec<String>, crate_policy::PolicyError> {
 /// line. continuum-core's tree-walking guards (`test_env::source_tree`) read it too.
 pub fn module_crates() -> Result<Vec<String>, crate_policy::PolicyError> {
     let (members, policy) = crate_policy::workspace()?;
-    Ok(crate_policy::modules(members, policy).iter().map(|m| m.dir.clone()).collect())
+    Ok(crate_policy::modules(members, policy)
+        .iter()
+        .map(|m| m.dir.clone())
+        .collect())
 }
 
 /// Every file the per-file and crate-wide rules audit: `continuum-core/src` with paths
@@ -248,15 +274,29 @@ pub fn audited_files() -> Result<Vec<SourceFile>, crate_policy::PolicyError> {
     let mut files = collect_files(&checkout, &format!("core/{AUDITED_CRATE}/src"));
     for name in &split_crates()? {
         let dir = format!("core/{name}/src");
-        assert!(checkout.join(&dir).is_dir(), "split crate {name} has no src at {dir}: the gates would audit nothing");
-        files.extend(collect_files(&checkout, &dir).into_iter().map(|f| SourceFile { rel: format!("{name}/{}", f.rel), ..f }));
+        assert!(
+            checkout.join(&dir).is_dir(),
+            "split crate {name} has no src at {dir}: the gates would audit nothing"
+        );
+        files.extend(
+            collect_files(&checkout, &dir)
+                .into_iter()
+                .map(|f| SourceFile {
+                    rel: format!("{name}/{}", f.rel),
+                    ..f
+                }),
+        );
     }
     for name in &module_crates()? {
         // A tree from before the cut has no such crate: its modules are still in
         // continuum-core/src and were collected above, so nothing goes unaudited.
         let dir = format!("core/{name}/src");
         if checkout.join(&dir).is_dir() {
-            files.extend(collect_files(&checkout, &dir).into_iter().filter(|f| f.rel != "lib.rs"));
+            files.extend(
+                collect_files(&checkout, &dir)
+                    .into_iter()
+                    .filter(|f| f.rel != "lib.rs"),
+            );
         }
     }
     Ok(files)
@@ -265,7 +305,12 @@ pub fn audited_files() -> Result<Vec<SourceFile>, crate_policy::PolicyError> {
 /// What a scan reports when the crates to audit cannot be derived: one violation naming the
 /// manifest, so the ratchet fails loudly and nothing is silently skipped.
 fn unreadable_policy(error: &crate_policy::PolicyError) -> Vec<Violation> {
-    vec![Violation { rule: "crate_policy", file: error.manifest.display().to_string(), line: 0, source: error.reason.clone() }]
+    vec![Violation {
+        rule: "crate_policy",
+        file: error.manifest.display().to_string(),
+        line: 0,
+        source: error.reason.clone(),
+    }]
 }
 
 /// The repository root, found by ANCHOR rather than by counting directories up.
@@ -342,7 +387,6 @@ pub fn workspace_src_roots() -> Vec<PathBuf> {
     roots
 }
 
-
 /// Read every `.rs` file under `dir` (a directory relative to `checkout`, `core/<crate>/src`),
 /// pre-split into production and test halves; each file's repository path is `dir/<rel>`.
 ///
@@ -369,12 +413,21 @@ pub fn collect_files(checkout: &Path, dir: &str) -> Vec<SourceFile> {
                 continue;
             };
             let Ok(under_root) = path.strip_prefix(&root) else {
-                panic!("{} was found walking {} but is not under it", path.display(), root.display());
+                panic!(
+                    "{} was found walking {} but is not under it",
+                    path.display(),
+                    root.display()
+                );
             };
             let rel = under_root.to_string_lossy().replace('\\', "/");
             let production = production_half(&src);
             let repo = format!("{dir}/{rel}");
-            out.push(SourceFile { rel, production, raw: src, repo });
+            out.push(SourceFile {
+                rel,
+                production,
+                raw: src,
+                repo,
+            });
         }
     }
     out

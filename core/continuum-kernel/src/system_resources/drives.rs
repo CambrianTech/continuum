@@ -123,7 +123,8 @@ fn assign_cold_role(
         .enumerate()
         .filter(|(index, drive)| {
             eligible(*index)
-                && continuum_host::system_volume::mount_comparison_path(&drive.mount) != system_mount
+                && continuum_host::system_volume::mount_comparison_path(&drive.mount)
+                    != system_mount
                 && drive.available_bytes >= MIN_COLD_TIER_BYTES
         })
         .max_by_key(|(_, drive)| drive.available_bytes)
@@ -148,10 +149,13 @@ pub fn drive_holding<'a>(drives: &'a [DriveInfo], path: &Path) -> Option<&'a Dri
     let path = continuum_host::system_volume::mount_comparison_path(path);
     drives
         .iter()
-        .filter(|d| path.starts_with(continuum_host::system_volume::mount_comparison_path(&d.mount)))
+        .filter(|d| {
+            path.starts_with(continuum_host::system_volume::mount_comparison_path(
+                &d.mount,
+            ))
+        })
         .max_by_key(|d| d.mount.as_os_str().len())
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -169,7 +173,8 @@ mod tests {
             mount: PathBuf::from(mount),
             total_bytes: 10 * MIN_COLD_TIER_BYTES,
             available_bytes,
-            role: DriveRole::System, kind: DriveKind::Unknown,
+            role: DriveRole::System,
+            kind: DriveKind::Unknown,
         };
         let mut drives = [
             drive(system, 8 * MIN_COLD_TIER_BYTES),
@@ -218,7 +223,8 @@ mod tests {
             mount: PathBuf::from(mount),
             total_bytes: total,
             available_bytes: total / 2,
-            role: DriveRole::System, kind: DriveKind::Unknown,
+            role: DriveRole::System,
+            kind: DriveKind::Unknown,
         };
         // Each platform in ITS OWN spelling — `Path` components are platform-defined,
         // so `C:\Users\x` is ONE component on Unix and this case can only mean
@@ -228,20 +234,40 @@ mod tests {
         {
             let win = [drive("C:\\", 2_000), drive("D:\\", 16_000)];
             let home = Path::new("C:\\Users\\someone\\.continuum");
-            assert_eq!(drive_holding(&win, home).map(|d| d.total_bytes), Some(2_000));
-            assert_eq!(drive_holding(&win, Path::new(r"\\?\c:\Users\someone\cache")).map(|d| d.total_bytes), Some(2_000), "canonical roots retain their owning volume");
+            assert_eq!(
+                drive_holding(&win, home).map(|d| d.total_bytes),
+                Some(2_000)
+            );
+            assert_eq!(
+                drive_holding(&win, Path::new(r"\\?\c:\Users\someone\cache"))
+                    .map(|d| d.total_bytes),
+                Some(2_000),
+                "canonical roots retain their owning volume"
+            );
             // The paging owner supplies a real canonical directory while the
             // monitor's mount sample uses ordinary Windows spelling.
             let page_dir = tempfile::tempdir().unwrap();
             let physical = page_dir.path().canonicalize().unwrap();
             let ordinary = continuum_host::system_volume::mount_comparison_path(&physical);
             let mount: PathBuf = ordinary.components().take(2).collect();
-            let observed = [DriveInfo { mount, total_bytes: 8_000,
-                available_bytes: 4_000, role: DriveRole::System, kind: DriveKind::Unknown }];
-            assert_eq!(drive_holding(&observed, &physical).map(|d| d.total_bytes), Some(8_000),
-                "actual canonical page directory resolves through the monitor's volume selector");
+            let observed = [DriveInfo {
+                mount,
+                total_bytes: 8_000,
+                available_bytes: 4_000,
+                role: DriveRole::System,
+                kind: DriveKind::Unknown,
+            }];
+            assert_eq!(
+                drive_holding(&observed, &physical).map(|d| d.total_bytes),
+                Some(8_000),
+                "actual canonical page directory resolves through the monitor's volume selector"
+            );
             let unc = [drive(r"\\server\share\", 9_000)];
-            assert_eq!(drive_holding(&unc, Path::new(r"\\?\UNC\server\share\pages")).map(|d| d.total_bytes), Some(9_000));
+            assert_eq!(
+                drive_holding(&unc, Path::new(r"\\?\UNC\server\share\pages"))
+                    .map(|d| d.total_bytes),
+                Some(9_000)
+            );
             assert!(drive_holding(&unc, Path::new(r"\\?\UNC\server\share-other\pages")).is_none());
             assert!(
                 drive_holding(&win, Path::new("Z:\\nowhere")).is_none(),

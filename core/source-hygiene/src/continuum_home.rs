@@ -77,8 +77,12 @@ mod tests {
     #[test]
     fn hand_built_continuum_homes_only_fall() {
         let sites = scan(&[&ContinuumHomeResolvedOnce]);
-        crate::ratchet::hold_sites("hand_built_homes", &sites, crate::ratchet::Touched::EndsClean, || {
-            format!(
+        crate::ratchet::hold_sites(
+            "hand_built_homes",
+            &sites,
+            crate::ratchet::Touched::EndsClean,
+            || {
+                format!(
                 "hand-built continuum homes rose. Resolve through crate::paths::continuum_home() instead:\n{}",
                 sites
                     .iter()
@@ -86,7 +90,8 @@ mod tests {
                     .collect::<Vec<_>>()
                     .join("\n")
             )
-        });
+            },
+        );
     }
 
     // what this catches: the predicate drifting. It must flag a join split across a call
@@ -119,9 +124,20 @@ mod tests {
         );
         for owner in ["paths/mod.rs", "continuum-base/home.rs"] {
             let owner = SourceFile::for_test(owner, "fn h() { home.join(\".continuum\") }\n");
-            assert!(ContinuumHomeResolvedOnce.check(&owner).is_empty(), "the owner builds it: {}", owner.rel);
+            assert!(
+                ContinuumHomeResolvedOnce.check(&owner).is_empty(),
+                "the owner builds it: {}",
+                owner.rel
+            );
         }
-        let floor_reader = SourceFile::for_test("continuum-base/config_env.rs", "fn h() { home.join(\".continuum\") }\n");
-        assert_eq!(ContinuumHomeResolvedOnce.check(&floor_reader).len(), 1, "a floor reader is not the owner");
+        let floor_reader = SourceFile::for_test(
+            "continuum-base/config_env.rs",
+            "fn h() { home.join(\".continuum\") }\n",
+        );
+        assert_eq!(
+            ContinuumHomeResolvedOnce.check(&floor_reader).len(),
+            1,
+            "a floor reader is not the owner"
+        );
     }
 }

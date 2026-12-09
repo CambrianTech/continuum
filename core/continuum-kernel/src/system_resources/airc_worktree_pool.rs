@@ -40,7 +40,13 @@ impl AircWorktreePool {
 
 /// The checkouts under `root`.
 fn checkouts(root: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(root).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect()
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect()
 }
 
 /// The airc home of every main checkout `worktrees` were cut from: `<checkout>/.airc`, the scope
@@ -49,7 +55,10 @@ fn scopes(worktrees: &[PathBuf]) -> BTreeSet<PathBuf> {
     worktrees
         .iter()
         .filter_map(|worktree| {
-            let common = PathBuf::from(git(worktree, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
+            let common = PathBuf::from(git(
+                worktree,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )?);
             Some(common.parent()?.join(".airc"))
         })
         .filter(|home| home.is_dir())
@@ -59,7 +68,11 @@ fn scopes(worktrees: &[PathBuf]) -> BTreeSet<PathBuf> {
 /// This pool's receipt: the bytes of the checkouts measured before the drain that are gone after it.
 /// Never the volume's gain, which another pool's removals move too (Codex on 186ee967).
 fn removed(sized: &[(PathBuf, u64)]) -> u64 {
-    sized.iter().filter(|(checkout, _)| !checkout.exists()).map(|(_, bytes)| bytes).sum()
+    sized
+        .iter()
+        .filter(|(checkout, _)| !checkout.exists())
+        .map(|(_, bytes)| bytes)
+        .sum()
 }
 
 impl ResourcePool for AircWorktreePool {
@@ -88,14 +101,23 @@ impl ResourcePool for AircWorktreePool {
         if homes.is_empty() {
             return 0;
         }
-        let sized: Vec<(PathBuf, u64)> = checkouts.into_iter().map(|checkout| {
-            let bytes = dir_size_bytes(&checkout);
-            (checkout, bytes)
-        }).collect();
+        let sized: Vec<(PathBuf, u64)> = checkouts
+            .into_iter()
+            .map(|checkout| {
+                let bytes = dir_size_bytes(&checkout);
+                (checkout, bytes)
+            })
+            .collect();
         let mut drained = false;
         for home in homes {
-            let Some(home_arg) = home.to_str() else { continue }; // a non-UTF-8 home is never handed to airc
-            let outcome = match capture("airc", &["work", "cleanup", "--force", "--home", home_arg], DRAIN_BOUND) {
+            let Some(home_arg) = home.to_str() else {
+                continue;
+            }; // a non-UTF-8 home is never handed to airc
+            let outcome = match capture(
+                "airc",
+                &["work", "cleanup", "--force", "--home", home_arg],
+                DRAIN_BOUND,
+            ) {
                 Captured::Exited { code: Some(0), .. } => "ok",
                 Captured::Exited { .. } => "failed",
                 Captured::TimedOut => "timed_out",
@@ -124,7 +146,14 @@ mod tests {
     use super::*;
 
     fn run(dir: &Path, args: &[&str]) {
-        let ok = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().expect("git runs").status.success(); // expect: the test needs git
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("git runs")
+            .status
+            .success(); // expect: the test needs git
         assert!(ok, "git {args:?}");
     }
 
@@ -140,13 +169,36 @@ mod tests {
             let main = tmp.path().join(project);
             std::fs::create_dir_all(&main).expect("dir");
             run(&main, &["init", "-q"]);
-            run(&main, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]);
+            run(
+                &main,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "one",
+                ],
+            );
             if scoped {
                 std::fs::create_dir_all(main.join(".airc")).expect("scope");
             }
             for card in ["a", "b"] {
                 let at = root.join(format!("{project}-{card}"));
-                run(&main, &["worktree", "add", "-q", "--detach", at.to_str().expect("utf-8"), "HEAD"]);
+                run(
+                    &main,
+                    &[
+                        "worktree",
+                        "add",
+                        "-q",
+                        "--detach",
+                        at.to_str().expect("utf-8"),
+                        "HEAD",
+                    ],
+                );
             }
             main.join(".airc")
         };
@@ -156,8 +208,15 @@ mod tests {
         std::fs::create_dir_all(root.join("not-a-worktree")).expect("dir");
         // git names a path its own way (on Windows `C:/...`, never the `\\?\` form canonicalize
         // gives), so both sides are compared as the filesystem resolves them (Codex on #6253).
-        let found: BTreeSet<PathBuf> = scopes(&checkouts(&root)).iter().map(|home| home.canonicalize().expect("scope")).collect();
-        assert_eq!(found, BTreeSet::from([continuum, airc]), "one scope per project, each once");
+        let found: BTreeSet<PathBuf> = scopes(&checkouts(&root))
+            .iter()
+            .map(|home| home.canonicalize().expect("scope"))
+            .collect();
+        assert_eq!(
+            found,
+            BTreeSet::from([continuum, airc]),
+            "one scope per project, each once"
+        );
     }
 
     // what this catches (Codex on 186ee967): the pool credited itself with the volume's whole gain,
@@ -179,7 +238,11 @@ mod tests {
 
         std::fs::remove_dir_all(&sized[0].0).expect("airc removes the finished checkout");
         std::fs::remove_file(&elsewhere).expect("another pool frees room on the same volume");
-        assert_eq!(removed(&sized), sized[0].1, "only the finished checkout's bytes");
+        assert_eq!(
+            removed(&sized),
+            sized[0].1,
+            "only the finished checkout's bytes"
+        );
         assert!(sized[0].1 >= 3000);
     }
 }

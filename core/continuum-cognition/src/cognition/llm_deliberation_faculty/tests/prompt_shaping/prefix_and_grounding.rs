@@ -71,7 +71,6 @@ fn directedness_flip_keeps_the_grounding_inside_the_reusable_prefix() {
     );
 }
 
-
 // what this catches: a room's grounding back in the system message. One mind acts in two
 // rooms; on the M5 (2026-10-23) her KV pages were keyed per room because the system message
 // closed with the room's assembled context, so a room switch rewrote the start of her
@@ -88,53 +87,133 @@ fn two_rooms_share_her_head_and_each_room_grounds_her_when_she_acts_there() -> R
         // Ample window: no turnover, no history dropped; this isolates placement.
         .with_context_window(16_384);
     let turns = vec![
-        BurstTurn::attributed(false, "Operator", "we shipped the fix yesterday", Some(1_700_000_000_000)),
+        BurstTurn::attributed(
+            false,
+            "Operator",
+            "we shipped the fix yesterday",
+            Some(1_700_000_000_000),
+        ),
         BurstTurn::attributed(true, "Ivar", "I saw it land.", Some(1_700_000_060_000)),
-        BurstTurn::attributed(false, "Operator", "what's next on the board?", Some(1_700_000_120_000)),
+        BurstTurn::attributed(
+            false,
+            "Operator",
+            "what's next on the board?",
+            Some(1_700_000_120_000),
+        ),
     ];
-    let act_in = |room_uuid: Uuid, turns: Vec<BurstTurn>, doctrine: &str, roster: &str| -> Result<DeliberationPromptView, String> {
-        let room = crate::identity::ActivityRoom::from_uuid(room_uuid).map_err(|_| "a non-nil room".to_string())?;
+    let act_in = |room_uuid: Uuid,
+                  turns: Vec<BurstTurn>,
+                  doctrine: &str,
+                  roster: &str|
+     -> Result<DeliberationPromptView, String> {
+        let room = crate::identity::ActivityRoom::from_uuid(room_uuid)
+            .map_err(|_| "a non-nil room".to_string())?;
         let mut ws = Workspace::new(Burst::from_turns(room, turns));
         ws.now_ms = Some(1_700_000_180_000);
         // Marked exactly as `RagSourceFaculty::contribute` marks a standing source's bid.
         ws.broadcast.push(
-            Contribution::context(FacultyId::Custom("room-doctrine".to_string()), doctrine, 0.9, "framing")
-                .with_parts(vec![doctrine.to_string()])
-                .standing_grounding()
-                .session_stable()
-                .trailing(),
+            Contribution::context(
+                FacultyId::Custom("room-doctrine".to_string()),
+                doctrine,
+                0.9,
+                "framing",
+            )
+            .with_parts(vec![doctrine.to_string()])
+            .standing_grounding()
+            .session_stable()
+            .trailing(),
         );
         // A context no producer marked as a view block: it must still stay out of the head.
         ws.broadcast.push(
-            Contribution::context(FacultyId::Custom("room-roster".to_string()), roster, 0.9, "framing")
-                .session_stable(),
+            Contribution::context(
+                FacultyId::Custom("room-roster".to_string()),
+                roster,
+                0.9,
+                "framing",
+            )
+            .session_stable(),
         );
         Ok(faculty.prompt_view(&ws))
     };
-    let a = act_in(Uuid::new_v4(), turns.clone(), "DOCTRINE-A: review before merge", "ROSTER-A: alice")?;
+    let a = act_in(
+        Uuid::new_v4(),
+        turns.clone(),
+        "DOCTRINE-A: review before merge",
+        "ROSTER-A: alice",
+    )?;
     let mut later = turns;
-    later.push(BurstTurn::attributed(false, "Operator", "and in this room?", Some(1_700_000_240_000)));
-    let b = act_in(Uuid::new_v4(), later, "DOCTRINE-B: ship the demo", "ROSTER-B: bob")?;
+    later.push(BurstTurn::attributed(
+        false,
+        "Operator",
+        "and in this room?",
+        Some(1_700_000_240_000),
+    ));
+    let b = act_in(
+        Uuid::new_v4(),
+        later,
+        "DOCTRINE-B: ship the demo",
+        "ROSTER-B: bob",
+    )?;
 
     // Her head is hers: identical across the two rooms, and no room's bytes in it.
-    assert_eq!(a.system, b.system, "the system message is a function of the persona alone");
-    for needle in ["DOCTRINE-A", "DOCTRINE-B", "ROSTER-A", "ROSTER-B", "[What you are working with"] {
-        assert!(!a.system.contains(needle), "`{needle}` in the system message:\n{}", a.system);
+    assert_eq!(
+        a.system, b.system,
+        "the system message is a function of the persona alone"
+    );
+    for needle in [
+        "DOCTRINE-A",
+        "DOCTRINE-B",
+        "ROSTER-A",
+        "ROSTER-B",
+        "[What you are working with",
+    ] {
+        assert!(
+            !a.system.contains(needle),
+            "`{needle}` in the system message:\n{}",
+            a.system
+        );
     }
     // Her view leads both prompts, and the second room's opens with all of the first's.
-    let texts = |v: &DeliberationPromptView| v.messages.iter().map(|m| m.content_text()).collect::<Vec<_>>();
+    let texts = |v: &DeliberationPromptView| {
+        v.messages
+            .iter()
+            .map(|m| m.content_text())
+            .collect::<Vec<_>>()
+    };
     let (ta, tb) = (texts(&a), texts(&b));
     let view_a = a.refit.grounding_at;
     assert!(view_a > 0, "her view leads the messages:\n{ta:#?}");
-    assert_eq!(tb.get(..view_a), ta.get(..view_a), "room B's prompt must open with room A's whole view");
+    assert_eq!(
+        tb.get(..view_a),
+        ta.get(..view_a),
+        "room B's prompt must open with room A's whole view"
+    );
 
     // Each room still grounds her where she acts: its doctrine is the newest version of the
     // block in her view, and its unmarked context rides the tail after the view.
-    let newest_doctrine = |t: &[String]| t.iter().rev().find(|m| m.starts_with("[room-doctrine]")).cloned();
-    assert!(newest_doctrine(&ta).is_some_and(|m| m.contains("DOCTRINE-A")), "{ta:#?}");
-    assert!(newest_doctrine(&tb).is_some_and(|m| m.contains("DOCTRINE-B")), "{tb:#?}");
-    let tail_holds = |t: &[String], needle: &str| t[view_a.min(t.len())..].iter().any(|m| m.contains(needle));
-    assert!(tail_holds(&ta, "ROSTER-A"), "room A's context reaches her in room A:\n{ta:#?}");
-    assert!(tail_holds(&tb, "ROSTER-B") && !tail_holds(&tb, "ROSTER-A"), "room B's context, not A's:\n{tb:#?}");
+    let newest_doctrine = |t: &[String]| {
+        t.iter()
+            .rev()
+            .find(|m| m.starts_with("[room-doctrine]"))
+            .cloned()
+    };
+    assert!(
+        newest_doctrine(&ta).is_some_and(|m| m.contains("DOCTRINE-A")),
+        "{ta:#?}"
+    );
+    assert!(
+        newest_doctrine(&tb).is_some_and(|m| m.contains("DOCTRINE-B")),
+        "{tb:#?}"
+    );
+    let tail_holds =
+        |t: &[String], needle: &str| t[view_a.min(t.len())..].iter().any(|m| m.contains(needle));
+    assert!(
+        tail_holds(&ta, "ROSTER-A"),
+        "room A's context reaches her in room A:\n{ta:#?}"
+    );
+    assert!(
+        tail_holds(&tb, "ROSTER-B") && !tail_holds(&tb, "ROSTER-A"),
+        "room B's context, not A's:\n{tb:#?}"
+    );
     Ok(())
 }

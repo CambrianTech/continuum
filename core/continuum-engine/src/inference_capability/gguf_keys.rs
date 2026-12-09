@@ -347,13 +347,14 @@ pub fn embedding_length(ct: &Content, arch: &str) -> Option<u32> {
 /// the engine held a 144k window in 31.9 GB, and the window arithmetic on the
 /// wrong rate took the served window to 9,430 — every turn `over_window`.
 pub fn kv_bytes_per_token_f16(ct: &Content, arch: &str) -> Option<u64> {
-    let key_len = attention_key_length(ct, arch)
-        .or_else(|| {
-            let width = embedding_length(ct, arch)?;
-            let heads = attention_head_count(ct, arch)?;
-            (heads > 0).then(|| width / heads)
-        })? as u64;
-    let value_len = attention_value_length(ct, arch).map(|v| v as u64).unwrap_or(key_len); // unwrap_or: absent value_length means symmetric heads — every observed exporter's convention, not a guess over a present-but-unreadable key
+    let key_len = attention_key_length(ct, arch).or_else(|| {
+        let width = embedding_length(ct, arch)?;
+        let heads = attention_head_count(ct, arch)?;
+        (heads > 0).then(|| width / heads)
+    })? as u64;
+    let value_len = attention_value_length(ct, arch)
+        .map(|v| v as u64)
+        .unwrap_or(key_len); // unwrap_or: absent value_length means symmetric heads — every observed exporter's convention, not a guess over a present-but-unreadable key
     let per_head = (key_len + value_len).saturating_mul(2); // f16 = 2 bytes/element
     let total_kv_heads: u64 = match attention_head_count_kv_per_layer(ct, arch) {
         Some(per_layer) => per_layer.into_iter().map(|h| h as u64).sum(),

@@ -26,11 +26,13 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub use continuum_persona_engine::persona::PersonaId;
-use continuum_flow::dataflow::TopicName;
 use crate::resources::ResourceKind;
+use continuum_flow::dataflow::TopicName;
+pub use continuum_persona_engine::persona::PersonaId;
 // The seam's own vocabulary: a caller names the guards and the optimizer through it, never through llama.
-pub use llama::{BufferType, MemoryRole, MemoryRow, Optimizer, OptimizerLease, ReplyAdmission, Slot};
+pub use llama::{
+    BufferType, MemoryRole, MemoryRow, Optimizer, OptimizerLease, ReplyAdmission, Slot,
+};
 
 /// The engine's one learning stream: every [`Said`], from its one producer (Cormac on #6254).
 pub const LEARNING_SAID: TopicName = TopicName("learning/said");
@@ -68,7 +70,11 @@ pub enum Learning {
     /// and its optimizer state (`optimizer.gguf`), the state bound to `binding`, which the trainer
     /// also records in the generation's manifest, as llama-server's checkpoint did. The trainer owns
     /// the directory, its manifest and its durable commit.
-    Checkpoint { seat: SeatId, into: PathBuf, binding: Arc<str> },
+    Checkpoint {
+        seat: SeatId,
+        into: PathBuf,
+        binding: Arc<str>,
+    },
     /// Let the seat go: its optimizer and its lease are released once native code frees them.
     Release { seat: SeatId },
 }
@@ -101,14 +107,22 @@ impl Fit {
     /// How many times past this fit a `seat`'s rows are, in the kind most past it; `None` within it. The
     /// overshoot a smaller lesson is probed from.
     pub fn overshoot(self, seat: &[&[MemoryRow]]) -> Option<f64> {
-        [(ResourceKind::Vram, self.vram), (ResourceKind::Ram, self.ram)]
-            .into_iter()
-            .filter_map(|(kind, most)| match leased(seat.iter().copied().flatten(), kind) {
+        [
+            (ResourceKind::Vram, self.vram),
+            (ResourceKind::Ram, self.ram),
+        ]
+        .into_iter()
+        .filter_map(
+            |(kind, most)| match leased(seat.iter().copied().flatten(), kind) {
                 Some(bytes) if bytes <= most => None,
-                Some(bytes) => Some(std::num::NonZeroU64::new(most).map_or(f64::INFINITY, |most| bytes as f64 / most.get() as f64)), // no room: past it by any byte
+                Some(bytes) => Some(
+                    std::num::NonZeroU64::new(most)
+                        .map_or(f64::INFINITY, |most| bytes as f64 / most.get() as f64),
+                ), // no room: past it by any byte
                 None => Some(f64::INFINITY), // rows past a byte count are past every fit
-            })
-            .reduce(f64::max)
+            },
+        )
+        .reduce(f64::max)
     }
 }
 
@@ -116,7 +130,10 @@ impl Fit {
 /// shared compute is evidence of what is held, never a lease, and no seat row leases disk. The one
 /// counting rule (Codex, 2026-11-26: two counters would disagree): the trainer's lease and hold and
 /// the engine's fit count by it. `None` when the rows overflow a byte count.
-pub fn leased<'a>(rows: impl IntoIterator<Item = &'a MemoryRow>, kind: ResourceKind) -> Option<u64> {
+pub fn leased<'a>(
+    rows: impl IntoIterator<Item = &'a MemoryRow>,
+    kind: ResourceKind,
+) -> Option<u64> {
     let host = match kind {
         ResourceKind::Vram => false,
         ResourceKind::Ram => true,
@@ -185,9 +202,19 @@ pub struct Lesson {
 /// the order they were told.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Said {
-    Seat { seat: SeatId, state: SeatState },
-    Step { seat: SeatId, step: StepId, outcome: StepOutcome },
-    Generation { seat: SeatId, outcome: GenerationOutcome },
+    Seat {
+        seat: SeatId,
+        state: SeatState,
+    },
+    Step {
+        seat: SeatId,
+        step: StepId,
+        outcome: StepOutcome,
+    },
+    Generation {
+        seat: SeatId,
+        outcome: GenerationOutcome,
+    },
 }
 
 /// Where a seat stands.
@@ -199,7 +226,12 @@ pub enum SeatState {
     /// `workspace` is sized for a reply of up to `reply_rows` tokens in a lesson of `lesson_rows`
     /// (within the Load's fit); a longer reply is [`StepOutcome::TooLong`], and every Learn carries
     /// `lesson_rows` as its `within`.
-    Loaded { optimizer: Vec<MemoryRow>, workspace: Vec<MemoryRow>, reply_rows: std::num::NonZeroU32, lesson_rows: std::num::NonZeroU32 },
+    Loaded {
+        optimizer: Vec<MemoryRow>,
+        workspace: Vec<MemoryRow>,
+        reply_rows: std::num::NonZeroU32,
+        lesson_rows: std::num::NonZeroU32,
+    },
     /// Retained: lessons may be learned into it.
     Seated { optimizer: OptimizerStart },
     /// Ended with nothing held: the trainer may release every guard for the seat. Said only once
@@ -231,7 +263,10 @@ pub enum OptimizerStart {
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepOutcome {
     /// Optimizer steps committed. A turn that drained it early keeps the steps already committed.
-    Learned { steps: NonZeroU64, loss: Option<f64> },
+    Learned {
+        steps: NonZeroU64,
+        loss: Option<f64>,
+    },
     /// Nothing committed (drained before a gradient step landed): the trainer may tell it again.
     Unchanged,
     /// Native code marks the shadow's effects uncertain: it must not be kept or published.
@@ -250,8 +285,13 @@ pub enum StepOutcome {
 #[derive(Debug, Clone, PartialEq)]
 pub enum GenerationOutcome {
     /// Written to `into`, with the optimizer steps the shadow had committed when it was saved.
-    Saved { into: PathBuf, steps: u64 },
-    Refused { why: Arc<str> },
+    Saved {
+        into: PathBuf,
+        steps: u64,
+    },
+    Refused {
+        why: Arc<str>,
+    },
 }
 
 /// No engine took the command: it comes back to the trainer.
@@ -268,8 +308,16 @@ pub trait LearnPort: Send + Sync {
 /// The node bus's one emitter for [`LEARNING_SAID`], claimed here once per process (a scheduler may
 /// be spawned again; this is the stream's producer). `None` when another producer holds it.
 fn said_emitter() -> Option<&'static parking_lot::Mutex<continuum_flow::dataflow::Emitter<Said>>> {
-    static SAID: std::sync::OnceLock<Option<parking_lot::Mutex<continuum_flow::dataflow::Emitter<Said>>>> = std::sync::OnceLock::new();
-    SAID.get_or_init(|| continuum_sage::component::node().emitter::<Said>(LEARNING_SAID).ok().map(parking_lot::Mutex::new)).as_ref()
+    static SAID: std::sync::OnceLock<
+        Option<parking_lot::Mutex<continuum_flow::dataflow::Emitter<Said>>>,
+    > = std::sync::OnceLock::new();
+    SAID.get_or_init(|| {
+        continuum_sage::component::node()
+            .emitter::<Said>(LEARNING_SAID)
+            .ok()
+            .map(parking_lot::Mutex::new)
+    })
+    .as_ref()
 }
 
 /// Whether this process can say what the engine learned. A port that cannot is [`Unavailable`]
@@ -286,6 +334,8 @@ pub(crate) fn say(said: Said) {
         Some(emitter) => {
             emitter.lock().emit(said);
         }
-        None => continuum_base::probe!(class = "learning.said.unclaimed", said = ?said, "another producer holds learning/said: what the engine learned is not said"),
+        None => {
+            continuum_base::probe!(class = "learning.said.unclaimed", said = ?said, "another producer holds learning/said: what the engine learned is not said")
+        }
     }
 }

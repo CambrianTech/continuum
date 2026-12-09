@@ -20,7 +20,8 @@ pub struct Window {
 
 impl Window {
     pub fn holds(&self, at_ms: u64) -> bool {
-        self.since_ms.is_none_or(|since| at_ms >= since) && self.until_ms.is_none_or(|until| at_ms < until)
+        self.since_ms.is_none_or(|since| at_ms >= since)
+            && self.until_ms.is_none_or(|until| at_ms < until)
     }
 }
 
@@ -37,7 +38,9 @@ pub struct Captures {
 fn stamp(line: &str) -> Option<u64> {
     let key = "\"captured_at_ms\":";
     let rest = line[line.find(key)? + key.len()..].trim_start();
-    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len()); // unwrap_or: the number runs to the end of the text
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len()); // unwrap_or: the number runs to the end of the text
     rest[..end].parse().ok()
 }
 
@@ -49,7 +52,9 @@ pub fn read(text: &str, window: Window, into: &mut Captures) {
         if window.since_ms.is_some_and(|since| at_ms < since) {
             continue;
         }
-        let Ok(row) = serde_json::from_str::<Value>(line) else { continue }; // BOUNDARY: one persisted capture row; a torn last line is skipped
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        }; // BOUNDARY: one persisted capture row; a torn last line is skipped
         match row["event"].as_str() {
             Some("submitted") if window.holds(at_ms) => into.submitted.push(row),
             Some("completed" | "failed" | "cancelled") => {
@@ -66,7 +71,11 @@ pub fn read(text: &str, window: Window, into: &mut Captures) {
 pub fn load(paths: &[String], window: Window) -> Result<Captures, Box<dyn std::error::Error>> {
     let mut captures = Captures::default();
     for path in paths {
-        read(&std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?, window, &mut captures);
+        read(
+            &std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?,
+            window,
+            &mut captures,
+        );
     }
     Ok(captures)
 }
@@ -96,8 +105,19 @@ mod tests {
         ]
         .join("\n");
         let mut captures = Captures::default();
-        read(&text, Window { since_ms: Some(150), until_ms: Some(300) }, &mut captures);
-        let ids: Vec<&str> = captures.submitted.iter().filter_map(|row| row["request_id"].as_str()).collect();
+        read(
+            &text,
+            Window {
+                since_ms: Some(150),
+                until_ms: Some(300),
+            },
+            &mut captures,
+        );
+        let ids: Vec<&str> = captures
+            .submitted
+            .iter()
+            .filter_map(|row| row["request_id"].as_str())
+            .collect();
         assert_eq!(ids, ["b"]);
         assert!(captures.terminal.contains_key("b"));
     }

@@ -135,7 +135,8 @@ impl ActionCommand for ActivitySpawn {
     const NAME: &'static str = "activity/spawn";
     const ALIASES: &'static [&'static str] = &["create_room", "spawn_activity"];
     const NATIVE: bool = true;
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::OnDemand;
     /// AiSafe: making a room is the ordinary creative act of a citizen with an
     /// idea. It takes nothing from anyone — a new room is additive, and every
     /// destructive verb in this module is gated separately.
@@ -184,7 +185,8 @@ impl ActionCommand for ActivitySpawn {
     ) -> Result<ActivitySpawnResult, CommandError> {
         let airc = caller_airc(&self.registry, ctx)?;
         // The pipeline acts as the same identity that joins the room — one resolver.
-        let caller = crate::persona::operator_peer::acting_caller(&self.registry, ctx, "activity verbs")?;
+        let caller =
+            crate::persona::operator_peer::acting_caller(&self.registry, ctx, "activity verbs")?;
         spawn_activity_room(
             &airc,
             &p.name,
@@ -227,7 +229,8 @@ impl ActionCommand for ActivityInvite {
     const NAME: &'static str = "activity/invite";
     const ALIASES: &'static [&'static str] = &["invite_to_room"];
     const NATIVE: bool = true;
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::OnDemand;
     /// AiSafe: subscribing a citizen to a room is additive — she hears it and
     /// can speak in it, and `room/leave` remains hers ([[self-determination]]).
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
@@ -305,7 +308,8 @@ impl ActionCommand for ActivityRecipes {
     const NAME: &'static str = "activity/recipes";
     const ALIASES: &'static [&'static str] = &["list_recipes"];
     const NATIVE: bool = true;
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::OnDemand;
     /// AiSafe: reading the catalogue is how anyone — citizen or operator —
     /// finds out what they can start.
     const ACCESS: AccessLevel = AccessLevel::AiSafe;

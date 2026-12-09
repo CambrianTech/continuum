@@ -28,10 +28,17 @@ fn ledger_json(refusal: &str) -> serde_json::Value {
     })
 }
 
-async fn engine(app: axum::Router) -> (LearningEngine, tokio::task::JoinHandle<std::io::Result<()>>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: bind");
+async fn engine(
+    app: axum::Router,
+) -> (LearningEngine, tokio::task::JoinHandle<std::io::Result<()>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test: bind");
     let port = listener.local_addr().expect("test: addr").port();
-    (LearningEngine::serving_here(port).expect("test: this process's start time is readable"), tokio::spawn(async move { axum::serve(listener, app).await }))
+    (
+        LearningEngine::serving_here(port).expect("test: this process's start time is readable"),
+        tokio::spawn(async move { axum::serve(listener, app).await }),
+    )
 }
 
 // what this catches: the ledger read back as the engine reported it, every field typed: a grant
@@ -39,14 +46,24 @@ async fn engine(app: axum::Router) -> (LearningEngine, tokio::task::JoinHandle<s
 // an adapter with no optimizer is named (the issuer reconciles from this, never from its request).
 #[tokio::test]
 async fn the_ledger_reads_back_exactly_as_the_engine_reports_it() {
-    let app = axum::Router::new().route("/learn/grants", axum::routing::get(|| async { axum::Json(ledger_json("none")) }));
+    let app = axum::Router::new().route(
+        "/learn/grants",
+        axum::routing::get(|| async { axum::Json(ledger_json("none")) }),
+    );
     let (process, server) = engine(app).await;
-    let LedgerAnswer::Ledger(ledger) = process.learn_ledger().await.expect("test: the engine answered") else {
+    let LedgerAnswer::Ledger(ledger) = process
+        .learn_ledger()
+        .await
+        .expect("test: the engine answered")
+    else {
         panic!("test: an engine with the routes has a ledger")
     };
     assert_eq!(ledger.clock_us, 1_234_567);
     assert_eq!(ledger.grants[0].id, "a previous core's grant");
-    assert_eq!((ledger.grants[0].outstanding, ledger.grants[0].used_us), (1, Some(4200)));
+    assert_eq!(
+        (ledger.grants[0].outstanding, ledger.grants[0].used_us),
+        (1, Some(4200))
+    );
     assert_eq!(ledger.memory.optimizer[0].bytes, 6_488_192);
     assert_eq!(ledger.memory.unallocated_lora_ids, vec![0]);
     server.abort();
@@ -58,11 +75,20 @@ async fn the_ledger_reads_back_exactly_as_the_engine_reports_it() {
 #[tokio::test]
 async fn an_engine_without_the_routes_has_no_ledger_and_a_malformed_answer_is_an_error() {
     let (old, old_server) = engine(axum::Router::new()).await;
-    assert_eq!(old.learn_ledger().await.expect("test: the engine answered"), LedgerAnswer::NoLedger);
+    assert_eq!(
+        old.learn_ledger().await.expect("test: the engine answered"),
+        LedgerAnswer::NoLedger
+    );
     old_server.abort();
-    let app = axum::Router::new().route("/learn/grants", axum::routing::get(|| async { axum::Json(serde_json::json!({"grants": []})) }));
+    let app = axum::Router::new().route(
+        "/learn/grants",
+        axum::routing::get(|| async { axum::Json(serde_json::json!({"grants": []})) }),
+    );
     let (broken, broken_server) = engine(app).await;
-    assert!(broken.learn_ledger().await.is_err(), "a reply without the ledger's identity is no ledger");
+    assert!(
+        broken.learn_ledger().await.is_err(),
+        "a reply without the ledger's identity is no ledger"
+    );
     broken_server.abort();
 }
 
@@ -91,21 +117,42 @@ async fn a_residency_mirrors_the_measured_rows_and_the_leases_that_cover_them() 
             }),
         );
     let (process, server) = engine(app).await;
-    let LedgerAnswer::Ledger(plan) = process.plan_load("her-gene.gguf").await.expect("test: the engine answered") else {
+    let LedgerAnswer::Ledger(plan) = process
+        .plan_load("her-gene.gguf")
+        .await
+        .expect("test: the engine answered")
+    else {
         panic!("test: an engine with the routes plans")
     };
     let terms = ResidencyTerms {
         id: ResidencyId::issue(),
         engine: plan.engine.clone(),
         owner: uuid::Uuid::new_v4(),
-        subject: ResidencySubject::Load { name: "her-gene.gguf".into() },
-        rows: plan.weights.into_iter().map(|row| ResidencyRow::of(row, RowKind::Weights)).collect(),
-        leases: vec![CoveringLease { kind: LeaseKind::Vram, lease_id: "lease-7".into(), bytes: 90112 }],
+        subject: ResidencySubject::Load {
+            name: "her-gene.gguf".into(),
+        },
+        rows: plan
+            .weights
+            .into_iter()
+            .map(|row| ResidencyRow::of(row, RowKind::Weights))
+            .collect(),
+        leases: vec![CoveringLease {
+            kind: LeaseKind::Vram,
+            lease_id: "lease-7".into(),
+            bytes: 90112,
+        }],
     };
-    let LedgerAnswer::Ledger(registered) = process.register_residency(&terms).await.expect("test: the engine answered") else {
+    let LedgerAnswer::Ledger(registered) = process
+        .register_residency(&terms)
+        .await
+        .expect("test: the engine answered")
+    else {
         panic!("test: an engine with the routes has a ledger")
     };
     assert_eq!(registered.refused, Some(ResidencyRefusal::Uncovered));
-    assert_eq!(registered.ledger.residencies[0].leases[0].lease_id, "lease-7");
+    assert_eq!(
+        registered.ledger.residencies[0].leases[0].lease_id,
+        "lease-7"
+    );
     server.abort();
 }

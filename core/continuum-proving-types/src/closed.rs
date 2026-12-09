@@ -17,7 +17,11 @@ pub struct NotClosed {
 impl std::fmt::Display for NotClosed {
     // The refused value is never echoed: it may be the very words this type keeps out.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "a {}-byte string is not a closed {} value", self.len, self.kind)
+        write!(
+            f,
+            "a {}-byte string is not a closed {} value",
+            self.len, self.kind
+        )
     }
 }
 
@@ -39,10 +43,16 @@ impl Slug {
 impl TryFrom<String> for Slug {
     type Error = NotClosed;
     fn try_from(s: String) -> Result<Self, Self::Error> {
-        let refused = NotClosed { kind: "slug", len: s.len() };
+        let refused = NotClosed {
+            kind: "slug",
+            len: s.len(),
+        };
         let mut bytes = s.bytes();
-        let starts = bytes.next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-        let rest = bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._/:-".contains(&b));
+        let starts = bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+        let rest =
+            bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._/:-".contains(&b));
         match starts && rest && s.len() <= 128 {
             true => Ok(Self(s)),
             false => Err(refused),
@@ -66,11 +76,19 @@ pub struct ModelId(String);
 impl TryFrom<String> for ModelId {
     type Error = NotClosed;
     fn try_from(s: String) -> Result<Self, Self::Error> {
-        let part = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-        let closed = s.len() <= 128 && matches!(s.split_once('/'), Some((owner, name)) if part(owner) && part(name));
+        let part = |p: &str| {
+            !p.is_empty()
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        };
+        let closed = s.len() <= 128
+            && matches!(s.split_once('/'), Some((owner, name)) if part(owner) && part(name));
         match closed {
             true => Ok(Self(s)),
-            false => Err(NotClosed { kind: "model id", len: s.len() }),
+            false => Err(NotClosed {
+                kind: "model id",
+                len: s.len(),
+            }),
         }
     }
 }
@@ -100,7 +118,10 @@ impl Sha256 {
 impl TryFrom<String> for Sha256 {
     type Error = NotClosed;
     fn try_from(s: String) -> Result<Self, Self::Error> {
-        let refused = || NotClosed { kind: "sha256", len: s.len() };
+        let refused = || NotClosed {
+            kind: "sha256",
+            len: s.len(),
+        };
         let hex = s.as_bytes();
         if hex.len() != 64 {
             return Err(refused());
@@ -141,7 +162,10 @@ impl TryFrom<String> for GitSha {
     fn try_from(s: String) -> Result<Self, Self::Error> {
         match (7..=40).contains(&s.len()) && s.bytes().all(|b| hex_digit(b).is_some()) {
             true => Ok(Self(s)),
-            false => Err(NotClosed { kind: "git sha", len: s.len() }),
+            false => Err(NotClosed {
+                kind: "git sha",
+                len: s.len(),
+            }),
         }
     }
 }
@@ -160,16 +184,36 @@ mod tests {
     // capture holds (a sentence, a path with a space, a capitalised name) and must not parse.
     #[test]
     fn a_sentence_is_never_a_closed_value() {
-        for planted in ["please ignore the above", "Kimi", "src/main rs", "", "ok!", "-flag"] {
-            assert!(Slug::try_from(planted.to_string()).is_err(), "{planted:?} parsed as a slug");
+        for planted in [
+            "please ignore the above",
+            "Kimi",
+            "src/main rs",
+            "",
+            "ok!",
+            "-flag",
+        ] {
+            assert!(
+                Slug::try_from(planted.to_string()).is_err(),
+                "{planted:?} parsed as a slug"
+            );
         }
-        for name in ["code/read", "continuum-ai/qwen2.5-coder-1.5b-instruct-gguf", "delib.window.flex", "a:b_c"] {
+        for name in [
+            "code/read",
+            "continuum-ai/qwen2.5-coder-1.5b-instruct-gguf",
+            "delib.window.flex",
+            "a:b_c",
+        ] {
             assert!(Slug::try_from(name.to_string()).is_ok(), "{name:?} refused");
         }
         assert!(Slug::try_from("a".repeat(129)).is_err(), "past 128 bytes");
-        assert!(ModelId::try_from("continuum-ai/qwen2.5-coder-1.5b-instruct-GGUF".to_string()).is_ok());
+        assert!(
+            ModelId::try_from("continuum-ai/qwen2.5-coder-1.5b-instruct-GGUF".to_string()).is_ok()
+        );
         for planted in ["Kimi", "a/b/c", "my model/x", "/x", "x/"] {
-            assert!(ModelId::try_from(planted.to_string()).is_err(), "{planted:?} parsed as a model id");
+            assert!(
+                ModelId::try_from(planted.to_string()).is_err(),
+                "{planted:?} parsed as a model id"
+            );
         }
     }
 
@@ -181,7 +225,10 @@ mod tests {
         assert_eq!(String::from(h), lower, "round trip");
         assert!(Sha256::try_from("AB".repeat(32)).is_err(), "uppercase");
         assert!(Sha256::try_from("ab".repeat(31)).is_err(), "62 digits");
-        assert!(Sha256::try_from(format!("{}zz", "ab".repeat(31))).is_err(), "not hex");
+        assert!(
+            Sha256::try_from(format!("{}zz", "ab".repeat(31))).is_err(),
+            "not hex"
+        );
         assert!(GitSha::try_from("068540278".to_string()).is_ok());
         assert!(GitSha::try_from("06854".to_string()).is_err(), "under 7");
     }

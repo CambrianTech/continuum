@@ -10,7 +10,8 @@ mod newest_refit;
 /// record and her view decide together what of it she reads. Pure.
 pub(super) fn cut_act_fact(text: &str) -> String {
     let chars = text.chars().count();
-    let composing = continuum_context::levels::summarize(text, continuum_context::levels::Shape::Output);
+    let composing =
+        continuum_context::levels::summarize(text, continuum_context::levels::Shape::Output);
     format!(
         "my last act was CUT at the output limit after {chars} chars before a tool call was committed — it did not land, nothing ran. I was composing: {}",
         composing.as_deref().unwrap_or(text) // unwrap_or: no summary of its shape is smaller, so the payload is its own level
@@ -30,14 +31,23 @@ impl LlmDeliberationFaculty {
         activity_room: Uuid,
     ) -> Contribution {
         if let Some(memory) = &self.working_memory {
-            let native = resp.tool_calls.as_deref().filter(|original| {
-                matches!(resp.finish_reason, FinishReason::ToolUse)
-                    && original.iter().map(|call| &call.id).eq(calls.iter().map(|call| &call.id))
-            }).unwrap_or_default();
+            let native = resp
+                .tool_calls
+                .as_deref()
+                .filter(|original| {
+                    matches!(resp.finish_reason, FinishReason::ToolUse)
+                        && original
+                            .iter()
+                            .map(|call| &call.id)
+                            .eq(calls.iter().map(|call| &call.id))
+                })
+                .unwrap_or_default();
             // Every new action replaces pending provenance, including legacy/text
             // decisions after an executor-wide failure produced no receipt.
             memory.record_native_action_statement(
-                if native.is_empty() { "" } else { &resp.text }, activity_room, native,
+                if native.is_empty() { "" } else { &resp.text },
+                activity_room,
+                native,
             );
         }
         // The model's OWN stated reasoning (a `<think>` block) when present — so the
@@ -57,7 +67,13 @@ impl LlmDeliberationFaculty {
             .map(str::to_string)
             .unwrap_or_default();
         Contribution::verdict(
-            Decision::Act { calls, intent, origin: crate::ai::types::CallOrigin::Generated(resp.finish_reason.generation_end()) },
+            Decision::Act {
+                calls,
+                intent,
+                origin: crate::ai::types::CallOrigin::Generated(
+                    resp.finish_reason.generation_end(),
+                ),
+            },
             0.9,
             format!("{} chose to act", self.persona_name),
         )
@@ -140,7 +156,11 @@ impl LlmDeliberationFaculty {
         );
         // Typed like every other gate refusal: an hour of parroted recitals is the
         // most on-the-nose mindless hour there is (Cormac's block on #4081).
-        Decision::gate_refused("parroted_perception", "perception_fact", "the draft reproduced a fact she was handed")
+        Decision::gate_refused(
+            "parroted_perception",
+            "perception_fact",
+            "the draft reproduced a fact she was handed",
+        )
     }
 
     /// She called the yield verb — settle the turn as the silence it names.
@@ -160,7 +180,10 @@ impl LlmDeliberationFaculty {
     /// If she calls the yield ALONGSIDE real work, the work wins: a turn that both did
     /// something and declined to speak is an act with nothing to say, and dropping the
     /// act to honour the yield would silently discard work she actually did.
-    pub(super) fn yield_verdict(&self, calls: &[crate::ai::types::ToolCall]) -> Option<Contribution> {
+    pub(super) fn yield_verdict(
+        &self,
+        calls: &[crate::ai::types::ToolCall],
+    ) -> Option<Contribution> {
         if !calls
             .iter()
             .any(|c| super::super::persona_tools::is_yield_turn(&c.name))
@@ -204,7 +227,9 @@ impl LlmDeliberationFaculty {
         // against her; the hour's share decides whether her seat rests.
         // THE MINDLESS RECEIPT (card aed15611) and THE GATE BECOMES A LESSON (card
         // 657e74de) read the SAME typed fact: a pass the substrate decided, not her.
-        let refusal = decision.gate_refusal().map(|(g, m)| (g.to_string(), m.to_string()));
+        let refusal = decision
+            .gate_refusal()
+            .map(|(g, m)| (g.to_string(), m.to_string()));
         crate::cognition::health_ledger::note_verdict_of(
             self.persona_id,
             &self.persona_name,
@@ -226,7 +251,11 @@ impl LlmDeliberationFaculty {
                     self.persona_name.clone(),
                     self.binding.load().model.clone().unwrap_or_default(), // unwrap_or_default: an unbound faculty stages under an empty base — the trigger keys buckets by base and files it honestly under ""
                     ws.world_state.clone(),
-                    if gate == "framing_echo" { "framing_echo" } else { "not_speech" },
+                    if gate == "framing_echo" {
+                        "framing_echo"
+                    } else {
+                        "not_speech"
+                    },
                 );
             }
         }

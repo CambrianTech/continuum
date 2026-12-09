@@ -26,8 +26,8 @@
 //! ([`passes_publish_lift_gate`]) then refuses measured-harm genes. Only
 //! measured-positive experience enters the commons under our name.
 
-use continuum_base::time::EpochMs;
 use async_trait::async_trait;
+use continuum_base::time::EpochMs;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -92,7 +92,10 @@ pub fn consent_refusal(verb: &str) -> CommandError {
 // ─── genome/sharing — read the terms, agree, revoke ─────────────────────────
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/genome/GenomeSharingParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/genome/GenomeSharingParams.ts"
+)]
 pub struct GenomeSharingParams {
     /// `true` = accept the CURRENT covenant (records `<version>@<unix-ms>` in
     /// config.env — the consent receipt). `false` = revoke. Omitted = just
@@ -103,7 +106,10 @@ pub struct GenomeSharingParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/genome/GenomeSharingResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/genome/GenomeSharingResult.ts"
+)]
 pub struct GenomeSharingResult {
     /// Whether this node currently participates (agreement recorded AND its
     /// version matches the current covenant).
@@ -133,7 +139,9 @@ pub struct GenomeSharingResult {
 async fn hf_account() -> Option<String> {
     let out = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        tokio::process::Command::new("hf").args(["auth", "whoami"]).output(),
+        tokio::process::Command::new("hf")
+            .args(["auth", "whoami"])
+            .output(),
     )
     .await
     .ok()?
@@ -189,8 +197,7 @@ impl ActionCommand for GenomeSharing {
                 // Consent is the moment the commons promise activates: seed the
                 // currently-serving base right now instead of waiting for the
                 // next relaunch (detached; idempotent per model).
-                if let Some(model) =
-                    crate::inference::llama_server::current_serving().active_model
+                if let Some(model) = crate::inference::llama_server::current_serving().active_model
                 {
                     spawn_bootstrap(model);
                 }
@@ -198,8 +205,10 @@ impl ActionCommand for GenomeSharing {
             Some(false) => {
                 continuum_base::config_env::upsert(CONSENT_KEY, "revoked")
                     .map_err(CommandError::Invalid)?;
-                continuum_base::probe!(class = "genome.sharing.revoked",
-                    "operator revoked genome-commons consent — future sharing stops now");
+                continuum_base::probe!(
+                    class = "genome.sharing.revoked",
+                    "operator revoked genome-commons consent — future sharing stops now"
+                );
             }
             None => {}
         }
@@ -218,11 +227,17 @@ crate::register_stateless_command!(GenomeSharing);
 // ─── genome/list ────────────────────────────────────────────────────────────
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/genome/GenomeListParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/genome/GenomeListParams.ts"
+)]
 pub struct GenomeListParams {}
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/genome/GenomeListGene.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/genome/GenomeListGene.ts"
+)]
 pub struct GenomeListGene {
     pub gene: String,
     pub base_model: String,
@@ -239,7 +254,10 @@ pub struct GenomeListGene {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/genome/GenomeListResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/genome/GenomeListResult.ts"
+)]
 pub struct GenomeListResult {
     /// Every registered gene with its signature + fitness facts — the local
     /// registry view (what the desktop settings/genome tab renders).
@@ -263,7 +281,11 @@ impl ActionCommand for GenomeList {
     type Params = GenomeListParams;
     type Output = GenomeListResult;
 
-    async fn run(&self, _ctx: &Ctx, _p: GenomeListParams) -> Result<GenomeListResult, CommandError> {
+    async fn run(
+        &self,
+        _ctx: &Ctx,
+        _p: GenomeListParams,
+    ) -> Result<GenomeListResult, CommandError> {
         let manifest = crate::genome::adapter_manifest::load().map_err(CommandError::Invalid)?;
         let sig_path =
             crate::genome::signature::signature_store_path().map_err(CommandError::Invalid)?;
@@ -281,13 +303,18 @@ impl ActionCommand for GenomeList {
                     gene: a.alias.clone(),
                     base_model: a.base_model_id.clone(),
                     path: a.path.display().to_string(),
-                    signed: signatures.by_path.contains_key(&a.path.display().to_string()),
+                    signed: signatures
+                        .by_path
+                        .contains_key(&a.path.display().to_string()),
                     trials: rec.map(|r| r.trials).unwrap_or(0), // no receipts = 0 trials, the honest unmeasured state
                     decayed_lift: rec.map(|r| r.decayed_mean_lift),
                 }
             })
             .collect();
-        Ok(GenomeListResult { genes, sharing_enabled: sharing_enabled() })
+        Ok(GenomeListResult {
+            genes,
+            sharing_enabled: sharing_enabled(),
+        })
     }
 }
 
@@ -296,7 +323,10 @@ crate::register_stateless_command!(GenomeList);
 // ─── genome/pull ────────────────────────────────────────────────────────────
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/genome/GenomePullParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/genome/GenomePullParams.ts"
+)]
 pub struct GenomePullParams {
     /// Source HF repo (`namespace/name`) — a gene published by `genome/push`
     /// or any compatible gguf-lora repo.
@@ -313,7 +343,10 @@ pub struct GenomePullParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/genome/GenomePullResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/genome/GenomePullResult.ts"
+)]
 pub struct GenomePullResult {
     /// The registered gene name.
     pub gene: String,
@@ -426,8 +459,8 @@ pub(crate) async fn pull_gene(p: &GenomePullParams) -> Result<GenomePullResult, 
         if let Ok(text) = std::fs::read_to_string(&sig_file) {
             match serde_json::from_str::<crate::genome::signature::GeneSignature>(&text) {
                 Ok(sig) => {
-                    let store =
-                        crate::genome::signature::signature_store_path().map_err(CommandError::Invalid)?;
+                    let store = crate::genome::signature::signature_store_path()
+                        .map_err(CommandError::Invalid)?;
                     crate::genome::signature::SignatureStore::stamp_at(
                         &store,
                         &gene_path.display().to_string(),
@@ -453,7 +486,11 @@ pub(crate) async fn pull_gene(p: &GenomePullParams) -> Result<GenomePullResult, 
             signed = %signed,
             "gene pulled from the commons and registered"
         );
-        Ok(GenomePullResult { gene: alias, path: gene_path.display().to_string(), signed })
+        Ok(GenomePullResult {
+            gene: alias,
+            path: gene_path.display().to_string(),
+            signed,
+        })
     }
 }
 
@@ -462,7 +499,10 @@ crate::register_stateless_command!(GenomePull);
 // ─── genome/bootstrap ───────────────────────────────────────────────────────
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/genome/GenomeBootstrapParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/genome/GenomeBootstrapParams.ts"
+)]
 pub struct GenomeBootstrapParams {
     /// The CONTINUUM base-model id to seed genes for (the serving association
     /// every pulled gene registers under).
@@ -478,7 +518,10 @@ pub struct GenomeBootstrapParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/genome/GenomeBootstrapResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/genome/GenomeBootstrapResult.ts"
+)]
 pub struct GenomeBootstrapResult {
     /// Genes registered this run.
     pub pulled: Vec<String>,
@@ -506,7 +549,11 @@ impl ActionCommand for GenomeBootstrap {
     type Params = GenomeBootstrapParams;
     type Output = GenomeBootstrapResult;
 
-    async fn run(&self, _ctx: &Ctx, p: GenomeBootstrapParams) -> Result<GenomeBootstrapResult, CommandError> {
+    async fn run(
+        &self,
+        _ctx: &Ctx,
+        p: GenomeBootstrapParams,
+    ) -> Result<GenomeBootstrapResult, CommandError> {
         bootstrap_for(&p).await
     }
 }
@@ -545,7 +592,12 @@ pub(crate) async fn nearest_on_hub(
     .await
     .ok()?;
     let mut nearest: Option<crate::genome::competence::NearestGene> = None;
-    for hit in found.hits.into_iter().filter(|r| r.id.starts_with(&format!("{org}/"))).take(limit) {
+    for hit in found
+        .hits
+        .into_iter()
+        .filter(|r| r.id.starts_with(&format!("{org}/")))
+        .take(limit)
+    {
         // A gene her work already retired (it was pulled into its repo's own directory) is
         // never offered back from the hub either (Cormac on #4794).
         if repo_is_retired(&hit.id, retired) {
@@ -558,7 +610,11 @@ pub(crate) async fn nearest_on_hub(
             continue; // another embedder's signature: not comparable, never mis-scored
         };
         if nearest.as_ref().is_none_or(|n| similarity > n.similarity) {
-            nearest = Some(crate::genome::competence::NearestGene { gene: crate::genome::competence::GeneRef::Hub { repo: hit.id }, similarity, resident: false });
+            nearest = Some(crate::genome::competence::NearestGene {
+                gene: crate::genome::competence::GeneRef::Hub { repo: hit.id },
+                similarity,
+                resident: false,
+            });
         }
     }
     nearest
@@ -576,7 +632,13 @@ async fn hub_signature(repo: &str) -> Option<crate::genome::signature::GeneSigna
     let dest = pulled_dir(repo).ok()?.join(".signature-probe");
     std::fs::create_dir_all(&dest).ok()?;
     let out = tokio::process::Command::new("hf")
-        .args(["download", repo, "--include", "signature.json", "--local-dir"])
+        .args([
+            "download",
+            repo,
+            "--include",
+            "signature.json",
+            "--local-dir",
+        ])
         .arg(&dest)
         .output()
         .await
@@ -587,7 +649,6 @@ async fn hub_signature(repo: &str) -> Option<crate::genome::signature::GeneSigna
     let text = std::fs::read_to_string(dest.join("signature.json")).ok()?;
     serde_json::from_str(&text).ok()
 }
-
 
 pub(crate) async fn bootstrap_for(
     p: &GenomeBootstrapParams,
@@ -685,7 +746,12 @@ pub(crate) async fn bootstrap_for(
         skipped = skipped.len() as u64,
         "starter genome seeded from the commons"
     );
-    Ok(GenomeBootstrapResult { pulled, skipped, already_seeded: false, consent: true })
+    Ok(GenomeBootstrapResult {
+        pulled,
+        skipped,
+        already_seeded: false,
+        consent: true,
+    })
 }
 
 /// Fire-and-forget bootstrap for a newly serving base model — the serving
@@ -727,7 +793,10 @@ mod tests {
     #[test]
     fn consent_defaults_off_and_the_refusal_teaches_the_agreement_flow() {
         let msg = format!("{}", consent_refusal("genome/push"));
-        assert!(msg.contains("genome/sharing"), "refusal names the terms verb: {msg}");
+        assert!(
+            msg.contains("genome/sharing"),
+            "refusal names the terms verb: {msg}"
+        );
         assert!(msg.contains("--agree true"), "{msg}");
         assert!(msg.contains("Nothing was uploaded"), "{msg}");
     }
@@ -750,7 +819,10 @@ mod tests {
         assert!(COVENANT.contains("RECEIPTS TRAVEL"));
         assert!(COVENANT.contains("LINEAGE IS PRESERVED"));
         assert!(COVENANT.contains("OPT-OUT ANYTIME"));
-        assert!(COVENANT.contains("Strip-mining"), "the beings-not-parts clause");
+        assert!(
+            COVENANT.contains("Strip-mining"),
+            "the beings-not-parts clause"
+        );
     }
 
     // what this catches: the three verbs' identity + their help carrying runnable

@@ -28,7 +28,10 @@ impl ServingDaemonModule {
         // point refuses the reading at publication (Codex on #4536), however long it awaits.
         let token = crate::inference::lane_footprint::begin_sample();
         let occupancy = self.engine_occupancy();
-        let settling = crate::inference::engine_residency::released_within(now, crate::inference::lane_footprint::SAMPLE_EVERY_MS);
+        let settling = crate::inference::engine_residency::released_within(
+            now,
+            crate::inference::lane_footprint::SAMPLE_EVERY_MS,
+        );
         if occupancy.holds() || settling {
             continuum_base::probe!(
                 class = "serving.footprint.unmeasured",
@@ -82,7 +85,10 @@ impl ServingDaemonModule {
         // it out needs the engine to report it per sequence: card c8b2e1df.
         let placement = crate::inference::llama_server::main_lane_placement();
         let (source, beyond_weights, allocated) = match (placement, self.system.gpu_memory_mode()) {
-            (crate::inference::llama_server::LanePlacement::Gpu, Some(crate::gpu::monitor::MemoryMode::Discrete)) => {
+            (
+                crate::inference::llama_server::LanePlacement::Gpu,
+                Some(crate::gpu::monitor::MemoryMode::Discrete),
+            ) => {
                 let baseline = self.spawn_baseline_vram.load(Ordering::Relaxed);
                 let now = vram_physical_used(&self.resource_daemon);
                 let delta = device_delta_beyond_weights(baseline, now, fp.weights_bytes);
@@ -127,7 +133,9 @@ impl ServingDaemonModule {
                         );
                         ("engine_context", Some(ctx.context_bytes), Some(ctx))
                     }
-                    (EngineContextReading::Absent, Some(delta)) => ("device_delta", Some(delta), None),
+                    (EngineContextReading::Absent, Some(delta)) => {
+                        ("device_delta", Some(delta), None)
+                    }
                     (EngineContextReading::Absent, None) => {
                         continuum_base::probe!(
                             class = "serving.footprint.device_delta_unread",
@@ -140,7 +148,11 @@ impl ServingDaemonModule {
                     }
                 }
             }
-            _ => ("process_anon", crate::inference::lane_footprint::anon_footprint_of(pid), None),
+            _ => (
+                "process_anon",
+                crate::inference::lane_footprint::anon_footprint_of(pid),
+                None,
+            ),
         };
         let outcome = match beyond_weights {
             // An UNKNOWN grant withholds the reading (Cormac's condition, 2026-09-20): with 0
@@ -173,7 +185,11 @@ impl ServingDaemonModule {
             // floor; left standing behind a withheld reading it rules forever. Retired, the
             // plan falls back to the estimate, plans a real window, and the next honest
             // reading replaces the estimate — the node climbs out without a hand on a file.
-            Some(_) if !crate::inference::lane_footprint::window_measurable(live.served_context_window) => {
+            Some(_)
+                if !crate::inference::lane_footprint::window_measurable(
+                    live.served_context_window,
+                ) =>
+            {
                 let retired = crate::inference::lane_footprint::retire(&active);
                 continuum_base::probe!(
                     class = "serving.footprint.unmeasured",
@@ -208,7 +224,10 @@ impl ServingDaemonModule {
                 };
                 let predicted = match allocated {
                     Some(_) => fp.kv_per_token.saturating_mul(allocated_tokens),
-                    None => fp.kv_at(window).saturating_mul(lanes as u64).saturating_add(fp.prefill_compute_reserve(window, lanes)),
+                    None => fp
+                        .kv_at(window)
+                        .saturating_mul(lanes as u64)
+                        .saturating_add(fp.prefill_compute_reserve(window, lanes)),
                 };
                 // The host prompt cache the ENGINE was launched with (`--cache-ram`, on
                 // the snapshot as a fact about the process): it fills the same anonymous
@@ -220,9 +239,21 @@ impl ServingDaemonModule {
                 // `--cache-ram` lives in HOST RAM: only a process reading contains it. The device
                 // readings (device_delta, engine_context) never saw it, so subtracting it there
                 // would undercount the per-token cost or retire the record (Cormac on #4459).
-                let host_cache_bytes = if source == "process_anon" { (live.host_prompt_cache_mib as u64) * 1024 * 1024 } else { 0 };
-                let measured =
-                    crate::inference::lane_footprint::observe(token, &active, lanes, window, allocated_tokens, anon, compute_floor, host_cache_bytes);
+                let host_cache_bytes = if source == "process_anon" {
+                    (live.host_prompt_cache_mib as u64) * 1024 * 1024
+                } else {
+                    0
+                };
+                let measured = crate::inference::lane_footprint::observe(
+                    token,
+                    &active,
+                    lanes,
+                    window,
+                    allocated_tokens,
+                    anon,
+                    compute_floor,
+                    host_cache_bytes,
+                );
                 let Ok(measured) = measured else {
                     continuum_base::probe!(
                         class = "serving.footprint.unmeasured",

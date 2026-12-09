@@ -53,9 +53,9 @@
 //! - [[organization-purity-as-we-migrate]]: no backwards-compat
 //!   hooks. Decorator pattern keeps `RagSource` impls untouched.
 
+use parking_lot::Mutex;
 use std::path::PathBuf;
 use std::sync::Arc;
-use parking_lot::Mutex;
 
 use crate::routing::capped_appender::CappedAppender;
 
@@ -173,10 +173,15 @@ impl JsonlRagCaptureSink {
     /// the kernel's [`CappedAppender`], the one owner of a bounded append: the trace rotates
     /// at its cap and keeps its generations, instead of this sink choosing its own retention.
     pub fn open(path: PathBuf) -> std::io::Result<Self> {
-        let (Some(dir), Some(file_name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        let (Some(dir), Some(file_name)) =
+            (path.parent(), path.file_name().and_then(|n| n.to_str()))
+        else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                format!("rag capture trace path {} names no file in a directory", path.display()),
+                format!(
+                    "rag capture trace path {} names no file in a directory",
+                    path.display()
+                ),
             ));
         };
         let file = CappedAppender::new(dir, file_name)?;
@@ -194,8 +199,9 @@ impl JsonlRagCaptureSink {
 /// A turn in her mind room is hers (PRIVACY-OF-THOUGHT.md §4, sink 5): nothing about its
 /// retrieval is captured. The ONE predicate every RAG capture record asks.
 pub(crate) fn turn_is_private(ctx: &RagContext) -> bool {
-    ctx.airc_room
-        .is_some_and(|room| crate::cognition::mind_room::is_private_room(ctx.persona_id, room.as_uuid()))
+    ctx.airc_room.is_some_and(|room| {
+        crate::cognition::mind_room::is_private_room(ctx.persona_id, room.as_uuid())
+    })
 }
 
 impl RagCaptureSink for JsonlRagCaptureSink {
@@ -285,7 +291,6 @@ impl<S: RagSource + 'static> RagSource for RecordingRagSource<S> {
         }
         delivery
     }
-
 }
 
 //=============================================================================
@@ -338,7 +343,7 @@ impl RagCaptureSink for InMemoryRagCaptureSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cognition::rag_budget::{ RagDelivery, RagItem, StubRagSource};
+    use crate::cognition::rag_budget::{RagDelivery, RagItem, StubRagSource};
     use tempfile::TempDir;
     use uuid::Uuid;
 
@@ -489,9 +494,7 @@ mod tests {
         let turn_id = Uuid::new_v4();
         let mut ctx_with_turn = ctx();
         ctx_with_turn.substrate.turn_id = Some(turn_id);
-        recorder
-            .deliver(&ctx_with_turn)
-            .await;
+        recorder.deliver(&ctx_with_turn).await;
         let events = sink.events();
         let ev = &events[0];
         assert_eq!(ev.persona_id(), persona());
@@ -505,7 +508,11 @@ mod tests {
             persona_id: persona(),
             turn_id: Some(Uuid::new_v4()),
             source_id: "stub".to_string(),
-            delivery: RagDelivery::of("stub", vec![item("hi").with_summary("h").with_pointer("[hi]")], false),
+            delivery: RagDelivery::of(
+                "stub",
+                vec![item("hi").with_summary("h").with_pointer("[hi]")],
+                false,
+            ),
         };
         let json = serde_json::to_string(&event).unwrap();
         let round: RagCaptureEvent = serde_json::from_str(&json).unwrap();
@@ -518,6 +525,9 @@ mod tests {
         }
         // A line written before levels (budget fields, no key or levels) still reads.
         let old = r#"{"kind":"source_delivered","captured_at_ms":1,"persona_id":"00000000-0000-0000-0000-000000000aaa","turn_id":null,"source_id":"stub","budget_requested":100,"resolution_requested":"raw","delivery":{"source_id":"stub","items":[{"content":"hi","tokens":2,"metadata":{}}],"tokens_used":2,"truncated":false,"resolution_used":"raw"}}"#;
-        assert!(serde_json::from_str::<RagCaptureEvent>(old).is_ok(), "pre-levels captures replay");
+        assert!(
+            serde_json::from_str::<RagCaptureEvent>(old).is_ok(),
+            "pre-levels captures replay"
+        );
     }
 }

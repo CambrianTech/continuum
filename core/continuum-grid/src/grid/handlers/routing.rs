@@ -29,4 +29,3 @@ pub async fn handle_route(state: &Arc<GridState>, params: Value) -> Result<Comma
         }))),
     }
 }
-

@@ -12,7 +12,10 @@ use super::*;
 fn recent_results_survive_subsequent_acts_and_stay_bounded() {
     let wm = WorkingMemory::new(8);
     // A known window, as the act→observe seam pins it before any receipt in production.
-    record_saved(&wm, "[action] code/run(sol.rs) error[E0601]: `main` function not found");
+    record_saved(
+        &wm,
+        "[action] code/run(sol.rs) error[E0601]: `main` function not found",
+    );
     record_saved(&wm, "[action] code/list() sol.rs sol2.rs");
     record_saved(&wm, "[action] code/tree() workspace/");
     let block = wm.recent_results_messages().join("\n");
@@ -29,18 +32,28 @@ fn recent_results_survive_subsequent_acts_and_stay_bounded() {
     let pinned = line_bytes(&wm);
     shed(&wm, 4 * unit + pinned);
     let messages = wm.recent_results_messages();
-    let kept: Vec<&String> = messages.iter().filter(|m| m.starts_with("[result ")).collect();
+    let kept: Vec<&String> = messages
+        .iter()
+        .filter(|m| m.starts_with("[result "))
+        .collect();
     assert!(!kept.is_empty(), "the newest results stay");
     assert!(
         kept.iter().all(|m| m.contains(&"x".repeat(unit))),
         "every result still shown is shown WHOLE, never a tail"
     );
-    assert!(messages.iter().any(|m| m.contains("collapsed")), "the rest are pointers");
+    assert!(
+        messages.iter().any(|m| m.contains("collapsed")),
+        "the rest are pointers"
+    );
     assert!(
         !messages.join("\n").contains("E0601"),
         "the oldest collapse to pointers once shed — bounded, not immortal"
     );
-    assert!(wm.resident_result_bytes() <= (4 * unit + pinned) as u64, "down to the allocation: {}", wm.resident_result_bytes());
+    assert!(
+        wm.resident_result_bytes() <= (4 * unit + pinned) as u64,
+        "down to the allocation: {}",
+        wm.resident_result_bytes()
+    );
     // Between sheds the ring only appends: receipts and settles move nothing, so the head
     // stays byte-identical (the KV divergence audit, 2026-09-13).
     let head_after_collapse = wm.recent_results_messages().get(1).cloned();
@@ -81,9 +94,21 @@ fn settlement_trail_preserves_corrections_and_later_repeated_reports() {
         ]
     );
     let texts: Vec<&str> = entries.iter().map(|entry| entry.text.as_str()).collect();
-    assert!(texts[0].ends_with(passed), "the first report, whole: {}", texts[0]);
-    assert!(texts[2].ends_with(failed), "the correction, whole, though it resembles the first: {}", texts[2]);
-    assert!(texts[3].ends_with(passed), "the later repeat, kept as its own entry: {}", texts[3]);
+    assert!(
+        texts[0].ends_with(passed),
+        "the first report, whole: {}",
+        texts[0]
+    );
+    assert!(
+        texts[2].ends_with(failed),
+        "the correction, whole, though it resembles the first: {}",
+        texts[2]
+    );
+    assert!(
+        texts[3].ends_with(passed),
+        "the later repeat, kept as its own entry: {}",
+        texts[3]
+    );
 }
 
 // what this catches: the investigation-shape fact's source of truth — the
@@ -129,7 +154,11 @@ fn recent_action_status_replaces_rolling_counts_without_replacing_history() {
     assert!(notices[0].contains("code/search ×1"));
     assert!(notices[0].contains("code/read ×2"));
     assert!(!notices[0].contains("so far"));
-    assert!(wm.snapshot().entries.iter().any(|entry| entry.text == "independent historical fact"));
+    assert!(wm
+        .snapshot()
+        .entries
+        .iter()
+        .any(|entry| entry.text == "independent historical fact"));
     wm.clear();
     assert!(wm.pinned_facts().is_empty());
     wm.refresh_recent_action_status();
@@ -185,9 +214,9 @@ fn volatile_snapshot_round_trips_and_renders_the_interruption() {
         "the age describes the checkpoint save: {resumed:?}"
     );
     assert!(
-        resumed[0].contains(
-            "Dispatches recorded as pending at that save: cargo build (dispatched)."
-        ) && resumed[0].contains("Their completion and side effects are unknown."),
+        resumed[0]
+            .contains("Dispatches recorded as pending at that save: cargo build (dispatched).")
+            && resumed[0].contains("Their completion and side effects are unknown."),
         "pending work is named without inventing its outcome: {resumed:?}"
     );
     for unsupported in [
@@ -242,7 +271,10 @@ fn volatile_snapshot_round_trips_and_renders_the_interruption() {
             resumed.contains("checkpoint with an unknown save time."),
             "{resumed}"
         );
-        assert!(!resumed.contains("ago"), "no fabricated save age: {resumed}");
+        assert!(
+            !resumed.contains("ago"),
+            "no fabricated save age: {resumed}"
+        );
         assert!(resumed.contains("cargo build (dispatched)"), "{resumed}");
         assert!(
             resumed.contains("Their completion and side effects are unknown."),
@@ -272,7 +304,10 @@ fn volatile_snapshot_round_trips_and_renders_the_interruption() {
         open_views: Vec::new(),
         act_times: Default::default(),
     });
-    assert!(quiet.recent().is_empty(), "an empty snapshot restores an empty window");
+    assert!(
+        quiet.recent().is_empty(),
+        "an empty snapshot restores an empty window"
+    );
     let q = quiet.pinned_facts();
     assert_eq!(q.len(), 1);
     assert!(
@@ -280,10 +315,12 @@ fn volatile_snapshot_round_trips_and_renders_the_interruption() {
         "{q:?}"
     );
     assert!(!q[0].contains("nothing was in flight"), "{q:?}");
-    assert!(q[0].contains("checkpoint with an unknown save time."), "{q:?}");
+    assert!(
+        q[0].contains("checkpoint with an unknown save time."),
+        "{q:?}"
+    );
     assert!(
         !q[0].contains("ago"),
         "no fabricated save age on legacy snapshots: {q:?}"
     );
 }
-

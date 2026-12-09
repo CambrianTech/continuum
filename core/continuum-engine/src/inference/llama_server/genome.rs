@@ -1,7 +1,7 @@
 //! Genome responsibility of the llama-server process owner.
+use super::genome_catalog::{Add, CatalogChange, CatalogEnd, CatalogRefusal, CatalogStep, Retire};
 use super::*;
 use std::collections::BTreeMap;
-use super::genome_catalog::{Add, CatalogChange, CatalogEnd, CatalogRefusal, CatalogStep, Retire};
 /// Whether the serving engine accepts `--train-dir`, read off its own `--help` by the same
 /// once-per-binary probe that reads its KV cache types. An engine older than the flag REJECTS
 /// it and the lane does not start (2026-09-27: #4438 on canary would have put `--train-dir` on
@@ -12,7 +12,8 @@ use super::genome_catalog::{Add, CatalogChange, CatalogEnd, CatalogRefusal, Cata
 /// differently: a launch reads both as no (in-engine training is never worth a lane), but an
 /// in-place gene change asks first (IntelMac 2026-11-07: a core adopting a live engine read the
 /// unasked flag as no 71 ms before the probe answered yes, and relaunched the engine cold).
-pub(super) static ENGINE_PROBES: parking_lot::Mutex<BTreeMap<String, ProbeOutcome>> = parking_lot::Mutex::new(BTreeMap::new());
+pub(super) static ENGINE_PROBES: parking_lot::Mutex<BTreeMap<String, ProbeOutcome>> =
+    parking_lot::Mutex::new(BTreeMap::new());
 
 /// What the support probe got from one engine binary: the one record of both "was it asked" and
 /// "what did it say", per binary, so asking one binary never touches another's (Codex on #5817: two
@@ -34,7 +35,9 @@ pub(super) fn train_dir_support(bin: &str) -> Option<bool> {
 /// PURE: what the record says about `bin`: its answer, no when it did not answer, nothing when it
 /// was never asked.
 pub(super) fn answer_for(probes: &BTreeMap<String, ProbeOutcome>, bin: &str) -> Option<bool> {
-    probes.get(bin).map(|outcome| matches!(outcome, ProbeOutcome::Answered { train_dir: true }))
+    probes
+        .get(bin)
+        .map(|outcome| matches!(outcome, ProbeOutcome::Answered { train_dir: true }))
 }
 
 /// PURE: what a decision may rest on: `bin`'s answer when it answered, else nothing (never asked,
@@ -57,12 +60,11 @@ pub fn engine_accepts_train_dir(bin: &str) -> bool {
     train_dir_support(bin) == Some(true)
 }
 
-
 /// The engine lists the flag as an option (not merely mentions the word somewhere).
 pub(super) fn engine_help_lists_train_dir(help: &str) -> bool {
-    help.lines().any(|l| l.trim_start().starts_with("--train-dir"))
+    help.lines()
+        .any(|l| l.trim_start().starts_with("--train-dir"))
 }
-
 
 /// Where every lane's `POST /train` writes its adapters (`--train-dir`). One directory
 /// for all lanes: a job names its output `<job-uuid>.gguf`, and the engine trainer moves
@@ -71,9 +73,10 @@ pub(super) fn engine_help_lists_train_dir(help: &str) -> bool {
 /// decision in `disk_eviction`). `None` without a home directory: training is then off,
 /// never pointed at a temp dir nothing governs.
 pub fn engine_train_dir() -> Option<PathBuf> {
-    crate::paths::continuum_home().ok().map(|h| h.join("cache").join("engine-train"))
+    crate::paths::continuum_home()
+        .ok()
+        .map(|h| h.join("cache").join("engine-train"))
 }
-
 
 /// PURE: the bare file name a gene is staged under inside the engine's --train-dir, the only
 /// folder `POST /lora-adapters/load` reads: `gene-<sha256 of its genome path, hex>.gguf`. The full
@@ -88,7 +91,6 @@ pub(crate) fn gene_stage_name(gene: &std::path::Path) -> String {
     format!("gene-{hex}.gguf")
 }
 
-
 /// PURE: an engine's catalog as genome paths. An adapter loaded at launch is listed by its own
 /// path; one loaded in place by the name it was staged under (`gene_stage_name`), matched back
 /// to the target's gene that stages to it; anything else keeps the engine's path (a gene the
@@ -100,8 +102,12 @@ pub(super) fn genome_paths_of(catalog: &[(i64, String)], genes: &[String]) -> Ve
             if genes.contains(path) {
                 return path.clone();
             }
-            let base = std::path::Path::new(path).file_name().and_then(|n| n.to_str());
-            match genes.iter().find(|gene| base == Some(gene_stage_name(std::path::Path::new(gene.as_str())).as_str())) {
+            let base = std::path::Path::new(path)
+                .file_name()
+                .and_then(|n| n.to_str());
+            match genes.iter().find(|gene| {
+                base == Some(gene_stage_name(std::path::Path::new(gene.as_str())).as_str())
+            }) {
                 Some(gene) => gene.clone(),
                 None => path.clone(),
             }
@@ -112,11 +118,9 @@ pub(super) fn genome_paths_of(catalog: &[(i64, String)], genes: &[String]) -> Ve
     paths
 }
 
-
 /// Reading a LoRA's tensors from disk onto the device: seconds for a large one, never the
 /// 5 s probe bound.
 pub(super) const LORA_LOAD_TIMEOUT: Duration = Duration::from_secs(120);
-
 
 /// Put `gene` into the engine's --train-dir as `into`: a hard link (no copy, no second
 /// footprint) when both sit on one filesystem, else a copy. Always re-staged: a retrained
@@ -131,7 +135,6 @@ pub(super) fn stage_gene(gene: &std::path::Path, into: &std::path::Path) -> std:
     }
     std::fs::hard_link(gene, into).or_else(|_| std::fs::copy(gene, into).map(|_| ()))
 }
-
 
 /// What an in-place genome change came to (card 49b5e806, charter S1; 4.10 P4a).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,21 +173,31 @@ impl LlamaServerProcess {
             LedgerAnswer::Ledger(snapshot) => snapshot.engine,
             LedgerAnswer::NoLedger => return Ok(GenomeInPlace::Unsupported),
         };
-        let Some(active) = self.served_adapters.lock().unwrap().clone() else { // JUSTIFIED: poison means a prior panic while recording the served set.
+        let Some(active) = self.served_adapters.lock().unwrap().clone() else {
+            // JUSTIFIED: poison means a prior panic while recording the served set.
             return Err(LlamaServerError::Unreachable("the engine's adapter set was never read: converge reads it first (active_adapters)".into()));
         };
         let desired = target.adapter_paths();
         let removed: Vec<&String> = active.iter().filter(|p| !desired.contains(p)).collect();
-        let catalog = if removed.is_empty() { Vec::new() } else { self.lora_catalog().await? };
+        let catalog = if removed.is_empty() {
+            Vec::new()
+        } else {
+            self.lora_catalog().await?
+        };
         let mut retire = Vec::with_capacity(removed.len());
         for gene in removed {
             let stage = gene_stage_name(std::path::Path::new(gene.as_str()));
             let id = catalog.iter().find_map(|(id, path)| {
-                let base = std::path::Path::new(path).file_name().and_then(|n| n.to_str());
+                let base = std::path::Path::new(path)
+                    .file_name()
+                    .and_then(|n| n.to_str());
                 (path == gene || base == Some(stage.as_str())).then_some(*id)
             });
             match id {
-                Some(id) => retire.push(Retire { gene: gene.clone(), id }),
+                Some(id) => retire.push(Retire {
+                    gene: gene.clone(),
+                    id,
+                }),
                 None => self.record_served(gene, false)?, // not loaded: nothing to retire, and not served
             }
         }
@@ -197,9 +210,21 @@ impl LlamaServerProcess {
                 .await
                 .map_err(|e| LlamaServerError::Spawn(format!("staging a gene panicked: {e}")))?
                 .map_err(|e| LlamaServerError::AdapterNotFound(format!("{name}: {e}")))?;
-            add.push(Add { gene: gene.clone(), name, staged });
+            add.push(Add {
+                gene: gene.clone(),
+                name,
+                staged,
+            });
         }
-        let outcome = owner.converge(CatalogChange { operation, engine, ledger, retire, add }).await;
+        let outcome = owner
+            .converge(CatalogChange {
+                operation,
+                engine,
+                ledger,
+                retire,
+                add,
+            })
+            .await;
         for step in &outcome.applied {
             match step {
                 CatalogStep::Retired(gene) => self.record_served(gene, false)?,
@@ -240,25 +265,38 @@ impl LlamaServerProcess {
             .await
             .map_err(|e| LlamaServerError::Unreachable(e.to_string()))?;
         if !resp.status().is_success() {
-            return Err(LlamaServerError::Unreachable(format!("/lora-adapters status {}", resp.status())));
+            return Err(LlamaServerError::Unreachable(format!(
+                "/lora-adapters status {}",
+                resp.status()
+            )));
         }
-        let body: serde_json::Value =
-            resp.json().await.map_err(|e| LlamaServerError::Unreachable(e.to_string()))?;
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| LlamaServerError::Unreachable(e.to_string()))?;
         // A malformed answer is an error, never an empty set: an empty read is what relaunched
         // an engine serving 3 adapters (IntelMac 2026-11-07, from=0).
-        let entries = body.as_array().ok_or_else(|| LlamaServerError::Unreachable("/lora-adapters answered no array".into()))?;
+        let entries = body.as_array().ok_or_else(|| {
+            LlamaServerError::Unreachable("/lora-adapters answered no array".into())
+        })?;
         entries
             .iter()
-            .map(|e| match (e.get("id").and_then(|v| v.as_i64()), e.get("path").and_then(|v| v.as_str())) {
-                (Some(id), Some(path)) => Ok((id, path.to_string())),
-                _ => Err(LlamaServerError::Unreachable(format!("/lora-adapters entry without an id and a path: {e}"))),
+            .map(|e| {
+                match (
+                    e.get("id").and_then(|v| v.as_i64()),
+                    e.get("path").and_then(|v| v.as_str()),
+                ) {
+                    (Some(id), Some(path)) => Ok((id, path.to_string())),
+                    _ => Err(LlamaServerError::Unreachable(format!(
+                        "/lora-adapters entry without an id and a path: {e}"
+                    ))),
+                }
             })
             .collect()
     }
 }
 
 impl LlamaServerProcess {
-
     /// Set every loaded LoRA adapter's GLOBAL scale to 0.0 (dormant catalog —
     /// per-request activation only). Best-effort: a failure logs loud but does
     /// not fail bringup (a lane with active adapters still serves; it is the
@@ -303,7 +341,9 @@ impl LlamaServerProcess {
             Ok(r) => {
                 tracing::warn!(target: "continuum_core::inference::llama_server", status = %r.status(), "genome dormancy: scale-zero POST refused")
             }
-            Err(e) => tracing::warn!(target: "continuum_core::inference::llama_server", error = %e, "genome dormancy: scale-zero POST failed"),
+            Err(e) => {
+                tracing::warn!(target: "continuum_core::inference::llama_server", error = %e, "genome dormancy: scale-zero POST failed")
+            }
         }
     }
 }

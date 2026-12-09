@@ -66,7 +66,12 @@ pub struct RatioKey {
 impl RatioKey {
     fn of(sample: &ServiceSample) -> Option<Self> {
         let calibration = sample.prediction.as_ref()?.calibration.clone();
-        Some(Self { node: sample.node.clone(), model: sample.model.clone(), builds: sample.builds.clone(), calibration })
+        Some(Self {
+            node: sample.node.clone(),
+            model: sample.model.clone(),
+            builds: sample.builds.clone(),
+            calibration,
+        })
     }
 }
 
@@ -94,9 +99,15 @@ impl RatioBaseline {
 pub enum Insufficient {
     UnknownSchema(u16),
     /// The window has no duration (it ends at or before it starts).
-    EmptyWindow { start_ms: u64, end_ms: u64 },
+    EmptyWindow {
+        start_ms: u64,
+        end_ms: u64,
+    },
     /// The window starts before the node's last window ended: a duplicate, an overlap or out of order.
-    NotAfterLast { start_ms: u64, last_end_ms: u64 },
+    NotAfterLast {
+        start_ms: u64,
+        last_end_ms: u64,
+    },
     /// Neither this configuration's history nor the node's prediction ratios are enough yet.
     NoReference,
     /// The window spans more than one incarnation or configuration.
@@ -116,9 +127,15 @@ pub enum CauseHint {
     /// The engine refused or failed generations in this window.
     Failures(u32),
     /// Requests waited longer than any healthy window: admission, not compute.
-    QueueGrew { observed_ms: u64, baseline_max_ms: u64 },
+    QueueGrew {
+        observed_ms: u64,
+        baseline_max_ms: u64,
+    },
     /// Slower than the node's own measured engine rates predict, by more than any healthy window.
-    SlowerThanItsRates { ratio_milli: u64, slowest_healthy_milli: u64 },
+    SlowerThanItsRates {
+        ratio_milli: u64,
+        slowest_healthy_milli: u64,
+    },
 }
 
 /// What a window was judged against.
@@ -127,7 +144,10 @@ pub enum Reference {
     /// This configuration and workload's own healthy windows.
     OwnHistory { fastest_ms: u64, slowest_ms: u64 },
     /// The node's prediction ratios, for a configuration without enough history (milli-units).
-    PredictionRatio { observed_milli: u64, slowest_healthy_milli: u64 },
+    PredictionRatio {
+        observed_milli: u64,
+        slowest_healthy_milli: u64,
+    },
 }
 
 /// A sustained slowdown, with what it was measured against.
@@ -144,22 +164,35 @@ pub struct Regression {
 pub enum Verdict {
     Healthy,
     /// Outside the envelope, not yet for long enough to be a regression.
-    Suspect { streak: u32, sustained: u32 },
+    Suspect {
+        streak: u32,
+        sustained: u32,
+    },
     Regressed(Regression),
     /// Work was asked for and nothing completed: the worst slowdown, never idle, never healthy.
-    Stalled { offered: u32, failures: u32 },
+    Stalled {
+        offered: u32,
+        failures: u32,
+    },
     Insufficient(Insufficient),
 }
 
 /// Judge `sample` against its configuration's own history, or, while that is too short,
 /// against the node's healthy prediction ratios; learn from it only when it is healthy. A slow
 /// window never joins either baseline, so a degraded engine cannot become its own reference.
-pub fn observe(state: &mut ServiceState, policy: &ServicePolicy, sample: &ServiceSample) -> Verdict {
+pub fn observe(
+    state: &mut ServiceState,
+    policy: &ServicePolicy,
+    sample: &ServiceSample,
+) -> Verdict {
     if sample.schema != SCHEMA {
         return Verdict::Insufficient(Insufficient::UnknownSchema(sample.schema));
     }
     if sample.window.end_ms <= sample.window.start_ms {
-        return Verdict::Insufficient(Insufficient::EmptyWindow { start_ms: sample.window.start_ms, end_ms: sample.window.end_ms });
+        return Verdict::Insufficient(Insufficient::EmptyWindow {
+            start_ms: sample.window.start_ms,
+            end_ms: sample.window.end_ms,
+        });
     }
     let streak = match advance(state, sample) {
         Ok(streak) => streak,
@@ -180,11 +213,25 @@ pub fn observe(state: &mut ServiceState, policy: &ServicePolicy, sample: &Servic
     let calibration = sample.prediction.as_ref().map(|p| p.calibration.clone());
     let judged = if own.references.len() >= policy.min_evidence {
         own.envelope().map(|(fastest, slowest)| {
-            (sample.latency_p50_ms > slowest, Reference::OwnHistory { fastest_ms: fastest, slowest_ms: slowest }, None)
+            (
+                sample.latency_p50_ms > slowest,
+                Reference::OwnHistory {
+                    fastest_ms: fastest,
+                    slowest_ms: slowest,
+                },
+                None,
+            )
         })
     } else if ratios.ratios.len() >= policy.min_evidence {
         ratio.zip(ratios.slowest()).map(|(r, slowest)| {
-            (r > slowest, Reference::PredictionRatio { observed_milli: milli(r), slowest_healthy_milli: milli(slowest) }, calibration)
+            (
+                r > slowest,
+                Reference::PredictionRatio {
+                    observed_milli: milli(r),
+                    slowest_healthy_milli: milli(slowest),
+                },
+                calibration,
+            )
         })
     } else {
         None
@@ -205,19 +252,35 @@ pub fn observe(state: &mut ServiceState, policy: &ServicePolicy, sample: &Servic
     }
     // A run continues only against the same comparison: a change of configuration, builds,
     // model, workload stratum or reference starts a new one.
-    let comparison = Comparison { key: key.clone(), calibration: judged_calibration };
-    let continued = state.streams.get(&sample.node).and_then(|p| p.comparison.as_ref()) == Some(&comparison);
+    let comparison = Comparison {
+        key: key.clone(),
+        calibration: judged_calibration,
+    };
+    let continued = state
+        .streams
+        .get(&sample.node)
+        .and_then(|p| p.comparison.as_ref())
+        == Some(&comparison);
     let streak = if continued { streak + 1 } else { 1 };
     set_streak(state, sample, streak);
     if let Some(position) = state.streams.get_mut(&sample.node) {
         position.comparison = Some(comparison);
     }
     if streak < policy.sustained {
-        return Verdict::Suspect { streak, sustained: policy.sustained };
+        return Verdict::Suspect {
+            streak,
+            sustained: policy.sustained,
+        };
     }
     let own = state.baselines.entry(key.clone()).or_default().clone();
     let causes = causes(&own, &ratios, sample);
-    Verdict::Regressed(Regression { key, observed_p50_ms: sample.latency_p50_ms, against, streak, causes })
+    Verdict::Regressed(Regression {
+        key,
+        observed_p50_ms: sample.latency_p50_ms,
+        against,
+        streak,
+        causes,
+    })
 }
 
 /// Move the node's stream to `sample`, returning the slow streak it continues (0 after a gap or
@@ -226,16 +289,25 @@ fn advance(state: &mut ServiceState, sample: &ServiceSample) -> Result<u32, Insu
     let previous = state.streams.get(&sample.node).cloned();
     if let Some(last) = previous.as_ref() {
         if sample.window.start_ms < last.last_end_ms {
-            return Err(Insufficient::NotAfterLast { start_ms: sample.window.start_ms, last_end_ms: last.last_end_ms });
+            return Err(Insufficient::NotAfterLast {
+                start_ms: sample.window.start_ms,
+                last_end_ms: last.last_end_ms,
+            });
         }
     }
-    let continuing = previous
-        .filter(|last| last.last_end_ms == sample.window.start_ms && last.incarnation == sample.incarnation);
+    let continuing = previous.filter(|last| {
+        last.last_end_ms == sample.window.start_ms && last.incarnation == sample.incarnation
+    });
     let streak = continuing.as_ref().map_or(0, |last| last.streak);
     let comparison = continuing.and_then(|last| last.comparison);
     state.streams.insert(
         sample.node.clone(),
-        StreamPosition { last_end_ms: sample.window.end_ms, incarnation: sample.incarnation, streak, comparison },
+        StreamPosition {
+            last_end_ms: sample.window.end_ms,
+            incarnation: sample.incarnation,
+            streak,
+            comparison,
+        },
     );
     Ok(streak)
 }
@@ -254,9 +326,17 @@ fn learn(
     ratio_key: Option<&RatioKey>,
     ratio: Option<f64>,
 ) {
-    state.baselines.entry(key.clone()).or_default().remember(baseline::Reference::of(sample), policy.history);
+    state
+        .baselines
+        .entry(key.clone())
+        .or_default()
+        .remember(baseline::Reference::of(sample), policy.history);
     if let (Some(k), Some(r)) = (ratio_key, ratio) {
-        state.ratios.entry(k.clone()).or_default().remember(r, policy.history);
+        state
+            .ratios
+            .entry(k.clone())
+            .or_default()
+            .remember(r, policy.history);
     }
 }
 
@@ -273,7 +353,12 @@ fn milli(ratio: f64) -> u64 {
 fn unjudgeable(sample: &ServiceSample) -> Option<Verdict> {
     match (sample.demand.offered, sample.generations) {
         (0, _) => return Some(Verdict::Insufficient(Insufficient::NoDemand)),
-        (offered, 0) => return Some(Verdict::Stalled { offered, failures: sample.failures }),
+        (offered, 0) => {
+            return Some(Verdict::Stalled {
+                offered,
+                failures: sample.failures,
+            })
+        }
         _ => {}
     }
     if sample.mixed {
@@ -290,7 +375,10 @@ fn causes(baseline: &Baseline, ratios: &RatioBaseline, sample: &ServiceSample) -
     let mut causes = Vec::new();
     if let (Some(r), Some(slowest)) = (sample.prediction_ratio(), ratios.slowest()) {
         if r > slowest {
-            causes.push(CauseHint::SlowerThanItsRates { ratio_milli: milli(r), slowest_healthy_milli: milli(slowest) });
+            causes.push(CauseHint::SlowerThanItsRates {
+                ratio_milli: milli(r),
+                slowest_healthy_milli: milli(slowest),
+            });
         }
     }
     if !baseline.has_incarnation(sample.incarnation) {
@@ -301,7 +389,10 @@ fn causes(baseline: &Baseline, ratios: &RatioBaseline, sample: &ServiceSample) -
     }
     if let Some(max) = baseline.max_queued_ms() {
         if sample.demand.queued_ms_p50 > max {
-            causes.push(CauseHint::QueueGrew { observed_ms: sample.demand.queued_ms_p50, baseline_max_ms: max });
+            causes.push(CauseHint::QueueGrew {
+                observed_ms: sample.demand.queued_ms_p50,
+                baseline_max_ms: max,
+            });
         }
     }
     causes

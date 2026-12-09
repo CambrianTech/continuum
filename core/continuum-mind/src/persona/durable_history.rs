@@ -64,8 +64,12 @@ pub async fn room_rows(room: Uuid, page: RoomPage, limit: usize) -> Result<Vec<R
             "chat/poll",
             match page {
                 RoomPage::Newest => json!({ "roomId": room, "limit": limit }),
-                RoomPage::Before(anchor) => json!({ "roomId": room, "beforeMessageId": anchor, "limit": limit }),
-                RoomPage::After(anchor) => json!({ "roomId": room, "afterMessageId": anchor, "limit": limit }),
+                RoomPage::Before(anchor) => {
+                    json!({ "roomId": room, "beforeMessageId": anchor, "limit": limit })
+                }
+                RoomPage::After(anchor) => {
+                    json!({ "roomId": room, "afterMessageId": anchor, "limit": limit })
+                }
             },
         )
         .await
@@ -75,14 +79,17 @@ pub async fn room_rows(room: Uuid, page: RoomPage, limit: usize) -> Result<Vec<R
     struct Polled {
         messages: Vec<Value>,
     }
-    let Polled { messages } = serde_json::from_value(result).map_err(|e| format!("durable_history: chat/poll result: {e}"))?; // boundary: chat/poll's JSON answer, typed here once
+    let Polled { messages } = serde_json::from_value(result)
+        .map_err(|e| format!("durable_history: chat/poll result: {e}"))?; // boundary: chat/poll's JSON answer, typed here once
     let messages = &messages;
     // Corrupt media is a read error, not permission to silently omit a whole
     // message or invent a text-only version of an image-bearing turn.
     for message in messages {
         if let Some(media) = message.get("content").and_then(|c| c.get("media")) {
-            serde_json::from_value::<Vec<crate::cognition::conversation::channel_items::MediaItemRequest>>(media.clone()) // boundary: validate media from the durable chat storage JSON format.
-                .map_err(|error| format!("durable_history: invalid media references: {error}"))?;
+            serde_json::from_value::<
+                Vec<crate::cognition::conversation::channel_items::MediaItemRequest>,
+            >(media.clone()) // boundary: validate media from the durable chat storage JSON format.
+            .map_err(|error| format!("durable_history: invalid media references: {error}"))?;
         }
     }
     Ok(messages
@@ -96,10 +103,20 @@ pub async fn room_rows(room: Uuid, page: RoomPage, limit: usize) -> Result<Vec<R
                 .timestamp_millis()
                 .max(0) as u64;
             let text = m.get("content")?.get("text")?.as_str()?.to_string();
-            let media = m.get("content")?.get("media")
+            let media = m
+                .get("content")?
+                .get("media")
                 .map(|value| serde_json::from_value(value.clone())) // boundary: decode durable chat storage JSON into typed room history.
-                .transpose().ok()?.unwrap_or_default(); // Absent media denotes a legacy text-only stored row; malformed present media was rejected above.
-            Some(RoomRow { id, sender, occurred_at_ms, text, media })
+                .transpose()
+                .ok()?
+                .unwrap_or_default(); // Absent media denotes a legacy text-only stored row; malformed present media was rejected above.
+            Some(RoomRow {
+                id,
+                sender,
+                occurred_at_ms,
+                text,
+                media,
+            })
         })
         .collect())
 }
@@ -108,7 +125,10 @@ pub async fn room_rows(room: Uuid, page: RoomPage, limit: usize) -> Result<Vec<R
 /// media headers), wall time, the row id as the event id, lamport 0. The inbound
 /// seam's tests build their room events with it; no production path re-admits rows.
 #[cfg(test)]
-pub(crate) fn event_from_row(room: Uuid, row: crate::persona::durable_history::RoomRow) -> airc_lib::TranscriptEvent {
+pub(crate) fn event_from_row(
+    room: Uuid,
+    row: crate::persona::durable_history::RoomRow,
+) -> airc_lib::TranscriptEvent {
     use airc_core::{
         Body, ClientId, EventId, Headers, MentionTarget, PeerId, RoomId, TranscriptKind,
     };
@@ -116,23 +136,27 @@ pub(crate) fn event_from_row(room: Uuid, row: crate::persona::durable_history::R
     let (body, headers) = if row.media.is_empty() {
         (Body::text(&row.text), Headers::default())
     } else {
-
         let mut headers = Headers::default();
         headers.insert(
             airc_protocol::HEADER_FORGE_BODY_HINT.to_string(),
             crate::routing::airc_realtime_wire::CONTINUUM_BODY_HINT.to_string(),
         );
-        (Body::Json(crate::cognition::conversation::room_event::chat_transcript_envelope(
-            row.id,
-            &crate::cognition::conversation::room_event::ChatTranscriptLine {
-                room_id: room,
-                sender_id: row.sender,
-                text: &row.text,
-                media: &row.media,
-                reply_to_id: None,
-            },
-            row.occurred_at_ms,
-        )), headers)
+        (
+            Body::Json(
+                crate::cognition::conversation::room_event::chat_transcript_envelope(
+                    row.id,
+                    &crate::cognition::conversation::room_event::ChatTranscriptLine {
+                        room_id: room,
+                        sender_id: row.sender,
+                        text: &row.text,
+                        media: &row.media,
+                        reply_to_id: None,
+                    },
+                    row.occurred_at_ms,
+                ),
+            ),
+            headers,
+        )
     };
     airc_lib::TranscriptEvent {
         event_id: EventId::from_uuid(row.id),

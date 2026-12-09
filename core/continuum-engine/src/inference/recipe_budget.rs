@@ -114,7 +114,6 @@ impl PersonaContextBudget {
             max_tokens: task.default_max_tokens(),
         }
     }
-
 }
 
 /// A recipe's worth of persona budgets. The adapter reads this to

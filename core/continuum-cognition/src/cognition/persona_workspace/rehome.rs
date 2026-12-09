@@ -86,7 +86,11 @@ impl PersonaWorkspaceRegistry {
     }
 
     /// [`rehome_reason_at`](Self::rehome_reason_at) under this process's continuum root.
-    pub fn rehome_reason(&self, model: &str, window_of: impl Fn(Uuid) -> Option<u32>) -> Option<RehomeReason> {
+    pub fn rehome_reason(
+        &self,
+        model: &str,
+        window_of: impl Fn(Uuid) -> Option<u32>,
+    ) -> Option<RehomeReason> {
         self.rehome_reason_at(&crate::paths::continuum_root(), model, window_of)
     }
 

@@ -13,7 +13,12 @@ impl ExecutionId {
     /// A stored execution key, read typed. A key that is not an execution id is a corrupt store,
     /// said as one, never skipped.
     pub fn parse_stored(key: &str) -> Result<Self, CorruptExecutionKey> {
-        Uuid::parse_str(key).map(Self).map_err(|source| CorruptExecutionKey { key: key.to_owned(), source })
+        Uuid::parse_str(key)
+            .map(Self)
+            .map_err(|source| CorruptExecutionKey {
+                key: key.to_owned(),
+                source,
+            })
     }
 
     /// A new execution's id.
@@ -51,7 +56,11 @@ pub struct CorruptExecutionKey {
 
 impl std::fmt::Display for CorruptExecutionKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "invalid stored execution handle '{}': {}", self.key, self.source)
+        write!(
+            f,
+            "invalid stored execution handle '{}': {}",
+            self.key, self.source
+        )
     }
 }
 
@@ -76,9 +85,21 @@ mod tests {
         let ran = ExecutionId::new();
         let other = ExecutionId::new();
         assert_eq!(execution_in(&ran.shown(), vec![ran, other]), Ok(ran));
-        assert_eq!(execution_in(&ran.key(), vec![]), Ok(ran), "a full id is exact");
-        assert!(matches!(execution_in("deadbeef", vec![ran, other]), Err(ShownIdError::NoMatch { .. })), "a miss is refused, typed");
-        assert!(matches!(ExecutionId::parse_stored("not-an-id"), Err(CorruptExecutionKey { ref key, .. }) if key == "not-an-id"));
+        assert_eq!(
+            execution_in(&ran.key(), vec![]),
+            Ok(ran),
+            "a full id is exact"
+        );
+        assert!(
+            matches!(
+                execution_in("deadbeef", vec![ran, other]),
+                Err(ShownIdError::NoMatch { .. })
+            ),
+            "a miss is refused, typed"
+        );
+        assert!(
+            matches!(ExecutionId::parse_stored("not-an-id"), Err(CorruptExecutionKey { ref key, .. }) if key == "not-an-id")
+        );
         assert_eq!(ExecutionId::parse_stored(&ran.key()), Ok(ran));
     }
 }

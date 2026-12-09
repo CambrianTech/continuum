@@ -12,7 +12,11 @@ pub struct StubRagSource {
 
 impl StubRagSource {
     pub fn new(source_id: &'static str, persona_id: uuid::Uuid, items: Vec<RagItem>) -> Self {
-        Self { source_id, persona_id, items }
+        Self {
+            source_id,
+            persona_id,
+            items,
+        }
     }
 }
 

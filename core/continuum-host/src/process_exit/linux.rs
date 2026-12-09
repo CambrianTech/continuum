@@ -5,7 +5,6 @@ pub(super) fn exited_unreaped(_pid: u32) -> bool {
     false
 }
 
-
 /// Closes a descriptor on every path.
 struct Fd(libc::c_int);
 
@@ -31,16 +30,26 @@ pub(super) fn arm(pid: u32) -> Result<Armed, Armless> {
         return Err(match error.raw_os_error() {
             Some(libc::ESRCH) => Armless::AlreadyExited,
             Some(libc::ENOSYS) => Armless::Unobservable(Unobservable::Unsupported),
-            _ => Armless::Unobservable(Unobservable::Refused { pid, error: error.to_string() }),
+            _ => Armless::Unobservable(Unobservable::Refused {
+                pid,
+                error: error.to_string(),
+            }),
         });
     }
-    Ok(Armed { fd: Fd(fd as libc::c_int), pid })
+    Ok(Armed {
+        fd: Fd(fd as libc::c_int),
+        pid,
+    })
 }
 
 /// Block until the pidfd turns readable: its process exited (zombie included).
 pub(super) fn wait(armed: Armed) -> Result<(), Unobservable> {
     let pid = armed.pid;
-    let mut watched = libc::pollfd { fd: armed.fd.0, events: libc::POLLIN, revents: 0 };
+    let mut watched = libc::pollfd {
+        fd: armed.fd.0,
+        events: libc::POLLIN,
+        revents: 0,
+    };
     loop {
         // SAFETY: one valid pollfd; -1 waits for the event with no timeout.
         let n = unsafe { libc::poll(&mut watched, 1, -1) };
@@ -49,7 +58,10 @@ pub(super) fn wait(armed: Armed) -> Result<(), Unobservable> {
         }
         let error = std::io::Error::last_os_error();
         if error.raw_os_error() != Some(libc::EINTR) {
-            return Err(Unobservable::Refused { pid, error: error.to_string() });
+            return Err(Unobservable::Refused {
+                pid,
+                error: error.to_string(),
+            });
         }
     }
 }

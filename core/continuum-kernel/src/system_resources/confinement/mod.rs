@@ -209,11 +209,18 @@ impl Confinement {
     /// A citizen's policy: `who` is the caller id the workspace is rooted for (a peer
     /// id when it parses as one), `workspace` her engine root.
     pub fn for_caller(home: &Path, continuum_root: &Path, who: &str, workspace: &Path) -> Self {
-        let citizen_dir = who
-            .parse::<uuid::Uuid>()
-            .ok()
-            .map(|id| crate::identity::citizen_peer_dir(continuum_root, crate::identity::PeerId::from_uuid(id)));
-        Self { home: home.to_path_buf(), workspace: workspace.to_path_buf(), citizen_dir, continuum_root: continuum_root.to_path_buf() }
+        let citizen_dir = who.parse::<uuid::Uuid>().ok().map(|id| {
+            crate::identity::citizen_peer_dir(
+                continuum_root,
+                crate::identity::PeerId::from_uuid(id),
+            )
+        });
+        Self {
+            home: home.to_path_buf(),
+            workspace: workspace.to_path_buf(),
+            citizen_dir,
+            continuum_root: continuum_root.to_path_buf(),
+        }
     }
 
     pub fn workspace(&self) -> &Path {
@@ -246,8 +253,16 @@ impl Confinement {
     }
 
     fn credential_roots(&self) -> Vec<PathBuf> {
-        let mut roots: Vec<_> = CARVED_OUT_HOME_ENTRIES.iter().map(|entry| self.home.join(entry)).collect();
-        roots.extend(CARVED_OUT_HOME_ENTRIES.iter().filter_map(|entry| entry.strip_prefix(".continuum/")).map(|entry| self.continuum_root.join(entry)));
+        let mut roots: Vec<_> = CARVED_OUT_HOME_ENTRIES
+            .iter()
+            .map(|entry| self.home.join(entry))
+            .collect();
+        roots.extend(
+            CARVED_OUT_HOME_ENTRIES
+                .iter()
+                .filter_map(|entry| entry.strip_prefix(".continuum/"))
+                .map(|entry| self.continuum_root.join(entry)),
+        );
         roots.sort();
         roots.dedup();
         roots
@@ -266,7 +281,11 @@ impl Confinement {
         let mut write: Vec<PathBuf> = vec![self.workspace.clone()];
         // Only the operator's configured target is an extra grant. Session
         // environment overrides are never inputs to this authority.
-        write.extend(configured_target.filter(|grant| grant.policy == *self).map(|grant| grant.path.clone()));
+        write.extend(
+            configured_target
+                .filter(|grant| grant.policy == *self)
+                .map(|grant| grant.path.clone()),
+        );
         write.extend(self.citizen_dir.iter().cloned());
         write.extend(WRITABLE_HOME_ENTRIES.iter().map(|e| home.join(e)));
         write.push(std::env::temp_dir());
@@ -290,7 +309,11 @@ impl Confinement {
                 match name.as_ref() {
                     "citizens" => {
                         if let Ok(sub) = std::fs::read_dir(entry.path()) {
-                            read.extend(sub.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n != "peers")));
+                            read.extend(
+                                sub.flatten()
+                                    .map(|e| e.path())
+                                    .filter(|p| p.file_name().is_some_and(|n| n != "peers")),
+                            );
                         }
                     }
                     "cache" | "config.env" => {}
@@ -314,9 +337,13 @@ impl Confinement {
         listable.extend(carve(&mut read, &deny));
         listable.sort();
         listable.dedup();
-        AllowList { write, read, deny, listable }
+        AllowList {
+            write,
+            read,
+            deny,
+            listable,
+        }
     }
-
 }
 
 /// The objects directory of every repo mirror under `~/.airc/mirrors/<owner>/<repo>.git`,
@@ -354,7 +381,12 @@ fn carve(roots: &mut Vec<PathBuf>, deny: &[PathBuf]) -> Vec<PathBuf> {
         };
         // The child of `root` on the way to the carve-out descends; its siblings are
         // granted whole.
-        let Some(next) = inside.strip_prefix(&root).ok().and_then(|rel| rel.components().next()).map(|c| root.join(c.as_os_str())) else {
+        let Some(next) = inside
+            .strip_prefix(&root)
+            .ok()
+            .and_then(|rel| rel.components().next())
+            .map(|c| root.join(c.as_os_str()))
+        else {
             out.push(root);
             continue;
         };
@@ -452,7 +484,8 @@ pub fn confined_command(
     cargo_grant: Option<&CargoTargetGrant>,
 ) -> (tokio::process::Command, Enforcement) {
     let list = confinement.materialize_with_cargo(cargo_grant);
-    let (mut cmd, receipt) = continuum_host::sandbox::confine(&confinement.home, &list, program, args);
+    let (mut cmd, receipt) =
+        continuum_host::sandbox::confine(&confinement.home, &list, program, args);
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);
     }
@@ -477,7 +510,8 @@ mod tests {
             if e.ends_with('/') {
                 std::fs::create_dir_all(&p).expect("test: dir");
             } else {
-                std::fs::create_dir_all(p.parent().expect("test: parent")).expect("test: parent dir");
+                std::fs::create_dir_all(p.parent().expect("test: parent"))
+                    .expect("test: parent dir");
                 std::fs::write(&p, "x").expect("test: file");
             }
         }
@@ -528,8 +562,14 @@ mod tests {
         let list = c.materialize();
         let ok = |rel: &str| list.permits_read(&h.join(rel));
         // hers
-        assert!(ok(".airc/worktrees/ab12cd34/src/lib.rs"), "her card worktree, under a dot entry that is not granted");
-        assert!(ok(&format!(".continuum/citizens/peers/{me}/experience.jsonl")), "her citizen dir, under a peers root that is never granted whole");
+        assert!(
+            ok(".airc/worktrees/ab12cd34/src/lib.rs"),
+            "her card worktree, under a dot entry that is not granted"
+        );
+        assert!(
+            ok(&format!(".continuum/citizens/peers/{me}/experience.jsonl")),
+            "her citizen dir, under a peers root that is never granted whole"
+        );
         assert!(ok(".zshrc"), "her login shell's profile");
         assert!(ok(".gitconfig"), "git's config");
         assert!(ok(".cargo/registry/index"), "the toolchain");
@@ -539,27 +579,64 @@ mod tests {
         assert!(ok(".config/git/config"), "git's config dir");
         assert!(ok("miniconda3/envs/py311"), "a non-dot toolchain install");
         assert!(ok(".continuum/models/x.gguf"), "the models");
-        assert!(ok(".continuum/cache/cargo-target/debug"), "the shared build cache");
-        assert!(ok(".continuum/citizens/humans/joel"), "citizens that are not peers");
+        assert!(
+            ok(".continuum/cache/cargo-target/debug"),
+            "the shared build cache"
+        );
+        assert!(
+            ok(".continuum/citizens/humans/joel"),
+            "citizens that are not peers"
+        );
         // never
-        assert!(!ok(".airc/identity/key"), "airc's identity, beside her worktree");
-        assert!(!ok(&format!(".continuum/citizens/peers/{other}/workspace/src.rs")), "ANOTHER citizen");
+        assert!(
+            !ok(".airc/identity/key"),
+            "airc's identity, beside her worktree"
+        );
+        assert!(
+            !ok(&format!(
+                ".continuum/citizens/peers/{other}/workspace/src.rs"
+            )),
+            "ANOTHER citizen"
+        );
         assert!(!ok(".ssh/id_ed25519"), "a secret");
         assert!(!ok(".git-credentials"), "git credentials");
         assert!(!ok(".config/gh/hosts.yml"), "the GitHub token");
-        assert!(!ok(".config/git/credentials"), "a credential inside a granted dir");
-        assert!(!ok(".cache/huggingface/token"), "a credential inside a WRITE root");
+        assert!(
+            !ok(".config/git/credentials"),
+            "a credential inside a granted dir"
+        );
+        assert!(
+            !ok(".cache/huggingface/token"),
+            "a credential inside a WRITE root"
+        );
         assert!(!ok(".claude/credentials.json"), "an agent's auth");
-        assert!(!ok(".local/share/keyrings/login.keyring"), "the Linux secret store, beside the uv tools");
+        assert!(
+            !ok(".local/share/keyrings/login.keyring"),
+            "the Linux secret store, beside the uv tools"
+        );
         assert!(!ok(".zsh_history"), "a shell history");
         assert!(!ok(".continuum/config.env"), "the core's secrets");
         assert!(!ok("Pictures/holiday.jpg"), "the operator's photos");
         assert!(!ok("Documents/resume/.git/HEAD"), "the operator's resume");
-        assert!(!ok("Development/continuum/Cargo.toml"), "the operator's own checkout");
+        assert!(
+            !ok("Development/continuum/Cargo.toml"),
+            "the operator's own checkout"
+        );
         // write vs read
-        assert!(list.write.contains(&card_worktree), "her workspace is writable");
-        assert!(list.write.iter().any(|w| w.ends_with(".cargo")), "a build writes the registry");
-        assert!(!list.write.iter().any(|w| w.ends_with(".zshrc") || w.ends_with("models") || w.ends_with("miniconda3")), "rc files, models and installs are read-only");
+        assert!(
+            list.write.contains(&card_worktree),
+            "her workspace is writable"
+        );
+        assert!(
+            list.write.iter().any(|w| w.ends_with(".cargo")),
+            "a build writes the registry"
+        );
+        assert!(
+            !list.write.iter().any(|w| w.ends_with(".zshrc")
+                || w.ends_with("models")
+                || w.ends_with("miniconda3")),
+            "rc files, models and installs are read-only"
+        );
 
         // d86: a relative operator target follows the actual child cwd, never
         // the workspace or an arbitrary per-session environment override.
@@ -568,35 +645,114 @@ mod tests {
         let override_root = h.join("private-override");
         std::fs::create_dir_all(&target).unwrap();
         std::fs::create_dir_all(&override_root).unwrap();
-        let grant = CargoTargetGrant::admitted(c.validate_cargo_target(&target).unwrap(), c.clone());
+        let grant =
+            CargoTargetGrant::admitted(c.validate_cargo_target(&target).unwrap(), c.clone());
         let configured_list = c.materialize_with_cargo(Some(&grant));
-        assert!(configured_list.write.contains(&target.canonicalize().unwrap()));
-        assert!(!configured_list.write.contains(&child_cwd.canonicalize().unwrap()), "no parent grant");
-        assert!(!configured_list.write.contains(&override_root.canonicalize().unwrap()), "session overrides do not grant access");
-        for forbidden in [h.clone(), h.parent().unwrap().to_path_buf(), h.join(".local/share/keyrings/cargo"), h.join(".continuum/citizens/peers").join(other.to_string()).join("derived")] {
-            assert!(c.validate_cargo_target(&forbidden).is_err(), "unsafe physical grant: {}", forbidden.display());
+        assert!(configured_list
+            .write
+            .contains(&target.canonicalize().unwrap()));
+        assert!(
+            !configured_list
+                .write
+                .contains(&child_cwd.canonicalize().unwrap()),
+            "no parent grant"
+        );
+        assert!(
+            !configured_list
+                .write
+                .contains(&override_root.canonicalize().unwrap()),
+            "session overrides do not grant access"
+        );
+        for forbidden in [
+            h.clone(),
+            h.parent().unwrap().to_path_buf(),
+            h.join(".local/share/keyrings/cargo"),
+            h.join(".continuum/citizens/peers")
+                .join(other.to_string())
+                .join("derived"),
+        ] {
+            assert!(
+                c.validate_cargo_target(&forbidden).is_err(),
+                "unsafe physical grant: {}",
+                forbidden.display()
+            );
         }
-        let other_policy = Confinement::for_caller(&h, &h.join(".continuum"), &other.to_string(), &card_worktree);
-        assert!(!other_policy.materialize_with_cargo(Some(&grant)).write.contains(&target.canonicalize().unwrap()), "an admitted grant cannot cross citizen policies");
+        let other_policy = Confinement::for_caller(
+            &h,
+            &h.join(".continuum"),
+            &other.to_string(),
+            &card_worktree,
+        );
+        assert!(
+            !other_policy
+                .materialize_with_cargo(Some(&grant))
+                .write
+                .contains(&target.canonicalize().unwrap()),
+            "an admitted grant cannot cross citizen policies"
+        );
         let relocated = h.join("relocated-substrate");
-        let relocated_policy = Confinement::for_caller(&h, &relocated, &me.to_string(), &card_worktree);
-        assert!(relocated_policy.validate_cargo_target(&crate::identity::citizen_peer_dir(&relocated, crate::identity::PeerId::from_uuid(other))).is_err());
-        assert!(relocated_policy.validate_cargo_target(&relocated.join("config.env/derived")).is_err());
-        assert!(relocated_policy.validate_cargo_target(&crate::identity::citizen_peer_dir(&relocated, crate::identity::PeerId::from_uuid(me)).join("derived")).is_ok());
-        let explicit = command_for(None, "operator", Path::new("tool"), &[], Some(&child_cwd), None);
-        assert_eq!(explicit.as_std().get_current_dir(), Some(child_cwd.as_path()));
+        let relocated_policy =
+            Confinement::for_caller(&h, &relocated, &me.to_string(), &card_worktree);
+        assert!(relocated_policy
+            .validate_cargo_target(&crate::identity::citizen_peer_dir(
+                &relocated,
+                crate::identity::PeerId::from_uuid(other)
+            ))
+            .is_err());
+        assert!(relocated_policy
+            .validate_cargo_target(&relocated.join("config.env/derived"))
+            .is_err());
+        assert!(relocated_policy
+            .validate_cargo_target(
+                &crate::identity::citizen_peer_dir(
+                    &relocated,
+                    crate::identity::PeerId::from_uuid(me)
+                )
+                .join("derived")
+            )
+            .is_ok());
+        let explicit = command_for(
+            None,
+            "operator",
+            Path::new("tool"),
+            &[],
+            Some(&child_cwd),
+            None,
+        );
+        assert_eq!(
+            explicit.as_std().get_current_dir(),
+            Some(child_cwd.as_path())
+        );
         let inherited = command_for(None, "operator", Path::new("tool"), &[], None, None);
-        assert_eq!(inherited.as_std().get_current_dir(), None, "None preserves inherited cwd");
-        let confined = command_for(Some(&c), &me.to_string(), Path::new("tool"), &[], Some(&child_cwd), Some(&grant));
-        assert_eq!(confined.as_std().get_current_dir(), Some(child_cwd.as_path()), "the real confinement branch retains the actual spawn cwd");
+        assert_eq!(
+            inherited.as_std().get_current_dir(),
+            None,
+            "None preserves inherited cwd"
+        );
+        let confined = command_for(
+            Some(&c),
+            &me.to_string(),
+            Path::new("tool"),
+            &[],
+            Some(&child_cwd),
+            Some(&grant),
+        );
+        assert_eq!(
+            confined.as_std().get_current_dir(),
+            Some(child_cwd.as_path()),
+            "the real confinement branch retains the actual spawn cwd"
+        );
         #[cfg(target_os = "macos")]
         {
             let expected = seatbelt_profile(&c.home, &c.materialize_with_cargo(Some(&grant)));
             let args: Vec<_> = confined.as_std().get_args().collect();
-            assert_eq!(args[1], std::ffi::OsStr::new(&expected), "command_for materializes configuration against its own cwd");
+            assert_eq!(
+                args[1],
+                std::ffi::OsStr::new(&expected),
+                "command_for materializes configuration against its own cwd"
+            );
         }
     }
-
 
     // what this catches: the seatbelt profile granting before it denies the home, or a
     // carve-out written before the grant of the root that held it (it would lose: last
@@ -605,31 +761,78 @@ mod tests {
     #[test]
     fn the_seatbelt_profile_denies_the_home_then_grants_then_carves_out_last() {
         let me = uuid::Uuid::from_u128(7);
-        let home = home_with(&[".zshrc", ".cache/huggingface/token", ".cache/huggingface/hub/", &format!(".continuum/citizens/peers/{me}/workspace/")]);
+        let home = home_with(&[
+            ".zshrc",
+            ".cache/huggingface/token",
+            ".cache/huggingface/hub/",
+            &format!(".continuum/citizens/peers/{me}/workspace/"),
+        ]);
         let h = home.path().canonicalize().expect("test: canonical");
-        let ws = h.join(".continuum/citizens/peers").join(me.to_string()).join("workspace");
+        let ws = h
+            .join(".continuum/citizens/peers")
+            .join(me.to_string())
+            .join("workspace");
         let c = Confinement::for_caller(&h, &h.join(".continuum"), &me.to_string(), &ws);
         let list = c.materialize();
         let p = seatbelt_profile(&h, &list);
-        let at = |needle: &str| p.find(needle).unwrap_or_else(|| panic!("profile lacks {needle}:\n{p}"));
+        let at = |needle: &str| {
+            p.find(needle)
+                .unwrap_or_else(|| panic!("profile lacks {needle}:\n{p}"))
+        };
         let deny_home = at(&format!("(deny file-read* (subpath \"{}\"))", h.display()));
-        let read_zshrc = at(&format!("(allow file-read* (subpath \"{}\"))", h.join(".zshrc").display()));
-        let grant_hub = at(&format!("(allow file-write* (subpath \"{}\"))", h.join(".cache/huggingface/hub").display()));
-        let grant_ws = at(&format!("(allow file-write* (subpath \"{}\"))", ws.display()));
-        let deny_token = at(&format!("(deny file-read* (subpath \"{}\"))", h.join(".cache/huggingface/token").display()));
-        assert!(p.starts_with("(version 1)\n(allow default)\n(deny file-write* (subpath \"/\"))\n"), "writes are denied host-wide before anything is granted:\n{p}");
+        let read_zshrc = at(&format!(
+            "(allow file-read* (subpath \"{}\"))",
+            h.join(".zshrc").display()
+        ));
+        let grant_hub = at(&format!(
+            "(allow file-write* (subpath \"{}\"))",
+            h.join(".cache/huggingface/hub").display()
+        ));
+        let grant_ws = at(&format!(
+            "(allow file-write* (subpath \"{}\"))",
+            ws.display()
+        ));
+        let deny_token = at(&format!(
+            "(deny file-read* (subpath \"{}\"))",
+            h.join(".cache/huggingface/token").display()
+        ));
+        assert!(
+            p.starts_with("(version 1)\n(allow default)\n(deny file-write* (subpath \"/\"))\n"),
+            "writes are denied host-wide before anything is granted:\n{p}"
+        );
         let devnull = at("(allow file-write* (literal \"/dev/null\"))");
-        assert!(devnull < deny_home && deny_home < read_zshrc && read_zshrc < grant_ws && grant_hub < deny_token, "{p}");
-        assert!(!p.contains(&format!("(subpath \"{}\"))", h.join(".cache/huggingface").display())), "the root holding a carve-out is granted by its children, never whole:\n{p}");
-        assert!(!list.write.iter().chain(list.read.iter()).any(|r| r.ends_with("huggingface")), "same on the allow-only side");
-        assert!(!p.contains("file* "), "never the wildcard class: a deny in it loses to an earlier specific allow\n{p}");
+        assert!(
+            devnull < deny_home
+                && deny_home < read_zshrc
+                && read_zshrc < grant_ws
+                && grant_hub < deny_token,
+            "{p}"
+        );
+        assert!(
+            !p.contains(&format!(
+                "(subpath \"{}\"))",
+                h.join(".cache/huggingface").display()
+            )),
+            "the root holding a carve-out is granted by its children, never whole:\n{p}"
+        );
+        assert!(
+            !list
+                .write
+                .iter()
+                .chain(list.read.iter())
+                .any(|r| r.ends_with("huggingface")),
+            "same on the allow-only side"
+        );
+        assert!(
+            !p.contains("file* "),
+            "never the wildcard class: a deny in it loses to an earlier specific allow\n{p}"
+        );
     }
 
     // what this catches (Joel 2026-10-18, kernel-level): a resident's real child under the
     // host profile refused the operator's ordinary files or a fresh directory, or reading a
     // credential, another citizen's directory, or a scope's signing key. Real `sandbox-exec`.
     #[cfg(target_os = "macos")]
-
     // what this catches (the M5 incident, kernel-level): with the profile applied, a
     // child reading the operator's Pictures is refused by the OS, while her workspace
     // and a dotfile read fine. The enforcer is the real `sandbox-exec`, not a mock.
@@ -653,7 +856,8 @@ mod tests {
         let h = home.path().canonicalize().expect("test: canonical");
         let ws = h.join(".airc/worktrees/ab12cd34");
         let c = Confinement::for_caller(&h, &h.join(".continuum"), &me.to_string(), &ws);
-        let leak = |rel: &str, tag: &str| format!("(cat '{}/{rel}' && echo LEAK-{tag}); ", h.display());
+        let leak =
+            |rel: &str, tag: &str| format!("(cat '{}/{rel}' && echo LEAK-{tag}); ", h.display());
         let script = format!(
             "cat '{ws}/hello.txt' && cat '{h}/.zshrc' && cat '{h}/.cache/huggingface/hub/model.bin' && cat '{h}/.continuum/citizens/peers/{me}/experience.jsonl'; \
              {p}{s}{a}{g}{t}(ls '{h}' && echo LEAK-HOME); echo done",
@@ -667,13 +871,20 @@ mod tests {
         );
         // card 0e941074: outside the home only the write roots are writable. A host path she
         // has no root in is refused, while her workspace and /dev/null stay writable.
-        let shared = std::path::PathBuf::from("/Users/Shared").join(format!("continuum-confinement-{}", uuid::Uuid::new_v4()));
+        let shared = std::path::PathBuf::from("/Users/Shared")
+            .join(format!("continuum-confinement-{}", uuid::Uuid::new_v4()));
         let script = format!(
             "{script}; (echo x > '{shared}' && echo LEAK-HOST-WRITE); echo ok > '{ws}/written' && echo hi > /dev/null && echo WROTE",
             shared = shared.display(),
             ws = ws.display(),
         );
-        let (mut cmd, receipt) = confined_command(&c, Path::new("/bin/sh"), &["-c".into(), script.into()], None, None);
+        let (mut cmd, receipt) = confined_command(
+            &c,
+            Path::new("/bin/sh"),
+            &["-c".into(), script.into()],
+            None,
+            None,
+        );
         assert!(receipt.is_enforced(), "{receipt:?}");
         let out = cmd.output().await.expect("test: spawn");
         let _ = std::fs::remove_file(&shared); // only present if the deny failed; the assertion below names it
@@ -681,11 +892,28 @@ mod tests {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stdout.contains("done"), "stdout={stdout} stderr={stderr}");
         assert!(stdout.starts_with("xxxx"), "her worktree, her rc file, the model cache and her citizen dir read: stdout={stdout} stderr={stderr}");
-        assert!(stdout.contains("WROTE"), "her workspace and /dev/null stay writable: stdout={stdout} stderr={stderr}");
-        for tag in ["PICTURES", "SSH", "AIRC-IDENTITY", "GH-TOKEN", "HF-TOKEN", "HOME", "HOST-WRITE"] {
-            assert!(!stdout.contains(&format!("LEAK-{tag}")), "{tag} leaked: stdout={stdout}");
+        assert!(
+            stdout.contains("WROTE"),
+            "her workspace and /dev/null stay writable: stdout={stdout} stderr={stderr}"
+        );
+        for tag in [
+            "PICTURES",
+            "SSH",
+            "AIRC-IDENTITY",
+            "GH-TOKEN",
+            "HF-TOKEN",
+            "HOME",
+            "HOST-WRITE",
+        ] {
+            assert!(
+                !stdout.contains(&format!("LEAK-{tag}")),
+                "{tag} leaked: stdout={stdout}"
+            );
         }
-        assert!(stderr.contains("Operation not permitted"), "the refusal is the OS's: stderr={stderr}");
+        assert!(
+            stderr.contains("Operation not permitted"),
+            "the refusal is the OS's: stderr={stderr}"
+        );
     }
 
     // what this catches (card d166e4f2, kernel-level): a resident's card checkout is a clone
@@ -700,21 +928,60 @@ mod tests {
         let home = home_with(&[".zshrc"]);
         let h = home.path().canonicalize().expect("test: canonical");
         let git = |dir: &Path, args: &[&str]| {
-            let out = std::process::Command::new("git").current_dir(dir).args(args).output().expect("test: git");
-            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            let out = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .output()
+                .expect("test: git");
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
         };
         let seed = h.join("seed");
         std::fs::create_dir_all(&seed).expect("test: seed dir");
         git(&seed, &["init", "--quiet", "--initial-branch=canary"]);
         std::fs::write(seed.join("lib.rs"), "fn a() {}\n").expect("test: write");
         git(&seed, &["add", "."]);
-        git(&seed, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--quiet", "-m", "base"]);
+        git(
+            &seed,
+            &[
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "commit",
+                "--quiet",
+                "-m",
+                "base",
+            ],
+        );
         let mirror = h.join(".airc/mirrors/o/r.git");
         std::fs::create_dir_all(mirror.parent().expect("test: parent")).expect("test: mirrors dir");
-        git(&h, &["clone", "--quiet", "--mirror", "--no-hardlinks", seed.to_str().expect("utf8"), mirror.to_str().expect("utf8")]);
+        git(
+            &h,
+            &[
+                "clone",
+                "--quiet",
+                "--mirror",
+                "--no-hardlinks",
+                seed.to_str().expect("utf8"),
+                mirror.to_str().expect("utf8"),
+            ],
+        );
         let ws = h.join(".airc/worktrees/cd34ef56");
         std::fs::create_dir_all(ws.parent().expect("test: parent")).expect("test: worktrees dir");
-        git(&h, &["clone", "--quiet", "--shared", mirror.to_str().expect("utf8"), ws.to_str().expect("utf8")]);
+        git(
+            &h,
+            &[
+                "clone",
+                "--quiet",
+                "--shared",
+                mirror.to_str().expect("utf8"),
+                ws.to_str().expect("utf8"),
+            ],
+        );
 
         let c = Confinement::for_caller(&h, &h.join(".continuum"), &me.to_string(), &ws);
         let script = format!(
@@ -724,15 +991,33 @@ mod tests {
             ws = ws.display(),
             mirror = mirror.display(),
         );
-        let (mut cmd, receipt) = confined_command(&c, Path::new("/bin/sh"), &["-c".into(), script.into()], None, None);
+        let (mut cmd, receipt) = confined_command(
+            &c,
+            Path::new("/bin/sh"),
+            &["-c".into(), script.into()],
+            None,
+            None,
+        );
         assert!(receipt.is_enforced(), "{receipt:?}");
         let out = cmd.output().await.expect("test: spawn");
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stdout.contains("BASE-base"), "her git reads the borrowed objects: stdout={stdout} stderr={stderr}");
-        assert!(stdout.contains("COMMITTED"), "her commit lands in her own .git: stdout={stdout} stderr={stderr}");
-        assert!(!stdout.contains("LEAK-MIRROR-WRITE"), "the shared mirror is read-only to her: stdout={stdout}");
-        assert!(stderr.contains("Operation not permitted"), "the refusal is the OS's: stderr={stderr}");
+        assert!(
+            stdout.contains("BASE-base"),
+            "her git reads the borrowed objects: stdout={stdout} stderr={stderr}"
+        );
+        assert!(
+            stdout.contains("COMMITTED"),
+            "her commit lands in her own .git: stdout={stdout} stderr={stderr}"
+        );
+        assert!(
+            !stdout.contains("LEAK-MIRROR-WRITE"),
+            "the shared mirror is read-only to her: stdout={stdout}"
+        );
+        assert!(
+            stderr.contains("Operation not permitted"),
+            "the refusal is the OS's: stderr={stderr}"
+        );
         assert!(!mirror.join("objects/forged").exists());
     }
 }

@@ -29,8 +29,11 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let capabilities = match self.generation {
             GenerationSupport::EmbeddingOnly => vec![Capability::Embedding],
             GenerationSupport::Enabled { .. } => vec![
-                Capability::TextGeneration, Capability::Chat, Capability::ToolUse,
-                Capability::Streaming, Capability::Embedding,
+                Capability::TextGeneration,
+                Capability::Chat,
+                Capability::ToolUse,
+                Capability::Streaming,
+                Capability::Embedding,
             ],
         };
         let output_window = match self.generation {
@@ -118,8 +121,18 @@ impl AIProviderAdapter for LlamaCppAdapter {
             turn_bound: None,
         };
         // A warm-up decode states no think term: the model's own default, as it always ran.
-        let terms = crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::ModelDefault);
-        match crate::ai::stream_sinks::drain_generation(|sink| crate::ai::adapter::DispatchTermsPolicy::generate_admitted(self, warmup_request, terms, sink)).await {
+        let terms =
+            crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::ModelDefault);
+        match crate::ai::stream_sinks::drain_generation(|sink| {
+            crate::ai::adapter::DispatchTermsPolicy::generate_admitted(
+                self,
+                warmup_request,
+                terms,
+                sink,
+            )
+        })
+        .await
+        {
             Ok(_) => Ok(()),
             Err(e) => Err(format!("LlamaCppAdapter warmup decode failed: {e}")),
         }
@@ -137,7 +150,10 @@ impl AIProviderAdapter for LlamaCppAdapter {
         request: TextGenerationRequest,
         dispatched: crate::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, String> {
-        crate::ai::stream_sinks::drain_generation(|sink| self.generate_stream(request, sink, dispatched)).await
+        crate::ai::stream_sinks::drain_generation(|sink| {
+            self.generate_stream(request, sink, dispatched)
+        })
+        .await
     }
 
     /// The text form of [`generate_stream_checked`], for callers outside the typed seam.
@@ -147,7 +163,9 @@ impl AIProviderAdapter for LlamaCppAdapter {
         sink: tokio::sync::mpsc::UnboundedSender<crate::ai::adapter::GenerationChunk>,
         dispatched: crate::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, String> {
-        self.generate_stream_checked(request, sink, dispatched).await.map_err(|error| error.to_string())
+        self.generate_stream_checked(request, sink, dispatched)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     /// One turn on the in-process engine, its failure typed at this seam: a turn the Core cannot
@@ -284,7 +302,8 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let render_started = Instant::now();
         let (prompt, collected_media, chat_render) = if !super::chat_turn::carries_media(&request) {
             let rendered = continuum_base::time_sync!("inference.render_chat", {
-                super::chat_turn::thinking_request(&request, thinking).and_then(|body| render_body(&body))
+                super::chat_turn::thinking_request(&request, thinking)
+                    .and_then(|body| render_body(&body))
             });
             let turn = rendered.and_then(|render| {
                 let described = super::chat_turn::described(&render)?;
@@ -375,7 +394,10 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // checkpoints her there and her next act prefills only what follows.
         let rendered_at = Instant::now();
         let stable_prefix = match &chat_render {
-            Some((_, described)) => super::chat_turn::view_text(&request, described, thinking, &render_body).map_err(|refused| refused.to_string())?,
+            Some((_, described)) => {
+                super::chat_turn::view_text(&request, described, thinking, &render_body)
+                    .map_err(|refused| refused.to_string())?
+            }
             None => None,
         };
         // Where an act's submit time goes before her turn reaches the Core (the M5, 2026-11-26: submit to
@@ -390,7 +412,8 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // same answer until max_tokens. The registry's stop_sequences
         // field carries the correct strings (e.g. `<|im_end|>`) that the
         // scheduler matches against streamed output.
-        let mut stop_owned: Vec<String> = request.stop_sequences.iter().flatten().cloned().collect();
+        let mut stop_owned: Vec<String> =
+            request.stop_sequences.iter().flatten().cloned().collect();
         if let Some(model_meta) =
             crate::model_registry::try_global().and_then(|reg| reg.model(backend.model_id()))
         {
@@ -401,7 +424,12 @@ impl AIProviderAdapter for LlamaCppAdapter {
             }
         }
         // The template's own extra stops (a tool-call format that ends a turn on a marker).
-        let template_stops: Vec<String> = chat_render.iter().flat_map(|(_, described)| described.additional_stops.iter()).filter(|stop| !stop_owned.contains(stop)).cloned().collect();
+        let template_stops: Vec<String> = chat_render
+            .iter()
+            .flat_map(|(_, described)| described.additional_stops.iter())
+            .filter(|stop| !stop_owned.contains(stop))
+            .cloned()
+            .collect();
         stop_owned.extend(template_stops);
 
         let gen_start = Instant::now();
@@ -431,7 +459,11 @@ impl AIProviderAdapter for LlamaCppAdapter {
             .active_adapters
             .iter()
             .flatten()
-            .map(|a| crate::inference::backends::persona_scheduler::Gene { id: a.name.clone(), path: std::path::PathBuf::from(&a.path), scale: a.scale as f32 })
+            .map(|a| crate::inference::backends::persona_scheduler::Gene {
+                id: a.name.clone(),
+                path: std::path::PathBuf::from(&a.path),
+                scale: a.scale as f32,
+            })
             .collect();
 
         // Her sampler, from the render that produced her prompt when she has one: its tool grammar
@@ -443,122 +475,143 @@ impl AIProviderAdapter for LlamaCppAdapter {
         if chat_render.is_none() {
             crate::ai::adapter::refuse_schema(&request)?;
         }
-        let sampler = backend.turn_sampler(chat_render.as_ref().map(|(render, _)| render), &sampling, think_budget.map(|budget| budget.0))?;
-        let result: Result<crate::inference::backends::llamacpp::Answer, InferenceError> = if collected_media.is_empty() {
-            // Pure-text path: scheduler-managed continuous batching.
-            // RTOS timing probe: this is the actual LLM forward pass —
-            // by far the dominant cost (95%+ on LCD tier per
-            // 2026-06-06 baseline). `time_probe!` wraps the JoinHandle
-            // future cleanly across the `.await`.
-            let genes_for_closure = requested_genes;
-            continuum_base::time_probe!(
-                "inference.forward.text",
-                async move {
+        let sampler = backend.turn_sampler(
+            chat_render.as_ref().map(|(render, _)| render),
+            &sampling,
+            think_budget.map(|budget| budget.0),
+        )?;
+        let result: Result<crate::inference::backends::llamacpp::Answer, InferenceError> =
+            if collected_media.is_empty() {
+                // Pure-text path: scheduler-managed continuous batching.
+                // RTOS timing probe: this is the actual LLM forward pass —
+                // by far the dominant cost (95%+ on LCD tier per
+                // 2026-06-06 baseline). `time_probe!` wraps the JoinHandle
+                // future cleanly across the `.await`.
+                let genes_for_closure = requested_genes;
+                continuum_base::time_probe!("inference.forward.text", async move {
                     let answer = tokio::task::spawn_blocking(move || {
-                    // Brackets for the wait between entry and the engine's admission: a full
-                    // blocking pool delays this line, a gene load delays the next.
-                    continuum_base::probe!(
-                        class = "inference.generate.worker_started",
-                        request = ?request_for_blocking,
-                        since_enter = ?entered.elapsed(),
-                        "the blocking worker began this generation"
-                    );
-                    let stop_refs: Vec<&str> =
-                        stop_for_closure.iter().map(|s| s.as_str()).collect();
-                    // Page in each requested gene (idempotent) before generation.
-                    // A missing/unreadable adapter file is a hard error — never
-                    // silently run the base model in its place (Rule 2).
-                    for gene in &genes_for_closure {
-                        backend_for_blocking.ensure_adapter(&gene.id, &gene.path)?;
-                    }
-                    continuum_base::probe!(
-                        class = "inference.generate.genes_ready",
-                        request = ?request_for_blocking,
-                        genes = genes_for_closure.len(),
-                        since_enter = ?entered.elapsed(),
-                        "her genes are loaded for this generation"
-                    );
-                    backend_for_blocking.submit_for_persona(
-                        allocation, persona_id,
-                        crate::inference::backends::llamacpp::TurnPrompt { text: &prompt_for_blocking, stable_prefix: stable_for_blocking.as_ref().and_then(|view| view.of(&prompt_for_blocking)), urgency, request: request_for_blocking.as_deref() },
-                        max_tokens,
-                        sampler,
-                        &stop_refs,
-                        &genes_for_closure,
-                    )
-                    }).await.map_err(|e| format!("generate task panicked: {e}"))??;
+                        // Brackets for the wait between entry and the engine's admission: a full
+                        // blocking pool delays this line, a gene load delays the next.
+                        continuum_base::probe!(
+                            class = "inference.generate.worker_started",
+                            request = ?request_for_blocking,
+                            since_enter = ?entered.elapsed(),
+                            "the blocking worker began this generation"
+                        );
+                        let stop_refs: Vec<&str> =
+                            stop_for_closure.iter().map(|s| s.as_str()).collect();
+                        // Page in each requested gene (idempotent) before generation.
+                        // A missing/unreadable adapter file is a hard error — never
+                        // silently run the base model in its place (Rule 2).
+                        for gene in &genes_for_closure {
+                            backend_for_blocking.ensure_adapter(&gene.id, &gene.path)?;
+                        }
+                        continuum_base::probe!(
+                            class = "inference.generate.genes_ready",
+                            request = ?request_for_blocking,
+                            genes = genes_for_closure.len(),
+                            since_enter = ?entered.elapsed(),
+                            "her genes are loaded for this generation"
+                        );
+                        backend_for_blocking.submit_for_persona(
+                            allocation,
+                            persona_id,
+                            crate::inference::backends::llamacpp::TurnPrompt {
+                                text: &prompt_for_blocking,
+                                stable_prefix: stable_for_blocking
+                                    .as_ref()
+                                    .and_then(|view| view.of(&prompt_for_blocking)),
+                                urgency,
+                                request: request_for_blocking.as_deref(),
+                            },
+                            max_tokens,
+                            sampler,
+                            &stop_refs,
+                            &genes_for_closure,
+                        )
+                    })
+                    .await
+                    .map_err(|e| format!("generate task panicked: {e}"))??;
                     answer.collect().await
-                }
-            )
-        } else {
-            // Multimodal path: bypass the scheduler — media tokens have
-            // a fixed positional layout the scheduler can't interleave
-            // with concurrent text seqs. Single-media-per-call scope for
-            // v1; mtmd's C API supports multiple media in one prompt
-            // (one marker each in order) but our backend signatures take
-            // one bytes blob. Hard-error rather than silently dropping
-            // extras — clearer signal upstream.
-            // Genes on the multimodal bypass path are not yet supported (the
-            // mtmd single-flight path doesn't route through the scheduler that
-            // applies set_loras). Fail loud rather than silently dropping the
-            // requested adapter (Rule 2).
-            if !requested_genes.is_empty() {
-                let names: Vec<&str> = requested_genes
-                    .iter()
-                    .map(|gene| gene.id.as_str())
-                    .collect();
-                return Err(format!(
+                })
+            } else {
+                // Multimodal path: bypass the scheduler — media tokens have
+                // a fixed positional layout the scheduler can't interleave
+                // with concurrent text seqs. Single-media-per-call scope for
+                // v1; mtmd's C API supports multiple media in one prompt
+                // (one marker each in order) but our backend signatures take
+                // one bytes blob. Hard-error rather than silently dropping
+                // extras — clearer signal upstream.
+                // Genes on the multimodal bypass path are not yet supported (the
+                // mtmd single-flight path doesn't route through the scheduler that
+                // applies set_loras). Fail loud rather than silently dropping the
+                // requested adapter (Rule 2).
+                if !requested_genes.is_empty() {
+                    let names: Vec<&str> = requested_genes
+                        .iter()
+                        .map(|gene| gene.id.as_str())
+                        .collect();
+                    return Err(format!(
                     "llamacpp_adapter: LoRA genes {names:?} requested with media — not supported \
                      on the multimodal bypass path (v1). Genes apply only on the text scheduler \
                      path; send the gene-bearing request without media."
-                ).into());
-            }
-            if collected_media.len() > 1 {
-                let kinds: Vec<String> = collected_media
-                    .iter()
-                    .map(|(k, _)| format!("{:?}", k))
-                    .collect();
-                return Err(format!(
-                    "llamacpp_adapter: multi-media not yet supported in this adapter \
+                )
+                    .into());
+                }
+                if collected_media.len() > 1 {
+                    let kinds: Vec<String> = collected_media
+                        .iter()
+                        .map(|(k, _)| format!("{:?}", k))
+                        .collect();
+                    return Err(format!(
+                        "llamacpp_adapter: multi-media not yet supported in this adapter \
                      ({} items: {}); send one media item per request until backend.\
                      generate_with_media accepts &[(MediaKind, Vec<u8>)]",
-                    collected_media.len(),
-                    kinds.join(", ")
-                ).into());
-            }
-            let Some((kind, media_bytes)) = collected_media.into_iter().next() else {
-                return Err("llamacpp_adapter: the media path was taken with no media item".into());
+                        collected_media.len(),
+                        kinds.join(", ")
+                    )
+                    .into());
+                }
+                let Some((kind, media_bytes)) = collected_media.into_iter().next() else {
+                    return Err(
+                        "llamacpp_adapter: the media path was taken with no media item".into(),
+                    );
+                };
+                // RTOS timing probe: mtmd path runs single-flight (no
+                // scheduler batching for media) so the timing here is
+                // direct end-to-end. Separate seam from the text path so
+                // operators can `jq` text-only vs mtmd cost distinctly.
+                continuum_base::time_probe!(
+                    "inference.forward.multimodal",
+                    tokio::task::spawn_blocking(move || {
+                        let stop_refs: Vec<&str> =
+                            stop_for_closure.iter().map(|s| s.as_str()).collect();
+                        match kind {
+                            llama::MediaKind::Image => backend_for_blocking.generate_with_image(
+                                allocation,
+                                &prompt_for_blocking,
+                                &media_bytes,
+                                max_tokens,
+                                sampler,
+                                &stop_refs,
+                            ),
+                            llama::MediaKind::Audio => backend_for_blocking.generate_with_audio(
+                                allocation,
+                                &prompt_for_blocking,
+                                &media_bytes,
+                                max_tokens,
+                                sampler,
+                                &stop_refs,
+                            ),
+                        }
+                    })
+                )
+                .map_err(|e| format!("generate_with_media task panicked: {e}"))?
             };
-            // RTOS timing probe: mtmd path runs single-flight (no
-            // scheduler batching for media) so the timing here is
-            // direct end-to-end. Separate seam from the text path so
-            // operators can `jq` text-only vs mtmd cost distinctly.
-            continuum_base::time_probe!(
-                "inference.forward.multimodal",
-                tokio::task::spawn_blocking(move || {
-                    let stop_refs: Vec<&str> =
-                        stop_for_closure.iter().map(|s| s.as_str()).collect();
-                    match kind {
-                        llama::MediaKind::Image => backend_for_blocking.generate_with_image(
-                        allocation,                            &prompt_for_blocking,
-                            &media_bytes,
-                            max_tokens,
-                            sampler,
-                            &stop_refs,
-                        ),
-                        llama::MediaKind::Audio => backend_for_blocking.generate_with_audio(
-                        allocation,                            &prompt_for_blocking,
-                            &media_bytes,
-                            max_tokens,
-                            sampler,
-                            &stop_refs,
-                        ),
-                    }
-                })
-            )
-            .map_err(|e| format!("generate_with_media task panicked: {e}"))?
-        };
-        let crate::inference::backends::llamacpp::Answer { text: written, facts } = result?;
+        let crate::inference::backends::llamacpp::Answer {
+            text: written,
+            facts,
+        } = result?;
         let tokens = facts.generated;
         // What she wrote, read by the render that produced her prompt: content, reasoning and her
         // native calls (assembled by the one owner the streamed path uses). A media turn's output
@@ -567,7 +620,12 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let (text, reasoning, tool_calls) = match &chat_render {
             Some((render, _)) => match super::chat_turn::parse_turn(render, &written, end) {
                 Ok(turn) => {
-                    let output = super::chat_turn::GeneratedTurn { written: &written, tokens, end, stops: &stop_owned };
+                    let output = super::chat_turn::GeneratedTurn {
+                        written: &written,
+                        tokens,
+                        end,
+                        stops: &stop_owned,
+                    };
                     turn.probe_if_empty(output, &request);
                     (turn.text, turn.reasoning, turn.tool_calls)
                 }
@@ -575,7 +633,8 @@ impl AIProviderAdapter for LlamaCppAdapter {
             },
             None => (written, None, None),
         };
-        let content = crate::inference::native_tool_calls::content_blocks(&text, tool_calls.as_deref());
+        let content =
+            crate::inference::native_tool_calls::content_blocks(&text, tool_calls.as_deref());
         let finish_reason = super::chat_turn::finish_reason(end, tool_calls.is_some());
 
         let elapsed = gen_start.elapsed();
@@ -701,8 +760,9 @@ impl AIProviderAdapter for LlamaCppAdapter {
             (true, "in-process llama.cpp backend loaded".to_string())
         } else {
             match std::fs::metadata(&self.model_path) {
-                Ok(metadata) if metadata.is_file() =>
-                    (true, "model file available; backend not loaded".to_string()),
+                Ok(metadata) if metadata.is_file() => {
+                    (true, "model file available; backend not loaded".to_string())
+                }
                 Ok(_) => (false, "model path is not a regular file".to_string()),
                 Err(error) => (false, format!("model file metadata: {error}")),
             }

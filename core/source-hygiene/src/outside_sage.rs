@@ -37,7 +37,12 @@ impl Bypass {
     }
 }
 
-const WORKERS: &[&str] = &["tokio::spawn(", "spawn_blocking(", "thread::spawn(", "thread::Builder::new("];
+const WORKERS: &[&str] = &[
+    "tokio::spawn(",
+    "spawn_blocking(",
+    "thread::spawn(",
+    "thread::Builder::new(",
+];
 const TIMERS: &[&str] = &["interval(", "sleep(", "sleep_until("];
 
 /// The bypass a line of code makes, if any.
@@ -47,7 +52,11 @@ pub fn bypass(code: &str) -> Option<Bypass> {
     }
     // a word boundary before the call, so `interval(` in `self.check_interval(` is not a timer
     let timer = TIMERS.iter().any(|t| {
-        code.match_indices(t).any(|(at, _)| at == 0 || !code.as_bytes()[at - 1].is_ascii_alphanumeric() && code.as_bytes()[at - 1] != b'_')
+        code.match_indices(t).any(|(at, _)| {
+            at == 0
+                || !code.as_bytes()[at - 1].is_ascii_alphanumeric()
+                    && code.as_bytes()[at - 1] != b'_'
+        })
     });
     timer.then_some(Bypass::TimerLoop)
 }
@@ -66,7 +75,12 @@ impl SourceRule for OutsideSage {
         file.production_lines()
             .filter_map(|(line_no, line)| {
                 let (code, _comment) = split_code_and_comment(line);
-                bypass(code).map(|kind| Violation { rule: kind.name(), file: file.repo.clone(), line: line_no, source: code.trim().to_string() })
+                bypass(code).map(|kind| Violation {
+                    rule: kind.name(),
+                    file: file.repo.clone(),
+                    line: line_no,
+                    source: code.trim().to_string(),
+                })
             })
             .collect()
     }
@@ -99,11 +113,27 @@ mod tests {
 
     #[test]
     fn a_bypass_is_read_from_the_call() {
-        assert_eq!(bypass("let h = tokio::spawn(async move {"), Some(Bypass::SpawnedWorker));
-        assert_eq!(bypass("std::thread::spawn(move || work())"), Some(Bypass::SpawnedWorker));
-        assert_eq!(bypass("tokio::time::sleep(Duration::from_millis(5)).await;"), Some(Bypass::TimerLoop));
-        assert_eq!(bypass("let mut tick = interval(period);"), Some(Bypass::TimerLoop));
-        assert_eq!(bypass("let d = self.check_interval(x);"), None, "a method named for an interval is not a timer");
+        assert_eq!(
+            bypass("let h = tokio::spawn(async move {"),
+            Some(Bypass::SpawnedWorker)
+        );
+        assert_eq!(
+            bypass("std::thread::spawn(move || work())"),
+            Some(Bypass::SpawnedWorker)
+        );
+        assert_eq!(
+            bypass("tokio::time::sleep(Duration::from_millis(5)).await;"),
+            Some(Bypass::TimerLoop)
+        );
+        assert_eq!(
+            bypass("let mut tick = interval(period);"),
+            Some(Bypass::TimerLoop)
+        );
+        assert_eq!(
+            bypass("let d = self.check_interval(x);"),
+            None,
+            "a method named for an interval is not a timer"
+        );
         assert_eq!(bypass("let x = 1;"), None);
     }
 }

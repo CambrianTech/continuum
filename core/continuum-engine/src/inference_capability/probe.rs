@@ -14,10 +14,8 @@
 //! `sysinfo` + GpuMemoryManager + Metal/CUDA probes, then calls
 //! `probe_inference_capabilities()` here to derive the capability list.
 
+use crate::inference_capability::types::{kinds, InferenceCapability, InferenceKind, LatencyClass};
 use crate::system_resources::hardware_profile::HardwareProfile;
-use crate::inference_capability::types::{
-    kinds, InferenceCapability, InferenceKind, LatencyClass,
-};
 
 /// Minimum free VRAM (bytes) below which the node should NOT advertise a
 /// GPU-resident inference backend. A 7B Q4_K_M model needs ~4GB; smaller

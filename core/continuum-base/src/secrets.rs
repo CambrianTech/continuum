@@ -71,7 +71,6 @@ impl Secrets {
     pub fn has(&self, key: &str) -> bool {
         self.get(key).is_some()
     }
-
 }
 
 /// A value starting `~/` names a path under the user's home, as the shell would expand it.

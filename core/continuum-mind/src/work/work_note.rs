@@ -15,7 +15,8 @@ pub struct WorkNoteParams {
     /// Established facts, at least one: `file:range → what it showed`, `test → assertion`.
     #[schemars(schema_with = "known_facts_schema")]
     #[ts(type = "Array<string>")]
-    pub known: continuum_base::non_empty_list::NonEmptyList<continuum_base::non_empty_text::NonEmptyText>,
+    pub known:
+        continuum_base::non_empty_list::NonEmptyList<continuum_base::non_empty_text::NonEmptyText>,
     /// Competing explanations, each with its settling test.
     #[serde(default)]
     pub hypotheses: Vec<HypothesisParam>,
@@ -33,10 +34,15 @@ pub struct WorkNoteParams {
 /// `known`'s schema, the decoder's contract as the model reads it: at least one fact, none empty. (A whitespace-only
 /// fact is refused at the parse; a pattern is not used, so grammar generators that skip patterns still apply it.)
 fn known_facts_schema(_: &mut schemars::gen::SchemaGenerator) -> schemars::schema::Schema {
-    use schemars::schema::{ArrayValidation, InstanceType, Schema, SchemaObject, SingleOrVec, StringValidation};
+    use schemars::schema::{
+        ArrayValidation, InstanceType, Schema, SchemaObject, SingleOrVec, StringValidation,
+    };
     let fact = SchemaObject {
         instance_type: Some(InstanceType::String.into()),
-        string: Some(Box::new(StringValidation { min_length: Some(1), ..Default::default() })),
+        string: Some(Box::new(StringValidation {
+            min_length: Some(1),
+            ..Default::default()
+        })),
         ..Default::default()
     };
     Schema::Object(SchemaObject {

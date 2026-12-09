@@ -25,8 +25,13 @@ use std::collections::{BTreeMap, HashSet};
 
 /// One thing wrong with one step. Typed and positional, so a renderer can point at
 /// the step and an author can fix it without guessing.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, ts_rs::TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/experience/PipelineIssue.ts")]
+#[derive(
+    Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, ts_rs::TS, schemars::JsonSchema,
+)]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/experience/PipelineIssue.ts"
+)]
 #[serde(rename_all = "camelCase")]
 pub struct PipelineIssue {
     /// Zero-based index of the step in `pipeline[]`.
@@ -36,8 +41,13 @@ pub struct PipelineIssue {
     pub kind: IssueKind,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, ts_rs::TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/experience/IssueKind.ts")]
+#[derive(
+    Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, ts_rs::TS, schemars::JsonSchema,
+)]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/experience/IssueKind.ts"
+)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum IssueKind {
     /// No command by this name (or alias) is registered on this node.
@@ -47,9 +57,17 @@ pub enum IssueKind {
     /// The command's schema requires a param the step does not pass.
     MissingRequired { name: String },
     /// A literal value's JSON type is not one the schema allows for this param.
-    TypeMismatch { name: String, expected: Vec<String>, got: String },
+    TypeMismatch {
+        name: String,
+        expected: Vec<String>,
+        got: String,
+    },
     /// A literal value is not one of the schema's enumerated values.
-    NotInEnum { name: String, allowed: Vec<String>, got: String },
+    NotInEnum {
+        name: String,
+        allowed: Vec<String>,
+        got: String,
+    },
     /// `params` must be an object (or absent), never a scalar or an array.
     ParamsNotAnObject,
     /// `each` must be a `$…` reference to a binding, never a literal.
@@ -61,9 +79,15 @@ pub enum IssueKind {
     /// `$item` / `$index` used by a step that has no `each`.
     ItemOutsideEach { reference: String },
     /// `$<root>` names nothing: not args, room, item, or an earlier step's `outputTo`.
-    UnboundReference { reference: String, bound_so_far: Vec<String> },
+    UnboundReference {
+        reference: String,
+        bound_so_far: Vec<String>,
+    },
     /// `saves` names a binding no step (this one included) binds.
-    SaveOfUnbound { name: String, bound_so_far: Vec<String> },
+    SaveOfUnbound {
+        name: String,
+        bound_so_far: Vec<String>,
+    },
 }
 
 impl std::fmt::Display for PipelineIssue {
@@ -72,33 +96,71 @@ impl std::fmt::Display for PipelineIssue {
         match &self.kind {
             IssueKind::UnknownCommand => write!(f, "no such command on this node (commands/list)"),
             IssueKind::UnknownParam { name, declared } => {
-                write!(f, "unknown param `{name}` — declared: [{}]", declared.join(", "))
+                write!(
+                    f,
+                    "unknown param `{name}` — declared: [{}]",
+                    declared.join(", ")
+                )
             }
             IssueKind::MissingRequired { name } => write!(f, "required param `{name}` is missing"),
-            IssueKind::TypeMismatch { name, expected, got } => {
-                write!(f, "param `{name}` is {got}, schema allows [{}]", expected.join("|"))
+            IssueKind::TypeMismatch {
+                name,
+                expected,
+                got,
+            } => {
+                write!(
+                    f,
+                    "param `{name}` is {got}, schema allows [{}]",
+                    expected.join("|")
+                )
             }
             IssueKind::NotInEnum { name, allowed, got } => {
-                write!(f, "param `{name}` = {got:?} is not one of [{}]", allowed.join(", "))
+                write!(
+                    f,
+                    "param `{name}` = {got:?} is not one of [{}]",
+                    allowed.join(", ")
+                )
             }
             IssueKind::ParamsNotAnObject => write!(f, "params must be an object"),
             IssueKind::EachNotAReference { value } => {
-                write!(f, "`each` must be a $reference to an array binding, got {value:?}")
+                write!(
+                    f,
+                    "`each` must be a $reference to an array binding, got {value:?}"
+                )
             }
             IssueKind::UndeclaredArg { name, declared } => {
-                write!(f, "$args.{name} is not a declared param — declared: [{}]", declared.join(", "))
+                write!(
+                    f,
+                    "$args.{name} is not a declared param — declared: [{}]",
+                    declared.join(", ")
+                )
             }
             IssueKind::UnknownRoomField { field, seeded } => {
-                write!(f, "$room.{field} is not seeded — the room offers: [{}]", seeded.join(", "))
+                write!(
+                    f,
+                    "$room.{field} is not seeded — the room offers: [{}]",
+                    seeded.join(", ")
+                )
             }
             IssueKind::ItemOutsideEach { reference } => {
                 write!(f, "{reference} is only bound inside a step with `each`")
             }
-            IssueKind::UnboundReference { reference, bound_so_far } => {
-                write!(f, "{reference} is bound by nothing before this step — bound so far: [{}]", bound_so_far.join(", "))
+            IssueKind::UnboundReference {
+                reference,
+                bound_so_far,
+            } => {
+                write!(
+                    f,
+                    "{reference} is bound by nothing before this step — bound so far: [{}]",
+                    bound_so_far.join(", ")
+                )
             }
             IssueKind::SaveOfUnbound { name, bound_so_far } => {
-                write!(f, "saves names `{name}`, which no step up to this one binds — bound so far: [{}]", bound_so_far.join(", "))
+                write!(
+                    f,
+                    "saves names `{name}`, which no step up to this one binds — bound so far: [{}]",
+                    bound_so_far.join(", ")
+                )
             }
         }
     }
@@ -108,7 +170,14 @@ impl std::fmt::Display for PipelineIssue {
 /// schema (`runtime::command_envelope::CommandRequest`, flattened). A step may pass
 /// them to any command. Derived from that struct's fields on 2026-09-11; the
 /// envelope-with-schema export (card 0674be4c) is what retires this list.
-pub const ENVELOPE_FIELDS: &[&str] = &["actorKind", "contextId", "handle", "requestId", "sessionId", "userId"];
+pub const ENVELOPE_FIELDS: &[&str] = &[
+    "actorKind",
+    "contextId",
+    "handle",
+    "requestId",
+    "sessionId",
+    "userId",
+];
 
 /// What the birth path seeds under `$room` (`modules::activity::spawn_activity_room`).
 /// ONE list, asserted against the seeding site by test.
@@ -123,7 +192,8 @@ pub fn registry_lookup() -> &'static BTreeMap<String, Value> {
         for d in crate::sdk_codegen::ext::command_registry_live() {
             m.insert(d.name.to_string(), d.params_schema.clone());
             for alias in d.aliases {
-                m.entry(alias.to_string()).or_insert_with(|| d.params_schema.clone());
+                m.entry(alias.to_string())
+                    .or_insert_with(|| d.params_schema.clone());
             }
         }
         m
@@ -135,7 +205,13 @@ fn json_type(v: &Value) -> &'static str {
     match v {
         Value::Null => "null",
         Value::Bool(_) => "boolean",
-        Value::Number(n) => if n.is_i64() || n.is_u64() { "integer" } else { "number" },
+        Value::Number(n) => {
+            if n.is_i64() || n.is_u64() {
+                "integer"
+            } else {
+                "number"
+            }
+        }
         Value::String(_) => "string",
         Value::Array(_) => "array",
         Value::Object(_) => "object",
@@ -156,7 +232,9 @@ fn deref<'a>(prop: &'a Value, root: &'a Value) -> &'a Value {
 /// and `oneOf` for an enum whose variants carry doc comments (one single-value
 /// `enum` per variant, no top-level `type`). Both are unions; walk both.
 fn alternatives(p: &Value) -> Option<&Vec<Value>> {
-    p.get("anyOf").or_else(|| p.get("oneOf")).and_then(Value::as_array)
+    p.get("anyOf")
+        .or_else(|| p.get("oneOf"))
+        .and_then(Value::as_array)
 }
 
 /// The JSON types a property schema admits. `None` = untyped (anything goes).
@@ -164,12 +242,20 @@ fn allowed_types(prop: &Value, root: &Value) -> Option<Vec<String>> {
     let p = deref(prop, root);
     match p.get("type") {
         Some(Value::String(s)) => Some(vec![s.clone()]),
-        Some(Value::Array(items)) => Some(items.iter().filter_map(Value::as_str).map(str::to_string).collect()),
+        Some(Value::Array(items)) => Some(
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
+        ),
         _ => {
             let mut out: Vec<String> = Vec::new();
             for alt in alternatives(p)? {
                 for ty in allowed_types(alt, root).unwrap_or_default() {
-                    if !out.contains(&ty) { out.push(ty); }
+                    if !out.contains(&ty) {
+                        out.push(ty);
+                    }
                 }
             }
             (!out.is_empty()).then_some(out)
@@ -183,7 +269,12 @@ fn allowed_types(prop: &Value, root: &Value) -> Option<Vec<String>> {
 fn allowed_enum(prop: &Value, root: &Value) -> Option<Vec<String>> {
     let p = deref(prop, root);
     if let Some(e) = p.get("enum").and_then(Value::as_array) {
-        return Some(e.iter().filter_map(Value::as_str).map(str::to_string).collect());
+        return Some(
+            e.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
+        );
     }
     let mut out: Vec<String> = Vec::new();
     for alt in alternatives(p)? {
@@ -196,14 +287,24 @@ fn allowed_enum(prop: &Value, root: &Value) -> Option<Vec<String>> {
 fn check_literal(name: &str, value: &Value, prop: &Value, root: &Value) -> Option<IssueKind> {
     let got = json_type(value);
     if let Some(expected) = allowed_types(prop, root) {
-        let fits = expected.iter().any(|t| t == got || (t == "number" && got == "integer"));
+        let fits = expected
+            .iter()
+            .any(|t| t == got || (t == "number" && got == "integer"));
         if !fits {
-            return Some(IssueKind::TypeMismatch { name: name.to_string(), expected, got: got.to_string() });
+            return Some(IssueKind::TypeMismatch {
+                name: name.to_string(),
+                expected,
+                got: got.to_string(),
+            });
         }
     }
     if let (Some(allowed), Value::String(s)) = (allowed_enum(prop, root), value) {
         if !allowed.iter().any(|a| a == s) {
-            return Some(IssueKind::NotInEnum { name: name.to_string(), allowed, got: s.clone() });
+            return Some(IssueKind::NotInEnum {
+                name: name.to_string(),
+                allowed,
+                got: s.clone(),
+            });
         }
     }
     None
@@ -265,7 +366,9 @@ fn check_reference(
             }
             None
         }
-        "item" | "index" => (!in_each).then(|| IssueKind::ItemOutsideEach { reference: format!("${path}") }),
+        "item" | "index" => (!in_each).then(|| IssueKind::ItemOutsideEach {
+            reference: format!("${path}"),
+        }),
         other => (!bound.iter().any(|b| b == other)).then(|| IssueKind::UnboundReference {
             reference: format!("${path}"),
             bound_so_far: bound.to_vec(),
@@ -277,17 +380,29 @@ fn check_reference(
 /// this node's registry. `lookup(command)` returns the command's params schema
 /// (`Null` when the command declares none — then only its existence and the shape of
 /// `params` are checked, never its keys).
-pub fn pipeline_issues(recipe: &ExperienceRecipe, lookup: impl Fn(&str) -> Option<Value>) -> Vec<PipelineIssue> {
+pub fn pipeline_issues(
+    recipe: &ExperienceRecipe,
+    lookup: impl Fn(&str) -> Option<Value>,
+) -> Vec<PipelineIssue> {
     let mut out = Vec::new();
     let mut bound: Vec<String> = Vec::new();
     for (i, step) in recipe.pipeline.iter().enumerate() {
-        let issue = |kind: IssueKind| PipelineIssue { step: i as u32, command: step.command.clone(), kind };
+        let issue = |kind: IssueKind| PipelineIssue {
+            step: i as u32,
+            command: step.command.clone(),
+            kind,
+        };
         let Some(schema) = lookup(&step.command) else {
             out.push(issue(IssueKind::UnknownCommand));
-            if let Some(o) = &step.output_to { bound.push(o.clone()); }
+            if let Some(o) = &step.output_to {
+                bound.push(o.clone());
+            }
             for name in &step.saves {
                 if !bound.iter().any(|b| b == name) {
-                    out.push(issue(IssueKind::SaveOfUnbound { name: name.clone(), bound_so_far: bound.clone() }));
+                    out.push(issue(IssueKind::SaveOfUnbound {
+                        name: name.clone(),
+                        bound_so_far: bound.clone(),
+                    }));
                 }
             }
             continue;
@@ -296,9 +411,13 @@ pub fn pipeline_issues(recipe: &ExperienceRecipe, lookup: impl Fn(&str) -> Optio
         if let Some(each) = &step.each {
             match each.strip_prefix('$') {
                 Some(path) if !path.is_empty() => {
-                    if let Some(k) = check_reference(path, recipe, false, &bound) { out.push(issue(k)); }
+                    if let Some(k) = check_reference(path, recipe, false, &bound) {
+                        out.push(issue(k));
+                    }
                 }
-                _ => out.push(issue(IssueKind::EachNotAReference { value: each.clone() })),
+                _ => out.push(issue(IssueKind::EachNotAReference {
+                    value: each.clone(),
+                })),
             }
         }
         let given: BTreeMap<&str, &Value> = match &step.params {
@@ -313,7 +432,9 @@ pub fn pipeline_issues(recipe: &ExperienceRecipe, lookup: impl Fn(&str) -> Optio
         let mut refs = Vec::new();
         references(&step.params, &mut refs);
         for r in refs {
-            if let Some(k) = check_reference(&r, recipe, in_each, &bound) { out.push(issue(k)); }
+            if let Some(k) = check_reference(&r, recipe, in_each, &bound) {
+                out.push(issue(k));
+            }
         }
         if let Some(props) = schema.get("properties").and_then(Value::as_object) {
             let declared: Vec<String> = props.keys().cloned().collect();
@@ -332,17 +453,24 @@ pub fn pipeline_issues(recipe: &ExperienceRecipe, lookup: impl Fn(&str) -> Optio
                             v => Some(v),
                         };
                         if let Some(lit) = literal {
-                            if let Some(k) = check_literal(name, lit, prop, &schema) { out.push(issue(k)); }
+                            if let Some(k) = check_literal(name, lit, prop, &schema) {
+                                out.push(issue(k));
+                            }
                         }
                     }
                     None if envelope.contains(name) => {}
-                    None => out.push(issue(IssueKind::UnknownParam { name: name.to_string(), declared: declared.clone() })),
+                    None => out.push(issue(IssueKind::UnknownParam {
+                        name: name.to_string(),
+                        declared: declared.clone(),
+                    })),
                 }
             }
             if let Some(required) = schema.get("required").and_then(Value::as_array) {
                 for r in required.iter().filter_map(Value::as_str) {
                     if !given.contains_key(r) {
-                        out.push(issue(IssueKind::MissingRequired { name: r.to_string() }));
+                        out.push(issue(IssueKind::MissingRequired {
+                            name: r.to_string(),
+                        }));
                     }
                 }
             }
@@ -352,7 +480,10 @@ pub fn pipeline_issues(recipe: &ExperienceRecipe, lookup: impl Fn(&str) -> Optio
         }
         for name in &step.saves {
             if !bound.iter().any(|b| b == name) {
-                out.push(issue(IssueKind::SaveOfUnbound { name: name.clone(), bound_so_far: bound.clone() }));
+                out.push(issue(IssueKind::SaveOfUnbound {
+                    name: name.clone(),
+                    bound_so_far: bound.clone(),
+                }));
             }
         }
     }
@@ -394,7 +525,8 @@ mod tests {
     // fields and well-formed references must not be flagged.
     #[test]
     fn literals_are_typed_and_every_defect_names_its_step() {
-        let r = recipe(r#"{
+        let r = recipe(
+            r#"{
             "purpose": "t", "regions": [],
             "params": { "repo": { "default": "acme/x" }, "n": { "default": 3 } },
             "pipeline": [
@@ -404,18 +536,49 @@ mod tests {
                 { "command": "benchmark/import", "params": { "suite": "$args.repo", "sample": "$args.n" } },
                 { "command": "commands/list", "params": { "anything": true } }
             ]
-        }"#);
+        }"#,
+        );
         let issues = pipeline_issues(&r, lookup);
         let rendered: Vec<String> = issues.iter().map(ToString::to_string).collect();
         // Step order is fixed; within a step, params are walked in key order — assert
         // by (step, defect), never by a position that a key rename would shuffle.
-        let has = |step: u32, pred: &dyn Fn(&IssueKind) -> bool| issues.iter().any(|i| i.step == step && pred(&i.kind));
+        let has = |step: u32, pred: &dyn Fn(&IssueKind) -> bool| {
+            issues.iter().any(|i| i.step == step && pred(&i.kind))
+        };
         assert!(has(0, &|k| *k == IssueKind::UnknownCommand), "{rendered:?}");
-        assert!(has(1, &|k| matches!(k, IssueKind::UnknownParam { name, .. } if name == "titel")), "{rendered:?}");
-        assert!(has(1, &|k| matches!(k, IssueKind::MissingRequired { name } if name == "title")), "{rendered:?}");
-        assert!(has(2, &|k| matches!(k, IssueKind::TypeMismatch { name, got, .. } if name == "title" && got == "integer")), "{rendered:?}");
-        assert!(has(2, &|k| matches!(k, IssueKind::NotInEnum { name, got, .. } if name == "priority" && got == "urgent")), "{rendered:?}");
-        assert_eq!(issues.len(), 5, "envelope fields, typed $args and untyped commands are never flagged: {rendered:?}");
+        assert!(
+            has(
+                1,
+                &|k| matches!(k, IssueKind::UnknownParam { name, .. } if name == "titel")
+            ),
+            "{rendered:?}"
+        );
+        assert!(
+            has(
+                1,
+                &|k| matches!(k, IssueKind::MissingRequired { name } if name == "title")
+            ),
+            "{rendered:?}"
+        );
+        assert!(
+            has(
+                2,
+                &|k| matches!(k, IssueKind::TypeMismatch { name, got, .. } if name == "title" && got == "integer")
+            ),
+            "{rendered:?}"
+        );
+        assert!(
+            has(
+                2,
+                &|k| matches!(k, IssueKind::NotInEnum { name, got, .. } if name == "priority" && got == "urgent")
+            ),
+            "{rendered:?}"
+        );
+        assert_eq!(
+            issues.len(),
+            5,
+            "envelope fields, typed $args and untyped commands are never flagged: {rendered:?}"
+        );
     }
 
     // what this catches: references are RESOLVED, not pattern-matched. `$args.x` must
@@ -426,24 +589,30 @@ mod tests {
     /// recipe ships. A step may save its OWN outputTo.
     #[test]
     fn saves_must_name_a_bound_binding() {
-        let r = recipe(r#"{
+        let r = recipe(
+            r#"{
             "purpose": "t", "regions": [],
             "params": { "suite": { "default": "swe" } },
             "pipeline": [
                 { "command": "benchmark/import", "params": { "suite": "$args.suite" }, "outputTo": "imported", "saves": ["imported"] },
                 { "command": "work/create", "each": "$imported.cards", "params": { "repo": "$room.id", "title": "$item.title" }, "outputTo": "cards", "saves": ["cards", "ghost"] }
             ]
-        }"#);
+        }"#,
+        );
         let issues = pipeline_issues(&r, lookup);
         let rendered: Vec<String> = issues.iter().map(ToString::to_string).collect();
         assert_eq!(issues.len(), 1, "{rendered:?}");
-        assert!(matches!(&issues[0].kind, IssueKind::SaveOfUnbound { name, .. } if name == "ghost"), "{rendered:?}");
+        assert!(
+            matches!(&issues[0].kind, IssueKind::SaveOfUnbound { name, .. } if name == "ghost"),
+            "{rendered:?}"
+        );
         assert!(rendered[0].contains("ghost"), "{rendered:?}");
     }
 
     #[test]
     fn references_resolve_or_are_named() {
-        let r = recipe(r#"{
+        let r = recipe(
+            r#"{
             "purpose": "t", "regions": [],
             "params": { "suite": { "default": "swe" }, "n": { "default": "three" } },
             "pipeline": [
@@ -452,14 +621,30 @@ mod tests {
                 { "command": "work/create", "each": "$imported.cards", "params": { "repo": "$room.id", "title": "$item.title" }, "outputTo": "cards" },
                 { "command": "work/create", "params": { "repo": "${cards.0.card_id}", "title": "$later" } }
             ]
-        }"#);
+        }"#,
+        );
         let issues = pipeline_issues(&r, lookup);
         let rendered: Vec<String> = issues.iter().map(ToString::to_string).collect();
-        assert!(matches!(&issues[0].kind, IssueKind::UndeclaredArg { name, .. } if name == "suit"), "{rendered:?}");
-        assert!(matches!(&issues[1].kind, IssueKind::TypeMismatch { name, got, .. } if name == "sample" && got == "string"), "{rendered:?}");
-        assert!(matches!(&issues[2].kind, IssueKind::UnknownRoomField { field, .. } if field == "owner"), "{rendered:?}");
-        assert!(matches!(&issues[3].kind, IssueKind::ItemOutsideEach { .. }), "{rendered:?}");
-        assert!(matches!(&issues[4].kind, IssueKind::UnboundReference { reference, .. } if reference == "$later"), "{rendered:?}");
+        assert!(
+            matches!(&issues[0].kind, IssueKind::UndeclaredArg { name, .. } if name == "suit"),
+            "{rendered:?}"
+        );
+        assert!(
+            matches!(&issues[1].kind, IssueKind::TypeMismatch { name, got, .. } if name == "sample" && got == "string"),
+            "{rendered:?}"
+        );
+        assert!(
+            matches!(&issues[2].kind, IssueKind::UnknownRoomField { field, .. } if field == "owner"),
+            "{rendered:?}"
+        );
+        assert!(
+            matches!(&issues[3].kind, IssueKind::ItemOutsideEach { .. }),
+            "{rendered:?}"
+        );
+        assert!(
+            matches!(&issues[4].kind, IssueKind::UnboundReference { reference, .. } if reference == "$later"),
+            "{rendered:?}"
+        );
         assert_eq!(issues.len(), 5, "{rendered:?}");
     }
 
@@ -467,16 +652,19 @@ mod tests {
     // could see; params that are not an object cannot be interpolated by key.
     #[test]
     fn each_must_reference_and_params_must_be_an_object() {
-        let r = recipe(r#"{
+        let r = recipe(
+            r#"{
             "purpose": "t", "regions": [],
             "pipeline": [
                 { "command": "work/create", "each": "cards", "params": { "repo": "r", "title": "t" } },
                 { "command": "work/create", "params": "not an object" }
             ]
-        }"#);
+        }"#,
+        );
         let issues = pipeline_issues(&r, lookup);
-        assert!(matches!(&issues[0].kind, IssueKind::EachNotAReference { value } if value == "cards"));
+        assert!(
+            matches!(&issues[0].kind, IssueKind::EachNotAReference { value } if value == "cards")
+        );
         assert_eq!(issues[1].kind, IssueKind::ParamsNotAnObject);
     }
-
 }

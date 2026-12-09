@@ -80,9 +80,15 @@ impl<T> Loaded<T> {
             Loaded::Matched(_) => "matched".into(),
             Loaded::Upgraded { from, .. } => format!("upgraded from format {from}"),
             Loaded::Diverged { what } => format!("saved under another {what}"),
-            Loaded::Stale { age, max_age } => format!("{}s old, valid for {}s", age.as_secs(), max_age.as_secs()),
-            Loaded::Newer { found, known } => format!("format {found}, newer than this build's {known}"),
-            Loaded::Older { found, known } => format!("format {found}, older than this build's {known}"),
+            Loaded::Stale { age, max_age } => {
+                format!("{}s old, valid for {}s", age.as_secs(), max_age.as_secs())
+            }
+            Loaded::Newer { found, known } => {
+                format!("format {found}, newer than this build's {known}")
+            }
+            Loaded::Older { found, known } => {
+                format!("format {found}, older than this build's {known}")
+            }
             Loaded::Corrupt { cause } => format!("corrupt ({cause:?})"),
             Loaded::Unrooted => "no continuum home".into(),
         }

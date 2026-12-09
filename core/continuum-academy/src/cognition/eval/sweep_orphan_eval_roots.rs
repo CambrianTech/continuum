@@ -61,7 +61,10 @@ impl EphemeralEvalRoot {
         if let Ok(mut live) = live_eval_roots().lock() {
             live.insert(path.clone());
         }
-        Self { path, retained: false }
+        Self {
+            path,
+            retained: false,
+        }
     }
 
     /// Keep this world past the run: a fork's hands in it weren't confirmed ended. It stays
@@ -72,7 +75,10 @@ impl EphemeralEvalRoot {
         let marker = UnresolvedHands { pids };
         let written = serde_json::to_string(&marker) // disk marker read by a later process's sweep — a true process boundary
             .map_err(|e| e.to_string())
-            .and_then(|body| write_in_eval_root(&self.path, UNRESOLVED_HANDS_MARKER, body.as_bytes()).map_err(|e| e.to_string()));
+            .and_then(|body| {
+                write_in_eval_root(&self.path, UNRESOLVED_HANDS_MARKER, body.as_bytes())
+                    .map_err(|e| e.to_string())
+            });
         if let Err(e) = written {
             tracing::error!(root = %self.path.display(), error = %e, "an unresolved eval world's marker could not be written; only this process's registry keeps it from the sweep");
         }
@@ -87,15 +93,26 @@ impl EphemeralEvalRoot {
 
 /// Write `name` into the eval world at `root`, through the eval-roots disk class the world
 /// lives in (replaced whole). The one way a marker reaches an eval world.
-pub(crate) fn write_in_eval_root(root: &std::path::Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_in_eval_root(
+    root: &std::path::Path,
+    name: &str,
+    bytes: &[u8],
+) -> std::io::Result<()> {
     use continuum_kernel::system_resources::disk_reporters::tracked_dir;
     let class = tracked_dir("eval-roots").ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, "the eval-roots disk class is not registered")
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "the eval-roots disk class is not registered",
+        )
     })?;
     let within = root.strip_prefix(class.path()).map_err(|_| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            format!("{} is not under the eval-roots class {}", root.display(), class.path().display()),
+            format!(
+                "{} is not under the eval-roots class {}",
+                root.display(),
+                class.path().display()
+            ),
         )
     })?;
     class.writer().replace(&within.join(name), bytes)
@@ -121,14 +138,25 @@ pub(super) fn unresolved_hands_keep_reason(root: &std::path::Path) -> Option<Str
     };
     let marker: UnresolvedHands = match serde_json::from_str(&body) {
         Ok(marker) => marker,
-        Err(e) => return Some(format!("its unresolved-hands marker isn't its own shape: {e}")),
+        Err(e) => {
+            return Some(format!(
+                "its unresolved-hands marker isn't its own shape: {e}"
+            ))
+        }
     };
     let Some(pids) = marker.pids else {
-        return Some("its fork's release reported no pids, so nothing proves the world unused".into());
+        return Some(
+            "its fork's release reported no pids, so nothing proves the world unused".into(),
+        );
     };
     let present: Vec<u32> = pids
         .into_iter()
-        .filter(|pid| !matches!(crate::inference::engine_residency::probe_process(*pid), crate::inference::engine_residency::ProcessProbe::Absent))
+        .filter(|pid| {
+            !matches!(
+                crate::inference::engine_residency::probe_process(*pid),
+                crate::inference::engine_residency::ProcessProbe::Absent
+            )
+        })
         .collect();
     (!present.is_empty()).then(|| format!("pids {present:?} are not confirmed gone"))
 }
@@ -153,7 +181,13 @@ pub struct EvalWorld {
 
 impl EvalWorld {
     pub fn new(root: Option<EphemeralEvalRoot>) -> Self {
-        Self { root, hands: Vec::new(), unresolved: Some(Vec::new()), any_unresolved: false, owned_cleanup: false }
+        Self {
+            root,
+            hands: Vec::new(),
+            unresolved: Some(Vec::new()),
+            any_unresolved: false,
+            owned_cleanup: false,
+        }
     }
 
     /// Hold a fork's hands BEFORE they are rooted in this world.
@@ -258,7 +292,10 @@ pub(super) async fn external_served_context_window(base_url: &str, model_id: &st
 
 /// Pure `/v1/models` → `context_length` extraction, split from the fetch so the
 /// provider-shape contract is unit-testable without a live sidecar.
-pub(super) fn parse_provider_context_length(body: &serde_json::Value, model_id: &str) -> Option<u32> {
+pub(super) fn parse_provider_context_length(
+    body: &serde_json::Value,
+    model_id: &str,
+) -> Option<u32> {
     body.get("data")?
         .as_array()?
         .iter()
@@ -279,12 +316,22 @@ pub(crate) fn substring_or_silence_grade(t: &EvalTask, answer: &str) -> (bool, S
             if quiet {
                 "silence, as the task required".into()
             } else {
-                format!("spoke {} chars where silence was required", answer.chars().count())
+                format!(
+                    "spoke {} chars where silence was required",
+                    answer.chars().count()
+                )
             },
         );
     }
     let m = !t.expect.is_empty() && answer.to_lowercase().contains(&t.expect.to_lowercase());
-    (m, if m { "substring match".into() } else { "no match".into() })
+    (
+        m,
+        if m {
+            "substring match".into()
+        } else {
+            "no match".into()
+        },
+    )
 }
 
 /// One eval task. Both the JSONL rows and inline `tasks` deserialize into this;
@@ -297,7 +344,10 @@ pub(crate) fn substring_or_silence_grade(t: &EvalTask, answer: &str) -> (bool, S
 // protocol/typescript/) import a SIBLING instead of reaching back into the legacy
 // crate bindings/ dir. A derive without an export once left this file a silently
 // rotting orphan; the explicit export is the fix, the canonical path is #424.
-#[ts(export, export_to = "../../../protocol/typescript/cognition/EvalTask.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/cognition/EvalTask.ts"
+)]
 pub struct EvalTask {
     /// Stable id for the task (echoed in results so a regression is identifiable).
     #[serde(default)]
@@ -346,7 +396,11 @@ pub struct EvalTask {
     /// she should already know without being told, which is what a learned correction is.
     /// Without it the only workspace oracle was the visible DoD, so a check of a learned rule
     /// had to be printed in the card, which taught every arm the rule. Pass = both exit 0.
-    #[serde(default, alias = "heldOutShell", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "heldOutShell",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[ts(optional)]
     pub held_out_shell: Option<String>,
     /// ARTIFACT grade: a relative in-workspace path she is told to write her solution to. When

@@ -21,7 +21,11 @@ pub(super) fn engine_err(e: crate::code::file_engine::FileEngineError) -> Comman
 /// may run `cat`: Kimi, 2026-10-06); a confined caller from outside this node, its
 /// confinement's roots (card d598c806); the sandbox for everyone else. Asked through the gate's own resolvers, so the read scope can never be wider
 /// than the shell grant.
-pub(super) fn read_scope_of(state: &CodeState, ctx: &Ctx, workspace: &std::path::Path) -> Result<crate::code::path_security::ReadScope, CommandError> {
+pub(super) fn read_scope_of(
+    state: &CodeState,
+    ctx: &Ctx,
+    workspace: &std::path::Path,
+) -> Result<crate::code::path_security::ReadScope, CommandError> {
     use crate::code::path_security::ReadScope;
     // no resolved trust (executor unbound, or a policy that cannot resolve) is the sandbox
     let Some(trust) = state.caller_trust(ctx.caller.as_ref()) else {
@@ -80,7 +84,10 @@ pub(crate) const LOCAL_OWNER: &str = "local-owner";
 /// key every hands map uses; the caller alone stays the authorization identity
 /// ([`caller_id`]). See [`crate::code::hands`].
 pub(crate) fn hands_of(state: &CodeState, ctx: &Ctx) -> HandsKey {
-    HandsKey::new(caller_id(state, ctx), ctx.caller.as_ref().and_then(|c| c.hands))
+    HandsKey::new(
+        caller_id(state, ctx),
+        ctx.caller.as_ref().and_then(|c| c.hands),
+    )
 }
 
 /// Lazily ensure a workspace [`FileEngine`] exists for `who`. The local operator
@@ -148,12 +155,18 @@ pub(crate) async fn ensure_engine(state: &CodeState, key: &HandsKey) -> Result<(
 /// engine on first use: THE one root every git, gh and cargo verb and the shell resolve against,
 /// the same one the file verbs' engine resolves relative paths against. Owned, so the `DashMap`
 /// guard is dropped before the caller awaits a child process.
-pub(crate) async fn checkout_root_for(state: &CodeState, ctx: &Ctx) -> Result<crate::code::hands::CheckoutRoot, CommandError> {
+pub(crate) async fn checkout_root_for(
+    state: &CodeState,
+    ctx: &Ctx,
+) -> Result<crate::code::hands::CheckoutRoot, CommandError> {
     checkout_root_of(state, &hands_of(state, ctx)).await
 }
 
 /// [`checkout_root_for`] for hands already keyed.
-pub(crate) async fn checkout_root_of(state: &CodeState, key: &HandsKey) -> Result<crate::code::hands::CheckoutRoot, CommandError> {
+pub(crate) async fn checkout_root_of(
+    state: &CodeState,
+    key: &HandsKey,
+) -> Result<crate::code::hands::CheckoutRoot, CommandError> {
     ensure_engine(state, key).await?;
     state
         .file_engines
@@ -229,7 +242,9 @@ pub(super) async fn ensure_shell(state: &CodeState, ctx: &Ctx) -> Result<String,
 /// Is this caller one of this node's own residents (an in-process persona acting through
 /// her toolbelt)? Decided by the transport that made the call, never by a params field.
 pub(crate) fn is_resident(ctx: &Ctx) -> bool {
-    ctx.caller.as_ref().is_some_and(|c| c.source == crate::routing::auth_policy::CallerSource::LocalPersona)
+    ctx.caller
+        .as_ref()
+        .is_some_and(|c| c.source == crate::routing::auth_policy::CallerSource::LocalPersona)
 }
 
 /// The confinement this caller's children and reads are held to: `None` for the operator and
@@ -240,7 +255,11 @@ pub(crate) fn is_resident(ctx: &Ctx) -> bool {
 /// nothing carved out (Joel, 2026-11-08: "Stop caging them. It's unfair"; "If you carve out
 /// every little thing it's infinite"). What differs is only who she is: her identity on every
 /// commit and her GitHub credential, supplied per command (`code::shell_session::resident_env`).
-pub(crate) fn confinement_of(state: &CodeState, ctx: &Ctx, workspace: &std::path::Path) -> Result<Option<crate::system_resources::confinement::Confinement>, CommandError> {
+pub(crate) fn confinement_of(
+    state: &CodeState,
+    ctx: &Ctx,
+    workspace: &std::path::Path,
+) -> Result<Option<crate::system_resources::confinement::Confinement>, CommandError> {
     if is_resident(ctx) {
         return Ok(None);
     }
@@ -255,7 +274,14 @@ pub(crate) fn confinement_of(state: &CodeState, ctx: &Ctx, workspace: &std::path
     let Ok(continuum_root) = crate::paths::continuum_home() else {
         return Ok(None);
     };
-    Ok(Some(crate::system_resources::confinement::Confinement::for_caller(&home, &continuum_root, &caller_id(state, ctx), workspace)))
+    Ok(Some(
+        crate::system_resources::confinement::Confinement::for_caller(
+            &home,
+            &continuum_root,
+            &caller_id(state, ctx),
+            workspace,
+        ),
+    ))
 }
 
 /// How long `code/shell` waits INLINE for completion before handing back a handle
@@ -286,7 +312,8 @@ pub struct CodeReadParams {
 #[async_trait]
 impl ActionCommand for CodeRead {
     const NAME: &'static str = "code/read";
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
+    const EFFECT: continuum_base::tool_effect::ToolEffect =
+        continuum_base::tool_effect::ToolEffect::Observes;
     const ALIASES: &'static [&'static str] = &["read_file", "view", "cat", "open_file"];
     const NATIVE: bool = true; // core agentic working set — offered natively (auto-derived)
     const DESCRIPTION: &'static str =
@@ -301,7 +328,12 @@ impl ActionCommand for CodeRead {
         let engine = engine!(self, ctx);
         // The selection she asked for, never sized here: her view is the only sizer (HER-TOOLS §Answer).
         engine
-            .read_in(&p.file_path, p.start_line, p.end_line, read_scope_of(&self.state, ctx, &engine.workspace_root())?)
+            .read_in(
+                &p.file_path,
+                p.start_line,
+                p.end_line,
+                read_scope_of(&self.state, ctx, &engine.workspace_root())?,
+            )
             .map_err(engine_err)
     }
 }
@@ -373,18 +405,29 @@ pub struct CodeEdit {
     pub state: Arc<CodeState>,
 }
 
-
 /// The peer acting in `ctx` as a git actor (her, through her toolbelt; else the agent or operator
 /// self-peer), named by the acting layer. The one place a call's caller becomes the author and
 /// committer of what it writes.
-pub(crate) fn acting_git_actor(state: &CodeState, ctx: &Ctx) -> Result<crate::code::git_actor::GitActor, crate::code::git_actor::NoGitActor> {
-    let peer = state.acting.acting_peer_id(ctx).ok_or(crate::code::git_actor::NoGitActor::NoActingPeer)?;
-    Ok(crate::code::git_actor::GitActor::citizen(peer, state.acting.acting_name(peer).as_deref()))
+pub(crate) fn acting_git_actor(
+    state: &CodeState,
+    ctx: &Ctx,
+) -> Result<crate::code::git_actor::GitActor, crate::code::git_actor::NoGitActor> {
+    let peer = state
+        .acting
+        .acting_peer_id(ctx)
+        .ok_or(crate::code::git_actor::NoGitActor::NoActingPeer)?;
+    Ok(crate::code::git_actor::GitActor::citizen(
+        peer,
+        state.acting.acting_name(peer).as_deref(),
+    ))
 }
 
 /// Who a resident's shell command runs as: her identity on its commits. `None` for anyone but this
 /// node's residents.
-pub(crate) fn resident_shell(state: &CodeState, ctx: &Ctx) -> Result<Option<crate::code::git_actor::GitActor>, crate::code::git_actor::NoGitActor> {
+pub(crate) fn resident_shell(
+    state: &CodeState,
+    ctx: &Ctx,
+) -> Result<Option<crate::code::git_actor::GitActor>, crate::code::git_actor::NoGitActor> {
     if !is_resident(ctx) {
         return Ok(None);
     }

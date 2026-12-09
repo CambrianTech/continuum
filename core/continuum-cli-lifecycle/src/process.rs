@@ -28,7 +28,11 @@ pub fn is_alive(pid: u32) -> bool {
     }
     let target = Pid::from_u32(pid);
     let mut sys = System::new();
-    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[target]), true, ProcessRefreshKind::nothing());
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[target]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
     sys.process(target).is_some()
 }
 
@@ -45,8 +49,13 @@ mod tests {
         let me = std::process::id();
         assert!(is_alive(me));
         assert!(!is_alive(0));
-        let dead = (1..u32::MAX / 4).map(|k| me.wrapping_mul(10).wrapping_add(k % 10) + k * 1000)
-            .find(|p| !sysinfo::System::new_all().process(sysinfo::Pid::from_u32(*p)).is_some())
+        let dead = (1..u32::MAX / 4)
+            .map(|k| me.wrapping_mul(10).wrapping_add(k % 10) + k * 1000)
+            .find(|p| {
+                !sysinfo::System::new_all()
+                    .process(sysinfo::Pid::from_u32(*p))
+                    .is_some()
+            })
             .expect("an unused pid");
         assert!(!is_alive(dead));
     }

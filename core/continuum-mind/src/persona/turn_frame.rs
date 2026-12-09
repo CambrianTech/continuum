@@ -314,14 +314,13 @@ impl PersonaTurnFrame {
     }
 }
 
-impl ResponsePrompt {
-}
+impl ResponsePrompt {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::persona::inbox::{PersonaInbox, PersonaInboxFrameMetrics};
     use crate::cognition::conversation::types::{Modality, SenderType};
+    use crate::persona::inbox::{PersonaInbox, PersonaInboxFrameMetrics};
 
     fn message(
         room_id: Uuid,
@@ -771,5 +770,4 @@ mod tests {
     }
 
     // ─── ResponsePrompt::to_prompt_text (Lane D turn-execute) ──
-
 }

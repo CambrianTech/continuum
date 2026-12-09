@@ -22,6 +22,12 @@ pub struct Pricing {
 
 impl Pricing {
     pub fn head(&self, history: &History<'_>, chance: &[f32], budget_tokens: u32) -> HeadSet {
-        choose(history.vocab, chance, &self.cost, budget_tokens, &self.pinned)
+        choose(
+            history.vocab,
+            chance,
+            &self.cost,
+            budget_tokens,
+            &self.pinned,
+        )
     }
 }

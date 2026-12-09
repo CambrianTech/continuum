@@ -2,7 +2,8 @@
 use super::*;
 /// The serving state on the node's bus, as state: the serving daemon says it each time it changes, so
 /// anything that must react to an engine coming or going hears it instead of following the watch.
-pub const SERVING_TOPIC: continuum_flow::dataflow::TopicName = continuum_flow::dataflow::TopicName("serving/snapshot");
+pub const SERVING_TOPIC: continuum_flow::dataflow::TopicName =
+    continuum_flow::dataflow::TopicName("serving/snapshot");
 
 /// Published serving state. One model, is it ready, on what `/v1` url. The
 /// daemon owns the `watch::Sender<ServingSnapshot>`; everything downstream
@@ -154,7 +155,6 @@ pub struct ServingSnapshot {
     pub held_for: Option<super::serving_hold::ServingHold>,
 }
 
-
 impl ServingSnapshot {
     /// Is a lane ACTUALLY live right now — a model resident AND decode-ready?
     ///
@@ -213,7 +213,6 @@ impl ServingSnapshot {
     }
 }
 
-
 /// What the running llama-server's own `/props` says it can perceive — the
 /// `modalities` block llama.cpp publishes once an mmproj projector loads. This
 /// is the ENDPOINT truth (#106): the catalog row *declares* Vision, the mmproj
@@ -228,7 +227,6 @@ pub struct MultimodalSupport {
     pub audio: bool,
 }
 
-
 /// Process-wide readable handle to the daemon's serving state. Set ONCE by
 /// [`crate::modules::serving_daemon::ServingDaemonModule`] at init via
 /// [`install_serving_state`]. This is the seam the bus reminder points at:
@@ -237,7 +235,6 @@ pub struct MultimodalSupport {
 /// truth — the daemon's own reconcile — fanned out to every reader, modules
 /// and free functions alike.
 pub(super) static SERVING_STATE: OnceLock<watch::Receiver<ServingSnapshot>> = OnceLock::new();
-
 
 /// Has the serving daemon completed its FIRST reconcile in this process?
 ///
@@ -270,12 +267,10 @@ pub(super) static SERVING_STATE: OnceLock<watch::Receiver<ServingSnapshot>> = On
 /// mechanical.
 pub(super) static FIRST_RECONCILE: OnceLock<()> = OnceLock::new();
 
-
 /// Called by the serving daemon the first time it publishes a reconcile. Idempotent.
 pub fn mark_first_reconcile() {
     let _ = FIRST_RECONCILE.set(());
 }
-
 
 /// True once the daemon has published at least one reconcile in this process.
 ///
@@ -288,7 +283,6 @@ pub fn has_reconciled() -> bool {
     FIRST_RECONCILE.get().is_some()
 }
 
-
 /// Install the daemon's serving-state receiver as the process-wide readable
 /// seam. The daemon is a singleton so this is set-once; a second call (e.g. a
 /// re-init under test) is ignored. Returns `true` iff this call installed it.
@@ -296,14 +290,12 @@ pub fn install_serving_state(rx: watch::Receiver<ServingSnapshot>) -> bool {
     SERVING_STATE.set(rx).is_ok()
 }
 
-
 /// A clone of the process-wide serving-state receiver, for consumers that
 /// need to FOLLOW the snapshot over time (the gateway-sync task, card
 /// ed3661c4) rather than read it once. `None` before the daemon installs.
 pub fn serving_state_receiver() -> Option<watch::Receiver<ServingSnapshot>> {
     SERVING_STATE.get().cloned()
 }
-
 
 /// Outcome of [`await_snapshot_resettle`] — did the serving layout change?
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -316,7 +308,6 @@ pub enum SnapshotSettle {
     /// layout may already be optimal), never an error.
     Unchanged,
 }
-
 
 /// Await the serving plan RESETTLING after a demand change — event-gated on
 /// the daemon's own `watch` (each wake is a real snapshot publish), never a
@@ -376,7 +367,6 @@ pub async fn await_snapshot_resettle(
     }
 }
 
-
 /// The model currently served on this node, per the daemon's last reconcile.
 /// Returns [`ServingSnapshot::empty`] before the daemon installs its state
 /// (boot) or when nothing is live. No HTTP, no probe — a `watch` borrow.
@@ -388,7 +378,6 @@ pub fn current_serving() -> ServingSnapshot {
         .map(|rx| rx.borrow().clone())
         .unwrap_or_else(ServingSnapshot::empty) // unwrap_or_else: before the daemon installs its state nothing is served, which empty states exactly
 }
-
 
 /// Default bound for an upstart path that needs the served model and can wait
 /// for the daemon's first reconcile (persona upstart, embedder build, lease
@@ -407,14 +396,12 @@ pub fn current_serving() -> ServingSnapshot {
 /// worse than a slower true one. Bump READY_TIMEOUT and this follows.
 pub const DEFAULT_SERVING_WAIT: Duration = Duration::from_secs(READY_TIMEOUT.as_secs() + 30);
 
-
 /// The registry id of the local OpenAI-compatible serving gateway this seam
 /// fronts — `llama-server` (llama.cpp's `/v1` server, proven live on :58057).
 /// ONE source of truth for the id string: the catalog entry, the registration
 /// path, the default generate route, and every `from_registry(...)` caller all
 /// reference this const so the id is named in exactly one place.
 pub const PROVIDER_ID: &str = "llama-server";
-
 
 /// Await a READY served model, bounded by `timeout`. Resolves the instant the
 /// daemon's snapshot reports `ready` with an `active_model`. Returns the live

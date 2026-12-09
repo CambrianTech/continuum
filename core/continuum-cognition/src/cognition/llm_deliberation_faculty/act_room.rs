@@ -42,7 +42,13 @@ use super::*;
 /// overflowed, the M5 2026-11-04).
 /// A pass with a measured need carries its grant; one on a node where nothing is measured yet
 /// carries the room its prompt leaves, as an act does, once: its landing is the first measurement.
-pub(super) fn request_allowance(kind: TurnKind, measured: bool, reserve: u32, window: u32, charged_prompt: usize) -> Result<u32, ShortRoom> {
+pub(super) fn request_allowance(
+    kind: TurnKind,
+    measured: bool,
+    reserve: u32,
+    window: u32,
+    charged_prompt: usize,
+) -> Result<u32, ShortRoom> {
     let reserve = reserve.max(1);
     match (kind, measured) {
         (TurnKind::Pass, true) => Ok(reserve),
@@ -52,7 +58,12 @@ pub(super) fn request_allowance(kind: TurnKind, measured: bool, reserve: u32, wi
             let room = window.saturating_sub(prompt).saturating_sub(1); // the fork's one free cell (above)
             match room >= reserve {
                 true => Ok(room),
-                false => Err(ShortRoom { room, reserve, window, prompt }),
+                false => Err(ShortRoom {
+                    room,
+                    reserve,
+                    window,
+                    prompt,
+                }),
             }
         }
     }
@@ -79,9 +90,16 @@ impl LlmDeliberationFaculty {
         calibration: PromptCalibration,
         (window, lease): (u32, Option<crate::capacity::window_grant::GrantLease>),
         request: &TextGenerationRequest,
-    ) -> (crate::ai::types::DispatchTerms, Option<crate::ai::provenance::OutputRoom>) {
+    ) -> (
+        crate::ai::types::DispatchTerms,
+        Option<crate::ai::provenance::OutputRoom>,
+    ) {
         let terms = crate::ai::types::DispatchTerms {
-            admission: Some(crate::ai::types::RequestAdmission { window, lease, priced: calibration.admission }),
+            admission: Some(crate::ai::types::RequestAdmission {
+                window,
+                lease,
+                priced: calibration.admission,
+            }),
             // Her thinking is never cut and never closed for her: no think budget is sent, so she
             // thinks until she decides she is done, inside the room her window has. A budget sized
             // from her past thinks held her at a median 536 tokens and forced her to act mid-thought
@@ -135,7 +153,9 @@ impl LlmDeliberationFaculty {
             "her prompt leaves less than her reply's grant: refused, never a cap past her window"
         );
         let error = crate::cognition::workspace::PromptCapacityError {
-            required_tokens: (short.prompt as usize).saturating_add(short.reserve as usize).saturating_add(1),
+            required_tokens: (short.prompt as usize)
+                .saturating_add(short.reserve as usize)
+                .saturating_add(1),
             budget_tokens: short.window as usize,
         };
         Contribution::prompt_capacity_refused(error).with_capacity_readiness(Arc::new(readiness))

@@ -209,7 +209,6 @@ impl VideoFrame {
         let data = buf[VideoFrameHeader::WIRE_SIZE..].to_vec();
         Some(Self { header, data })
     }
-
 }
 
 /// Avatar animation state — sent from server to browser for driving avatar rendering.

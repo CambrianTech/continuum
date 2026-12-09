@@ -33,8 +33,12 @@ impl Measure {
     pub fn oriented(&self, value: f64) -> f64 {
         match self.kind {
             Kind::Bound { limit } => f64::from(u8::from(value <= limit)),
-            Kind::Objective { direction: Direction::Higher } => value,
-            Kind::Objective { direction: Direction::Lower } => -value,
+            Kind::Objective {
+                direction: Direction::Higher,
+            } => value,
+            Kind::Objective {
+                direction: Direction::Lower,
+            } => -value,
         }
     }
 }

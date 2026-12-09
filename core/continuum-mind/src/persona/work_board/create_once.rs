@@ -65,19 +65,35 @@ pub struct Created {
 /// Create `new` on `room`'s board unless the card it repeats already stands there.
 pub async fn create_once(airc: &Airc, room: &Room, new: NewCard) -> Result<Created, AircError> {
     let now_ms = EpochMs::now().millis(); // pre-1970 reads 0: leases read as not yet crossed
-    let board = board_index::for_peer(airc.peer_id()).board(airc, room, now_ms).await?;
+    let board = board_index::for_peer(airc.peer_id())
+        .board(airc, room, now_ms)
+        .await?;
     let made = match new {
-        NewCard::Review { parent, submission: Some(submission), card } => {
+        NewCard::Review {
+            parent,
+            submission: Some(submission),
+            card,
+        } => {
             let id = airc_work::submission_review_card_id(parent, submission);
             if board.cards.iter().any(|c| c.card_id == id) {
                 CardCreation::Exists(id)
             } else {
-                CardCreation::Created(airc.ensure_submission_review_in(room, parent, submission, card).await?)
+                CardCreation::Created(
+                    airc.ensure_submission_review_in(room, parent, submission, card)
+                        .await?,
+                )
             }
         }
-        NewCard::Review { parent, submission: None, card } => match open_review_of(&board.cards, parent) {
+        NewCard::Review {
+            parent,
+            submission: None,
+            card,
+        } => match open_review_of(&board.cards, parent) {
             Some(id) => CardCreation::Exists(id),
-            None => CardCreation::Created(airc.create_work_card_in(room, card.reviewing(parent)).await?),
+            None => CardCreation::Created(
+                airc.create_work_card_in(room, card.reviewing(parent))
+                    .await?,
+            ),
         },
         NewCard::Filed(card) => match filed_twin(&board.cards, airc.peer_id(), &card.title) {
             Some(id) => CardCreation::Exists(id),
@@ -99,7 +115,11 @@ pub async fn create_once(airc: &Airc, room: &Room, new: NewCard) -> Result<Creat
 /// PURE: a title as the board compares it, case and spacing aside ("Review  bracket" and
 /// "review bracket" are one title; a different word is a different title).
 fn title_key(title: &str) -> String {
-    title.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join(" ")
+    title
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// PURE: a card is unfinished until it merges or closes; a card in review still stands.
@@ -118,7 +138,10 @@ fn filed_twin(cards: &[WorkCard], author: PeerId, title: &str) -> Option<WorkCar
 
 /// PURE: an unfinished review of `parent`, if one stands.
 fn open_review_of(cards: &[WorkCard], parent: WorkCardId) -> Option<WorkCardId> {
-    cards.iter().find(|c| c.reviews == Some(parent) && unfinished(c)).map(|c| c.card_id)
+    cards
+        .iter()
+        .find(|c| c.reviews == Some(parent) && unfinished(c))
+        .map(|c| c.card_id)
 }
 
 #[cfg(test)]
@@ -132,7 +155,10 @@ mod tests {
                 .await
                 .expect("a local airc scope opens without a daemon"),
         );
-        let room = airc.join("residents").await.expect("join the residents' room");
+        let room = airc
+            .join("residents")
+            .await
+            .expect("join the residents' room");
         let repo = RepoId::new("github.com/CambrianTech/continuum").expect("repo id");
         (airc, room, repo)
     }
@@ -157,18 +183,42 @@ mod tests {
         let title = "Review bracket dialect parsing fixes";
         let filed = |t: &str| NewCard::Filed(CreateWorkCard::new(repo.clone(), t, Priority::P2));
 
-        let first = create_once(&airc, &room, filed(title)).await.expect("first create").card;
-        assert!(matches!(first, CardCreation::Created(_)), "the first create mints the card: {first:?}");
-        let id = first.card_id();
-        let again = create_once(&airc, &room, filed("  review bracket   dialect parsing FIXES "))
+        let first = create_once(&airc, &room, filed(title))
             .await
-            .expect("repeat create")
+            .expect("first create")
             .card;
-        assert_eq!(again, CardCreation::Exists(id), "the repeat names the card she already filed");
-        assert_eq!(cards_titled(&airc, &room, title).await, 1, "one card on the board");
+        assert!(
+            matches!(first, CardCreation::Created(_)),
+            "the first create mints the card: {first:?}"
+        );
+        let id = first.card_id();
+        let again = create_once(
+            &airc,
+            &room,
+            filed("  review bracket   dialect parsing FIXES "),
+        )
+        .await
+        .expect("repeat create")
+        .card;
+        assert_eq!(
+            again,
+            CardCreation::Exists(id),
+            "the repeat names the card she already filed"
+        );
+        assert_eq!(
+            cards_titled(&airc, &room, title).await,
+            1,
+            "one card on the board"
+        );
 
-        let other = create_once(&airc, &room, filed("Review bracket dialect tests")).await.expect("distinct create").card;
-        assert!(matches!(other, CardCreation::Created(o) if o != id), "a distinct title is a new card: {other:?}");
+        let other = create_once(&airc, &room, filed("Review bracket dialect tests"))
+            .await
+            .expect("distinct create")
+            .card;
+        assert!(
+            matches!(other, CardCreation::Created(o) if o != id),
+            "a distinct title is a new card: {other:?}"
+        );
     }
 
     // what this catches (the M5 2026-11-13: one review card standing four times): a second
@@ -182,11 +232,17 @@ mod tests {
 
         // Bound to a submission.
         let parent = airc
-            .create_work_card_in(&room, CreateWorkCard::new(repo.clone(), "a fix", Priority::P1))
+            .create_work_card_in(
+                &room,
+                CreateWorkCard::new(repo.clone(), "a fix", Priority::P1),
+            )
             .await
             .expect("parent card created");
         let claim = airc
-            .claim_work_card(ClaimWorkCard { card_id: parent, ttl_ms: 600_000 })
+            .claim_work_card(ClaimWorkCard {
+                card_id: parent,
+                ttl_ms: 600_000,
+            })
             .await
             .expect("the work is claimed");
         let submitted = airc
@@ -208,23 +264,57 @@ mod tests {
             )
             .await
             .expect("submitted");
-        let spawn = |title: &str| NewCard::Review { parent, submission: Some(submitted.submission_id), card: review(title) };
-        let first = create_once(&airc, &room, spawn("review: a fix")).await.expect("first spawn").card;
-        assert!(matches!(first, CardCreation::Created(_)), "the first spawn opens the review: {first:?}");
+        let spawn = |title: &str| NewCard::Review {
+            parent,
+            submission: Some(submitted.submission_id),
+            card: review(title),
+        };
+        let first = create_once(&airc, &room, spawn("review: a fix"))
+            .await
+            .expect("first spawn")
+            .card;
+        assert!(
+            matches!(first, CardCreation::Created(_)),
+            "the first spawn opens the review: {first:?}"
+        );
         let id = first.card_id();
-        let again = create_once(&airc, &room, spawn("review: a fix")).await.expect("second spawn").card;
+        let again = create_once(&airc, &room, spawn("review: a fix"))
+            .await
+            .expect("second spawn")
+            .card;
         assert_eq!(again, CardCreation::Exists(id));
-        assert_eq!(cards_titled(&airc, &room, "review: a fix").await, 1, "one review card per submission");
+        assert_eq!(
+            cards_titled(&airc, &room, "review: a fix").await,
+            1,
+            "one review card per submission"
+        );
 
         // Unbound: one open review per parent.
         let bench = airc
-            .create_work_card_in(&room, CreateWorkCard::new(repo.clone(), "a bench card", Priority::P1))
+            .create_work_card_in(
+                &room,
+                CreateWorkCard::new(repo.clone(), "a bench card", Priority::P1),
+            )
             .await
             .expect("bench card created");
-        let unbound = || NewCard::Review { parent: bench, submission: None, card: review("review: a bench card") };
-        let first = create_once(&airc, &room, unbound()).await.expect("first unbound").card;
-        let again = create_once(&airc, &room, unbound()).await.expect("second unbound").card;
-        assert_eq!(again, CardCreation::Exists(first.card_id()), "{first:?} then {again:?}");
+        let unbound = || NewCard::Review {
+            parent: bench,
+            submission: None,
+            card: review("review: a bench card"),
+        };
+        let first = create_once(&airc, &room, unbound())
+            .await
+            .expect("first unbound")
+            .card;
+        let again = create_once(&airc, &room, unbound())
+            .await
+            .expect("second unbound")
+            .card;
+        assert_eq!(
+            again,
+            CardCreation::Exists(first.card_id()),
+            "{first:?} then {again:?}"
+        );
         assert_eq!(cards_titled(&airc, &room, "review: a bench card").await, 1);
     }
 }

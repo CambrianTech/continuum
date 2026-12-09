@@ -351,7 +351,8 @@ async fn run_spec(conn: &Connection<AircIpcTransport>, spec: &GridSmokeSpec) -> 
             // stays a failure.
             if gate == GateExpectation::RefusedUntilTrustBridge && msg.contains("refused") {
                 Outcome::Ok(
-                    "refused at the gate as expected until task #38 (Provisional < Privileged)".to_string(),
+                    "refused at the gate as expected until task #38 (Provisional < Privileged)"
+                        .to_string(),
                 )
             } else {
                 Outcome::Failed(format!("dispatch: {msg}"))

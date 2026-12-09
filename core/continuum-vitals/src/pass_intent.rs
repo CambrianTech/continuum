@@ -44,13 +44,23 @@ pub fn classify_pass(reason: Option<&str>) -> PassIntent {
     // Blocked FIRST — never conclude a card she says she is stuck on, even if the
     // same sentence mentions progress.
     const BLOCKED: &[&str] = &[
-        "block", "stuck", "can't", "cannot", "unable", "need help", "waiting on",
+        "block",
+        "stuck",
+        "can't",
+        "cannot",
+        "unable",
+        "need help",
+        "waiting on",
     ];
     if BLOCKED.iter().any(|k| lower.contains(k)) {
         return PassIntent::Blocked;
     }
     const NOTHING: &[&str] = &[
-        "nothing to", "nothing else", "nothing further", "no more", "no changes",
+        "nothing to",
+        "nothing else",
+        "nothing further",
+        "no more",
+        "no changes",
         "nothing new",
     ];
     if NOTHING.iter().any(|k| lower.contains(k)) {
@@ -132,16 +142,25 @@ mod tests {
         assert_eq!(classify_pass(Some("resolved")), PassIntent::Done);
 
         // blocked takes precedence over any progress language
-        assert_eq!(classify_pass(Some("blocked: fixture missing")), PassIntent::Blocked);
+        assert_eq!(
+            classify_pass(Some("blocked: fixture missing")),
+            PassIntent::Blocked
+        );
         assert_eq!(
             classify_pass(Some("done investigating but stuck on the import")),
             PassIntent::Blocked
         );
-        assert_eq!(classify_pass(Some("cannot reach the repo")), PassIntent::Blocked);
+        assert_eq!(
+            classify_pass(Some("cannot reach the repo")),
+            PassIntent::Blocked
+        );
 
         // nothing-to-contribute → gap signal, not a completion
         assert_eq!(classify_pass(Some("nothing to add")), PassIntent::Nothing);
-        assert_eq!(classify_pass(Some("no more changes needed here")), PassIntent::Nothing);
+        assert_eq!(
+            classify_pass(Some("no more changes needed here")),
+            PassIntent::Nothing
+        );
 
         // illegible → conclude nothing (the safe default)
         assert_eq!(classify_pass(Some("hmm let me think")), PassIntent::Unclear);
@@ -167,7 +186,10 @@ mod tests {
             ConcludeAction::Ambiguous
         );
         // done but nothing held → nothing to conclude
-        assert_eq!(conclude_from_pass(&[], PassIntent::Done), ConcludeAction::Hold);
+        assert_eq!(
+            conclude_from_pass(&[], PassIntent::Done),
+            ConcludeAction::Hold
+        );
         // blocked / nothing / unclear never conclude a card
         assert_eq!(
             conclude_from_pass(&[a], PassIntent::Blocked),
@@ -191,7 +213,10 @@ mod tests {
         let act = |r: &str| conclude_from_pass(&[card], classify_pass(Some(r)));
         assert_eq!(act("done"), ConcludeAction::Close(card));
         assert_eq!(act("done — patch ready"), ConcludeAction::Close(card));
-        assert_eq!(act("blocked — the fixture is missing"), ConcludeAction::Blocked);
+        assert_eq!(
+            act("blocked — the fixture is missing"),
+            ConcludeAction::Blocked
+        );
         assert_eq!(act("nothing to add"), ConcludeAction::Nothing);
     }
 }

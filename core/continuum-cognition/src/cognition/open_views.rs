@@ -93,7 +93,10 @@ impl ViewWork {
         match self {
             Self::Seen => Self::Read(read),
             Self::Read(kept) => Self::Read(kept.or(read)),
-            Self::Editing { read: kept, edited } => Self::Editing { read: kept.or(read), edited },
+            Self::Editing { read: kept, edited } => Self::Editing {
+                read: kept.or(read),
+                edited,
+            },
         }
     }
 
@@ -122,7 +125,11 @@ impl KeptRead {
     /// The read to keep of this and a `newer` one: the newer, unless it is a region and this
     /// showed the whole file.
     fn or(self, newer: Self) -> Self {
-        if newer.whole || !self.whole { newer } else { self }
+        if newer.whole || !self.whole {
+            newer
+        } else {
+            self
+        }
     }
 }
 
@@ -150,7 +157,6 @@ impl OpenViews {
         self.views.clone()
     }
 
-
     /// Record what one receipt's acts opened or paged. Returns whether any view changed.
     pub fn note_acts(&mut self, acts: &[Observation], seq: u64, scope: Option<&str>) -> bool {
         let mut changed = false;
@@ -175,7 +181,9 @@ impl OpenViews {
         // Any other result saved whole because it was too big to show: open it as an output,
         // successful or not (a failing build's log is exactly what gets paged).
         if let ResultCustody::Pointer { handle } = &result.custody {
-            let subject = ViewSubject::Output { handle: handle.clone() };
+            let subject = ViewSubject::Output {
+                handle: handle.clone(),
+            };
             let view = self.view_mut(subject, &name, seq, scope);
             view.touched_seq = seq;
             return true;
@@ -192,7 +200,11 @@ impl OpenViews {
         let result = &act.output.result;
         let header = crate::cognition::result_store::result_scalars(&result.content);
         let field_u32 = |key: &str| -> Option<u32> {
-            header.as_ref()?.get(key)?.as_u64().and_then(|n| u32::try_from(n).ok())
+            header
+                .as_ref()?
+                .get(key)?
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
         };
         let Some(path) = header
             .as_ref()
@@ -203,12 +215,22 @@ impl OpenViews {
         };
         let shown = match &result.custody {
             ResultCustody::Pointer { .. } => {
-                let mut numbers =
-                    result.content.lines().filter_map(crate::code::file_engine::gutter_line_number);
-                numbers.next().map(|first| (first, numbers.last().unwrap_or(first))) // unwrap_or: a one-line head ends where it starts
+                let mut numbers = result
+                    .content
+                    .lines()
+                    .filter_map(crate::code::file_engine::gutter_line_number);
+                numbers
+                    .next()
+                    .map(|first| (first, numbers.last().unwrap_or(first))) // unwrap_or: a one-line head ends where it starts
             }
-            _ => match (field_u32("start_line"), field_u32("end_line"), field_u32("lines_returned")) {
-                (Some(start), Some(end), Some(returned)) if returned > 0 && end >= start => Some((start, end)),
+            _ => match (
+                field_u32("start_line"),
+                field_u32("end_line"),
+                field_u32("lines_returned"),
+            ) {
+                (Some(start), Some(end), Some(returned)) if returned > 0 && end >= start => {
+                    Some((start, end))
+                }
                 _ => None,
             },
         };
@@ -224,8 +246,13 @@ impl OpenViews {
         // WHOLE file names its own, so a file folded out of her view is reopened, never read again
         // (the M5, 2026-11-10: 20 identical re-reads, 2,876 s; Atlas read one 666-line file 4x).
         // A partial inline read keeps the handle already named: its own covers only its range.
-        let whole_file = shown.zip(field_u32("total_lines")).is_some_and(|((start, end), total)| start <= 1 && end >= total);
-        view.work = view.work.read(KeptRead { seq: ActSeq(seq), whole: whole_file });
+        let whole_file = shown
+            .zip(field_u32("total_lines"))
+            .is_some_and(|((start, end), total)| start <= 1 && end >= total);
+        view.work = view.work.read(KeptRead {
+            seq: ActSeq(seq),
+            whole: whole_file,
+        });
         view.handle = match (&result.custody, whole_file) {
             (ResultCustody::Pointer { handle }, _) => Some(handle.clone()),
             (ResultCustody::Whole { handle }, true) => Some(handle.clone()),
@@ -244,8 +271,12 @@ impl OpenViews {
         }
         // Her call as the tool decoded it: an applied act's input is its typed params.
         let target = match act.output.verb {
-            ToolVerb::Edit => CodeEditParams::deserialize(&act.call.input).map(|params| params.file_path),
-            ToolVerb::Write => CodeWriteParams::deserialize(&act.call.input).map(|params| params.file_path),
+            ToolVerb::Edit => {
+                CodeEditParams::deserialize(&act.call.input).map(|params| params.file_path)
+            }
+            ToolVerb::Write => {
+                CodeWriteParams::deserialize(&act.call.input).map(|params| params.file_path)
+            }
             _ => return false,
         };
         let Ok(target) = target else {
@@ -253,8 +284,13 @@ impl OpenViews {
         };
         let edited = in_checkout(&target, scope);
         let mut changed = false;
-        for view in self.views.iter_mut().filter(|view| view.scope.as_deref() == scope) {
-            if matches!(&view.subject, ViewSubject::File { path } if in_checkout(path, scope) == edited) {
+        for view in self
+            .views
+            .iter_mut()
+            .filter(|view| view.scope.as_deref() == scope)
+        {
+            if matches!(&view.subject, ViewSubject::File { path } if in_checkout(path, scope) == edited)
+            {
                 view.work = view.work.edited(ActSeq(seq));
                 changed = true;
             }
@@ -272,13 +308,23 @@ impl OpenViews {
     /// collapsed the other, and he re-read smoke.rs nine acts running without reaching his edit.
     /// Bounded by the views she holds open and by the change: a commit closes it.
     pub fn working_reads(&self, scope: Option<&str>, since: Option<ActSeq>) -> Vec<ActSeq> {
-        let mut kept: std::collections::BTreeMap<std::path::PathBuf, KeptRead> = std::collections::BTreeMap::new();
+        let mut kept: std::collections::BTreeMap<std::path::PathBuf, KeptRead> =
+            std::collections::BTreeMap::new();
         let in_change = |read: &KeptRead| since.is_none_or(|opened| read.seq > opened);
-        let editing = self.views.iter().filter(|view| view.scope.as_deref() == scope).filter_map(|view| match (&view.subject, view.work) {
-            (ViewSubject::File { path }, ViewWork::Editing { read, .. }) => Some((in_checkout(path, scope), read)),
-            (ViewSubject::File { path }, ViewWork::Read(read)) if in_change(&read) => Some((in_checkout(path, scope), read)),
-            (ViewSubject::File { .. }, ViewWork::Seen | ViewWork::Read(_)) | (ViewSubject::Output { .. }, _) => None,
-        });
+        let editing = self
+            .views
+            .iter()
+            .filter(|view| view.scope.as_deref() == scope)
+            .filter_map(|view| match (&view.subject, view.work) {
+                (ViewSubject::File { path }, ViewWork::Editing { read, .. }) => {
+                    Some((in_checkout(path, scope), read))
+                }
+                (ViewSubject::File { path }, ViewWork::Read(read)) if in_change(&read) => {
+                    Some((in_checkout(path, scope), read))
+                }
+                (ViewSubject::File { .. }, ViewWork::Seen | ViewWork::Read(_))
+                | (ViewSubject::Output { .. }, _) => None,
+            });
         for (file, read) in editing {
             let held = kept.entry(file).or_insert(read);
             if (read.whole, read.seq) > (held.whole, held.seq) {
@@ -302,21 +348,38 @@ impl OpenViews {
         };
         let Some(index) = self.views.iter().position(|v| {
             v.handle.as_deref() == Some(handle)
-                || v.subject == ViewSubject::Output { handle: handle.to_owned() }
+                || v.subject
+                    == ViewSubject::Output {
+                        handle: handle.to_owned(),
+                    }
         }) else {
             return false;
         };
         let mut view = self.views.remove(index);
         view.touched_seq = seq;
         if act.completed_successfully() && matches!(view.subject, ViewSubject::Output { .. }) {
-            let total = header.as_ref().and_then(|h| h.get("totalLines")?.as_u64()).and_then(|n| u32::try_from(n).ok());
-            let truncated = header.as_ref().and_then(|h| h.get("truncated")?.as_bool()).unwrap_or(true); // unwrap_or: a page that does not say it came back whole is not counted as read
-            let line = |key: &str| act.call.input.get(key)?.as_u64().and_then(|n| u32::try_from(n).ok());
+            let total = header
+                .as_ref()
+                .and_then(|h| h.get("totalLines")?.as_u64())
+                .and_then(|n| u32::try_from(n).ok());
+            let truncated = header
+                .as_ref()
+                .and_then(|h| h.get("truncated")?.as_bool())
+                .unwrap_or(true); // unwrap_or: a page that does not say it came back whole is not counted as read
+            let line = |key: &str| {
+                act.call
+                    .input
+                    .get(key)?
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+            };
             if total.is_some() {
                 view.total_lines = total;
             }
             if let (Some(start), false) = (line("startLine"), truncated) {
-                let end = line("endLine").unwrap_or(u32::MAX).min(total.unwrap_or(u32::MAX)); // unwrap_or: no endLine reads to the end of the output
+                let end = line("endLine")
+                    .unwrap_or(u32::MAX)
+                    .min(total.unwrap_or(u32::MAX)); // unwrap_or: no endLine reads to the end of the output
                 if end >= start {
                     merge_range(&mut view.seen, (start, end));
                 }
@@ -327,7 +390,13 @@ impl OpenViews {
     }
 
     /// The view for `(scope, subject)`, moved to the most-recent end, or a new one.
-    fn view_mut(&mut self, subject: ViewSubject, label: &str, seq: u64, scope: Option<&str>) -> &mut OpenView {
+    fn view_mut(
+        &mut self,
+        subject: ViewSubject,
+        label: &str,
+        seq: u64,
+        scope: Option<&str>,
+    ) -> &mut OpenView {
         let found = self
             .views
             .iter()
@@ -389,22 +458,38 @@ impl OpenViews {
     /// Each visible view's stable key, whole representation and resolvable cursor. Planning
     /// prose is detail, never part of the mandatory cursor floor (FOCUS-CONTRACT rules 1–3).
     pub fn lines(&self, scope: Option<&str>) -> Vec<ViewLine> {
-        let mut visible: Vec<&OpenView> = self.views.iter().filter(|v| visible_from(v, scope)).collect();
+        let mut visible: Vec<&OpenView> = self
+            .views
+            .iter()
+            .filter(|v| visible_from(v, scope))
+            .collect();
         visible.sort_by(|a, b| a.subject.cmp(&b.subject));
-        visible.into_iter().map(|view| {
-            let pointer = render_cursor(view);
-            let full = match &view.note {
-                Some(note) => format!("{pointer}; intent before this read: \"{note}\""),
-                None => pointer.clone(),
-            };
-            ViewLine { key: view_key(view), full, pointer, touched_seq: view.touched_seq }
-        }).collect()
+        visible
+            .into_iter()
+            .map(|view| {
+                let pointer = render_cursor(view);
+                let full = match &view.note {
+                    Some(note) => format!("{pointer}; intent before this read: \"{note}\""),
+                    None => pointer.clone(),
+                };
+                ViewLine {
+                    key: view_key(view),
+                    full,
+                    pointer,
+                    touched_seq: view.touched_seq,
+                }
+            })
+            .collect()
     }
 
     /// The keys of views her hands cannot see from `scope` (they stand in another checkout):
     /// her context view retires them, and offers them again when her hands return.
     pub fn out_of_scope(&self, scope: Option<&str>) -> Vec<String> {
-        self.views.iter().filter(|v| !visible_from(v, scope)).map(view_key).collect()
+        self.views
+            .iter()
+            .filter(|v| !visible_from(v, scope))
+            .map(view_key)
+            .collect()
     }
 
     #[cfg(test)]
@@ -478,14 +563,22 @@ fn render_cursor(view: &OpenView) -> String {
         line.push_str(&format!(", {total} lines"));
     }
     line.push_str(": ");
-    let ranges = |rs: &[(u32, u32)]| rs.iter().map(|(a, b)| format!("{a}-{b}")).collect::<Vec<_>>().join(", ");
+    let ranges = |rs: &[(u32, u32)]| {
+        rs.iter()
+            .map(|(a, b)| format!("{a}-{b}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     if view.seen.is_empty() {
         line.push_str("not yet read past what was first shown");
     } else {
         line.push_str("read ");
         line.push_str(&ranges(&view.seen));
         // An unknown length leaves what is unread unknown: nothing is claimed about it.
-        match view.total_lines.map(|total| unread_ranges(&view.seen, total)) {
+        match view
+            .total_lines
+            .map(|total| unread_ranges(&view.seen, total))
+        {
             Some(unread) if unread.is_empty() => line.push_str(" (all of it)"),
             Some(unread) => {
                 line.push_str("; not yet read ");

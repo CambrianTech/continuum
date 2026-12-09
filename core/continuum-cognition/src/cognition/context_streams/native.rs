@@ -13,8 +13,16 @@ use super::{ContextMessage, Role};
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum NativePart {
     Text(String),
-    ToolUse { id: String, name: String, input: ToolInput },
-    ToolResult { tool_use_id: String, content: String, is_error: Option<bool> },
+    ToolUse {
+        id: String,
+        name: String,
+        input: ToolInput,
+    },
+    ToolResult {
+        tool_use_id: String,
+        content: String,
+        is_error: Option<bool>,
+    },
 }
 
 impl NativePart {
@@ -22,11 +30,23 @@ impl NativePart {
     fn of(part: &ContentPart) -> Option<Self> {
         match part {
             ContentPart::Text { text } => Some(Self::Text(text.clone())),
-            ContentPart::ToolUse { id, name, input } => Some(Self::ToolUse { id: id.clone(), name: name.clone(), input: ToolInput(input.clone()) }),
-            ContentPart::ToolResult { tool_use_id, content, is_error } => {
-                Some(Self::ToolResult { tool_use_id: tool_use_id.clone(), content: content.clone(), is_error: *is_error })
+            ContentPart::ToolUse { id, name, input } => Some(Self::ToolUse {
+                id: id.clone(),
+                name: name.clone(),
+                input: ToolInput(input.clone()),
+            }),
+            ContentPart::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } => Some(Self::ToolResult {
+                tool_use_id: tool_use_id.clone(),
+                content: content.clone(),
+                is_error: *is_error,
+            }),
+            ContentPart::Image { .. } | ContentPart::Audio { .. } | ContentPart::Video { .. } => {
+                None
             }
-            ContentPart::Image { .. } | ContentPart::Audio { .. } | ContentPart::Video { .. } => None,
         }
     }
 
@@ -34,10 +54,20 @@ impl NativePart {
     fn to_part(&self) -> ContentPart {
         match self {
             Self::Text(text) => ContentPart::Text { text: text.clone() },
-            Self::ToolUse { id, name, input } => ContentPart::ToolUse { id: id.clone(), name: name.clone(), input: input.0.clone() },
-            Self::ToolResult { tool_use_id, content, is_error } => {
-                ContentPart::ToolResult { tool_use_id: tool_use_id.clone(), content: content.clone(), is_error: *is_error }
-            }
+            Self::ToolUse { id, name, input } => ContentPart::ToolUse {
+                id: id.clone(),
+                name: name.clone(),
+                input: input.0.clone(),
+            },
+            Self::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } => ContentPart::ToolResult {
+                tool_use_id: tool_use_id.clone(),
+                content: content.clone(),
+                is_error: *is_error,
+            },
         }
     }
 }
@@ -76,7 +106,11 @@ impl ContextMessage {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        Self { role, text, native: Some(parts) }
+        Self {
+            role,
+            text,
+            native: Some(parts),
+        }
     }
 
     /// Whether her view can hold `message` exactly as sent, without building the copy.
@@ -85,7 +119,18 @@ impl ContextMessage {
             return Err(NotKept::Role);
         }
         match &message.content {
-            MessageContent::Parts(parts) if parts.iter().any(|part| matches!(part, ContentPart::Image { .. } | ContentPart::Audio { .. } | ContentPart::Video { .. })) => Err(NotKept::Media),
+            MessageContent::Parts(parts)
+                if parts.iter().any(|part| {
+                    matches!(
+                        part,
+                        ContentPart::Image { .. }
+                            | ContentPart::Audio { .. }
+                            | ContentPart::Video { .. }
+                    )
+                }) =>
+            {
+                Err(NotKept::Media)
+            }
             _ => Ok(()),
         }
     }
@@ -94,11 +139,18 @@ impl ContextMessage {
     /// renders the same message back.
     pub fn from_chat(message: &ChatMessage) -> Result<Self, NotKept> {
         Self::holdable(message)?;
-        let role = if message.role == "assistant" { Role::Assistant } else { Role::User };
+        let role = if message.role == "assistant" {
+            Role::Assistant
+        } else {
+            Role::User
+        };
         match &message.content {
             MessageContent::Text(text) => Ok(Self::new(role, text.clone())),
             // `holdable` refused a message with media above.
-            MessageContent::Parts(parts) => Ok(Self::native(role, parts.iter().filter_map(NativePart::of).collect())),
+            MessageContent::Parts(parts) => Ok(Self::native(
+                role,
+                parts.iter().filter_map(NativePart::of).collect(),
+            )),
         }
     }
 
@@ -111,10 +163,16 @@ impl ContextMessage {
         }
         match (&self.native, &sent.content) {
             (None, MessageContent::Text(text)) => *text == self.text,
-            (None, MessageContent::Parts(parts)) => matches!(parts.first(), Some(ContentPart::Text { text }) if *text == self.text),
+            (None, MessageContent::Parts(parts)) => {
+                matches!(parts.first(), Some(ContentPart::Text { text }) if *text == self.text)
+            }
             (Some(_), MessageContent::Text(_)) => false,
             (Some(native), MessageContent::Parts(parts)) => {
-                native.len() <= parts.len() && native.iter().zip(parts).all(|(native, part)| NativePart::of(part).as_ref() == Some(native))
+                native.len() <= parts.len()
+                    && native
+                        .iter()
+                        .zip(parts)
+                        .all(|(native, part)| NativePart::of(part).as_ref() == Some(native))
             }
         }
     }

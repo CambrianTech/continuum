@@ -470,10 +470,7 @@ pub fn spawn_renderer_loop(
             e
         );
         release_slot(bevy_slot);
-        active_renderers()
-            .lock()
-            .unwrap()
-            .remove(&identity);
+        active_renderers().lock().unwrap().remove(&identity);
         return None;
     }
 

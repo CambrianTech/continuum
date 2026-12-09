@@ -124,13 +124,15 @@ pub trait CommandSpec {
     /// by the command in its own file, never inferred from its name or output. Defaults to
     /// `Undeclared`, which authorizes nothing: such a call is never a repeat and never taken as
     /// observing, and the replay validator counts it.
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Undeclared;
+    const EFFECT: continuum_base::tool_effect::ToolEffect =
+        continuum_base::tool_effect::ToolEffect::Undeclared;
     /// Where this verb sits in a mind's hands: in her prompt every act (`Core`), one
     /// `commands/help` away (`OnDemand`), or never among her hands (`Withheld`). Declared HERE, by
     /// the command in its own file, like its access level, never a name list the surface keeps
     /// (Joel, 2026-11-04: "values associated with the tool just like perms"). Defaults to `Core`;
     /// read only for a `NATIVE` command.
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::Core;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::Core;
     /// For a `Withheld` verb: why, and what to use instead, shown when she reaches for it.
     const WITHHELD: Option<continuum_base::tool_disclosure::WithheldGuidance> = None;
     /// The handler's ACTUAL wire convention — decides whether the generated
@@ -179,7 +181,9 @@ pub(super) fn flatten_singleton_all_of(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(map) => {
             let single = match map.get("allOf") {
-                Some(serde_json::Value::Array(all)) if all.len() == 1 && all[0].is_object() => Some(all[0].clone()),
+                Some(serde_json::Value::Array(all)) if all.len() == 1 && all[0].is_object() => {
+                    Some(all[0].clone())
+                }
                 _ => None,
             };
             if let Some(serde_json::Value::Object(inner)) = single {
@@ -298,8 +302,10 @@ impl CommandDescriptor {
             .ok_or(CodegenDefect::UnnamedParams { command: C::NAME })?;
         let result_dep = Dependency::from_ty::<C::Result>(&cfg)
             .ok_or(CodegenDefect::UnnamedResult { command: C::NAME })?;
-        let params_schema = C::params_schema()
-            .map_err(|error| CodegenDefect::ParamsSchema { command: C::NAME, error: error.to_string() })?;
+        let params_schema = C::params_schema().map_err(|error| CodegenDefect::ParamsSchema {
+            command: C::NAME,
+            error: error.to_string(),
+        })?;
         let params = TypeRef::from_dependency(&params_dep);
         let result = TypeRef::from_dependency(&result_dep);
 
@@ -350,7 +356,9 @@ impl ArgumentsContract {
     }
 }
 
-fn check_arguments<P: serde::de::DeserializeOwned>(arguments: &serde_json::Value) -> Result<(), ArgumentsRefusal> {
+fn check_arguments<P: serde::de::DeserializeOwned>(
+    arguments: &serde_json::Value,
+) -> Result<(), ArgumentsRefusal> {
     crate::runtime::CommandRequest::<P>::decode(arguments).map(drop)
 }
 
@@ -363,8 +371,13 @@ impl CommandDescriptor {
         arguments: &'a serde_json::Value,
     ) -> Result<std::borrow::Cow<'a, serde_json::Value>, ArgumentsRefusal> {
         let check = |v: &serde_json::Value| self.arguments.check(v);
-        crate::runtime::arguments::accepted_shape::decode_accepting(self.name, &self.params_schema, arguments, check)
-            .map(|((), accepted)| accepted)
+        crate::runtime::arguments::accepted_shape::decode_accepting(
+            self.name,
+            &self.params_schema,
+            arguments,
+            check,
+        )
+        .map(|((), accepted)| accepted)
     }
 }
 
@@ -604,7 +617,9 @@ pub fn command_registry() -> Vec<CommandDescriptor> {
 /// what a per-call reader (her executor's argument check, the outcome projection) looks up.
 pub fn command_descriptor(name: &str) -> Option<&'static CommandDescriptor> {
     let all = registry();
-    all.binary_search_by(|d| d.name.cmp(name)).ok().and_then(|at| all.get(at))
+    all.binary_search_by(|d| d.name.cmp(name))
+        .ok()
+        .and_then(|at| all.get(at))
 }
 
 /// Every declaration the command registry could not describe (an unnamed contract type, a
@@ -648,7 +663,10 @@ fn built() -> &'static BuiltRegistry {
             }
             duplicate
         });
-        BuiltRegistry { descriptors, defects }
+        BuiltRegistry {
+            descriptors,
+            defects,
+        }
     })
 }
 

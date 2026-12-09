@@ -51,30 +51,59 @@ impl ChatModule {
 
         let mut tie = room_filter(room_id);
         tie.insert("timestamp".to_string(), json!({ "$eq": anchor_timestamp }));
-        tie.insert("id".to_string(), operator(strictly, json!(anchor.to_string())));
+        tie.insert(
+            "id".to_string(),
+            operator(strictly, json!(anchor.to_string())),
+        );
         let mut rows = self
-            .query_rows(CHAT_MESSAGES_COLLECTION, Value::Object(tie), Some(json!([{ "field": "id", "direction": sort }])), Some(limit))
+            .query_rows(
+                CHAT_MESSAGES_COLLECTION,
+                Value::Object(tie),
+                Some(json!([{ "field": "id", "direction": sort }])),
+                Some(limit),
+            )
             .await?;
 
         if rows.len() < limit {
             let mut past = room_filter(room_id);
-            past.insert("timestamp".to_string(), operator(strictly, json!(anchor_timestamp)));
+            past.insert(
+                "timestamp".to_string(),
+                operator(strictly, json!(anchor_timestamp)),
+            );
             let order = json!([
                 { "field": "timestamp", "direction": sort },
                 { "field": "id", "direction": sort },
             ]);
-            rows.extend(self.query_rows(CHAT_MESSAGES_COLLECTION, Value::Object(past), Some(order), Some(limit - rows.len())).await?);
+            rows.extend(
+                self.query_rows(
+                    CHAT_MESSAGES_COLLECTION,
+                    Value::Object(past),
+                    Some(order),
+                    Some(limit - rows.len()),
+                )
+                .await?,
+            );
         }
         Ok(rows)
     }
 
     /// The newest `limit` rows (no cursor).
-    pub(super) async fn newest_page(&self, room_id: Option<Uuid>, limit: usize) -> Result<Vec<Value>, String> {
+    pub(super) async fn newest_page(
+        &self,
+        room_id: Option<Uuid>,
+        limit: usize,
+    ) -> Result<Vec<Value>, String> {
         let order = json!([
             { "field": "timestamp", "direction": "desc" },
             { "field": "id", "direction": "desc" },
         ]);
-        self.query_rows(CHAT_MESSAGES_COLLECTION, Value::Object(room_filter(room_id)), Some(order), Some(limit)).await
+        self.query_rows(
+            CHAT_MESSAGES_COLLECTION,
+            Value::Object(room_filter(room_id)),
+            Some(order),
+            Some(limit),
+        )
+        .await
     }
 }
 

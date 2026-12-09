@@ -27,7 +27,12 @@ impl<K> Block<K> {
     /// A block for `key` in `region`, resident on the region's tier.
     pub fn new(key: K, region: Region) -> Self {
         let placement = Placement::Resident(region.tier());
-        Self { key, region, placement, pins: AtomicU32::new(0) }
+        Self {
+            key,
+            region,
+            placement,
+            pins: AtomicU32::new(0),
+        }
     }
 
     pub fn key(&self) -> &K {

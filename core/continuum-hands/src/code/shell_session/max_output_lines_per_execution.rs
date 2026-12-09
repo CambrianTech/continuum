@@ -72,21 +72,32 @@ impl Drop for ShellCargoCustody {
         let state = match self.state.lock() {
             Ok(state) => state,
             Err(_) => {
-                self.admission.keep_unknown("shell process custody state is poisoned".into());
+                self.admission
+                    .keep_unknown("shell process custody state is poisoned".into());
                 self.admission.keep_held(&[self.kept.clone()]);
                 return;
             }
         };
         // Spawn and publishing its PID are synchronous, with no cancellation point.
-        if state.pid.is_none() { return; }
+        if state.pid.is_none() {
+            return;
+        }
         if !self.completed {
-            self.admission.keep_unknown("shell task cancelled before its process and output lifetime completed".into());
+            self.admission.keep_unknown(
+                "shell task cancelled before its process and output lifetime completed".into(),
+            );
             self.admission.keep_held(&[self.kept.clone()]);
             return;
         }
         let end = crate::system_resources::process_tree::TreeEnd {
-            reaped: if state.process_ended && state.process_end_error.is_none() { Ok(()) }
-                else { Err(state.process_end_error.clone().unwrap_or_else(|| "shell task ended without confirming its child".into())) },
+            reaped: if state.process_ended && state.process_end_error.is_none() {
+                Ok(())
+            } else {
+                Err(state
+                    .process_end_error
+                    .clone()
+                    .unwrap_or_else(|| "shell task ended without confirming its child".into()))
+            },
             survivors: state.unconfirmed_descendants.clone(),
             unwalked: None,
         };

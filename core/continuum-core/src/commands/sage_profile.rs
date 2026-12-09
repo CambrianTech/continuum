@@ -50,7 +50,10 @@ impl PartProfile {
 /// One resident's parts.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/sage/ResidentProfile.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/sage/ResidentProfile.ts"
+)]
 pub struct ResidentProfile {
     #[ts(type = "string")]
     pub persona: uuid::Uuid,
@@ -58,13 +61,19 @@ pub struct ResidentProfile {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/sage/SageProfileParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/sage/SageProfileParams.ts"
+)]
 pub struct SageProfileParams {}
 
 /// What `sage/profile` answers.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/sage/SageProfileResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/sage/SageProfileResult.ts"
+)]
 pub struct SageProfileResult {
     /// The node's parts, the longest-waiting first; empty before the node's owner is built.
     pub node: Vec<PartProfile>,
@@ -87,10 +96,17 @@ impl ActionCommand for SageProfile {
     type Output = SageProfileResult;
 
     async fn run(&self, _ctx: &Ctx, _p: Self::Params) -> Result<Self::Output, CommandError> {
-        let node = continuum_sage::component::node_profile().unwrap_or_default().into_iter().map(PartProfile::of).collect(); // JUSTIFIED: no node owner yet is no node parts, not an error
+        let node = continuum_sage::component::node_profile()
+            .unwrap_or_default()
+            .into_iter()
+            .map(PartProfile::of)
+            .collect(); // JUSTIFIED: no node owner yet is no node parts, not an error
         let residents = crate::persona::senses::profiles()
             .into_iter()
-            .map(|(persona, parts)| ResidentProfile { persona, parts: parts.into_iter().map(PartProfile::of).collect() })
+            .map(|(persona, parts)| ResidentProfile {
+                persona,
+                parts: parts.into_iter().map(PartProfile::of).collect(),
+            })
             .collect();
         Ok(SageProfileResult { node, residents })
     }

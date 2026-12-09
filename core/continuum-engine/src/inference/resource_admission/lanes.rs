@@ -9,7 +9,8 @@ use std::sync::Mutex;
 /// lane only asks.
 pub type DirectedPending = fn() -> bool;
 
-static DIRECTED_PENDING: parking_lot::RwLock<Option<DirectedPending>> = parking_lot::RwLock::new(None);
+static DIRECTED_PENDING: parking_lot::RwLock<Option<DirectedPending>> =
+    parking_lot::RwLock::new(None);
 
 /// Install the one directed-pending reader. A second install replaces the first.
 pub fn install_directed_pending(reader: DirectedPending) {
@@ -167,7 +168,11 @@ pub fn set_served_lane_count(lanes: usize) {
 /// Reconcile installed permits without waiting for running calls. The difference
 /// between installed and a smaller target is debt retried on the next serving tick.
 /// Caller holds the owner resize lock, the installed-permit accounting.
-pub(super) fn resize_semaphore_to(sem: &tokio::sync::Semaphore, installed: &AtomicUsize, target: usize) {
+pub(super) fn resize_semaphore_to(
+    sem: &tokio::sync::Semaphore,
+    installed: &AtomicUsize,
+    target: usize,
+) {
     let cur = installed.load(Ordering::Acquire);
     if target > cur {
         sem.add_permits(target - cur);
@@ -184,7 +189,6 @@ pub(super) fn resize_semaphore_to(sem: &tokio::sync::Semaphore, installed: &Atom
 pub fn boot_lane_count() -> usize {
     LANES.lane_count()
 }
-
 
 impl LaneAdmission {
     // A released semaphore permit may transfer directly to a queued waiter,
@@ -363,26 +367,28 @@ impl LaneAdmission {
         persona: Option<uuid::Uuid>,
         priority: LanePriority,
         expected_occupancy: Option<std::time::Duration>,
-    ) -> (super::LaneWait, impl std::future::Future<Output = ServingLanePermit> + Send) {
+    ) -> (
+        super::LaneWait,
+        impl std::future::Future<Output = ServingLanePermit> + Send,
+    ) {
         let (observer, progress) = self.observe(persona, priority);
         let aging = observer.clone();
         let acquire = async move {
-        let queued_at = std::time::Instant::now();
-        let directed = priority.is_directed();
-        // Non-directed reserves within the (lanes-1) budget FIRST, so the physical-lane
-        // acquire below can never let non-directed work starve a directed caller —
-        // EXCEPT that while nothing directed is pending a work call is LENT the reserved
-        // lane (`reserve_lendable`): a slot never idles for a mention. THE LOAN NEVER PARKS
-        // (Cormac's condition on #4250): it is a try-acquire on a physical lane that is
-        // free RIGHT NOW — a lent call that had to wait on the FIFO physical semaphore
-        // would put a later directed arrival behind its whole occupancy (2× the budget
-        // with one parked, 3× with two). No free lane = no loan; she takes the ordinary
-        // Work path and waits for the non-directed budget like before. The loan ends
-        // when the permit drops; a directed line pending at the next acquire re-arms.
-        let (nondirected, lent_lane) = match priority {
-            LanePriority::Directed => (None, None),
-            LanePriority::Work => {
-                match aging.try_budget(false) {
+            let queued_at = std::time::Instant::now();
+            let directed = priority.is_directed();
+            // Non-directed reserves within the (lanes-1) budget FIRST, so the physical-lane
+            // acquire below can never let non-directed work starve a directed caller —
+            // EXCEPT that while nothing directed is pending a work call is LENT the reserved
+            // lane (`reserve_lendable`): a slot never idles for a mention. THE LOAN NEVER PARKS
+            // (Cormac's condition on #4250): it is a try-acquire on a physical lane that is
+            // free RIGHT NOW — a lent call that had to wait on the FIFO physical semaphore
+            // would put a later directed arrival behind its whole occupancy (2× the budget
+            // with one parked, 3× with two). No free lane = no loan; she takes the ordinary
+            // Work path and waits for the non-directed budget like before. The loan ends
+            // when the permit drops; a directed line pending at the next acquire re-arms.
+            let (nondirected, lent_lane) = match priority {
+                LanePriority::Directed => (None, None),
+                LanePriority::Work => match aging.try_budget(false) {
                     Some(p) => (Some(p), None),
                     None => {
                         let reserve_exists = self.nondirected_budget() < self.lane_count();
@@ -405,68 +411,78 @@ impl LaneAdmission {
                                 );
                                 (None, Some(lane))
                             }
-                            None => (Some(self.acquire_ticketed_budget(&aging, false).await), None),
+                            None => (
+                                Some(self.acquire_ticketed_budget(&aging, false).await),
+                                None,
+                            ),
                         }
                     }
+                },
+                LanePriority::Ambient => (Some(self.acquire_aged_ambient(&aging).await), None),
+            };
+            // Wrapped at once (no await between): from here every drop of the budget permit, a
+            // cancelled physical wait included, wakes parked callers after the permit is back.
+            let nondirected = nondirected.map(|permit| {
+                super::serving_lane_permit::BudgetPermit::new(permit, &self.released)
+            });
+            progress.physical(nondirected.is_some());
+            let lane = match lent_lane {
+                Some(lane) => lane,
+                None => {
+                    self.acquire_resized(
+                        self.serving_lanes(),
+                        &self.serving_installed,
+                        LaneBudget::Physical,
+                    )
+                    .await
                 }
+            };
+            // A row only for a grant that waited; every grant is counted (`lane_tally`, card 6742aad1).
+            let waited_ms = queued_at.elapsed().as_millis() as u64;
+            self.tally.granted(waited_ms > 0);
+            if waited_ms > 0 {
+                continuum_base::probe!(
+                    class = "admission.lane.granted",
+                    persona = ?persona,
+                    waited_ms,
+                    directed,
+                    priority = ?priority,
+                    now_available = self.serving_lanes().available_permits() as u64,
+                    "serving-lane permit granted after a wait"
+                );
             }
-            LanePriority::Ambient => (Some(self.acquire_aged_ambient(&aging).await), None),
-        };
-        // Wrapped at once (no await between): from here every drop of the budget permit, a
-        // cancelled physical wait included, wakes parked callers after the permit is back.
-        let nondirected = nondirected.map(|permit| super::serving_lane_permit::BudgetPermit::new(permit, &self.released));
-        progress.physical(nondirected.is_some());
-        let lane = match lent_lane {
-            Some(lane) => lane,
-            None => {
-                self.acquire_resized(
-                    self.serving_lanes(),
-                    &self.serving_installed,
-                    LaneBudget::Physical,
-                )
-                .await
+            progress.granted();
+            ServingLanePermit {
+                gate: self,
+                expected_occupancy,
+                _lane: lane,
+                _nondirected: nondirected,
+                _inflight: InflightModelCall::enter(),
+                _progress: progress,
+                granted_at: std::time::Instant::now(),
+                persona,
+                priority,
             }
-        };
-        // A row only for a grant that waited; every grant is counted (`lane_tally`, card 6742aad1).
-        let waited_ms = queued_at.elapsed().as_millis() as u64;
-        self.tally.granted(waited_ms > 0);
-        if waited_ms > 0 {
-            continuum_base::probe!(
-                class = "admission.lane.granted",
-                persona = ?persona,
-                waited_ms,
-                directed,
-                priority = ?priority,
-                now_available = self.serving_lanes().available_permits() as u64,
-                "serving-lane permit granted after a wait"
-            );
-        }
-        progress.granted();
-        ServingLanePermit {
-            gate: self,
-            expected_occupancy,
-            _lane: lane,
-            _nondirected: nondirected,
-            _inflight: InflightModelCall::enter(),
-            _progress: progress,
-            granted_at: std::time::Instant::now(),
-            persona,
-            priority,
-        }
         };
         (observer, acquire)
     }
 
     /// Active work and aged residents compete by ticket; only the winner tries
     /// the semaphore, so cancellation cannot leave an unobserved permit owner.
-    async fn acquire_ticketed_budget(&self, observer: &super::LaneWait, aged: bool) -> tokio::sync::OwnedSemaphorePermit {
+    async fn acquire_ticketed_budget(
+        &self,
+        observer: &super::LaneWait,
+        aged: bool,
+    ) -> tokio::sync::OwnedSemaphorePermit {
         let _counted = WorkWaiting::enter(self);
         loop {
             // Registered BEFORE the check: a change between the check and the wait still wakes it.
             let notified = self.released.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if let Some(permit) = observer.try_budget(aged) { return permit; }
+            if let Some(permit) = observer.try_budget(aged) {
+                return permit;
+            }
             notified.await;
         }
     }
@@ -504,8 +520,14 @@ impl LaneAdmission {
 
     /// Let the initial cohort go first, then retain a ticket rather than waiting for
     /// an indefinitely replenished work queue to empty. Directed capacity is unchanged.
-    async fn acquire_aged_ambient(&self, observer: &super::LaneWait) -> tokio::sync::OwnedSemaphorePermit {
-        let cohort = self.work_waiting().saturating_add(self.nondirected_budget()).max(1) as u64;
+    async fn acquire_aged_ambient(
+        &self,
+        observer: &super::LaneWait,
+    ) -> tokio::sync::OwnedSemaphorePermit {
+        let cohort = self
+            .work_waiting()
+            .saturating_add(self.nondirected_budget())
+            .max(1) as u64;
         let origin = observer.ambient_origin(cohort);
         let opportunistic = self.acquire_nondirected_as_ambient();
         tokio::pin!(opportunistic);
@@ -582,10 +604,19 @@ pub async fn acquire_serving_lane(
     priority: LanePriority,
     expected_occupancy: Option<std::time::Duration>,
 ) -> ServingLanePermit {
-    LANES.acquire_serving_lane(persona, priority, expected_occupancy).await
+    LANES
+        .acquire_serving_lane(persona, priority, expected_occupancy)
+        .await
 }
 
 /// Observe the process gate without changing its queue policy.
-pub fn serving_lane_request(persona: Option<uuid::Uuid>, priority: LanePriority, expected: Option<std::time::Duration>) -> (super::LaneWait, impl std::future::Future<Output = ServingLanePermit> + Send) {
+pub fn serving_lane_request(
+    persona: Option<uuid::Uuid>,
+    priority: LanePriority,
+    expected: Option<std::time::Duration>,
+) -> (
+    super::LaneWait,
+    impl std::future::Future<Output = ServingLanePermit> + Send,
+) {
     LANES.serving_lane_request(persona, priority, expected)
 }

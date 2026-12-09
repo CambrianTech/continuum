@@ -2,7 +2,10 @@ use super::*;
 use crate::persona::roster_hold::RosterHold;
 
 fn home(name: &str) -> Home {
-    Home { id: PeerId::from_uuid(uuid::Uuid::new_v4()), agent_name: name.to_string() }
+    Home {
+        id: PeerId::from_uuid(uuid::Uuid::new_v4()),
+        agent_name: name.to_string(),
+    }
 }
 
 fn hold(names: &[&str]) -> RosterHold {
@@ -15,8 +18,12 @@ fn hold(names: &[&str]) -> RosterHold {
 }
 
 async fn ledger_at(path: &std::path::Path) -> DormancyLedger {
-    let adapter = crate::orm::SqliteAdapter::open(path).await.expect("adapter"); // test: a failure here is the assertion failing loudly
-    DormancyLedger::open(Arc::new(adapter)).await.expect("ledger") // test: a failure here is the assertion failing loudly
+    let adapter = crate::orm::SqliteAdapter::open(path)
+        .await
+        .expect("adapter"); // test: a failure here is the assertion failing loudly
+    DormancyLedger::open(Arc::new(adapter))
+        .await
+        .expect("ledger") // test: a failure here is the assertion failing loudly
 }
 
 fn names(rows: &[PersonaWakefulness]) -> Vec<&str> {
@@ -38,12 +45,25 @@ async fn the_migration_marks_unheld_homes_dormant_and_outlives_the_hold() {
     let online = vec!["Cyrus".to_string()];
     let dormant = ledger_at(&path)
         .await
-        .load(&homes, Migration { hold: Some(&h), online: &online, now_ms: 7 })
+        .load(
+            &homes,
+            Migration {
+                hold: Some(&h),
+                online: &online,
+                now_ms: 7,
+            },
+        )
         .await
         .expect("load"); // test: a failure here is the assertion failing loudly
-    assert_eq!(names(&dormant), vec!["Idris"], "only the home neither held nor online sleeps");
+    assert_eq!(
+        names(&dormant),
+        vec!["Idris"],
+        "only the home neither held nor online sleeps"
+    );
     match &dormant[0].state {
-        Wakefulness::Dormant { reason, since_ms, .. } => {
+        Wakefulness::Dormant {
+            reason, since_ms, ..
+        } => {
             assert_eq!(reason, MIGRATION_REASON);
             assert_eq!(*since_ms, 7);
         }
@@ -51,12 +71,32 @@ async fn the_migration_marks_unheld_homes_dormant_and_outlives_the_hold() {
     }
     let after_expiry = ledger_at(&path)
         .await
-        .load(&homes, Migration { hold: None, online: &[], now_ms: 9 })
+        .load(
+            &homes,
+            Migration {
+                hold: None,
+                online: &[],
+                now_ms: 9,
+            },
+        )
         .await
         .expect("reload"); // test: a failure here is the assertion failing loudly
-    assert_eq!(names(&after_expiry), vec!["Idris"], "the hold lapsed; she stays down");
+    assert_eq!(
+        names(&after_expiry),
+        vec!["Idris"],
+        "the hold lapsed; she stays down"
+    );
     // Without an exclusive hold the migration keeps everyone awake.
-    assert!(migrate_from_hold(&homes, Migration { hold: None, online: &[], now_ms: 1 }).iter().all(|r| !r.is_dormant()));
+    assert!(migrate_from_hold(
+        &homes,
+        Migration {
+            hold: None,
+            online: &[],
+            now_ms: 1
+        }
+    )
+    .iter()
+    .all(|r| !r.is_dormant()));
 }
 
 // what this catches: the population decision lost to deploy timing (Cormac on #5509): a
@@ -69,18 +109,35 @@ async fn a_boot_after_the_hold_lapsed_still_migrates_it() {
     let mut lapsed = hold(&["Aiko", "Aris", "Atlas", "Benchy"]);
     lapsed.until_ms = 5;
     std::fs::write(&hold_path, serde_json::to_vec(&lapsed).expect("ser")).expect("write"); // test: a failure here is the assertion failing loudly
-    assert!(crate::persona::roster_hold::active_at(&hold_path, 10).is_none(), "the hold has lapsed");
-    let recorded = crate::persona::roster_hold::last_recorded_at(&hold_path).expect("kept after the lapse"); // test: a failure here is the assertion failing loudly
-    let homes: Vec<Home> = ["Aiko", "Aris", "Atlas", "Benchy", "Idris", "Joaquin", "Cyrus", "Esme", "Freya", "Demetri"]
-        .iter()
-        .map(|n| home(n))
-        .collect();
+    assert!(
+        crate::persona::roster_hold::active_at(&hold_path, 10).is_none(),
+        "the hold has lapsed"
+    );
+    let recorded =
+        crate::persona::roster_hold::last_recorded_at(&hold_path).expect("kept after the lapse"); // test: a failure here is the assertion failing loudly
+    let homes: Vec<Home> = [
+        "Aiko", "Aris", "Atlas", "Benchy", "Idris", "Joaquin", "Cyrus", "Esme", "Freya", "Demetri",
+    ]
+    .iter()
+    .map(|n| home(n))
+    .collect();
     let dormant = ledger_at(&dir.path().join("wakefulness.sqlite"))
         .await
-        .load(&homes, Migration { hold: Some(&recorded), online: &[], now_ms: 10 })
+        .load(
+            &homes,
+            Migration {
+                hold: Some(&recorded),
+                online: &[],
+                now_ms: 10,
+            },
+        )
         .await
         .expect("load"); // test: a failure here is the assertion failing loudly
-    assert_eq!(names(&dormant), vec!["Cyrus", "Demetri", "Esme", "Freya", "Idris", "Joaquin"], "six dormant, the four held awake");
+    assert_eq!(
+        names(&dormant),
+        vec!["Cyrus", "Demetri", "Esme", "Freya", "Idris", "Joaquin"],
+        "six dormant, the four held awake"
+    );
 }
 
 // what this catches: a despawn-to-dormant that dissolves on the next restart (the
@@ -95,14 +152,49 @@ async fn a_dormant_mind_stays_dormant_across_a_restart() {
     let homes = vec![freya.clone(), home("Benchy")];
     {
         let ledger = ledger_at(&path).await;
-        assert!(ledger.load(&homes, Migration { hold: None, online: &[], now_ms: 1 }).await.expect("load").is_empty()); // test: a failure here is the assertion failing loudly
-        let dormant = Wakefulness::Dormant { since_ms: 2, reason: "population".into(), by: "owner".into() };
-        ledger.set(freya.id, &freya.agent_name, dormant.clone(), 2).await.expect("sleep"); // test: a failure here is the assertion failing loudly
-        ledger.set(gone.id, &gone.agent_name, dormant, 2).await.expect("sleep"); // test: a failure here is the assertion failing loudly
+        assert!(ledger
+            .load(
+                &homes,
+                Migration {
+                    hold: None,
+                    online: &[],
+                    now_ms: 1
+                }
+            )
+            .await
+            .expect("load")
+            .is_empty()); // test: a failure here is the assertion failing loudly
+        let dormant = Wakefulness::Dormant {
+            since_ms: 2,
+            reason: "population".into(),
+            by: "owner".into(),
+        };
+        ledger
+            .set(freya.id, &freya.agent_name, dormant.clone(), 2)
+            .await
+            .expect("sleep"); // test: a failure here is the assertion failing loudly
+        ledger
+            .set(gone.id, &gone.agent_name, dormant, 2)
+            .await
+            .expect("sleep"); // test: a failure here is the assertion failing loudly
     }
     let restarted = ledger_at(&path).await;
-    let held = restarted.load(&homes, Migration { hold: None, online: &[], now_ms: 3 }).await.expect("reload"); // test: a failure here is the assertion failing loudly
-    assert_eq!(names(&held), vec!["Freya"], "she is still dormant; a row without a home is not held");
+    let held = restarted
+        .load(
+            &homes,
+            Migration {
+                hold: None,
+                online: &[],
+                now_ms: 3,
+            },
+        )
+        .await
+        .expect("reload"); // test: a failure here is the assertion failing loudly
+    assert_eq!(
+        names(&held),
+        vec!["Freya"],
+        "she is still dormant; a row without a home is not held"
+    );
     assert_eq!(held[0].id, freya.id, "the row is hers, by her peer id");
 }
 
@@ -118,20 +210,73 @@ async fn wake_resumes_her_and_the_wake_is_durable() {
     let homes = vec![esme.clone()];
     let ledger = ledger_at(&path).await;
     ledger
-        .set(esme.id, "Esme", Wakefulness::Dormant { since_ms: 1, reason: "population".into(), by: "owner".into() }, 1)
+        .set(
+            esme.id,
+            "Esme",
+            Wakefulness::Dormant {
+                since_ms: 1,
+                reason: "population".into(),
+                by: "owner".into(),
+            },
+            1,
+        )
         .await
         .expect("sleep"); // test: a failure here is the assertion failing loudly
-    let dormant = ledger.load(&homes, Migration { hold: None, online: &[], now_ms: 2 }).await.expect("load"); // test: a failure here is the assertion failing loudly
+    let dormant = ledger
+        .load(
+            &homes,
+            Migration {
+                hold: None,
+                online: &[],
+                now_ms: 2,
+            },
+        )
+        .await
+        .expect("load"); // test: a failure here is the assertion failing loudly
     assert_eq!(names(&dormant), vec!["Esme"]);
-    ledger.set(esme.id, "Esme", Wakefulness::Awake { since_ms: 3, by: "owner".into() }, 3).await.expect("wake"); // test: a failure here is the assertion failing loudly
     ledger
-        .set(esme.id, "Esme", Wakefulness::Dormant { since_ms: 0, reason: "stale".into(), by: "late".into() }, 0)
+        .set(
+            esme.id,
+            "Esme",
+            Wakefulness::Awake {
+                since_ms: 3,
+                by: "owner".into(),
+            },
+            3,
+        )
+        .await
+        .expect("wake"); // test: a failure here is the assertion failing loudly
+    ledger
+        .set(
+            esme.id,
+            "Esme",
+            Wakefulness::Dormant {
+                since_ms: 0,
+                reason: "stale".into(),
+                by: "late".into(),
+            },
+            0,
+        )
         .await
         .expect("an older write is accepted and ignored"); // test: a failure here is the assertion failing loudly
     let restarted = ledger_at(&path).await;
-    let dormant = restarted.load(&homes, Migration { hold: None, online: &[], now_ms: 4 }).await.expect("reload"); // test: a failure here is the assertion failing loudly
+    let dormant = restarted
+        .load(
+            &homes,
+            Migration {
+                hold: None,
+                online: &[],
+                now_ms: 4,
+            },
+        )
+        .await
+        .expect("reload"); // test: a failure here is the assertion failing loudly
     assert!(dormant.is_empty(), "awake after the restart: {dormant:?}");
-    let roster = OperatorRoster { hold: None, resting: Vec::new(), dormant: DormantSet::Known(dormant) };
+    let roster = OperatorRoster {
+        hold: None,
+        resting: Vec::new(),
+        dormant: DormantSet::Known(dormant),
+    };
     let plan = vec![crate::persona::spawner_module::DesiredRole {
         role: crate::experience::role::RoleId::Helper,
         model_id: "m".into(),
@@ -139,8 +284,17 @@ async fn wake_resumes_her_and_the_wake_is_durable() {
         served_context_window: 4096,
     }];
     let mut provider = OneHome(Some(esme));
-    let drawn = crate::persona::spawner_module::draw_intents(&mut provider, &plan, &roster, 0).await.expect("draw"); // test: a failure here is the assertion failing loudly
-    assert_eq!(drawn.iter().map(|i| i.agent_name.as_str()).collect::<Vec<_>>(), vec!["Esme"], "the draw seats her again");
+    let drawn = crate::persona::spawner_module::draw_intents(&mut provider, &plan, &roster, 0)
+        .await
+        .expect("draw"); // test: a failure here is the assertion failing loudly
+    assert_eq!(
+        drawn
+            .iter()
+            .map(|i| i.agent_name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Esme"],
+        "the draw seats her again"
+    );
 }
 
 struct OneHome(Option<Home>);
@@ -152,12 +306,16 @@ impl crate::persona::identity_provider::PersonaIdentityProvider for OneHome {
     }
     async fn next_persona(
         &mut self,
-    ) -> Result<Option<crate::persona::identity_provider::PersonaIdentityIntent>, crate::persona::identity_provider::PersonaIdentityError>
-    {
-        Ok(self.0.take().map(|h| crate::persona::identity_provider::PersonaIdentityIntent {
-            persona_id: h.id.as_uuid(),
-            agent_name: h.agent_name,
-            source: crate::persona::identity_provider::PersonaIdentitySource::ResumedFromDisk,
-        }))
+    ) -> Result<
+        Option<crate::persona::identity_provider::PersonaIdentityIntent>,
+        crate::persona::identity_provider::PersonaIdentityError,
+    > {
+        Ok(self.0.take().map(
+            |h| crate::persona::identity_provider::PersonaIdentityIntent {
+                persona_id: h.id.as_uuid(),
+                agent_name: h.agent_name,
+                source: crate::persona::identity_provider::PersonaIdentitySource::ResumedFromDisk,
+            },
+        ))
     }
 }

@@ -21,7 +21,8 @@ pub struct NoGrabBagModules;
 
 /// The module names a path declares: each directory and the file stem.
 fn module_names(rel: &str) -> impl Iterator<Item = &str> {
-    rel.split('/').map(|seg| seg.strip_suffix(".rs").unwrap_or(seg)) // unwrap_or: a directory segment has no .rs suffix
+    rel.split('/')
+        .map(|seg| seg.strip_suffix(".rs").unwrap_or(seg)) // unwrap_or: a directory segment has no .rs suffix
 }
 
 impl SourceRule for NoGrabBagModules {
@@ -30,8 +31,9 @@ impl SourceRule for NoGrabBagModules {
     }
 
     fn check(&self, file: &SourceFile) -> Vec<Violation> {
-        let grab_bag = module_names(&file.rel)
-            .any(|m| GRAB_BAG_STEMS.contains(&m) || m.ends_with("_utils") || m.ends_with("_helpers"));
+        let grab_bag = module_names(&file.rel).any(|m| {
+            GRAB_BAG_STEMS.contains(&m) || m.ends_with("_utils") || m.ends_with("_helpers")
+        });
         if !grab_bag {
             return Vec::new();
         }
@@ -39,7 +41,8 @@ impl SourceRule for NoGrabBagModules {
             rule: self.name(),
             file: file.repo.clone(),
             line: 1,
-            source: "a grab-bag module name: move each item to the type or package it is about".to_string(),
+            source: "a grab-bag module name: move each item to the type or package it is about"
+                .to_string(),
         }]
     }
 }
@@ -58,7 +61,11 @@ mod tests {
         assert!(
             violations.is_empty(),
             "grab-bag modules:\n{}",
-            violations.iter().map(|v| format!("  {}", v.file)).collect::<Vec<_>>().join("\n")
+            violations
+                .iter()
+                .map(|v| format!("  {}", v.file))
+                .collect::<Vec<_>>()
+                .join("\n")
         );
     }
 
@@ -72,6 +79,10 @@ mod tests {
         assert_eq!(flagged("live/audio/tts/audio_utils.rs"), 1);
         assert_eq!(flagged("persona/common.rs"), 1);
         assert_eq!(flagged("live/audio/pcm.rs"), 0);
-        assert_eq!(flagged("cognition/utility_scoring.rs"), 0, "a word containing 'util' is not a grab-bag");
+        assert_eq!(
+            flagged("cognition/utility_scoring.rs"),
+            0,
+            "a word containing 'util' is not a grab-bag"
+        );
     }
 }

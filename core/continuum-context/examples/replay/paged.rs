@@ -40,16 +40,38 @@ pub struct Reads {
 }
 
 fn path_of(input: &Value) -> Option<String> {
-    input["file_path"].as_str().or(input["path"].as_str()).map(str::to_owned)
+    input["file_path"]
+        .as_str()
+        .or(input["path"].as_str())
+        .map(str::to_owned)
 }
 
 /// The read calls of `request`.
 pub fn reads(request: &Value) -> Reads {
-    let messages: Vec<&Value> = request["messages"].as_array().into_iter().flatten().collect();
+    let messages: Vec<&Value> = request["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
     let calls = |message: &Value| -> Vec<Value> {
-        message["content"].as_array().into_iter().flatten().filter(|part| part["type"] == "tool_use" && part["name"].as_str().is_some_and(|name| READ_TOOLS.contains(&name))).cloned().collect()
+        message["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|part| {
+                part["type"] == "tool_use"
+                    && part["name"]
+                        .as_str()
+                        .is_some_and(|name| READ_TOOLS.contains(&name))
+            })
+            .cloned()
+            .collect()
     };
-    let ranged = |call: &Value| ["start_line", "end_line", "offset", "limit"].iter().any(|key| !call["input"][key].is_null());
+    let ranged = |call: &Value| {
+        ["start_line", "end_line", "offset", "limit"]
+            .iter()
+            .any(|key| !call["input"][key].is_null())
+    };
     let mut reads = Reads::default();
     for message in messages.iter().filter(|m| m["role"] == "assistant") {
         for call in calls(message) {
@@ -60,10 +82,14 @@ pub fn reads(request: &Value) -> Reads {
     }
     if let Some(last) = messages.iter().rfind(|m| m["role"] == "assistant") {
         for call in calls(last) {
-            let Some(path) = path_of(&call["input"]) else { continue };
+            let Some(path) = path_of(&call["input"]) else {
+                continue;
+            };
             if ranged(&call) {
                 let start = call["input"]["start_line"].as_u64().unwrap_or(1); // unwrap_or: a range given only by its end starts at line 1
-                reads.ranged.push((path.clone(), start, call["input"]["end_line"].as_u64()));
+                reads
+                    .ranged
+                    .push((path.clone(), start, call["input"]["end_line"].as_u64()));
             }
             reads.paths.push(path);
         }
@@ -95,21 +121,34 @@ pub fn page(piece: &str, whole: &HashSet<String>, headroom: usize) -> Option<Pag
     let mut parts: Value = serde_json::from_str(piece).ok()?;
     let array = parts.as_array_mut()?;
     let indices: Vec<usize> = (0..array.len())
-        .filter(|&index| array[index]["type"] == "tool_result" && array[index]["tool_use_id"].as_str().is_some_and(|id| whole.contains(id)) && array[index]["content"].is_string())
+        .filter(|&index| {
+            array[index]["type"] == "tool_result"
+                && array[index]["tool_use_id"]
+                    .as_str()
+                    .is_some_and(|id| whole.contains(id))
+                && array[index]["content"].is_string()
+        })
         .collect();
     let share = headroom / indices.len().max(1);
     let mut reads = Vec::new();
     for index in indices {
-        let Some(content) = array[index]["content"].as_str().map(str::to_owned) else { continue };
-        let Some((first, body)) = content.split_once('\n') else { continue };
-        let Ok(mut header) = serde_json::from_str::<Value>(first) else { continue };
+        let Some(content) = array[index]["content"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some((first, body)) = content.split_once('\n') else {
+            continue;
+        };
+        let Ok(mut header) = serde_json::from_str::<Value>(first) else {
+            continue;
+        };
         if content.chars().count() <= share {
             continue;
         }
         let lines: Vec<String> = body.lines().map(str::to_owned).collect();
         let total = lines.len() as u64;
         let pager = |n: u64| format!("[lines 1-{n} of {total}; page with start_line/end_line]");
-        let mut room = share.saturating_sub(first.chars().count() + pager(total).chars().count() + 2);
+        let mut room =
+            share.saturating_sub(first.chars().count() + pager(total).chars().count() + 2);
         let mut page = 0u64;
         for line in &lines {
             let cost = line.chars().count() + 1;
@@ -125,13 +164,29 @@ pub fn page(piece: &str, whole: &HashSet<String>, headroom: usize) -> Option<Pag
         header["content"] = Value::String(format!("<{page} lines below>"));
         header["end_line"] = page.into();
         header["lines_returned"] = page.into();
-        let shown = format!("{header}\n{}\n{}", lines[..page as usize].join("\n"), pager(page));
+        let shown = format!(
+            "{header}\n{}\n{}",
+            lines[..page as usize].join("\n"),
+            pager(page)
+        );
         let path = header["file_path"].as_str().unwrap_or_default().to_owned(); // unwrap_or_default: a read header always names its file
-        let id = array[index]["tool_use_id"].as_str().unwrap_or_default().to_owned(); // unwrap_or_default: filtered on a string id above
+        let id = array[index]["tool_use_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(); // unwrap_or_default: filtered on a string id above
         array[index]["content"] = Value::String(shown);
-        reads.push(PagedRead { id, path, page, total, lines });
+        reads.push(PagedRead {
+            id,
+            path,
+            page,
+            total,
+            lines,
+        });
     }
-    (!reads.is_empty()).then(|| Paged { piece: parts.to_string(), reads })
+    (!reads.is_empty()).then(|| Paged {
+        piece: parts.to_string(),
+        reads,
+    })
 }
 
 /// One paged read's account: what she used of it, until a read of the same file supersedes it.
@@ -170,7 +225,15 @@ impl Pager {
                 quotes.entry(code).or_default().push(number);
             }
         }
-        self.accounts.push(Account { read: read.clone(), from, quotes, fetched: HashSet::new(), past: false, used: false, open: true });
+        self.accounts.push(Account {
+            read: read.clone(),
+            from,
+            quotes,
+            fetched: HashSet::new(),
+            past: false,
+            used: false,
+            open: true,
+        });
     }
 
     /// The act request `at` carries said `lines` and made `reads`: the pages it needed beyond
@@ -181,11 +244,21 @@ impl Pager {
         }
         self.last = lines.to_vec();
         let mut pages = Vec::new();
-        for account in self.accounts.iter_mut().filter(|account| account.open && at >= account.from) {
+        for account in self
+            .accounts
+            .iter_mut()
+            .filter(|account| account.open && at >= account.from)
+        {
             let page = account.read.page;
             for line in lines {
                 // A line that repeats in the file counts at its first place: a lower bound.
-                let Some(&number) = account.quotes.get(line).and_then(|numbers| numbers.iter().min()) else { continue };
+                let Some(&number) = account
+                    .quotes
+                    .get(line)
+                    .and_then(|numbers| numbers.iter().min())
+                else {
+                    continue;
+                };
                 account.used = true;
                 if number <= page {
                     continue;
@@ -193,9 +266,15 @@ impl Pager {
                 account.past = true;
                 let index = (number - 1) / page;
                 if account.fetched.insert(index) {
-                    let (first, last) = (index * page + 1, ((index + 1) * page).min(account.read.total));
+                    let (first, last) = (
+                        index * page + 1,
+                        ((index + 1) * page).min(account.read.total),
+                    );
                     let body = account.read.lines[(first - 1) as usize..last as usize].join("\n");
-                    pages.push(format!("[{} lines {first}-{last} of {}]\n{body}", account.read.path, account.read.total));
+                    pages.push(format!(
+                        "[{} lines {first}-{last} of {}]\n{body}",
+                        account.read.path, account.read.total
+                    ));
                 }
             }
             for (path, _, end) in &reads.ranged {
@@ -215,8 +294,14 @@ impl Pager {
     /// Reads answered with a first page; of those, how many held every line she later used, and
     /// how many a later act used at all (a quote or a ranged read: the rest show no use either way).
     pub fn totals(&self) -> (usize, usize, usize) {
-        let count = |keep: fn(&Account) -> bool| self.accounts.iter().filter(|account| keep(account)).count();
-        (self.accounts.len(), count(|account| !account.past), count(|account| account.used))
+        let count = |keep: fn(&Account) -> bool| {
+            self.accounts.iter().filter(|account| keep(account)).count()
+        };
+        (
+            self.accounts.len(),
+            count(|account| !account.past),
+            count(|account| account.used),
+        )
     }
 }
 
@@ -225,12 +310,19 @@ mod tests {
     use super::*;
 
     fn read(lines: usize) -> String {
-        let body: String = (1..=lines).map(|n| format!("{n:>6} |         let value_number_{n} = compute_the_thing_for(index, {n});\n")).collect();
+        let body: String = (1..=lines)
+            .map(|n| {
+                format!(
+                    "{n:>6} |         let value_number_{n} = compute_the_thing_for(index, {n});\n"
+                )
+            })
+            .collect();
         format!("{{\"content\":\"<{lines} lines below>\",\"end_line\":{lines},\"file_path\":\"a.rs\",\"lines_returned\":{lines},\"start_line\":1,\"total_lines\":{lines}}}\n{body}")
     }
 
     fn act(id: &str, content: &str) -> String {
-        serde_json::json!([{"type": "tool_result", "tool_use_id": id, "content": content}]).to_string()
+        serde_json::json!([{"type": "tool_result", "tool_use_id": id, "content": content}])
+            .to_string()
     }
 
     // what this catches: a page that clips mid-line or drops the line telling her there is more,
@@ -239,14 +331,29 @@ mod tests {
     fn an_unranged_read_past_its_share_answers_with_its_first_page_and_the_rest_named() {
         let whole: HashSet<String> = ["w".to_owned()].into();
         let piece = act("w", &read(200));
-        assert!(page(&piece, &whole, piece.len() * 2).is_none(), "a read that fits is whole");
-        assert!(page(&act("r", &read(200)), &whole, 1_000).is_none(), "a ranged read is never paged");
-        let Some(paged) = page(&piece, &whole, 2_000) else { panic!("an oversized unranged read pages") };
+        assert!(
+            page(&piece, &whole, piece.len() * 2).is_none(),
+            "a read that fits is whole"
+        );
+        assert!(
+            page(&act("r", &read(200)), &whole, 1_000).is_none(),
+            "a ranged read is never paged"
+        );
+        let Some(paged) = page(&piece, &whole, 2_000) else {
+            panic!("an oversized unranged read pages")
+        };
         let read = &paged.reads[0];
         assert!(read.page > 0 && read.page < 200 && read.total == 200);
-        assert!(paged.piece.contains(&format!("[lines 1-{} of 200; page with start_line/end_line]", read.page)));
-        assert!(paged.piece.contains(&format!("\\\"lines_returned\\\":{}", read.page)));
-        assert!(!paged.piece.contains(&format!("value_number_{} ", read.page + 1)));
+        assert!(paged.piece.contains(&format!(
+            "[lines 1-{} of 200; page with start_line/end_line]",
+            read.page
+        )));
+        assert!(paged
+            .piece
+            .contains(&format!("\\\"lines_returned\\\":{}", read.page)));
+        assert!(!paged
+            .piece
+            .contains(&format!("value_number_{} ", read.page + 1)));
     }
 
     // what this catches: a page charged before her act saw it, twice for one page, for a line the
@@ -255,24 +362,66 @@ mod tests {
     #[test]
     fn a_quote_past_the_page_charges_one_extra_page_once() {
         let whole: HashSet<String> = ["w".to_owned()].into();
-        let Some(paged) = page(&act("w", &read(200)), &whole, 2_000) else { panic!("paged") };
+        let Some(paged) = page(&act("w", &read(200)), &whole, 2_000) else {
+            panic!("paged")
+        };
         let first = &paged.reads[0];
-        let quote = |n: u64| vec![format!("let value_number_{n} = compute_the_thing_for(index, {n});")];
+        let quote = |n: u64| {
+            vec![format!(
+                "let value_number_{n} = compute_the_thing_for(index, {n});"
+            )]
+        };
         let mut pager = Pager::default();
         pager.register(3, first);
         pager.register(3, first);
-        assert!(pager.said(2, &quote(first.page + 1), &Reads::default()).is_empty(), "the act before saw no page");
-        assert!(pager.said(3, &quote(1), &Reads::default()).is_empty(), "the first page held it");
-        assert_eq!(pager.said(4, &quote(first.page + 1), &Reads::default()).len(), 1);
-        assert!(pager.said(5, &quote(first.page + 2), &Reads::default()).is_empty(), "the same page once");
-        let reread = Reads { paths: vec!["a.rs".to_owned()], ..Reads::default() };
+        assert!(
+            pager
+                .said(2, &quote(first.page + 1), &Reads::default())
+                .is_empty(),
+            "the act before saw no page"
+        );
+        assert!(
+            pager.said(3, &quote(1), &Reads::default()).is_empty(),
+            "the first page held it"
+        );
+        assert_eq!(
+            pager
+                .said(4, &quote(first.page + 1), &Reads::default())
+                .len(),
+            1
+        );
+        assert!(
+            pager
+                .said(5, &quote(first.page + 2), &Reads::default())
+                .is_empty(),
+            "the same page once"
+        );
+        let reread = Reads {
+            paths: vec!["a.rs".to_owned()],
+            ..Reads::default()
+        };
         pager.said(6, &quote(1), &reread);
-        assert!(pager.said(7, &quote(2 * first.page + 1), &Reads::default()).is_empty(), "a later read supersedes");
+        assert!(
+            pager
+                .said(7, &quote(2 * first.page + 1), &Reads::default())
+                .is_empty(),
+            "a later read supersedes"
+        );
         assert_eq!((pager.extra, pager.totals()), (1, (1, 0, 1)));
-        let Some(again) = page(&act("v", &read(200)), &["v".to_owned()].into(), 2_000) else { panic!("paged") };
+        let Some(again) = page(&act("v", &read(200)), &["v".to_owned()].into(), 2_000) else {
+            panic!("paged")
+        };
         pager.register(8, &again.reads[0]);
-        let ranged = Reads { paths: vec!["a.rs".to_owned()], ranged: vec![("a.rs".to_owned(), again.reads[0].page + 1, None)], ..Reads::default() };
+        let ranged = Reads {
+            paths: vec!["a.rs".to_owned()],
+            ranged: vec![("a.rs".to_owned(), again.reads[0].page + 1, None)],
+            ..Reads::default()
+        };
         assert!(pager.said(8, &quote(3), &ranged).is_empty());
-        assert_eq!((pager.extra, pager.totals()), (1, (2, 0, 2)), "a ranged read past the page: not held, not charged");
+        assert_eq!(
+            (pager.extra, pager.totals()),
+            (1, (2, 0, 2)),
+            "a ranged read past the page: not held, not charged"
+        );
     }
 }

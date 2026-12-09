@@ -78,11 +78,22 @@ async fn execute_generate_mode(
             adapters
                 .iter()
                 .map(|adapter| {
-                    let raw = serde_json::to_string(adapter)
-                        .map_err(|e| format!("[{}] active adapter does not encode: {e}", pipeline_ctx.handle_id))?;
+                    let raw = serde_json::to_string(adapter).map_err(|e| {
+                        format!(
+                            "[{}] active adapter does not encode: {e}",
+                            pipeline_ctx.handle_id
+                        )
+                    })?;
                     let interpolated = interpolation::interpolate(&raw, ctx);
-                    serde_json::from_str::<continuum_engine::ai::ActiveAdapterRequest>(&interpolated) // decode boundary: the step's adapter config, typed
-                        .map_err(|e| format!("[{}] active adapter does not decode after interpolation: {e}", pipeline_ctx.handle_id))
+                    serde_json::from_str::<continuum_engine::ai::ActiveAdapterRequest>(
+                        &interpolated,
+                    ) // decode boundary: the step's adapter config, typed
+                    .map_err(|e| {
+                        format!(
+                            "[{}] active adapter does not decode after interpolation: {e}",
+                            pipeline_ctx.handle_id
+                        )
+                    })
                 })
                 .collect::<Result<Vec<_>, String>>()
         })
@@ -101,7 +112,8 @@ async fn execute_generate_mode(
         active_adapters,
         ..Default::default()
     };
-    let ai_params = serde_json::to_value(&request).map_err(|e| format!("[{}] request does not encode: {e}", pipeline_ctx.handle_id))?;
+    let ai_params = serde_json::to_value(&request)
+        .map_err(|e| format!("[{}] request does not encode: {e}", pipeline_ctx.handle_id))?;
 
     let (module, cmd) = pipeline_ctx
         .registry
@@ -123,7 +135,10 @@ async fn execute_generate_mode(
         Ok(CommandResult::Json(json)) => {
             let success = json.get("success").and_then(Value::as_bool) == Some(true);
             let text = json.get("text").and_then(Value::as_str).map(str::to_string);
-            let error = json.get("error").and_then(Value::as_str).map(str::to_string);
+            let error = json
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             Ok(StepResult {
                 step_index: index,
                 step_type: "llm".to_string(),
@@ -151,12 +166,16 @@ async fn execute_generate_mode(
                 h.owner, h.type_tag
             ),
         )),
-        Ok(CommandResult::Stream(_)) => {
-            Err(step_err(pipeline_ctx.handle_id, "LLM step", CommandResult::stream_protocol_error()))
-        }
-        Ok(CommandResult::Lambda(_)) => {
-            Err(step_err(pipeline_ctx.handle_id, "LLM step", CommandResult::lambda_protocol_error()))
-        }
+        Ok(CommandResult::Stream(_)) => Err(step_err(
+            pipeline_ctx.handle_id,
+            "LLM step",
+            CommandResult::stream_protocol_error(),
+        )),
+        Ok(CommandResult::Lambda(_)) => Err(step_err(
+            pipeline_ctx.handle_id,
+            "LLM step",
+            CommandResult::lambda_protocol_error(),
+        )),
         Err(e) => Err(step_err(pipeline_ctx.handle_id, "LLM step", e)),
     }
 }

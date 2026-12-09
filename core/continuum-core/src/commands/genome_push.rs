@@ -3,8 +3,8 @@
 //! it publishes through; the rest of genome sharing (consent, list, pull, bootstrap) is the genome
 //! domain's (card 2a69e6ba), and push reads its consent from there.
 
-use continuum_base::time::EpochMs;
 use async_trait::async_trait;
+use continuum_base::time::EpochMs;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -15,7 +15,10 @@ use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
 // ─── genome/push ────────────────────────────────────────────────────────────
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/genome/GenomePushParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/genome/GenomePushParams.ts"
+)]
 pub struct GenomePushParams {
     /// The gene to publish, by its registered name (`genome/list` shows them).
     pub gene: String,
@@ -34,7 +37,10 @@ pub struct GenomePushParams {
 
 /// Where one target now serves the gene, verified by read-back.
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/genome/GenomePushReceipt.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/genome/GenomePushReceipt.ts"
+)]
 pub struct GenomePushReceipt {
     /// The publisher (`huggingface`, `github`).
     pub transport: String,
@@ -45,7 +51,10 @@ pub struct GenomePushReceipt {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/genome/GenomePushResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/genome/GenomePushResult.ts"
+)]
 pub struct GenomePushResult {
     /// One receipt per target that published, each verified by read-back.
     pub receipts: Vec<GenomePushReceipt>,
@@ -88,15 +97,12 @@ impl ActionCommand for GenomePush {
             return Err(consent_refusal("genome/push"));
         }
         let manifest = crate::genome::adapter_manifest::load().map_err(CommandError::Invalid)?;
-        let adapter = manifest
-            .iter()
-            .find(|a| a.alias == p.gene)
-            .ok_or_else(|| {
-                CommandError::Invalid(format!(
-                    "no gene named '{}' is registered — `genome/list` shows what exists",
-                    p.gene
-                ))
-            })?;
+        let adapter = manifest.iter().find(|a| a.alias == p.gene).ok_or_else(|| {
+            CommandError::Invalid(format!(
+                "no gene named '{}' is registered — `genome/list` shows what exists",
+                p.gene
+            ))
+        })?;
         let now = EpochMs::now().millis();
         let fitness = crate::genome::fitness_ledger::GeneFitnessIndex::default_dir()
             .map(|d| crate::genome::fitness_ledger::GeneFitnessIndex::load(&d, now))
@@ -134,8 +140,12 @@ impl ActionCommand for GenomePush {
                 .and_then(|seed| {
                     let key = crate::contracts::signing::ContractSigningKey::from_bytes(&seed);
                     let canonical = std::fs::read(&adapter.path).ok()?; // sign the gene bytes themselves
-                    crate::forge::provenance::GenomeProvenance::sign(&key, &canonical, parents.clone())
-                        .ok()
+                    crate::forge::provenance::GenomeProvenance::sign(
+                        &key,
+                        &canonical,
+                        parents.clone(),
+                    )
+                    .ok()
                 })
                 .and_then(|pv| serde_json::to_string_pretty(&pv).ok()); // disk boundary: staged as provenance.json beside the gene for HF upload
             (prov, parents)
@@ -157,13 +167,16 @@ impl ActionCommand for GenomePush {
             parent_alloy_hashes,
         };
         // build() enforces the lift gate (> 0): measured harm never publishes.
-        let req = crate::forge::publish_request::PublishRequest::build(&inputs, |path| {
-            path.exists()
-        })
-        .map_err(|e| CommandError::Invalid(format!("genome/push: {e}")))?;
+        let req =
+            crate::forge::publish_request::PublishRequest::build(&inputs, |path| path.exists())
+                .map_err(|e| CommandError::Invalid(format!("genome/push: {e}")))?;
         // One staged bundle to every target through the one dispatcher; each is proven by
         // read-back, and each succeeds or fails on its own (Codex, the dual-host acceptance).
-        let targets = if p.targets.is_empty() { vec!["huggingface".to_string()] } else { p.targets.clone() };
+        let targets = if p.targets.is_empty() {
+            vec!["huggingface".to_string()]
+        } else {
+            p.targets.clone()
+        };
         let (bundle, outcomes) = crate::forge::publisher::publish_everywhere(&req, &targets)
             .await
             .map_err(|e| CommandError::Invalid(format!("genome/push: {e}")))?;
@@ -171,7 +184,11 @@ impl ActionCommand for GenomePush {
         let mut failures = Vec::new();
         for (target, outcome) in outcomes {
             match outcome {
-                Ok(r) => receipts.push(GenomePushReceipt { transport: r.transport, location: r.location, digest: r.digest }),
+                Ok(r) => receipts.push(GenomePushReceipt {
+                    transport: r.transport,
+                    location: r.location,
+                    digest: r.digest,
+                }),
                 Err(e) => failures.push(format!("{target}: {e}")),
             }
         }
@@ -187,7 +204,10 @@ impl ActionCommand for GenomePush {
             "gene bundle published to the commons, each target proven by read-back"
         );
         if receipts.is_empty() {
-            return Err(CommandError::Invalid(format!("genome/push: no target published: {}", failures.join("; "))));
+            return Err(CommandError::Invalid(format!(
+                "genome/push: no target published: {}",
+                failures.join("; ")
+            )));
         }
         Ok(GenomePushResult {
             receipts,

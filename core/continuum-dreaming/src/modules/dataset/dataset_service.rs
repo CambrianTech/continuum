@@ -58,7 +58,10 @@ impl DatasetService {
         for result in reader.records() {
             let record = result.map_err(|e| format!("CSV parse error: {e}"))?;
             // a short row lacks the column: no pair, like an empty field
-            let (Some(user_text), Some(assistant_text)) = (record.get(user_idx).map(str::trim), record.get(assistant_idx).map(str::trim)) else {
+            let (Some(user_text), Some(assistant_text)) = (
+                record.get(user_idx).map(str::trim),
+                record.get(assistant_idx).map(str::trim),
+            ) else {
                 continue;
             };
             if user_text.is_empty() || assistant_text.is_empty() {
@@ -99,8 +102,10 @@ impl DatasetService {
         // a reader that resolved its own path would miss the turns once the homes differ.
         let turns_dir = match p.turns_dir.as_deref() {
             Some(dir) => PathBuf::from(dir),
-            None => crate::cognition::capture::fixture_dir(crate::persona::recorder::RESPOND_FIXTURE_DIR)
-                .ok_or("no home directory: cannot find the recorder's turns; pass turnsDir")?,
+            None => crate::cognition::capture::fixture_dir(
+                crate::persona::recorder::RESPOND_FIXTURE_DIR,
+            )
+            .ok_or("no home directory: cannot find the recorder's turns; pass turnsDir")?,
         };
         if !turns_dir.is_dir() {
             return Err(format!(
@@ -181,12 +186,20 @@ impl DatasetService {
         let persona = p
             .persona_id
             .as_ref()
-            .map(|r| uuid::Uuid::parse_str(r.as_str()).map_err(|_| format!("personaId {:?} is not a persona id", r.as_str())))
+            .map(|r| {
+                uuid::Uuid::parse_str(r.as_str())
+                    .map_err(|_| format!("personaId {:?} is not a persona id", r.as_str()))
+            })
             .transpose()?;
-        let owners = class.owners().map_err(|e| format!("prompt captures {}: {e}", class.dir().display()))?;
+        let owners = class
+            .owners()
+            .map_err(|e| format!("prompt captures {}: {e}", class.dir().display()))?;
 
         let mut examples: Vec<Value> = Vec::new();
-        for owner in owners.into_iter().filter(|owner| persona.is_none_or(|wanted| wanted == *owner)) {
+        for owner in owners
+            .into_iter()
+            .filter(|owner| persona.is_none_or(|wanted| wanted == *owner))
+        {
             let calls = crate::cognition::prompt_capture::Playback::of(class, owner)
                 .completed(std::num::NonZeroUsize::MAX)
                 .map_err(|error| format!("captures of {owner}: {error}"))?;
@@ -200,11 +213,17 @@ impl DatasetService {
                 // cause; a nil room marks the forks recorded before every turn had a real room
                 // (#425). An explicit `room_id` filter already expresses the caller's intent, so
                 // the guard applies only to unfiltered runs.
-                if !p.include_forks && p.room_id.is_none() && (call.head.cause == "synthetic" || call.head.room_id.is_nil()) {
+                if !p.include_forks
+                    && p.room_id.is_none()
+                    && (call.head.cause == "synthetic" || call.head.room_id.is_nil())
+                {
                     continue;
                 }
-                let Some(response) = call.response.as_ref() else { continue };
-                if let Some(example) = capture_to_example(&call.request, response, p.include_system) {
+                let Some(response) = call.response.as_ref() else {
+                    continue;
+                };
+                if let Some(example) = capture_to_example(&call.request, response, p.include_system)
+                {
                     if let Some(axis) = p.skill_axis.as_deref() {
                         if example.get("skillAxis").and_then(|a| a.as_str()) != Some(axis) {
                             continue;
@@ -327,9 +346,11 @@ impl DatasetService {
                 let record = result.map_err(|e| format!("CSV parse error: {e}"))?;
 
                 // a short row lacks a column: no example, like an empty field
-                let (Some(snippet_id), Some(human_code), Some(skeleton)) =
-                    (record.get(snippet_id_idx).map(str::trim), record.get(human_code_idx).map(str::trim), record.get(skeleton_idx).map(str::trim))
-                else {
+                let (Some(snippet_id), Some(human_code), Some(skeleton)) = (
+                    record.get(snippet_id_idx).map(str::trim),
+                    record.get(human_code_idx).map(str::trim),
+                    record.get(skeleton_idx).map(str::trim),
+                ) else {
                     continue;
                 };
 

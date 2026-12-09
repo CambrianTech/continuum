@@ -60,7 +60,8 @@ pub const TICK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(25
 /// the act's own bound is expectation-derived, and a current bound already above this
 /// is left as it is.
 // derived-or-floor: a ceiling, the act bound's own 3x ceiling; it only ENDS a wait.
-pub const ACT_CEILING: std::time::Duration = std::time::Duration::from_secs(TICK_DEADLINE.as_secs() * 3);
+pub const ACT_CEILING: std::time::Duration =
+    std::time::Duration::from_secs(TICK_DEADLINE.as_secs() * 3);
 
 /// Which candidate a waiting seam ended up bound by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,13 +181,29 @@ mod tests {
     #[test]
     fn the_floor_governs_without_or_below_a_turn_bound_and_the_turn_bound_above_it() {
         assert_eq!(effective_bound(FLOOR, None), FLOOR);
-        assert_eq!(effective_bound(FLOOR, Some(Duration::from_secs(120))), FLOOR);
-        assert_eq!(effective_bound(FLOOR, Some(FLOOR)), FLOOR, "equal is the floor, named as such");
+        assert_eq!(
+            effective_bound(FLOOR, Some(Duration::from_secs(120))),
+            FLOOR
+        );
+        assert_eq!(
+            effective_bound(FLOOR, Some(FLOOR)),
+            FLOOR,
+            "equal is the floor, named as such"
+        );
         let long = Duration::from_secs(2_400);
         assert_eq!(effective_bound(FLOOR, Some(long)), long);
-        assert_eq!(effective_bound_with_source(FLOOR, None).1, BoundSource::Floor);
-        assert_eq!(effective_bound_with_source(FLOOR, Some(FLOOR)).1, BoundSource::Floor);
-        assert_eq!(effective_bound_with_source(FLOOR, Some(long)).1, BoundSource::TurnBound);
+        assert_eq!(
+            effective_bound_with_source(FLOOR, None).1,
+            BoundSource::Floor
+        );
+        assert_eq!(
+            effective_bound_with_source(FLOOR, Some(FLOOR)).1,
+            BoundSource::Floor
+        );
+        assert_eq!(
+            effective_bound_with_source(FLOOR, Some(long)).1,
+            BoundSource::TurnBound
+        );
     }
 
     // what this catches (card ebce2ba0): an ACT covers a lane wait AND the generation
@@ -212,12 +229,21 @@ mod tests {
         // deadline that was reaping her, so the act now covers the turn it asked for.
         let (bound, source) = act_bound_with_source(ACT_FLOOR, Some(Duration::from_secs(424)));
         assert_eq!(source, BoundSource::TurnBound);
-        assert!(bound > ACT_FLOOR, "a turn the deadline cannot hold RAISES the deadline");
-        assert_eq!(bound, Duration::from_secs(424) * TURN_BOUND_HEADROOM * ACT_BOUND_TURNS);
+        assert!(
+            bound > ACT_FLOOR,
+            "a turn the deadline cannot hold RAISES the deadline"
+        );
+        assert_eq!(
+            bound,
+            Duration::from_secs(424) * TURN_BOUND_HEADROOM * ACT_BOUND_TURNS
+        );
         // And the act always outlasts the lane wait its own turn bound sets, so the gate
         // can never eat the whole act: 2x the turn bound vs 1x at the gate.
         let gate = from_expectation(Some(Duration::from_secs(424))).expect("a bound");
-        assert!(bound >= gate.saturating_mul(2), "act >= lane wait + generation");
+        assert!(
+            bound >= gate.saturating_mul(2),
+            "act >= lane wait + generation"
+        );
     }
 
     // what this catches: the bound is the expectation WITH headroom (an expectation is a
@@ -231,7 +257,13 @@ mod tests {
         let bound = from_expectation(Some(expected)).expect("an expectation yields a bound");
         assert_eq!(bound, expected * TURN_BOUND_HEADROOM);
         assert_eq!(expectation_behind(bound), expected);
-        assert!(bound > FLOOR, "the IntelMac's 30k prompt outgrows the 300 s floor");
-        assert!(bound > Duration::from_secs(600), "…and the 600 s remote floor");
+        assert!(
+            bound > FLOOR,
+            "the IntelMac's 30k prompt outgrows the 300 s floor"
+        );
+        assert!(
+            bound > Duration::from_secs(600),
+            "…and the 600 s remote floor"
+        );
     }
 }

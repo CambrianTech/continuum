@@ -642,10 +642,7 @@ async fn degraded_reconcile_clears_gate_and_publishes_empty() {
     let snap = daemon.subscribe_serving().borrow().clone();
     assert!(!snap.ready, "degraded → not ready");
     assert_eq!(snap.active_model, None);
-    assert!(
-        !daemon.lifecycle.is_held(),
-        "gate cleared for retry"
-    );
+    assert!(!daemon.lifecycle.is_held(), "gate cleared for retry");
 
     // Gate cleared → a retry actually spawns again.
     daemon
@@ -707,6 +704,12 @@ fn an_admitted_lifecycle_transition_condemns_the_engine() {
     let serving = super::test_serving();
     let (verified, _) = tokio::sync::watch::channel(None);
     ServingDaemonModule::publish_lifecycle_admission(&serving, &verified, None, Some("coder-14b"));
-    assert!(condemned.has_changed().unwrap(), "an admitted transition condemns the engine"); // unwrap: the sender is a process-lifetime static
-    assert!(!serving.borrow().ready, "and publishes it not-ready, as before");
+    assert!(
+        condemned.has_changed().unwrap(),
+        "an admitted transition condemns the engine"
+    ); // unwrap: the sender is a process-lifetime static
+    assert!(
+        !serving.borrow().ready,
+        "and publishes it not-ready, as before"
+    );
 }

@@ -9,9 +9,11 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/persona/PersonaVitalsParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/persona/PersonaVitalsParams.ts"
+)]
 pub struct PersonaVitalsParams {
     /// The persona's peer id.
     #[serde(rename = "personaId")]
@@ -20,7 +22,10 @@ pub struct PersonaVitalsParams {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/persona/PersonaVitalsResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/persona/PersonaVitalsResult.ts"
+)]
 pub struct PersonaVitalsResult {
     #[serde(rename = "personaId")]
     #[ts(type = "string")]
@@ -64,7 +69,12 @@ mod tests {
     async fn answers_empty_for_an_unsampled_citizen() {
         let cmd = PersonaVitals;
         let out = cmd
-            .run(&Ctx::default(), PersonaVitalsParams { persona_id: Uuid::from_u128(0x5151) })
+            .run(
+                &Ctx::default(),
+                PersonaVitalsParams {
+                    persona_id: Uuid::from_u128(0x5151),
+                },
+            )
             .await
             .unwrap();
         assert!(out.vitals.is_empty() && out.sampled_ago_ms.is_none());

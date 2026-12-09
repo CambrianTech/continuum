@@ -200,7 +200,9 @@ pub(super) async fn launch_restored_once(
         return Ok(());
     }
     if PreparedCoreService::query().await?.state == "Running" {
-        return Err("restoration acceptance pending: original task is starting; no second launch".into());
+        return Err(
+            "restoration acceptance pending: original task is starting; no second launch".into(),
+        );
     }
     service.launch_windows_once(outgoing).await?;
     Ok(())

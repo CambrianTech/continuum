@@ -425,4 +425,3 @@ pub(super) struct GpuGuards {
 /// Bevy resource wrapping the shared atomic stats for cross-thread reporting.
 #[derive(Resource)]
 pub(super) struct SharedMemoryStats(pub Arc<BevyMemoryStats>);
-

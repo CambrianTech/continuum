@@ -9,7 +9,10 @@ use crate::orm::sqlite::CollectionPlan;
 /// Params for `data/schema-plan`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ts_rs::TS, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/data/DataSchemaPlanParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/data/DataSchemaPlanParams.ts"
+)]
 pub struct DataSchemaPlanParams {
     /// Storage handle. Defaults to "main" (the shared DB).
     // `dbPath` on the wire, NOT `handle`: the envelope owns that name (card ea28d2f6).
@@ -21,7 +24,10 @@ pub struct DataSchemaPlanParams {
 /// What `data/schema-plan` answers: one plan per collection the store was opened for.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/data/DataSchemaPlanResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/data/DataSchemaPlanResult.ts"
+)]
 pub struct DataSchemaPlanResult {
     pub collections: Vec<CollectionPlan>,
 }

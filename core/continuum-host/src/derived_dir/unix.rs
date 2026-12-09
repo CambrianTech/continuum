@@ -7,10 +7,11 @@ use std::path::Path;
 const TIME_MACHINE_EXCLUSION: (&str, &[u8]) = (
     "com.apple.metadata:com_apple_backup_excludeItem",
     &[
-        0x62, 0x70, 0x6C, 0x69, 0x73, 0x74, 0x30, 0x30, 0x5F, 0x10, 0x11, 0x63, 0x6F, 0x6D, 0x2E, 0x61, 0x70, 0x70, 0x6C,
-        0x65, 0x2E, 0x62, 0x61, 0x63, 0x6B, 0x75, 0x70, 0x64, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x1C,
+        0x62, 0x70, 0x6C, 0x69, 0x73, 0x74, 0x30, 0x30, 0x5F, 0x10, 0x11, 0x63, 0x6F, 0x6D, 0x2E,
+        0x61, 0x70, 0x70, 0x6C, 0x65, 0x2E, 0x62, 0x61, 0x63, 0x6B, 0x75, 0x70, 0x64, 0x08, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x1C,
     ],
 );
 
@@ -21,16 +22,31 @@ const CLOUD_SYNC_EXCLUSION: (&str, &[u8]) = ("com.apple.fileprovider.ignore#P", 
 
 #[cfg(target_os = "macos")]
 fn set_attribute(path: &std::ffi::CStr, (name, value): (&str, &[u8])) -> std::io::Result<()> {
-    let name = std::ffi::CString::new(name).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let name = std::ffi::CString::new(name)
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
     // SAFETY: both strings are NUL-terminated and live across the call; value is a valid slice of its length.
-    let set = unsafe { libc::setxattr(path.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) };
-    if set == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    let set = unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            name.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            0,
+        )
+    };
+    if set == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 #[cfg(target_os = "macos")]
 fn c_path(dir: &Path) -> std::io::Result<std::ffi::CString> {
     use std::os::unix::ffi::OsStrExt;
-    std::ffi::CString::new(dir.as_os_str().as_bytes()).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+    std::ffi::CString::new(dir.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
 }
 
 #[cfg(target_os = "macos")]
@@ -43,7 +59,9 @@ pub(super) fn exclude(dir: &Path) -> std::io::Result<()> {
 #[cfg(target_os = "macos")]
 pub(super) fn is_excluded(dir: &Path) -> bool {
     let (name, _) = TIME_MACHINE_EXCLUSION;
-    let (Ok(path), Ok(name)) = (c_path(dir), std::ffi::CString::new(name)) else { return false };
+    let (Ok(path), Ok(name)) = (c_path(dir), std::ffi::CString::new(name)) else {
+        return false;
+    };
     // SAFETY: a size query (null buffer, length 0) on NUL-terminated strings that live across the call.
     unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0, 0, 0) > 0 }
 }

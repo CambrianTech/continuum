@@ -26,8 +26,12 @@ pub enum Deferred {
 impl std::fmt::Display for Deferred {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Deferred::PolicyUnavailable => f.write_str("the room's review policy could not be read"),
-            Deferred::ProvenanceHeld => f.write_str("its submission's provenance is held (not staged yet, or shared)"),
+            Deferred::PolicyUnavailable => {
+                f.write_str("the room's review policy could not be read")
+            }
+            Deferred::ProvenanceHeld => {
+                f.write_str("its submission's provenance is held (not staged yet, or shared)")
+            }
             Deferred::Error(error) => f.write_str(error),
         }
     }
@@ -35,7 +39,10 @@ impl std::fmt::Display for Deferred {
 
 impl ReconcileTally {
     /// Count one replayed review's result; `Some` when it stays owed to the next registration.
-    pub fn note(&mut self, result: &Result<Option<ReviewedCredit>, CreditBindingError>) -> Option<Deferred> {
+    pub fn note(
+        &mut self,
+        result: &Result<Option<ReviewedCredit>, CreditBindingError>,
+    ) -> Option<Deferred> {
         match result {
             Ok(Some(credit)) => {
                 self.outcomes.note(credit.state.outcome());
@@ -71,18 +78,43 @@ mod tests {
     #[test]
     fn a_failed_review_is_counted_failed_never_success() {
         let mut tally = ReconcileTally::default();
-        let failed = Ok(Some(ReviewedCredit::pending(ReviewedCreditState::FailedReview)));
-        assert_eq!(tally.note(&failed), None, "a failed review is decided, not deferred");
-        assert_eq!(tally.of(CreditOutcome::FailedReview), 1);
-        assert_eq!(tally.of(CreditOutcome::Accepted), 0, "a failed review is not success");
-        tally.note(&Ok(Some(ReviewedCredit::pending(ReviewedCreditState::Unbound))));
-        tally.note(&Ok(Some(ReviewedCredit::pending(ReviewedCreditState::IndependentReviewRequired))));
-        assert_eq!((tally.of(CreditOutcome::Held), tally.of(CreditOutcome::IndependentReviewRequired)), (1, 1));
+        let failed = Ok(Some(ReviewedCredit::pending(
+            ReviewedCreditState::FailedReview,
+        )));
         assert_eq!(
-            tally.note(&Ok(Some(ReviewedCredit::pending(ReviewedCreditState::ProvenanceHeld)))),
+            tally.note(&failed),
+            None,
+            "a failed review is decided, not deferred"
+        );
+        assert_eq!(tally.of(CreditOutcome::FailedReview), 1);
+        assert_eq!(
+            tally.of(CreditOutcome::Accepted),
+            0,
+            "a failed review is not success"
+        );
+        tally.note(&Ok(Some(ReviewedCredit::pending(
+            ReviewedCreditState::Unbound,
+        ))));
+        tally.note(&Ok(Some(ReviewedCredit::pending(
+            ReviewedCreditState::IndependentReviewRequired,
+        ))));
+        assert_eq!(
+            (
+                tally.of(CreditOutcome::Held),
+                tally.of(CreditOutcome::IndependentReviewRequired)
+            ),
+            (1, 1)
+        );
+        assert_eq!(
+            tally.note(&Ok(Some(ReviewedCredit::pending(
+                ReviewedCreditState::ProvenanceHeld
+            )))),
             Some(Deferred::ProvenanceHeld)
         );
-        assert!(matches!(tally.note(&Err(CreditBindingError::WrongSelection)), Some(Deferred::Error(_))));
+        assert!(matches!(
+            tally.note(&Err(CreditBindingError::WrongSelection)),
+            Some(Deferred::Error(_))
+        ));
         tally.note(&Ok(None));
         assert_eq!((tally.errors, tally.not_hers), (1, 1));
     }

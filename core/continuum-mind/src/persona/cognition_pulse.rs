@@ -70,7 +70,10 @@ pub fn enter_loop(persona_id: Uuid) -> LoopGuard {
 
 /// Is a cognition loop running for her in this process?
 pub fn loop_running(persona_id: Uuid) -> bool {
-    loops().lock().map(|loops| loops.get(&persona_id).is_some_and(|n| *n > 0)).unwrap_or(false) // a poisoned map cannot vouch for her: not running, said as such
+    loops()
+        .lock()
+        .map(|loops| loops.get(&persona_id).is_some_and(|n| *n > 0))
+        .unwrap_or(false) // a poisoned map cannot vouch for her: not running, said as such
 }
 
 /// Held by a running cognition loop; dropping it (a return, an error, a panic unwinding)
@@ -138,7 +141,8 @@ impl CommandWork {
     /// default hands works no card.
     pub(crate) fn capture(caller: &crate::routing::CallerIdentity) -> Option<Self> {
         let persona = caller.peer_id.as_uuid();
-        let card = crate::cognition::persona_workspace::acting_card_in(persona, Some(caller.hands?))?;
+        let card =
+            crate::cognition::persona_workspace::acting_card_in(persona, Some(caller.hands?))?;
         Some(Self {
             key: (persona, card),
             active: false,
@@ -196,7 +200,8 @@ impl crate::runtime::dispatch_hook::DispatchHook for CardWorkPulse {
     fn enter(
         &self,
         caller: Option<&crate::routing::CallerIdentity>,
-    ) -> Result<Option<std::sync::Arc<dyn crate::runtime::dispatch_hook::DispatchScope>>, String> {
+    ) -> Result<Option<std::sync::Arc<dyn crate::runtime::dispatch_hook::DispatchScope>>, String>
+    {
         Ok(caller
             .and_then(CommandWork::capture)
             .map(|work| std::sync::Arc::new(Working(parking_lot::Mutex::new(Some(work)))) as _))
@@ -265,7 +270,10 @@ mod tests {
         drop(first);
         assert!(loop_running(persona), "the overlapping loop still runs");
         drop(second);
-        assert!(!loop_running(persona), "no loop: she is not thinking, whatever the runtime says");
+        assert!(
+            !loop_running(persona),
+            "no loop: she is not thinking, whatever the runtime says"
+        );
         let ended_by_error = || -> Result<(), ()> {
             let _live = enter_loop(persona);
             Err(())

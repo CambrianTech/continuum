@@ -12,7 +12,7 @@ use std::collections::BinaryHeap;
 use crate::cost::CostModel;
 use crate::epoch::Epoch;
 use crate::head::HeadSet;
-use crate::history::{EpochMs, Call, History};
+use crate::history::{Call, EpochMs, History};
 use crate::vocab::{ToolId, Vocabulary};
 use crate::WorkingSetPolicy;
 
@@ -55,11 +55,23 @@ pub enum Event {
 /// when the epoch has ended.
 ///
 /// The society signal is the other minds' ended epochs, each weighing `0.5^(age / half_life)`.
-pub fn walk(vocab: &Vocabulary, minds: &[Mind], train_fraction: f64, population_half_life_ms: u64, mut visit: impl FnMut(Event, &Turn<'_>)) {
+pub fn walk(
+    vocab: &Vocabulary,
+    minds: &[Mind],
+    train_fraction: f64,
+    population_half_life_ms: u64,
+    mut visit: impl FnMut(Event, &Turn<'_>),
+) {
     let mut order: Vec<(EpochMs, usize, usize)> = minds
         .iter()
         .enumerate()
-        .flat_map(|(mind, record)| record.epochs.iter().enumerate().map(move |(epoch, e)| (e.start, mind, epoch)))
+        .flat_map(|(mind, record)| {
+            record
+                .epochs
+                .iter()
+                .enumerate()
+                .map(move |(epoch, e)| (e.start, mind, epoch))
+        })
         .collect();
     order.sort_unstable();
     let Some(&(origin, _, _)) = order.first() else {
@@ -72,7 +84,10 @@ pub fn walk(vocab: &Vocabulary, minds: &[Mind], train_fraction: f64, population_
             mind.epochs
                 .iter()
                 .map(|epoch| {
-                    let mut tools: Vec<ToolId> = mind.calls[epoch.calls.clone()].iter().map(|call| call.tool).collect();
+                    let mut tools: Vec<ToolId> = mind.calls[epoch.calls.clone()]
+                        .iter()
+                        .map(|call| call.tool)
+                        .collect();
                     tools.sort_unstable();
                     tools.dedup();
                     tools
@@ -82,7 +97,10 @@ pub fn walk(vocab: &Vocabulary, minds: &[Mind], train_fraction: f64, population_
         .collect();
     // Epochs decided but not yet ended: (end, mind, epoch), with the society as it stood at the turnover.
     let mut open: BinaryHeap<Reverse<(EpochMs, usize, usize)>> = BinaryHeap::new();
-    let mut known_at_turnover: Vec<Vec<Option<Vec<f32>>>> = minds.iter().map(|mind| vec![None; mind.epochs.len()]).collect();
+    let mut known_at_turnover: Vec<Vec<Option<Vec<f32>>>> = minds
+        .iter()
+        .map(|mind| vec![None; mind.epochs.len()])
+        .collect();
     let end_until = |until: Option<EpochMs>,
                      society: &mut Society,
                      open: &mut BinaryHeap<Reverse<(EpochMs, usize, usize)>>,
@@ -96,25 +114,63 @@ pub fn walk(vocab: &Vocabulary, minds: &[Mind], train_fraction: f64, population_
             let population = known[mind][epoch].take();
             let (history, calls) = turn_of(vocab, minds, mind, epoch, population.as_deref());
             let test = epoch >= minds[mind].train_epochs(train_fraction);
-            visit(Event::Ended, &Turn { mind, epoch, test, history, calls, used: &used[mind][epoch] });
+            visit(
+                Event::Ended,
+                &Turn {
+                    mind,
+                    epoch,
+                    test,
+                    history,
+                    calls,
+                    used: &used[mind][epoch],
+                },
+            );
             society.add(mind, minds[mind].epochs[epoch].start, &used[mind][epoch]);
         }
     };
     for (start, mind, epoch) in order {
-        end_until(Some(start), &mut society, &mut open, &mut known_at_turnover, &mut visit);
+        end_until(
+            Some(start),
+            &mut society,
+            &mut open,
+            &mut known_at_turnover,
+            &mut visit,
+        );
         let population = society.others(mind);
         let (history, calls) = turn_of(vocab, minds, mind, epoch, population.as_deref());
         let test = epoch >= minds[mind].train_epochs(train_fraction);
-        visit(Event::Decide, &Turn { mind, epoch, test, history, calls, used: &used[mind][epoch] });
+        visit(
+            Event::Decide,
+            &Turn {
+                mind,
+                epoch,
+                test,
+                history,
+                calls,
+                used: &used[mind][epoch],
+            },
+        );
         let end = calls.last().map_or(start, |call| call.at); // map_or: an epoch always holds a call; its start is its end otherwise
         open.push(Reverse((end, mind, epoch)));
         known_at_turnover[mind][epoch] = population;
     }
-    end_until(None, &mut society, &mut open, &mut known_at_turnover, &mut visit);
+    end_until(
+        None,
+        &mut society,
+        &mut open,
+        &mut known_at_turnover,
+        &mut visit,
+    );
 }
 
 /// Mind `mind`'s past at the turnover of her epoch `epoch`, and the calls that epoch held.
-fn turn_of<'a>(vocab: &'a Vocabulary, minds: &'a [Mind], mind: usize, epoch: usize, population: Option<&'a [f32]>) -> (History<'a>, &'a [Call]) {
+fn turn_of<'a>(
+    vocab: &'a Vocabulary,
+    minds: &'a [Mind],
+    mind: usize,
+    epoch: usize,
+    population: Option<&'a [f32]>,
+) -> (History<'a>, &'a [Call]) {
     let record = &minds[mind];
     let span = &record.epochs[epoch];
     let history = History {
@@ -168,7 +224,11 @@ impl Society {
     fn others(&self, mind: usize) -> Option<Vec<f32>> {
         let weight = self.total_weight - self.own_weight[mind];
         (weight > 0.0).then(|| {
-            self.total.iter().zip(&self.own[mind]).map(|(total, own)| ((total - own) / weight) as f32).collect()
+            self.total
+                .iter()
+                .zip(&self.own[mind])
+                .map(|(total, own)| ((total - own) / weight) as f32)
+                .collect()
         })
     }
 }
@@ -192,7 +252,13 @@ pub struct Score {
 
 impl Score {
     /// Score one epoch's `calls` against `head`.
-    pub fn epoch(vocab: &Vocabulary, head: &HeadSet, calls: &[Call], used: &[ToolId], changed: bool) -> Self {
+    pub fn epoch(
+        vocab: &Vocabulary,
+        head: &HeadSet,
+        calls: &[Call],
+        used: &[ToolId],
+        changed: bool,
+    ) -> Self {
         let mut loaded: Vec<ToolId> = Vec::new();
         let mut misses = 0;
         for call in calls {
@@ -201,7 +267,12 @@ impl Score {
                 loaded.push(call.tool);
             }
         }
-        let waste_tokens = head.tools().iter().filter(|tool| used.binary_search(tool).is_err()).map(|tool| u64::from(vocab.tokens(*tool))).sum();
+        let waste_tokens = head
+            .tools()
+            .iter()
+            .filter(|tool| used.binary_search(tool).is_err())
+            .map(|tool| u64::from(vocab.tokens(*tool)))
+            .sum();
         Self {
             epochs: 1,
             calls: calls.len() as u64,
@@ -231,7 +302,11 @@ impl Score {
     }
 
     pub fn per_epoch(&self, value: f64) -> f64 {
-        if self.epochs == 0 { 0.0 } else { value / self.epochs as f64 }
+        if self.epochs == 0 {
+            0.0
+        } else {
+            value / self.epochs as f64
+        }
     }
 }
 
@@ -251,26 +326,34 @@ pub fn replay(
     let rows = policies.len() + 1;
     let mut scores: Scores = vec![vec![[Score::default(); 2]; minds.len()]; rows];
     let mut previous: Vec<Vec<Option<HeadSet>>> = vec![vec![None; minds.len()]; rows];
-    walk(vocab, minds, train_fraction, population_half_life_ms, |event, turn| match event {
-        Event::Decide => {
-            let oracle = HeadSet::of(vocab, turn.used.to_vec());
-            for (row, policy) in policies.iter().map(Some).chain([None]).enumerate() {
-                let head = match policy {
-                    Some(policy) => policy.head_for_epoch(&turn.history, budget_tokens),
-                    None => oracle.clone(),
-                };
-                let changed = previous[row][turn.mind].as_ref().is_some_and(|last| *last != head);
-                let score = Score::epoch(vocab, &head, turn.calls, turn.used, changed);
-                scores[row][turn.mind][usize::from(turn.test)].add(&score);
-                previous[row][turn.mind] = Some(head);
+    walk(
+        vocab,
+        minds,
+        train_fraction,
+        population_half_life_ms,
+        |event, turn| match event {
+            Event::Decide => {
+                let oracle = HeadSet::of(vocab, turn.used.to_vec());
+                for (row, policy) in policies.iter().map(Some).chain([None]).enumerate() {
+                    let head = match policy {
+                        Some(policy) => policy.head_for_epoch(&turn.history, budget_tokens),
+                        None => oracle.clone(),
+                    };
+                    let changed = previous[row][turn.mind]
+                        .as_ref()
+                        .is_some_and(|last| *last != head);
+                    let score = Score::epoch(vocab, &head, turn.calls, turn.used, changed);
+                    scores[row][turn.mind][usize::from(turn.test)].add(&score);
+                    previous[row][turn.mind] = Some(head);
+                }
             }
-        }
-        Event::Ended => {
-            for policy in policies.iter_mut() {
-                policy.observe(&turn.history, turn.used);
+            Event::Ended => {
+                for policy in policies.iter_mut() {
+                    policy.observe(&turn.history, turn.used);
+                }
             }
-        }
-    });
+        },
+    );
     scores
 }
 
@@ -281,17 +364,31 @@ mod tests {
     use crate::vocab::ToolSchema;
 
     fn vocab() -> Vocabulary {
-        let schema = |name: &str, tokens| ToolSchema { name: name.into(), description: String::new(), tokens };
-        Vocabulary::new(vec![schema("code/read", 10), schema("work/get", 20)]).expect("small vocabulary")
+        let schema = |name: &str, tokens| ToolSchema {
+            name: name.into(),
+            description: String::new(),
+            tokens,
+        };
+        Vocabulary::new(vec![schema("code/read", 10), schema("work/get", 20)])
+            .expect("small vocabulary")
     }
 
     fn mind(vocab: &Vocabulary, calls: &[(u64, &str)]) -> Mind {
         let calls: Vec<Call> = calls
             .iter()
-            .map(|(at, name)| Call { at: EpochMs::from_millis(*at), tool: vocab.id(name).expect("listed"), activity: None, text: String::new() })
+            .map(|(at, name)| Call {
+                at: EpochMs::from_millis(*at),
+                tool: vocab.id(name).expect("listed"),
+                activity: None,
+                text: String::new(),
+            })
             .collect();
         let epochs = segment(&calls, 100);
-        Mind { label: String::new(), calls, epochs }
+        Mind {
+            label: String::new(),
+            calls,
+            epochs,
+        }
     }
 
     // what this catches: the replay leaking the future. A's epoch runs from 0 to 90; B turns
@@ -305,10 +402,24 @@ mod tests {
         let get = vocab.id("work/get").expect("listed").index();
         let mut seen = Vec::new();
         walk(&vocab, &[a, b], 0.5, 1_000, |event, turn| {
-            seen.push((event, turn.mind, turn.epoch, turn.history.population.map(|p| p[get]), turn.history.calls.len()));
+            seen.push((
+                event,
+                turn.mind,
+                turn.epoch,
+                turn.history.population.map(|p| p[get]),
+                turn.history.calls.len(),
+            ));
         });
-        let decided: Vec<_> = seen.iter().filter(|row| row.0 == Event::Decide).map(|row| (row.1, row.2, row.3, row.4)).collect();
-        assert_eq!(decided, vec![(0, 0, None, 0), (1, 0, None, 0), (1, 1, Some(1.0), 1)], "{seen:?}");
+        let decided: Vec<_> = seen
+            .iter()
+            .filter(|row| row.0 == Event::Decide)
+            .map(|row| (row.1, row.2, row.3, row.4))
+            .collect();
+        assert_eq!(
+            decided,
+            vec![(0, 0, None, 0), (1, 0, None, 0), (1, 1, Some(1.0), 1)],
+            "{seen:?}"
+        );
         assert_eq!(seen.iter().filter(|row| row.0 == Event::Ended).count(), 3);
     }
 
@@ -317,13 +428,19 @@ mod tests {
     #[test]
     fn a_miss_loads_the_verb_for_the_rest_of_the_epoch_and_waste_is_only_unused_schemas() {
         let vocab = vocab();
-        let record = mind(&vocab, &[(0, "work/get"), (1, "work/get"), (2, "code/read")]);
+        let record = mind(
+            &vocab,
+            &[(0, "work/get"), (1, "work/get"), (2, "code/read")],
+        );
         let read = vocab.id("code/read").expect("listed");
         let mut used = vec![read, vocab.id("work/get").expect("listed")];
         used.sort_unstable();
         let head = HeadSet::of(&vocab, vec![read]);
         let score = Score::epoch(&vocab, &head, &record.calls, &used, false);
-        assert_eq!((score.misses, score.waste_tokens, score.head_tokens), (1, 0, 10));
+        assert_eq!(
+            (score.misses, score.waste_tokens, score.head_tokens),
+            (1, 0, 10)
+        );
         let wide = HeadSet::of(&vocab, vec![read, vocab.id("work/get").expect("listed")]);
         let only_read = Score::epoch(&vocab, &wide, &record.calls[2..], &[read], false);
         assert_eq!((only_read.misses, only_read.waste_tokens), (0, 20));

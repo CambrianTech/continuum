@@ -100,24 +100,26 @@ pub(crate) async fn run_cargo(
     // A citizen's cargo is confined like her shell (card d598c806): the toolchain and
     // the shared target cache are in her roots, the operator's files are not.
     let target = crate::paths::cargo::target_dir(root).map_err(CommandError::Internal)?;
-    let cargo_grant = crate::system_resources::disk_reporters::admit_cargo_target(&target, root, confinement)
+    let cargo_grant =
+        crate::system_resources::disk_reporters::admit_cargo_target(&target, root, confinement)
             .await
             .map_err(CommandError::Internal)?;
     let mut cmd = crate::system_resources::confinement::command_for(
         confinement,
-        who, Path::new("cargo"), &args, Some(root), cargo_grant.grant(),
+        who,
+        Path::new("cargo"),
+        &args,
+        Some(root),
+        cargo_grant.grant(),
     );
     cmd.env("CARGO_TERM_COLOR", "never");
     cmd.env("CARGO_TARGET_DIR", target);
     let out = crate::identity::hands_gate::scoped_admitted(continuum_process::holding(
         cargo_grant.kept(),
-        continuum_process::run_owned(
-            cmd,
-            Some(timeout), "cargo", std::sync::Arc::default(),
-        ),
+        continuum_process::run_owned(cmd, Some(timeout), "cargo", std::sync::Arc::default()),
     ))
     .await
-        .map_err(CommandError::Internal)?
+    .map_err(CommandError::Internal)?
     .map_err(|e| {
         CommandError::Internal(format!(
             "code/cargo: failed to run cargo (is it on PATH?): {e}"
@@ -131,7 +133,9 @@ pub(crate) async fn run_cargo(
         continuum_process::Ended::Exited(status) => (status.code(), false),
         continuum_process::Ended::TimedOut { unconfirmed } => {
             if !unconfirmed.is_empty() {
-                stderr.push_str(&format!("\n[cargo was ended at the timeout; not confirmed gone: {unconfirmed:?}]"));
+                stderr.push_str(&format!(
+                    "\n[cargo was ended at the timeout; not confirmed gone: {unconfirmed:?}]"
+                ));
             }
             (None, true)
         }

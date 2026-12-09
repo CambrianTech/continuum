@@ -16,8 +16,8 @@
 
 use super::custody::{Claim, Custody};
 use crate::inference::llama_server::{
-    CoveringLease, LeaseKind, LearningEngine, LedgerAnswer, LedgerEngine, LoadedAdapter, ResidencyId,
-    ResidencyRefusal, ResidencyRow, ResidencySubject, ResidencyTerms, RowKind,
+    CoveringLease, LearningEngine, LeaseKind, LedgerAnswer, LedgerEngine, LoadedAdapter,
+    ResidencyId, ResidencyRefusal, ResidencyRow, ResidencySubject, ResidencyTerms, RowKind,
 };
 use crate::inference::serving_lifecycle::Admission;
 use crate::resources::{LeaseGuard, ResourceKind};
@@ -60,11 +60,18 @@ impl std::fmt::Display for SeatRefusal {
             SeatRefusal::NoLedger => write!(f, "the engine has no learning ledger"),
             SeatRefusal::Unmeasured(why) => write!(f, "the shadow could not be measured: {why}"),
             SeatRefusal::Unleased(why) => write!(f, "the shadow's memory was not leased: {why}"),
-            SeatRefusal::AwaitingMemory(wait) => write!(f, "waiting for memory, holding nothing: {wait}"),
+            SeatRefusal::AwaitingMemory(wait) => {
+                write!(f, "waiting for memory, holding nothing: {wait}")
+            }
             SeatRefusal::Unmirrored(why) => write!(f, "the engine refused the residency: {why:?}"),
             SeatRefusal::Unloaded(why) => write!(f, "the shadow was not loaded: {why}"),
-            SeatRefusal::EngineReplaced => write!(f, "the engine was replaced after the change was bound to it"),
-            SeatRefusal::Uncarved(error) => write!(f, "a stage could not be carved from its reserve: {error:?}"),
+            SeatRefusal::EngineReplaced => write!(
+                f,
+                "the engine was replaced after the change was bound to it"
+            ),
+            SeatRefusal::Uncarved(error) => {
+                write!(f, "a stage could not be carved from its reserve: {error:?}")
+            }
         }
     }
 }
@@ -84,11 +91,20 @@ impl Authority {
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn isolated(vram: u64) -> Self {
         let resources = crate::resources::ResourceDaemon::start(
-            vec![std::sync::Arc::new(crate::resources::MockCapacitySource::new(crate::resources::ResourceKind::Vram, vram))],
+            vec![std::sync::Arc::new(
+                crate::resources::MockCapacitySource::new(
+                    crate::resources::ResourceKind::Vram,
+                    vram,
+                ),
+            )],
             vec![],
             crate::resources::DaemonConfig::default(),
         );
-        Self { resources, serving: crate::inference::serving_lifecycle::LifecycleGate::unowned(true), custody: Custody::isolated() }
+        Self {
+            resources,
+            serving: crate::inference::serving_lifecycle::LifecycleGate::unowned(true),
+            custody: Custody::isolated(),
+        }
     }
 }
 
@@ -106,7 +122,13 @@ pub struct GeneLoad<'a> {
 /// Seat `load`: an engine replaced since its identity was read refuses instead of loading into the
 /// wrong one (4.10 P4a).
 pub async fn seat_gene(authority: &Authority, load: GeneLoad<'_>) -> Result<Seat, SeatRefusal> {
-    let GeneLoad { operation, engine, bound, consumer, name } = load;
+    let GeneLoad {
+        operation,
+        engine,
+        bound,
+        consumer,
+        name,
+    } = load;
     let plan = match engine.plan_load(name).await {
         Ok(LedgerAnswer::Ledger(plan)) => plan,
         Ok(LedgerAnswer::NoLedger) => return Err(SeatRefusal::NoLedger),
@@ -115,21 +137,53 @@ pub async fn seat_gene(authority: &Authority, load: GeneLoad<'_>) -> Result<Seat
     if &plan.engine != bound {
         return Err(SeatRefusal::EngineReplaced);
     }
-    let rows: Vec<ResidencyRow> = plan.weights.into_iter().map(|row| ResidencyRow::of(row, RowKind::Weights)).collect();
-    let leases = lease_rows(authority, Admission::Within(&authority.serving, operation), consumer, &rows).await?;
-    let claim = register(authority, &engine, &plan.engine, ResidencySubject::Load { name: name.to_owned() }, rows, leases).await?;
+    let rows: Vec<ResidencyRow> = plan
+        .weights
+        .into_iter()
+        .map(|row| ResidencyRow::of(row, RowKind::Weights))
+        .collect();
+    let leases = lease_rows(
+        authority,
+        Admission::Within(&authority.serving, operation),
+        consumer,
+        &rows,
+    )
+    .await?;
+    let claim = register(
+        authority,
+        &engine,
+        &plan.engine,
+        ResidencySubject::Load {
+            name: name.to_owned(),
+        },
+        rows,
+        leases,
+    )
+    .await?;
     let loaded = engine.seat_load(name, claim.residency()).await;
     seated(engine, plan.engine, claim, loaded).await
 }
 
 /// The seat an adapter change inside `claim`'s residency came to.
-async fn seated(engine: LearningEngine, ledger: LedgerEngine, claim: Claim, loaded: Result<LoadedAdapter, crate::inference::llama_server::LlamaServerError>) -> Result<Seat, SeatRefusal> {
+async fn seated(
+    engine: LearningEngine,
+    ledger: LedgerEngine,
+    claim: Claim,
+    loaded: Result<LoadedAdapter, crate::inference::llama_server::LlamaServerError>,
+) -> Result<Seat, SeatRefusal> {
     match loaded {
-        Ok(loaded) => Ok(Seat { engine, ledger, claim, shadow: loaded }),
+        Ok(loaded) => Ok(Seat {
+            engine,
+            ledger,
+            claim,
+            shadow: loaded,
+        }),
         // a lost reply is not proof that nothing loaded: settle unloads whatever the ledger shows bound
         Err(error) => match claim.release().await {
             Ok(()) => Err(SeatRefusal::Unloaded(error.to_string())),
-            Err((_orphaned, why)) => Err(SeatRefusal::Unloaded(format!("{error}; unconfirmed ({why}), left in custody"))),
+            Err((_orphaned, why)) => Err(SeatRefusal::Unloaded(format!(
+                "{error}; unconfirmed ({why}), left in custody"
+            ))),
         },
     }
 }
@@ -145,10 +199,21 @@ pub(super) async fn register(
     rows: Vec<ResidencyRow>,
     leases: Vec<(LeaseKind, u64, LeaseGuard)>,
 ) -> Result<Claim, SeatRefusal> {
-    let covering: Vec<CoveringLease> =
-        leases.iter().map(|(kind, bytes, guard)| CoveringLease { kind: *kind, lease_id: guard.lease_id().to_owned(), bytes: *bytes }).collect();
+    let covering: Vec<CoveringLease> = leases
+        .iter()
+        .map(|(kind, bytes, guard)| CoveringLease {
+            kind: *kind,
+            lease_id: guard.lease_id().to_owned(),
+            bytes: *bytes,
+        })
+        .collect();
     let id = ResidencyId::issue();
-    let claim = authority.custody.hold(engine, ledger, id, leases.into_iter().map(|(_, _, guard)| guard).collect());
+    let claim = authority.custody.hold(
+        engine,
+        ledger,
+        id,
+        leases.into_iter().map(|(_, _, guard)| guard).collect(),
+    );
     let terms = ResidencyTerms {
         id,
         engine: ledger.clone(),
@@ -169,7 +234,9 @@ pub(super) async fn register(
             claim.refused();
             Err(SeatRefusal::NoLedger)
         }
-        Err(error) => Err(SeatRefusal::Unleased(format!("the residency was not registered: {error}"))),
+        Err(error) => Err(SeatRefusal::Unleased(format!(
+            "the residency was not registered: {error}"
+        ))),
     }
 }
 
@@ -177,16 +244,34 @@ pub(super) async fn register(
 /// authority, under the serving lifecycle gate, in ONE attempt: a learner's step may hold her serving
 /// resources, so it never waits here (Codex on #5905). A shortfall answers `AwaitingMemory`, and the
 /// leases this call already took drop with it.
-pub(super) async fn lease_rows(authority: &Authority, admission: Admission<'_>, consumer: &str, rows: &[ResidencyRow]) -> Result<Vec<(LeaseKind, u64, LeaseGuard)>, SeatRefusal> {
+pub(super) async fn lease_rows(
+    authority: &Authority,
+    admission: Admission<'_>,
+    consumer: &str,
+    rows: &[ResidencyRow],
+) -> Result<Vec<(LeaseKind, u64, LeaseGuard)>, SeatRefusal> {
     let mut leases = Vec::new();
-    for (kind, resource, host) in [(LeaseKind::Vram, ResourceKind::Vram, false), (LeaseKind::Ram, ResourceKind::Ram, true)] {
-        let bytes: u64 = rows.iter().filter(|row| row.host == host).map(|row| row.bytes).sum();
+    for (kind, resource, host) in [
+        (LeaseKind::Vram, ResourceKind::Vram, false),
+        (LeaseKind::Ram, ResourceKind::Ram, true),
+    ] {
+        let bytes: u64 = rows
+            .iter()
+            .filter(|row| row.host == host)
+            .map(|row| row.bytes)
+            .sum();
         if bytes == 0 {
             continue;
         }
-        let guard = crate::inference::training_admission::try_training_memory(&authority.resources, admission, consumer, resource, bytes)
-            .map_err(SeatRefusal::Unleased)?
-            .map_err(SeatRefusal::AwaitingMemory)?;
+        let guard = crate::inference::training_admission::try_training_memory(
+            &authority.resources,
+            admission,
+            consumer,
+            resource,
+            bytes,
+        )
+        .map_err(SeatRefusal::Unleased)?
+        .map_err(SeatRefusal::AwaitingMemory)?;
         leases.push((kind, bytes, guard));
     }
     Ok(leases)
@@ -218,33 +303,67 @@ impl LeasedMemory {
 /// Rows are partitioned by their typed role first: `SharedComputeHeld` is workspace the context
 /// already holds, evidence and never a further lease, so it is neither leased nor handed to the view
 /// (leasing it would charge held memory twice, and `from_rows` refuses it; Codex on dd98bfdda).
-pub fn lease_memory(authority: &Authority, consumer: &str, rows: impl IntoIterator<Item = crate::inference::learning::MemoryRow>) -> Result<LeasedMemory, SeatRefusal> {
+pub fn lease_memory(
+    authority: &Authority,
+    consumer: &str,
+    rows: impl IntoIterator<Item = crate::inference::learning::MemoryRow>,
+) -> Result<LeasedMemory, SeatRefusal> {
     lease_memory_within(authority, &[], consumer, rows)
 }
 
 /// [`lease_memory`], each class spent from `reserve` when it holds a granted reserve of that kind with
 /// room for it (a seat's granted ask, carved stage by stage: no second ask, nothing a waiter can take
 /// between), otherwise leased as `lease_memory` does.
-pub fn lease_memory_within(authority: &Authority, reserve: &[LeaseGuard], consumer: &str, rows: impl IntoIterator<Item = crate::inference::learning::MemoryRow>) -> Result<LeasedMemory, SeatRefusal> {
+pub fn lease_memory_within(
+    authority: &Authority,
+    reserve: &[LeaseGuard],
+    consumer: &str,
+    rows: impl IntoIterator<Item = crate::inference::learning::MemoryRow>,
+) -> Result<LeasedMemory, SeatRefusal> {
     use crate::inference::learning::MemoryRole;
-    let (held, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| row.role == MemoryRole::SharedComputeHeld);
+    let (held, rows): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .partition(|row| row.role == MemoryRole::SharedComputeHeld);
     let mut leases = Vec::new();
-    for (kind, resource, host) in [(LeaseKind::Vram, ResourceKind::Vram, false), (LeaseKind::Ram, ResourceKind::Ram, true)] {
+    for (kind, resource, host) in [
+        (LeaseKind::Vram, ResourceKind::Vram, false),
+        (LeaseKind::Ram, ResourceKind::Ram, true),
+    ] {
         let bytes = rows
             .iter()
             .filter(|row| row.host == host)
             .try_fold(0u64, |sum, row| sum.checked_add(row.bytes))
-            .ok_or_else(|| SeatRefusal::Unleased("the measured rows overflow a byte count".into()))?;
+            .ok_or_else(|| {
+                SeatRefusal::Unleased("the measured rows overflow a byte count".into())
+            })?;
         if bytes == 0 {
             continue;
         }
-        let from = reserve.iter().find(|guard| guard.kind() == Some(resource) && guard.bytes() >= bytes);
+        let from = reserve
+            .iter()
+            .find(|guard| guard.kind() == Some(resource) && guard.bytes() >= bytes);
         let attempt = match from {
             Some(reserve) => {
-                let stage = crate::inference::training_admission::Carve { reserve, consumer, bytes };
-                crate::inference::training_admission::try_carve(&authority.resources, Admission::Free(&authority.serving), stage).map_err(SeatRefusal::Uncarved)?
+                let stage = crate::inference::training_admission::Carve {
+                    reserve,
+                    consumer,
+                    bytes,
+                };
+                crate::inference::training_admission::try_carve(
+                    &authority.resources,
+                    Admission::Free(&authority.serving),
+                    stage,
+                )
+                .map_err(SeatRefusal::Uncarved)?
             }
-            None => crate::inference::training_admission::try_training_memory(&authority.resources, Admission::Free(&authority.serving), consumer, resource, bytes).map_err(SeatRefusal::Unleased)?,
+            None => crate::inference::training_admission::try_training_memory(
+                &authority.resources,
+                Admission::Free(&authority.serving),
+                consumer,
+                resource,
+                bytes,
+            )
+            .map_err(SeatRefusal::Unleased)?,
         };
         let guard = attempt.map_err(SeatRefusal::AwaitingMemory)?;
         leases.push((kind, bytes, guard));
@@ -256,14 +375,32 @@ impl Seat {
     /// Unload the shadow (the engine releases its optimizer first). Its residency stays until
     /// released.
     pub async fn unload(&self) -> Result<(), crate::inference::llama_server::LlamaServerError> {
-        self.engine.unseat(&self.ledger, self.shadow.id).await.map(|_| ())
+        self.engine
+            .unseat(&self.ledger, self.shadow.id)
+            .await
+            .map(|_| ())
     }
 
     /// Release the weight residency of an unloaded shadow; its leases leave custody when the engine
     /// confirms. An unconfirmed release hands the seat back.
     pub async fn release(self) -> Result<(), (Self, String)> {
-        let Self { engine, ledger, claim, shadow } = self;
-        claim.release().await.map_err(|(claim, why)| (Self { engine, ledger, claim, shadow }, why))
+        let Self {
+            engine,
+            ledger,
+            claim,
+            shadow,
+        } = self;
+        claim.release().await.map_err(|(claim, why)| {
+            (
+                Self {
+                    engine,
+                    ledger,
+                    claim,
+                    shadow,
+                },
+                why,
+            )
+        })
     }
 }
 

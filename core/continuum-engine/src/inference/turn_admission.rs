@@ -28,25 +28,28 @@ use std::sync::Arc;
 use serde_json::json;
 
 use crate::inference::resource_admission::{LanePriority, ServingLanePermit};
-use crate::inference::slots::{DecodeBound, DecodeClaim, DecodePermit, KvSlotPool, MindTurn, PageKey, SlotClass, SlotPermit, SlotPin};
+use crate::inference::slots::{
+    DecodeBound, DecodeClaim, DecodePermit, KvSlotPool, MindTurn, PageKey, SlotClass, SlotPermit,
+    SlotPin,
+};
 
 mod page_liveness;
 mod page_quote;
 mod page_receipt;
 mod paging_lifetime;
-mod unresolved_page;
 mod transient;
+mod unresolved_page;
 
 pub use transient::admit_transient;
 #[cfg(test)]
 use transient::admit_transient_through;
 
-pub(crate) use page_receipt::PageAction;
-use page_receipt::{terminal_receipt, Terminal};
 use page_liveness::{bounded_page_receipt, wait_while_engine_progresses, PageLiveness, Receipt};
 #[cfg(test)]
 use page_quote::read_quote;
 use page_quote::{request_quote, QuoteMiss};
+pub(crate) use page_receipt::PageAction;
+use page_receipt::{terminal_receipt, Terminal};
 pub(crate) use unresolved_page::{PageResolution, UnresolvedPage};
 
 /// How this turn's KV reached its slot: the evidence the restore economy is judged by
@@ -198,7 +201,9 @@ impl TurnAdmission {
         response_model: Option<&str>,
         tokens: u32,
     ) {
-        if let Some(geometry) = response_model.and_then(|model| self._endpoint.served_geometry(model)) {
+        if let Some(geometry) =
+            response_model.and_then(|model| self._endpoint.served_geometry(model))
+        {
             crate::inference::resource_admission::note_served_prompt(endpoint, geometry, tokens);
         }
     }
@@ -250,13 +255,19 @@ impl AdmissionPatience {
     /// An explicit caller expiry, already expressed on the monotonic clock.
     /// Do not derive this from predicted generation occupancy.
     pub fn until(deadline: tokio::time::Instant) -> Self {
-        Self { deadline: Some(deadline), ..Self::for_turn() }
+        Self {
+            deadline: Some(deadline),
+            ..Self::for_turn()
+        }
     }
 }
 
 impl From<std::time::Duration> for AdmissionPatience {
     fn from(readiness: std::time::Duration) -> Self {
-        Self { readiness, deadline: None }
+        Self {
+            readiness,
+            deadline: None,
+        }
     }
 }
 
@@ -295,13 +306,24 @@ pub async fn admit_turn(
 ) -> Result<TurnAdmission, String> {
     let patience = patience.into();
     let concurrency = concurrency.into();
-    let admission = admit(&concurrency, class, key, pool, client, root, approx_tokens, false, patience.readiness);
+    let admission = admit(
+        &concurrency,
+        class,
+        key,
+        pool,
+        client,
+        root,
+        approx_tokens,
+        false,
+        patience.readiness,
+    );
     match patience.deadline {
         Some(deadline) => {
             if deadline <= tokio::time::Instant::now() {
                 return Err("turn deadline elapsed before admission".into());
             }
-            tokio::time::timeout_at(deadline, admission).await
+            tokio::time::timeout_at(deadline, admission)
+                .await
                 .map_err(|_| "turn deadline elapsed during admission".to_owned())?
         }
         None => admission.await,
@@ -332,7 +354,18 @@ pub(crate) async fn warm_ahead(
     // Best-effort: a closed endpoint is an instant no, never a held permit.
     // No generation follows: its drop keeps only the warmth paging confirmed (`Dispatch::Unsent`).
     let concurrency = concurrency.into();
-    let admission = admit(&concurrency, SlotClass::Turn, Some(key), Some(pool), client, root, 0, true, std::time::Duration::ZERO).await?;
+    let admission = admit(
+        &concurrency,
+        SlotClass::Turn,
+        Some(key),
+        Some(pool),
+        client,
+        root,
+        0,
+        true,
+        std::time::Duration::ZERO,
+    )
+    .await?;
     if let Some(slot) = admission.slot {
         continuum_base::probe!(
             class = "inference.kv_warm_ahead",
@@ -394,7 +427,10 @@ async fn admit(
     };
     // A dream's ambient lane, held only where it borrows a citizen slot (the admitted pool decides).
     // Taken BEFORE the permit: a permit taken only to drop it for the lane woke the next waiter (6742aad1).
-    let dream_lane = |pool: Option<&Arc<KvSlotPool>>| class == SlotClass::Dream && (keyed_dream || pool.is_some_and(|pool| pool.scratch_slot().is_none()));
+    let dream_lane = |pool: Option<&Arc<KvSlotPool>>| {
+        class == SlotClass::Dream
+            && (keyed_dream || pool.is_some_and(|pool| pool.scratch_slot().is_none()))
+    };
     let mut needs_lane = dream_lane(pool.as_ref());
     let mut lane: Option<ServingLanePermit> = None;
     // her rank for the permit is her request's class, held across every retry below
@@ -406,7 +442,14 @@ async fn admit(
             }
         }
         if needs_lane && lane.is_none() {
-            lane = Some(crate::inference::resource_admission::acquire_serving_lane(None, LanePriority::Ambient, None).await);
+            lane = Some(
+                crate::inference::resource_admission::acquire_serving_lane(
+                    None,
+                    LanePriority::Ambient,
+                    None,
+                )
+                .await,
+            );
         }
         // 1. PERMIT FIRST — event-driven wait for a free permit. A caller holding a lane only
         //    TRIES: when the adapter is full it lets the lane go, waits for a permit to RETURN
@@ -543,7 +586,9 @@ async fn admit(
                     None if keyed_dream => {
                         drop(admission);
                         lane = None;
-                        if let Some(release) = pool.busy_until_release(slot)? { release.await; }
+                        if let Some(release) = pool.busy_until_release(slot)? {
+                            release.await;
+                        }
                         continue 'admit;
                     }
                     None => pool.acquire_slot(slot).await?,
@@ -556,15 +601,21 @@ async fn admit(
                 }
                 // Before the plan moves the slot's attribution: once a stop has closed page IO,
                 // nothing pages a resident out (card 47151d36, `slots::page_io`).
-                let page_io = crate::inference::slots::admit_page_io(crate::inference::slots::page_io::gate())
-                    .map_err(|closed| closed.to_string())?;
+                let page_io = crate::inference::slots::admit_page_io(
+                    crate::inference::slots::page_io::gate(),
+                )
+                .map_err(|closed| closed.to_string())?;
                 let pg = pool.plan_paging(slot, k);
                 admission.page_confirmed = pg.already_resident;
                 if pg.already_resident {
                     admission.page_in = PageIn::Resident;
                 }
                 // Every decision against her live sequence that is not plain residency is loud.
-                if matches!(pg.basis, crate::inference::slots::SequenceBasis::LiveKept | crate::inference::slots::SequenceBasis::PageBehindLive) {
+                if matches!(
+                    pg.basis,
+                    crate::inference::slots::SequenceBasis::LiveKept
+                        | crate::inference::slots::SequenceBasis::PageBehindLive
+                ) {
                     continuum_base::probe!(
                         class = "inference.kv_page.live_sequence",
                         page = %k,
@@ -673,11 +724,20 @@ async fn admit(
             let Some(permit) = pool.try_acquire_slot(slot) else {
                 drop(admission);
                 lane = None;
-                if let Some(release) = pool.busy_until_release(slot)? { release.await; }
+                if let Some(release) = pool.busy_until_release(slot)? {
+                    release.await;
+                }
                 continue 'admit;
             };
             admission = admission
-                .borrow_slot_for_transient(pool, slot, permit, client, root, crate::inference::slots::page_io::gate())
+                .borrow_slot_for_transient(
+                    pool,
+                    slot,
+                    permit,
+                    client,
+                    root,
+                    crate::inference::slots::page_io::gate(),
+                )
                 .await?;
         } else if let (Some(pool), Some(scratch)) = (pool.as_ref(), admission.scratch) {
             // Anonymous traffic lands on the SCRATCH slot, and takes its operation permit
@@ -693,7 +753,9 @@ async fn admit(
             // and no serving lane (card 920c43bc).
             let Some(permit) = pool.try_acquire_slot(scratch) else {
                 drop(admission);
-                if let Some(release) = pool.busy_until_release(scratch)? { release.await; }
+                if let Some(release) = pool.busy_until_release(scratch)? {
+                    release.await;
+                }
                 continue 'admit;
             };
             admission._slot_permit = Some(permit);
@@ -748,7 +810,9 @@ const KV_PAGE_WEDGE_FLOOR: std::time::Duration = std::time::Duration::from_secs(
 /// healthy switch off and calling the server wedged, and a 60k page would trip it every
 /// time. A bound sized from the work (Fable, #4277) cannot mistake a big page for a hang.
 pub fn kv_page_wedge_bound(measured_p90_ms: u64) -> std::time::Duration {
-    KV_PAGE_WEDGE_FLOOR.max(std::time::Duration::from_millis(measured_p90_ms.saturating_mul(3)))
+    KV_PAGE_WEDGE_FLOOR.max(std::time::Duration::from_millis(
+        measured_p90_ms.saturating_mul(3),
+    ))
 }
 
 /// Only a complete server receipt establishes terminal paging state.
@@ -791,16 +855,22 @@ pub(crate) async fn kv_page_action(
                 return PageOutcome::Rejected;
             }
         }
-    } else { None };
+    } else {
+        None
+    };
     kv_page_action_with_capacity(client, root, slot, key, action, path.is_some(), |bytes| {
         let path = path.ok_or_else(|| "page directory is not owned by this node".to_string())?;
         let volume = crate::system_resources::DiskPressureMonitor::volume_for(&path)
             .ok_or_else(|| "page volume has no disk monitor sample".to_string())?;
         crate::paging::pool::ensure_projected_disk_capacity(
-            "kv-pages", volume.total_bytes.saturating_sub(volume.available_bytes),
-            volume.total_bytes, bytes,
-        ).map_err(|error| error.to_string())
-    }).await
+            "kv-pages",
+            volume.total_bytes.saturating_sub(volume.available_bytes),
+            volume.total_bytes,
+            bytes,
+        )
+        .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 // The page-action boundary accepts capacity evidence from its existing owner;
@@ -822,7 +892,9 @@ async fn kv_page_action_with_capacity(
     // Another slot may be mid-batch: its counters move once per batch, so an engine that is
     // processing and unmoved is judged over the measured batch window, never one checkpoint
     // (card 0b52b957: 3 of 3 saves refused 15-17 s into a ~190 s batch on enrico).
-    let model = crate::inference::slots::directory().endpoint(root).launched_model();
+    let model = crate::inference::slots::directory()
+        .endpoint(root)
+        .launched_model();
     let bounds = crate::inference::llama_server::WaitBounds::for_model(bound, model.as_deref());
     let started = std::time::Instant::now();
     // BUSY IS NOT DEAD. The bound is a checkpoint, never a verdict: llama-server runs
@@ -838,23 +910,37 @@ async fn kv_page_action_with_capacity(
     // `/slots` is itself a task on that queue, so it cannot answer during one long batch:
     // the engine PROCESS's CPU, read beside it, says busy or dead (`page_liveness`).
     let liveness = PageLiveness::for_root(root);
-    let mut payload = if action == PageAction::Save { page_body(&filename) } else { json!({ "filename": filename }) };
+    let mut payload = if action == PageAction::Save {
+        page_body(&filename)
+    } else {
+        json!({ "filename": filename })
+    };
     if let Some(operation) = operation {
         payload["operation_id"] = json!(operation);
     }
     if action == PageAction::Save && governed {
         // A separate action is required: older engines must not mistake a quote for a write.
         let projected = wait_while_engine_progresses(
-            request_quote(client, root, slot, &filename), bounds,
+            request_quote(client, root, slot, &filename),
+            bounds,
             || {
-                let probe = crate::inference::llama_server::slots_probe(root.trim_end_matches('/'), client);
+                let probe =
+                    crate::inference::llama_server::slots_probe(root.trim_end_matches('/'), client);
                 let liveness = &liveness;
                 liveness.probe(probe)
             },
             |_| {},
-        ).await.unwrap_or(Err(QuoteMiss::EngineStopped)); // unwrap_or: the wait gives up only when the engine stopped progressing or answering
-        let admission = projected.map_err(|miss| format!("exact page file quote unavailable ({miss}); no write requested"))
-            .and_then(|bytes| { admit_bytes(bytes)?; Ok(bytes) });
+        )
+        .await
+        .unwrap_or(Err(QuoteMiss::EngineStopped)); // unwrap_or: the wait gives up only when the engine stopped progressing or answering
+        let admission = projected
+            .map_err(|miss| {
+                format!("exact page file quote unavailable ({miss}); no write requested")
+            })
+            .and_then(|bytes| {
+                admit_bytes(bytes)?;
+                Ok(bytes)
+            });
         match admission {
             Ok(bytes) => payload["admitted_bytes"] = json!(bytes),
             Err(reason) => {
@@ -923,7 +1009,9 @@ async fn kv_page_action_with_capacity(
     // engine_ms the load (card a40e1bbf; the 5090 2026-10-11: Kimi's restores took 6-7.5 min
     // and nothing could say how much was waiting for the slot and how much was reading).
     let (timing_field, bytes_field) = action.engine_fields();
-    let engine_ms = body.as_ref().and_then(|b| b["timings"][timing_field].as_f64().map(|ms| ms as u64));
+    let engine_ms = body
+        .as_ref()
+        .and_then(|b| b["timings"][timing_field].as_f64().map(|ms| ms as u64));
     let engine_bytes = body.as_ref().and_then(|b| b[bytes_field].as_u64());
     let outcome = match terminal_receipt(action, slot, &filename, status, body.as_ref()) {
         Some(Terminal::Completed) => PageOutcome::Completed,

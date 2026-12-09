@@ -238,11 +238,18 @@ mod tests {
             Some(COLD_AFTER_DEADLINES),
             "the third miss trips it, whoever carried it"
         );
-        assert!(a.is_cold(NOW), "cold for EVERY caller on the peer, not just the one who tripped it");
+        assert!(
+            a.is_cold(NOW),
+            "cold for EVERY caller on the peer, not just the one who tripped it"
+        );
         // A further miss in the same window does NOT re-trip (the trip reset the
         // count, and the CAS would refuse a second claim while cold anyway): the cold
         // probe fires once per trip, not once per miss after it.
-        assert_eq!(a.observe_timeout(NOW), None, "no second trip in the same cold window");
+        assert_eq!(
+            a.observe_timeout(NOW),
+            None,
+            "no second trip in the same cold window"
+        );
         let after = NOW + COLD_WINDOW.as_millis() as u64;
         assert!(!a.is_cold(after), "warm again once the cold window passes");
     }
@@ -258,9 +265,17 @@ mod tests {
         assert_eq!(a.observe_timeout(NOW), None);
         assert_eq!(a.observe_timeout(NOW), None); // two misses banked
         b.observe_answer(); // the peer answered SOMEONE → alive for all
-        assert_eq!(a.observe_timeout(NOW), None, "reset: this is miss 1 again, not the trip");
+        assert_eq!(
+            a.observe_timeout(NOW),
+            None,
+            "reset: this is miss 1 again, not the trip"
+        );
         assert_eq!(a.observe_timeout(NOW), None, "miss 2");
-        assert_eq!(a.observe_timeout(NOW), Some(COLD_AFTER_DEADLINES), "miss 3 trips");
+        assert_eq!(
+            a.observe_timeout(NOW),
+            Some(COLD_AFTER_DEADLINES),
+            "miss 3 trips"
+        );
     }
 
     // what this catches (Cormac's #4173 re-review): while a peer is ALREADY cold,
@@ -274,13 +289,21 @@ mod tests {
         let b = breaker_for("peerkey-test-already-cold");
         assert_eq!(b.observe_timeout(NOW), None);
         assert_eq!(b.observe_timeout(NOW), None);
-        assert_eq!(b.observe_timeout(NOW), Some(COLD_AFTER_DEADLINES), "trips on the third");
+        assert_eq!(
+            b.observe_timeout(NOW),
+            Some(COLD_AFTER_DEADLINES),
+            "trips on the third"
+        );
         assert!(b.is_cold(NOW));
         // Three more misses inside the cold window: n climbs 1→2→3 again, but the CAS
         // refuses because cold_until is already set — no second cold probe fires.
         assert_eq!(b.observe_timeout(NOW), None);
         assert_eq!(b.observe_timeout(NOW), None);
-        assert_eq!(b.observe_timeout(NOW), None, "reached the threshold again but stays refused while cold");
+        assert_eq!(
+            b.observe_timeout(NOW),
+            None,
+            "reached the threshold again but stays refused while cold"
+        );
     }
 
     // what this catches (card ad96f5d1, Cormac's return gate): served_ok gates a
@@ -292,7 +315,10 @@ mod tests {
     fn served_ok_is_optimistic_for_untried_and_strict_for_proven_bad() {
         const NOW: u64 = 3_000_000;
         let untried = breaker_for("servedok-untried");
-        assert!(untried.served_ok(), "a peer never tried deserves its first placement");
+        assert!(
+            untried.served_ok(),
+            "a peer never tried deserves its first placement"
+        );
 
         // Tried once (a miss), no answer yet → proven-bad-so-far, do not return to it.
         let served = breaker_for("servedok-served");
@@ -305,7 +331,10 @@ mod tests {
         // Tried, only ever timed out → the dead seat the gate must stop feeding.
         let dead = breaker_for("servedok-dead");
         dead.observe_timeout(NOW);
-        assert!(!dead.served_ok(), "tried and never served → do not return a citizen to it");
+        assert!(
+            !dead.served_ok(),
+            "tried and never served → do not return a citizen to it"
+        );
     }
 
     // what this catches (2026-09-18, the 5090's PCIe/hypervisor flapping): a FIXED cold
@@ -320,7 +349,10 @@ mod tests {
         // Never exiled forever: the doubling stops at MAX_COLD so one request always
         // re-measures a recovered host within a bounded time.
         assert_eq!(cold_window_for(9), MAX_COLD, "escalation is capped");
-        assert!(MAX_COLD > COLD_WINDOW, "the cap must actually be an escalation");
+        assert!(
+            MAX_COLD > COLD_WINDOW,
+            "the cap must actually be an escalation"
+        );
     }
 
     // what this catches: the escalation must be driven by REPEATED trips and must NOT be
@@ -338,11 +370,18 @@ mod tests {
 
         trip(NOW);
         assert_eq!(flapper.trips(), 1);
-        assert!(flapper.is_cold(NOW + COLD_WINDOW.as_millis() as u64 - 1), "cold for one window");
+        assert!(
+            flapper.is_cold(NOW + COLD_WINDOW.as_millis() as u64 - 1),
+            "cold for one window"
+        );
 
         // It beacons and answers mid-flap — that must NOT wipe the flap history.
         flapper.observe_answer();
-        assert_eq!(flapper.trips(), 1, "an answer is not stability; the record stands");
+        assert_eq!(
+            flapper.trips(),
+            1,
+            "an answer is not stability; the record stands"
+        );
 
         // Second trip shortly after → double window.
         let second = NOW + COLD_WINDOW.as_millis() as u64;

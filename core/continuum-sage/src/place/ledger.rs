@@ -42,12 +42,21 @@ pub struct Accounts<Q> {
 impl<Q: Quantity> Accounts<Q> {
     /// What a new claim could be granted now.
     pub fn free(&self) -> Q {
-        Q::of(self.budget.units().saturating_sub(self.held.units().saturating_add(self.prepared.units())))
+        Q::of(
+            self.budget
+                .units()
+                .saturating_sub(self.held.units().saturating_add(self.prepared.units())),
+        )
     }
 
     /// What claims hold past the budget, after a budget shrank under them: what must be demoted.
     pub fn over(&self) -> Q {
-        Q::of(self.held.units().saturating_add(self.prepared.units()).saturating_sub(self.budget.units()))
+        Q::of(
+            self.held
+                .units()
+                .saturating_add(self.prepared.units())
+                .saturating_sub(self.budget.units()),
+        )
     }
 }
 
@@ -63,7 +72,10 @@ pub enum Answer<P, Q> {
     /// A place this ledger has not been told of.
     Unknown { place: P },
     /// An earlier generation of an owner a later one has replaced.
-    Stale { owner: Owner, generation: Generation },
+    Stale {
+        owner: Owner,
+        generation: Generation,
+    },
 }
 
 /// Why a [`Ledger::take`] granted nothing: short now (what it lacks on each place), or an answer that is
@@ -105,10 +117,17 @@ pub struct NeverNow<P, Q> {
 #[derive(Debug)]
 enum Stage<P, Q> {
     Prepared(Claim<P, Q>),
-    Committed { owner: Owner, generation: Generation, held: Vec<Need<P, Q>>, expiry: Expiry },
+    Committed {
+        owner: Owner,
+        generation: Generation,
+        held: Vec<Need<P, Q>>,
+        expiry: Expiry,
+    },
     /// Held by an owner's earlier incarnation, which may still hold the memory (its process or GPU
     /// context not yet gone): charged until its release is fenced, never credited on the restart alone.
-    Retired { held: Vec<Need<P, Q>> },
+    Retired {
+        held: Vec<Need<P, Q>>,
+    },
 }
 
 #[derive(Debug)]
@@ -140,7 +159,17 @@ pub struct Ledger<P, Q> {
 
 impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Default for Ledger<P, Q> {
     fn default() -> Self {
-        Self { places: Vec::new(), claims: HashMap::new(), waiting: VecDeque::new(), generations: HashMap::new(), next: 0, pools: Vec::new(), floors: Vec::new(), blocked: Vec::new(), law: elastic::Law::default() }
+        Self {
+            places: Vec::new(),
+            claims: HashMap::new(),
+            waiting: VecDeque::new(),
+            generations: HashMap::new(),
+            next: 0,
+            pools: Vec::new(),
+            floors: Vec::new(),
+            blocked: Vec::new(),
+            law: elastic::Law::default(),
+        }
     }
 }
 
@@ -152,14 +181,34 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
         let budget = budget.min(capacity);
         match self.places.iter_mut().find(|(at, _)| *at == place) {
             Some((_, accounts)) => (accounts.capacity, accounts.budget) = (capacity, budget),
-            None => self.places.push((place, Accounts { capacity, budget, held: Q::of(0), prepared: Q::of(0) })),
+            None => self.places.push((
+                place,
+                Accounts {
+                    capacity,
+                    budget,
+                    held: Q::of(0),
+                    prepared: Q::of(0),
+                },
+            )),
         }
-        self.waiting.retain(|wait| match wait.needs.iter().find(|need| need.place == place && need.amount > capacity) {
-            Some(need) => {
-                never.push(NeverNow { id: wait.id, owner: wait.owner, place, need: need.amount, capacity });
-                false
+        self.waiting.retain(|wait| {
+            match wait
+                .needs
+                .iter()
+                .find(|need| need.place == place && need.amount > capacity)
+            {
+                Some(need) => {
+                    never.push(NeverNow {
+                        id: wait.id,
+                        owner: wait.owner,
+                        place,
+                        need: need.amount,
+                        capacity,
+                    });
+                    false
+                }
+                None => true,
             }
-            None => true,
         });
     }
 
@@ -176,16 +225,26 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
             Stage::Committed { held, .. } | Stage::Retired { held } => held,
             Stage::Prepared(_) => return None,
         };
-        held.iter().find(|need| need.place == place).map(|need| need.amount)
+        held.iter()
+            .find(|need| need.place == place)
+            .map(|need| need.amount)
     }
 
     pub fn accounts(&self, place: P) -> Option<Accounts<Q>> {
-        self.places.iter().find(|(at, _)| *at == place).map(|(_, accounts)| *accounts)
+        self.places
+            .iter()
+            .find(|(at, _)| *at == place)
+            .map(|(_, accounts)| *accounts)
     }
 
     /// Ask for `needs` (at most one per place; repeats are summed) as one claim of `owner`'s
     /// `generation`. A later generation than the ledger knows retires the earlier one's claims first.
-    pub fn prepare(&mut self, owner: Owner, generation: Generation, needs: &[Need<P, Q>]) -> Answer<P, Q> {
+    pub fn prepare(
+        &mut self,
+        owner: Owner,
+        generation: Generation,
+        needs: &[Need<P, Q>],
+    ) -> Answer<P, Q> {
         let merged = match self.admissible(owner, generation, needs) {
             Ok(merged) => merged,
             Err(answer) => return answer,
@@ -196,13 +255,20 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
         // (a need within its owner's own floor is a guarantee and queues behind no one)
         let mut blocked = std::mem::take(&mut self.blocked);
         self.held_by_waits(&mut blocked);
-        let behind = merged.iter().any(|need| blocked.contains(&need.place) && !self.within_floor(owner, need));
+        let behind = merged
+            .iter()
+            .any(|need| blocked.contains(&need.place) && !self.within_floor(owner, need));
         self.blocked = blocked;
         if !behind && self.fits(owner, &merged) {
             return Answer::Granted(self.grant(id, owner, generation, merged));
         }
         let short = self.short(owner, &merged);
-        self.waiting.push_back(Waiting { id, owner, generation, needs: merged });
+        self.waiting.push_back(Waiting {
+            id,
+            owner,
+            generation,
+            needs: merged,
+        });
         Answer::Waiting { id, short }
     }
 
@@ -211,8 +277,15 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
     /// is granted from what is free after it; which waits a foreground take may pass is the law's to
     /// weigh, never a queue's. Any answer but a grant (short, never here, unknown, stale) leaves nothing
     /// prepared and is returned.
-    pub fn take(&mut self, owner: Owner, generation: Generation, needs: &[Need<P, Q>]) -> Result<Claim<P, Q>, Untaken<P, Q>> {
-        let merged = self.admissible(owner, generation, needs).map_err(Untaken::Answered)?;
+    pub fn take(
+        &mut self,
+        owner: Owner,
+        generation: Generation,
+        needs: &[Need<P, Q>],
+    ) -> Result<Claim<P, Q>, Untaken<P, Q>> {
+        let merged = self
+            .admissible(owner, generation, needs)
+            .map_err(Untaken::Answered)?;
         if !self.fits(owner, &merged) {
             return Err(Untaken::Short(self.short(owner, &merged)));
         }
@@ -222,14 +295,21 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
 
     /// `needs` merged one per place (repeats summed), checked against the owner's generation, the places
     /// the ledger knows and their capacity: the answer to give instead when they cannot be asked for.
-    fn admissible(&mut self, owner: Owner, generation: Generation, needs: &[Need<P, Q>]) -> Result<Vec<Need<P, Q>>, Answer<P, Q>> {
+    fn admissible(
+        &mut self,
+        owner: Owner,
+        generation: Generation,
+        needs: &[Need<P, Q>],
+    ) -> Result<Vec<Need<P, Q>>, Answer<P, Q>> {
         if let Some(stale) = self.generation_is_stale(owner, generation) {
             return Err(stale);
         }
         let mut merged: Vec<Need<P, Q>> = Vec::with_capacity(needs.len());
         for need in needs {
             match merged.iter_mut().find(|at| at.place == need.place) {
-                Some(at) => at.amount = Q::of(at.amount.units().saturating_add(need.amount.units())),
+                Some(at) => {
+                    at.amount = Q::of(at.amount.units().saturating_add(need.amount.units()))
+                }
                 None => merged.push(*need),
             }
         }
@@ -239,7 +319,11 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
             }
         }
         if let Some((place, need, capacity)) = self.past_capacity(&merged) {
-            return Err(Answer::Never { place, need, capacity });
+            return Err(Answer::Never {
+                place,
+                need,
+                capacity,
+            });
         }
         Ok(merged)
     }
@@ -253,7 +337,10 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
         let mut at = 0;
         while at < self.waiting.len() {
             let wait = &self.waiting[at];
-            let held_up = wait.needs.iter().any(|need| blocked.contains(&need.place) && !self.within_floor(wait.owner, need));
+            let held_up = wait
+                .needs
+                .iter()
+                .any(|need| blocked.contains(&need.place) && !self.within_floor(wait.owner, need));
             if !held_up && self.fits(wait.owner, &wait.needs) {
                 if let Some(wait) = self.waiting.remove(at) {
                     let claim = self.grant(wait.id, wait.owner, wait.generation, wait.needs);
@@ -272,7 +359,10 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
         blocked.clear();
         for at in 0..self.waiting.len() {
             let wait = &self.waiting[at];
-            let held_up = wait.needs.iter().any(|need| blocked.contains(&need.place) && !self.within_floor(wait.owner, need));
+            let held_up = wait
+                .needs
+                .iter()
+                .any(|need| blocked.contains(&need.place) && !self.within_floor(wait.owner, need));
             self.holds(at, held_up, blocked);
         }
     }
@@ -305,7 +395,15 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
             None => return Err(Refusal::UnknownClaim(id)),
         };
         let held = self.settle(&claim);
-        self.claims.insert(id, Stage::Committed { owner: claim.owner, generation: claim.generation, held, expiry: claim.expiry.clone() });
+        self.claims.insert(
+            id,
+            Stage::Committed {
+                owner: claim.owner,
+                generation: claim.generation,
+                held,
+                expiry: claim.expiry.clone(),
+            },
+        );
         Ok(())
     }
 
@@ -349,7 +447,13 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
     /// `generation`, as one transition: nothing is freed or taken, so every place's and pool's charge stays
     /// exactly what it was and no wait or other taker can come between (Codex on 66c1fb471: a seat's stage
     /// carved from its reserve). A claim moved to nothing is gone. Answers the new claim.
-    pub fn split(&mut self, id: ClaimId, moved: Need<P, Q>, owner: Owner, generation: Generation) -> Result<ClaimId, Refusal> {
+    pub fn split(
+        &mut self,
+        id: ClaimId,
+        moved: Need<P, Q>,
+        owner: Owner,
+        generation: Generation,
+    ) -> Result<ClaimId, Refusal> {
         let Need { place, amount } = moved;
         let Some(Stage::Committed { held, .. }) = self.claims.get_mut(&id) else {
             return Err(match self.claims.get(&id) {
@@ -357,7 +461,10 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
                 _ => Refusal::UnknownClaim(id),
             });
         };
-        let Some(on) = held.iter_mut().find(|need| need.place == place && need.amount >= amount) else {
+        let Some(on) = held
+            .iter_mut()
+            .find(|need| need.place == place && need.amount >= amount)
+        else {
             return Err(Refusal::NotOnPlace(id));
         };
         on.amount = Q::of(on.amount.units() - amount.units());
@@ -365,13 +472,26 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
             self.claims.remove(&id);
         }
         let new = self.issue();
-        self.claims.insert(new, Stage::Committed { owner, generation, held: vec![Need { place, amount }], expiry: Expiry::never() });
+        self.claims.insert(
+            new,
+            Stage::Committed {
+                owner,
+                generation,
+                held: vec![Need { place, amount }],
+                expiry: Expiry::never(),
+            },
+        );
         Ok(new)
     }
 
     /// Give a live claim a term: it lapses at `until`. One already lapsed at `now` is not renewed: a
     /// lapsed claim is overdue for reclaim, and only its release frees it.
-    pub fn renew(&mut self, id: ClaimId, until: std::time::Instant, now: std::time::Instant) -> Result<(), Refusal> {
+    pub fn renew(
+        &mut self,
+        id: ClaimId,
+        until: std::time::Instant,
+        now: std::time::Instant,
+    ) -> Result<(), Refusal> {
         let expiry = match self.claims.get(&id) {
             Some(Stage::Prepared(claim)) => &claim.expiry,
             Some(Stage::Committed { expiry, .. }) => expiry,
@@ -413,7 +533,9 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
         if empty {
             self.claims.remove(&id);
         }
-        self.adjust(place, |accounts| accounts.held = Q::of(accounts.held.units().saturating_sub(freed.units())));
+        self.adjust(place, |accounts| {
+            accounts.held = Q::of(accounts.held.units().saturating_sub(freed.units()))
+        });
         Ok(left)
     }
 
@@ -432,7 +554,12 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
 
     /// Every place's shortfall to its waits, in the order places were told.
     pub fn shortfalls(&self) -> impl Iterator<Item = Need<P, Q>> + '_ {
-        self.places.iter().filter_map(|(place, _)| self.shortfall(*place).map(|amount| Need { place: *place, amount }))
+        self.places.iter().filter_map(|(place, _)| {
+            self.shortfall(*place).map(|amount| Need {
+                place: *place,
+                amount,
+            })
+        })
     }
 
     /// How many waits are queued.
@@ -440,7 +567,11 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
         self.waiting.len()
     }
 
-    fn generation_is_stale(&mut self, owner: Owner, generation: Generation) -> Option<Answer<P, Q>> {
+    fn generation_is_stale(
+        &mut self,
+        owner: Owner,
+        generation: Generation,
+    ) -> Option<Answer<P, Q>> {
         match self.generations.get(&owner).copied() {
             Some(known) if generation < known => return Some(Answer::Stale { owner, generation }),
             Some(known) if generation == known => return None,
@@ -456,13 +587,18 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
     /// charged as `Retired` until [`Ledger::release`] after a fenced release, because the earlier
     /// incarnation's process or GPU context may still hold that memory (Codex, 2026-11-26 07:20Z).
     fn retire_before(&mut self, owner: Owner, generation: Generation) {
-        self.waiting.retain(|wait| wait.owner != owner || wait.generation >= generation);
+        self.waiting
+            .retain(|wait| wait.owner != owner || wait.generation >= generation);
         let retired: Vec<ClaimId> = self
             .claims
             .iter()
             .filter(|(_, stage)| match stage {
                 Stage::Prepared(claim) => claim.owner == owner && claim.generation < generation,
-                Stage::Committed { owner: held_by, generation: held_in, .. } => *held_by == owner && *held_in < generation,
+                Stage::Committed {
+                    owner: held_by,
+                    generation: held_in,
+                    ..
+                } => *held_by == owner && *held_in < generation,
                 Stage::Retired { .. } => false,
             })
             .map(|(id, _)| *id)
@@ -491,12 +627,24 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
     fn settle(&mut self, claim: &Claim<P, Q>) -> Vec<Need<P, Q>> {
         let mut held = Vec::with_capacity(claim.prepared.len());
         for (need, left) in claim.prepared.iter() {
-            let consumed = Q::of(need.amount.units().saturating_sub(left.swap(0, Ordering::AcqRel)));
+            let consumed = Q::of(
+                need.amount
+                    .units()
+                    .saturating_sub(left.swap(0, Ordering::AcqRel)),
+            );
             self.adjust(need.place, |accounts| {
-                accounts.prepared = Q::of(accounts.prepared.units().saturating_sub(need.amount.units()));
+                accounts.prepared = Q::of(
+                    accounts
+                        .prepared
+                        .units()
+                        .saturating_sub(need.amount.units()),
+                );
                 accounts.held = Q::of(accounts.held.units().saturating_add(consumed.units()));
             });
-            held.push(Need { place: need.place, amount: consumed });
+            held.push(Need {
+                place: need.place,
+                amount: consumed,
+            });
         }
         held
     }
@@ -515,12 +663,34 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
         self.short(owner, needs).is_empty()
     }
 
-    fn grant(&mut self, id: ClaimId, owner: Owner, generation: Generation, needs: Vec<Need<P, Q>>) -> Claim<P, Q> {
+    fn grant(
+        &mut self,
+        id: ClaimId,
+        owner: Owner,
+        generation: Generation,
+        needs: Vec<Need<P, Q>>,
+    ) -> Claim<P, Q> {
         for need in &needs {
-            self.adjust(need.place, |accounts| accounts.prepared = Q::of(accounts.prepared.units().saturating_add(need.amount.units())));
+            self.adjust(need.place, |accounts| {
+                accounts.prepared = Q::of(
+                    accounts
+                        .prepared
+                        .units()
+                        .saturating_add(need.amount.units()),
+                )
+            });
         }
-        let prepared: Arc<[(Need<P, Q>, AtomicU64)]> = needs.into_iter().map(|need| (need, AtomicU64::new(need.amount.units()))).collect();
-        let claim = Claim { id, owner, generation, prepared, expiry: Expiry::never() };
+        let prepared: Arc<[(Need<P, Q>, AtomicU64)]> = needs
+            .into_iter()
+            .map(|need| (need, AtomicU64::new(need.amount.units())))
+            .collect();
+        let claim = Claim {
+            id,
+            owner,
+            generation,
+            prepared,
+            expiry: Expiry::never(),
+        };
         self.claims.insert(id, Stage::Prepared(claim.clone()));
         claim
     }
@@ -528,13 +698,22 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
     fn return_prepared(&mut self, claim: &Claim<P, Q>) {
         for (need, left) in claim.prepared.iter() {
             left.store(0, Ordering::Release); // an unwound claim can no longer be spent
-            self.adjust(need.place, |accounts| accounts.prepared = Q::of(accounts.prepared.units().saturating_sub(need.amount.units())));
+            self.adjust(need.place, |accounts| {
+                accounts.prepared = Q::of(
+                    accounts
+                        .prepared
+                        .units()
+                        .saturating_sub(need.amount.units()),
+                )
+            });
         }
     }
 
     fn return_held(&mut self, held: &[Need<P, Q>]) {
         for need in held {
-            self.adjust(need.place, |accounts| accounts.held = Q::of(accounts.held.units().saturating_sub(need.amount.units())));
+            self.adjust(need.place, |accounts| {
+                accounts.held = Q::of(accounts.held.units().saturating_sub(need.amount.units()))
+            });
         }
     }
 

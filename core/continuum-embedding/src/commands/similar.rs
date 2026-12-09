@@ -25,8 +25,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::ai::embedding::EmbeddingProvider;
 use crate::ai::embedding::vector_math::top_k_similar;
+use crate::ai::embedding::EmbeddingProvider;
 use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
 
 fn default_k() -> usize {
@@ -296,18 +296,31 @@ mod tests {
     // ranking still holds, significance does not.
     #[tokio::test]
     async fn a_degenerate_null_marks_nothing_significant_and_says_so() {
-        let e: Arc<dyn EmbeddingProvider> =
-            Arc::new(crate::ai::embedding::LexicalEmbedder::new());
-        let out = rank_texts(&e, "expand of TensorProduct is incomplete", &cands(), 3, 0.0, 3.0)
-            .await
-            .expect("ranks");
+        let e: Arc<dyn EmbeddingProvider> = Arc::new(crate::ai::embedding::LexicalEmbedder::new());
+        let out = rank_texts(
+            &e,
+            "expand of TensorProduct is incomplete",
+            &cands(),
+            3,
+            0.0,
+            3.0,
+        )
+        .await
+        .expect("ranks");
         assert_eq!(out.gate, "uncalibrated");
         assert!(out.results.iter().all(|h| h.z.is_none() && !h.significant));
         assert_eq!(out.count, 3, "ranking is still delivered");
         // With an explicit raw floor the caller takes responsibility, and the gate says so.
-        let out = rank_texts(&e, "expand of TensorProduct is incomplete", &cands(), 3, 0.5, 3.0)
-            .await
-            .expect("ranks");
+        let out = rank_texts(
+            &e,
+            "expand of TensorProduct is incomplete",
+            &cands(),
+            3,
+            0.5,
+            3.0,
+        )
+        .await
+        .expect("ranks");
         assert_eq!(out.gate, "threshold");
     }
 

@@ -292,7 +292,10 @@ where
     <C as CommandSpec>::Result: serde::de::DeserializeOwned,
 {
     match <<C as CommandSpec>::Result as Deserialize>::deserialize(value) {
-        Ok(output) => (ActVerdict::Declared(C::outcome(&output)), C::dispatch_handle(&output)),
+        Ok(output) => (
+            ActVerdict::Declared(C::outcome(&output)),
+            C::dispatch_handle(&output),
+        ),
         Err(_) => (ActVerdict::Undecodable, None),
     }
 }
@@ -393,9 +396,11 @@ pub trait ActionCommand: Send + Sync + Sized + 'static {
     const ALIASES: &'static [&'static str] = &[];
     /// What this command's calls do to the world. See [`CommandSpec::EFFECT`]; defaults to
     /// `Undeclared`.
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Undeclared;
+    const EFFECT: continuum_base::tool_effect::ToolEffect =
+        continuum_base::tool_effect::ToolEffect::Undeclared;
     /// Where this verb sits in a mind's hands. See [`CommandSpec::DISCLOSURE`]; defaults to `Core`.
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::Core;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::Core;
     /// For a `Withheld` verb: why, and what to use instead. See [`CommandSpec::WITHHELD`].
     const WITHHELD: Option<continuum_base::tool_disclosure::WithheldGuidance> = None;
 
@@ -419,8 +424,10 @@ impl<T: ActionCommand> CommandSpec for T {
     const NATIVE: bool = <T as ActionCommand>::NATIVE;
     const ALIASES: &'static [&'static str] = <T as ActionCommand>::ALIASES;
     const EFFECT: continuum_base::tool_effect::ToolEffect = <T as ActionCommand>::EFFECT;
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = <T as ActionCommand>::DISCLOSURE;
-    const WITHHELD: Option<continuum_base::tool_disclosure::WithheldGuidance> = <T as ActionCommand>::WITHHELD;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        <T as ActionCommand>::DISCLOSURE;
+    const WITHHELD: Option<continuum_base::tool_disclosure::WithheldGuidance> =
+        <T as ActionCommand>::WITHHELD;
     const WIRE: WireShape = WireShape::Bare;
     type Params = <T as ActionCommand>::Params;
     type Result = <T as ActionCommand>::Output;
@@ -553,7 +560,9 @@ mod tests {
         });
         assert_eq!(cmd.name(), "test/counting-action");
         assert_eq!(
-            cmd.descriptor().expect("CountingAction is describable").access_level,
+            cmd.descriptor()
+                .expect("CountingAction is describable")
+                .access_level,
             AccessLevel::Privileged,
             "per-command ACCESS override is honored"
         );
@@ -595,7 +604,10 @@ mod tests {
             "named + categorized: {}",
             err.message
         );
-        assert_eq!(err.refusal, None, "an arguments refusal carries its own typed form, not next moves");
+        assert_eq!(
+            err.refusal, None,
+            "an arguments refusal carries its own typed form, not next moves"
+        );
     }
 
     // what this catches (card 9ed04d88): the check a call passes before dispatch reads it
@@ -605,12 +617,23 @@ mod tests {
     fn the_descriptor_accepts_an_unambiguous_shape_and_returns_what_to_dispatch() {
         let d = CommandDescriptor::of::<EchoAction>().expect("EchoAction is describable");
         let wrapped = serde_json::json!({ "text": { "text": "hi" } });
-        assert_eq!(d.accept(&wrapped).expect("one reading").as_ref(), &serde_json::json!({ "text": "hi" })); // test: a refusal here is the failure being caught
+        assert_eq!(
+            d.accept(&wrapped).expect("one reading").as_ref(),
+            &serde_json::json!({ "text": "hi" })
+        ); // test: a refusal here is the failure being caught
         let number = serde_json::json!({ "text": 5 });
-        assert_eq!(d.accept(&number).expect("rendered").as_ref(), &serde_json::json!({ "text": "5" })); // test: a refusal here is the failure being caught
+        assert_eq!(
+            d.accept(&number).expect("rendered").as_ref(),
+            &serde_json::json!({ "text": "5" })
+        ); // test: a refusal here is the failure being caught
         let clean = serde_json::json!({ "text": "hi" });
-        assert!(matches!(d.accept(&clean), Ok(std::borrow::Cow::Borrowed(_))));
-        assert!(d.accept(&serde_json::json!({ "text": ["hi"] })).is_err(), "a list is not one string");
+        assert!(matches!(
+            d.accept(&clean),
+            Ok(std::borrow::Cow::Borrowed(_))
+        ));
+        assert!(
+            d.accept(&serde_json::json!({ "text": ["hi"] })).is_err(),
+            "a list is not one string"
+        );
     }
-
 }

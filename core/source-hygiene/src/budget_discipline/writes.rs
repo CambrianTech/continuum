@@ -36,6 +36,11 @@ impl SourceRule for WritesOutsideAClass {
         if is_vendored(file) || owned_by(file, OWNERS) {
             return Vec::new();
         }
-        sites(file, self.name(), |code| WRITES.iter().find(|w| code.contains(**w)).map(|w| format!("writes with `{w}`")))
+        sites(file, self.name(), |code| {
+            WRITES
+                .iter()
+                .find(|w| code.contains(**w))
+                .map(|w| format!("writes with `{w}`"))
+        })
     }
 }

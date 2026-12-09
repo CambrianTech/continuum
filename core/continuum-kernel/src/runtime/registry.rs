@@ -91,7 +91,9 @@ impl ModuleRegistry {
         for cmd in crate::sdk_codegen::stateless_command_objects() {
             let name = cmd.name();
             match registry.command_objects.entry(name) {
-                Entry::Occupied(_) => registry.refuse(WiringDefect::DuplicateStatelessCommand { name }),
+                Entry::Occupied(_) => {
+                    registry.refuse(WiringDefect::DuplicateStatelessCommand { name })
+                }
                 Entry::Vacant(slot) => {
                     slot.insert(cmd);
                 }
@@ -115,7 +117,11 @@ impl ModuleRegistry {
             .chain(crate::sdk_codegen::event_registry_defects())
             .cloned()
             .map(WiringDefect::from);
-        match WiringDefects::of(codegen.chain(self.wiring_defects.lock().iter().cloned()).collect()) {
+        match WiringDefects::of(
+            codegen
+                .chain(self.wiring_defects.lock().iter().cloned())
+                .collect(),
+        ) {
             Some(defects) => Err(defects),
             None => Ok(()),
         }
@@ -193,7 +199,10 @@ impl ModuleRegistry {
             // fact is knowable the instant the module registers, and the alternative is a
             // command that silently does not exist for anyone who has to discover it.
             if !crate::sdk_codegen::descriptor_exists(cmd_name) {
-                self.refuse(WiringDefect::MissingDescriptor { command: cmd_name, module: name });
+                self.refuse(WiringDefect::MissingDescriptor {
+                    command: cmd_name,
+                    module: name,
+                });
                 continue;
             }
             match self.command_objects.entry(cmd_name) {
@@ -453,7 +462,8 @@ mod tests {
     struct StubSpec;
     impl crate::sdk_codegen::CommandSpec for StubSpec {
         const NAME: &'static str = "test/stub-descriptor";
-        const ACCESS_LEVEL: crate::sdk_codegen::AccessLevel = crate::sdk_codegen::AccessLevel::AiSafe;
+        const ACCESS_LEVEL: crate::sdk_codegen::AccessLevel =
+            crate::sdk_codegen::AccessLevel::AiSafe;
         const WIRE: crate::sdk_codegen::WireShape = crate::sdk_codegen::WireShape::Bare;
         type Params = StubParams;
         type Result = StubResult;
@@ -466,7 +476,10 @@ mod tests {
             // keys on this, so the descriptor below can be any real one.
             "test/never-declared-verb"
         }
-        fn descriptor(&self) -> Result<crate::sdk_codegen::CommandDescriptor, crate::sdk_codegen::CodegenDefect> {
+        fn descriptor(
+            &self,
+        ) -> Result<crate::sdk_codegen::CommandDescriptor, crate::sdk_codegen::CodegenDefect>
+        {
             crate::sdk_codegen::CommandDescriptor::of::<StubSpec>()
         }
         async fn invoke(
@@ -520,12 +533,23 @@ mod tests {
     fn a_command_constructor_without_a_descriptor_refuses_to_register() {
         let registry = ModuleRegistry::new();
         registry.register(Arc::new(UndeclaredCommandModule));
-        let refused = registry.check_wiring().expect_err("an undeclared command refuses boot");
+        let refused = registry
+            .check_wiring()
+            .expect_err("an undeclared command refuses boot");
         assert!(
-            matches!(refused.defects(), [WiringDefect::MissingDescriptor { command: "test/never-declared-verb", module: "undeclared" }]),
+            matches!(
+                refused.defects(),
+                [WiringDefect::MissingDescriptor {
+                    command: "test/never-declared-verb",
+                    module: "undeclared"
+                }]
+            ),
             "{refused}"
         );
-        assert!(refused.to_string().contains("has NO DESCRIPTOR"), "{refused}");
+        assert!(
+            refused.to_string().contains("has NO DESCRIPTOR"),
+            "{refused}"
+        );
     }
 
     #[test]
@@ -607,5 +631,4 @@ mod tests {
         let found = registry.module_of_type::<TestModule>();
         assert!(found.is_some());
     }
-
 }

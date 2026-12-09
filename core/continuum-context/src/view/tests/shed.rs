@@ -26,10 +26,21 @@ fn whole(claims: &[Claim]) -> Vec<usize> {
 // source's backlog waits for a start that funds it; only what she thinks after the start arrives.
 // The same advance on a view that did not withhold it appends the whole backlog: the defect.
 #[test]
-fn a_shed_sources_backlog_waits_for_a_start_and_never_turns_the_epoch_over() -> Result<(), GrantMismatch> {
+fn a_shed_sources_backlog_waits_for_a_start_and_never_turns_the_epoch_over(
+) -> Result<(), GrantMismatch> {
     let (kept, mut thoughts) = atlas();
-    let (mut view, _) = View::start(&crate::cost::Chars, vec!["head".into()], &[&kept, &thoughts], whole)?;
-    let (mut unwithheld, _) = View::start(&crate::cost::Chars, vec!["head".into()], &[&kept, &thoughts], whole)?;
+    let (mut view, _) = View::start(
+        &crate::cost::Chars,
+        vec!["head".into()],
+        &[&kept, &thoughts],
+        whole,
+    )?;
+    let (mut unwithheld, _) = View::start(
+        &crate::cost::Chars,
+        vec!["head".into()],
+        &[&kept, &thoughts],
+        whole,
+    )?;
     // The allocation could not grant her thoughts their floor: the start sheds them.
     view.turn_over(&crate::cost::Chars, vec!["head".into()], &[&kept], whole)?;
     view.withhold(&[&thoughts]);
@@ -38,12 +49,30 @@ fn a_shed_sources_backlog_waits_for_a_start_and_never_turns_the_epoch_over() -> 
     let newest = "thought 287 ".repeat(85);
     thoughts.push("thought#287", &newest);
     let advance = view.advance(&[&kept, &thoughts]);
-    assert_eq!(advance.chars, newest.len(), "only the thought after the start arrives");
-    assert!(rendered(&view).starts_with(&before), "the epoch only appended");
-    assert_eq!(view.appended_per_act(), Some(newest.len()), "the next start reserves one act's growth, not the backlog");
-    assert!(!view.renders("thoughts", "thought#0"), "the shed backlog is not in her view this epoch");
+    assert_eq!(
+        advance.chars,
+        newest.len(),
+        "only the thought after the start arrives"
+    );
+    assert!(
+        rendered(&view).starts_with(&before),
+        "the epoch only appended"
+    );
+    assert_eq!(
+        view.appended_per_act(),
+        Some(newest.len()),
+        "the next start reserves one act's growth, not the backlog"
+    );
+    assert!(
+        !view.renders("thoughts", "thought#0"),
+        "the shed backlog is not in her view this epoch"
+    );
     let backlog = unwithheld.advance(&[&kept, &thoughts]);
-    assert!(backlog.chars > 270_000, "without the withhold the backlog arrives whole: {}", backlog.chars);
+    assert!(
+        backlog.chars > 270_000,
+        "without the withhold the backlog arrives whole: {}",
+        backlog.chars
+    );
     Ok(())
 }
 
@@ -53,13 +82,36 @@ fn a_shed_sources_backlog_waits_for_a_start_and_never_turns_the_epoch_over() -> 
 #[test]
 fn a_start_that_funds_a_shed_source_restores_its_backlog() -> Result<(), GrantMismatch> {
     let (kept, thoughts) = atlas();
-    let (mut view, _) = View::start(&crate::cost::Chars, vec!["head".into()], &[&kept, &thoughts], whole)?;
+    let (mut view, _) = View::start(
+        &crate::cost::Chars,
+        vec!["head".into()],
+        &[&kept, &thoughts],
+        whole,
+    )?;
     view.turn_over(&crate::cost::Chars, vec!["head".into()], &[&kept], whole)?;
     view.withhold(&[&thoughts]);
-    assert!(view.start_would_restore(&crate::cost::Chars, &[&kept, &thoughts], whole)?, "a start funding her thoughts gives them back");
-    let start = view.turn_over(&crate::cost::Chars, vec!["head".into()], &[&kept, &thoughts], whole)?;
-    assert!(view.renders("thoughts", "thought#0"), "the funded start shows the backlog again");
-    assert_eq!(start.restored_items, 287, "each returning thought is receipted as restored");
-    assert_eq!(view.advance(&[&kept, &thoughts]), Advance::default(), "nothing is withheld after the start that funded it");
+    assert!(
+        view.start_would_restore(&crate::cost::Chars, &[&kept, &thoughts], whole)?,
+        "a start funding her thoughts gives them back"
+    );
+    let start = view.turn_over(
+        &crate::cost::Chars,
+        vec!["head".into()],
+        &[&kept, &thoughts],
+        whole,
+    )?;
+    assert!(
+        view.renders("thoughts", "thought#0"),
+        "the funded start shows the backlog again"
+    );
+    assert_eq!(
+        start.restored_items, 287,
+        "each returning thought is receipted as restored"
+    );
+    assert_eq!(
+        view.advance(&[&kept, &thoughts]),
+        Advance::default(),
+        "nothing is withheld after the start that funded it"
+    );
     Ok(())
 }

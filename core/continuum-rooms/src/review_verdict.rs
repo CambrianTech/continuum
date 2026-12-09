@@ -20,7 +20,9 @@
 //!   ([`verified_head`]).
 
 use airc_core::PeerId;
-use airc_work::{GitObjectId, WorkCard, WorkCardId, WorkReviewOutcome, WorkSubmission, WorkSubmissionReview};
+use airc_work::{
+    GitObjectId, WorkCard, WorkCardId, WorkReviewOutcome, WorkSubmission, WorkSubmissionReview,
+};
 use continuum_experience::experience::binding::ReviewPolicy;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -75,8 +77,11 @@ pub fn author_may_review(
     submission: &WorkSubmission,
     reviewer: PeerId,
 ) -> Result<(), AuthorCannotReview> {
-    match same_mind(minds, submission.publisher, reviewer) && !policy.is_some_and(|p| p.self_review) {
-        true => Err(AuthorCannotReview { card: submission.card_id }),
+    match same_mind(minds, submission.publisher, reviewer) && !policy.is_some_and(|p| p.self_review)
+    {
+        true => Err(AuthorCannotReview {
+            card: submission.card_id,
+        }),
         false => Ok(()),
     }
 }
@@ -84,9 +89,15 @@ pub fn author_may_review(
 /// The submission `review_card` judges, as the board shows it: its parent's newest. `None` for a
 /// card that reviews nothing, or a parent with no submission yet. The claim verb refuses the card
 /// to that submission's mind, and the board does not offer it to her.
-pub fn judged_submission<'b>(review_card: &WorkCard, cards: &'b [WorkCard]) -> Option<&'b WorkSubmission> {
+pub fn judged_submission<'b>(
+    review_card: &WorkCard,
+    cards: &'b [WorkCard],
+) -> Option<&'b WorkSubmission> {
     let parent = review_card.reviews?;
-    cards.iter().find(|card| card.card_id == parent)?.latest_submission()
+    cards
+        .iter()
+        .find(|card| card.card_id == parent)?
+        .latest_submission()
 }
 
 /// A submission's review state, derived from its recorded verdicts.
@@ -127,13 +138,17 @@ pub fn derive<'a>(
             && r.outcome != WorkReviewOutcome::Unknown
             && (policy.self_review || !same_mind(minds, submission.publisher, r.reviewer))
     }) {
-        let slot = newest.entry(minds.mind_of(review.reviewer)).or_insert(review);
+        let slot = newest
+            .entry(minds.mind_of(review.reviewer))
+            .or_insert(review);
         if (review.reviewed_at_ms, review.review_id) > (slot.reviewed_at_ms, slot.review_id) {
             *slot = review;
         }
     }
     let at = |outcome| newest.values().filter(move |r| r.outcome == outcome);
-    let newest_pass = at(WorkReviewOutcome::Passed).map(|r| r.reviewed_at_ms).max();
+    let newest_pass = at(WorkReviewOutcome::Passed)
+        .map(|r| r.reviewed_at_ms)
+        .max();
     let standing_fail = at(WorkReviewOutcome::Failed)
         .filter(|fail| newest_pass.is_none_or(|pass| fail.reviewed_at_ms >= pass))
         .max_by_key(|fail| (fail.reviewed_at_ms, fail.review_id));
@@ -159,7 +174,10 @@ pub enum PassUnverified {
     /// The submission records no head, so nothing a reviewer ran can be shown to be it.
     HeadUnrecorded,
     /// The pass verified a different commit than the one submitted.
-    OtherCommit { named: String, submitted: GitObjectId },
+    OtherCommit {
+        named: String,
+        submitted: GitObjectId,
+    },
 }
 
 /// git's default abbreviated object name (`core.abbrev`'s fixed floor): the shortest form a commit
@@ -189,15 +207,27 @@ impl std::fmt::Display for PassUnverified {
 
 /// The head a pass verified, when the commit she named is `submission`'s head (its full id or an
 /// abbreviation of at least [`SHORT_COMMIT`] digits).
-pub fn verified_head<'s>(submission: &'s WorkSubmission, named: Option<&str>) -> Result<&'s GitObjectId, PassUnverified> {
-    let named = named.map(str::trim).filter(|n| !n.is_empty()).ok_or(PassUnverified::NoHeadNamed)?;
+pub fn verified_head<'s>(
+    submission: &'s WorkSubmission,
+    named: Option<&str>,
+) -> Result<&'s GitObjectId, PassUnverified> {
+    let named = named
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .ok_or(PassUnverified::NoHeadNamed)?;
     if named.len() < SHORT_COMMIT || !named.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(PassUnverified::NotACommit(named.to_string()));
     }
-    let submitted = submission.head.commit().ok_or(PassUnverified::HeadUnrecorded)?;
+    let submitted = submission
+        .head
+        .commit()
+        .ok_or(PassUnverified::HeadUnrecorded)?;
     match submitted.as_str().starts_with(&named.to_ascii_lowercase()) {
         true => Ok(submitted),
-        false => Err(PassUnverified::OtherCommit { named: named.to_string(), submitted: submitted.clone() }),
+        false => Err(PassUnverified::OtherCommit {
+            named: named.to_string(),
+            submitted: submitted.clone(),
+        }),
     }
 }
 
@@ -232,10 +262,18 @@ mod tests {
 
     fn submission() -> WorkSubmission {
         let card = fixture_card(CardState::Review, Some(peer(AUTHOR)), None, "work");
-        WorkSubmission { head: airc_work::SubmissionHead::At(GitObjectId::new(HEAD).expect("hex")), ..fixture_submission(&card) } // expect: a literal hex id
+        WorkSubmission {
+            head: airc_work::SubmissionHead::At(GitObjectId::new(HEAD).expect("hex")),
+            ..fixture_submission(&card)
+        } // expect: a literal hex id
     }
 
-    fn verdict(sub: &WorkSubmission, by: u128, outcome: WorkReviewOutcome, at: u64) -> WorkSubmissionReview {
+    fn verdict(
+        sub: &WorkSubmission,
+        by: u128,
+        outcome: WorkReviewOutcome,
+        at: u64,
+    ) -> WorkSubmissionReview {
         WorkSubmissionReview {
             review_id: airc_work::WorkReviewId::from_u128((u128::from(at) << 8) | by),
             card_id: sub.card_id,
@@ -260,38 +298,160 @@ mod tests {
         use WorkReviewOutcome::{Failed, Passed, Unknown};
         let sub = submission();
         let one = ReviewPolicy::default();
-        let two = ReviewPolicy { required: 2, ..ReviewPolicy::default() };
-        let zero = ReviewPolicy { required: 0, ..ReviewPolicy::default() };
-        let selfish = ReviewPolicy { self_review: true, ..ReviewPolicy::default() };
-        let cases: &[(&str, &ReviewPolicy, &[(u128, WorkReviewOutcome, u64)], ReviewState)] = &[
-            ("nothing recorded is never passed", &one, &[], ReviewState::Awaiting { passes: 0, required: 1 }),
-            ("required: 0 still needs one pass", &zero, &[], ReviewState::Awaiting { passes: 0, required: 0 }),
-            ("the author's own pass (01:04Z shape)", &one, &[(AUTHOR, Passed, 1)], ReviewState::Awaiting { passes: 0, required: 1 }),
-            ("the author's pass under another id (07:04Z ledger shape)", &one, &[(AUTHOR_ALIAS, Passed, 1)], ReviewState::Awaiting { passes: 0, required: 1 }),
-            ("self-review where the room allows it", &selfish, &[(AUTHOR_ALIAS, Passed, 1)], ReviewState::Passed { passes: 1 }),
-            ("one independent pass", &one, &[(PEER_A, Passed, 1)], ReviewState::Passed { passes: 1 }),
-            ("the author's pass then an independent failure", &one, &[(AUTHOR, Passed, 1), (PEER_A, Failed, 2)], ReviewState::SentBack { by: peer(PEER_A) }),
-            ("a later independent failure reopens a pass", &one, &[(PEER_A, Passed, 1), (PEER_B, Failed, 2)], ReviewState::SentBack { by: peer(PEER_B) }),
-            ("a failure older than the newest pass is answered", &one, &[(PEER_B, Failed, 1), (PEER_A, Passed, 2)], ReviewState::Passed { passes: 1 }),
-            ("a tie fails closed", &one, &[(PEER_A, Passed, 2), (PEER_B, Failed, 2)], ReviewState::SentBack { by: peer(PEER_B) }),
-            ("her newer pass replaces her own failure", &one, &[(PEER_A, Failed, 1), (PEER_A, Passed, 2)], ReviewState::Passed { passes: 1 }),
-            ("her newer failure withdraws her own pass", &one, &[(PEER_A, Passed, 1), (PEER_A, Failed, 2)], ReviewState::SentBack { by: peer(PEER_A) }),
-            ("unknown decides nothing", &one, &[(PEER_A, Passed, 1), (PEER_A, Unknown, 2)], ReviewState::Passed { passes: 1 }),
-            ("one reviewer twice is one pass", &two, &[(PEER_A, Passed, 1), (PEER_A, Passed, 2)], ReviewState::Awaiting { passes: 1, required: 2 }),
-            ("two reviewers meet required: 2", &two, &[(PEER_A, Passed, 1), (PEER_B, Passed, 2)], ReviewState::Passed { passes: 2 }),
+        let two = ReviewPolicy {
+            required: 2,
+            ..ReviewPolicy::default()
+        };
+        let zero = ReviewPolicy {
+            required: 0,
+            ..ReviewPolicy::default()
+        };
+        let selfish = ReviewPolicy {
+            self_review: true,
+            ..ReviewPolicy::default()
+        };
+        let cases: &[(
+            &str,
+            &ReviewPolicy,
+            &[(u128, WorkReviewOutcome, u64)],
+            ReviewState,
+        )] = &[
+            (
+                "nothing recorded is never passed",
+                &one,
+                &[],
+                ReviewState::Awaiting {
+                    passes: 0,
+                    required: 1,
+                },
+            ),
+            (
+                "required: 0 still needs one pass",
+                &zero,
+                &[],
+                ReviewState::Awaiting {
+                    passes: 0,
+                    required: 0,
+                },
+            ),
+            (
+                "the author's own pass (01:04Z shape)",
+                &one,
+                &[(AUTHOR, Passed, 1)],
+                ReviewState::Awaiting {
+                    passes: 0,
+                    required: 1,
+                },
+            ),
+            (
+                "the author's pass under another id (07:04Z ledger shape)",
+                &one,
+                &[(AUTHOR_ALIAS, Passed, 1)],
+                ReviewState::Awaiting {
+                    passes: 0,
+                    required: 1,
+                },
+            ),
+            (
+                "self-review where the room allows it",
+                &selfish,
+                &[(AUTHOR_ALIAS, Passed, 1)],
+                ReviewState::Passed { passes: 1 },
+            ),
+            (
+                "one independent pass",
+                &one,
+                &[(PEER_A, Passed, 1)],
+                ReviewState::Passed { passes: 1 },
+            ),
+            (
+                "the author's pass then an independent failure",
+                &one,
+                &[(AUTHOR, Passed, 1), (PEER_A, Failed, 2)],
+                ReviewState::SentBack { by: peer(PEER_A) },
+            ),
+            (
+                "a later independent failure reopens a pass",
+                &one,
+                &[(PEER_A, Passed, 1), (PEER_B, Failed, 2)],
+                ReviewState::SentBack { by: peer(PEER_B) },
+            ),
+            (
+                "a failure older than the newest pass is answered",
+                &one,
+                &[(PEER_B, Failed, 1), (PEER_A, Passed, 2)],
+                ReviewState::Passed { passes: 1 },
+            ),
+            (
+                "a tie fails closed",
+                &one,
+                &[(PEER_A, Passed, 2), (PEER_B, Failed, 2)],
+                ReviewState::SentBack { by: peer(PEER_B) },
+            ),
+            (
+                "her newer pass replaces her own failure",
+                &one,
+                &[(PEER_A, Failed, 1), (PEER_A, Passed, 2)],
+                ReviewState::Passed { passes: 1 },
+            ),
+            (
+                "her newer failure withdraws her own pass",
+                &one,
+                &[(PEER_A, Passed, 1), (PEER_A, Failed, 2)],
+                ReviewState::SentBack { by: peer(PEER_A) },
+            ),
+            (
+                "unknown decides nothing",
+                &one,
+                &[(PEER_A, Passed, 1), (PEER_A, Unknown, 2)],
+                ReviewState::Passed { passes: 1 },
+            ),
+            (
+                "one reviewer twice is one pass",
+                &two,
+                &[(PEER_A, Passed, 1), (PEER_A, Passed, 2)],
+                ReviewState::Awaiting {
+                    passes: 1,
+                    required: 2,
+                },
+            ),
+            (
+                "two reviewers meet required: 2",
+                &two,
+                &[(PEER_A, Passed, 1), (PEER_B, Passed, 2)],
+                ReviewState::Passed { passes: 2 },
+            ),
         ];
         for (name, policy, rows, want) in cases {
-            let reviews: Vec<_> = rows.iter().map(|(by, outcome, at)| verdict(&sub, *by, *outcome, *at)).collect();
+            let reviews: Vec<_> = rows
+                .iter()
+                .map(|(by, outcome, at)| verdict(&sub, *by, *outcome, *at))
+                .collect();
             assert_eq!(derive(&sub, &reviews, policy, &Minds), *want, "{name}");
         }
         // Verdicts on another submission (an earlier head) say nothing about this one.
-        let older = WorkSubmission { submission_id: airc_work::SubmissionId::from_u128(8), ..sub.clone() };
+        let older = WorkSubmission {
+            submission_id: airc_work::SubmissionId::from_u128(8),
+            ..sub.clone()
+        };
         let elsewhere = [verdict(&older, PEER_A, Passed, 1)];
-        assert_eq!(derive(&sub, &elsewhere, &one, &Minds), ReviewState::Awaiting { passes: 0, required: 1 });
+        assert_eq!(
+            derive(&sub, &elsewhere, &one, &Minds),
+            ReviewState::Awaiting {
+                passes: 0,
+                required: 1
+            }
+        );
         // Passes on a submission that recorded no head cannot read passed.
-        let headless = WorkSubmission { head: airc_work::SubmissionHead::Unrecorded, ..sub.clone() };
+        let headless = WorkSubmission {
+            head: airc_work::SubmissionHead::Unrecorded,
+            ..sub.clone()
+        };
         let passed = [verdict(&headless, PEER_A, Passed, 1)];
-        assert_eq!(derive(&headless, &passed, &one, &Minds), ReviewState::HeadUnrecorded);
+        assert_eq!(
+            derive(&headless, &passed, &one, &Minds),
+            ReviewState::HeadUnrecorded
+        );
     }
 
     // what this catches: the author reviewing her own work (cards 0174211f): refused under the id
@@ -302,14 +462,51 @@ mod tests {
     fn the_author_mind_cannot_review_her_own_submission_under_any_id() {
         let sub = submission();
         let refused = Err(AuthorCannotReview { card: sub.card_id });
-        assert_eq!(author_may_review(None, &Minds, &sub, peer(AUTHOR)), refused, "the same id");
-        assert_eq!(author_may_review(None, &Minds, &sub, peer(AUTHOR_ALIAS)), refused, "another id, one mind");
-        assert_eq!(author_may_review(Some(&ReviewPolicy::default()), &Minds, &sub, peer(AUTHOR_ALIAS)), refused, "declared, self false");
-        let selfish = ReviewPolicy { self_review: true, ..ReviewPolicy::default() };
-        assert_eq!(author_may_review(Some(&selfish), &Minds, &sub, peer(AUTHOR_ALIAS)), Ok(()), "the room allows it");
-        assert_eq!(author_may_review(None, &Minds, &sub, peer(PEER_A)), Ok(()), "another mind");
-        assert_eq!(author_may_review(None, &PeerIsMind, &sub, peer(AUTHOR_ALIAS)), Ok(()), "without an identity owner, ids are minds");
-        assert!(AuthorCannotReview { card: sub.card_id }.to_string().contains("work/list"), "the refusal names her next move");
+        assert_eq!(
+            author_may_review(None, &Minds, &sub, peer(AUTHOR)),
+            refused,
+            "the same id"
+        );
+        assert_eq!(
+            author_may_review(None, &Minds, &sub, peer(AUTHOR_ALIAS)),
+            refused,
+            "another id, one mind"
+        );
+        assert_eq!(
+            author_may_review(
+                Some(&ReviewPolicy::default()),
+                &Minds,
+                &sub,
+                peer(AUTHOR_ALIAS)
+            ),
+            refused,
+            "declared, self false"
+        );
+        let selfish = ReviewPolicy {
+            self_review: true,
+            ..ReviewPolicy::default()
+        };
+        assert_eq!(
+            author_may_review(Some(&selfish), &Minds, &sub, peer(AUTHOR_ALIAS)),
+            Ok(()),
+            "the room allows it"
+        );
+        assert_eq!(
+            author_may_review(None, &Minds, &sub, peer(PEER_A)),
+            Ok(()),
+            "another mind"
+        );
+        assert_eq!(
+            author_may_review(None, &PeerIsMind, &sub, peer(AUTHOR_ALIAS)),
+            Ok(()),
+            "without an identity owner, ids are minds"
+        );
+        assert!(
+            AuthorCannotReview { card: sub.card_id }
+                .to_string()
+                .contains("work/list"),
+            "the refusal names her next move"
+        );
     }
 
     // what this catches: a review card offered to, and claimable by, the mind whose submission it
@@ -317,14 +514,26 @@ mod tests {
     #[test]
     fn a_review_card_knows_whose_work_it_judges() {
         let mut parent = fixture_card(CardState::Review, Some(peer(AUTHOR)), None, "work");
-        let review = WorkCard { card_id: WorkCardId::from_u128(0x5e), ..fixture_card(CardState::Open, None, Some(parent.card_id), "review") };
-        assert_eq!(judged_submission(&review, std::slice::from_ref(&parent)), None, "nothing submitted yet");
+        let review = WorkCard {
+            card_id: WorkCardId::from_u128(0x5e),
+            ..fixture_card(CardState::Open, None, Some(parent.card_id), "review")
+        };
+        assert_eq!(
+            judged_submission(&review, std::slice::from_ref(&parent)),
+            None,
+            "nothing submitted yet"
+        );
         parent.submissions.push(fixture_submission(&parent));
         let cards = [parent.clone(), review.clone()];
         let judged = judged_submission(&review, &cards);
         assert_eq!(judged.map(|s| s.publisher), Some(peer(AUTHOR)));
-        assert_eq!(judged_submission(&parent, &cards), None, "a code card reviews nothing");
-        let refused = judged.map(|s| author_may_review(None, &Minds, s, peer(AUTHOR_ALIAS)).is_err());
+        assert_eq!(
+            judged_submission(&parent, &cards),
+            None,
+            "a code card reviews nothing"
+        );
+        let refused =
+            judged.map(|s| author_may_review(None, &Minds, s, peer(AUTHOR_ALIAS)).is_err());
         assert_eq!(refused, Some(true), "so her alias may not claim it");
     }
 
@@ -333,13 +542,36 @@ mod tests {
     #[test]
     fn a_pass_verifies_the_submitted_head_and_no_other_commit() {
         let sub = submission();
-        assert_eq!(verified_head(&sub, Some(HEAD)).map(GitObjectId::as_str), Ok(HEAD));
-        assert_eq!(verified_head(&sub, Some("6345C3A")).map(GitObjectId::as_str), Ok(HEAD), "an abbreviation, any case");
+        assert_eq!(
+            verified_head(&sub, Some(HEAD)).map(GitObjectId::as_str),
+            Ok(HEAD)
+        );
+        assert_eq!(
+            verified_head(&sub, Some("6345C3A")).map(GitObjectId::as_str),
+            Ok(HEAD),
+            "an abbreviation, any case"
+        );
         assert_eq!(verified_head(&sub, None), Err(PassUnverified::NoHeadNamed));
-        assert_eq!(verified_head(&sub, Some("  ")), Err(PassUnverified::NoHeadNamed));
-        assert_eq!(verified_head(&sub, Some("6345c3")), Err(PassUnverified::NotACommit("6345c3".into())), "shorter than git shows");
-        assert!(matches!(verified_head(&sub, Some("905cadb")), Err(PassUnverified::OtherCommit { .. })));
-        let headless = WorkSubmission { head: airc_work::SubmissionHead::Unrecorded, ..sub };
-        assert_eq!(verified_head(&headless, Some(HEAD)), Err(PassUnverified::HeadUnrecorded));
+        assert_eq!(
+            verified_head(&sub, Some("  ")),
+            Err(PassUnverified::NoHeadNamed)
+        );
+        assert_eq!(
+            verified_head(&sub, Some("6345c3")),
+            Err(PassUnverified::NotACommit("6345c3".into())),
+            "shorter than git shows"
+        );
+        assert!(matches!(
+            verified_head(&sub, Some("905cadb")),
+            Err(PassUnverified::OtherCommit { .. })
+        ));
+        let headless = WorkSubmission {
+            head: airc_work::SubmissionHead::Unrecorded,
+            ..sub
+        };
+        assert_eq!(
+            verified_head(&headless, Some(HEAD)),
+            Err(PassUnverified::HeadUnrecorded)
+        );
     }
 }

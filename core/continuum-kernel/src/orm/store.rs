@@ -49,7 +49,10 @@ use uuid::Uuid;
 use crate::orm::adapter::StorageAdapter;
 use crate::orm::entity::OrmEntity;
 use crate::orm::query::{QueryBuilder, StorageQuery};
-use crate::orm::types::{BatchOperation, BatchOperationType, DataRecord, RecordMetadata, SequenceSpec, Sequenced, StorageResult};
+use crate::orm::types::{
+    BatchOperation, BatchOperationType, DataRecord, RecordMetadata, SequenceSpec, Sequenced,
+    StorageResult,
+};
 
 /// Typed failure modes for OrmStore operations. Per [[no-fallbacks-
 /// ever]] + the typed-error pattern: every failure mode is named so
@@ -163,20 +166,23 @@ where
     /// sort_desc on the relevant field.
     pub async fn find_all(&self) -> Result<Vec<(Uuid, T)>, OrmStoreError> {
         // bounded: the verb itself; each caller of find_all is counted where it reads (source-hygiene store_reads/reads.rs)
-        self.find_matching(QueryBuilder::new(T::COLLECTION).build()).await
+        self.find_matching(QueryBuilder::new(T::COLLECTION).build())
+            .await
     }
 
     /// Load the rows `query` selects, paired with their row ids. The query must
     /// target this store's collection.
-    pub async fn find_matching(&self, query: StorageQuery) -> Result<Vec<(Uuid, T)>, OrmStoreError> {
+    pub async fn find_matching(
+        &self,
+        query: StorageQuery,
+    ) -> Result<Vec<(Uuid, T)>, OrmStoreError> {
         let result = self.adapter.query(query).await;
         let records = unwrap_adapter(result, "query", T::COLLECTION)?;
         records
             .into_iter()
             .map(|r| -> Result<(Uuid, T), OrmStoreError> {
                 let id = Uuid::parse_str(&r.id).map_err(OrmStoreError::InvalidUuid)?;
-                let entity: T =
-                    r.decode().map_err(OrmStoreError::DeserializeFailed)?;
+                let entity: T = r.decode().map_err(OrmStoreError::DeserializeFailed)?;
                 Ok((id, entity))
             })
             .collect()
@@ -189,8 +195,12 @@ where
         value: impl Into<serde_json::Value>,
     ) -> Result<Vec<(Uuid, T)>, OrmStoreError> {
         // bounded: the verb itself; each caller of find_eq is counted where it reads (source-hygiene store_reads/reads.rs)
-        self.find_matching(QueryBuilder::new(T::COLLECTION).filter_eq(field, value).build())
-            .await
+        self.find_matching(
+            QueryBuilder::new(T::COLLECTION)
+                .filter_eq(field, value)
+                .build(),
+        )
+        .await
     }
 
     /// Resolve a single row by id. Returns `Ok(None)` when the row
@@ -209,9 +219,7 @@ where
         let result = self.adapter.query(query).await;
         let mut records = unwrap_adapter(result, "query", T::COLLECTION)?;
         match records.pop() {
-            Some(r) => Ok(Some(
-                r.decode().map_err(OrmStoreError::DeserializeFailed)?,
-            )),
+            Some(r) => Ok(Some(r.decode().map_err(OrmStoreError::DeserializeFailed)?)),
             None => Ok(None),
         }
     }
@@ -285,20 +293,33 @@ where
     /// Save `entity` as row `id` unless that row already holds a GREATER `field`: ONE
     /// atomic backend operation ([`StorageAdapter::upsert_monotonic`]), so the compare
     /// can never be separated from the write. Returns whether it was written.
-    pub async fn save_monotonic(&self, id: Uuid, entity: &T, field: &str) -> Result<bool, OrmStoreError> {
+    pub async fn save_monotonic(
+        &self,
+        id: Uuid,
+        entity: &T,
+        field: &str,
+    ) -> Result<bool, OrmStoreError> {
         let record = DataRecord {
             id: id.to_string(),
             collection: T::COLLECTION.to_string(),
             data: row_data(entity)?,
             metadata: RecordMetadata::default(),
         };
-        unwrap_adapter(self.adapter.upsert_monotonic(record, field).await, "upsert_monotonic", T::COLLECTION)
+        unwrap_adapter(
+            self.adapter.upsert_monotonic(record, field).await,
+            "upsert_monotonic",
+            T::COLLECTION,
+        )
     }
 
     /// Delete every row `query` selects, judged when the delete runs: ONE backend
     /// statement ([`StorageAdapter::delete_matching`]). Returns the count removed.
     pub async fn delete_matching(&self, query: StorageQuery) -> Result<usize, OrmStoreError> {
-        unwrap_adapter(self.adapter.delete_matching(query).await, "delete_matching", T::COLLECTION)
+        unwrap_adapter(
+            self.adapter.delete_matching(query).await,
+            "delete_matching",
+            T::COLLECTION,
+        )
     }
 
     /// Delete a row. Returns `Ok(true)` if a row was deleted,
@@ -316,7 +337,10 @@ fn row_data<P: Serialize>(entity: &P) -> Result<serde_json::Value, OrmStoreError
 
 /// Apply `operations` (built by stores sharing `adapter`) ATOMICALLY: every one commits, or none
 /// does. The one way a decision and the row it changes are written together.
-pub async fn commit(adapter: &Arc<dyn StorageAdapter>, operations: Vec<BatchOperation>) -> Result<(), OrmStoreError> {
+pub async fn commit(
+    adapter: &Arc<dyn StorageAdapter>,
+    operations: Vec<BatchOperation>,
+) -> Result<(), OrmStoreError> {
     let result = adapter.batch(operations).await;
     unwrap_adapter(result, "batch", "atomic commit")?;
     Ok(())
@@ -364,7 +388,9 @@ fn unwrap_adapter<T>(
         Err(OrmStoreError::AdapterFailed {
             operation,
             collection: collection.to_string(),
-            detail: result.error.unwrap_or_else(|| "the adapter gave no reason".to_string()), // unwrap_or_else: a failure without a message is reported as one
+            detail: result
+                .error
+                .unwrap_or_else(|| "the adapter gave no reason".to_string()), // unwrap_or_else: a failure without a message is reported as one
         })
     }
 }
@@ -386,7 +412,9 @@ fn unwrap_storage<T>(
     } else {
         Err(OrmStoreError::SchemaFailed {
             collection: collection.to_string(),
-            detail: result.error.unwrap_or_else(|| "the adapter gave no reason".to_string()), // unwrap_or_else: a failure without a message is reported as one
+            detail: result
+                .error
+                .unwrap_or_else(|| "the adapter gave no reason".to_string()), // unwrap_or_else: a failure without a message is reported as one
         })
     }
 }
@@ -508,12 +536,25 @@ mod tests {
         let store = OrmStore::<TinyEntity>::new(adapter).await.expect("store");
         let id = Uuid::new_v4();
         let looks_like_json = "{\"path\": \"sympy\"}";
-        store.save(id, &tiny(id, looks_like_json)).await.expect("save");
-        let by_id = store.find_by_id(id).await.expect("find_by_id").expect("present");
-        assert_eq!(by_id.label, looks_like_json, "find_by_id kept the text verbatim");
+        store
+            .save(id, &tiny(id, looks_like_json))
+            .await
+            .expect("save");
+        let by_id = store
+            .find_by_id(id)
+            .await
+            .expect("find_by_id")
+            .expect("present");
+        assert_eq!(
+            by_id.label, looks_like_json,
+            "find_by_id kept the text verbatim"
+        );
         let all = store.find_all().await.expect("find_all decodes every row");
         assert_eq!(all.len(), 1);
-        assert_eq!(all[0].1.label, looks_like_json, "find_all kept the text verbatim");
+        assert_eq!(
+            all[0].1.label, looks_like_json,
+            "find_all kept the text verbatim"
+        );
     }
 
     #[tokio::test]

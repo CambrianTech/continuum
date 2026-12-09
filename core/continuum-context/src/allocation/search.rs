@@ -80,24 +80,44 @@ fn worth(priority: u8, tokens: u32) -> f64 {
 /// required, at most its max, the rest water-filled by priority. `None` when the required floors
 /// alone exceed `room`.
 pub fn continuous_value(room: u32, claims: &[FlexClaim]) -> Option<f64> {
-    let lower = |c: &FlexClaim| if c.required { f64::from(c.floor_tokens) } else { 0.0 };
-    let upper = |c: &FlexClaim| f64::from(c.max_tokens.max(if c.required { c.floor_tokens } else { 0 }));
+    let lower = |c: &FlexClaim| {
+        if c.required {
+            f64::from(c.floor_tokens)
+        } else {
+            0.0
+        }
+    };
+    let upper = |c: &FlexClaim| {
+        f64::from(
+            c.max_tokens
+                .max(if c.required { c.floor_tokens } else { 0 }),
+        )
+    };
     let room = f64::from(room);
     let floors: f64 = claims.iter().map(lower).sum();
     if floors > room {
         return None;
     }
     let total = |share: &dyn Fn(&FlexClaim) -> f64| -> f64 {
-        claims.iter().map(|c| f64::from(c.priority) * share(c).ln_1p()).sum()
+        claims
+            .iter()
+            .map(|c| f64::from(c.priority) * share(c).ln_1p())
+            .sum()
     };
     if claims.iter().map(upper).sum::<f64>() <= room {
         return Some(total(&upper));
     }
     // x(λ) = clamp(p/λ − 1, lower, upper): Σx falls as λ rises. Bisect λ until Σx meets the room
     // (to f64 precision: the bound is the arithmetic, never a chosen tolerance).
-    let at = |lambda: f64| move |c: &FlexClaim| (f64::from(c.priority) / lambda - 1.0).clamp(lower(c), upper(c));
+    let at = |lambda: f64| {
+        move |c: &FlexClaim| (f64::from(c.priority) / lambda - 1.0).clamp(lower(c), upper(c))
+    };
     let sum = |lambda: f64| claims.iter().map(at(lambda)).sum::<f64>();
-    let mut hi = claims.iter().map(|c| f64::from(c.priority)).fold(0.0, f64::max).max(f64::MIN_POSITIVE);
+    let mut hi = claims
+        .iter()
+        .map(|c| f64::from(c.priority))
+        .fold(0.0, f64::max)
+        .max(f64::MIN_POSITIVE);
     let mut lo = f64::MIN_POSITIVE;
     while hi - lo > hi * f64::EPSILON {
         let mid = lo + (hi - lo) / 2.0;
@@ -112,38 +132,75 @@ pub fn continuous_value(room: u32, claims: &[FlexClaim]) -> Option<f64> {
 
 /// The binding hard limit when every hard limit together exceeds `window`.
 pub fn overflow(window: u32, groups: &[Group], continuous: &[FlexClaim]) -> Option<Overflow> {
-    let limits = groups
-        .iter()
-        .map(|g| (g.id.as_str(), g.limit()))
-        .chain(continuous.iter().filter(|c| c.required).map(|c| (c.source_id.as_str(), c.floor_tokens)));
-    let needed = limits.clone().map(|(_, limit)| limit).fold(0, u32::saturating_add);
+    let limits = groups.iter().map(|g| (g.id.as_str(), g.limit())).chain(
+        continuous
+            .iter()
+            .filter(|c| c.required)
+            .map(|c| (c.source_id.as_str(), c.floor_tokens)),
+    );
+    let needed = limits
+        .clone()
+        .map(|(_, limit)| limit)
+        .fold(0, u32::saturating_add);
     if needed <= window {
         return None;
     }
     let (binding, binding_limit) = limits.max_by_key(|&(_, limit)| limit).unwrap_or(("", 0)); // unwrap_or: an overflow has at least one limit
-    Some(Overflow { needed, window, binding: binding.to_owned(), binding_limit })
+    Some(Overflow {
+        needed,
+        window,
+        binding: binding.to_owned(),
+        binding_limit,
+    })
 }
 
 /// The value of one combination, exactly: `None` when it does not fit.
-pub(crate) fn value_of(window: u32, groups: &[Group], picks: &[usize], continuous: &[FlexClaim]) -> Option<f64> {
-    let spent = groups.iter().zip(picks).map(|(g, &pick)| g.options[pick]).fold(0, u32::saturating_add);
+pub(crate) fn value_of(
+    window: u32,
+    groups: &[Group],
+    picks: &[usize],
+    continuous: &[FlexClaim],
+) -> Option<f64> {
+    let spent = groups
+        .iter()
+        .zip(picks)
+        .map(|(g, &pick)| g.options[pick])
+        .fold(0, u32::saturating_add);
     let rest = window.checked_sub(spent)?;
-    let leveled: f64 = groups.iter().zip(picks).map(|(g, &pick)| worth(g.priority, g.options[pick])).sum();
+    let leveled: f64 = groups
+        .iter()
+        .zip(picks)
+        .map(|(g, &pick)| worth(g.priority, g.options[pick]))
+        .sum();
     continuous_value(rest, continuous).map(|value| leveled + value)
 }
 
 /// Which option each group shows within `window`, beside `continuous`, refining `guess` (the
 /// allocation's first guess, one option per group: `allocation::first_guess`, the flexbox's
 /// grants rounded down). `Err` only when every hard limit together does not fit.
-pub fn search(window: u32, groups: &[Group], continuous: &[FlexClaim], guess: Vec<usize>) -> Result<Searched, Overflow> {
+pub fn search(
+    window: u32,
+    groups: &[Group],
+    continuous: &[FlexClaim],
+    guess: Vec<usize>,
+) -> Result<Searched, Overflow> {
     if let Some(over) = overflow(window, groups, continuous) {
         return Err(over);
     }
-    let first_guess_value = value_of(window, groups, &guess, continuous).unwrap_or(f64::NEG_INFINITY); // unwrap_or: a guess that does not fit is worth nothing
+    let first_guess_value =
+        value_of(window, groups, &guess, continuous).unwrap_or(f64::NEG_INFINITY); // unwrap_or: a guess that does not fit is worth nothing
     let limits: u32 = groups.iter().map(Group::limit).fold(0, u32::saturating_add);
     let slack = window - limits.min(window);
-    let span: u32 = groups.iter().map(|g| g.want() - g.limit()).fold(0, u32::saturating_add).min(slack);
-    let count: u32 = groups.iter().map(|g| g.options.len() as u32).sum::<u32>().max(1);
+    let span: u32 = groups
+        .iter()
+        .map(|g| g.want() - g.limit())
+        .fold(0, u32::saturating_add)
+        .min(slack);
+    let count: u32 = groups
+        .iter()
+        .map(|g| g.options.len() as u32)
+        .sum::<u32>()
+        .max(1);
     let unit = span.div_ceil(count).max(1);
     // Rounding up adds less than one unit per group, so every combination that fits exactly lies
     // within the slack's units plus one per group: the table spans them, and the exact check below
@@ -158,7 +215,9 @@ pub fn search(window: u32, groups: &[Group], continuous: &[FlexClaim], guess: Ve
     for group in groups {
         let mut next: Vec<Cell> = vec![None; cells];
         for (b, state) in best.iter().enumerate() {
-            let Some((value, extra, picks)) = state else { continue };
+            let Some((value, extra, picks)) = state else {
+                continue;
+            };
             for (pick, &cost) in group.options.iter().enumerate() {
                 visited += 1;
                 let above = cost - group.limit();
@@ -168,7 +227,9 @@ pub fn search(window: u32, groups: &[Group], continuous: &[FlexClaim], guess: Ve
                     continue;
                 }
                 let candidate = value + worth(group.priority, cost);
-                if next[at].as_ref().is_none_or(|(held, held_extra, _)| candidate > *held || (candidate == *held && exact < *held_extra)) {
+                if next[at].as_ref().is_none_or(|(held, held_extra, _)| {
+                    candidate > *held || (candidate == *held && exact < *held_extra)
+                }) {
                     let mut picks = picks.clone();
                     picks.push(pick);
                     next[at] = Some((candidate, exact, picks));
@@ -180,7 +241,9 @@ pub fn search(window: u32, groups: &[Group], continuous: &[FlexClaim], guess: Ve
     let mut chosen = best
         .into_iter()
         .flatten()
-        .filter_map(|(_, _, picks)| value_of(window, groups, &picks, continuous).map(|value| (value, picks)))
+        .filter_map(|(_, _, picks)| {
+            value_of(window, groups, &picks, continuous).map(|value| (value, picks))
+        })
         .max_by(|a, b| a.0.total_cmp(&b.0));
     // The exact climb: any one consumer a level up, alone or while another gives a level back,
     // wherever the exact costs fit and the value rises, until no such move does.
@@ -190,7 +253,9 @@ pub fn search(window: u32, groups: &[Group], continuous: &[FlexClaim], guess: Ve
             for up in (0..groups.len()).filter(|&g| picks[g] > 0) {
                 let mut raised = picks.clone();
                 raised[up] -= 1;
-                for down in (0..groups.len()).filter(|&h| h != up && picks[h] + 1 < groups[h].options.len()) {
+                for down in
+                    (0..groups.len()).filter(|&h| h != up && picks[h] + 1 < groups[h].options.len())
+                {
                     let mut swapped = raised.clone();
                     swapped[down] += 1;
                     moves.push(swapped);
@@ -199,7 +264,9 @@ pub fn search(window: u32, groups: &[Group], continuous: &[FlexClaim], guess: Ve
             }
             let best_move = moves
                 .into_iter()
-                .filter_map(|trial| value_of(window, groups, &trial, continuous).map(|v| (v, trial)))
+                .filter_map(|trial| {
+                    value_of(window, groups, &trial, continuous).map(|v| (v, trial))
+                })
                 .max_by(|a, b| a.0.total_cmp(&b.0));
             match best_move {
                 Some((v, trial)) if v > *value => {
@@ -211,10 +278,19 @@ pub fn search(window: u32, groups: &[Group], continuous: &[FlexClaim], guess: Ve
         }
     }
     let (value, picks, refined) = match chosen {
-        Some((value, picks)) if value > first_guess_value => { let refined = picks != guess; (value, picks, refined) },
+        Some((value, picks)) if value > first_guess_value => {
+            let refined = picks != guess;
+            (value, picks, refined)
+        }
         _ => (first_guess_value, guess, false),
     };
-    Ok(Searched { picks, value, first_guess_value, refined, cells: visited })
+    Ok(Searched {
+        picks,
+        value,
+        first_guess_value,
+        refined,
+        cells: visited,
+    })
 }
 
 #[cfg(test)]

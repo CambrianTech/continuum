@@ -182,7 +182,9 @@ async fn publish_plan_drives_the_watch() {
     assert!(rx.borrow().is_none(), "starts unpublished");
     // A measured demand, as every live node has (the seat's leased-in sample ring is
     // process-global across tests; a requirement it carries needs a ceiling above it).
-    daemon.working_set.record_in_memory(uuid::Uuid::new_v4(), 200_000, 1);
+    daemon
+        .working_set
+        .record_in_memory(uuid::Uuid::new_v4(), 200_000, 1);
 
     let budget = HostBudget {
         usable_bytes: 45 * GB,
@@ -254,12 +256,16 @@ async fn a_plan_below_one_coding_turn_is_not_published_and_the_previous_stands()
     // a 65k lane in `a_jittering_gain_never_accumulates_into_a_re_home` (CI, 2026-09-20).
     let resident = uuid::Uuid::new_v4();
     for i in 0..8 {
-        daemon.working_set.record_sent_in_memory(resident, 56_057, 1 + i);
+        daemon
+            .working_set
+            .record_sent_in_memory(resident, 56_057, 1 + i);
     }
     // …and a measured demand ceiling above it (the assembled context a turn wanted),
     // as every live node has — without it the demand cap is the bootstrap prior and no
     // plan can hold a 56k requirement, which is a harness artifact, not a law.
-    daemon.working_set.record_in_memory(uuid::Uuid::new_v4(), 200_000, 1);
+    daemon
+        .working_set
+        .record_in_memory(uuid::Uuid::new_v4(), 200_000, 1);
     // A roomy budget: a real window is published.
     daemon.publish_plan(
         HostBudget {
@@ -337,7 +343,8 @@ async fn a_plan_below_one_coding_turn_is_not_published_and_the_previous_stands()
     );
     cold.working_set = crate::cognition::working_set::WorkingSetRegistry::new();
     cold.set_leased_in_sent_source(Arc::new(Vec::new));
-    cold.working_set.record_in_memory(uuid::Uuid::new_v4(), 200_000, 1);
+    cold.working_set
+        .record_in_memory(uuid::Uuid::new_v4(), 200_000, 1);
     let rx_cold = cold.subscribe();
     let small = vec![footprint_from_parts("coder-1.5b", GB, 32_768, true, None).unwrap()];
     cold.publish_plan(
@@ -630,11 +637,18 @@ async fn register_as_consumer_wires_serving_into_the_authority() {
 #[tokio::test]
 async fn a_hold_is_published_keeps_its_start_and_is_cleared_on_release() {
     use crate::inference::engine_residency::{EngineIncarnation, Occupancy, ResidentWork};
-    let daemon = daemon_with(Arc::new(FakeServer::healthy(Arc::new(AtomicUsize::new(0)), true)));
+    let daemon = daemon_with(Arc::new(FakeServer::healthy(
+        Arc::new(AtomicUsize::new(0)),
+        true,
+    )));
     let work = |started_s: u64| ResidentWork {
         job: uuid::Uuid::from_u128(0xf633bd36),
         out: "f633bd36.gguf".into(),
-        engine: EngineIncarnation { pid: 33_971, started_s, port: 58_057 },
+        engine: EngineIncarnation {
+            pid: 33_971,
+            started_s,
+            port: 58_057,
+        },
         base_model: "continuum-ai/qwen2.5-coder-1.5b-instruct-GGUF".into(),
         created_ms: 1_793_120_435_262,
         consumer: "genome-train:f633bd36".into(),
@@ -645,16 +659,41 @@ async fn a_hold_is_published_keeps_its_start_and_is_cleared_on_release() {
     };
     let held = Occupancy::Resident(vec![work(1_793_118_524)]);
     daemon.publish_hold(&held);
-    let first = daemon.serving_tx.borrow().held_for.clone().expect("a held engine says what holds it");
+    let first = daemon
+        .serving_tx
+        .borrow()
+        .held_for
+        .clone()
+        .expect("a held engine says what holds it");
     let _ = daemon.serving_tx.send_replace(ServingSnapshot::empty()); // another publisher, whole
     daemon.publish_hold(&held);
-    let again = daemon.serving_tx.borrow().held_for.clone().expect("still held");
-    assert_eq!(again.since_ms, first.since_ms, "the hold's start survives a replaced snapshot");
+    let again = daemon
+        .serving_tx
+        .borrow()
+        .held_for
+        .clone()
+        .expect("still held");
+    assert_eq!(
+        again.since_ms, first.since_ms,
+        "the hold's start survives a replaced snapshot"
+    );
     daemon.publish_hold(&Occupancy::Resident(vec![work(1_793_200_000)]));
-    let relaunched = daemon.serving_tx.borrow().held_for.clone().expect("held by the relaunched engine's work");
-    assert_ne!(relaunched.by, first.by, "a changed incarnation is a different hold, never the old one carried over");
+    let relaunched = daemon
+        .serving_tx
+        .borrow()
+        .held_for
+        .clone()
+        .expect("held by the relaunched engine's work");
+    assert_ne!(
+        relaunched.by, first.by,
+        "a changed incarnation is a different hold, never the old one carried over"
+    );
     daemon.publish_hold(&Occupancy::Free);
-    assert_eq!(daemon.serving_tx.borrow().held_for, None, "a released engine is not held");
+    assert_eq!(
+        daemon.serving_tx.borrow().held_for,
+        None,
+        "a released engine is not held"
+    );
 }
 
 // what this catches: a sequence published the engine's whole shared pool as its window (every
@@ -665,10 +704,22 @@ async fn a_hold_is_published_keeps_its_start_and_is_cleared_on_release() {
 fn each_sequence_is_published_its_share_of_the_shared_pool() {
     use super::sequence_share;
     let (share, sequences) = sequence_share(290_560, 5, 262_144);
-    assert_eq!((share, sequences), (58_112, 5), "the M5: four residents and the scratch sequence");
+    assert_eq!(
+        (share, sequences),
+        (58_112, 5),
+        "the M5: four residents and the scratch sequence"
+    );
     assert!(share * sequences <= 290_560, "the shares fit the pool");
-    assert_eq!(sequence_share(290_560, 1, 100_000), (100_000, 1), "one sequence is capped at the trained window");
-    assert_eq!(sequence_share(290_560, 0, 262_144), (262_144, 1), "no sequence count is one, never a divide by zero");
+    assert_eq!(
+        sequence_share(290_560, 1, 100_000),
+        (100_000, 1),
+        "one sequence is capped at the trained window"
+    );
+    assert_eq!(
+        sequence_share(290_560, 0, 262_144),
+        (262_144, 1),
+        "no sequence count is one, never a divide by zero"
+    );
 }
 
 // what this catches (b4be7bc59 on the M5, 2026-11-03 18:18Z, rolled back): a cold boot publishing
@@ -680,28 +731,53 @@ fn each_sequence_is_published_its_share_of_the_shared_pool() {
 #[test]
 fn a_pass_that_retires_its_record_re_plans_never_publishing_the_starved_plan() {
     use super::super::planning::{starved_plan, until_decided, PlanOutcome, Starved};
-    assert_eq!(starved_plan(false, true), Starved::Replan, "cold boot, record retired: re-plan, never publish");
-    assert_eq!(starved_plan(false, false), Starved::Publish, "cold boot, starved by surviving inputs: publish");
-    assert_eq!(starved_plan(true, true), Starved::PreviousStands, "a published plan stands");
+    assert_eq!(
+        starved_plan(false, true),
+        Starved::Replan,
+        "cold boot, record retired: re-plan, never publish"
+    );
+    assert_eq!(
+        starved_plan(false, false),
+        Starved::Publish,
+        "cold boot, starved by surviving inputs: publish"
+    );
+    assert_eq!(
+        starved_plan(true, true),
+        Starved::PreviousStands,
+        "a published plan stands"
+    );
     assert_eq!(starved_plan(true, false), Starved::PreviousStands);
-    let mut passes = vec![PlanOutcome::RetiredItsRecord, PlanOutcome::RetiredItsRecord, PlanOutcome::Decided].into_iter();
+    let mut passes = vec![
+        PlanOutcome::RetiredItsRecord,
+        PlanOutcome::RetiredItsRecord,
+        PlanOutcome::Decided,
+    ]
+    .into_iter();
     let mut ran = 0;
     until_decided(|| {
         ran += 1;
         passes.next().expect("no pass after the deciding one")
     });
-    assert_eq!(ran, 3, "re-plans while a pass retires its record, stops at the pass that decides");
+    assert_eq!(
+        ran, 3,
+        "re-plans while a pass retires its record, stops at the pass that decides"
+    );
 }
 
 // what this catches: a launch before any plan exists (no sampled budget, no plan published):
 // the engine must not start from defaults (Cormac's case 3 on #5739).
 #[tokio::test]
 async fn no_plan_published_means_no_launch() {
-    let daemon = daemon_with(Arc::new(FakeServer::healthy(Arc::new(AtomicUsize::new(0)), true)));
-    assert!(daemon.plan_tx.borrow().plan.is_none(), "nothing planned yet");
+    let daemon = daemon_with(Arc::new(FakeServer::healthy(
+        Arc::new(AtomicUsize::new(0)),
+        true,
+    )));
+    assert!(
+        daemon.plan_tx.borrow().plan.is_none(),
+        "nothing planned yet"
+    );
     assert!(daemon.reconcile_to_plan().is_none(), "no plan, no launch");
 }
-
 
 // what this catches: a pool step reaching the minds' grants only at serving's next tick (up to a
 // tick late, RTOS rule 10). The grant publisher subscribes to the live pool, so a step alone
@@ -727,12 +803,12 @@ async fn a_pool_step_publishes_the_grants_without_a_tick() {
         started_s: 1_794_000_000,
         port: 8_090,
     };
-    daemon
-        .live_pool
-        .send_replace(crate::modules::serving_daemon::live_pool::LivePool::Lowered {
+    daemon.live_pool.send_replace(
+        crate::modules::serving_daemon::live_pool::LivePool::Lowered {
             tokens: 65_536,
             on: engine,
-        });
+        },
+    );
     // A last-resort bound so a missing subscription fails the test instead of hanging it; the
     // publication itself is driven by the pool change.
     tokio::time::timeout(std::time::Duration::from_secs(5), evaluations.changed())

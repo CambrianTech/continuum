@@ -14,10 +14,10 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::routing::command_acl::is_command_authorized;
 use crate::modules::grid::caller_trust;
-use crate::sdk_codegen::{ActionCommand, CommandError, Ctx, WireShape};
+use crate::routing::command_acl::is_command_authorized;
 use crate::sdk_codegen::ext::command_registry_live;
+use crate::sdk_codegen::{ActionCommand, CommandError, Ctx, WireShape};
 
 /// Params for `commands/list` — an optional case-insensitive name substring to
 /// filter by (so a tray can ask "what `data/*` commands exist?"). Empty ⇒ all.
@@ -91,7 +91,8 @@ impl ActionCommand for CommandsList {
     const NAME: &'static str = "commands/list";
     const ALIASES: &'static [&'static str] = &["list_commands"];
     const NATIVE: bool = true; // discovery pair — the persona reaches the long tail through this
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::Always;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::Always;
     const DESCRIPTION: &'static str =
         "List the available commands (name, description, access, params type) from the live \
          registry. Optional `filter` is a case-insensitive name substring.";

@@ -16,11 +16,19 @@ pub fn exported_bindings(source: &str) -> BTreeSet<String> {
     let mut rest = source;
     while let Some(at) = rest.find("export_to") {
         rest = &rest[at + "export_to".len()..];
-        let Some(literal) = rest.trim_start().strip_prefix('=').map(str::trim_start) else { continue };
-        let Some(literal) = literal.strip_prefix('"') else { continue };
-        let Some(end) = literal.find('"') else { continue };
+        let Some(literal) = rest.trim_start().strip_prefix('=').map(str::trim_start) else {
+            continue;
+        };
+        let Some(literal) = literal.strip_prefix('"') else {
+            continue;
+        };
+        let Some(end) = literal.find('"') else {
+            continue;
+        };
         let path = &literal[..end];
-        let Some((_, rel)) = path.split_once("protocol/typescript/") else { continue };
+        let Some((_, rel)) = path.split_once("protocol/typescript/") else {
+            continue;
+        };
         match rel.ends_with('/') || rel.is_empty() {
             false => {
                 out.insert(rel.to_string());
@@ -81,7 +89,11 @@ fn next_item_name(after: &str) -> Option<String> {
 /// Committed bindings no Rust type exports. Barrels (`index.ts`) are kept in step with their
 /// directory by `continuum-core`'s `generated_barrel_sync`, so they are not bindings here.
 pub fn orphans(committed: &BTreeSet<String>, exported: &BTreeSet<String>) -> Vec<String> {
-    committed.iter().filter(|f| !f.ends_with("index.ts") && !exported.contains(*f)).cloned().collect()
+    committed
+        .iter()
+        .filter(|f| !f.ends_with("index.ts") && !exported.contains(*f))
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]
@@ -91,12 +103,17 @@ mod tests {
 
     /// Every `.rs` file under `dir`, skipping build output and vendored trees.
     fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name();
             if path.is_dir() {
-                if !matches!(name.to_str(), Some("target" | "vendor" | "node_modules" | ".git")) {
+                if !matches!(
+                    name.to_str(),
+                    Some("target" | "vendor" | "node_modules" | ".git")
+                ) {
                     rust_files(&path, out);
                 }
             } else if path.extension().is_some_and(|e| e == "rs") {
@@ -108,7 +125,9 @@ mod tests {
     /// Every `.ts` file under `protocol/typescript/`, relative to it.
     fn committed_bindings(root: &Path) -> BTreeSet<String> {
         fn walk(base: &Path, dir: &Path, out: &mut BTreeSet<String>) {
-            let Ok(entries) = std::fs::read_dir(dir) else { return };
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_dir() {
@@ -149,10 +168,18 @@ mod tests {
             pub(crate) enum Event<T> { A(T) }
         "#;
         let got = exported_bindings(src);
-        let want: BTreeSet<String> = ["rag/LlmMessage.ts", "genome/Tier.ts", "scene/Event.ts"].map(String::from).into();
+        let want: BTreeSet<String> = ["rag/LlmMessage.ts", "genome/Tier.ts", "scene/Event.ts"]
+            .map(String::from)
+            .into();
         assert_eq!(got, want);
-        let committed: BTreeSet<String> = ["rag/LlmMessage.ts", "rag/index.ts", "rag/RagContext.ts"].map(String::from).into();
-        assert_eq!(orphans(&committed, &got), vec!["rag/RagContext.ts".to_string()]);
+        let committed: BTreeSet<String> =
+            ["rag/LlmMessage.ts", "rag/index.ts", "rag/RagContext.ts"]
+                .map(String::from)
+                .into();
+        assert_eq!(
+            orphans(&committed, &got),
+            vec!["rag/RagContext.ts".to_string()]
+        );
     }
 
     // what this catches: a deleted ts-rs type leaving its binding committed (the drift step
@@ -164,14 +191,21 @@ mod tests {
         for top in ["core", "client", "apps"] {
             rust_files(&root.join(top), &mut sources);
         }
-        assert!(!sources.is_empty(), "no Rust sources under {}: the scan read nothing", root.display());
+        assert!(
+            !sources.is_empty(),
+            "no Rust sources under {}: the scan read nothing",
+            root.display()
+        );
         let exported: BTreeSet<String> = sources
             .iter()
             .filter_map(|p| std::fs::read_to_string(p).ok())
             .flat_map(|s| exported_bindings(&s))
             .collect();
         let committed = committed_bindings(&root);
-        assert!(!committed.is_empty(), "no bindings under protocol/typescript: the scan read nothing");
+        assert!(
+            !committed.is_empty(),
+            "no bindings under protocol/typescript: the scan read nothing"
+        );
         let found = orphans(&committed, &exported);
         for f in found.iter().take(8) {
             eprintln!("  orphan binding: protocol/typescript/{f}");

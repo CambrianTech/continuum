@@ -49,7 +49,10 @@ async fn the_real_relay_serves_its_engine_and_a_restarted_core_follows_it() {
     // A stand-in engine: a banner, then a numbered line every 100 ms, in its own process group as
     // launch spawns the real one.
     let mut engine_child = tokio::process::Command::new("sh")
-        .args(["-c", "echo banner >&2; i=0; while true; do i=$((i+1)); echo line $i >&2; sleep 0.1; done"])
+        .args([
+            "-c",
+            "echo banner >&2; i=0; while true; do i=$((i+1)); echo line $i >&2; sleep 0.1; done",
+        ])
         .stderr(Stdio::piped())
         .process_group(0)
         .spawn()
@@ -66,42 +69,96 @@ async fn the_real_relay_serves_its_engine_and_a_restarted_core_follows_it() {
     let engine = engine.expect("the stand-in engine's start time is readable");
 
     let relay_binary = Path::new(env!("CARGO_BIN_EXE_continuum-core-server"));
-    let stderr = engine_child.stderr.take().expect("the engine's stderr is piped");
-    let Handoff::Reader(mut relay) = spawn_reader(relay_binary, process::to_args(engine), stderr, pid).expect("spawn the relay") else {
+    let stderr = engine_child
+        .stderr
+        .take()
+        .expect("the engine's stderr is piped");
+    let Handoff::Reader(mut relay) =
+        spawn_reader(relay_binary, process::to_args(engine), stderr, pid).expect("spawn the relay")
+    else {
         panic!("unix hands the engine's stderr to the relay");
     };
     let relay_pid = relay.id().expect("a running relay has a pid");
-    let pgid = std::process::Command::new("ps").args(["-o", "pgid=", "-p", &relay_pid.to_string()]).output().expect("ps");
-    assert_eq!(String::from_utf8_lossy(&pgid.stdout).trim(), pid.to_string(), "the relay is in its engine's group");
+    let pgid = std::process::Command::new("ps")
+        .args(["-o", "pgid=", "-p", &relay_pid.to_string()])
+        .output()
+        .expect("ps");
+    assert_eq!(
+        String::from_utf8_lossy(&pgid.stdout).trim(),
+        pid.to_string(),
+        "the relay is in its engine's group"
+    );
 
     // The spawning core: readiness from this incarnation, and the banner held for it.
     let socket = process::endpoint(port).expect("the endpoint under HOME");
-    let ready = follow::ready(engine, &socket, &mut relay, Duration::from_secs(10)).await.expect("the real relay serves this engine");
+    let ready = follow::ready(engine, &socket, &mut relay, Duration::from_secs(10))
+        .await
+        .expect("the real relay serves this engine");
     let first_seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let first = follow::follow_ready(engine, socket.clone(), ready, Box::new(Record(Arc::clone(&first_seen)))).expect("the first follower");
+    let first = follow::follow_ready(
+        engine,
+        socket.clone(),
+        ready,
+        Box::new(Record(Arc::clone(&first_seen))),
+    )
+    .expect("the first follower");
     until("the spawning core gets the banner and lines", || {
         let seen = first_seen.lock();
         seen.first().is_some_and(|l| l == "banner") && seen.iter().any(|l| l.starts_with("line "))
     })
     .await;
-    until("its heartbeats keep the engine's silence clock", || child_log::silent_ms(pid).is_some()).await;
+    until("its heartbeats keep the engine's silence clock", || {
+        child_log::silent_ms(pid).is_some()
+    })
+    .await;
 
     // The core exits: its follower ends, and with it the engine's clock in this process.
     first.abort();
     assert!(first.await.is_err_and(|e| e.is_cancelled()));
-    assert_eq!(child_log::silent_ms(pid), None, "the clock goes with the core that kept it");
+    assert_eq!(
+        child_log::silent_ms(pid),
+        None,
+        "the clock goes with the core that kept it"
+    );
 
     // A restarted core adopts the engine and follows the same relay: new lines, never a replay.
     let second_seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    assert!(follow::follow(engine, Box::new(Record(Arc::clone(&second_seen)))), "the adoption path follows the relay");
-    until("the restarted core gets the engine's new lines", || second_seen.lock().iter().any(|l| l.starts_with("line "))).await;
-    until("and keeps its silence clock", || child_log::silent_ms(pid).is_some()).await;
-    assert!(!second_seen.lock().iter().any(|l| l == "banner"), "a later core is never replayed the banner");
-    let archive = std::fs::read_to_string(home.path().join(".continuum").join("logs").join(format!("llama-server-{port}.log"))).expect("the relay's archive");
-    assert!(archive.starts_with("banner\n"), "the archive holds the engine's lines from its first");
+    assert!(
+        follow::follow(engine, Box::new(Record(Arc::clone(&second_seen)))),
+        "the adoption path follows the relay"
+    );
+    until("the restarted core gets the engine's new lines", || {
+        second_seen.lock().iter().any(|l| l.starts_with("line "))
+    })
+    .await;
+    until("and keeps its silence clock", || {
+        child_log::silent_ms(pid).is_some()
+    })
+    .await;
+    assert!(
+        !second_seen.lock().iter().any(|l| l == "banner"),
+        "a later core is never replayed the banner"
+    );
+    let archive = std::fs::read_to_string(
+        home.path()
+            .join(".continuum")
+            .join("logs")
+            .join(format!("llama-server-{port}.log")),
+    )
+    .expect("the relay's archive");
+    assert!(
+        archive.starts_with("banner\n"),
+        "the archive holds the engine's lines from its first"
+    );
 
     // The engine ends: every writer of its stderr closes, and the relay ends with it.
     engine_child.kill().await.expect("kill the stand-in engine");
-    let status = tokio::time::timeout(Duration::from_secs(10), relay.wait()).await.expect("the relay ends with its engine").expect("the relay's exit");
-    assert!(status.success(), "the relay ends cleanly at its engine's end: {status}");
+    let status = tokio::time::timeout(Duration::from_secs(10), relay.wait())
+        .await
+        .expect("the relay ends with its engine")
+        .expect("the relay's exit");
+    assert!(
+        status.success(),
+        "the relay ends cleanly at its engine's end: {status}"
+    );
 }

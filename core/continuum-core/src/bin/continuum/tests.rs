@@ -7,6 +7,8 @@ use super::*;
 mod checkpoint_tests;
 #[path = "tests/core_artifact_tests.rs"]
 mod core_artifact_tests;
+#[path = "tests/dark_build_tests.rs"]
+mod dark_build_tests;
 #[path = "tests/deploy_consume_tests.rs"]
 mod deploy_consume_tests;
 #[path = "tests/dispatch_tests.rs"]
@@ -17,5 +19,3 @@ mod processes_tests;
 mod reboot_tests;
 #[path = "tests/stop_tests.rs"]
 mod stop_tests;
-#[path = "tests/dark_build_tests.rs"]
-mod dark_build_tests;

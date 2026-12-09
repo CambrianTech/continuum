@@ -67,7 +67,9 @@ pub fn verdict(closed: AdmissionClose, observed: HoldObservation, force: bool) -
     };
     if let Some(why) = unclosed {
         return if force {
-            HoldVerdict::Proceed(Some(format!("--force: {why}; this handoff proceeds while a run may still be admitted")))
+            HoldVerdict::Proceed(Some(format!(
+                "--force: {why}; this handoff proceeds while a run may still be admitted"
+            )))
         } else {
             HoldVerdict::Defer(format!("{why}. The deploy waits and retries on its next pass; `continuum reboot --force` overrides."))
         };
@@ -117,16 +119,36 @@ mod tests {
     // and `--force` skipped the read, ending work with no receipt of what it ended.
     #[test]
     fn only_a_confirmed_absence_of_work_proceeds_and_force_names_what_it_ends() {
-        let work = || "genome-train:8b46862c on ggml-org/Qwen3.8-27B-GGUF (engine pid 37904, port 58057)".to_string();
+        let work = || {
+            "genome-train:8b46862c on ggml-org/Qwen3.8-27B-GGUF (engine pid 37904, port 58057)"
+                .to_string()
+        };
         let closed = || AdmissionClose::Closed;
-        assert_eq!(verdict(closed(), HoldObservation::Free, false), HoldVerdict::Proceed(None));
-        assert!(matches!(verdict(AdmissionClose::NoServing, HoldObservation::NoCore, false), HoldVerdict::Proceed(Some(_))), "no core: said, then proceeds");
-        assert!(matches!(verdict(closed(), HoldObservation::LiveWork(work()), false), HoldVerdict::Defer(why) if why.contains("genome-train:8b46862c")));
-        assert!(matches!(verdict(closed(), HoldObservation::Unreadable("timed out".into()), false), HoldVerdict::Defer(why) if why.contains("timed out")),
-            "an unreadable hold on a live core is unknown, never nothing");
-        assert!(matches!(verdict(closed(), HoldObservation::LiveWork(work()), true), HoldVerdict::Proceed(Some(said)) if said.contains("genome-train:8b46862c")),
-            "--force names the work it ends");
-        assert!(matches!(verdict(closed(), HoldObservation::Unreadable("timed out".into()), true), HoldVerdict::Proceed(Some(said)) if said.contains("without knowing")));
+        assert_eq!(
+            verdict(closed(), HoldObservation::Free, false),
+            HoldVerdict::Proceed(None)
+        );
+        assert!(
+            matches!(
+                verdict(AdmissionClose::NoServing, HoldObservation::NoCore, false),
+                HoldVerdict::Proceed(Some(_))
+            ),
+            "no core: said, then proceeds"
+        );
+        assert!(
+            matches!(verdict(closed(), HoldObservation::LiveWork(work()), false), HoldVerdict::Defer(why) if why.contains("genome-train:8b46862c"))
+        );
+        assert!(
+            matches!(verdict(closed(), HoldObservation::Unreadable("timed out".into()), false), HoldVerdict::Defer(why) if why.contains("timed out")),
+            "an unreadable hold on a live core is unknown, never nothing"
+        );
+        assert!(
+            matches!(verdict(closed(), HoldObservation::LiveWork(work()), true), HoldVerdict::Proceed(Some(said)) if said.contains("genome-train:8b46862c")),
+            "--force names the work it ends"
+        );
+        assert!(
+            matches!(verdict(closed(), HoldObservation::Unreadable("timed out".into()), true), HoldVerdict::Proceed(Some(said)) if said.contains("without knowing"))
+        );
     }
 
     // what this catches (card 51d6b4a6, the IntelMac 2026-11-08): a run in the engine the handoff
@@ -136,13 +158,36 @@ mod tests {
     // does not keep; only --force carries past an open admission.
     #[test]
     fn work_in_the_kept_engine_is_carried_through_the_handoff_with_admission_closed() {
-        let work = || "genome-train:cc9a10dc on continuum-ai/qwen2.5-coder-1.5b-instruct-GGUF (engine pid 30681, port 58057)".to_string();
-        assert_eq!(verdict(AdmissionClose::Closed, HoldObservation::Carried(work()), false), HoldVerdict::Carry(work()));
-        assert_eq!(verdict(AdmissionClose::Closed, HoldObservation::Carried(work()), true), HoldVerdict::Carry(work()), "--force ends nothing it can carry");
-        assert!(matches!(verdict(AdmissionClose::Busy, HoldObservation::Carried(work()), false), HoldVerdict::Defer(why) if why.contains("lifecycle gate")));
-        assert!(matches!(verdict(AdmissionClose::NotSupported, HoldObservation::Carried(work()), false), HoldVerdict::Defer(why) if why.contains("cc9a10dc") && why.contains("predates")),
-            "admission left open defers a carry (Codex on #5872)");
-        assert!(matches!(verdict(AdmissionClose::NotSupported, HoldObservation::Carried(work()), true), HoldVerdict::Carry(said) if said.contains("--force")));
+        let work = || {
+            "genome-train:cc9a10dc on continuum-ai/qwen2.5-coder-1.5b-instruct-GGUF (engine pid 30681, port 58057)".to_string()
+        };
+        assert_eq!(
+            verdict(
+                AdmissionClose::Closed,
+                HoldObservation::Carried(work()),
+                false
+            ),
+            HoldVerdict::Carry(work())
+        );
+        assert_eq!(
+            verdict(
+                AdmissionClose::Closed,
+                HoldObservation::Carried(work()),
+                true
+            ),
+            HoldVerdict::Carry(work()),
+            "--force ends nothing it can carry"
+        );
+        assert!(
+            matches!(verdict(AdmissionClose::Busy, HoldObservation::Carried(work()), false), HoldVerdict::Defer(why) if why.contains("lifecycle gate"))
+        );
+        assert!(
+            matches!(verdict(AdmissionClose::NotSupported, HoldObservation::Carried(work()), false), HoldVerdict::Defer(why) if why.contains("cc9a10dc") && why.contains("predates")),
+            "admission left open defers a carry (Codex on #5872)"
+        );
+        assert!(
+            matches!(verdict(AdmissionClose::NotSupported, HoldObservation::Carried(work()), true), HoldVerdict::Carry(said) if said.contains("--force"))
+        );
     }
 
     // what this catches (card 91921d0f, Codex on #5551): a run admitted between the hold read and
@@ -151,12 +196,40 @@ mod tests {
     // the window stays open; with no core there is nothing to close.
     #[test]
     fn a_free_hold_proceeds_only_with_admission_closed_or_nothing_to_close() {
-        assert_eq!(verdict(AdmissionClose::NoServing, HoldObservation::Free, false), HoldVerdict::Proceed(None), "no serving lifecycle: nothing to admit");
-        assert!(matches!(verdict(AdmissionClose::Busy, HoldObservation::Free, false), HoldVerdict::Defer(why) if why.contains("lifecycle gate")));
-        assert!(matches!(verdict(AdmissionClose::Failed("timed out".into()), HoldObservation::Free, false), HoldVerdict::Defer(why) if why.contains("timed out")));
-        assert!(matches!(verdict(AdmissionClose::Busy, HoldObservation::Free, true), HoldVerdict::Proceed(Some(said)) if said.contains("--force")));
-        assert!(matches!(verdict(AdmissionClose::NotSupported, HoldObservation::Free, false), HoldVerdict::Proceed(Some(said)) if said.contains("predates")));
-        assert!(matches!(verdict(AdmissionClose::NotSupported, HoldObservation::LiveWork("w".into()), false), HoldVerdict::Defer(_)), "live work still defers on an old core");
-        assert!(matches!(verdict(AdmissionClose::Busy, HoldObservation::NoCore, false), HoldVerdict::Proceed(Some(_))), "no core: nothing held, nothing to close");
+        assert_eq!(
+            verdict(AdmissionClose::NoServing, HoldObservation::Free, false),
+            HoldVerdict::Proceed(None),
+            "no serving lifecycle: nothing to admit"
+        );
+        assert!(
+            matches!(verdict(AdmissionClose::Busy, HoldObservation::Free, false), HoldVerdict::Defer(why) if why.contains("lifecycle gate"))
+        );
+        assert!(
+            matches!(verdict(AdmissionClose::Failed("timed out".into()), HoldObservation::Free, false), HoldVerdict::Defer(why) if why.contains("timed out"))
+        );
+        assert!(
+            matches!(verdict(AdmissionClose::Busy, HoldObservation::Free, true), HoldVerdict::Proceed(Some(said)) if said.contains("--force"))
+        );
+        assert!(
+            matches!(verdict(AdmissionClose::NotSupported, HoldObservation::Free, false), HoldVerdict::Proceed(Some(said)) if said.contains("predates"))
+        );
+        assert!(
+            matches!(
+                verdict(
+                    AdmissionClose::NotSupported,
+                    HoldObservation::LiveWork("w".into()),
+                    false
+                ),
+                HoldVerdict::Defer(_)
+            ),
+            "live work still defers on an old core"
+        );
+        assert!(
+            matches!(
+                verdict(AdmissionClose::Busy, HoldObservation::NoCore, false),
+                HoldVerdict::Proceed(Some(_))
+            ),
+            "no core: nothing held, nothing to close"
+        );
     }
 }

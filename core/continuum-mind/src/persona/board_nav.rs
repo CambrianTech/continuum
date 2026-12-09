@@ -29,7 +29,12 @@ pub enum BoardGroup {
 }
 
 impl BoardGroup {
-    pub const ALL: [BoardGroup; 4] = [BoardGroup::Claimable, BoardGroup::HeldByOthers, BoardGroup::Merged, BoardGroup::Closed];
+    pub const ALL: [BoardGroup; 4] = [
+        BoardGroup::Claimable,
+        BoardGroup::HeldByOthers,
+        BoardGroup::Merged,
+        BoardGroup::Closed,
+    ];
 
     /// Its wire name: what `work/list group=` takes.
     pub fn name(self) -> &'static str {
@@ -55,12 +60,18 @@ impl BoardGroup {
             BoardGroup::Merged | BoardGroup::Closed => Fold::All,
             BoardGroup::Claimable | BoardGroup::HeldByOthers => Fold::Recent,
         };
-        Group { label: self.label(), expand: Expand::verb("work/list").with("group", self.name()), fold }
+        Group {
+            label: self.label(),
+            expand: Expand::verb("work/list").with("group", self.name()),
+            fold,
+        }
     }
 
     /// The group whose node reads `label`.
     pub fn of_label(label: &str) -> Option<BoardGroup> {
-        BoardGroup::ALL.into_iter().find(|group| group.label() == label)
+        BoardGroup::ALL
+            .into_iter()
+            .find(|group| group.label() == label)
     }
 }
 
@@ -74,5 +85,11 @@ pub(crate) fn group_of(card: &airc_work::WorkCard, me: Uuid, now_ms: u64) -> Opt
     if card.owner.map(|owner| owner.as_uuid()) == Some(me) {
         return None;
     }
-    Some(if crate::cognition::card_holder::claimable_now(card, now_ms) { BoardGroup::Claimable } else { BoardGroup::HeldByOthers })
+    Some(
+        if crate::cognition::card_holder::claimable_now(card, now_ms) {
+            BoardGroup::Claimable
+        } else {
+            BoardGroup::HeldByOthers
+        },
+    )
 }

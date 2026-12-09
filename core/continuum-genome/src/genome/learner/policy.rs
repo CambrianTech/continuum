@@ -20,7 +20,10 @@ pub struct LearnPolicy {
 }
 
 /// The policy for a bucket that pinned `lora` and `schedule` (either may be absent).
-pub fn learn_policy(lora: Option<&LoRAHyperparams>, schedule: Option<&ScheduleParams>) -> Result<LearnPolicy, String> {
+pub fn learn_policy(
+    lora: Option<&LoRAHyperparams>,
+    schedule: Option<&ScheduleParams>,
+) -> Result<LearnPolicy, String> {
     let defaults = crate::genome::fine_tuning::native_jobs_defaults();
     let lora = lora.cloned().unwrap_or(defaults.0); // the bucket set none: the trainer's one default owner
     let schedule = schedule.cloned().unwrap_or(defaults.1); // the same owner, for the step's rate
@@ -47,7 +50,11 @@ pub fn gguf_targets(modules: &[String]) -> Result<Vec<String>, String> {
             "gate_proj" | "ffn_gate" => "ffn_gate",
             "up_proj" | "ffn_up" => "ffn_up",
             "down_proj" | "ffn_down" => "ffn_down",
-            other => return Err(format!("LoRA target module {other:?} has no engine (GGUF) equivalent")),
+            other => {
+                return Err(format!(
+                    "LoRA target module {other:?} has no engine (GGUF) equivalent"
+                ))
+            }
         };
         if !out.iter().any(|held| held == target) {
             out.push(target.to_owned());
@@ -68,9 +75,20 @@ mod tests {
     #[test]
     fn an_unset_bucket_learns_with_the_trainers_defaults_and_targets_map_or_refuse() {
         let policy = learn_policy(None, None).expect("test: the defaults are learnable");
-        assert_eq!((policy.rank, policy.alpha, policy.targets.clone(), policy.top_layers), (8, 16.0, vec!["attn_q".to_owned(), "attn_v".to_owned()], 0));
+        assert_eq!(
+            (
+                policy.rank,
+                policy.alpha,
+                policy.targets.clone(),
+                policy.top_layers
+            ),
+            (8, 16.0, vec!["attn_q".to_owned(), "attn_v".to_owned()], 0)
+        );
         assert_eq!(policy.learning_rate, 1e-4);
-        assert_eq!(gguf_targets(&["q_proj".into(), "attn_v".into(), "q_proj".into()]).expect("test: maps"), vec!["attn_q", "attn_v"]);
+        assert_eq!(
+            gguf_targets(&["q_proj".into(), "attn_v".into(), "q_proj".into()]).expect("test: maps"),
+            vec!["attn_q", "attn_v"]
+        );
         assert!(gguf_targets(&["lm_head".into()]).is_err());
     }
 }

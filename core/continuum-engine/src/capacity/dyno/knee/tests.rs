@@ -11,7 +11,11 @@ fn evidence() -> Evidence {
 }
 
 fn intelmac(e: &Evidence) -> Engine {
-    Engine { prefill: e.intelmac_prefill(), decode: e.intelmac_decode(), ubatch: e.intelmac_prefill_only.value.ubatch }
+    Engine {
+        prefill: e.intelmac_prefill(),
+        decode: e.intelmac_decode(),
+        ubatch: e.intelmac_prefill_only.value.ubatch,
+    }
 }
 
 /// The bench posted straight to the engine's slots: admitted while a slot is free.
@@ -34,11 +38,19 @@ impl Admission for EngineSlots {
 }
 
 fn slots(n: usize) -> EngineSlots {
-    EngineSlots { slots: n, held: Default::default() }
+    EngineSlots {
+        slots: n,
+        held: Default::default(),
+    }
 }
 
 fn cold(prompt_tokens: u32) -> Request {
-    Request { arrival_s: 0.0, prompt_tokens, decode_tokens: 1, warm: false }
+    Request {
+        arrival_s: 0.0,
+        prompt_tokens,
+        decode_tokens: 1,
+        warm: false,
+    }
 }
 
 /// The largest |predicted - recorded| of sorted completions, as a fraction of the trial's wall.
@@ -47,14 +59,22 @@ fn residual(predicted: &[f64], recorded: &[f64], wall_s: f64) -> f64 {
     p.sort_by(f64::total_cmp);
     let mut r = recorded.to_vec();
     r.sort_by(f64::total_cmp);
-    p.iter().zip(&r).map(|(a, b)| (a - b).abs() / wall_s).fold(0.0, f64::max)
+    p.iter()
+        .zip(&r)
+        .map(|(a, b)| (a - b).abs() / wall_s)
+        .fold(0.0, f64::max)
 }
 
 /// The IntelMac trace Codex specified: one warm decoder and `n` cold arrivals, warm first or last
 /// in slot order (all submitted at once, as the bench did).
 fn trace(e: &Evidence, n: usize, warm_first: bool) -> Vec<Request> {
     let m = &e.intelmac_mixed.value;
-    let warm = Request { arrival_s: 0.0, prompt_tokens: m.warm_prompt_tokens, decode_tokens: m.decode_tokens, warm: true };
+    let warm = Request {
+        arrival_s: 0.0,
+        prompt_tokens: m.warm_prompt_tokens,
+        decode_tokens: m.decode_tokens,
+        warm: true,
+    };
     let colds = std::iter::repeat_n(cold(m.cold_prompt_tokens), n);
     match warm_first {
         true => std::iter::once(warm).chain(colds).collect(),
@@ -74,10 +94,27 @@ mod derivation {
     #[test]
     fn the_intelmac_knee_is_derived_from_its_curve_and_an_unmeasured_band_is_typed() {
         let e = evidence();
-        assert_eq!(derive_knee(&e.intelmac_prefill(), NoiseBand::Unmeasured), Knee::Derived(1));
-        assert_eq!(derive_knee(&e.intelmac_prefill(), NoiseBand::Measured(0.0)), Knee::Derived(1));
-        assert!(matches!(derive_knee(&e.intelmac_decode(), NoiseBand::Unmeasured), Knee::NeedsNoiseBand { below: 1, above: 2, .. }));
-        assert_eq!(derive_knee(&e.intelmac_decode(), NoiseBand::Measured(1.0)), Knee::Derived(9), "a curve still rising at its last point stops there");
+        assert_eq!(
+            derive_knee(&e.intelmac_prefill(), NoiseBand::Unmeasured),
+            Knee::Derived(1)
+        );
+        assert_eq!(
+            derive_knee(&e.intelmac_prefill(), NoiseBand::Measured(0.0)),
+            Knee::Derived(1)
+        );
+        assert!(matches!(
+            derive_knee(&e.intelmac_decode(), NoiseBand::Unmeasured),
+            Knee::NeedsNoiseBand {
+                below: 1,
+                above: 2,
+                ..
+            }
+        ));
+        assert_eq!(
+            derive_knee(&e.intelmac_decode(), NoiseBand::Measured(1.0)),
+            Knee::Derived(9),
+            "a curve still rising at its last point stops there"
+        );
     }
 }
 
@@ -94,12 +131,19 @@ mod calibration {
         let engine = intelmac(&e);
         let bench = &e.intelmac_prefill_only.value;
         for trial in &bench.trials {
-            let reqs: Vec<Request> = (0..trial.concurrency).map(|_| cold(bench.prompt_tokens)).collect();
+            let reqs: Vec<Request> = (0..trial.concurrency)
+                .map(|_| cold(bench.prompt_tokens))
+                .collect();
             let run = engine.run(&reqs, &mut slots(bench.served_slots));
             let predicted: Vec<f64> = run.outcomes.iter().map(|o| o.completion_s).collect();
             let err = residual(&predicted, &trial.completions_s, trial.wall_s);
             eprintln!("prefill-only n={}: predicted {predicted:.1?} recorded {:?} residual {:.1}% of {:.1} s", trial.concurrency, trial.completions_s, err * 100.0, trial.wall_s);
-            assert!(err <= 0.05, "n={}: residual {:.1}% > 5%", trial.concurrency, err * 100.0);
+            assert!(
+                err <= 0.05,
+                "n={}: residual {:.1}% > 5%",
+                trial.concurrency,
+                err * 100.0
+            );
         }
     }
 
@@ -114,19 +158,42 @@ mod calibration {
         let engine = intelmac(&e);
         let m = &e.intelmac_mixed.value;
         for trial in &m.trials {
-            let warm = Request { arrival_s: 0.0, prompt_tokens: m.warm_prompt_tokens, decode_tokens: m.decode_tokens, warm: true };
-            let reqs: Vec<Request> = std::iter::repeat_n(cold(m.cold_prompt_tokens), trial.cold as usize)
-                .chain(std::iter::repeat_n(warm, trial.warm as usize))
-                .collect();
-            let run = engine.run(&reqs, &mut slots(e.intelmac_prefill_only.value.served_slots));
-            let (c, w): (Vec<_>, Vec<_>) = reqs.iter().zip(&run.outcomes).partition(|(r, _)| !r.warm);
+            let warm = Request {
+                arrival_s: 0.0,
+                prompt_tokens: m.warm_prompt_tokens,
+                decode_tokens: m.decode_tokens,
+                warm: true,
+            };
+            let reqs: Vec<Request> =
+                std::iter::repeat_n(cold(m.cold_prompt_tokens), trial.cold as usize)
+                    .chain(std::iter::repeat_n(warm, trial.warm as usize))
+                    .collect();
+            let run = engine.run(
+                &reqs,
+                &mut slots(e.intelmac_prefill_only.value.served_slots),
+            );
+            let (c, w): (Vec<_>, Vec<_>) =
+                reqs.iter().zip(&run.outcomes).partition(|(r, _)| !r.warm);
             let cold_p: Vec<f64> = c.iter().map(|(_, o)| o.completion_s).collect();
             let warm_p: Vec<f64> = w.iter().map(|(_, o)| o.completion_s).collect();
             let last_cold = cold_p.iter().copied().fold(0.0, f64::max);
-            assert!(w.iter().all(|(_, o)| o.first_token_s >= last_cold), "cold-first: no warm token before the last cold finishes");
-            let err = residual(&cold_p, &trial.cold_completions_s, trial.wall_s).max(residual(&warm_p, &trial.warm_completions_s, trial.wall_s));
+            assert!(
+                w.iter().all(|(_, o)| o.first_token_s >= last_cold),
+                "cold-first: no warm token before the last cold finishes"
+            );
+            let err = residual(&cold_p, &trial.cold_completions_s, trial.wall_s).max(residual(
+                &warm_p,
+                &trial.warm_completions_s,
+                trial.wall_s,
+            ));
             eprintln!("mixed {}+{}: cold {cold_p:.1?} vs {:?}, warm {warm_p:.1?} vs {:?}, residual {:.1}%", trial.cold, trial.warm, trial.cold_completions_s, trial.warm_completions_s, err * 100.0);
-            assert!(err <= 0.20, "mixed {}+{}: residual {:.1}% > 20%", trial.cold, trial.warm, err * 100.0);
+            assert!(
+                err <= 0.20,
+                "mixed {}+{}: residual {:.1}% > 20%",
+                trial.cold,
+                trial.warm,
+                err * 100.0
+            );
         }
     }
 
@@ -146,20 +213,40 @@ mod calibration {
                 ubatch: p.ubatch,
             };
             let reqs = [
-                Request { arrival_s: 0.0, prompt_tokens: sweep.warm_prompt_tokens - sweep.warm_cached_tokens, decode_tokens: sweep.decode_tokens, warm: true },
-                Request { arrival_s: sweep.cold_starts_after_s, prompt_tokens: sweep.cold_prompt_tokens, decode_tokens: sweep.decode_tokens, warm: false },
+                Request {
+                    arrival_s: 0.0,
+                    prompt_tokens: sweep.warm_prompt_tokens - sweep.warm_cached_tokens,
+                    decode_tokens: sweep.decode_tokens,
+                    warm: true,
+                },
+                Request {
+                    arrival_s: sweep.cold_starts_after_s,
+                    prompt_tokens: sweep.cold_prompt_tokens,
+                    decode_tokens: sweep.decode_tokens,
+                    warm: false,
+                },
             ];
             let run = engine.run(&reqs, &mut slots(2));
             let gap = run.outcomes[0].longest_gap_s;
             let recorded_gap = p.warm_max_gap_s.iter().copied().fold(0.0, f64::max);
             let wall = run.outcomes[1].completion_s - sweep.cold_starts_after_s;
             let recorded_wall = mean(&p.cold_wall_s);
-            let (gap_err, wall_err) = ((gap - recorded_gap) / recorded_gap, (wall - recorded_wall) / recorded_wall);
+            let (gap_err, wall_err) = (
+                (gap - recorded_gap) / recorded_gap,
+                (wall - recorded_wall) / recorded_wall,
+            );
             eprintln!("m5 ubatch {}: gap {gap:.3} vs {recorded_gap:.3} ({:+.1}%), cold wall {wall:.1} vs {recorded_wall:.1} ({:+.1}%); warm decode {:.1} tok/s recorded, not modeled (MTP drafting)",
                 p.ubatch, gap_err * 100.0, wall_err * 100.0, mean(&p.warm_decode_tok_per_s));
-            assert!(gap_err.abs() <= 0.10 && wall_err.abs() <= 0.15, "ubatch {}", p.ubatch);
+            assert!(
+                gap_err.abs() <= 0.10 && wall_err.abs() <= 0.15,
+                "ubatch {}",
+                p.ubatch
+            );
             if let Some((g, w)) = last {
-                assert!(gap > g && wall < w, "the tradeoff: a larger chunk lengthens the gap and shortens the cold wall");
+                assert!(
+                    gap > g && wall < w,
+                    "the tradeoff: a larger chunk lengthens the gap and shortens the cold wall"
+                );
             }
             last = Some((gap, wall));
         }
@@ -172,7 +259,9 @@ mod calibration {
     fn todays_admission_admits_the_recorded_hours_eight_cold_arrivals_at_once() {
         let hour = evidence().intelmac_live_hour.value;
         let mut lanes = TodaysLanes::new(hour.served_lanes, LanePriority::Directed);
-        let admitted = (0..hour.lane_grants_s.len()).filter(|i| lanes.try_admit(*i)).count();
+        let admitted = (0..hour.lane_grants_s.len())
+            .filter(|i| lanes.try_admit(*i))
+            .count();
         assert_eq!(admitted, hour.lane_grants_s.len());
         let f = hour.first_completion;
         eprintln!("hour: Eitan prefill {} tokens in {} ms ({:.1} tok/s), decode {:.2} tok/s; 7 unserved for {} s",
@@ -193,7 +282,10 @@ mod todays_admission {
 
     fn run_today(e: &Evidence, n: usize, warm_first: bool) -> Run {
         let lanes = e.intelmac_live_hour.value.served_lanes;
-        intelmac(e).run(&trace(e, n, warm_first), &mut TodaysLanes::new(lanes, LanePriority::Directed))
+        intelmac(e).run(
+            &trace(e, n, warm_first),
+            &mut TodaysLanes::new(lanes, LanePriority::Directed),
+        )
     }
 
     // what this catches: nothing by itself; it prints Codex's per-request table and holds the
@@ -207,8 +299,14 @@ mod todays_admission {
                 eprintln!("n={n} warm_first={warm_first}: makespan {:.1} s, aggregate {:.1} tok/s, oldest waiter {:.1} s, active cold {}",
                     run.makespan_s, run.aggregate_tok_per_s, run.oldest_waiter_s, run.max_active_cold);
                 for (r, o) in trace(&e, n, warm_first).iter().zip(&run.outcomes) {
-                    eprintln!("   {} queue {:.1} first {:.1} gap {:.1} done {:.1}", if r.warm { "warm" } else { "cold" },
-                        o.admitted_s - r.arrival_s, o.first_token_s, o.longest_gap_s, o.completion_s);
+                    eprintln!(
+                        "   {} queue {:.1} first {:.1} gap {:.1} done {:.1}",
+                        if r.warm { "warm" } else { "cold" },
+                        o.admitted_s - r.arrival_s,
+                        o.first_token_s,
+                        o.longest_gap_s,
+                        o.completion_s
+                    );
                 }
                 assert!(run.outcomes.iter().all(|o| o.completion_s.is_finite()));
             }
@@ -222,8 +320,13 @@ mod todays_admission {
     #[ignore = "ONE-ACT 5c: active cold prefills never exceed the knee derived from the node's curve"]
     fn todays_admission_keeps_active_cold_prefills_within_the_knee() {
         let e = evidence();
-        let Knee::Derived(knee) = derive_knee(&e.intelmac_prefill(), NoiseBand::Unmeasured) else { panic!("test: the IntelMac knee is decided") };
-        let floor = crate::inference::decode_knee::knee_lanes(9, crate::inference::prefill_knee::tighter_knee(None, Some(knee)));
+        let Knee::Derived(knee) = derive_knee(&e.intelmac_prefill(), NoiseBand::Unmeasured) else {
+            panic!("test: the IntelMac knee is decided")
+        };
+        let floor = crate::inference::decode_knee::knee_lanes(
+            9,
+            crate::inference::prefill_knee::tighter_knee(None, Some(knee)),
+        );
         for n in COLD_ARRIVALS {
             for warm_first in [true, false] {
                 let run = run_today(&e, n, warm_first);
@@ -249,7 +352,11 @@ mod todays_admission {
         for n in COLD_ARRIVALS {
             for warm_first in [true, false] {
                 let run = run_today(&e, n, warm_first);
-                let (r, o) = trace(&e, n, warm_first).into_iter().zip(run.outcomes).find(|(r, _)| r.warm).expect("test: one warm request");
+                let (r, o) = trace(&e, n, warm_first)
+                    .into_iter()
+                    .zip(run.outcomes)
+                    .find(|(r, _)| r.warm)
+                    .expect("test: one warm request");
                 let tail = f64::from(r.prompt_tokens) / engine.prefill.at(1);
                 assert!(o.first_token_s - r.arrival_s <= budget + tail + 1e-9 && o.longest_gap_s <= budget + 1e-9,
                     "n={n} warm_first={warm_first}: first token {:.1} s, longest gap {:.2} s, budget {budget:.2} s", o.first_token_s, o.longest_gap_s);
@@ -278,14 +385,30 @@ mod todays_admission {
                         assert!(o.completion_s <= ahead + warm_s + 1e-9, "n={n} warm_first={warm_first}: a cold done at {:.1} s past its bound {:.1} s", o.completion_s, ahead + warm_s);
                     }
                 }
-                assert!(run.makespan_s <= ahead + warm_s + 1e-9, "n={n}: makespan {:.1} s past serialized {:.1} s", run.makespan_s, ahead + warm_s);
+                assert!(
+                    run.makespan_s <= ahead + warm_s + 1e-9,
+                    "n={n}: makespan {:.1} s past serialized {:.1} s",
+                    run.makespan_s,
+                    ahead + warm_s
+                );
             }
         }
         // The recorded bench itself: nine at once took 681.2 s against 9 x 67.9 s serialized.
         let bench = &e.intelmac_prefill_only.value;
-        let one = bench.trials.iter().find(|t| t.concurrency == 1).expect("test: a solo trial").wall_s;
+        let one = bench
+            .trials
+            .iter()
+            .find(|t| t.concurrency == 1)
+            .expect("test: a solo trial")
+            .wall_s;
         for t in &bench.trials {
-            assert!(t.wall_s <= f64::from(t.concurrency) * one, "recorded n={}: {:.1} s > serialized {:.1} s", t.concurrency, t.wall_s, f64::from(t.concurrency) * one);
+            assert!(
+                t.wall_s <= f64::from(t.concurrency) * one,
+                "recorded n={}: {:.1} s > serialized {:.1} s",
+                t.concurrency,
+                t.wall_s,
+                f64::from(t.concurrency) * one
+            );
         }
     }
 }

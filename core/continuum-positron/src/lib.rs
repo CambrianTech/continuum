@@ -119,8 +119,8 @@
 //!    tracks the airc-owned truth (see "State ownership" above).
 
 pub mod broadcast;
-pub mod canvas;
 pub mod cache;
+pub mod canvas;
 pub mod chat;
 pub mod connection;
 pub mod dispatch;
@@ -133,18 +133,17 @@ pub mod revisions;
 pub mod scoping;
 pub mod serving;
 pub mod session;
-pub mod system_metrics;
 pub mod session_task;
 pub mod state;
 pub mod substrate;
+pub mod system_metrics;
 pub mod wall;
 
 pub use broadcast::Broadcast;
 pub use cache::SubstrateStateCache;
 pub use chat::{
     ActReceiptView, ChatMessageView, ChatViewState, Loadout, Provenance, RosterSlotView,
-    RosterViewState,
-    SenderKind,
+    RosterViewState, SenderKind,
 };
 pub use connection::Connection;
 pub use dispatch::{apply_command, CommandDispatch};

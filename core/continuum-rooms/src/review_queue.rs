@@ -20,12 +20,20 @@ pub fn awaiting_reviewer(board: &BoardSnapshot) -> impl Iterator<Item = &WorkSub
         .iter()
         .filter(|card| !matches!(card.state, CardState::Merged | CardState::Closed))
         .filter_map(|card| card.submissions.first()) // newest accepted first (airc-work `WorkCard::submissions`)
-        .filter(|newest| !board.submission_reviews.iter().any(|review| review.submission_id == newest.submission_id))
+        .filter(|newest| {
+            !board
+                .submission_reviews
+                .iter()
+                .any(|review| review.submission_id == newest.submission_id)
+        })
 }
 
 /// Every card on the board whose linked pull request was never submitted.
 pub fn unsubmitted_pull_requests(board: &BoardSnapshot) -> impl Iterator<Item = &WorkCard> {
-    board.cards.iter().filter(|card| unsubmitted_pull_request(card).is_some())
+    board
+        .cards
+        .iter()
+        .filter(|card| unsubmitted_pull_request(card).is_some())
 }
 
 #[cfg(test)]
@@ -62,6 +70,11 @@ mod tests {
             hygiene_reports: Vec::new(),
         };
         assert_eq!(awaiting_reviewer(&board).count(), 1);
-        assert_eq!(unsubmitted_pull_requests(&board).map(|c| c.card_id).collect::<Vec<_>>(), vec![WorkCardId::from_u128(2)]);
+        assert_eq!(
+            unsubmitted_pull_requests(&board)
+                .map(|c| c.card_id)
+                .collect::<Vec<_>>(),
+            vec![WorkCardId::from_u128(2)]
+        );
     }
 }

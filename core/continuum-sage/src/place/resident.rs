@@ -92,7 +92,10 @@ pub struct Report<P, Q> {
 
 impl<P, Q> Default for Report<P, Q> {
     fn default() -> Self {
-        Self { rows: Vec::new(), requires: Vec::new() }
+        Self {
+            rows: Vec::new(),
+            requires: Vec::new(),
+        }
     }
 }
 
@@ -105,7 +108,12 @@ impl<P, Q> Report<P, Q> {
 
     /// Row `row` needs `amount` on `place` beside it.
     pub fn requires(&mut self, row: usize, place: P, amount: Q, why: &'static str) {
-        self.requires.push(Requires { row, place, amount, why });
+        self.requires.push(Requires {
+            row,
+            place,
+            amount,
+            why,
+        });
     }
 
     pub fn rows(&self) -> &[Row<P, Q>] {
@@ -114,7 +122,9 @@ impl<P, Q> Report<P, Q> {
 
     /// What `row` needs beside it.
     pub fn requirements(&self, row: usize) -> impl Iterator<Item = &Requires<P, Q>> + '_ {
-        self.requires.iter().filter(move |requires| requires.row == row)
+        self.requires
+            .iter()
+            .filter(move |requires| requires.row == row)
     }
 
     /// Become a copy of `other`, reusing this report's buffers.
@@ -200,7 +210,12 @@ pub struct Sharing<Q> {
 
 impl<Q> Default for Sharing<Q> {
     fn default() -> Self {
-        Self { flexbox: super::Flexbox::default(), claims: Vec::new(), shares: Vec::new(), targets: Vec::new() }
+        Self {
+            flexbox: super::Flexbox::default(),
+            claims: Vec::new(),
+            shares: Vec::new(),
+            targets: Vec::new(),
+        }
     }
 }
 
@@ -211,7 +226,13 @@ impl<Q: super::Quantity> Sharing<Q> {
     /// place stays with it, charged like a fixed holding (freeing it would leave the row useless).
     /// `priority` is the law's (QoS aged by wait, learned), never this function's. Answers each row's
     /// target in row order: `None` for a row on another place.
-    pub fn shrink<P: Copy + PartialEq>(&mut self, report: &Report<P, Q>, place: P, to: Q, priority: impl Fn(&Row<P, Q>) -> u8) -> &[Option<Q>] {
+    pub fn shrink<P: Copy + PartialEq>(
+        &mut self,
+        report: &Report<P, Q>,
+        place: P,
+        to: Q,
+        priority: impl Fn(&Row<P, Q>) -> u8,
+    ) -> &[Option<Q>] {
         self.claims.clear();
         let rows = report.rows();
         for row in rows.iter().filter(|row| row.place == place) {
@@ -219,18 +240,40 @@ impl<Q: super::Quantity> Sharing<Q> {
                 Varies::Elastic { floor, .. } => floor,
                 Varies::Fixed { .. } | Varies::Whole { .. } => row.held,
             };
-            self.claims.push(super::Flex { priority: priority(row), floor, min: row.held, max: row.held, required: true });
+            self.claims.push(super::Flex {
+                priority: priority(row),
+                floor,
+                min: row.held,
+                max: row.held,
+                required: true,
+            });
         }
         let on_rows = self.claims.len();
-        let required = report.requires.iter().filter(|requires| requires.place == place && rows.get(requires.row).is_some_and(|row| row.held.units() > 0));
+        let required = report.requires.iter().filter(|requires| {
+            requires.place == place
+                && rows
+                    .get(requires.row)
+                    .is_some_and(|row| row.held.units() > 0)
+        });
         for requires in required {
-            self.claims.push(super::Flex { priority: u8::MAX, floor: requires.amount, min: requires.amount, max: requires.amount, required: true });
+            self.claims.push(super::Flex {
+                priority: u8::MAX,
+                floor: requires.amount,
+                min: requires.amount,
+                max: requires.amount,
+                required: true,
+            });
         }
-        self.flexbox.share(to, &self.claims, |a, b| a.cmp(&b), &mut self.shares);
+        self.flexbox
+            .share(to, &self.claims, |a, b| a.cmp(&b), &mut self.shares);
         self.targets.clear();
         let mut on = self.shares[..on_rows].iter();
         for row in rows {
-            self.targets.push(if row.place == place { on.next().map(|share| share.amount) } else { None });
+            self.targets.push(if row.place == place {
+                on.next().map(|share| share.amount)
+            } else {
+                None
+            });
         }
         &self.targets
     }
@@ -241,7 +284,13 @@ impl<Q: super::Quantity> Sharing<Q> {
     /// elastic row with a want above it grows toward it in priority order, the highest first (a collapsed
     /// level expanded, a cached copy paged back in). What a held row requires stays charged. Answers each
     /// row's target in row order: `None` for a row on another place.
-    pub fn grow<P: Copy + PartialEq>(&mut self, report: &Report<P, Q>, place: P, to: Q, priority: impl Fn(&Row<P, Q>) -> u8) -> &[Option<Q>] {
+    pub fn grow<P: Copy + PartialEq>(
+        &mut self,
+        report: &Report<P, Q>,
+        place: P,
+        to: Q,
+        priority: impl Fn(&Row<P, Q>) -> u8,
+    ) -> &[Option<Q>] {
         self.claims.clear();
         let rows = report.rows();
         for row in rows.iter().filter(|row| row.place == place) {
@@ -249,18 +298,40 @@ impl<Q: super::Quantity> Sharing<Q> {
                 Varies::Elastic { .. } => row.want.max(row.held),
                 Varies::Fixed { .. } | Varies::Whole { .. } => row.held,
             };
-            self.claims.push(super::Flex { priority: priority(row), floor: row.held, min: want, max: want, required: true });
+            self.claims.push(super::Flex {
+                priority: priority(row),
+                floor: row.held,
+                min: want,
+                max: want,
+                required: true,
+            });
         }
         let on_rows = self.claims.len();
-        let required = report.requires.iter().filter(|requires| requires.place == place && rows.get(requires.row).is_some_and(|row| row.held.units() > 0));
+        let required = report.requires.iter().filter(|requires| {
+            requires.place == place
+                && rows
+                    .get(requires.row)
+                    .is_some_and(|row| row.held.units() > 0)
+        });
         for requires in required {
-            self.claims.push(super::Flex { priority: u8::MAX, floor: requires.amount, min: requires.amount, max: requires.amount, required: true });
+            self.claims.push(super::Flex {
+                priority: u8::MAX,
+                floor: requires.amount,
+                min: requires.amount,
+                max: requires.amount,
+                required: true,
+            });
         }
-        self.flexbox.share(to, &self.claims, |a, b| a.cmp(&b), &mut self.shares);
+        self.flexbox
+            .share(to, &self.claims, |a, b| a.cmp(&b), &mut self.shares);
         self.targets.clear();
         let mut on = self.shares[..on_rows].iter();
         for row in rows {
-            self.targets.push(if row.place == place { on.next().map(|share| share.amount) } else { None });
+            self.targets.push(if row.place == place {
+                on.next().map(|share| share.amount)
+            } else {
+                None
+            });
         }
         &self.targets
     }

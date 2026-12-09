@@ -9,7 +9,9 @@ use serde_json::Value;
 
 use crate::code::ports::{install_node_leases, NodeIdentity, PortLeases};
 use crate::orm::OrmStore;
-use crate::runtime::{CommandResult, LateBound, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
+use crate::runtime::{
+    CommandResult, LateBound, ModuleConfig, ModuleContext, ModulePriority, ServiceModule,
+};
 use crate::sdk_codegen::DynCommand;
 
 /// Owns the node's [`PortLeases`] and the `ports/*` verbs.
@@ -21,7 +23,10 @@ pub struct PortsModule {
 impl PortsModule {
     /// `node` names this node once its core's airc handle is attached.
     pub fn new(node: NodeIdentity) -> Self {
-        Self { leases: Arc::new(LateBound::new("port leases")), node }
+        Self {
+            leases: Arc::new(LateBound::new("port leases")),
+            node,
+        }
     }
 }
 
@@ -42,7 +47,11 @@ impl ServiceModule for PortsModule {
     async fn initialize(&self, ctx: &ModuleContext) -> Result<(), String> {
         let adapter = ctx.storage("ports")?.adapter("main").await?;
         let store = OrmStore::new(adapter).await.map_err(|e| e.to_string())?;
-        let leases = Arc::new(PortLeases::load(store, Arc::clone(&self.node)).await.map_err(|e| e.to_string())?);
+        let leases = Arc::new(
+            PortLeases::load(store, Arc::clone(&self.node))
+                .await
+                .map_err(|e| e.to_string())?,
+        );
         install_node_leases(Arc::clone(&leases));
         self.leases.install(leases);
         Ok(())
@@ -53,7 +62,9 @@ impl ServiceModule for PortsModule {
     }
 
     async fn handle_command(&self, command: &str, _params: Value) -> Result<CommandResult, String> {
-        Err(format!("ports commands are on the typed registry; '{command}' has no legacy handler"))
+        Err(format!(
+            "ports commands are on the typed registry; '{command}' has no legacy handler"
+        ))
     }
 
     fn as_any(&self) -> &dyn Any {

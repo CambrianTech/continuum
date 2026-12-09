@@ -82,7 +82,11 @@ impl StandardVddRecord {
         rec.error_count = bench.errors as u32;
         rec.responses_expected = bench.runs as u32;
         rec.responses_observed = bench.latencies.len() as u32;
-        rec.status = if bench.errors == 0 { HarnessStatus::Pass } else { HarnessStatus::Fail };
+        rec.status = if bench.errors == 0 {
+            HarnessStatus::Pass
+        } else {
+            HarnessStatus::Fail
+        };
         rec
     }
 

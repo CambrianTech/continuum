@@ -16,8 +16,8 @@
 
 use super::observation::Observation;
 use crate::ai::types::ResultCustody;
-use crate::cognition::result_store::LivePin;
 use crate::cognition::result_store::reopen::Reopen;
+use crate::cognition::result_store::LivePin;
 
 /// What one call of an act left behind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +37,8 @@ impl<'a> CallOutput<'a> {
             return Self::Refused;
         }
         let canonical = crate::ai::tool_dialect::resolve_wire_name(&act.call.name);
-        let reopens = crate::sdk_codegen::ext::effect_of(&canonical) == continuum_base::tool_effect::ToolEffect::Reopens;
+        let reopens = crate::sdk_codegen::ext::effect_of(&canonical)
+            == continuum_base::tool_effect::ToolEffect::Reopens;
         match custody.handle() {
             Some(source) if reopens => Self::Reopened(source),
             _ => Self::Ran,
@@ -63,8 +64,12 @@ impl<'a> ReceiptOutput<'a> {
     /// to what she saw.
     pub(crate) fn of(acts: &'a [Observation], observation: &str) -> Self {
         let outputs: Vec<CallOutput<'a>> = acts.iter().map(CallOutput::of).collect();
-        let mut ran = outputs.iter().filter(|output| **output != CallOutput::Refused);
-        let Some(first) = ran.next() else { return Self::NothingRan };
+        let mut ran = outputs
+            .iter()
+            .filter(|output| **output != CallOutput::Refused);
+        let Some(first) = ran.next() else {
+            return Self::NothingRan;
+        };
         if let CallOutput::Reopened(source) = *first {
             if ran.all(|output| *output == CallOutput::Reopened(source)) {
                 return Self::ViewOf(source);
@@ -90,7 +95,9 @@ impl<'a> ReceiptOutput<'a> {
     pub(crate) fn custody(self, pin: &LivePin, persona: uuid::Uuid) -> ResultCustody {
         match self {
             Self::NothingRan => ResultCustody::Refused,
-            Self::ViewOf(source) => ResultCustody::Whole { handle: source.to_owned() },
+            Self::ViewOf(source) => ResultCustody::Whole {
+                handle: source.to_owned(),
+            },
             Self::Own(text) => pin.retain(persona, &text),
         }
     }
@@ -102,13 +109,27 @@ mod tests {
     use crate::ai::types::{ToolCall, ToolResult};
     use crate::cognition::act_observe::observation::{ActStatus, ToolOutput, ToolVerb};
 
-    fn act(name: &str, input: serde_json::Value, content: &str, custody: ResultCustody) -> Observation {
+    fn act(
+        name: &str,
+        input: serde_json::Value,
+        content: &str,
+        custody: ResultCustody,
+    ) -> Observation {
         Observation {
-            call: ToolCall { id: format!("call-{name}"), name: name.into(), input },
+            call: ToolCall {
+                id: format!("call-{name}"),
+                name: name.into(),
+                input,
+            },
             output: ToolOutput {
                 image: None,
                 additional_images: None,
-                result: ToolResult { tool_use_id: format!("call-{name}"), content: content.into(), is_error: None, custody },
+                result: ToolResult {
+                    tool_use_id: format!("call-{name}"),
+                    content: content.into(),
+                    is_error: None,
+                    custody,
+                },
                 verb: ToolVerb::classify(name),
                 paths: Vec::new(),
                 verdict: Default::default(),
@@ -118,15 +139,27 @@ mod tests {
     }
 
     fn whole(handle: &str) -> ResultCustody {
-        ResultCustody::Whole { handle: handle.into() }
+        ResultCustody::Whole {
+            handle: handle.into(),
+        }
     }
 
     fn read(source: &str) -> Observation {
-        act("read_output", serde_json::json!({ "outputId": source }), "     1 test it_works ... FAILED", whole(source))
+        act(
+            "read_output",
+            serde_json::json!({ "outputId": source }),
+            "     1 test it_works ... FAILED",
+            whole(source),
+        )
     }
 
     fn cut() -> Observation {
-        act(crate::cognition::tool_executor::command_executor::CUT_AT_LIMIT_SENTINEL, serde_json::json!({}), "refused: cut", ResultCustody::Refused)
+        act(
+            crate::cognition::tool_executor::command_executor::CUT_AT_LIMIT_SENTINEL,
+            serde_json::json!({}),
+            "refused: cut",
+            ResultCustody::Refused,
+        )
     }
 
     // what this catches: a refused act given an output id (rule 3 of card fc55ff7b). Her cut act's
@@ -135,8 +168,16 @@ mod tests {
     #[test]
     fn an_act_where_nothing_ran_leaves_no_output() {
         let acts = [cut()];
-        assert_eq!(ReceiptOutput::of(&acts, "refused: cut"), ReceiptOutput::NothingRan);
-        assert_eq!(ReceiptOutput::NothingRan.custody(&LivePin::new(), uuid::Uuid::nil()).handle(), None);
+        assert_eq!(
+            ReceiptOutput::of(&acts, "refused: cut"),
+            ReceiptOutput::NothingRan
+        );
+        assert_eq!(
+            ReceiptOutput::NothingRan
+                .custody(&LivePin::new(), uuid::Uuid::nil())
+                .handle(),
+            None
+        );
     }
 
     // what this catches: a read of a read nesting (rule 2): a read beside a refusal (her cut) was
@@ -148,10 +189,20 @@ mod tests {
     #[test]
     fn a_read_beside_a_refusal_is_a_view_of_its_source_never_a_new_output() {
         let source = "59db1a33d1db5959";
-        for acts in [vec![read(source)], vec![read(source), cut()], vec![cut(), read(source), read(source)]] {
-            assert_eq!(ReceiptOutput::of(&acts, "shown"), ReceiptOutput::ViewOf(source), "{acts:?}");
+        for acts in [
+            vec![read(source)],
+            vec![read(source), cut()],
+            vec![cut(), read(source), read(source)],
+        ] {
+            assert_eq!(
+                ReceiptOutput::of(&acts, "shown"),
+                ReceiptOutput::ViewOf(source),
+                "{acts:?}"
+            );
         }
-        let custody = |acts: &[Observation]| ReceiptOutput::of(acts, "shown").custody(&LivePin::new(), uuid::Uuid::nil());
+        let custody = |acts: &[Observation]| {
+            ReceiptOutput::of(acts, "shown").custody(&LivePin::new(), uuid::Uuid::nil())
+        };
         assert_eq!(custody(&[read(source)]), custody(&[read(source), cut()]));
         assert_eq!(custody(&[read(source)]), whole(source));
     }
@@ -163,16 +214,43 @@ mod tests {
     #[test]
     fn a_saved_receipt_names_the_output_a_read_reopened_and_never_holds_its_content() {
         let source = "127e4756aa00bb11";
-        let ran = act("code/read", serde_json::json!({ "file_path": "a.rs" }), "fn a() {}", whole("0123456789abcdef"));
+        let ran = act(
+            "code/read",
+            serde_json::json!({ "file_path": "a.rs" }),
+            "fn a() {}",
+            whole("0123456789abcdef"),
+        );
         let acts = [read(source), cut(), ran.clone()];
-        let ReceiptOutput::Own(text) = ReceiptOutput::of(&acts, "shown") else { panic!("a read beside a read of a file saves its own text") };
-        assert!(text.contains(&format!("your read of saved output {source}, not saved again")), "{text}");
+        let ReceiptOutput::Own(text) = ReceiptOutput::of(&acts, "shown") else {
+            panic!("a read beside a read of a file saves its own text")
+        };
+        assert!(
+            text.contains(&format!(
+                "your read of saved output {source}, not saved again"
+            )),
+            "{text}"
+        );
         assert!(text.contains(&Reopen::Output(source).to_string()), "{text}");
-        assert!(!text.contains("it_works ... FAILED"), "the read's content is not saved again: {text}");
-        assert!(!text.contains("refused: cut"), "a refusal is not saved: {text}");
+        assert!(
+            !text.contains("it_works ... FAILED"),
+            "the read's content is not saved again: {text}"
+        );
+        assert!(
+            !text.contains("refused: cut"),
+            "a refusal is not saved: {text}"
+        );
         assert!(text.contains("fn a() {}"), "{text}");
         let two_sources = [read(source), read("0123456789abcdef")];
-        assert!(matches!(ReceiptOutput::of(&two_sources, "shown"), ReceiptOutput::Own(_)), "two outputs are no one view");
-        assert_eq!(ReceiptOutput::of(&[ran], "  as shown  "), ReceiptOutput::Own("as shown".into()));
+        assert!(
+            matches!(
+                ReceiptOutput::of(&two_sources, "shown"),
+                ReceiptOutput::Own(_)
+            ),
+            "two outputs are no one view"
+        );
+        assert_eq!(
+            ReceiptOutput::of(&[ran], "  as shown  "),
+            ReceiptOutput::Own("as shown".into())
+        );
     }
 }

@@ -120,16 +120,24 @@ impl SavedLedger {
     /// `incarnation` names: the fingerprint it was written under becomes this ledger's
     /// own, because it is the same process under the same launch contract. Any other
     /// ledger (another process, an unstamped one, none) is not this engine's.
-    pub(super) fn of_running_engine(page_dir: &std::path::Path, incarnation: (u32, u64)) -> Result<Self, AdoptRefusal> {
+    pub(super) fn of_running_engine(
+        page_dir: &std::path::Path,
+        incarnation: (u32, u64),
+    ) -> Result<Self, AdoptRefusal> {
         let bytes = match std::fs::read(page_dir.join(SAVED_LEDGER_FILE)) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(AdoptRefusal::NoLedger),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(AdoptRefusal::NoLedger)
+            }
             Err(_) => return Err(AdoptRefusal::Unreadable),
         };
-        let file = serde_json::from_slice::<SavedLedgerFile>(&bytes).map_err(|_| AdoptRefusal::Unreadable)?;
+        let file = serde_json::from_slice::<SavedLedgerFile>(&bytes)
+            .map_err(|_| AdoptRefusal::Unreadable)?;
         match file.incarnation {
             None => return Err(AdoptRefusal::Unstamped),
-            Some(written_by) if written_by != incarnation => return Err(AdoptRefusal::AnotherProcess),
+            Some(written_by) if written_by != incarnation => {
+                return Err(AdoptRefusal::AnotherProcess)
+            }
             Some(_) => {}
         }
         let mut ledger = Self::in_dir(page_dir, file.fingerprint);
@@ -180,7 +188,9 @@ impl SavedLedger {
         };
         let bytes = match std::fs::read(&self.path) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return unread(LedgerUnread::Missing),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return unread(LedgerUnread::Missing)
+            }
             Err(e) => return unread(LedgerUnread::Unreadable(e.kind())),
         };
         let Ok(file) = serde_json::from_slice::<SavedLedgerFile>(&bytes) else {
@@ -194,7 +204,12 @@ impl SavedLedger {
             return unread(LedgerUnread::OtherPageFormat);
         }
         let listed = file.minds.len() + file.activities.len();
-        let minds: Vec<MindKey> = file.minds.iter().copied().filter_map(MindKey::new).collect();
+        let minds: Vec<MindKey> = file
+            .minds
+            .iter()
+            .copied()
+            .filter_map(MindKey::new)
+            .collect();
         let activities: Vec<(MindKey, Uuid)> = file
             .activities
             .iter()
@@ -215,7 +230,8 @@ impl SavedLedger {
         // The engine still refuses, loudly, a page whose cache type, attention layout, layer
         // shapes, window fit or adapters differ.
         let floor = if legacy {
-            self.identity_floor.unwrap_or(std::time::SystemTime::UNIX_EPOCH) // unwrap_or: a legacy ledger with no floor returned above
+            self.identity_floor
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH) // unwrap_or: a legacy ledger with no floor returned above
         } else {
             std::time::SystemTime::UNIX_EPOCH
         };
@@ -239,13 +255,20 @@ impl SavedLedger {
             );
         }
         // The residents were in THIS process's slots only if it is the process that wrote them.
-        let same_process = self.incarnation.get().is_some() && self.incarnation.get().copied() == file.incarnation;
+        let same_process =
+            self.incarnation.get().is_some() && self.incarnation.get().copied() == file.incarnation;
         let residents = if same_process && !legacy {
-            file.mind_residents.into_iter().filter_map(|(slot, persona)| PageKey::mind(persona).map(|k| (slot, k))).collect()
+            file.mind_residents
+                .into_iter()
+                .filter_map(|(slot, persona)| PageKey::mind(persona).map(|k| (slot, k)))
+                .collect()
         } else {
             Vec::new()
         };
-        Ok(LoadedLedger { keys: fold.keys, residents })
+        Ok(LoadedLedger {
+            keys: fold.keys,
+            residents,
+        })
     }
 }
 
@@ -286,7 +309,8 @@ pub(super) fn fold_into_minds(
             keys.insert(key);
         }
     }
-    let mut by_mind: std::collections::BTreeMap<MindKey, Vec<Uuid>> = std::collections::BTreeMap::new();
+    let mut by_mind: std::collections::BTreeMap<MindKey, Vec<Uuid>> =
+        std::collections::BTreeMap::new();
     for (mind, room) in activities {
         by_mind.entry(*mind).or_default().push(*room);
     }
@@ -380,7 +404,10 @@ impl KvPageContract {
         for (path, size, modified) in revisions {
             field("revision", path.as_os_str().as_encoded_bytes());
             field("size", &size.to_le_bytes());
-            let nanos = modified.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).ok()?;
+            let nanos = modified
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .ok()?;
             field("modified", &nanos.to_le_bytes());
         }
         Some(format!("{:x}", h.finalize()))
@@ -389,6 +416,10 @@ impl KvPageContract {
     /// The newest modification among the identity files (model, adapters, draft): the date
     /// a legacy ledger's pages must postdate.
     pub(crate) fn identity_floor(&self) -> Option<std::time::SystemTime> {
-        self.revisions.as_ref()?.iter().map(|(_, _, modified)| *modified).max()
+        self.revisions
+            .as_ref()?
+            .iter()
+            .map(|(_, _, modified)| *modified)
+            .max()
     }
 }

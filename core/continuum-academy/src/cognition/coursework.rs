@@ -102,14 +102,18 @@ pub fn canonical_set(tasks: &[EvalTask]) -> Result<(String, String), String> {
 /// content).
 pub fn write_set(continuum_home: &Path, tasks: &[EvalTask]) -> Result<String, String> {
     let (name, text) = canonical_set(tasks)?;
-    let path = set_path(continuum_home, &name).ok_or_else(|| format!("{name} is not a coursework name"))?;
+    let path = set_path(continuum_home, &name)
+        .ok_or_else(|| format!("{name} is not a coursework name"))?;
     if !path.is_file() {
         let dir = sets_dir(continuum_home);
-        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         // Write beside, then rename: a reader never sees a half-written set.
         let partial = path.with_extension("jsonl.partial");
-        std::fs::write(&partial, &text).map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
-        std::fs::rename(&partial, &path).map_err(|e| format!("cannot place {}: {e}", path.display()))?;
+        std::fs::write(&partial, &text)
+            .map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
+        std::fs::rename(&partial, &path)
+            .map_err(|e| format!("cannot place {}: {e}", path.display()))?;
     }
     Ok(name)
 }
@@ -141,20 +145,38 @@ mod tests {
         let untested = lesson("essay", None);
         // a workspace lesson (the lc sets, card 47d2ab33): its definition of done is its
         // oracle, so it is a lesson even with no `test`
-        let workspace = EvalTask { dod_shell: Some("cargo test".into()), ..lesson("env_port", None) };
+        let workspace = EvalTask {
+            dod_shell: Some("cargo test".into()),
+            ..lesson("env_port", None)
+        };
 
-        let (one, text) = canonical_set(&[a.clone(), b.clone(), untested.clone(), workspace.clone()]).expect("set");
+        let (one, text) =
+            canonical_set(&[a.clone(), b.clone(), untested.clone(), workspace.clone()])
+                .expect("set");
         let (two, _) = canonical_set(&[workspace.clone(), b.clone(), a.clone()]).expect("set");
         assert_eq!(one, two, "order and testless rows do not change the set");
-        assert_eq!(text.lines().count(), 3, "every lesson with a runnable oracle is in the set, and only those");
+        assert_eq!(
+            text.lines().count(),
+            3,
+            "every lesson with a runnable oracle is in the set, and only those"
+        );
         assert!(is_coursework(&one), "{one} reads back as coursework");
 
         let (other, _) = canonical_set(&[a]).expect("set");
         assert_ne!(one, other, "different lessons, different set");
 
-        assert!(canonical_set(&[untested]).is_err(), "no tested lesson, no set");
-        assert!(!is_coursework("coursework-../../etc"), "a lookalike is not a set");
-        assert!(set_path(Path::new("/h"), "hard-rs").is_none(), "a gym suite is not a coursework path");
+        assert!(
+            canonical_set(&[untested]).is_err(),
+            "no tested lesson, no set"
+        );
+        assert!(
+            !is_coursework("coursework-../../etc"),
+            "a lookalike is not a set"
+        );
+        assert!(
+            set_path(Path::new("/h"), "hard-rs").is_none(),
+            "a gym suite is not a coursework path"
+        );
     }
 
     /// what this catches: a round file that turns a lesson into real work, or the reverse. A
@@ -165,7 +187,10 @@ mod tests {
         let set = CourseworkSet::parse("coursework-0123456789ab").expect("a set");
         let wire = serde_json::to_string(&set).expect("serializes");
         assert_eq!(wire, "\"coursework-0123456789ab\"");
-        assert_eq!(serde_json::from_str::<CourseworkSet>(&wire).expect("reads back"), set);
+        assert_eq!(
+            serde_json::from_str::<CourseworkSet>(&wire).expect("reads back"),
+            set
+        );
         assert!(serde_json::from_str::<CourseworkSet>("\"hard-rs\"").is_err());
         assert!(CourseworkSet::parse("coursework-xyz").is_none());
     }
@@ -181,6 +206,9 @@ mod tests {
         let first = std::fs::read_to_string(&path).expect("set on disk");
         assert_eq!(write_set(home.path(), &tasks).expect("again"), name);
         assert_eq!(std::fs::read_to_string(&path).expect("still"), first);
-        assert!(!path.with_extension("jsonl.partial").exists(), "no partial left behind");
+        assert!(
+            !path.with_extension("jsonl.partial").exists(),
+            "no partial left behind"
+        );
     }
 }

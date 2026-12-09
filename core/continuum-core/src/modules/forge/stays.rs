@@ -148,11 +148,17 @@ pub(super) async fn run_publish(p: ForgePublishParams) -> Result<CommandResult, 
         .map_err(|e| format!("forge/publish: {e}"))?;
 
     // one dispatcher, one staged bundle, proven by read-back (forge::publisher)
-    let target = p.target.clone().unwrap_or_else(|| "huggingface".to_string());
-    let (bundle, mut results) = crate::forge::publisher::publish_everywhere(&req, std::slice::from_ref(&target))
-        .await
-        .map_err(|e| format!("forge/publish: {e}"))?;
-    let (_, outcome) = results.pop().ok_or("forge/publish: no target was attempted")?;
+    let target = p
+        .target
+        .clone()
+        .unwrap_or_else(|| "huggingface".to_string());
+    let (bundle, mut results) =
+        crate::forge::publisher::publish_everywhere(&req, std::slice::from_ref(&target))
+            .await
+            .map_err(|e| format!("forge/publish: {e}"))?;
+    let (_, outcome) = results
+        .pop()
+        .ok_or("forge/publish: no target was attempted")?;
     let receipt = outcome.map_err(|e| format!("forge/publish: {e}"))?;
     Ok(CommandResult::Json(serde_json::json!({
         "transport": receipt.transport,

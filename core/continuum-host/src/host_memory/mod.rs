@@ -78,7 +78,8 @@ impl HostMemoryReading {
 
     /// Bytes the OS still needs freed to get back to its own free target; 0 at or above it.
     pub fn shortfall_bytes(&self) -> u64 {
-        self.free_target_bytes.saturating_sub(self.available_bytes())
+        self.free_target_bytes
+            .saturating_sub(self.available_bytes())
     }
 }
 
@@ -125,12 +126,26 @@ mod tests {
             kib(GIB)
         );
         let linux_page = 4096;
-        let vmstat = format!("pswpin {}\npswpout {}\n", 3 * GIB / linux_page, 5 * GIB / linux_page);
+        let vmstat = format!(
+            "pswpin {}\npswpout {}\n",
+            3 * GIB / linux_page,
+            5 * GIB / linux_page
+        );
         let psi = "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n";
-        let linux = from_proc_text(&meminfo, &vmstat, &format!("{}\n", kib(64 * MIB)), Some(psi), linux_page);
+        let linux = from_proc_text(
+            &meminfo,
+            &vmstat,
+            &format!("{}\n", kib(64 * MIB)),
+            Some(psi),
+            linux_page,
+        );
         assert_eq!(Some(mach), linux);
         assert_eq!(mach.available_bytes(), 6 * GIB);
-        assert_eq!(mach.shortfall_bytes(), 0, "6 GiB available is above a 64 MiB target");
+        assert_eq!(
+            mach.shortfall_bytes(),
+            0,
+            "6 GiB available is above a 64 MiB target"
+        );
         assert_eq!(mach.pressure, Some(OsMemoryPressure::Normal));
     }
 }

@@ -16,14 +16,25 @@ pub(super) fn cpu_time(pid: u32) -> Option<Duration> {
     let utime: u64 = fields.nth(UTIME_AFTER_COMM)?.parse().ok()?;
     let stime: u64 = fields.next()?.parse().ok()?;
     // SAFETY: sysconf reads a configuration value; it has no memory effects.
-    let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok().filter(|hz| *hz > 0)?;
-    let nanos = u128::from(utime.saturating_add(stime)) * Duration::from_secs(1).as_nanos() / u128::from(hz);
+    let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })
+        .ok()
+        .filter(|hz| *hz > 0)?;
+    let nanos = u128::from(utime.saturating_add(stime)) * Duration::from_secs(1).as_nanos()
+        / u128::from(hz);
     u64::try_from(nanos).ok().map(Duration::from_nanos)
 }
 
 pub(super) fn footprint(pid: u32) -> Option<u64> {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    let kib = |key: &str| status.lines().find_map(|line| line.strip_prefix(key)?.split_whitespace().next()?.parse::<u64>().ok());
+    let kib = |key: &str| {
+        status.lines().find_map(|line| {
+            line.strip_prefix(key)?
+                .split_whitespace()
+                .next()?
+                .parse::<u64>()
+                .ok()
+        })
+    };
     // a process with no swap line reports none swapped; one with no RssAnon line has no reading
     let anon = kib("RssAnon:")?;
     let swap = kib("VmSwap:").unwrap_or(0); // unwrap_or: a status with no VmSwap line has nothing swapped

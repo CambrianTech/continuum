@@ -124,13 +124,13 @@ pub(super) async fn check_legacy_sources(
     manifest: bool,
 ) -> Result<(), String> {
     require_idle_claim(root)?;
-    if crate::installed_release::read_receipt(&root.join("install-active.json"))?
-        != purpose.active
+    if crate::installed_release::read_receipt(&root.join("install-active.json"))? != purpose.active
         || previous_receipt(root)? != purpose.previous
     {
         return Err("installed selections changed during legacy maintenance".into());
     }
-    let core = super::super::super::super::task_report(super::super::super::super::CORE_TASK).await?;
+    let core =
+        super::super::super::super::task_report(super::super::super::super::CORE_TASK).await?;
     let envelope = crate::installed_release::envelope(&core.description)?
         .ok_or("protected bootstrap absent")?;
     if envelope.bootstrap != purpose.bootstrap {

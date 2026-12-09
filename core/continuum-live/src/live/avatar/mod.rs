@@ -31,8 +31,8 @@ pub mod frame_analysis;
 #[cfg(feature = "livekit-webrtc")]
 pub mod frame_publisher;
 pub mod gender;
-pub mod names;
 pub mod hash;
+pub mod names;
 pub mod publishers;
 pub mod registry;
 // The Bevy slot allocator + renderer factory — exists only with the 3D renderer.

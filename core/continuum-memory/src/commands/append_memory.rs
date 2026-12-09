@@ -10,8 +10,8 @@ use super::AppendResult;
 use crate::log_debug;
 use crate::logging::TimingGuard;
 use crate::memory::CorpusMemory;
-use crate::state::MemoryState;
 use crate::sdk_codegen::CommandError;
+use crate::state::MemoryState;
 
 /// Params for `memory/append-memory`. Wire keys are snake_case.
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]

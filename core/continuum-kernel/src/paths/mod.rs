@@ -20,12 +20,12 @@
 //! - (future) `hf_cache` — Hugging Face model cache root
 //! - (future) `nvme_pool` — LoRA Genome Paging tier
 
-pub mod huggingface;
-pub mod docker;
-pub mod cargo;
 pub mod artifacts;
-pub mod native;
+pub mod cargo;
+pub mod docker;
+pub mod huggingface;
 mod layout;
+pub mod native;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod test_home;
 pub use layout::ContinuumLayout;
@@ -42,18 +42,27 @@ pub fn configured_storage_root() -> Option<std::path::PathBuf> {
 /// retain their existing physical-path custody contract.
 pub fn has_path_prefix(path: &std::path::Path, base: &std::path::Path) -> bool {
     let mut components = path.components();
-    base.components().all(|expected| components.next().is_some_and(|actual| {
-        #[cfg(windows)]
-        if let (std::path::Component::Prefix(a), std::path::Component::Prefix(b)) = (actual, expected) {
-            use std::path::Prefix::{Disk, UNC, VerbatimDisk, VerbatimUNC};
-            return match (a.kind(), b.kind()) {
-                (Disk(a) | VerbatimDisk(a), Disk(b) | VerbatimDisk(b)) => a.eq_ignore_ascii_case(&b),
-                (UNC(a, share_a) | VerbatimUNC(a, share_a), UNC(b, share_b) | VerbatimUNC(b, share_b)) => a == b && share_a == share_b,
-                (a, b) => a == b,
-            };
-        }
-        actual == expected
-    }))
+    base.components().all(|expected| {
+        components.next().is_some_and(|actual| {
+            #[cfg(windows)]
+            if let (std::path::Component::Prefix(a), std::path::Component::Prefix(b)) =
+                (actual, expected)
+            {
+                use std::path::Prefix::{Disk, VerbatimDisk, VerbatimUNC, UNC};
+                return match (a.kind(), b.kind()) {
+                    (Disk(a) | VerbatimDisk(a), Disk(b) | VerbatimDisk(b)) => {
+                        a.eq_ignore_ascii_case(&b)
+                    }
+                    (
+                        UNC(a, share_a) | VerbatimUNC(a, share_a),
+                        UNC(b, share_b) | VerbatimUNC(b, share_b),
+                    ) => a == b && share_a == share_b,
+                    (a, b) => a == b,
+                };
+            }
+            actual == expected
+        })
+    })
 }
 
 /// The continuum home dir (`$CONTINUUM_HOME`, else a test build's home, else `~/.continuum`).
@@ -74,7 +83,8 @@ pub fn continuum_home() -> Result<std::path::PathBuf, String> {
 /// `$CONTINUUM_ROOT` and then the real home, so its 39 callers' tests could write the operator's
 /// state (line 7 of the plan: one owner per fact).
 pub fn continuum_root() -> std::path::PathBuf {
-    continuum_home().expect("a home directory is required to resolve the continuum home") // JUSTIFIED: no home means no persistent state at all: boot-fatal by design; its callers need the infallible PathBuf
+    continuum_home().expect("a home directory is required to resolve the continuum home")
+    // JUSTIFIED: no home means no persistent state at all: boot-fatal by design; its callers need the infallible PathBuf
 }
 
 /// A TEST BINARY NEVER WRITES THE OPERATOR'S RECORDS (2026-09-20, the M5): a local
@@ -169,7 +179,11 @@ fn resolve_home(
 /// shape), and a second cache recompiles the whole graph (#4548). `None` only with no home and
 /// nothing configured: never a guessed path such as `target/`.
 pub fn shared_cargo_target_dir() -> Option<std::path::PathBuf> {
-    resolve_cargo_target(configured("CARGO_TARGET_DIR"), configured("CONTINUUM_STORAGE_PATH"), home_dir())
+    resolve_cargo_target(
+        configured("CARGO_TARGET_DIR"),
+        configured("CONTINUUM_STORAGE_PATH"),
+        home_dir(),
+    )
 }
 
 /// A setting from the process env, else `~/.continuum/config.env`; blank is unset.
@@ -177,7 +191,11 @@ fn configured(key: &str) -> Option<std::path::PathBuf> {
     std::env::var_os(key)
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from)
-        .or_else(|| continuum_base::config_env::read(key).filter(|v| !v.is_empty()).map(Into::into))
+        .or_else(|| {
+            continuum_base::config_env::read(key)
+                .filter(|v| !v.is_empty())
+                .map(Into::into)
+        })
 }
 
 /// PURE: [`shared_cargo_target_dir`] from its inputs (an empty value is unset).
@@ -235,7 +253,10 @@ mod tests {
     #[test]
     fn the_root_is_the_one_continuum_home() {
         let _home = crate::paths::test_home::HomeGuard::preserve_blocking(); // reads the process home a guarded fixture may be swapping (card cb3221a5)
-        assert_eq!(continuum_root(), continuum_home().expect("a test build always has a home")); // JUSTIFIED: test asserts the owner
+        assert_eq!(
+            continuum_root(),
+            continuum_home().expect("a test build always has a home")
+        ); // JUSTIFIED: test asserts the owner
     }
 
     // what this catches (Codex on #5420): the root escaping a test's isolation. Under a thread's
@@ -258,11 +279,21 @@ mod tests {
         }
         let home = super::continuum_home().expect("a test home always resolves");
         assert!(home.starts_with(std::env::temp_dir()), "{}", home.display());
-        assert!(home.to_string_lossy().contains("continuum-test-home-"), "{}", home.display());
-        assert_ne!(Some(home.clone()), dirs::home_dir().map(|h| h.join(".continuum")));
-        assert_eq!(super::continuum_home().unwrap(), home, "one home per process");
+        assert!(
+            home.to_string_lossy().contains("continuum-test-home-"),
+            "{}",
+            home.display()
+        );
+        assert_ne!(
+            Some(home.clone()),
+            dirs::home_dir().map(|h| h.join(".continuum"))
+        );
+        assert_eq!(
+            super::continuum_home().unwrap(),
+            home,
+            "one home per process"
+        );
     }
-
 
     // What this catches: model-cache routing must not abandon existing engine
     // slots; a missing selected drive must not silently create a second install.
@@ -302,11 +333,34 @@ mod tests {
         let default = home.join(".continuum").join("cache").join("cargo-target");
         let explicit = PathBuf::from("/fast/target");
         let storage = PathBuf::from("/cold");
-        assert_eq!(resolve_cargo_target(Some(explicit.clone()), Some(storage.clone()), Some(home.clone())), Some(explicit), "CARGO_TARGET_DIR wins");
-        assert_eq!(resolve_cargo_target(None, Some(storage.clone()), Some(home.clone())), Some(storage.join("cargo-target")), "cold-storage routing");
-        assert_eq!(resolve_cargo_target(None, None, Some(home.clone())), Some(default.clone()));
-        assert_eq!(resolve_cargo_target(Some(PathBuf::new()), Some(PathBuf::new()), Some(home)), Some(default), "blank is unset");
-        assert_eq!(resolve_cargo_target(None, None, None), None, "nothing known: no guessed path");
+        assert_eq!(
+            resolve_cargo_target(
+                Some(explicit.clone()),
+                Some(storage.clone()),
+                Some(home.clone())
+            ),
+            Some(explicit),
+            "CARGO_TARGET_DIR wins"
+        );
+        assert_eq!(
+            resolve_cargo_target(None, Some(storage.clone()), Some(home.clone())),
+            Some(storage.join("cargo-target")),
+            "cold-storage routing"
+        );
+        assert_eq!(
+            resolve_cargo_target(None, None, Some(home.clone())),
+            Some(default.clone())
+        );
+        assert_eq!(
+            resolve_cargo_target(Some(PathBuf::new()), Some(PathBuf::new()), Some(home)),
+            Some(default),
+            "blank is unset"
+        );
+        assert_eq!(
+            resolve_cargo_target(None, None, None),
+            None,
+            "nothing known: no guessed path"
+        );
     }
 
     // What this catches (f098571b): native fallback must not replace an explicit

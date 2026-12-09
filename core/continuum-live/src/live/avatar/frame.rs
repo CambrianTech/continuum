@@ -55,7 +55,6 @@ impl ResolutionTier {
     pub fn interval_nanos(&self) -> u64 {
         (1_000_000_000.0 / self.fps()) as u64
     }
-
 }
 
 /// Raw RGBA frame extracted from the renderer.

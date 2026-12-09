@@ -37,9 +37,20 @@ impl std::fmt::Display for QuoteMiss {
 /// checkpoint subset as the write, or the admitted bytes lie. A non-success status returns before
 /// its body is read, so an engine that refuses and then stalls its error body is a `Status` miss
 /// at once, never a wait that a stall watchdog could report as `EngineStopped` (Codex on #5441).
-pub(crate) async fn request_quote(client: &reqwest::Client, root: &str, slot: u32, filename: &str) -> Result<u64, QuoteMiss> {
-    let response = client.post(format!("{}/slots/{slot}?action=save-size", root.trim_end_matches('/')))
-        .json(&page_body(filename)).send().await
+pub(crate) async fn request_quote(
+    client: &reqwest::Client,
+    root: &str,
+    slot: u32,
+    filename: &str,
+) -> Result<u64, QuoteMiss> {
+    let response = client
+        .post(format!(
+            "{}/slots/{slot}?action=save-size",
+            root.trim_end_matches('/')
+        ))
+        .json(&page_body(filename))
+        .send()
+        .await
         .map_err(|error| QuoteMiss::Unsent(error.to_string()))?;
     let status = response.status().as_u16();
     if !response.status().is_success() {
@@ -50,13 +61,23 @@ pub(crate) async fn request_quote(client: &reqwest::Client, root: &str, slot: u3
 }
 
 /// PURE: the size an engine's `save-size` reply quotes for exactly this slot and file.
-pub(crate) fn read_quote(status: u16, body: Option<&serde_json::Value>, slot: u32, filename: &str) -> Result<u64, QuoteMiss> {
+pub(crate) fn read_quote(
+    status: u16,
+    body: Option<&serde_json::Value>,
+    slot: u32,
+    filename: &str,
+) -> Result<u64, QuoteMiss> {
     if !(200..300).contains(&status) {
         return Err(QuoteMiss::Status(status));
     }
     let body = body.ok_or(QuoteMiss::NoSize)?;
-    if body["id_slot"].as_u64() != Some(u64::from(slot)) || body["filename"].as_str() != Some(filename) {
+    if body["id_slot"].as_u64() != Some(u64::from(slot))
+        || body["filename"].as_str() != Some(filename)
+    {
         return Err(QuoteMiss::Mismatch);
     }
-    body["projected_bytes"].as_u64().filter(|bytes| *bytes > 0).ok_or(QuoteMiss::NoSize)
+    body["projected_bytes"]
+        .as_u64()
+        .filter(|bytes| *bytes > 0)
+        .ok_or(QuoteMiss::NoSize)
 }

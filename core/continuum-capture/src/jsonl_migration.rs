@@ -29,7 +29,10 @@ use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::call_frames::{CallKey, CallStatus, Ending, IncompleteHead, ReplaySource, Submission, SubmittedHead, TerminalHead};
+use crate::call_frames::{
+    CallKey, CallStatus, Ending, IncompleteHead, ReplaySource, Submission, SubmittedHead,
+    TerminalHead,
+};
 use crate::call_index::CallIndex;
 use crate::capture_log::{CaptureRecord, LogError, OpenLogs};
 use crate::frame::FrameError;
@@ -100,7 +103,11 @@ pub enum RowError {
 #[derive(Debug, thiserror::Error)]
 pub enum MigrationError {
     #[error("capture row {line} of {}: {error}", .file.display())]
-    Row { file: PathBuf, line: usize, error: RowError },
+    Row {
+        file: PathBuf,
+        line: usize,
+        error: RowError,
+    },
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error("the moved calls could not be read back: {0}")]
@@ -110,12 +117,19 @@ pub enum MigrationError {
 }
 
 /// One row as the frames it becomes, and the calls it names.
-fn records(owner: Uuid, line: &str, previous_at: u64) -> Result<(Vec<CaptureRecord>, CallKey, u64), RowError> {
+fn records(
+    owner: Uuid,
+    line: &str,
+    previous_at: u64,
+) -> Result<(Vec<CaptureRecord>, CallKey, u64), RowError> {
     let kind: Kind = serde_json::from_str(line)?;
     match (kind.schema_version, kind.event.as_deref()) {
         (4, Some("submitted")) => {
             let row: SubmittedRow = serde_json::from_str(line)?;
-            let key = CallKey { session_id: row.session_id, request_id: row.request_id };
+            let key = CallKey {
+                session_id: row.session_id,
+                request_id: row.request_id,
+            };
             let head = SubmittedHead {
                 key: key.clone(),
                 build_sha: row.build_sha,
@@ -127,26 +141,58 @@ fn records(owner: Uuid, line: &str, previous_at: u64) -> Result<(Vec<CaptureReco
                 model: row.request.model.clone(),
                 thread: None, // a JSONL row predates threads: none was recorded
             };
-            let record = Submission { head, request: &row.request, replay: row.replay_of.as_ref() }.record(owner, row.captured_at_ms)?;
+            let record = Submission {
+                head,
+                request: &row.request,
+                replay: row.replay_of.as_ref(),
+            }
+            .record(owner, row.captured_at_ms)?;
             Ok((vec![record], key, row.captured_at_ms))
         }
         (4, Some("capture_incomplete")) => {
             let row: IncompleteRow = serde_json::from_str(line)?;
-            let key = CallKey { session_id: row.session_id, request_id: row.request_id };
-            let record = IncompleteHead { key: key.clone(), error: row.error }.record(owner, previous_at)?;
+            let key = CallKey {
+                session_id: row.session_id,
+                request_id: row.request_id,
+            };
+            let record = IncompleteHead {
+                key: key.clone(),
+                error: row.error,
+            }
+            .record(owner, previous_at)?;
             Ok((vec![record], key, previous_at))
         }
         (4, Some(_)) => {
             let row: TerminalRow = serde_json::from_str(line)?;
-            let key = CallKey { session_id: row.session_id, request_id: row.request_id };
-            let head = TerminalHead { key: key.clone(), status: row.event, elapsed_ms: row.elapsed_ms, error: row.error };
-            let record = Ending { head, response: row.response.as_ref(), wire: row.wire.as_ref() }.record(owner, row.captured_at_ms)?;
+            let key = CallKey {
+                session_id: row.session_id,
+                request_id: row.request_id,
+            };
+            let head = TerminalHead {
+                key: key.clone(),
+                status: row.event,
+                elapsed_ms: row.elapsed_ms,
+                error: row.error,
+            };
+            let record = Ending {
+                head,
+                response: row.response.as_ref(),
+                wire: row.wire.as_ref(),
+            }
+            .record(owner, row.captured_at_ms)?;
             Ok((vec![record], key, row.captured_at_ms))
         }
         (3, None) => {
             let row: LegacyRow = serde_json::from_str(line)?;
-            let key = CallKey { session_id: Uuid::nil(), request_id: row.response.request_id.clone() };
-            let request = TextGenerationRequest { system_prompt: Some(row.system), messages: row.messages, ..Default::default() };
+            let key = CallKey {
+                session_id: Uuid::nil(),
+                request_id: row.response.request_id.clone(),
+            };
+            let request = TextGenerationRequest {
+                system_prompt: Some(row.system),
+                messages: row.messages,
+                ..Default::default()
+            };
             let head = SubmittedHead {
                 key: key.clone(),
                 build_sha: String::new(), // a pre-lifecycle row named no build
@@ -158,12 +204,30 @@ fn records(owner: Uuid, line: &str, previous_at: u64) -> Result<(Vec<CaptureReco
                 model: Some(row.response.model.clone()),
                 thread: None, // a JSONL row predates threads: none was recorded
             };
-            let submitted = Submission { head, request: &request, replay: None }.record(owner, row.captured_at_ms)?;
-            let ended = TerminalHead { key: key.clone(), status: CallStatus::Legacy, elapsed_ms: 0, error: None };
-            let ending = Ending { head: ended, response: Some(&row.response), wire: None }.record(owner, row.captured_at_ms)?;
+            let submitted = Submission {
+                head,
+                request: &request,
+                replay: None,
+            }
+            .record(owner, row.captured_at_ms)?;
+            let ended = TerminalHead {
+                key: key.clone(),
+                status: CallStatus::Legacy,
+                elapsed_ms: 0,
+                error: None,
+            };
+            let ending = Ending {
+                head: ended,
+                response: Some(&row.response),
+                wire: None,
+            }
+            .record(owner, row.captured_at_ms)?;
             Ok((vec![submitted, ending], key, row.captured_at_ms))
         }
-        (schema, event) => Err(RowError::Unknown { schema, event: event.map(str::to_owned) }),
+        (schema, event) => Err(RowError::Unknown {
+            schema,
+            event: event.map(str::to_owned),
+        }),
     }
 }
 
@@ -171,15 +235,23 @@ fn records(owner: Uuid, line: &str, previous_at: u64) -> Result<(Vec<CaptureReco
 fn legacy_files(class: &ClassWriter) -> io::Result<HashMap<Uuid, Vec<PathBuf>>> {
     let mut found: HashMap<Uuid, Vec<PathBuf>> = HashMap::new();
     for name in class.files()? {
-        let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".jsonl")) else { continue };
+        let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".jsonl")) else {
+            continue;
+        };
         let (persona, previous) = match stem.strip_suffix(".prev") {
             Some(persona) => (persona, true),
             None => (stem, false),
         };
-        let Ok(persona) = Uuid::parse_str(persona) else { continue };
+        let Ok(persona) = Uuid::parse_str(persona) else {
+            continue;
+        };
         let files = found.entry(persona).or_default();
         let path = class.path(&name)?;
-        if previous { files.insert(0, path) } else { files.push(path) }
+        if previous {
+            files.insert(0, path)
+        } else {
+            files.push(path)
+        }
     }
     Ok(found)
 }
@@ -208,7 +280,10 @@ pub fn migrate_persona(
     let mut moved = BTreeSet::new();
     for file in files {
         let torn_tail_possible = !ends_in_newline(file)?;
-        let mut lines = io::BufReader::new(std::fs::File::open(file)?).lines().enumerate().peekable();
+        let mut lines = io::BufReader::new(std::fs::File::open(file)?)
+            .lines()
+            .enumerate()
+            .peekable();
         let mut previous_at = 0;
         while let Some((at, line)) = lines.next() {
             let line = line?;
@@ -227,8 +302,15 @@ pub fn migrate_persona(
                 // complete line that does not parse is a record this build cannot read, kept with its file
                 // (the move would otherwise delete the only copy; Codex on #6236).
                 // and only a line cut short mid-JSON: a complete row of an unknown schema is kept (Codex).
-                Err(RowError::Json(error)) if lines.peek().is_none() && torn_tail_possible && error.is_eof() => {}
-                Err(error) => return Err(MigrationError::Row { file: file.clone(), line: at + 1, error }),
+                Err(RowError::Json(error))
+                    if lines.peek().is_none() && torn_tail_possible && error.is_eof() => {}
+                Err(error) => {
+                    return Err(MigrationError::Row {
+                        file: file.clone(),
+                        line: at + 1,
+                        error,
+                    })
+                }
             }
         }
     }
@@ -264,10 +346,14 @@ pub fn migrate(class: &ClassWriter, logs: &OpenLogs) {
     for (persona, files) in personas {
         let mut write = |record: &CaptureRecord| logs.append(class, record);
         match migrate_persona(class, persona, &files, &mut write) {
-            Ok(calls) => continuum_base::probe!(class = "capture.migration.moved", persona = %persona, calls = calls as u64,
-                "a persona's JSONL captures moved into frames, verified, and the JSONL removed"),
-            Err(error) => continuum_base::probe!(class = "capture.migration.kept", persona = %persona, error = %error,
-                "a persona's JSONL captures did not move; its files are kept for the next start"),
+            Ok(calls) => {
+                continuum_base::probe!(class = "capture.migration.moved", persona = %persona, calls = calls as u64,
+                "a persona's JSONL captures moved into frames, verified, and the JSONL removed")
+            }
+            Err(error) => {
+                continuum_base::probe!(class = "capture.migration.kept", persona = %persona, error = %error,
+                "a persona's JSONL captures did not move; its files are kept for the next start")
+            }
         }
     }
 }
@@ -275,7 +361,10 @@ pub fn migrate(class: &ClassWriter, logs: &OpenLogs) {
 /// A persona's legacy file name in the class root, for a test that writes one.
 #[cfg(test)]
 fn legacy_name(persona: Uuid, previous: bool) -> PathBuf {
-    PathBuf::from(format!("{persona}{}.jsonl", if previous { ".prev" } else { "" }))
+    PathBuf::from(format!(
+        "{persona}{}.jsonl",
+        if previous { ".prev" } else { "" }
+    ))
 }
 
 #[cfg(test)]
@@ -301,7 +390,12 @@ mod tests {
         let session = Uuid::new_v4();
         let legacy = serde_json::json!({ "schema_version": 3, "captured_at_ms": 5, "persona_id": persona, "room_id": Uuid::new_v4(), "cause": "stimulus", "iteration": 0,
             "system": "You are Aris.", "messages": [{ "role": "user", "content": "old turn" }], "offered_tools": [], "response": response("old", "an old answer") });
-        class.replace(&legacy_name(persona, true), format!("{legacy}\n").as_bytes()).expect("test: prev");
+        class
+            .replace(
+                &legacy_name(persona, true),
+                format!("{legacy}\n").as_bytes(),
+            )
+            .expect("test: prev");
         let submitted = serde_json::json!({ "schema_version": 4, "event": "submitted", "captured_at_ms": 10, "session_id": session, "build_sha": "abc", "request_id": "r1",
             "persona_id": persona, "room_id": Uuid::new_v4(), "cycle_id": 3, "context_window": 32768, "cause": "chat", "cause_root": null,
             "request": { "messages": [{ "role": "user", "content": "close the stray cards" }], "maxTokens": 512 } });
@@ -309,26 +403,73 @@ mod tests {
             "request_ref": { "generation": Uuid::nil(), "offset": 0, "bytes": 0 }, "elapsed_ms": 2, "response": response("r1", "closed 3"), "error": null,
             "wire": { "attempts": [["data: {}"]], "open_at_end": false } });
         let incomplete = serde_json::json!({ "schema_version": 4, "event": "capture_incomplete", "request_id": "r2", "session_id": session, "error": "row over the limit" });
-        class.replace(&legacy_name(persona, false), format!("{submitted}\n{ended}\n{incomplete}\n{{\"schema_version\":4,\"ev").as_bytes()).expect("test: current");
+        class
+            .replace(
+                &legacy_name(persona, false),
+                format!("{submitted}\n{ended}\n{incomplete}\n{{\"schema_version\":4,\"ev")
+                    .as_bytes(),
+            )
+            .expect("test: current");
 
         let logs = OpenLogs::default();
         let mut write = |record: &CaptureRecord| logs.append(&class, record);
-        let files = legacy_files(&class).expect("test: list").remove(&persona).expect("test: the persona's files");
+        let files = legacy_files(&class)
+            .expect("test: list")
+            .remove(&persona)
+            .expect("test: the persona's files");
         assert_eq!(files.len(), 2, "both segments");
-        assert_eq!(migrate_persona(&class, persona, &files, &mut write).expect("test: moved"), 3, "the legacy call, r1 and r2's receipt");
-        let exists = |previous| class.path(&legacy_name(persona, previous)).expect("test: path").exists();
-        assert!(!exists(false) && !exists(true), "the JSONL is gone once verified");
+        assert_eq!(
+            migrate_persona(&class, persona, &files, &mut write).expect("test: moved"),
+            3,
+            "the legacy call, r1 and r2's receipt"
+        );
+        let exists = |previous| {
+            class
+                .path(&legacy_name(persona, previous))
+                .expect("test: path")
+                .exists()
+        };
+        assert!(
+            !exists(false) && !exists(true),
+            "the JSONL is gone once verified"
+        );
 
         let playback = Playback::at(dir.path(), persona);
-        let page = playback.page(None, false, NonZeroUsize::new(10).expect("ten")).expect("test: page");
-        let listed: Vec<(&str, CallStatus)> = page.entries.iter().map(|e| (e.request_id.as_str(), e.status)).collect();
-        assert_eq!(listed, [("old", CallStatus::Legacy), ("r1", CallStatus::Completed)], "oldest first, at their original times");
-        assert_eq!(page.issues.len(), 1, "r2 has a receipt and no submission: an issue, never a guessed header");
+        let page = playback
+            .page(None, false, NonZeroUsize::new(10).expect("ten"))
+            .expect("test: page");
+        let listed: Vec<(&str, CallStatus)> = page
+            .entries
+            .iter()
+            .map(|e| (e.request_id.as_str(), e.status))
+            .collect();
+        assert_eq!(
+            listed,
+            [("old", CallStatus::Legacy), ("r1", CallStatus::Completed)],
+            "oldest first, at their original times"
+        );
+        assert_eq!(
+            page.issues.len(),
+            1,
+            "r2 has a receipt and no submission: an issue, never a guessed header"
+        );
         let r1 = playback.detail(&page.entries[1].cursor).expect("test: r1");
         let submission = r1.submitted.expect("test: its request");
-        assert_eq!((submission.head.context_window, submission.request.max_tokens), (Some(32_768), Some(512)));
+        assert_eq!(
+            (
+                submission.head.context_window,
+                submission.request.max_tokens
+            ),
+            (Some(32_768), Some(512))
+        );
         let end = r1.terminal.expect("test: its end");
-        assert_eq!((end.response.map(|r| r.text), end.wire.map(|w| w.attempts.len())), (Some("closed 3".to_string()), Some(1)));
+        assert_eq!(
+            (
+                end.response.map(|r| r.text),
+                end.wire.map(|w| w.attempts.len())
+            ),
+            (Some("closed 3".to_string()), Some(1))
+        );
     }
 
     // what this catches: a migration that removes the JSONL while a row in the middle could not be
@@ -338,12 +479,29 @@ mod tests {
         let dir = tempfile::tempdir().expect("test: dir");
         let class = crate::capture::fixture_class(dir.path());
         let persona = Uuid::new_v4();
-        class.replace(&legacy_name(persona, false), b"not a row\n{\"schema_version\":3}\n").expect("test: current");
+        class
+            .replace(
+                &legacy_name(persona, false),
+                b"not a row\n{\"schema_version\":3}\n",
+            )
+            .expect("test: current");
         let logs = OpenLogs::default();
         let mut write = |record: &CaptureRecord| logs.append(&class, record);
-        let files = legacy_files(&class).expect("test: list").remove(&persona).expect("test: files");
-        assert!(matches!(migrate_persona(&class, persona, &files, &mut write), Err(MigrationError::Row { line: 1, .. })));
-        assert!(class.path(&legacy_name(persona, false)).expect("test: path").exists(), "kept for the next start");
+        let files = legacy_files(&class)
+            .expect("test: list")
+            .remove(&persona)
+            .expect("test: files");
+        assert!(matches!(
+            migrate_persona(&class, persona, &files, &mut write),
+            Err(MigrationError::Row { line: 1, .. })
+        ));
+        assert!(
+            class
+                .path(&legacy_name(persona, false))
+                .expect("test: path")
+                .exists(),
+            "kept for the next start"
+        );
 
         // what this catches (Codex on #6236): a complete last row this build cannot read, taken for a
         // torn tail because it is last, and its file deleted with the only copy of that record. Only
@@ -351,10 +509,30 @@ mod tests {
         let terminated = Uuid::new_v4();
         let legacy = serde_json::json!({ "schema_version": 3, "captured_at_ms": 5, "persona_id": terminated, "room_id": Uuid::new_v4(), "cause": "stimulus", "iteration": 0,
             "system": "s", "messages": [], "offered_tools": [], "response": response("old", "an old answer") });
-        class.replace(&legacy_name(terminated, false), format!("{legacy}\n{{\"schema_version\":99}}\n").as_bytes()).expect("test: current");
-        let files = legacy_files(&class).expect("test: list").remove(&terminated).expect("test: files");
-        assert!(matches!(migrate_persona(&class, terminated, &files, &mut write), Err(MigrationError::Row { line: 2, .. })), "a complete unreadable last row is no torn tail");
-        assert!(class.path(&legacy_name(terminated, false)).expect("test: path").exists(), "and its file is kept");
+        class
+            .replace(
+                &legacy_name(terminated, false),
+                format!("{legacy}\n{{\"schema_version\":99}}\n").as_bytes(),
+            )
+            .expect("test: current");
+        let files = legacy_files(&class)
+            .expect("test: list")
+            .remove(&terminated)
+            .expect("test: files");
+        assert!(
+            matches!(
+                migrate_persona(&class, terminated, &files, &mut write),
+                Err(MigrationError::Row { line: 2, .. })
+            ),
+            "a complete unreadable last row is no torn tail"
+        );
+        assert!(
+            class
+                .path(&legacy_name(terminated, false))
+                .expect("test: path")
+                .exists(),
+            "and its file is kept"
+        );
 
         // what this catches (Codex on #6236): a complete, valid JSON last row of a schema this build
         // does not know, taken for a torn tail because the file ends without a newline. Only JSON cut
@@ -362,20 +540,54 @@ mod tests {
         let unknown = Uuid::new_v4();
         let legacy = serde_json::json!({ "schema_version": 3, "captured_at_ms": 5, "persona_id": unknown, "room_id": Uuid::new_v4(), "cause": "stimulus", "iteration": 0,
             "system": "s", "messages": [], "offered_tools": [], "response": response("old", "an old answer") });
-        class.replace(&legacy_name(unknown, false), format!("{legacy}\n{{\"schema_version\":99}}").as_bytes()).expect("test: current");
-        let files = legacy_files(&class).expect("test: list").remove(&unknown).expect("test: files");
-        assert!(matches!(migrate_persona(&class, unknown, &files, &mut write), Err(MigrationError::Row { line: 2, .. })), "an unknown complete row is no torn tail, newline or not");
-        assert!(class.path(&legacy_name(unknown, false)).expect("test: path").exists(), "and its file is kept");
+        class
+            .replace(
+                &legacy_name(unknown, false),
+                format!("{legacy}\n{{\"schema_version\":99}}").as_bytes(),
+            )
+            .expect("test: current");
+        let files = legacy_files(&class)
+            .expect("test: list")
+            .remove(&unknown)
+            .expect("test: files");
+        assert!(
+            matches!(
+                migrate_persona(&class, unknown, &files, &mut write),
+                Err(MigrationError::Row { line: 2, .. })
+            ),
+            "an unknown complete row is no torn tail, newline or not"
+        );
+        assert!(
+            class
+                .path(&legacy_name(unknown, false))
+                .expect("test: path")
+                .exists(),
+            "and its file is kept"
+        );
 
         // what this catches: JSONL removed on the strength of writes that never landed (a writer
         // that reported success and wrote nothing): only frames that read back authorize removal.
         let other = Uuid::new_v4();
         let legacy = serde_json::json!({ "schema_version": 3, "captured_at_ms": 5, "persona_id": other, "room_id": Uuid::new_v4(), "cause": "stimulus", "iteration": 0,
             "system": "s", "messages": [], "offered_tools": [], "response": response("old", "an old answer") });
-        class.replace(&legacy_name(other, false), format!("{legacy}\n").as_bytes()).expect("test: current");
-        let files = legacy_files(&class).expect("test: list").remove(&other).expect("test: files");
+        class
+            .replace(&legacy_name(other, false), format!("{legacy}\n").as_bytes())
+            .expect("test: current");
+        let files = legacy_files(&class)
+            .expect("test: list")
+            .remove(&other)
+            .expect("test: files");
         let mut lost = |_: &CaptureRecord| Ok(());
-        assert!(matches!(migrate_persona(&class, other, &files, &mut lost), Err(MigrationError::Missing(_))));
-        assert!(class.path(&legacy_name(other, false)).expect("test: path").exists(), "unverified: kept");
+        assert!(matches!(
+            migrate_persona(&class, other, &files, &mut lost),
+            Err(MigrationError::Missing(_))
+        ));
+        assert!(
+            class
+                .path(&legacy_name(other, false))
+                .expect("test: path")
+                .exists(),
+            "unverified: kept"
+        );
     }
 }

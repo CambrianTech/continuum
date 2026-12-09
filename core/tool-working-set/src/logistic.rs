@@ -20,7 +20,12 @@ pub struct Logistic {
 
 impl Default for Logistic {
     fn default() -> Self {
-        Self { weights: [0.0; FEATURES], count: 0.0, mean: [0.0; FEATURES], squares: [0.0; FEATURES] }
+        Self {
+            weights: [0.0; FEATURES],
+            count: 0.0,
+            mean: [0.0; FEATURES],
+            squares: [0.0; FEATURES],
+        }
     }
 }
 
@@ -31,8 +36,10 @@ impl Logistic {
         for (row, _) in examples {
             model.observe_scale(row);
         }
-        let scaled: Vec<([f64; FEATURES], f64)> =
-            examples.iter().map(|(row, called)| (model.scale(row), if *called { 1.0 } else { 0.0 })).collect();
+        let scaled: Vec<([f64; FEATURES], f64)> = examples
+            .iter()
+            .map(|(row, called)| (model.scale(row), if *called { 1.0 } else { 0.0 }))
+            .collect();
         let count = scaled.len().max(1) as f64;
         for _ in 0..iterations {
             let mut gradient = [0.0f64; FEATURES];
@@ -90,8 +97,16 @@ impl Logistic {
             x[index] = if index + 1 == FEATURES {
                 value
             } else {
-                let deviation = if self.count > 1.0 { (self.squares[index] / (self.count - 1.0)).sqrt() } else { 0.0 };
-                if deviation > 0.0 { (value - self.mean[index]) / deviation } else { 0.0 }
+                let deviation = if self.count > 1.0 {
+                    (self.squares[index] / (self.count - 1.0)).sqrt()
+                } else {
+                    0.0
+                };
+                if deviation > 0.0 {
+                    (value - self.mean[index]) / deviation
+                } else {
+                    0.0
+                }
             };
         }
         x
@@ -121,13 +136,23 @@ mod tests {
     // a tool as evidence against it, in either the batch fit or the online learner.
     #[test]
     fn both_learners_rank_a_tool_with_more_evidence_higher() {
-        let examples: Vec<Example> = (0..200).map(|i| (row((i % 10) as f32), i % 10 >= 7)).collect();
+        let examples: Vec<Example> = (0..200)
+            .map(|i| (row((i % 10) as f32), i % 10 >= 7))
+            .collect();
         let batch = Logistic::fit(&examples, 300, 0.5);
-        assert!(batch.chance(&row(9.0)) > 0.8 && batch.chance(&row(0.0)) < 0.2, "{:?}", batch.weights());
+        assert!(
+            batch.chance(&row(9.0)) > 0.8 && batch.chance(&row(0.0)) < 0.2,
+            "{:?}",
+            batch.weights()
+        );
         let mut online = Logistic::default();
         for chunk in examples.chunks(10) {
             online.learn(chunk, 0.05);
         }
-        assert!(online.chance(&row(9.0)) > online.chance(&row(0.0)), "{:?}", online.weights());
+        assert!(
+            online.chance(&row(9.0)) > online.chance(&row(0.0)),
+            "{:?}",
+            online.weights()
+        );
     }
 }

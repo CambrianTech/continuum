@@ -32,8 +32,7 @@ fn her_self_determination_verbs_are_actually_offered_to_the_model() {
 #[test]
 fn native_surface_is_derived_from_the_per_command_native_flag() {
     let specs = native_tool_specs();
-    let names: std::collections::HashSet<&str> =
-        specs.iter().map(|s| s.name.as_str()).collect();
+    let names: std::collections::HashSet<&str> = specs.iter().map(|s| s.name.as_str()).collect();
 
     // The declared core agentic working set is present (each opted in at its own site).
     for expected in [

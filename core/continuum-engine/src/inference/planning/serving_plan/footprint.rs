@@ -80,9 +80,13 @@ pub fn footprint_for(model: &Model) -> Option<ModelFootprint> {
             // One row when the value CHANGES: this runs on every footprint read (measured
             // 2026-09-19 23:2xZ on the M5: 840 identical rows in 12 minutes, 70/min — the
             // ledger-rotation class, the same shape the knee clamp's row had).
-            static LAST_FIXED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+            static LAST_FIXED: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(u64::MAX);
             if fp.fixed_per_lane_bytes > 0
-                && LAST_FIXED.swap(fp.fixed_per_lane_bytes, std::sync::atomic::Ordering::Relaxed) != fp.fixed_per_lane_bytes
+                && LAST_FIXED.swap(
+                    fp.fixed_per_lane_bytes,
+                    std::sync::atomic::Ordering::Relaxed,
+                ) != fp.fixed_per_lane_bytes
             {
                 continuum_base::probe!(
                     class = "serving.footprint.excess_is_fixed",
@@ -102,7 +106,10 @@ pub fn footprint_for(model: &Model) -> Option<ModelFootprint> {
 /// The residency a sample measured BEYOND the header's per-token rate, as fixed bytes per
 /// lane: excess per physical token × allocated tokens / lanes. Historical records without
 /// allocation retain their divided-cache window semantics. Invalid geometry is not a footprint.
-pub fn fixed_per_lane_from(header_rate: u64, record: &crate::inference::lane_footprint::MeasuredCost) -> Option<u64> {
+pub fn fixed_per_lane_from(
+    header_rate: u64,
+    record: &crate::inference::lane_footprint::MeasuredCost,
+) -> Option<u64> {
     if record.lanes == 0 || record.window == 0 {
         return None;
     }
@@ -134,7 +141,6 @@ pub fn kv_rate_for_plan(header_known: bool, estimate: u64, measured: Option<u64>
     }
 }
 
-
 /// Pure half of [`apply_measured_cost`]: the kv rate whose plan cost (`kv + kv / D`)
 /// equals `measured`, or the estimate when the measurement does not correct it.
 fn kv_per_token_from_measured(estimate: u64, measured: u64) -> u64 {
@@ -151,17 +157,15 @@ fn kv_per_token_from_measured(estimate: u64, measured: u64) -> u64 {
 /// cached too (header unreadable / geometry keys absent → the heuristic
 /// stands), so a broken artifact costs one parse, not one per tick.
 fn kv_rate_from_header_cached(path: &std::path::Path) -> Option<u64> {
-    static CACHE: std::sync::OnceLock<
-        dashmap::DashMap<std::path::PathBuf, Option<u64>>,
-    > = std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<dashmap::DashMap<std::path::PathBuf, Option<u64>>> =
+        std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(dashmap::DashMap::new);
     if let Some(hit) = cache.get(path) {
         return *hit;
     }
     let rate = (|| {
         let mut file = std::fs::File::open(path).ok()?;
-        let content =
-            candle_core::quantized::gguf_file::Content::read(&mut file).ok()?;
+        let content = candle_core::quantized::gguf_file::Content::read(&mut file).ok()?;
         let arch = crate::inference_capability::gguf_keys::architecture(&content)?;
         crate::inference_capability::gguf_keys::kv_bytes_per_token_f16(&content, &arch)
     })();
@@ -247,7 +251,9 @@ pub fn footprint_from_parts(
     // Measured beats proxy: a catalog score (one scale) IS the rank; the weight
     // proxy is only for models nobody measured, and it caps below any measured
     // frontier so the planner's "most capable that fits" means capable, not big.
-    let proxy_rank = gb.saturating_add(tool_bonus).min(u16::from(UNMEASURED_RANK_CAP)) as u8;
+    let proxy_rank = gb
+        .saturating_add(tool_bonus)
+        .min(u16::from(UNMEASURED_RANK_CAP)) as u8;
     let capability_rank = measured_capability.unwrap_or(proxy_rank); // unwrap_or: measured beats proxy, the proxy ranks only a model nobody measured
 
     Some(ModelFootprint {
@@ -262,7 +268,6 @@ pub fn footprint_from_parts(
         fixed_per_lane_bytes: 0,
     })
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -282,20 +287,44 @@ mod tests {
         let header_rate = 32_768u64;
         let (lanes, window) = (1u32, 56_832u32);
         let mut fp = ModelFootprint {
-            model_id: "m5-27b".into(), weights_bytes: 19_000_000_000, kv_per_token: header_rate, context_window: 262_144, capability_rank: 42, fixed_per_lane_bytes: 0,
+            model_id: "m5-27b".into(),
+            weights_bytes: 19_000_000_000,
+            kv_per_token: header_rate,
+            context_window: 262_144,
+            capability_rank: 42,
+            fixed_per_lane_bytes: 0,
         };
         let true_fixed = 3_950_000_000u64; // what the engine really holds per lane beyond KV and the base buffer
-        let anon = (fp.base_compute_buffer_per_lane() + true_fixed + header_rate * u64::from(window)) * u64::from(lanes);
+        let anon =
+            (fp.base_compute_buffer_per_lane() + true_fixed + header_rate * u64::from(window))
+                * u64::from(lanes);
         let mut seen = Vec::new();
         for _ in 0..4 {
-            let per_token = crate::inference::lane_footprint::per_token_from(anon, lanes, window, fp.base_compute_buffer_per_lane(), 0)
-                .expect("test: a reading");
-            let record = crate::inference::lane_footprint::MeasuredCost { per_token_bytes: per_token, lanes, window, allocated_tokens: None, anon_bytes: anon, last_ms: 0 };
-            fp.fixed_per_lane_bytes = fixed_per_lane_from(header_rate, &record).expect("valid fixture geometry");
+            let per_token = crate::inference::lane_footprint::per_token_from(
+                anon,
+                lanes,
+                window,
+                fp.base_compute_buffer_per_lane(),
+                0,
+            )
+            .expect("test: a reading");
+            let record = crate::inference::lane_footprint::MeasuredCost {
+                per_token_bytes: per_token,
+                lanes,
+                window,
+                allocated_tokens: None,
+                anon_bytes: anon,
+                last_ms: 0,
+            };
+            fp.fixed_per_lane_bytes =
+                fixed_per_lane_from(header_rate, &record).expect("valid fixture geometry");
             seen.push(fp.fixed_per_lane_bytes);
         }
         let tolerance = u64::from(window); // integer division loses under one byte per token
-        assert!(seen.iter().all(|f| f.abs_diff(true_fixed) <= tolerance), "converges to the true fixed term at once and holds: {seen:?}");
+        assert!(
+            seen.iter().all(|f| f.abs_diff(true_fixed) <= tolerance),
+            "converges to the true fixed term at once and holds: {seen:?}"
+        );
     }
 
     // what this catches (2026-09-17, the M5 swapping at 8 × 51,712): a fresh measured
@@ -303,23 +332,44 @@ mod tests {
     // equals the measurement; agreement or a smaller reading leaves the estimate alone.
     #[test]
     fn a_measured_per_token_cost_corrects_the_plans_rate_upward_only() {
-        use super::kv_per_token_from_measured;
         use super::super::PREFILL_COMPUTE_KV_DIVISOR as D;
+        use super::kv_per_token_from_measured;
         // what this catches (2026-09-19, the M5 pinned at one lane): a header-declared
         // rate is never raised by a measurement — the excess is fixed residency; a
         // heuristic estimate still is.
-        assert_eq!(kv_rate_for_plan(true, 32_768, Some(55_925)), 32_768, "header rate is physics");
+        assert_eq!(
+            kv_rate_for_plan(true, 32_768, Some(55_925)),
+            32_768,
+            "header rate is physics"
+        );
         assert_eq!(kv_rate_for_plan(true, 32_768, None), 32_768);
         assert_eq!(kv_rate_for_plan(false, 32_768, None), 32_768);
-        assert!(kv_rate_for_plan(false, 10_240, Some(36_000)) > 10_240, "a guess still learns from the process");
+        assert!(
+            kv_rate_for_plan(false, 10_240, Some(36_000)) > 10_240,
+            "a guess still learns from the process"
+        );
         // The excess is carried, not dropped: the M5 shape (header 32,768 q8, a one-lane
         // sample of 55,925 at 67,340) yields ≈1.56 GB of fixed residency per lane, and
         // across budgets the plan with it fits no more lanes than the header-only plan
         // and no fewer than the raised-rate plan — strictly between them somewhere.
-        let record = crate::inference::lane_footprint::MeasuredCost { per_token_bytes: 55_925, lanes: 1, window: 67_340, allocated_tokens: None, anon_bytes: 0, last_ms: 0 };
+        let record = crate::inference::lane_footprint::MeasuredCost {
+            per_token_bytes: 55_925,
+            lanes: 1,
+            window: 67_340,
+            allocated_tokens: None,
+            anon_bytes: 0,
+            last_ms: 0,
+        };
         let fixed = fixed_per_lane_from(32_768, &record).expect("valid fixture geometry");
-        assert!((1_500_000_000..1_620_000_000).contains(&fixed), "{fixed} B per lane");
-        assert_eq!(fixed_per_lane_from(65_536, &record), Some(0), "a sample under the rate carries nothing");
+        assert!(
+            (1_500_000_000..1_620_000_000).contains(&fixed),
+            "{fixed} B per lane"
+        );
+        assert_eq!(
+            fixed_per_lane_from(65_536, &record),
+            Some(0),
+            "a sample under the rate carries nothing"
+        );
         let mut unified = record.clone();
         unified.per_token_bytes = 200;
         unified.lanes = 2;
@@ -327,15 +377,35 @@ mod tests {
         unified.allocated_tokens = Some(32_768);
         assert_eq!(fixed_per_lane_from(100, &unified), Some(1_638_400));
         unified.allocated_tokens = None;
-        assert_eq!(fixed_per_lane_from(100, &unified), Some(3_276_800), "legacy divided allocation");
+        assert_eq!(
+            fixed_per_lane_from(100, &unified),
+            Some(3_276_800),
+            "legacy divided allocation"
+        );
         unified.lanes = 0;
         assert_eq!(fixed_per_lane_from(100, &unified), None);
         let base = ModelFootprint {
-            model_id: "m5-27b".into(), weights_bytes: 16_500_000_000, kv_per_token: 32_768, context_window: 262_144, capability_rank: 42, fixed_per_lane_bytes: 0,
+            model_id: "m5-27b".into(),
+            weights_bytes: 16_500_000_000,
+            kv_per_token: 32_768,
+            context_window: 262_144,
+            capability_rank: 42,
+            fixed_per_lane_bytes: 0,
         };
-        let carried = ModelFootprint { fixed_per_lane_bytes: fixed, ..base.clone() };
-        let raised = ModelFootprint { kv_per_token: 44_740, ..base.clone() };
-        let lanes_at = |fp: &ModelFootprint, usable: u64| (1..=4u32).rev().find(|&l| fp.window_within(usable, l) >= 67_340).unwrap_or(0);
+        let carried = ModelFootprint {
+            fixed_per_lane_bytes: fixed,
+            ..base.clone()
+        };
+        let raised = ModelFootprint {
+            kv_per_token: 44_740,
+            ..base.clone()
+        };
+        let lanes_at = |fp: &ModelFootprint, usable: u64| {
+            (1..=4u32)
+                .rev()
+                .find(|&l| fp.window_within(usable, l) >= 67_340)
+                .unwrap_or(0)
+        };
         // Carried never fits MORE than header-only (the fixed term only costs), and costs a
         // lane somewhere in the range. It is NOT ordered against the raised-rate plan: a
         // fixed cost bites hardest at small lane counts (31 GB: carried 1, raised 2) and a
@@ -347,18 +417,51 @@ mod tests {
             assert!(h >= c, "{usable_gb} GB: header {h} ≥ carried {c}");
             strict |= h > c;
         }
-        assert!(strict, "the carried term costs at least one lane somewhere in the range");
+        assert!(
+            strict,
+            "the carried term costs at least one lane somewhere in the range"
+        );
         // The M5's own numbers, pinned, with the budget sized as handed (no second
         // headroom on top of the mode's — `CACHE_GRANT_HEADROOM`): header-only 3 lanes at
         // 30 GB and 4 at 34; carried 2 at 30 and 3 at 34; the raised rate the old code
         // produced: 2 at 30, 3 at 34. (Under the stacked fractions these read 2/3, 1/2, 1/2.)
-        assert_eq!((lanes_at(&base, 30_000_000_000), lanes_at(&base, 34_000_000_000)), (3, 4));
-        assert_eq!((lanes_at(&carried, 30_000_000_000), lanes_at(&carried, 34_000_000_000)), (2, 3));
-        assert_eq!((lanes_at(&raised, 30_000_000_000), lanes_at(&raised, 34_000_000_000)), (2, 3));
+        assert_eq!(
+            (
+                lanes_at(&base, 30_000_000_000),
+                lanes_at(&base, 34_000_000_000)
+            ),
+            (3, 4)
+        );
+        assert_eq!(
+            (
+                lanes_at(&carried, 30_000_000_000),
+                lanes_at(&carried, 34_000_000_000)
+            ),
+            (2, 3)
+        );
+        assert_eq!(
+            (
+                lanes_at(&raised, 30_000_000_000),
+                lanes_at(&raised, 34_000_000_000)
+            ),
+            (2, 3)
+        );
         let kv = kv_per_token_from_measured(10_240, 36_000);
-        assert_eq!(kv.saturating_add(kv / D) / 100, 36_000 / 100, "the plan's cost now equals the measurement");
-        assert_eq!(kv_per_token_from_measured(10_240, 12_000), 10_240, "within agreement: the estimate stands");
-        assert_eq!(kv_per_token_from_measured(36_000, 10_240), 36_000, "a smaller reading never lowers it");
+        assert_eq!(
+            kv.saturating_add(kv / D) / 100,
+            36_000 / 100,
+            "the plan's cost now equals the measurement"
+        );
+        assert_eq!(
+            kv_per_token_from_measured(10_240, 12_000),
+            10_240,
+            "within agreement: the estimate stands"
+        );
+        assert_eq!(
+            kv_per_token_from_measured(36_000, 10_240),
+            36_000,
+            "a smaller reading never lowers it"
+        );
     }
 
     // what this catches: the plan's resident-KV divisor is the SAME resolved decision
@@ -410,7 +513,8 @@ mod tests {
     #[test]
     fn a_measured_capability_outranks_any_weight_proxy() {
         let measured = footprint_from_parts("qwen3.8-27b", 19 * GB, 8192, true, Some(42)).unwrap();
-        let bigger_unmeasured = footprint_from_parts("ornith-35b", 22 * GB, 8192, true, None).unwrap();
+        let bigger_unmeasured =
+            footprint_from_parts("ornith-35b", 22 * GB, 8192, true, None).unwrap();
         let huge_unmeasured = footprint_from_parts("huge", 200 * GB, 8192, true, None).unwrap();
         assert_eq!(measured.capability_rank, 42, "a measured score is the rank");
         assert!(

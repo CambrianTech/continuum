@@ -97,7 +97,8 @@ fn is_one_bare_bracket(t: &str) -> bool {
         .is_some_and(|w| {
             !w.trim().is_empty()
                 && w.len() <= 32
-                && w.chars().all(|c| c.is_ascii_alphabetic() || c == ' ' || c == '_')
+                && w.chars()
+                    .all(|c| c.is_ascii_alphabetic() || c == ' ' || c == '_')
         })
 }
 
@@ -110,8 +111,13 @@ fn is_only_empty_fences(t: &str) -> bool {
         if l.is_empty() {
             continue;
         }
-        let Some(tag) = l.strip_prefix("```") else { return false };
-        if !tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '.')) {
+        let Some(tag) = l.strip_prefix("```") else {
+            return false;
+        };
+        if !tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '.'))
+        {
             return false;
         }
         fences += 1;
@@ -229,9 +235,9 @@ fn opens_with_tool_envelope(t: &str) -> bool {
         // (0051cdcf, #academy, the same hour: `[code/shell(cmd=code/read(…), lang=rust))]`).
         if let Some((verb, after)) = rest.split_once('(') {
             let a = after.trim_start();
-            let kwargs = a
-                .split_once('=')
-                .is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+            let kwargs = a.split_once('=').is_some_and(|(k, _)| {
+                !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            });
             if verb_ok(verb) && verb.contains('/') && (a.starts_with('{') || kwargs) {
                 return true;
             }
@@ -240,7 +246,11 @@ fn opens_with_tool_envelope(t: &str) -> bool {
             // inside the lead bracket. The call is still the discriminator: the last
             // whitespace-separated token before `(` is a namespaced verb.
             let callee = verb.rsplit([' ', ':']).next().unwrap_or(""); // unwrap_or: rsplit always yields one piece; unreachable
-            if callee != verb && verb_ok(callee) && callee.contains('/') && (a.starts_with('{') || kwargs) {
+            if callee != verb
+                && verb_ok(callee)
+                && callee.contains('/')
+                && (a.starts_with('{') || kwargs)
+            {
                 return true;
             }
         }
@@ -315,7 +325,11 @@ fn is_name_arguments_envelope(t: &str) -> bool {
         Some(fenced) => fenced.split_once('\n').map_or("", |(_, rest)| rest),
         None => t,
     };
-    let compact: String = body.chars().take(48).filter(|c| !c.is_whitespace()).collect();
+    let compact: String = body
+        .chars()
+        .take(48)
+        .filter(|c| !c.is_whitespace())
+        .collect();
     compact.starts_with("{\"name\":\"") && body.contains("\"arguments\"")
 }
 
@@ -325,13 +339,17 @@ fn opens_with_bare_call(t: &str) -> bool {
     let Some((callee, after)) = t.split_once('(') else {
         return false;
     };
-    let seg = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-.".contains(c));
+    let seg = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-.".contains(c))
+    };
     // every segment of the path, and at least two of them (Cormac on #4525)
     let namespaced = callee.len() <= 96 && callee.contains('/') && callee.split('/').all(seg);
     let a = after.trim_start();
-    let kwargs = a
-        .split_once('=')
-        .is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+    let kwargs = a.split_once('=').is_some_and(|(k, _)| {
+        !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    });
     namespaced && (a.starts_with('{') || a.starts_with(')') || kwargs)
 }
 
@@ -343,7 +361,11 @@ fn has_namespaced_call_with_object(t: &str) -> bool {
     let seg_char = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-.".contains(&c);
     for (i, _) in t.match_indices('/') {
         // a namespace segment immediately before the slash
-        let before = bytes[..i].iter().rev().take_while(|c| seg_char(**c)).count();
+        let before = bytes[..i]
+            .iter()
+            .rev()
+            .take_while(|c| seg_char(**c))
+            .count();
         if before == 0 {
             continue;
         }
@@ -368,7 +390,9 @@ fn has_namespaced_call_with_object(t: &str) -> bool {
 /// opening with any peer id is a rendered transcript line whoever it names, and
 /// keeping it roster-free means the gate cannot go quiet when the roster is late.
 fn opens_with_peer_id(t: &str) -> bool {
-    let Some(head) = t.get(..36) else { return false };
+    let Some(head) = t.get(..36) else {
+        return false;
+    };
     if !continuum_kernel::identity::is_uuid_shape(head) {
         return false;
     }
@@ -419,7 +443,9 @@ fn opens_with_wrapped_peer_id(t: &str) -> bool {
         if !t.starts_with('[') {
             return false;
         }
-        let Some(close) = t.find(']') else { return false };
+        let Some(close) = t.find(']') else {
+            return false;
+        };
         let header = &t[1..close];
         let body = t[close + 1..].trim_start();
         if body.is_empty() {
@@ -449,8 +475,15 @@ const MAX_WRAPPER_DEPTH: usize = 4;
 /// Requiring the literal keyword — not merely "a uuid appears in the brackets" —
 /// keeps a citizen's own `[re: <room-uuid>] …` aside out of the predicate.
 fn header_names_a_peer(header: &str) -> bool {
-    let Some(at) = header.find("peer ") else { return false };
-    continuum_kernel::identity::is_uuid_shape(header[at + "peer ".len()..].trim_start().get(..36).unwrap_or(""))
+    let Some(at) = header.find("peer ") else {
+        return false;
+    };
+    continuum_kernel::identity::is_uuid_shape(
+        header[at + "peer ".len()..]
+            .trim_start()
+            .get(..36)
+            .unwrap_or(""),
+    )
 }
 
 #[cfg(test)]
@@ -465,19 +498,39 @@ mod tests {
         assert_eq!(is_not_speech(saoirse), Some("tool_envelope"));
         assert_eq!(is_not_speech("[work/list({})]"), Some("tool_envelope"));
         // A stage word in the bracket, the namespaced call after it.
-        assert_eq!(is_not_speech("[execute] code/read(code=\n# THESIS…"), Some("tool_envelope"));
-        assert_eq!(is_not_speech("[executing] work/list{\"state\":\"open\"}"), Some("tool_envelope"));
-        assert_eq!(is_not_speech("[answer] the code/read verb is the one I would use"), None);
-        // A label before the call, inside the bracket.
-        assert_eq!(is_not_speech("[call form: code/read({\"file_path\":\"src/main.rs\"})]"), Some("tool_envelope"));
-        assert_eq!(is_not_speech("[the call form is code/read and it takes (a path)]"), None);
         assert_eq!(
-            is_not_speech("[code/shell(cmd=code/read({\"file_path\":\"src/main.rs\"}) \n, lang=rust))]"),
+            is_not_speech("[execute] code/read(code=\n# THESIS…"),
+            Some("tool_envelope")
+        );
+        assert_eq!(
+            is_not_speech("[executing] work/list{\"state\":\"open\"}"),
+            Some("tool_envelope")
+        );
+        assert_eq!(
+            is_not_speech("[answer] the code/read verb is the one I would use"),
+            None
+        );
+        // A label before the call, inside the bracket.
+        assert_eq!(
+            is_not_speech("[call form: code/read({\"file_path\":\"src/main.rs\"})]"),
+            Some("tool_envelope")
+        );
+        assert_eq!(
+            is_not_speech("[the call form is code/read and it takes (a path)]"),
+            None
+        );
+        assert_eq!(
+            is_not_speech(
+                "[code/shell(cmd=code/read({\"file_path\":\"src/main.rs\"}) \n, lang=rust))]"
+            ),
             Some("tool_envelope"),
             "the kwargs spelling of the object"
         );
         // Mid-sentence mention, a non-namespaced bracket, and a call without an object stay.
-        assert_eq!(is_not_speech("I ran [code/read({\"file_path\":\"x\"})] and it was fine."), None);
+        assert_eq!(
+            is_not_speech("I ran [code/read({\"file_path\":\"x\"})] and it was fine."),
+            None
+        );
         assert_eq!(is_not_speech("[note(this)] is a phrase, not a verb"), None);
         assert_eq!(is_not_speech("[code/read(path)] returned nothing"), None);
     }
@@ -486,16 +539,35 @@ mod tests {
     // peer id behind it (Saoirse, 2026-09-17) — the substrate's timestamp is never hers.
     #[test]
     fn the_occurrence_header_at_the_lead_is_not_speech() {
-        assert_eq!(is_not_speech("[occurred 2026-09-17T01:15:37.456Z] ```python\n# THESIS\n```"), Some("occurrence_header"));
-        assert_eq!(is_not_speech("[occurrence time unknown] I think the plan holds."), Some("occurrence_header"));
+        assert_eq!(
+            is_not_speech("[occurred 2026-09-17T01:15:37.456Z] ```python\n# THESIS\n```"),
+            Some("occurrence_header")
+        );
+        assert_eq!(
+            is_not_speech("[occurrence time unknown] I think the plan holds."),
+            Some("occurrence_header")
+        );
         // Mid-sentence, or a citizen's own bracket, stays.
-        assert_eq!(is_not_speech("It [occurred 2026-09-17] to me that the plan holds."), None);
-        assert_eq!(is_not_speech("[occupied] the lane is mine for this act"), None);
+        assert_eq!(
+            is_not_speech("It [occurred 2026-09-17] to me that the plan holds."),
+            None
+        );
+        assert_eq!(
+            is_not_speech("[occupied] the lane is mine for this act"),
+            None
+        );
         // A lone bracketed word is an empty box; a tag with words after it is speech.
         assert_eq!(is_not_speech("[execute]"), Some("bare_bracket"));
-        assert_eq!(is_not_speech("  [executing actions]\n"), Some("bare_bracket"));
+        assert_eq!(
+            is_not_speech("  [executing actions]\n"),
+            Some("bare_bracket")
+        );
         assert_eq!(is_not_speech("[answer] the plan holds"), None);
-        assert_eq!(is_not_speech("[code/run]"), Some("tool_envelope"), "the namespaced form keeps its own marker");
+        assert_eq!(
+            is_not_speech("[code/run]"),
+            Some("tool_envelope"),
+            "the namespaced form keeps its own marker"
+        );
         // A bracketed path or route at the lead.
         // The observed 73-char path is past the third dialect's 64-char verb bound; the
         // path rule is what refuses it.
@@ -577,7 +649,8 @@ mod tests {
     // `opens_with_peer_id` requires the colon rather than accepting a bare id.
     #[test]
     fn a_delivery_header_with_no_body_carries_no_ones_voice() {
-        let observed = "[Room message received during this turn; peer b6dcfc8e-98ab-4c1e-9f3a-1d441720621b]";
+        let observed =
+            "[Room message received during this turn; peer b6dcfc8e-98ab-4c1e-9f3a-1d441720621b]";
         assert_eq!(is_not_speech(observed), None);
     }
 
@@ -608,8 +681,16 @@ mod tests {
             assert_eq!(is_not_speech(observed), Some("tool_envelope"), "{observed}");
         }
         // Prose quoting the envelope, and a JSON object that is not a call, stay speech.
-        assert_eq!(is_not_speech(r#"My reply came out as {"name": "error", "arguments": {}} — the lifter refused it."#), None);
-        assert_eq!(is_not_speech("```json\n{\"name\": \"Saoirse\", \"room\": \"498420c8\"}\n```"), None);
+        assert_eq!(
+            is_not_speech(
+                r#"My reply came out as {"name": "error", "arguments": {}} — the lifter refused it."#
+            ),
+            None
+        );
+        assert_eq!(
+            is_not_speech("```json\n{\"name\": \"Saoirse\", \"room\": \"498420c8\"}\n```"),
+            None
+        );
     }
 
     // what this catches: the SECOND bracket dialect. Found while the first version of
@@ -687,15 +768,30 @@ mod tests {
     #[test]
     fn an_echoed_observation_block_is_not_speech_but_explaining_a_call_is() {
         let kimi = "code/shell(cmd=cd /c/Users/x/workspace && ls state) because Let me organize the current state of this room (cb2e21a1).\n\nResult:\nexecution_id: a4e208b2\nexit_code: 0\nstdout:\nairc-attach-cursor.json";
-        assert!(is_not_speech(kimi).is_some(), "her observation block is not her voice");
+        assert!(
+            is_not_speech(kimi).is_some(),
+            "her observation block is not her voice"
+        );
         let json = "code/read({\"file_path\":\"src/main.rs\"})\nResult:\nfn main() {}";
         assert!(is_not_speech(json).is_some());
         // Cormac on #4525: deeper command paths, and a call with no arguments
-        assert!(is_not_speech("collaboration/chat/send(room=general, message=hi)\nResult:\nshortId: abc").is_some());
+        assert!(is_not_speech(
+            "collaboration/chat/send(room=general, message=hi)\nResult:\nshortId: abc"
+        )
+        .is_some());
         assert!(is_not_speech("genome/training-trigger/submit({\"x\":1})\nResult:\nok").is_some());
         assert!(is_not_speech("work/list()\nResult:\n3 cards").is_some());
-        assert!(is_not_speech("code/shell(cmd=ls state) is how you would list it; no need to run it twice.").is_none(), "explaining a call is speech");
-        assert!(is_not_speech("I ran it.\nResult: the tests pass now, 12 of 12.").is_none(), "a result reported in prose is speech");
+        assert!(
+            is_not_speech(
+                "code/shell(cmd=ls state) is how you would list it; no need to run it twice."
+            )
+            .is_none(),
+            "explaining a call is speech"
+        );
+        assert!(
+            is_not_speech("I ran it.\nResult: the tests pass now, 12 of 12.").is_none(),
+            "a result reported in prose is speech"
+        );
     }
 
     #[test]

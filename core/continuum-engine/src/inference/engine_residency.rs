@@ -150,7 +150,10 @@ impl EngineIncarnation {
 
     /// The engine's process, read by the one liveness rule.
     pub fn process(&self) -> ProcessIncarnation {
-        ProcessIncarnation { pid: self.pid, started_s: self.started_s }
+        ProcessIncarnation {
+            pid: self.pid,
+            started_s: self.started_s,
+        }
     }
 
     pub fn liveness_with(&self, probe: impl Fn(u32) -> ProcessProbe) -> Liveness {
@@ -256,7 +259,8 @@ fn write(path: &Path, all: &[ResidentWork]) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let body = serde_json::to_vec_pretty(all).map_err(|e| e.to_string())?;
-    continuum_host::durable::write_replace(path, &body).map_err(|e| format!("{}: {e}", path.display()))
+    continuum_host::durable::write_replace(path, &body)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Two records name the same binding: the same job, the same engine run, the same
@@ -307,7 +311,10 @@ static FIRST_ASKED_MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 fn on_released(work: &ResidentWork) {
     // first: a footprint sample in flight across the work's residency is refused
     super::lane_footprint::residency_changed();
-    LAST_RELEASE_MS.store(EpochMs::now().millis(), std::sync::atomic::Ordering::Relaxed);
+    LAST_RELEASE_MS.store(
+        EpochMs::now().millis(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let retired = super::lane_footprint::retire_if_sampled_since(&work.base_model, work.created_ms);
     continuum_base::probe!(
         class = "serving.residency.released",
@@ -322,7 +329,9 @@ fn on_released(work: &ResidentWork) {
 /// The first call in a process counts as a release (see [`FIRST_ASKED_MS`]).
 pub fn released_within(now_ms: u64, window_ms: u64) -> bool {
     let first = *FIRST_ASKED_MS.get_or_init(|| now_ms);
-    let last = LAST_RELEASE_MS.load(std::sync::atomic::Ordering::Relaxed).max(first);
+    let last = LAST_RELEASE_MS
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .max(first);
     now_ms.saturating_sub(last) < window_ms
 }
 
@@ -385,7 +394,9 @@ pub fn interruption_of(path: &Path, job: Uuid) -> Option<String> {
             return None;
         }
     };
-    all.into_iter().find(|w| w.job == job).and_then(|w| w.interrupted)
+    all.into_iter()
+        .find(|w| w.job == job)
+        .and_then(|w| w.interrupted)
 }
 
 /// What serving may do to the engine on `port` right now.
@@ -457,7 +468,8 @@ mod tests {
     // while a live child with an unreadable start time must remain held.
     #[cfg(windows)]
     #[test]
-    fn a_retained_terminated_process_handle_is_not_live() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_retained_terminated_process_handle_is_not_live() -> Result<(), Box<dyn std::error::Error>>
+    {
         use std::process::Stdio;
         let mut child = airc_core::process::background("cmd.exe")
             .args(["/D", "/C", "set /p fixture_input="])
@@ -506,19 +518,38 @@ mod tests {
         );
         let pid = child.0.id();
         let started = process_start_s(pid).ok_or("test: a running child has a start time")?;
-        assert_eq!(probe_process(pid), ProcessProbe::Present(started), "running");
+        assert_eq!(
+            probe_process(pid),
+            ProcessProbe::Present(started),
+            "running"
+        );
         let dir = tempfile::tempdir()?;
         let path = store_path(dir.path());
         record(&path, work(12, pid, started, 58060))?;
-        assert!(matches!(occupancy(&path, 58060), Occupancy::Resident(_)), "a running engine holds");
-        child.0.stdin.take().ok_or("test: piped stdin")?.write_all(b"done\n")?;
+        assert!(
+            matches!(occupancy(&path, 58060), Occupancy::Resident(_)),
+            "a running engine holds"
+        );
+        child
+            .0
+            .stdin
+            .take()
+            .ok_or("test: piped stdin")?
+            .write_all(b"done\n")?;
         // exited, NOT waited: a zombie until the wait below
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while probe_process(pid) != ProcessProbe::Absent {
-            assert!(std::time::Instant::now() < deadline, "test: the exited child never read Absent");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "test: the exited child never read Absent"
+            );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert_eq!(occupancy(&path, 58060), Occupancy::Free, "its record is released on the way");
+        assert_eq!(
+            occupancy(&path, 58060),
+            Occupancy::Free,
+            "its record is released on the way"
+        );
         assert!(all(&path)?.is_empty());
         Ok(())
     }
@@ -657,12 +688,25 @@ mod tests {
     fn a_release_retires_only_the_footprint_sampled_during_the_work() {
         use super::super::lane_footprint::{retire_sampled_since, MeasuredCost};
         let bound_at = 1_000;
-        let reading = |last_ms| MeasuredCost { per_token_bytes: 36_000, lanes: 1, window: 32_768, allocated_tokens: None, anon_bytes: 20 << 30, last_ms };
+        let reading = |last_ms| MeasuredCost {
+            per_token_bytes: 36_000,
+            lanes: 1,
+            window: 32_768,
+            allocated_tokens: None,
+            anon_bytes: 20 << 30,
+            last_ms,
+        };
         let mut costs = std::collections::BTreeMap::new();
         costs.insert("during".to_string(), reading(bound_at + 60_000));
         costs.insert("before".to_string(), reading(bound_at - 1));
-        assert!(retire_sampled_since(&mut costs, "during", bound_at), "sampled while bound: retired");
-        assert!(!retire_sampled_since(&mut costs, "before", bound_at), "the last clean record stays");
+        assert!(
+            retire_sampled_since(&mut costs, "during", bound_at),
+            "sampled while bound: retired"
+        );
+        assert!(
+            !retire_sampled_since(&mut costs, "before", bound_at),
+            "the last clean record stays"
+        );
         assert!(costs.contains_key("before") && !costs.contains_key("during"));
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -670,7 +714,10 @@ mod tests {
         let w = work(9, 25280, 1_000, 58057);
         record(&path, w.clone()).expect("record");
         assert!(release(&path, &w).expect("release"));
-        assert!(released_within(EpochMs::now().millis(), 60_000), "noted for the sampler's settle");
+        assert!(
+            released_within(EpochMs::now().millis(), 60_000),
+            "noted for the sampler's settle"
+        );
     }
 
     // what this catches (Codex on #4536): a footprint sample that checked occupancy while the
@@ -681,7 +728,14 @@ mod tests {
     #[test]
     fn a_sample_that_straddles_a_residency_change_is_never_published() {
         use super::super::lane_footprint::{begin_sample, publish_sample, MeasuredCost};
-        let reading = MeasuredCost { per_token_bytes: 36_000, lanes: 1, window: 32_768, allocated_tokens: None, anon_bytes: 20 << 30, last_ms: 5 };
+        let reading = MeasuredCost {
+            per_token_bytes: 36_000,
+            lanes: 1,
+            window: 32_768,
+            allocated_tokens: None,
+            anon_bytes: 20 << 30,
+            last_ms: 5,
+        };
         let dir = tempfile::tempdir().expect("tempdir");
         let path = store_path(dir.path());
         let w = work(10, 25281, 1_000, 58058);
@@ -692,18 +746,34 @@ mod tests {
         let after_bind = begin_sample();
         assert!(after_bind.0 > before_bind.0, "binding advances the epoch");
         let mut costs = std::collections::BTreeMap::new();
-        assert!(publish_sample(&mut costs, after_bind.0, before_bind, "m", Some(&reading)).is_err());
+        assert!(
+            publish_sample(&mut costs, after_bind.0, before_bind, "m", Some(&reading)).is_err()
+        );
         assert!(costs.is_empty(), "the straddling reading is dropped");
 
         // a sample in flight across the release
         assert!(release(&path, &w).expect("release"));
         let after_release = begin_sample();
-        assert!(after_release.0 > after_bind.0, "releasing advances the epoch");
-        assert!(publish_sample(&mut costs, after_release.0, after_bind, "m", Some(&reading)).is_err());
+        assert!(
+            after_release.0 > after_bind.0,
+            "releasing advances the epoch"
+        );
+        assert!(
+            publish_sample(&mut costs, after_release.0, after_bind, "m", Some(&reading)).is_err()
+        );
         assert!(costs.is_empty(), "nothing written back after the release");
 
         // control: a sample whose residency held publishes
-        assert_eq!(publish_sample(&mut costs, after_release.0, after_release, "m", Some(&reading)), Ok(true));
+        assert_eq!(
+            publish_sample(
+                &mut costs,
+                after_release.0,
+                after_release,
+                "m",
+                Some(&reading)
+            ),
+            Ok(true)
+        );
         assert!(costs.contains_key("m"));
     }
 

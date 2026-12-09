@@ -155,10 +155,17 @@ pub fn render_reference_for_turn(l: &CardLedger, reader: uuid::Uuid) -> String {
 }
 
 fn attribution(l: &CardLedger, reader: uuid::Uuid) -> String {
-    let relation = if l.by.is_nil() { "author unknown" }
-        else if l.by == reader { "your saved note" }
-        else { "peer handoff; not your own observation" };
-    format!("Card {} | author {} | recorded at {} Unix ms | {relation}:", l.card_id, l.by, l.at_ms)
+    let relation = if l.by.is_nil() {
+        "author unknown"
+    } else if l.by == reader {
+        "your saved note"
+    } else {
+        "peer handoff; not your own observation"
+    };
+    format!(
+        "Card {} | author {} | recorded at {} Unix ms | {relation}:",
+        l.card_id, l.by, l.at_ms
+    )
 }
 
 /// The ledger as an attributed note her work turn opens with. The current reader

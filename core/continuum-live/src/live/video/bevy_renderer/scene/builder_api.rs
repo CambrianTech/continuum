@@ -11,8 +11,7 @@
 
 use super::description::{
     AnimationProfileKind, AssetRef, AvatarPayload, CameraPayload, ColorDesc, EnvironmentPayload,
-    NodePayload, SceneDescription, SceneNode, TransformDesc,
-    SCENE_DESCRIPTION_VERSION,
+    NodePayload, SceneDescription, SceneNode, TransformDesc, SCENE_DESCRIPTION_VERSION,
 };
 
 /// Fluent builder for a [`SceneDescription`]. Every `with_*` method appends a

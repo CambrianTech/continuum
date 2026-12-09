@@ -180,7 +180,8 @@ impl BevyAvatarSystem {
             })
         {
             // `ready` stays false; the wait below reports the renderer as not ready.
-            crate::runtime::logger("bevy").error(&format!("failed to spawn Bevy renderer thread: {e}"));
+            crate::runtime::logger("bevy")
+                .error(&format!("failed to spawn Bevy renderer thread: {e}"));
         }
 
         for _ in 0..50 {
@@ -321,5 +322,4 @@ impl BevyAvatarSystem {
             state,
         })
     }
-
 }

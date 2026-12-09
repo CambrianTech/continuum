@@ -44,7 +44,13 @@ fn lines(minds: &Minds) -> u64 {
     minds
         .iter()
         .flat_map(|(_, memory)| memory.snapshot().actions)
-        .map(|r| [r.head, r.summary].into_iter().flatten().map(|t| t.len() as u64).sum::<u64>())
+        .map(|r| {
+            [r.head, r.summary]
+                .into_iter()
+                .flatten()
+                .map(|t| t.len() as u64)
+                .sum::<u64>()
+        })
         .sum()
 }
 
@@ -82,7 +88,11 @@ fn the_shed_moves_the_oldest_across_minds_down_to_the_allocation() {
     let minds: Minds = vec![(pa, Arc::clone(&a)), (pb, Arc::clone(&b))];
     let proven = Mutex::new(ProvenCopies::default());
     let total = resident_bytes(&minds);
-    assert_eq!(total, 7 * BODY as u64 + lines(&minds), "precondition: every body resident");
+    assert_eq!(
+        total,
+        7 * BODY as u64 + lines(&minds),
+        "precondition: every body resident"
+    );
 
     shed_to(&minds, total - 2 * BODY as u64, &proven);
     assert_eq!(
@@ -195,7 +205,10 @@ fn budget_answers_from_the_proof_cache_without_the_filesystem() {
     let unproven = budget_of(&minds, &proven);
     assert_eq!(
         (unproven.min_bytes, unproven.max_bytes),
-        (4 * BODY as u64 + lines(&minds), 4 * BODY as u64 + lines(&minds)),
+        (
+            4 * BODY as u64 + lines(&minds),
+            4 * BODY as u64 + lines(&minds)
+        ),
         "nothing proven: all pinned"
     );
 
@@ -215,7 +228,8 @@ fn budget_answers_from_the_proof_cache_without_the_filesystem() {
     let cached = budget_of(&minds, &proven);
     assert_eq!(cached.max_bytes, 3 * BODY as u64 + lines(&minds));
     assert_eq!(
-        cached.min_bytes, BODY as u64 + lines(&minds),
+        cached.min_bytes,
+        BODY as u64 + lines(&minds),
         "d2 and d3 proven from the cache; only the newest pinned"
     );
 }
@@ -261,7 +275,9 @@ fn a_rendered_body_over_a_raw_source_sheds_and_its_file_drains_once_unreferenced
     let persona = Uuid::new_v4();
     let pin = LivePin::new();
     let memory = Arc::new(WorkingMemory::new(8));
-    memory.bind_archive(persona).expect("test: her archive opens in the fixture's store");
+    memory
+        .bind_archive(persona)
+        .expect("test: her archive opens in the fixture's store");
     let source = pin.retain(persona, "the raw saved output, as the tool wrote it");
     let source_handle = source.handle().expect("test: saved").to_owned();
     let rendered = format!("{} Result: ok tool/output({source_handle})", body("r1"));
@@ -270,20 +286,37 @@ fn a_rendered_body_over_a_raw_source_sheds_and_its_file_drains_once_unreferenced
     drop(pin);
     let minds: Minds = vec![(persona, Arc::clone(&memory))];
     shed_to(&minds, 0, &Mutex::new(ProvenCopies::default()));
-    assert_eq!(resident(&memory), ["r2"], "the rendered body moved to its own saved copy; the newest stays");
-    let own = memory.snapshot().actions[0].body.clone().expect("test: its body's own copy is named");
+    assert_eq!(
+        resident(&memory),
+        ["r2"],
+        "the rendered body moved to its own saved copy; the newest stays"
+    );
+    let own = memory.snapshot().actions[0]
+        .body
+        .clone()
+        .expect("test: its body's own copy is named");
     assert_ne!(own, source_handle, "its own address, not the source's");
-    assert_eq!(result_store::saved_whole(persona, &own).expect("test: loads"), rendered, "and it loads back to what she read");
+    assert_eq!(
+        result_store::saved_whole(persona, &own).expect("test: loads"),
+        rendered,
+        "and it loads back to what she read"
+    );
     // Her view folds act #1: it leaves RAM for her archive. A reopen of it 1 act later sets her
     // horizon; three acts later its segment is past it and compacts, freeing the file.
     memory.release_through(1);
     memory.tick_archive().expect("test: archive tick");
-    assert_eq!(memory.saved_handle(1), Ok(source_handle), "an archived act still reopens");
+    assert_eq!(
+        memory.saved_handle(1),
+        Ok(source_handle),
+        "an archived act still reopens"
+    );
     for name in ["r3", "r4", "r5"] {
         receipt(&memory, name, ResultCustody::Unsaved);
     }
     let tick = memory.tick_archive().expect("test: a compaction step");
     assert_eq!(tick.compacted, 1, "its segment is past her reopen horizon");
-    assert!(result_store::saved_whole(persona, &own).is_err(), "nothing references her rendered body's file: deleted");
+    assert!(
+        result_store::saved_whole(persona, &own).is_err(),
+        "nothing references her rendered body's file: deleted"
+    );
 }
-

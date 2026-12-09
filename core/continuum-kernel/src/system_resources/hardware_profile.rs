@@ -82,7 +82,8 @@ mod tests {
         assert!(j.contains("\"hasMetal\":true"));
         assert!(j.contains("\"freeVramBytes\":32000000000"));
         assert!(j.contains("\"systemRamBytes\":64000000000"));
-        let back: HardwareProfile = serde_json::from_str(&j).expect("a HardwareProfile always (de)serializes");
+        let back: HardwareProfile =
+            serde_json::from_str(&j).expect("a HardwareProfile always (de)serializes");
         assert_eq!(back, h);
     }
 

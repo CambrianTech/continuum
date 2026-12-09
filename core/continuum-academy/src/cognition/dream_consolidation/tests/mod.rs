@@ -1,10 +1,9 @@
 #![cfg(test)]
 
-use super::*;
 pub(crate) use super::test_support::*;
+use super::*;
 use crate::ai::heuristic_adapter::HeuristicInferenceAdapter;
 use crate::cognition::engram::{Engram, EngramKind, EngramOrigin};
-
 
 /// The tests' observation budget: room for a few short engrams. The size is the test's
 /// choice; production derives it from the served window (`passes.rs`).
@@ -82,7 +81,10 @@ async fn distill_invokes_adapter_and_preserves_provenance() {
         episodic(id3, "Headless core, many clients", &["node", "clients"]),
     ];
 
-    let distiller = SemanticDistiller::new(Arc::new(HeuristicInferenceAdapter::new()), OBSERVATION_CHARS);
+    let distiller = SemanticDistiller::new(
+        Arc::new(HeuristicInferenceAdapter::new()),
+        OBSERVATION_CHARS,
+    );
     let fact = distiller
         .distill(Some(measured(Uuid::from_u128(99))), &sources)
         .await
@@ -115,7 +117,10 @@ async fn distill_invokes_adapter_and_preserves_provenance() {
 // ([[fallbacks-are-illegal-fail-loud]]).
 #[tokio::test]
 async fn distill_empty_cluster_fails_loud() {
-    let distiller = SemanticDistiller::new(Arc::new(HeuristicInferenceAdapter::new()), OBSERVATION_CHARS);
+    let distiller = SemanticDistiller::new(
+        Arc::new(HeuristicInferenceAdapter::new()),
+        OBSERVATION_CHARS,
+    );
     let err = distiller
         .distill(None, &[])
         .await
@@ -134,10 +139,17 @@ async fn historian_output_is_provenance_tagged_and_consolidator_is_not() {
         episodic(Uuid::from_u128(1), "tried the fence idiom again", &["act"]),
         episodic(Uuid::from_u128(2), "the fence parsed this time", &["act"]),
     ];
-    let distiller = SemanticDistiller::new(Arc::new(HeuristicInferenceAdapter::new()), OBSERVATION_CHARS);
+    let distiller = SemanticDistiller::new(
+        Arc::new(HeuristicInferenceAdapter::new()),
+        OBSERVATION_CHARS,
+    );
 
     let thought = distiller
-        .distill_with(LENS_HISTORIAN, Some(measured(Uuid::from_u128(77))), &sources)
+        .distill_with(
+            LENS_HISTORIAN,
+            Some(measured(Uuid::from_u128(77))),
+            &sources,
+        )
         .await
         .expect("historian distills");
     assert!(
@@ -147,7 +159,11 @@ async fn historian_output_is_provenance_tagged_and_consolidator_is_not() {
     );
 
     let fact = distiller
-        .distill_with(LENS_CONSOLIDATOR, Some(measured(Uuid::from_u128(77))), &sources)
+        .distill_with(
+            LENS_CONSOLIDATOR,
+            Some(measured(Uuid::from_u128(77))),
+            &sources,
+        )
         .await
         .expect("consolidator distills");
     assert!(
@@ -165,14 +181,25 @@ async fn historian_output_is_provenance_tagged_and_consolidator_is_not() {
 #[tokio::test]
 async fn lens_system_prompt_reaches_the_adapter() {
     let sources = vec![episodic(Uuid::from_u128(7), "one memory", &["k"])];
-    let distiller = SemanticDistiller::new(Arc::new(HeuristicInferenceAdapter::new()), OBSERVATION_CHARS);
+    let distiller = SemanticDistiller::new(
+        Arc::new(HeuristicInferenceAdapter::new()),
+        OBSERVATION_CHARS,
+    );
 
     let historian = distiller
-        .distill_with(LENS_HISTORIAN, Some(measured(Uuid::from_u128(77))), &sources)
+        .distill_with(
+            LENS_HISTORIAN,
+            Some(measured(Uuid::from_u128(77))),
+            &sources,
+        )
         .await
         .expect("historian distills");
     let consolidator = distiller
-        .distill_with(LENS_CONSOLIDATOR, Some(measured(Uuid::from_u128(77))), &sources)
+        .distill_with(
+            LENS_CONSOLIDATOR,
+            Some(measured(Uuid::from_u128(77))),
+            &sources,
+        )
         .await
         .expect("consolidator distills");
 
@@ -210,16 +237,33 @@ fn a_lessons_superseded_numbers_map_onto_the_listed_beliefs() {
     let priors = vec![mk("old belief one"), mk("old belief two"), mk("old three")];
     let read = |raw: &str| super::lesson::DistilledLesson::read(raw, &priors);
 
-    let Ok(lesson) = read(r#"{"sentences":["The project is python.","mathlib.py is the target."],"supersedes":[1,3,0,9]}"#) else {
+    let Ok(lesson) = read(
+        r#"{"sentences":["The project is python.","mathlib.py is the target."],"supersedes":[1,3,0,9]}"#,
+    ) else {
         panic!("a lesson in its shape reads")
     };
-    assert_eq!(lesson.content, "The project is python. mathlib.py is the target.");
+    assert_eq!(
+        lesson.content,
+        "The project is python. mathlib.py is the target."
+    );
     assert_eq!(lesson.supersedes, vec![priors[0].id, priors[2].id]);
-    assert_eq!(lesson.unlisted, vec![0, 9], "numbers no listed belief carries are her slip, never applied");
+    assert_eq!(
+        lesson.unlisted,
+        vec![0, 9],
+        "numbers no listed belief carries are her slip, never applied"
+    );
 
-    let Ok(kept) = read(r#"{"sentences":["A plain fact."],"supersedes":[]}"#) else { panic!("an empty verdict reads") };
-    assert!(kept.supersedes.is_empty(), "[] is a decision to keep every prior");
-    assert!(read("A plain fact.\nSUPERSEDES: 1").is_err(), "prose is not the lesson's shape");
+    let Ok(kept) = read(r#"{"sentences":["A plain fact."],"supersedes":[]}"#) else {
+        panic!("an empty verdict reads")
+    };
+    assert!(
+        kept.supersedes.is_empty(),
+        "[] is a decision to keep every prior"
+    );
+    assert!(
+        read("A plain fact.\nSUPERSEDES: 1").is_err(),
+        "prose is not the lesson's shape"
+    );
 }
 
 // what this catches: the instruction she reads and the schema the engine holds her answer to
@@ -227,17 +271,37 @@ fn a_lessons_superseded_numbers_map_onto_the_listed_beliefs() {
 // lesson to one or two sentences, and the instruction names both fields.
 #[test]
 fn the_lesson_schema_and_its_instruction_are_one_shape() {
-    let crate::ai::types::ResponseFormat::JsonSchema { json_schema } = super::lesson::DistilledLesson::format(3).expect("the lesson schema serializes") else {
+    let crate::ai::types::ResponseFormat::JsonSchema { json_schema } =
+        super::lesson::DistilledLesson::format(3).expect("the lesson schema serializes")
+    else {
         panic!("a lesson is asked for by its schema")
     };
     let schema = &json_schema.schema;
-    assert_eq!(schema["required"], serde_json::json!(["sentences", "supersedes"]));
-    assert_eq!((schema["properties"]["sentences"]["minItems"].as_u64(), schema["properties"]["sentences"]["maxItems"].as_u64()), (Some(1), Some(2)));
+    assert_eq!(
+        schema["required"],
+        serde_json::json!(["sentences", "supersedes"])
+    );
+    assert_eq!(
+        (
+            schema["properties"]["sentences"]["minItems"].as_u64(),
+            schema["properties"]["sentences"]["maxItems"].as_u64()
+        ),
+        (Some(1), Some(2))
+    );
     // The superseded list is bounded by the request's own data: each listed belief at most once.
-    assert_eq!(schema["properties"]["supersedes"]["maxItems"], serde_json::json!(3));
-    assert_eq!(schema["properties"]["supersedes"]["uniqueItems"], serde_json::json!(true));
+    assert_eq!(
+        schema["properties"]["supersedes"]["maxItems"],
+        serde_json::json!(3)
+    );
+    assert_eq!(
+        schema["properties"]["supersedes"]["uniqueItems"],
+        serde_json::json!(true)
+    );
     let instruction = super::lesson::DistilledLesson::instruction();
-    assert!(instruction.contains("\"sentences\"") && instruction.contains("\"supersedes\""), "{instruction}");
+    assert!(
+        instruction.contains("\"sentences\"") && instruction.contains("\"supersedes\""),
+        "{instruction}"
+    );
 }
 
 pub(crate) mod region;
@@ -247,9 +311,18 @@ pub(crate) mod region;
 // request, so its cluster stays for a later dream instead of running unbounded.
 #[tokio::test]
 async fn an_unmeasured_mind_defers_her_distillation_typed() {
-    let distiller = SemanticDistiller::new(Arc::new(HeuristicInferenceAdapter::new()), OBSERVATION_CHARS);
+    let distiller = SemanticDistiller::new(
+        Arc::new(HeuristicInferenceAdapter::new()),
+        OBSERVATION_CHARS,
+    );
     let sources = vec![episodic(Uuid::new_v4(), "an observation", &["k"])];
     let unmeasured = Uuid::from_u128(0xdead_0001);
-    assert!(matches!(distiller.distill(Some(unmeasured), &sources).await, Err(DistillError::Unmeasured)));
-    assert!(matches!(distiller.distill(None, &sources).await, Err(DistillError::Unmeasured)));
+    assert!(matches!(
+        distiller.distill(Some(unmeasured), &sources).await,
+        Err(DistillError::Unmeasured)
+    ));
+    assert!(matches!(
+        distiller.distill(None, &sources).await,
+        Err(DistillError::Unmeasured)
+    ));
 }

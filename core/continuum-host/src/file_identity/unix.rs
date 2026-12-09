@@ -6,5 +6,8 @@ use super::FileIdentity;
 
 pub(super) fn identity(file: &File) -> io::Result<FileIdentity> {
     let meta = file.metadata()?;
-    Ok(FileIdentity { volume: meta.dev(), index: meta.ino() })
+    Ok(FileIdentity {
+        volume: meta.dev(),
+        index: meta.ino(),
+    })
 }

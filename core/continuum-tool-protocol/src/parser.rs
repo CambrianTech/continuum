@@ -26,8 +26,8 @@ use crate::{NativeToolSpec, ToolCall};
 
 mod resolve_name;
 mod without_calls;
-pub use without_calls::without_calls;
 pub use resolve_name::*;
+pub use without_calls::without_calls;
 mod cli_flag_format;
 use cli_flag_format::*;
 mod narrated_write_format;

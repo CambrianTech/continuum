@@ -38,8 +38,8 @@ use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::identity::PeerId;
-use crate::ipc::positron_dispatch::ExecutorDispatch;
 use crate::ipc::command_ingress::CommandRequestHandler;
+use crate::ipc::positron_dispatch::ExecutorDispatch;
 use crate::routing::CallerIdentity;
 use crate::runtime::CommandExecutor;
 

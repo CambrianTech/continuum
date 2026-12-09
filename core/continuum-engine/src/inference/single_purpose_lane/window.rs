@@ -74,8 +74,7 @@ pub fn lane_fit_window(base: &crate::model_registry::Model) -> Option<u32> {
     if fp.kv_per_token == 0 {
         return None;
     }
-    let budget = crate::inference::governed_budget::usable_bytes()
-        .filter(|b| *b > 0)?;
+    let budget = crate::inference::governed_budget::usable_bytes().filter(|b| *b > 0)?;
     let kv_budget = budget
         .checked_sub(fp.weights_bytes)?
         .checked_sub(fp.compute_buffer_per_lane())?;

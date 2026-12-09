@@ -9,7 +9,9 @@ use sha2::{Digest, Sha256};
 /// One occurrence, named by the producer that persists it (an act, a message, an engram):
 /// stable across epochs and restarts, never an in-view position. Two reads of one file are two
 /// occurrences with two ids; the file they read is the item's `key`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct ElementId(u128);
 
 impl ElementId {
@@ -63,7 +65,9 @@ impl Fingerprint {
     /// The fingerprint of an act's calls, each `(verb, canonical arguments)`, in the order made.
     pub fn of<'a>(calls: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Self {
         Self(length_prefixed_digest(
-            calls.into_iter().flat_map(|(verb, arguments)| [verb.as_bytes(), arguments]),
+            calls
+                .into_iter()
+                .flat_map(|(verb, arguments)| [verb.as_bytes(), arguments]),
         ))
     }
 }
@@ -156,10 +160,22 @@ mod tests {
     #[test]
     fn a_fingerprint_keeps_each_calls_verb_arguments_and_order() {
         let read = Fingerprint::of([("code/read", br#"{"path":"a.rs"}"#.as_slice())]);
-        assert_eq!(read, Fingerprint::of([("code/read", br#"{"path":"a.rs"}"#.as_slice())]));
-        assert_ne!(read, Fingerprint::of([("code/search", br#"{"path":"a.rs"}"#.as_slice())]));
-        assert_ne!(read, Fingerprint::of([("code/rea", br#"d{"path":"a.rs"}"#.as_slice())]));
-        let (a, b) = (("code/read", b"1".as_slice()), ("code/search", b"2".as_slice()));
+        assert_eq!(
+            read,
+            Fingerprint::of([("code/read", br#"{"path":"a.rs"}"#.as_slice())])
+        );
+        assert_ne!(
+            read,
+            Fingerprint::of([("code/search", br#"{"path":"a.rs"}"#.as_slice())])
+        );
+        assert_ne!(
+            read,
+            Fingerprint::of([("code/rea", br#"d{"path":"a.rs"}"#.as_slice())])
+        );
+        let (a, b) = (
+            ("code/read", b"1".as_slice()),
+            ("code/search", b"2".as_slice()),
+        );
         assert_ne!(Fingerprint::of([a, b]), Fingerprint::of([b, a]));
     }
 

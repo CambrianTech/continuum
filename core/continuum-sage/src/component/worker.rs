@@ -4,8 +4,13 @@
 use super::delivered::{Delivered, What};
 use super::observe::Meter;
 use super::wiring::Wiring;
-use super::{ctx, presence_key, Bus, Component, Ctx, Need, Observe, Presence, Running, Telemetry, Urgency, NEED, OBSERVE, PRESENCE, TELEMETRY};
-use continuum_flow::dataflow::{OwnerId, Publisher, Reader, RunId, StageId, StageIncarnation, TopicName};
+use super::{
+    ctx, presence_key, Bus, Component, Ctx, Need, Observe, Presence, Running, Telemetry, Urgency,
+    NEED, OBSERVE, PRESENCE, TELEMETRY,
+};
+use continuum_flow::dataflow::{
+    OwnerId, Publisher, Reader, RunId, StageId, StageIncarnation, TopicName,
+};
 use continuum_flow::{spawn_stage, Capacity, Qos, Stage};
 
 struct Worker<P: Component> {
@@ -28,7 +33,9 @@ struct Worker<P: Component> {
 impl<P: Component> Worker<P> {
     /// Publish its need when it changed: its urgency and its intake depth now.
     fn publish_need(&mut self) {
-        let Some(need) = self.ctx.current_need() else { return };
+        let Some(need) = self.ctx.current_need() else {
+            return;
+        };
         self.say_need(need);
     }
 
@@ -64,9 +71,19 @@ impl<P: Component> Worker<P> {
                 self.enter(Presence::Acting);
                 self.ctx.begin(delivered.from);
                 self.component.handle(input, &mut self.ctx).await;
-                let measured = self.meter.record(waited, started.elapsed(), delivered.from, behind);
+                let measured = self
+                    .meter
+                    .record(waited, started.elapsed(), delivered.from, behind);
                 if watched {
-                    continuum_base::probe!(class = "sage.component.handled", component = P::NAME, waited_us = measured.last_wait.as_micros() as u64, took_us = measured.last_handle.as_micros() as u64, waiting = behind, frames_skipped = measured.frames_skipped, "a watched component handled an input");
+                    continuum_base::probe!(
+                        class = "sage.component.handled",
+                        component = P::NAME,
+                        waited_us = measured.last_wait.as_micros() as u64,
+                        took_us = measured.last_handle.as_micros() as u64,
+                        waiting = behind,
+                        frames_skipped = measured.frames_skipped,
+                        "a watched component handled an input"
+                    );
                 }
                 true
             }
@@ -93,7 +110,10 @@ impl<P: Component> Stage for Worker<P> {
     /// Acting while it has work and Ready when the batch is done, its need and its numbers once
     /// (measured 2026-11-23, M5: three publishes per input were ~500 ns of the base's cost).
     async fn handle_all(&mut self, inputs: &mut std::collections::VecDeque<Delivered<P::Input>>) {
-        let watched = self.observe.latest().is_some_and(|switch| *switch.value == Observe::Timing);
+        let watched = self
+            .observe
+            .latest()
+            .is_some_and(|switch| *switch.value == Observe::Timing);
         let mut handled = false;
         while let Some(delivered) = inputs.pop_front() {
             handled |= self.take(delivered, inputs.len(), watched).await;
@@ -112,11 +132,20 @@ impl<P: Component> Stage for Worker<P> {
 
 /// Claim a topic the engine publishes for a component; a second component of the same name on one
 /// bus is a wiring defect, probed, and runs without it.
-fn claim<T: Send + Sync + 'static>(bus: &Bus, topic: TopicName, name: &'static str) -> Option<Publisher<T>> {
+fn claim<T: Send + Sync + 'static>(
+    bus: &Bus,
+    topic: TopicName,
+    name: &'static str,
+) -> Option<Publisher<T>> {
     match bus.publisher::<T>(topic, presence_key(name)) {
         Ok(publisher) => Some(publisher),
         Err(taken) => {
-            continuum_base::probe!(class = "sage.component.topic_taken", component = name, topic = taken.0 .0, "another component of this name already publishes this on its bus");
+            continuum_base::probe!(
+                class = "sage.component.topic_taken",
+                component = name,
+                topic = taken.0 .0,
+                "another component of this name already publishes this on its bus"
+            );
             None
         }
     }
@@ -127,13 +156,24 @@ fn claim<T: Send + Sync + 'static>(bus: &Bus, topic: TopicName, name: &'static s
 pub fn start<P: Component>(component: P, bus: &Bus, owner: OwnerId, epoch: u64) -> Running<P> {
     let mut wiring = Wiring::new(bus);
     component.wire(&mut wiring);
-    let incarnation = StageIncarnation { stage: StageId::named(P::NAME), owner, epoch };
+    let incarnation = StageIncarnation {
+        stage: StageId::named(P::NAME),
+        owner,
+        epoch,
+    };
     // The context needs the component's own input for its timers, which exists only once the
     // worker does: the worker is spawned with a context that receives it before any input.
     let slot = ctx::InputSlot::default();
     let mut worker = Worker {
         component,
-        ctx: Ctx::new(RunId { incarnation, seq: 0 }, &slot, wiring.windows()),
+        ctx: Ctx::new(
+            RunId {
+                incarnation,
+                seq: 0,
+            },
+            &slot,
+            wiring.windows(),
+        ),
         presence: claim(bus, PRESENCE, P::NAME),
         need: claim(bus, NEED, P::NAME),
         published_need: None,
@@ -146,7 +186,10 @@ pub fn start<P: Component>(component: P, bus: &Bus, owner: OwnerId, epoch: u64) 
         worker.ctx.publish(publisher, Presence::Ready);
     }
     // A fresh intake holds nothing, and it has said nothing yet: content.
-    worker.say_need(Need { urgency: Urgency::Content, waiting: 0 });
+    worker.say_need(Need {
+        urgency: Urgency::Content,
+        waiting: 0,
+    });
     // One act in hand beside what its subscriptions declared they keep: a burst moves in one wake
     // (measured 2026-11-23, M5: a depth-1 intake costs ~7.5 us per input in a burst, one producer-worker
     // round trip each; the cost divides by the depth).

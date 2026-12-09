@@ -62,7 +62,11 @@ pub struct KvPageStorePool {
 impl KvPageStorePool {
     pub fn new(tracked: Arc<TrackedDir>) -> Self {
         let tier = format!("disk-{}", tracked.name());
-        Self { tracked, tier, last_decline: parking_lot::Mutex::new(None) }
+        Self {
+            tracked,
+            tier,
+            last_decline: parking_lot::Mutex::new(None),
+        }
     }
 
     /// The store's own budget pressure and its volume's, read once for one decision.
@@ -70,7 +74,12 @@ impl KvPageStorePool {
         let volume = DiskPressureMonitor::volume_for(self.tracked.path());
         StorePressure {
             own: Ratio::of(self.tracked.bytes(), budget_bytes(volume.as_ref())),
-            volume: volume.and_then(|v| Ratio::of(v.total_bytes.saturating_sub(v.available_bytes), v.total_bytes)),
+            volume: volume.and_then(|v| {
+                Ratio::of(
+                    v.total_bytes.saturating_sub(v.available_bytes),
+                    v.total_bytes,
+                )
+            }),
         }
     }
 }
@@ -120,8 +129,12 @@ impl ColdPages {
     /// A pressure that was not read is unknown, and unknown never keeps: the store answers as
     /// it did before it could tell its own bytes from the volume's.
     pub(crate) fn under(pressure: StorePressure) -> Self {
-        match (pressure.own.map(Ratio::tier), pressure.volume.map(Ratio::tier)) {
-            (Some(PressureTier::High | PressureTier::Critical), _) | (_, Some(PressureTier::Critical)) => Self::Yield,
+        match (
+            pressure.own.map(Ratio::tier),
+            pressure.volume.map(Ratio::tier),
+        ) {
+            (Some(PressureTier::High | PressureTier::Critical), _)
+            | (_, Some(PressureTier::Critical)) => Self::Yield,
             (Some(_), Some(_)) => Self::Keep,
             (None, _) | (_, None) => Self::Yield,
         }
@@ -135,7 +148,9 @@ impl ColdPages {
 /// the monitor has not sampled yet takes the floor, the same rule the cargo pools' registration
 /// applies.
 fn budget_bytes(volume: Option<&DriveInfo>) -> u64 {
-    volume.map_or(DEFAULT_CARGO_TARGET_BUDGET_BYTES, |volume| cargo_target_budget_bytes(volume.total_bytes))
+    volume.map_or(DEFAULT_CARGO_TARGET_BUDGET_BYTES, |volume| {
+        cargo_target_budget_bytes(volume.total_bytes)
+    })
 }
 
 impl ResourcePool for KvPageStorePool {
@@ -160,10 +175,23 @@ impl ResourcePool for KvPageStorePool {
     /// own; the class's budget pressure still counts.
     fn pressure(&self) -> f64 {
         match self.pressures() {
-            StorePressure { own: Some(own), volume: Some(volume) } => cache_pool_pressure(own.0, volume.0),
-            StorePressure { own: Some(known), volume: None } | StorePressure { own: None, volume: Some(known) } => known.0,
+            StorePressure {
+                own: Some(own),
+                volume: Some(volume),
+            } => cache_pool_pressure(own.0, volume.0),
+            StorePressure {
+                own: Some(known),
+                volume: None,
+            }
+            | StorePressure {
+                own: None,
+                volume: Some(known),
+            } => known.0,
             // Neither its budget nor its volume read: no measured pressure brings the broker here.
-            StorePressure { own: None, volume: None } => 0.0,
+            StorePressure {
+                own: None,
+                volume: None,
+            } => 0.0,
         }
     }
 
@@ -171,14 +199,21 @@ impl ResourcePool for KvPageStorePool {
         let gate = super::page_io::gate();
         let pressure = self.pressures();
         let cold_pages = ColdPages::under(pressure);
-        let evicted = evict_page_store(self.tracked.path(), &StoreView::now(), gate, want_bytes, cold_pages);
+        let evicted = evict_page_store(
+            self.tracked.path(),
+            &StoreView::now(),
+            gate,
+            want_bytes,
+            cold_pages,
+        );
         let freed = evicted.freed();
         if freed > 0 {
             // The scanner walks every few minutes and the broker ticks every 5 s: without this
             // the pool reads its pre-eviction size and is asked again for bytes already gone.
             self.tracked.record_freed(freed);
         }
-        let repeated = std::mem::replace(&mut *self.last_decline.lock(), evicted.declined) == evicted.declined;
+        let repeated =
+            std::mem::replace(&mut *self.last_decline.lock(), evicted.declined) == evicted.declined;
         if freed > 0 || (evicted.declined.is_some() && !repeated) {
             continuum_base::probe!(
                 class = "inference.kv_page.store_evicted",
@@ -207,7 +242,11 @@ impl ResourcePool for KvPageStorePool {
         };
         dirs.iter()
             .flat_map(|dir| {
-                let resident = groups.iter().find(|g| g.dir == *dir).map(|g| g.resident_pages()).unwrap_or_default(); // unwrap_or_default: an unserved dir has no resident page
+                let resident = groups
+                    .iter()
+                    .find(|g| g.dir == *dir)
+                    .map(|g| g.resident_pages())
+                    .unwrap_or_default(); // unwrap_or_default: an unserved dir has no resident page
                 listed(dir).into_iter().map(move |page| ResourcePoolEntry {
                     key: page.dir.join(&page.name).display().to_string(),
                     size_bytes: page.bytes,
@@ -245,14 +284,19 @@ impl StoreView {
         if let Some(dir) = PAGE_DIR.lock().clone() {
             view.protected.push(dir);
         }
-        let endpoints: Vec<Arc<super::EndpointSlots>> =
-            super::directory().endpoints.iter().map(|entry| Arc::clone(entry.value())).collect();
+        let endpoints: Vec<Arc<super::EndpointSlots>> = super::directory()
+            .endpoints
+            .iter()
+            .map(|entry| Arc::clone(entry.value()))
+            .collect();
         for endpoint in endpoints {
             let state = endpoint.state.lock();
             if !*state.ready.borrow() {
                 view.busy = true;
             }
-            if state.generation().is_some_and(|generation| !generation.has_exited() && state.owned_by(generation.id).is_none()) {
+            if state.generation().is_some_and(|generation| {
+                !generation.has_exited() && state.owned_by(generation.id).is_none()
+            }) {
                 view.unproven = true;
             }
             let pool = match state.pool() {
@@ -263,7 +307,11 @@ impl StoreView {
                 .ledger
                 .get()
                 .and_then(|ledger| ledger.path.parent().map(Path::to_path_buf))
-                .or_else(|| state.owned().and_then(|owned| owned.contract.page_dir.clone()));
+                .or_else(|| {
+                    state
+                        .owned()
+                        .and_then(|owned| owned.contract.page_dir.clone())
+                });
             if let Some(dir) = dir {
                 view.served.push((dir, Arc::clone(pool)));
             }
@@ -280,7 +328,10 @@ impl StoreView {
         for (dir, pool) in &self.served {
             match groups.iter_mut().find(|g| g.dir == *dir) {
                 Some(group) => group.pools.push(Arc::clone(pool)),
-                None => groups.push(DirGroup { dir: dir.clone(), pools: vec![Arc::clone(pool)] }),
+                None => groups.push(DirGroup {
+                    dir: dir.clone(),
+                    pools: vec![Arc::clone(pool)],
+                }),
             }
         }
         groups
@@ -298,7 +349,13 @@ impl DirGroup {
     fn confirmed(&self) -> HashMap<String, PageKey> {
         self.pools
             .iter()
-            .flat_map(|pool| pool.saved.lock().iter().map(|key| (page_filename(key), *key)).collect::<Vec<_>>())
+            .flat_map(|pool| {
+                pool.saved
+                    .lock()
+                    .iter()
+                    .map(|key| (page_filename(key), *key))
+                    .collect::<Vec<_>>()
+            })
             .collect()
     }
 
@@ -306,7 +363,13 @@ impl DirGroup {
     fn resident_pages(&self) -> HashSet<String> {
         self.pools
             .iter()
-            .flat_map(|pool| pool.holders.lock().values().map(page_filename).collect::<Vec<_>>())
+            .flat_map(|pool| {
+                pool.holders
+                    .lock()
+                    .values()
+                    .map(page_filename)
+                    .collect::<Vec<_>>()
+            })
             .collect()
     }
 }
@@ -326,7 +389,6 @@ pub(super) enum Decline {
     MindsPagesKept,
 }
 
-
 /// What one pass freed, by rung.
 #[derive(Debug, Default)]
 pub(super) struct Evicted {
@@ -339,7 +401,9 @@ pub(super) struct Evicted {
 
 impl Evicted {
     pub(super) fn freed(&self) -> u64 {
-        self.unserved.saturating_add(self.unconfirmed).saturating_add(self.cold)
+        self.unserved
+            .saturating_add(self.unconfirmed)
+            .saturating_add(self.cold)
     }
 }
 
@@ -353,7 +417,13 @@ struct Page {
 
 /// Free at least `want` bytes from the store under `root`, in value order (module doc); confirmed
 /// minds' pages only when `cold_pages` yields. Bytes reported are bytes actually removed.
-pub(super) fn evict_page_store(root: &Path, view: &StoreView, gate: &AdmissionGate, want: u64, cold_pages: ColdPages) -> Evicted {
+pub(super) fn evict_page_store(
+    root: &Path,
+    view: &StoreView,
+    gate: &AdmissionGate,
+    want: u64,
+    cold_pages: ColdPages,
+) -> Evicted {
     let mut out = Evicted::default();
     let dirs = match page_dirs(root) {
         Ok(dirs) => dirs,
@@ -365,13 +435,19 @@ pub(super) fn evict_page_store(root: &Path, view: &StoreView, gate: &AdmissionGa
         }
     };
     let groups = view.groups();
-    let served = |dir: &Path| groups.iter().any(|g| g.dir == dir) || view.protected.iter().any(|p| p.as_path() == dir);
+    let served = |dir: &Path| {
+        groups.iter().any(|g| g.dir == dir) || view.protected.iter().any(|p| p.as_path() == dir)
+    };
 
     // 1. Dirs nothing serves.
     if view.unproven {
         out.declined = Some(Decline::Unproven);
     } else {
-        let mut pages: Vec<Page> = dirs.iter().filter(|dir| !served(dir.as_path())).flat_map(|dir| listed(dir)).collect();
+        let mut pages: Vec<Page> = dirs
+            .iter()
+            .filter(|dir| !served(dir.as_path()))
+            .flat_map(|dir| listed(dir))
+            .collect();
         pages.sort_by_key(|page| page.mtime);
         for page in pages {
             if out.freed() >= want {
@@ -416,7 +492,8 @@ pub(super) fn evict_page_store(root: &Path, view: &StoreView, gate: &AdmissionGa
         }
         // A save may have confirmed it, or a lease made it resident, since the listing.
         let group = &groups[index];
-        if group.confirmed().contains_key(&page.name) || group.resident_pages().contains(&page.name) {
+        if group.confirmed().contains_key(&page.name) || group.resident_pages().contains(&page.name)
+        {
             continue;
         }
         out.unconfirmed = out.unconfirmed.saturating_add(remove_page(&page));
@@ -476,7 +553,12 @@ fn listed(dir: &Path) -> Vec<Page> {
     match pages_in(dir) {
         Ok(pages) => pages
             .into_iter()
-            .map(|(name, (mtime, bytes))| Page { dir: dir.to_path_buf(), name, mtime, bytes })
+            .map(|(name, (mtime, bytes))| Page {
+                dir: dir.to_path_buf(),
+                name,
+                mtime,
+                bytes,
+            })
             .collect(),
         Err(error) => {
             continuum_base::probe!(class = "inference.kv_page.store_unreadable", dir = %dir.display(), error = %error,
@@ -519,8 +601,8 @@ fn remove_counted(path: &Path) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::SavedLedger;
+    use super::*;
     use std::time::Duration;
 
     fn mind(n: u128) -> PageKey {
@@ -574,12 +656,24 @@ mod tests {
         page(&served, &page_filename(&resident), 2_000);
         page(&served, &page_filename(&orphan), 3_000);
         page(&other, &page_filename(&cold), 4_000);
-        Fixture { _home: home, root, served, other, pool, resident, cold, orphan }
+        Fixture {
+            _home: home,
+            root,
+            served,
+            other,
+            pool,
+            resident,
+            cold,
+            orphan,
+        }
     }
 
     impl Fixture {
         fn view(&self) -> StoreView {
-            StoreView { served: vec![(self.served.clone(), Arc::clone(&self.pool))], ..StoreView::default() }
+            StoreView {
+                served: vec![(self.served.clone(), Arc::clone(&self.pool))],
+                ..StoreView::default()
+            }
         }
 
         fn exists(&self, dir: &Path, key: &PageKey) -> bool {
@@ -599,25 +693,62 @@ mod tests {
         let one_page = 110;
 
         let first = evict_page_store(&f.root, &view, &GATE, 1, ColdPages::Yield);
-        assert_eq!((first.unserved, first.unconfirmed, first.cold), (one_page, 0, 0), "another model's page goes first");
-        assert!(!f.exists(&f.other, &f.cold), "the unserved dir's page is gone");
-        assert!(f.exists(&f.served, &f.orphan), "nothing served is touched while unserved bytes remain");
+        assert_eq!(
+            (first.unserved, first.unconfirmed, first.cold),
+            (one_page, 0, 0),
+            "another model's page goes first"
+        );
+        assert!(
+            !f.exists(&f.other, &f.cold),
+            "the unserved dir's page is gone"
+        );
+        assert!(
+            f.exists(&f.served, &f.orphan),
+            "nothing served is touched while unserved bytes remain"
+        );
 
         let second = evict_page_store(&f.root, &view, &GATE, 1, ColdPages::Yield);
-        assert_eq!((second.unserved, second.unconfirmed, second.cold), (0, one_page, 0), "then the unconfirmed page");
+        assert_eq!(
+            (second.unserved, second.unconfirmed, second.cold),
+            (0, one_page, 0),
+            "then the unconfirmed page"
+        );
         assert!(!f.exists(&f.served, &f.orphan));
-        assert!(f.pool.confirms(&f.cold), "a confirmed page outlives every unconfirmed one");
+        assert!(
+            f.pool.confirms(&f.cold),
+            "a confirmed page outlives every unconfirmed one"
+        );
 
         let third = evict_page_store(&f.root, &view, &GATE, 1, ColdPages::Yield);
-        assert_eq!((third.unserved, third.unconfirmed, third.cold, third.forgotten), (0, 0, one_page, 1));
-        assert!(!f.exists(&f.served, &f.cold), "then the cold confirmed page");
-        assert!(!f.pool.confirms(&f.cold), "and its ledger entry is forgotten with it");
+        assert_eq!(
+            (
+                third.unserved,
+                third.unconfirmed,
+                third.cold,
+                third.forgotten
+            ),
+            (0, 0, one_page, 1)
+        );
+        assert!(
+            !f.exists(&f.served, &f.cold),
+            "then the cold confirmed page"
+        );
+        assert!(
+            !f.pool.confirms(&f.cold),
+            "and its ledger entry is forgotten with it"
+        );
 
         let everything = evict_page_store(&f.root, &view, &GATE, u64::MAX, ColdPages::Yield);
         assert_eq!(everything.freed(), 0, "nothing else is the pool's to give");
-        assert!(f.exists(&f.served, &f.resident), "a resident's page is never removed");
+        assert!(
+            f.exists(&f.served, &f.resident),
+            "a resident's page is never removed"
+        );
         assert!(f.pool.confirms(&f.resident));
-        assert!(f.served.join("saved-ledger.json").is_file(), "the ledger survives every rung");
+        assert!(
+            f.served.join("saved-ledger.json").is_file(),
+            "the ledger survives every rung"
+        );
     }
 
     // what this catches: deleting a served page while a save may be writing it (page IO in
@@ -630,23 +761,45 @@ mod tests {
         let permit = GATE.admit().expect("test: an open gate admits");
         let busy = evict_page_store(&f.root, &f.view(), &GATE, u64::MAX, ColdPages::Yield);
         assert_eq!(busy.declined, Some(Decline::PageIoBusy));
-        assert_eq!((busy.unconfirmed, busy.cold), (0, 0), "no served page while page IO is in flight");
+        assert_eq!(
+            (busy.unconfirmed, busy.cold),
+            (0, 0),
+            "no served page while page IO is in flight"
+        );
         assert!(f.exists(&f.served, &f.orphan) && f.exists(&f.served, &f.cold));
-        assert!(!f.exists(&f.other, &f.cold), "an unserved dir is no save's target");
+        assert!(
+            !f.exists(&f.other, &f.cold),
+            "an unserved dir is no save's target"
+        );
         drop(permit);
 
         page(&f.other, &page_filename(&f.cold), 4_000);
-        let launching = StoreView { unproven: true, ..f.view() };
+        let launching = StoreView {
+            unproven: true,
+            ..f.view()
+        };
         let held = evict_page_store(&f.root, &launching, &GATE, 1, ColdPages::Yield);
         assert_eq!(held.declined, Some(Decline::Unproven));
-        assert!(f.exists(&f.other, &f.cold), "no dir is proven unserved while an engine launches");
+        assert!(
+            f.exists(&f.other, &f.cold),
+            "no dir is proven unserved while an engine launches"
+        );
 
-        assert!(!f.exists(&f.served, &f.orphan), "a launch leaves the served dirs' value order as it was");
+        assert!(
+            !f.exists(&f.served, &f.orphan),
+            "a launch leaves the served dirs' value order as it was"
+        );
 
-        let transition = StoreView { busy: true, ..f.view() };
+        let transition = StoreView {
+            busy: true,
+            ..f.view()
+        };
         let kept = evict_page_store(&f.root, &transition, &GATE, u64::MAX, ColdPages::Yield);
         assert_eq!(kept.declined, Some(Decline::PageIoBusy));
-        assert!(f.exists(&f.served, &f.cold), "a transition's checkpoint saves run outside the gate");
+        assert!(
+            f.exists(&f.served, &f.cold),
+            "a transition's checkpoint saves run outside the gate"
+        );
         assert!(f.pool.confirms(&f.cold));
     }
 
@@ -659,28 +812,74 @@ mod tests {
     fn a_hot_volume_takes_dead_pages_but_keeps_minds_pages_across_a_restart() {
         static GATE: AdmissionGate = AdmissionGate::new();
         let f = fixture();
-        let m5 = StorePressure { own: Ratio::of(3, 99), volume: Ratio::of(85, 100) };
-        assert_eq!(ColdPages::under(m5), ColdPages::Keep, "the M5's recorded pressure is the volume's, not the store's");
+        let m5 = StorePressure {
+            own: Ratio::of(3, 99),
+            volume: Ratio::of(85, 100),
+        };
+        assert_eq!(
+            ColdPages::under(m5),
+            ColdPages::Keep,
+            "the M5's recorded pressure is the volume's, not the store's"
+        );
 
         let pass = evict_page_store(&f.root, &f.view(), &GATE, u64::MAX, ColdPages::under(m5));
-        assert_eq!((pass.unserved, pass.unconfirmed, pass.cold, pass.forgotten), (110, 110, 0, 0), "only dead pages go");
-        assert_eq!(pass.declined, Some(Decline::MindsPagesKept), "what it kept is named");
-        assert!(f.exists(&f.served, &f.cold) && f.pool.confirms(&f.cold), "the paged-out mind's page stays, confirmed");
+        assert_eq!(
+            (pass.unserved, pass.unconfirmed, pass.cold, pass.forgotten),
+            (110, 110, 0, 0),
+            "only dead pages go"
+        );
+        assert_eq!(
+            pass.declined,
+            Some(Decline::MindsPagesKept),
+            "what it kept is named"
+        );
+        assert!(
+            f.exists(&f.served, &f.cold) && f.pool.confirms(&f.cold),
+            "the paged-out mind's page stays, confirmed"
+        );
 
         let restarted = KvSlotPool::new("test://page-store-restarted", 3);
-        assert_eq!(restarted.attach_ledger(SavedLedger::in_dir(&f.served, "fixture".into()), true), 2);
-        assert!(restarted.confirms(&f.cold), "after a restart her page is restorable: no re-prefill");
+        assert_eq!(
+            restarted.attach_ledger(SavedLedger::in_dir(&f.served, "fixture".into()), true),
+            2
+        );
+        assert!(
+            restarted.confirms(&f.cold),
+            "after a restart her page is restorable: no re-prefill"
+        );
     }
 
     // what this catches: a store that stops giving back confirmed pages altogether (the disk
     // rule: every class keeps an eviction). Its own budget and a critical volume still take them.
     #[test]
     fn the_stores_own_pressure_or_a_critical_volume_still_takes_minds_pages() {
-        let at = |own: u64, volume: u64| StorePressure { own: Ratio::of(own, 100), volume: Ratio::of(volume, 100) };
-        assert_eq!(ColdPages::under(at(85, 10)), ColdPages::Yield, "its own bytes");
-        assert_eq!(ColdPages::under(at(3, 96)), ColdPages::Yield, "a volume about to run out");
-        assert_eq!(ColdPages::under(at(79, 94)), ColdPages::Keep, "below both tiers");
-        let unread = StorePressure { own: Ratio::of(3, 100), volume: Ratio::of(1, 0) };
-        assert_eq!(ColdPages::under(unread), ColdPages::Yield, "an unread volume is unknown, never calm");
+        let at = |own: u64, volume: u64| StorePressure {
+            own: Ratio::of(own, 100),
+            volume: Ratio::of(volume, 100),
+        };
+        assert_eq!(
+            ColdPages::under(at(85, 10)),
+            ColdPages::Yield,
+            "its own bytes"
+        );
+        assert_eq!(
+            ColdPages::under(at(3, 96)),
+            ColdPages::Yield,
+            "a volume about to run out"
+        );
+        assert_eq!(
+            ColdPages::under(at(79, 94)),
+            ColdPages::Keep,
+            "below both tiers"
+        );
+        let unread = StorePressure {
+            own: Ratio::of(3, 100),
+            volume: Ratio::of(1, 0),
+        };
+        assert_eq!(
+            ColdPages::under(unread),
+            ColdPages::Yield,
+            "an unread volume is unknown, never calm"
+        );
     }
 }

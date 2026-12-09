@@ -60,7 +60,6 @@ const SHAPES: &[&str] = &[
     "STANDARD_NO_PAD.decode(",
 ];
 
-
 pub struct BoundarySerialization;
 
 impl SourceRule for BoundarySerialization {
@@ -105,9 +104,13 @@ mod tests {
     #[test]
     fn the_unjustified_serialization_count_never_rises() {
         let violations = scan(&[&BoundarySerialization]);
-        
-        crate::ratchet::hold_sites("unjustified_serialization", &violations, crate::ratchet::Touched::EndsClean, || {
-            format!(
+
+        crate::ratchet::hold_sites(
+            "unjustified_serialization",
+            &violations,
+            crate::ratchet::Touched::EndsClean,
+            || {
+                format!(
                 "Serialize ONLY at a true system boundary (socket, disk format, wire protocol, \
                  foreign API) and say WHICH boundary on the same line. Between in-process layers, \
                  data travels as &T / Arc<T> / a handle: typed -> Value -> typed is the sickness \
@@ -121,7 +124,8 @@ mod tests {
                     .collect::<Vec<_>>()
                     .join("\n")
             )
-        });
+            },
+        );
     }
 
     /// What this catches: the justification predicate accepting a non-reason —
@@ -136,7 +140,11 @@ mod tests {
              let t = serde_json::to_string(&y); // IPC wire to the web client\n",
         );
         let v = rule.check(&file);
-        assert_eq!(v.len(), 1, "short token comment must not justify; real boundary name must");
+        assert_eq!(
+            v.len(),
+            1,
+            "short token comment must not justify; real boundary name must"
+        );
         assert_eq!(v[0].line, 1);
     }
 }

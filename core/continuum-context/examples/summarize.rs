@@ -14,8 +14,12 @@ fn gutter(line: &str) -> Option<(u32, &str)> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let shape = args.next().ok_or("usage: summarize <code|output|list> <file>")?;
-    let path = args.next().ok_or("usage: summarize <code|output|list> <file>")?;
+    let shape = args
+        .next()
+        .ok_or("usage: summarize <code|output|list> <file>")?;
+    let path = args
+        .next()
+        .ok_or("usage: summarize <code|output|list> <file>")?;
     let full = std::fs::read_to_string(path)?;
     let shape = match shape.as_str() {
         "code" => Shape::Code(&gutter),

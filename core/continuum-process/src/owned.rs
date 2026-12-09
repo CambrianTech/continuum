@@ -1,7 +1,6 @@
 use continuum_kernel::system_resources::disk_reporters::Kept;
 use continuum_kernel::system_resources::process_tree::{ProcessIdentity, TreeEnd};
 
-
 /// How often an owned execution's task looks for a kill request: the cadence a kill is noticed
 /// at, and so the cadence a release checks a killed tree has ended at ([`confirm_gone`] waits
 /// one of these). The shell's execution task polls at it too.
@@ -27,11 +26,19 @@ pub fn kill_if_same(who: ProcessIdentity) -> bool {
 /// Where the OS has no handle that pins an incarnation, the process table's check is the identity
 /// check (`continuum_host::process_end::end`).
 pub fn signal_if_same(who: ProcessIdentity) -> Result<bool, String> {
-    let incarnation = continuum_host::process_end::Incarnation { pid: who.pid, start_time: who.start_time };
-    let present = |at: continuum_host::process_end::Incarnation| !still_present(&[ProcessIdentity { pid: at.pid, start_time: at.start_time }]).is_empty();
+    let incarnation = continuum_host::process_end::Incarnation {
+        pid: who.pid,
+        start_time: who.start_time,
+    };
+    let present = |at: continuum_host::process_end::Incarnation| {
+        !still_present(&[ProcessIdentity {
+            pid: at.pid,
+            start_time: at.start_time,
+        }])
+        .is_empty()
+    };
     continuum_host::process_end::end(incarnation, present).map_err(|refused| refused.to_string())
 }
-
 
 /// End `child` and its tree: THE one way an owned child is ended (the shell's execution task and
 /// `gh`'s owner). Its descendants are found while it is alive and still their parent, killed
@@ -49,11 +56,17 @@ pub async fn end_tree(child: &mut tokio::process::Child) -> TreeEnd {
             tree
         })
         .await
-        .map_err(|join| format!("its descendants could not be walked, so what it started is unknown: {join}")),
+        .map_err(|join| {
+            format!("its descendants could not be walked, so what it started is unknown: {join}")
+        }),
         None => Ok(Vec::new()),
     };
     let _ = child.start_kill(); // harmless when it already exited; the wait below is the proof
-    let reaped = child.wait().await.map(|_| ()).map_err(|e| format!("could not confirm the process exited: {e}"));
+    let reaped = child
+        .wait()
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("could not confirm the process exited: {e}"));
     let (check, unwalked) = match walked {
         Ok(tree) => (tree, None),
         Err(why) => (Vec::new(), Some(why)),
@@ -69,7 +82,11 @@ pub async fn end_tree(child: &mut tokio::process::Child) -> TreeEnd {
     // a killed execution at. What remains after that is recorded, never assumed gone: a release
     // re-checks it, as before.
     let survivors = confirm_gone(check, KILL_POLL).await;
-    TreeEnd { reaped, survivors, unwalked }
+    TreeEnd {
+        reaped,
+        survivors,
+        unwalked,
+    }
 }
 
 /// Check `killed`, already sent their kill, until none is present or `within` has passed, and
@@ -77,7 +94,10 @@ pub async fn end_tree(child: &mut tokio::process::Child) -> TreeEnd {
 /// spawn a taskkill per survivor per check on Windows; Cormac's review of #5070), and a release's
 /// recheck re-kills what remains. A check that couldn't run confirms nothing: everything it was
 /// given stays unconfirmed.
-pub async fn confirm_gone(killed: Vec<ProcessIdentity>, within: std::time::Duration) -> Vec<ProcessIdentity> {
+pub async fn confirm_gone(
+    killed: Vec<ProcessIdentity>,
+    within: std::time::Duration,
+) -> Vec<ProcessIdentity> {
     let deadline = tokio::time::Instant::now() + within;
     let mut still = killed;
     let mut wait = std::time::Duration::from_millis(1);
@@ -126,7 +146,11 @@ pub struct StreamCapture {
 
 impl StreamCapture {
     pub(super) fn append(&self, chunk: &[u8]) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).0.extend_from_slice(chunk); // unwrap_or_else: a poisoned capture still keeps its bytes
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .extend_from_slice(chunk); // unwrap_or_else: a poisoned capture still keeps its bytes
     }
 
     /// Set how reading ended, once: the first end wins (a reader's own EOF or error is not
@@ -139,7 +163,13 @@ impl StreamCapture {
     /// What has been read so far and how reading ended, or `Cut("still reading")` mid-read.
     pub fn snapshot(&self) -> Captured {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner()); // unwrap_or_else: as above
-        Captured { bytes: st.0.clone(), end: st.1.clone().unwrap_or_else(|| CaptureEnd::Cut("still reading".into())) } // unwrap_or_else: no end recorded yet is the documented mid-read snapshot
+        Captured {
+            bytes: st.0.clone(),
+            end: st
+                .1
+                .clone()
+                .unwrap_or_else(|| CaptureEnd::Cut("still reading".into())),
+        } // unwrap_or_else: no end recorded yet is the documented mid-read snapshot
     }
 }
 
@@ -168,7 +198,11 @@ impl RunCapture {
 
 /// Read `pipe` into `into` until EOF or a read error, appending as it goes so a cut keeps the
 /// prefix. The chunk size is the pipe read size, not a budget.
-pub(super) async fn read_stream(pipe: Option<impl tokio::io::AsyncRead + Unpin>, into: std::sync::Arc<RunCapture>, which: fn(&RunCapture) -> &StreamCapture) {
+pub(super) async fn read_stream(
+    pipe: Option<impl tokio::io::AsyncRead + Unpin>,
+    into: std::sync::Arc<RunCapture>,
+    which: fn(&RunCapture) -> &StreamCapture,
+) {
     use tokio::io::AsyncReadExt;
     let Some(mut pipe) = pipe else {
         which(&into).finish(CaptureEnd::Complete);
@@ -240,7 +274,10 @@ impl OwnedChild {
     pub(super) async fn settle_pipes(&mut self) {
         for pipe in self.pipes.iter_mut() {
             if let Err(join) = (&mut pipe.task).await {
-                (pipe.stream)(&self.capture).finish(CaptureEnd::Failed(format!("its {} task did not finish: {join}", pipe.name)));
+                (pipe.stream)(&self.capture).finish(CaptureEnd::Failed(format!(
+                    "its {} task did not finish: {join}",
+                    pipe.name
+                )));
             }
         }
         self.pipes.clear(); // all settled: nothing left to stop
@@ -255,7 +292,8 @@ impl OwnedChild {
                 open.push(pipe.name);
             }
             pipe.task.abort();
-            (pipe.stream)(&self.capture).finish(CaptureEnd::Cut(why.to_string())); // a pipe that already ended keeps its own end
+            (pipe.stream)(&self.capture).finish(CaptureEnd::Cut(why.to_string()));
+            // a pipe that already ended keeps its own end
         }
         open
     }
@@ -280,7 +318,12 @@ impl OwnedChild {
     pub(super) fn end(&mut self) -> Option<tokio::task::JoinHandle<TreeEnd>> {
         let child = self.child.take()?;
         let runtime = tokio::runtime::Handle::try_current().ok()?;
-        Some(runtime.spawn(end_owned(child, self.held.clone(), self.kept.clone(), self.label)))
+        Some(runtime.spawn(end_owned(
+            child,
+            self.held.clone(),
+            self.kept.clone(),
+            self.label,
+        )))
     }
 }
 
@@ -297,7 +340,12 @@ impl Drop for OwnedChild {
 /// End an owned child and its tree ([`end_tree`]) while holding the admission it was started
 /// under. What can't be confirmed ended is kept ON the admission before it drops, so the
 /// release that waits it out re-checks those processes and holds the hands for the rest.
-pub(super) async fn end_owned(mut child: tokio::process::Child, held: Option<std::sync::Arc<continuum_kernel::identity::hands_gate::HandsLease>>, kept: Vec<Kept>, label: &'static str) -> TreeEnd {
+pub(super) async fn end_owned(
+    mut child: tokio::process::Child,
+    held: Option<std::sync::Arc<continuum_kernel::identity::hands_gate::HandsLease>>,
+    kept: Vec<Kept>,
+    label: &'static str,
+) -> TreeEnd {
     let end = end_tree(&mut child).await;
     if !end.confirmed() {
         continuum_base::probe!(
@@ -323,7 +371,10 @@ pub(super) async fn end_owned(mut child: tokio::process::Child, held: Option<std
 /// its admission's lingering record, released only when a re-check finds nothing left (Codex
 /// reviewer on #5037). `kept` is non-empty only under an admission: [`run_owned_with_input`]
 /// refuses `holding` without one before anything starts.
-pub(super) fn keep_with_lingering(held: Option<&std::sync::Arc<continuum_kernel::identity::hands_gate::HandsLease>>, kept: &[Kept]) {
+pub(super) fn keep_with_lingering(
+    held: Option<&std::sync::Arc<continuum_kernel::identity::hands_gate::HandsLease>>,
+    kept: &[Kept],
+) {
     if let Some(lease) = held {
         lease.keep_held(kept);
     }
@@ -381,7 +432,9 @@ impl std::fmt::Display for Unanswered<'_> {
             },
             Why::NotWhole => write!(f, "exited 0, but it is not an answer")?,
             Why::TimedOut { unconfirmed: [] } => write!(f, "timed out")?,
-            Why::TimedOut { unconfirmed } => write!(f, "timed out; not confirmed gone: {unconfirmed:?}")?,
+            Why::TimedOut { unconfirmed } => {
+                write!(f, "timed out; not confirmed gone: {unconfirmed:?}")?
+            }
         }
         if let Some(note) = &self.note {
             write!(f, " ({note})")?;
@@ -405,7 +458,10 @@ impl OwnedOutput {
     /// only when its input was delivered whole and its output read whole. Every other shape keeps
     /// its note and both streams, a timeout included.
     pub fn answer(&self) -> Answer<'_> {
-        let notes: Vec<String> = [self.input_note(), self.capture_note()].into_iter().flatten().collect();
+        let notes: Vec<String> = [self.input_note(), self.capture_note()]
+            .into_iter()
+            .flatten()
+            .collect();
         let note = (!notes.is_empty()).then(|| notes.join("; "));
         let why = match self.ended {
             Ended::TimedOut { ref unconfirmed } => Why::TimedOut { unconfirmed },
@@ -413,7 +469,12 @@ impl OwnedOutput {
             Ended::Exited(_) if note.is_some() => Why::NotWhole,
             Ended::Exited(_) => return Answer::Whole(&self.stdout),
         };
-        Answer::Not(Unanswered { why, note, stdout: &self.stdout, stderr: &self.stderr })
+        Answer::Not(Unanswered {
+            why,
+            note,
+            stdout: &self.stdout,
+            stderr: &self.stderr,
+        })
     }
 
     /// Why its input wasn't delivered whole, when it wasn't: read through [`Self::answer`], where
@@ -434,7 +495,13 @@ impl OwnedOutput {
             CaptureEnd::Failed(why) => Some(format!("{name} could not be read whole ({why})")),
             CaptureEnd::Cut(why) => Some(format!("{name} was cut ({why})")),
         };
-        let notes: Vec<String> = [note("stdout", &self.stdout.end), note("stderr", &self.stderr.end)].into_iter().flatten().collect();
+        let notes: Vec<String> = [
+            note("stdout", &self.stdout.end),
+            note("stderr", &self.stderr.end),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         (!notes.is_empty()).then(|| notes.join("; "))
     }
 }
@@ -482,7 +549,8 @@ pub async fn run_owned_with_input(
     label: &'static str,
     capture: std::sync::Arc<RunCapture>,
 ) -> std::io::Result<OwnedOutput> {
-    cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     let had_input = input.is_some();
     if input.is_some() {
         cmd.stdin(std::process::Stdio::piped());
@@ -522,16 +590,30 @@ pub async fn run_owned_with_input(
             }))
         }
         (Some(_), None) => {
-            capture.input.finish(CaptureEnd::Failed("the child's stdin could not be opened".into()));
+            capture.input.finish(CaptureEnd::Failed(
+                "the child's stdin could not be opened".into(),
+            ));
             None
         }
         _ => None,
     };
     let mut pipes = vec![
-        PipeTask { task: tokio::spawn(read_stream(out_pipe, capture.clone(), |c| &c.stdout)), stream: |c| &c.stdout, name: "stdout" },
-        PipeTask { task: tokio::spawn(read_stream(err_pipe, capture.clone(), |c| &c.stderr)), stream: |c| &c.stderr, name: "stderr" },
+        PipeTask {
+            task: tokio::spawn(read_stream(out_pipe, capture.clone(), |c| &c.stdout)),
+            stream: |c| &c.stdout,
+            name: "stdout",
+        },
+        PipeTask {
+            task: tokio::spawn(read_stream(err_pipe, capture.clone(), |c| &c.stderr)),
+            stream: |c| &c.stderr,
+            name: "stderr",
+        },
     ];
-    pipes.extend(writer.map(|task| PipeTask { task, stream: |c| &c.input, name: "stdin" }));
+    pipes.extend(writer.map(|task| PipeTask {
+        task,
+        stream: |c| &c.input,
+        name: "stdin",
+    }));
     let mut owned = OwnedChild {
         pipes,
         child: Some(child),
@@ -541,7 +623,9 @@ pub async fn run_owned_with_input(
         label,
     };
     let Some(child) = owned.child.as_mut() else {
-        return Err(std::io::Error::other("the spawned process vanished before it was owned"));
+        return Err(std::io::Error::other(
+            "the spawned process vanished before it was owned",
+        ));
     };
     let waited = match deadline {
         Some(at) => tokio::time::timeout_at(at, child.wait()).await,
@@ -551,11 +635,15 @@ pub async fn run_owned_with_input(
         Ok(status) => {
             let status = status?; // a wait that failed leaves the child to the owner's end
             owned.child = None; // exited and reaped by wait()
-            capture.exited.store(true, std::sync::atomic::Ordering::Release);
+            capture
+                .exited
+                .store(true, std::sync::atomic::Ordering::Release);
             // the lifecycle isn't over until every pipe is settled: a process it started can hold
             // its output open, or its stdin unread
             let in_time = match deadline {
-                Some(at) => tokio::time::timeout_at(at, owned.settle_pipes()).await.is_ok(),
+                Some(at) => tokio::time::timeout_at(at, owned.settle_pipes())
+                    .await
+                    .is_ok(),
                 None => {
                     owned.settle_pipes().await;
                     true
@@ -575,15 +663,29 @@ pub async fn run_owned_with_input(
                 .end()
                 .ok_or_else(|| std::io::Error::other("no runtime to end the timed-out process on"))? // never inside the core's async code
                 .await
-                .map_err(|join| std::io::Error::other(format!("ending the timed-out process failed to run: {join}")))?;
+                .map_err(|join| {
+                    std::io::Error::other(format!(
+                        "ending the timed-out process failed to run: {join}"
+                    ))
+                })?;
             // the child itself counts as unconfirmed when its reap or its tree couldn't be confirmed
-            let unconfirmed: Vec<u32> = end.survivors.iter().map(|who| who.pid).chain(end.unknown().next().and(pid)).collect();
+            let unconfirmed: Vec<u32> = end
+                .survivors
+                .iter()
+                .map(|who| who.pid)
+                .chain(end.unknown().next().and(pid))
+                .collect();
             Ended::TimedOut { unconfirmed }
         }
     };
     drop(owned); // the lifecycle is over: the admission is released here, not before
     let input = had_input.then(|| capture.input.snapshot().end);
-    Ok(OwnedOutput { stdout: capture.stdout.snapshot(), stderr: capture.stderr.snapshot(), input, ended })
+    Ok(OwnedOutput {
+        stdout: capture.stdout.snapshot(),
+        stderr: capture.stderr.snapshot(),
+        input,
+        ended,
+    })
 }
 
 /// Kill each of `survivors` again while its pid still names it, and return the ones still

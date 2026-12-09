@@ -13,8 +13,14 @@ pub struct Placement {
 
 pub fn placement(keyed_turn: bool, admitted: Option<u32>, scratch: Option<u32>) -> Placement {
     if keyed_turn {
-        Placement { slot: admitted, cache_prompt: true }
+        Placement {
+            slot: admitted,
+            cache_prompt: true,
+        }
     } else {
-        Placement { slot: admitted.or(scratch), cache_prompt: scratch.is_some() }
+        Placement {
+            slot: admitted.or(scratch),
+            cache_prompt: scratch.is_some(),
+        }
     }
 }

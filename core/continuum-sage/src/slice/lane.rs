@@ -44,7 +44,10 @@ pub struct Lane<K> {
 }
 
 /// The newest value, if it moved since `seen`.
-fn moved<T: Send + Sync + 'static>(reader: &Reader<T>, seen: &mut Option<u64>) -> Option<Snapshot<T>> {
+fn moved<T: Send + Sync + 'static>(
+    reader: &Reader<T>,
+    seen: &mut Option<u64>,
+) -> Option<Snapshot<T>> {
     let latest = reader.latest()?;
     if *seen == Some(latest.revision.through) {
         return None;
@@ -55,13 +58,25 @@ fn moved<T: Send + Sync + 'static>(reader: &Reader<T>, seen: &mut Option<u64>) -
 
 impl<K: Copy + Eq + Hash + Ord + Send + Sync + 'static> Lane<K> {
     pub fn new(slicer: Slicer<K>, turn: Publisher<Turn<K>>, by: Provenance) -> Self {
-        Self { slicer, seats: Vec::new(), turn, said: None, by: by.by }
+        Self {
+            slicer,
+            seats: Vec::new(),
+            turn,
+            said: None,
+            by: by.by,
+        }
     }
 
     /// Seat a mind: from now on the lane reads her state at its step boundaries.
     pub fn seat(&mut self, mind: K, need: Reader<Need>, decoding: Reader<Decoding>) {
         self.unseat(&mind);
-        self.seats.push(Seat { mind, need, decoding, need_seen: None, decoding_seen: None });
+        self.seats.push(Seat {
+            mind,
+            need,
+            decoding,
+            need_seen: None,
+            decoding_seen: None,
+        });
     }
 
     /// She left the lane (paged out of this engine, moved to another node).
@@ -91,7 +106,13 @@ impl<K: Copy + Eq + Hash + Ord + Send + Sync + 'static> Lane<K> {
         };
         if holder != self.said {
             self.said = holder;
-            self.turn.publish(Turn(holder), Provenance { by: self.by, from: Vec::new() });
+            self.turn.publish(
+                Turn(holder),
+                Provenance {
+                    by: self.by,
+                    from: Vec::new(),
+                },
+            );
         }
         next
     }
@@ -112,14 +133,24 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::slice::tests::fixture::ENGINE;
     use crate::component::Urgency;
-    use continuum_flow::dataflow::{state, OwnerId, RunId, StageId, StageIncarnation, TopicName};
+    use crate::slice::tests::fixture::ENGINE;
     use crate::Policy;
+    use continuum_flow::dataflow::{state, OwnerId, RunId, StageId, StageIncarnation, TopicName};
 
     fn by() -> Provenance {
-        let incarnation = StageIncarnation { stage: StageId::named("lane"), owner: OwnerId(uuid::Uuid::nil()), epoch: 0 };
-        Provenance { by: RunId { incarnation, seq: 0 }, from: Vec::new() }
+        let incarnation = StageIncarnation {
+            stage: StageId::named("lane"),
+            owner: OwnerId(uuid::Uuid::nil()),
+            epoch: 0,
+        };
+        Provenance {
+            by: RunId {
+                incarnation,
+                seq: 0,
+            },
+            from: Vec::new(),
+        }
     }
 
     struct Mind {
@@ -130,12 +161,17 @@ mod tests {
     fn mind(lane: &mut Lane<char>, name: char, urgency: Urgency) -> Mind {
         let (mut need, need_reader) = state::<Need>(TopicName("test/need"));
         let (mut decoding, decoding_reader) = state::<Decoding>(TopicName("test/decoding"));
-        need.publish(Need { urgency, waiting: 0 }, by());
+        need.publish(
+            Need {
+                urgency,
+                waiting: 0,
+            },
+            by(),
+        );
         decoding.publish(Decoding(true), by());
         lane.seat(name, need_reader, decoding_reader);
         Mind { need, decoding }
     }
-
 
     // what this catches: minds coupled to the lane, or the lane to them. Each mind only publishes
     // her own state on her own cadence (no await anywhere: none can be held back); the lane reads
@@ -143,11 +179,16 @@ mod tests {
     // decoding ends leaves it to the others, and nobody waits past the wait target.
     #[test]
     fn minds_meet_the_lane_through_their_current_state_and_never_wait() {
-        let policy = Policy { wait_bound: Duration::from_secs(1), smoothing: 0.25 };
+        let policy = Policy {
+            wait_bound: Duration::from_secs(1),
+            smoothing: 0.25,
+        };
         let (turn, turns) = state::<Turn<char>>(TopicName("test/turn"));
         let mut lane = Lane::new(Slicer::new(policy), turn, by());
-        let mut minds: HashMap<char, Mind> =
-            ['a', 'b', 'c'].into_iter().map(|name| (name, mind(&mut lane, name, Urgency::Want))).collect();
+        let mut minds: HashMap<char, Mind> = ['a', 'b', 'c']
+            .into_iter()
+            .map(|name| (name, mind(&mut lane, name, Urgency::Want)))
+            .collect();
 
         let mut now = Instant::now();
         let mut used: HashMap<char, Duration> = HashMap::new();
@@ -158,7 +199,13 @@ mod tests {
             // decoding two thirds of the way in. Publishing returns at once.
             if step == 3_000 {
                 if let Some(b) = minds.get_mut(&'b') {
-                    b.need.publish(Need { urgency: Urgency::Urgent, waiting: 0 }, by());
+                    b.need.publish(
+                        Need {
+                            urgency: Urgency::Urgent,
+                            waiting: 0,
+                        },
+                        by(),
+                    );
                 }
             }
             if step == 6_000 {
@@ -185,7 +232,13 @@ mod tests {
             now += ENGINE.step;
             lane.stepped(&held, ENGINE.step);
             last_step.insert(held, now);
-            let window = if step < 3_000 { 0 } else if step < 6_000 { 1 } else { 2 };
+            let window = if step < 3_000 {
+                0
+            } else if step < 6_000 {
+                1
+            } else {
+                2
+            };
             *used.entry(held).or_default() += ENGINE.step;
             if step == 2_999 || step == 5_999 || step == 8_999 {
                 let total: Duration = used.values().sum();
@@ -195,8 +248,15 @@ mod tests {
                     None => 0.0,
                 };
                 match window {
-                    0 => assert!((share('a') - share('b')).abs() < 0.03, "equal wants share the lane"),
-                    1 => assert!((share('b') / share('a') - 2.0).abs() < 0.25, "urgent b got {:.2}x of a", share('b') / share('a')),
+                    0 => assert!(
+                        (share('a') - share('b')).abs() < 0.03,
+                        "equal wants share the lane"
+                    ),
+                    1 => assert!(
+                        (share('b') / share('a') - 2.0).abs() < 0.25,
+                        "urgent b got {:.2}x of a",
+                        share('b') / share('a')
+                    ),
                     _ => {
                         assert_eq!(share('c'), 0.0, "c finished: she holds nothing");
                         assert!(share('a') > 0.0, "a still runs beside urgent b");
@@ -205,6 +265,9 @@ mod tests {
                 used.clear();
             }
         }
-        assert!(longest_wait <= Duration::from_secs(1) + ENGINE.step, "a mind waited {longest_wait:?} for her next step");
+        assert!(
+            longest_wait <= Duration::from_secs(1) + ENGINE.step,
+            "a mind waited {longest_wait:?} for her next step"
+        );
     }
 }

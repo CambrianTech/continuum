@@ -275,7 +275,10 @@ const KERNEL_BASELINE: &[(&str, &str, &str)] = &[
 ];
 
 fn kernel_src_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("continuum-kernel").join("src")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("continuum-kernel")
+        .join("src")
 }
 
 // proves: localized state per citizen (the kernel obeys the same ratchet; the acting
@@ -302,11 +305,17 @@ fn kernel_static_singletons_match_the_explicit_baseline() {
     let gone: Vec<&str> = KERNEL_BASELINE
         .iter()
         .filter(|(file, name, _)| {
-            !found.iter().any(|v| v.file.to_string_lossy().ends_with(file) && v.line.contains(&format!("static {name}:")))
+            !found.iter().any(|v| {
+                v.file.to_string_lossy().ends_with(file)
+                    && v.line.contains(&format!("static {name}:"))
+            })
         })
         .map(|(_, name, _)| *name)
         .collect();
-    assert!(gone.is_empty(), "kernel baseline entries no longer present, delete them from KERNEL_BASELINE: {gone:?}");
+    assert!(
+        gone.is_empty(),
+        "kernel baseline entries no longer present, delete them from KERNEL_BASELINE: {gone:?}"
+    );
 }
 
 // proves: localized state per citizen (positive — LateBound<T> remains

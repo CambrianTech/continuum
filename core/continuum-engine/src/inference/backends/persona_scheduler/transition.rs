@@ -31,7 +31,10 @@ pub(super) enum At {
     },
     /// Her turn was refused at the door: the whole context cannot hold her prompt. It was never
     /// admitted, so it has no other transition.
-    Infeasible { prompt_tokens: usize, capacity: usize },
+    Infeasible {
+        prompt_tokens: usize,
+        capacity: usize,
+    },
     /// Her turn ended without an answer: refused, failed, or her caller hung up. Every admitted turn
     /// ends in exactly one of this or `persona.engine.turn`.
     Refused {
@@ -94,7 +97,12 @@ impl Transition {
         // The same shape the adapter logs (`Some("…")`), so the two ends join exactly.
         let request = self.request.as_ref().map(RequestId::as_str);
         match self.at {
-            At::Admitted { queue_depth, urgency, prompt_tokens, since_submit_ms } => continuum_base::probe!(
+            At::Admitted {
+                queue_depth,
+                urgency,
+                prompt_tokens,
+                since_submit_ms,
+            } => continuum_base::probe!(
                 class = "persona.engine.admitted",
                 request = ?request,
                 incarnation = incarnation,
@@ -106,7 +114,12 @@ impl Transition {
                 since_submit_ms = since_submit_ms,
                 "the driver took a turn into its queue"
             ),
-            At::FrameStarted { since_admit_ms, reused_tokens, prompt_tokens, switched } => continuum_base::probe!(
+            At::FrameStarted {
+                since_admit_ms,
+                reused_tokens,
+                prompt_tokens,
+                switched,
+            } => continuum_base::probe!(
                 class = "persona.engine.frame_started",
                 request = ?request,
                 incarnation = incarnation,
@@ -118,7 +131,10 @@ impl Transition {
                 switched = switched,
                 "a turn's first frame began"
             ),
-            At::Infeasible { prompt_tokens, capacity } => continuum_base::probe!(
+            At::Infeasible {
+                prompt_tokens,
+                capacity,
+            } => continuum_base::probe!(
                 class = "persona.engine.infeasible",
                 request = ?request,
                 incarnation = incarnation,
@@ -128,7 +144,10 @@ impl Transition {
                 capacity = capacity,
                 "a turn refused at the door: the whole context cannot hold her prompt"
             ),
-            At::Refused { since_admit_ms, reason } => continuum_base::probe!(
+            At::Refused {
+                since_admit_ms,
+                reason,
+            } => continuum_base::probe!(
                 class = "persona.engine.refused",
                 request = ?request,
                 incarnation = incarnation,
@@ -138,7 +157,11 @@ impl Transition {
                 reason = %reason,
                 "a turn ended without an answer"
             ),
-            At::FirstProgress { since_admit_ms, step_ms, prefill } => continuum_base::probe!(
+            At::FirstProgress {
+                since_admit_ms,
+                step_ms,
+                prefill,
+            } => continuum_base::probe!(
                 class = "persona.engine.first_progress",
                 request = ?request,
                 incarnation = incarnation,
@@ -168,7 +191,14 @@ mod tests {
 
         let mut turn = Milestones::default();
         assert!(turn.start());
-        let reported: Vec<bool> = [true, true, true].into_iter().map(|ok| turn.step(ok)).collect();
-        assert_eq!(reported, [true, false, false], "a multi-chunk turn reports its first progress once");
+        let reported: Vec<bool> = [true, true, true]
+            .into_iter()
+            .map(|ok| turn.step(ok))
+            .collect();
+        assert_eq!(
+            reported,
+            [true, false, false],
+            "a multi-chunk turn reports its first progress once"
+        );
     }
 }

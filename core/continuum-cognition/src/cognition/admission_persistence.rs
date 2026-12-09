@@ -42,9 +42,9 @@ use async_trait::async_trait;
 use dashmap::DashMap;
 use uuid::Uuid;
 
-use crate::orm::{OrmStore, OrmStoreError};
 use crate::cognition::engram::Engram;
 use crate::cognition::recall_metadata::{EngramRecallMetadata, RecallMetadata};
+use crate::orm::{OrmStore, OrmStoreError};
 
 /// Adapter-first persistence rail. Impls choose synchronously /
 /// fire-and-forget / batched / no-op.
@@ -294,7 +294,11 @@ async fn update_metadata_row(
 
 /// A new recall-metadata row under a primary key the caller already holds as a typed id: the
 /// sink caches `engram_id -> row_id` before the write, and recreates a lost row at that id.
-fn metadata_row_at(row_id: Uuid, engram_id: Uuid, metadata: RecallMetadata) -> EngramRecallMetadata {
+fn metadata_row_at(
+    row_id: Uuid,
+    engram_id: Uuid,
+    metadata: RecallMetadata,
+) -> EngramRecallMetadata {
     EngramRecallMetadata {
         base: crate::orm::BaseEntity::for_new_record_at(row_id),
         ..EngramRecallMetadata::for_new_row(engram_id, metadata)
@@ -336,7 +340,6 @@ impl RecordingSink {
     pub fn metadata_updates_seen(&self) -> Vec<(Uuid, RecallMetadata)> {
         self.metadata_updates.lock().clone()
     }
-
 }
 
 impl Default for RecordingSink {
@@ -350,14 +353,10 @@ impl AdmissionPersistenceSink for RecordingSink {
         "recording"
     }
     fn observe_admission(&self, engram: &Engram, metadata: RecallMetadata) {
-        self.admissions
-            .lock()
-            .push((engram.clone(), metadata));
+        self.admissions.lock().push((engram.clone(), metadata));
     }
     fn observe_metadata_update(&self, engram_id: Uuid, metadata: RecallMetadata) {
-        self.metadata_updates
-            .lock()
-            .push((engram_id, metadata));
+        self.metadata_updates.lock().push((engram_id, metadata));
     }
     fn observe_content_update(&self, engram: &Engram) {
         self.content_updates.lock().push(engram.clone());
@@ -534,12 +533,12 @@ mod tests {
     /// problem is structurally solved.
     #[tokio::test]
     async fn engrams_survive_process_restart_via_orm_persistence() {
+        use crate::cognition::admission_state::AdmissionState;
+        use crate::cognition::conversation::types::InboxMessage;
+        use crate::cognition::recall_metadata::RecallMetadataRegistry;
         use crate::orm::adapter::StorageAdapter;
         use crate::orm::sqlite::SqliteAdapter;
         use crate::orm::OrmStore;
-        use crate::cognition::admission_state::AdmissionState;
-        use crate::cognition::recall_metadata::RecallMetadataRegistry;
-        use crate::cognition::conversation::types::InboxMessage;
 
         // Set up SQLite + OrmStores + the production sink + loader.
         let tmp = tempfile::tempdir().expect("tempdir");

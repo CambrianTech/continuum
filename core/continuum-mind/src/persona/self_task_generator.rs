@@ -15,7 +15,6 @@ use std::collections::HashMap;
 use std::time::Instant;
 use uuid::Uuid;
 
-
 /// Configuration for self-task generation intervals.
 pub struct SelfTaskGeneratorConfig {
     /// How often to review memory (default: 1 hour)

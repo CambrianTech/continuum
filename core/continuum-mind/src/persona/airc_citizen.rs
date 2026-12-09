@@ -292,9 +292,14 @@ pub async fn publish_telemetry_in_room(
         continuum_airc_protocol::HEADER_CONTINUUM_BODY_HINT.to_string(),
         continuum_airc_protocol::NODE_TELEMETRY_BODY_HINT.to_string(),
     )]);
-    airc.publish(publish_target_for(room_id), airc_protocol::FrameKind::Event, airc_core::Body::text(text), headers)
-        .await
-        .map(|receipt| receipt.event_id)
+    airc.publish(
+        publish_target_for(room_id),
+        airc_protocol::FrameKind::Event,
+        airc_core::Body::text(text),
+        headers,
+    )
+    .await
+    .map(|receipt| receipt.event_id)
 }
 
 /// Resolve the channel NAME for `room_id` from ANY runtime in this process
@@ -477,9 +482,20 @@ impl crate::persona::wall_source::WallReader for StubAircCitizen {
 
     /// The same board this stub's `work_board` serves: a seeded room's cards, and an
     /// unseeded room as an empty (read) board, so the stub's two views of the board agree.
-    async fn card_labels(&self, room: Option<uuid::Uuid>) -> Option<crate::persona::wall_source::CardLabels> {
-        let cards = room.and_then(|id| self.boards.get(&id)).cloned().unwrap_or_default(); // an unseeded room is an empty board, as in work_board
-        Some(cards.iter().map(|c| (c.card_id.as_uuid(), (c.title.clone(), c.state))).collect())
+    async fn card_labels(
+        &self,
+        room: Option<uuid::Uuid>,
+    ) -> Option<crate::persona::wall_source::CardLabels> {
+        let cards = room
+            .and_then(|id| self.boards.get(&id))
+            .cloned()
+            .unwrap_or_default(); // an unseeded room is an empty board, as in work_board
+        Some(
+            cards
+                .iter()
+                .map(|c| (c.card_id.as_uuid(), (c.title.clone(), c.state)))
+                .collect(),
+        )
     }
 }
 
@@ -493,7 +509,10 @@ impl crate::persona::room_board_source::RoomBoardReader for StubAircCitizen {
         // with no [room-kanban] grounding block.
         Ok(airc_work::BoardSnapshot {
             submission_reviews: Vec::new(),
-            cards: room.and_then(|id| self.boards.get(&id)).cloned().unwrap_or_default(), // This stub models an unseeded room as an empty board.
+            cards: room
+                .and_then(|id| self.boards.get(&id))
+                .cloned()
+                .unwrap_or_default(), // This stub models an unseeded room as an empty board.
             lanes: Vec::new(),
             workspaces: Vec::new(),
             repo_tracking: Vec::new(),

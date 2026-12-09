@@ -51,11 +51,11 @@ use serde_json::Value;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
-use crate::runtime::{CommandInterceptor, InterceptorOutcome};
 use crate::ai::types::TextGenerationRequest;
 use crate::inference::airc_remote::protocol::RemoteInferenceRequest;
 use crate::inference::airc_remote::transport::{AircInferenceTransport, AircLiveTransport};
 use crate::runtime::CommandResult;
+use crate::runtime::{CommandInterceptor, InterceptorOutcome};
 
 /// The one command that rides the airc inference transport in this first cut.
 /// Generic any-command routing over airc (mirroring grid's `dispatch_to_node`)
@@ -92,7 +92,6 @@ impl AircInterceptor {
     pub fn with_airc_cell(cell: Arc<OnceCell<Arc<Airc>>>) -> Self {
         Self { airc: cell }
     }
-
 }
 
 impl Default for AircInterceptor {
@@ -219,7 +218,10 @@ mod tests {
             !err.contains("TextGenerationRequest"),
             "the envelope's requestId must not be read as the request's: {err}"
         );
-        assert!(err.contains("attached"), "the refusal names the real gap: {err}");
+        assert!(
+            err.contains("attached"),
+            "the refusal names the real gap: {err}"
+        );
     }
 
     #[tokio::test]

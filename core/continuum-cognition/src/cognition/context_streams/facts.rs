@@ -31,12 +31,18 @@ pub(crate) struct Fact {
 impl Fact {
     /// A fact that holds now, under its id.
     pub fn state(id: &str, text: String) -> Self {
-        Self { key: id.to_owned(), text }
+        Self {
+            key: id.to_owned(),
+            text,
+        }
     }
 
     /// A perception the system spoke into her room, under its turn's key.
     pub fn event(turn: &str, text: String) -> Self {
-        Self { key: format!("{EVENT}{turn}"), text }
+        Self {
+            key: format!("{EVENT}{turn}"),
+            text,
+        }
     }
 }
 
@@ -63,7 +69,12 @@ impl Source<ContextMessage> for Facts {
                 // Observed of her situation, from outside her. Collapsed at a start, a fact leaves
                 // her view: it is re-observed every act it holds.
                 let id = element(self.persona, Producer::Fact, fact.key.as_bytes());
-                Item::whole(id, Cause::Root(Origin::External), fact.key.clone(), ContextMessage::user(fact.text.clone()))
+                Item::whole(
+                    id,
+                    Cause::Root(Origin::External),
+                    fact.key.clone(),
+                    ContextMessage::user(fact.text.clone()),
+                )
             })
             .collect()
     }
@@ -73,7 +84,9 @@ impl Source<ContextMessage> for Facts {
     }
 
     fn ended(&self, key: &str) -> Option<ContextMessage> {
-        (!key.starts_with(EVENT)).then(|| ContextMessage::user(format!("[{}: no longer observed]", key.replace('_', " "))))
+        (!key.starts_with(EVENT)).then(|| {
+            ContextMessage::user(format!("[{}: no longer observed]", key.replace('_', " ")))
+        })
     }
 
     /// No fold: a fact has no pointer and leaves her view when collapsed; a state is superseded by

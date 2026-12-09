@@ -138,13 +138,22 @@ mod tests {
         assert_eq!(history.len(), 6);
         assert_eq!(
             ids(&current),
-            vec![document.post_id, other.post_id, latest.post_id, malformed.post_id, other_room.post_id]
+            vec![
+                document.post_id,
+                other.post_id,
+                latest.post_id,
+                malformed.post_id,
+                other_room.post_id
+            ]
         );
         let same_room: Vec<_> = current
             .into_iter()
             .filter(|p| p.room_id == latest.room_id && p.category == LEDGER_WALL_CATEGORY)
             .collect();
-        assert_eq!(project_ledger(&same_room, card).unwrap().next_test, "current next step");
+        assert_eq!(
+            project_ledger(&same_room, card).unwrap().next_test,
+            "current next step"
+        );
     }
 
     // what this catches (the 5090 2026-10-11, card c6640f7b): a room's standing re-posted
@@ -154,17 +163,34 @@ mod tests {
     #[test]
     fn a_room_holds_one_standing_and_it_is_the_one_project_standing_reads() {
         let archived = r#"{"archived":true,"protected":true,"note":"load-bearing"}"#;
-        let mut history: Vec<_> = (0..6).map(|_| post(STANDING_WALL_CATEGORY, archived)).collect();
-        let reopened = post(STANDING_WALL_CATEGORY, r#"{"archived":false,"protected":true,"note":"reopened"}"#);
+        let mut history: Vec<_> = (0..6)
+            .map(|_| post(STANDING_WALL_CATEGORY, archived))
+            .collect();
+        let reopened = post(
+            STANDING_WALL_CATEGORY,
+            r#"{"archived":false,"protected":true,"note":"reopened"}"#,
+        );
         history.push(reopened.clone());
         let mut elsewhere = post(STANDING_WALL_CATEGORY, archived);
         elsewhere.room_id = RoomId::from_uuid(uuid::Uuid::from_u128(9));
         history.push(elsewhere.clone());
 
         let current = current_wall_records(history.clone());
-        assert_eq!(ids(&current), vec![reopened.post_id, elsewhere.post_id], "one per room, the newest");
-        let this_room: Vec<_> = current.iter().filter(|p| p.room_id == reopened.room_id).cloned().collect();
-        let all_this_room: Vec<_> = history.iter().filter(|p| p.room_id == reopened.room_id).cloned().collect();
+        assert_eq!(
+            ids(&current),
+            vec![reopened.post_id, elsewhere.post_id],
+            "one per room, the newest"
+        );
+        let this_room: Vec<_> = current
+            .iter()
+            .filter(|p| p.room_id == reopened.room_id)
+            .cloned()
+            .collect();
+        let all_this_room: Vec<_> = history
+            .iter()
+            .filter(|p| p.room_id == reopened.room_id)
+            .cloned()
+            .collect();
         assert_eq!(
             project_standing(&this_room).unwrap(),
             project_standing(&all_this_room).unwrap(),

@@ -109,7 +109,12 @@ impl ResourceGovernor {
     /// self-declared ATTRIBUTION ingest, sibling of `set_capacity`. Surfaces on
     /// the board (per-consumer attribution + `measured_bytes`) and the drift
     /// probe. See [`ResourceLeaseLedger::set_measured`].
-    pub fn set_measured(&mut self, consumer_id: &str, footprints: Vec<ConsumerFootprint>, read_at: super::observed::Observed) {
+    pub fn set_measured(
+        &mut self,
+        consumer_id: &str,
+        footprints: Vec<ConsumerFootprint>,
+        read_at: super::observed::Observed,
+    ) {
         self.ledger.set_measured(consumer_id, footprints, read_at);
     }
 
@@ -122,12 +127,20 @@ impl ResourceGovernor {
     }
 
     /// Ingest a physical reading; one observed earlier than the held reading never overwrites it.
-    pub fn set_physical_sample(&mut self, kind: ResourceKind, sample: super::observed::PhysicalSample) -> bool {
+    pub fn set_physical_sample(
+        &mut self,
+        kind: ResourceKind,
+        sample: super::observed::PhysicalSample,
+    ) -> bool {
         self.ledger.set_physical_sample(kind, sample)
     }
 
     /// The holder of `lease_id` declares its bytes resident.
-    pub fn landed(&mut self, lease_id: &str, from: super::observed::Observed) -> Result<(), LeaseError> {
+    pub fn landed(
+        &mut self,
+        lease_id: &str,
+        from: super::observed::Observed,
+    ) -> Result<(), LeaseError> {
         self.ledger.landed(lease_id, from)
     }
 
@@ -182,13 +195,22 @@ impl ResourceGovernor {
     }
 
     /// Ask for `req`: granted now, or waiting until room is released (the ledger's `ask`).
-    pub fn ask(&mut self, req: &LeaseRequest, now_ms: u64) -> Result<super::ledger::Asked, LeaseError> {
+    pub fn ask(
+        &mut self,
+        req: &LeaseRequest,
+        now_ms: u64,
+    ) -> Result<super::ledger::Asked, LeaseError> {
         let lease_id = self.mint_id(&req.consumer_id);
         self.ledger.ask(req, &lease_id, now_ms)
     }
 
     /// Spend part of the lease `reserve` as a lease of its own (the ledger's `carve`).
-    pub fn carve(&mut self, reserve: &str, req: &LeaseRequest, now_ms: u64) -> Result<ResourceLease, super::ledger::CarveError> {
+    pub fn carve(
+        &mut self,
+        reserve: &str,
+        req: &LeaseRequest,
+        now_ms: u64,
+    ) -> Result<ResourceLease, super::ledger::CarveError> {
         let lease_id = self.mint_id(&req.consumer_id);
         self.ledger.carve(reserve, req, &lease_id, now_ms)
     }
@@ -201,7 +223,13 @@ impl ResourceGovernor {
         self.ledger.take_granted(ask)
     }
 
-    pub(super) fn adjust_residency(&mut self, consumer: &str, pools: &[super::daemon::ResidentFloor], change: fn(u64, u64) -> u64, at: super::observed::Observed) {
+    pub(super) fn adjust_residency(
+        &mut self,
+        consumer: &str,
+        pools: &[super::daemon::ResidentFloor],
+        change: fn(u64, u64) -> u64,
+        at: super::observed::Observed,
+    ) {
         let mut footprints = Vec::new();
         for kind in ResourceKind::ALL {
             let mut resident = self.ledger.measured_by(consumer, kind);
@@ -215,7 +243,11 @@ impl ResourceGovernor {
             self.ledger.reserve(consumer, kind, floor);
             self.ledger.fix(consumer, kind, fixed);
             if resident > 0 {
-                footprints.push(ConsumerFootprint { kind, bytes: resident, detail: "native resident allocation".into() });
+                footprints.push(ConsumerFootprint {
+                    kind,
+                    bytes: resident,
+                    detail: "native resident allocation".into(),
+                });
             }
         }
         self.ledger.set_measured(consumer, footprints, at);
@@ -363,7 +395,11 @@ impl ResourceGovernor {
     // ---- reporting ---------------------------------------------------------
 
     /// Mark a lease elastic (the ledger's `make_elastic`).
-    pub fn make_elastic(&mut self, lease_id: &str, elastic: super::ledger::Elastic) -> Result<(), LeaseError> {
+    pub fn make_elastic(
+        &mut self,
+        lease_id: &str,
+        elastic: super::ledger::Elastic,
+    ) -> Result<(), LeaseError> {
         self.ledger.make_elastic(lease_id, elastic)
     }
 

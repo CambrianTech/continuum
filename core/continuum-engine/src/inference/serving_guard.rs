@@ -5,8 +5,8 @@
 //! that function was ~1.3k lines doing everything; each concern becomes a module named
 //! for the concern, never the wire format). Behaviour-identical to the inline block.
 
-use crate::ai::openai_adapter::OpenAICompatibleConfig;
 use crate::ai::inference_error::{transport_diagnostic, InferenceError};
+use crate::ai::openai_adapter::OpenAICompatibleConfig;
 
 /// Only engine measurements may calibrate the persona's next prompt fit.
 #[derive(Clone, Copy)]
@@ -16,9 +16,16 @@ pub(crate) enum PromptCount {
 }
 
 impl PromptCount {
-    pub(crate) fn check(self, available: u32, provider: &str, caller: &str) -> Result<(), InferenceError> {
+    pub(crate) fn check(
+        self,
+        available: u32,
+        provider: &str,
+        caller: &str,
+    ) -> Result<(), InferenceError> {
         if let Some(tokens) = prompt_alone_overflows_served(self.tokens(), available) {
-            crate::inference::resource_admission::note_refused_prompt(tokens.min(u32::MAX as usize) as u32);
+            crate::inference::resource_admission::note_refused_prompt(
+                tokens.min(u32::MAX as usize) as u32,
+            );
             return Err(self.overflow(available, provider, caller));
         }
         Ok(())
@@ -53,20 +60,28 @@ fn prompt_quote_request(
     builder: &reqwest::RequestBuilder,
     patience: std::time::Duration,
 ) -> Result<reqwest::Request, String> {
-    let mut request = builder.try_clone()
+    let mut request = builder
+        .try_clone()
         .ok_or("prompt token quote requires a replayable request")?
-        .build().map_err(|e| format!("prompt token quote request: {}", transport_diagnostic(&e)))?;
+        .build()
+        .map_err(|e| format!("prompt token quote request: {}", transport_diagnostic(&e)))?;
     // Reuse the actual selected endpoint and authorization, including dedicated
     // vision lanes. Never consult a different lane or load a second projector.
-    let path = format!("{}/input_tokens", request.url().path().trim_end_matches('/'));
+    let path = format!(
+        "{}/input_tokens",
+        request.url().path().trim_end_matches('/')
+    );
     request.url_mut().set_path(&path);
     *request.timeout_mut() = Some(patience);
     Ok(request)
 }
 
 fn quoted_input_tokens(value: &serde_json::Value) -> Result<usize, String> {
-    value.get("input_tokens").and_then(|v| v.as_u64())
-        .and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0)
+    value
+        .get("input_tokens")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n > 0)
         .ok_or_else(|| "prompt token quote omitted a positive input_tokens count".to_string())
 }
 
@@ -79,12 +94,19 @@ pub(crate) async fn quote_prompt(
     patience: std::time::Duration,
 ) -> Result<usize, String> {
     let request = prompt_quote_request(builder, patience)?;
-    let response = client.execute(request).await
+    let response = client
+        .execute(request)
+        .await
         .map_err(|e| format!("prompt token quote failed: {}", transport_diagnostic(&e)))?;
     if !response.status().is_success() {
-        return Err(format!("prompt token quote refused with HTTP {}; prompt cost is unknown", response.status()));
+        return Err(format!(
+            "prompt token quote refused with HTTP {}; prompt cost is unknown",
+            response.status()
+        ));
     }
-    let value = response.json::<serde_json::Value>().await
+    let value = response
+        .json::<serde_json::Value>()
+        .await
         .map_err(|e| format!("invalid prompt token quote: {}", transport_diagnostic(&e)))?;
     quoted_input_tokens(&value)
 }
@@ -218,16 +240,22 @@ pub(crate) fn approx_prompt_tokens(body: &serde_json::Value) -> usize {
                     if let Some(text) = content.as_str() {
                         return estimate_guard_tokens(text);
                     }
-                    content.as_array().map(|parts| {
-                        // Sum bytes before converting units: splitting a text
-                        // into many short parts must not round its cost to zero.
-                        let bytes = parts.iter()
-                            .filter(|part| part.get("type").and_then(|t| t.as_str()) == Some("text"))
-                            .filter_map(|part| part.get("text").and_then(|t| t.as_str()))
-                            .map(str::len)
-                            .sum::<usize>();
-                        bytes / continuum_base::token_estimate::GUARD_CHARS_PER_TOKEN
-                    }).unwrap_or(0) // unwrap_or: absent/non-text content has no text cost; media pricing is separate.
+                    content
+                        .as_array()
+                        .map(|parts| {
+                            // Sum bytes before converting units: splitting a text
+                            // into many short parts must not round its cost to zero.
+                            let bytes = parts
+                                .iter()
+                                .filter(|part| {
+                                    part.get("type").and_then(|t| t.as_str()) == Some("text")
+                                })
+                                .filter_map(|part| part.get("text").and_then(|t| t.as_str()))
+                                .map(str::len)
+                                .sum::<usize>();
+                            bytes / continuum_base::token_estimate::GUARD_CHARS_PER_TOKEN
+                        })
+                        .unwrap_or(0) // unwrap_or: absent/non-text content has no text cost; media pricing is separate.
                 })
                 .sum::<usize>()
         })
@@ -322,7 +350,8 @@ pub(crate) async fn guard_resident_model(
                 model,
                 &snap,
                 crate::inference::llama_server::has_reconciled(),
-            ).into());
+            )
+            .into());
         }
         // #175 universal overflow backstop: REFUSE (never send) a prompt that alone
         // exceeds the served per-slot window. With context-shift OFF the server 500s
@@ -357,36 +386,99 @@ mod tests {
     fn an_admitted_request_fits_its_grant_even_where_the_share_would_refuse_it() {
         let (grant, share) = (136_517, 104_857);
         // `>=` refuses, as the engine does (`n_tokens >= n_ctx`): fitting leaves one token free.
-        let measured = PromptCount::Measured { prompt: 22_949, reply: grant - 22_949 - 1 };
-        assert_eq!(measured.check(grant, "p", "Benchy"), Ok(()), "within her grant: admitted");
+        let measured = PromptCount::Measured {
+            prompt: 22_949,
+            reply: grant - 22_949 - 1,
+        };
+        assert_eq!(
+            measured.check(grant, "p", "Benchy"),
+            Ok(()),
+            "within her grant: admitted"
+        );
         assert_eq!(
             measured.check(share, "p", "Benchy"),
-            Err(InferenceError::ContextExceeded { requested: 22_949, available: share }),
+            Err(InferenceError::ContextExceeded {
+                requested: 22_949,
+                available: share
+            }),
             "the share alone refuses it: why an admitted request must not also be held to it"
         );
-        let full = PromptCount::Measured { prompt: 22_949, reply: grant - 22_949 };
-        assert!(full.check(grant, "p", "Benchy").is_err(), "filling her grant to the last token: refused, as the engine would");
+        let full = PromptCount::Measured {
+            prompt: 22_949,
+            reply: grant - 22_949,
+        };
+        assert!(
+            full.check(grant, "p", "Benchy").is_err(),
+            "filling her grant to the last token: refused, as the engine would"
+        );
     }
 
     #[test]
     fn refuses_measured_prompt_and_reply_overflow_without_pricing_base64_as_text() {
-        let measured = PromptCount::Measured { prompt: 1319, reply: 128 }.overflow(1024, "fixture", "persona");
-        assert!(matches!(measured, InferenceError::ContextExceeded { requested: 1319, available: 1024 }));
+        let measured = PromptCount::Measured {
+            prompt: 1319,
+            reply: 128,
+        }
+        .overflow(1024, "fixture", "persona");
+        assert!(matches!(
+            measured,
+            InferenceError::ContextExceeded {
+                requested: 1319,
+                available: 1024
+            }
+        ));
         // what this catches: Atlas on the M5 (0b2854327): 139,007 counted tokens sent against a
         // 40,282 grant. Checked against her window, the exact count refuses typed with the count.
-        let over = PromptCount::Measured { prompt: 139_007, reply: 2_000 }.check(40_282, "p", "Atlas");
-        assert_eq!(over, Err(InferenceError::ContextExceeded { requested: 139_007, available: 40_282 }), "over her grant: the exact count, typed");
-        assert!(!measured.is_retryable_unchanged(), "measured overflow must refit, not replay");
-        let estimated = PromptCount::Estimated(1319).overflow(1024, "fixture", "persona");
-        assert!(matches!(estimated, InferenceError::Transient(_)), "a text estimate is not a provider measurement");
-        if let Ok(too_large) = usize::try_from(u64::from(u32::MAX) + 1) {
-            assert!(matches!(PromptCount::Measured { prompt: too_large, reply: 0 }.overflow(1024, "fixture", "persona"),
-                InferenceError::Protocol(_)), "unrepresentable counts must not be silently clamped");
+        let over = PromptCount::Measured {
+            prompt: 139_007,
+            reply: 2_000,
         }
-        let with_reply = PromptCount::Measured { prompt: 900, reply: 200 };
-        assert_eq!(prompt_alone_overflows_served(with_reply.tokens(), 1024), Some(1100));
-        assert!(matches!(with_reply.overflow(1024, "fixture", "persona"),
-            InferenceError::ContextExceeded { requested: 900, available: 1024 }));
+        .check(40_282, "p", "Atlas");
+        assert_eq!(
+            over,
+            Err(InferenceError::ContextExceeded {
+                requested: 139_007,
+                available: 40_282
+            }),
+            "over her grant: the exact count, typed"
+        );
+        assert!(
+            !measured.is_retryable_unchanged(),
+            "measured overflow must refit, not replay"
+        );
+        let estimated = PromptCount::Estimated(1319).overflow(1024, "fixture", "persona");
+        assert!(
+            matches!(estimated, InferenceError::Transient(_)),
+            "a text estimate is not a provider measurement"
+        );
+        if let Ok(too_large) = usize::try_from(u64::from(u32::MAX) + 1) {
+            assert!(
+                matches!(
+                    PromptCount::Measured {
+                        prompt: too_large,
+                        reply: 0
+                    }
+                    .overflow(1024, "fixture", "persona"),
+                    InferenceError::Protocol(_)
+                ),
+                "unrepresentable counts must not be silently clamped"
+            );
+        }
+        let with_reply = PromptCount::Measured {
+            prompt: 900,
+            reply: 200,
+        };
+        assert_eq!(
+            prompt_alone_overflows_served(with_reply.tokens(), 1024),
+            Some(1100)
+        );
+        assert!(matches!(
+            with_reply.overflow(1024, "fixture", "persona"),
+            InferenceError::ContextExceeded {
+                requested: 900,
+                available: 1024
+            }
+        ));
         let body = |chars: usize| serde_json::json!({ "messages": [{ "role": "user", "content": "x".repeat(chars) }] });
         // Same estimate as deliberation: 48000 bytes / 3 vs an 8000-token slot.
         assert_eq!(
@@ -416,24 +508,45 @@ mod tests {
             {"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},
             {"type":"text","text":"x".repeat(23_999)}
         ]}]});
-        assert_eq!(approx_prompt_tokens(&multipart), approx_prompt_tokens(&body(48_000)));
-        assert_eq!(prompt_alone_overflows_served(approx_prompt_tokens(&multipart), 8_000), Some(16_000));
+        assert_eq!(
+            approx_prompt_tokens(&multipart),
+            approx_prompt_tokens(&body(48_000))
+        );
+        assert_eq!(
+            prompt_alone_overflows_served(approx_prompt_tokens(&multipart), 8_000),
+            Some(16_000)
+        );
         // The quote must preserve the final template options, media, and auth,
         // and target the same lane. It must not mutate the generation builder.
         let client = reqwest::Client::new();
         let encoded = serde_json::to_vec(&multipart).unwrap();
-        let builder = client.post("http://127.0.0.1:1234/v1/chat/completions")
-            .header("Authorization", "Bearer test-only").body(encoded.clone());
+        let builder = client
+            .post("http://127.0.0.1:1234/v1/chat/completions")
+            .header("Authorization", "Bearer test-only")
+            .body(encoded.clone());
         let patience = std::time::Duration::from_secs(7);
         let quote = prompt_quote_request(&builder, patience).unwrap();
-        assert_eq!(quote.url().as_str(), "http://127.0.0.1:1234/v1/chat/completions/input_tokens");
+        assert_eq!(
+            quote.url().as_str(),
+            "http://127.0.0.1:1234/v1/chat/completions/input_tokens"
+        );
         assert_eq!(quote.headers()["Authorization"], "Bearer test-only");
         assert_eq!(quote.body().unwrap().as_bytes().unwrap(), encoded);
         assert_eq!(quote.timeout(), Some(&patience));
-        assert_eq!(builder.build().unwrap().url().path(), "/v1/chat/completions");
-        assert_eq!(quoted_input_tokens(&serde_json::json!({"input_tokens":1319})).unwrap(), 1319);
-        for invalid in [serde_json::json!({}), serde_json::json!({"input_tokens":-1}),
-            serde_json::json!({"input_tokens":0}), serde_json::json!({"input_tokens":"1319"})] {
+        assert_eq!(
+            builder.build().unwrap().url().path(),
+            "/v1/chat/completions"
+        );
+        assert_eq!(
+            quoted_input_tokens(&serde_json::json!({"input_tokens":1319})).unwrap(),
+            1319
+        );
+        for invalid in [
+            serde_json::json!({}),
+            serde_json::json!({"input_tokens":-1}),
+            serde_json::json!({"input_tokens":0}),
+            serde_json::json!({"input_tokens":"1319"}),
+        ] {
             assert!(quoted_input_tokens(&invalid).is_err());
         }
     }

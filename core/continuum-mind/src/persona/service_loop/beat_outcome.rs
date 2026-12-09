@@ -24,7 +24,10 @@ pub(super) enum Wake {
     /// Her own mind woke her (EVENT-MIND §1b): a room still unread and loud past her
     /// dial, her continuation falling due, or resuming a saved one after a restart.
     /// `room` is where she wakes (Perceive), else her continuation's activity.
-    Mind { why: &'static str, room: Option<uuid::Uuid> },
+    Mind {
+        why: &'static str,
+        room: Option<uuid::Uuid>,
+    },
     /// A wake that needs no turn (a Perceive whose line her inbox already took); the
     /// loop goes back to its select.
     Idle,
@@ -53,7 +56,11 @@ pub(super) async fn next_calling(
 /// She takes this wake: her senses stop calling her for it until something new does.
 pub(super) async fn her_senses_took(me: uuid::Uuid, wake: crate::cognition::conversation::Wake) {
     let told = match crate::persona::senses::of(me) {
-        Some(senses) => senses.tell(crate::persona::senses::Sensed::Took(wake)).await,
+        Some(senses) => {
+            senses
+                .tell(crate::persona::senses::Sensed::Took(wake))
+                .await
+        }
         None => false,
     };
     if !told {
@@ -65,7 +72,10 @@ pub(super) async fn her_senses_took(me: uuid::Uuid, wake: crate::cognition::conv
 /// choice of where to pick up, including her mind room for a private thought), never in
 /// a held-claim or home room the substrate would pick for her.
 pub(super) fn her_continuation_room(me: uuid::Uuid, now_ms: u64) -> Option<uuid::Uuid> {
-    crate::persona::senses::of(me)?.awareness(now_ms)?.continuation.map(|c| c.activity)
+    crate::persona::senses::of(me)?
+        .awareness(now_ms)?
+        .continuation
+        .map(|c| c.activity)
 }
 
 /// Sleep until `at`, or forever when there is nothing to recheck.

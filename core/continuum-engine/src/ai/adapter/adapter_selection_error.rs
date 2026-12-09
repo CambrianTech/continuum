@@ -163,7 +163,9 @@ impl AdapterRegistry {
     pub(super) fn get_shared(&self, provider_id: &str) -> Option<&Arc<dyn AIProviderAdapter>> {
         self.adapters.get(provider_id).or_else(|| {
             self.priority_order.iter().find_map(|key| {
-                self.adapters.get(key).filter(|adapter| adapter.provider_id() == provider_id)
+                self.adapters
+                    .get(key)
+                    .filter(|adapter| adapter.provider_id() == provider_id)
             })
         })
     }
@@ -179,11 +181,23 @@ impl AdapterRegistry {
     {
         let providers: Vec<_> = {
             let registry = registry.read().await;
-            registry.priority_order.iter().filter_map(|id| {
-                registry.adapters.get(id).map(|adapter| (id.clone(), Arc::clone(adapter)))
-            }).collect()
+            registry
+                .priority_order
+                .iter()
+                .filter_map(|id| {
+                    registry
+                        .adapters
+                        .get(id)
+                        .map(|adapter| (id.clone(), Arc::clone(adapter)))
+                })
+                .collect()
         };
-        futures::future::join_all(providers.into_iter().map(|(id, adapter)| query(id, adapter))).await
+        futures::future::join_all(
+            providers
+                .into_iter()
+                .map(|(id, adapter)| query(id, adapter)),
+        )
+        .await
     }
 
     /// Get available adapters (those that initialized successfully)

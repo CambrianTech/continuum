@@ -84,13 +84,16 @@
 
 use std::sync::Arc;
 
-use airc_work::{BoardSnapshot, CardState, LaneRecord, LaneState, Priority, WorkCard, WorkReviewOutcome};
+use airc_work::{
+    BoardSnapshot, CardState, LaneRecord, LaneState, Priority, WorkCard, WorkReviewOutcome,
+};
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
 use continuum_positron::{
     KanbanCardState, KanbanCardView, KanbanHold, KanbanLaneState, KanbanLaneView, KanbanPriority,
-    KanbanPullRequest, KanbanReviewOutcome, KanbanReviewView, KanbanViewState, RosterSlotView, StateBuilder, Substrate,
+    KanbanPullRequest, KanbanReviewOutcome, KanbanReviewView, KanbanViewState, RosterSlotView,
+    StateBuilder, Substrate,
 };
 use serde::Deserialize;
 
@@ -311,7 +314,10 @@ impl KanbanProjection {
             // boundary crossing mid-projection must not make one card claim a
             // different "now" than the predicate that judged it. Cheap, and
             // the projection is not a hot path.
-            hold: map_hold(crate::cognition::card_holder::hold_of(card, continuum_base::time::EpochMs::now().millis())),
+            hold: map_hold(crate::cognition::card_holder::hold_of(
+                card,
+                continuum_base::time::EpochMs::now().millis(),
+            )),
             pull_request: card.pull_request.as_ref().map(|pr| KanbanPullRequest {
                 repo: pr.repo.to_string(),
                 number: pr.number,

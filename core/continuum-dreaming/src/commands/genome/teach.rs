@@ -140,7 +140,6 @@ pub struct GenomeTeachParams {
     pub run_id: Option<String>,
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema, Default)]
 #[ts(
     export,
@@ -198,7 +197,8 @@ pub struct GenomeTeachResult {
 /// Dataset-only teaching does not require that executor.
 #[derive(Clone)]
 pub struct GenomeTeach {
-    pub(crate) serving: std::sync::Arc<crate::runtime::LateBound<dyn crate::cognition::eval::TeacherServing>>,
+    pub(crate) serving:
+        std::sync::Arc<crate::runtime::LateBound<dyn crate::cognition::eval::TeacherServing>>,
     pub(crate) executor: std::sync::Arc<crate::runtime::LateBound<crate::runtime::CommandExecutor>>,
 }
 
@@ -303,14 +303,12 @@ impl GenomeTeach {
                 CommandError::Internal("teacher serving owner is not installed".into())
             })?;
             serving
-                .run_teacher_batch(
-                    crate::cognition::eval::TeacherBatchRequest {
-                        tasks: tasks.clone(),
-                        teacher_model: teacher_model.clone(),
-                        temperature,
-                        max_fix_iters,
-                    },
-                )
+                .run_teacher_batch(crate::cognition::eval::TeacherBatchRequest {
+                    tasks: tasks.clone(),
+                    teacher_model: teacher_model.clone(),
+                    temperature,
+                    max_fix_iters,
+                })
                 .await?
         } else {
             synthesize_remediation(&tasks, &teacher_model, temperature, max_fix_iters).await?
@@ -375,7 +373,12 @@ impl GenomeTeach {
 
 fn select_teach_tasks(p: GenomeTeachParams) -> Result<Vec<EvalTask>, CommandError> {
     let strict = p.training.is_some();
-    lesson_tasks(p.tasks, p.from_experience.as_deref(), p.teach_set.as_deref(), strict)
+    lesson_tasks(
+        p.tasks,
+        p.from_experience.as_deref(),
+        p.teach_set.as_deref(),
+        strict,
+    )
 }
 
 /// Where lessons come from, in order: inline → `from_experience` (the #319 curriculum drain,
@@ -458,9 +461,10 @@ pub fn lesson_tasks(
         teach
     } else {
         let path = teach_set.unwrap_or(DEFAULT_TEACH_SET); // unwrap_or: no teach set named = the committed default set, the selector's documented last source
-        // The ONE gym resolver: a file on disk, the fetched cache, or the embedded copy.
-        let (origin, text) = crate::cognition::gym::resolve_gym(path)
-            .map_err(|e| CommandError::Invalid(format!("teach_set '{path}' could not be read: {e}")))?;
+                                                           // The ONE gym resolver: a file on disk, the fetched cache, or the embedded copy.
+        let (origin, text) = crate::cognition::gym::resolve_gym(path).map_err(|e| {
+            CommandError::Invalid(format!("teach_set '{path}' could not be read: {e}"))
+        })?;
         if strict {
             crate::cognition::gym::parse_tasks(&text, &origin).map_err(CommandError::Invalid)?
         } else {
@@ -486,13 +490,13 @@ crate::register_command!(GenomeTeach);
 mod status;
 #[cfg(test)]
 mod tests;
-pub use status::{GenomeTeachStatus, GenomeTeachStatusParams, GenomeTeachStatusResult};
-use crate::genome::teach::progress::{set_current_teach_run, teach_ledger_path};
 use crate::cognition::eval::synthesize_remediation;
+use crate::genome::teach::progress::{set_current_teach_run, teach_ledger_path};
 use crate::genome::teach::{
     subscribe_teach_progress, GenomeTeachTaskOutcome, RemediationCorpus, TeachProgress,
     DEFAULT_TEMPERATURE,
 };
+pub use status::{GenomeTeachStatus, GenomeTeachStatusParams, GenomeTeachStatusResult};
 
 /// Write the terminal row for a detached run — success carries the full result, failure
 /// carries the loud error keyed on the SAME run_id (a poller sees the failure, never waits

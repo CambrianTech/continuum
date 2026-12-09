@@ -6,8 +6,8 @@
 //! was published on a watch nobody held: a Resume turn could not show her own note.
 use std::sync::Arc;
 
-use crate::persona::held_work::AircWorkReader;
 use crate::cognition::rag_budget::{RagContext, RagDelivery, RagItem, RagSource};
+use crate::persona::held_work::AircWorkReader;
 
 use crate::cognition::faculty_ids::AWARENESS;
 
@@ -41,19 +41,27 @@ impl AwarenessRagSource {
     /// the strip when she has one; the offer stands in its place when she has none). A
     /// key is the identity of what the line describes, so the view re-appends a line only
     /// when its activity's line changes.
-    async fn lines_for_turn(&self, snapshot: &crate::persona::awareness::AwarenessSnapshot, room: Option<uuid::Uuid>) -> Vec<(String, String)> {
+    async fn lines_for_turn(
+        &self,
+        snapshot: &crate::persona::awareness::AwarenessSnapshot,
+        room: Option<uuid::Uuid>,
+    ) -> Vec<(String, String)> {
         // `render_lines_in` emits the continuation (if any) then one line per visible activity.
         let mut keys: Vec<String> = Vec::new();
         if snapshot.continuation.is_some() {
             keys.push("continuation".to_owned());
         }
         keys.extend(snapshot.visible().iter().map(|l| l.activity.to_string()));
-        let mut lines: Vec<(String, String)> =
-            keys.into_iter().zip(snapshot.render_lines_in(self.persona_id, room)).collect();
+        let mut lines: Vec<(String, String)> = keys
+            .into_iter()
+            .zip(snapshot.render_lines_in(self.persona_id, room))
+            .collect();
         if snapshot.continuation.is_none() {
             if let Some(reader) = &self.claims {
                 match reader.active_claims().await {
-                    Ok(claims) if !claims.is_empty() => lines.insert(0, ("offer".to_owned(), offer_line(claims.len()))),
+                    Ok(claims) if !claims.is_empty() => {
+                        lines.insert(0, ("offer".to_owned(), offer_line(claims.len())))
+                    }
                     Ok(_) => {}
                     Err(e) => continuum_base::probe!(
                         class = "mind.strip.claims_unreadable",
@@ -83,10 +91,14 @@ impl RagSource for AwarenessRagSource {
         if ctx.persona_id != self.persona_id {
             return RagDelivery::empty(AWARENESS);
         }
-        let Some(snapshot) = crate::persona::senses::of(self.persona_id).and_then(|senses| senses.awareness(ctx.now_ms)) else {
+        let Some(snapshot) = crate::persona::senses::of(self.persona_id)
+            .and_then(|senses| senses.awareness(ctx.now_ms))
+        else {
             return RagDelivery::empty(AWARENESS);
         };
-        let lines = self.lines_for_turn(&snapshot, ctx.airc_room.map(|r| r.as_uuid())).await;
+        let lines = self
+            .lines_for_turn(&snapshot, ctx.airc_room.map(|r| r.as_uuid()))
+            .await;
         if lines.is_empty() {
             return RagDelivery::empty(AWARENESS);
         }
@@ -99,7 +111,9 @@ impl RagSource for AwarenessRagSource {
         });
         let mut items = Vec::with_capacity(lines.len() + 1);
         items.push(RagItem::whole("heading", HEADING, meta.clone()).with_pointer(HEADING));
-        items.extend(lines.iter().map(|(key, line)| RagItem::whole(key.clone(), line.clone(), meta.clone()).with_pointer(line.clone())));
+        items.extend(lines.iter().map(|(key, line)| {
+            RagItem::whole(key.clone(), line.clone(), meta.clone()).with_pointer(line.clone())
+        }));
         let delivery = RagDelivery::of(AWARENESS, items, false);
         continuum_base::probe!(
             class = "mind.strip.delivered",
@@ -121,7 +135,11 @@ mod tests {
     #[test]
     fn the_offer_names_the_verb_and_never_writes() {
         let one = offer_line(1);
-        assert!(one.starts_with("[working] you hold 1 card with no note") && one.contains("focus/continue writes one"), "{one}");
+        assert!(
+            one.starts_with("[working] you hold 1 card with no note")
+                && one.contains("focus/continue writes one"),
+            "{one}"
+        );
         assert!(offer_line(3).contains("3 cards"));
     }
 }

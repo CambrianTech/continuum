@@ -22,23 +22,61 @@ use super::{SourceFile, SourceRule, Violation};
 
 /// Ring 0, the kernel: the machine. Nothing about models, minds, rooms or commands.
 const KERNEL: &[&str] = &[
-    "time", "identity", "paths", "concurrency", "paging", "logging", "orm",
-    "system_resources", "runtime", "governor", "routing", "sdk_codegen", "resources", "gpu",
+    "time",
+    "identity",
+    "paths",
+    "concurrency",
+    "paging",
+    "logging",
+    "orm",
+    "system_resources",
+    "runtime",
+    "governor",
+    "routing",
+    "sdk_codegen",
+    "resources",
+    "gpu",
 ];
 /// Ring 1, the engine: serving. Knows the kernel.
 const ENGINE: &[&str] = &[
-    "inference", "inference_capability", "model_registry", "capacity", "ai", "live", "media", "sensory",
+    "inference",
+    "inference_capability",
+    "model_registry",
+    "capacity",
+    "ai",
+    "live",
+    "media",
+    "sensory",
     "tool_parsing",
 ];
 /// Ring 2, the mind: the citizen. Knows the engine and the kernel.
 const MIND: &[&str] = &[
-    "cognition", "persona", "genome", "memory", "rag", "perception", "experience", "recipe",
-    "context", "vdd",
+    "cognition",
+    "persona",
+    "genome",
+    "memory",
+    "rag",
+    "perception",
+    "experience",
+    "recipe",
+    "context",
+    "vdd",
 ];
 /// Ring 3, the surface: how the outside reaches in. Knows everything below.
 const SURFACE: &[&str] = &[
-    "commands", "ipc", "airc", "http", "modules", "interface",
-    "contracts", "events", "forge", "provisioning", "comms", "ffi", "bin",
+    "commands",
+    "ipc",
+    "airc",
+    "http",
+    "modules",
+    "interface",
+    "contracts",
+    "events",
+    "forge",
+    "provisioning",
+    "comms",
+    "ffi",
+    "bin",
 ];
 
 /// The ring a top-level module lives in, or `None` for a module the table has not placed
@@ -61,10 +99,17 @@ fn module_of(file: &SourceFile) -> Option<&str> {
 /// lines (rustfmt wraps long groups). A head followed by neither `::` nor a group end is a
 /// local item, not a module, and is skipped by `ring_of` returning `None`.
 pub(crate) fn named_modules(rest: &str) -> Vec<&str> {
-    let ident_end = |s: &str| s.find(|c: char| !(c.is_ascii_lowercase() || c == '_')).unwrap_or(s.len());
+    let ident_end = |s: &str| {
+        s.find(|c: char| !(c.is_ascii_lowercase() || c == '_'))
+            .unwrap_or(s.len())
+    };
     let Some(group) = rest.strip_prefix('{') else {
         let end = ident_end(rest);
-        return if rest[end..].starts_with("::") { vec![&rest[..end]] } else { Vec::new() };
+        return if rest[end..].starts_with("::") {
+            vec![&rest[..end]]
+        } else {
+            Vec::new()
+        };
     };
     let mut heads = Vec::new();
     let mut depth = 1usize;
@@ -119,7 +164,10 @@ impl SourceRule for LayerDiscipline {
                     rule: "layer-discipline",
                     file: file.repo.clone(),
                     line: line_no + 1,
-                    source: format!("ring {own} imports ring {} `crate::{dep}::`", ring_of(dep).unwrap_or(own)), // unwrap_or: `is_some_and` above proved it is Some
+                    source: format!(
+                        "ring {own} imports ring {} `crate::{dep}::`",
+                        ring_of(dep).unwrap_or(own)
+                    ), // unwrap_or: `is_some_and` above proved it is Some
                 });
             }
         }
@@ -143,14 +191,24 @@ mod tests {
         );
         let v = LayerDiscipline.check(&f);
         let named: Vec<&str> = v.iter().map(|x| x.source.as_str()).collect();
-        assert_eq!(v.len(), 2, "cognition and modules once per line, never time: {named:?}");
+        assert_eq!(
+            v.len(),
+            2,
+            "cognition and modules once per line, never time: {named:?}"
+        );
         // Two coupling sites are two violations, and moving one of them to a sibling file
         // (a split by owner) leaves the total unchanged.
-        let two = SourceFile::for_test("runtime/a.rs", "use crate::modules::x;\nfn f() { crate::modules::y(); }\n");
+        let two = SourceFile::for_test(
+            "runtime/a.rs",
+            "use crate::modules::x;\nfn f() { crate::modules::y(); }\n",
+        );
         let one = SourceFile::for_test("runtime/a.rs", "use crate::modules::x;\n");
         let moved = SourceFile::for_test("runtime/a/tests.rs", "fn f() { crate::modules::y(); }\n");
         assert_eq!(LayerDiscipline.check(&two).len(), 2);
-        assert_eq!(LayerDiscipline.check(&one).len() + LayerDiscipline.check(&moved).len(), 2);
+        assert_eq!(
+            LayerDiscipline.check(&one).len() + LayerDiscipline.check(&moved).len(),
+            2
+        );
         assert!(named.iter().any(|s| s.contains("`crate::cognition::`")));
         assert!(named.iter().any(|s| s.contains("`crate::modules::`")));
         // A grouped import names each head, across lines, nested groups included.
@@ -158,10 +216,17 @@ mod tests {
             "inference/x.rs",
             "use crate::{\n    cognition::a,\n    time::now,\n    modules::{b, c},\n};\n",
         );
-        let g: Vec<String> = LayerDiscipline.check(&grouped).into_iter().map(|v| v.source).collect();
+        let g: Vec<String> = LayerDiscipline
+            .check(&grouped)
+            .into_iter()
+            .map(|v| v.source)
+            .collect();
         assert_eq!(g.len(), 2, "cognition and modules, never time: {g:?}");
         // Downward and sideways are the architecture, not a violation.
-        let ok = SourceFile::for_test("commands/x.rs", "use crate::cognition::a; use crate::runtime::b; use crate::ipc::c;\n");
+        let ok = SourceFile::for_test(
+            "commands/x.rs",
+            "use crate::cognition::a; use crate::runtime::b; use crate::ipc::c;\n",
+        );
         assert!(LayerDiscipline.check(&ok).is_empty());
         // A module the table has not placed raises nothing: placing it is an edit to the
         // table, with a reviewer, never a guess by the ratchet.
@@ -176,22 +241,30 @@ mod tests {
     fn upward_imports_never_rise() {
         let violations = scan(&[&LayerDiscipline]);
         let count = violations.len();
-                let mut pairs = std::collections::BTreeMap::<(String, String), usize>::new();
+        let mut pairs = std::collections::BTreeMap::<(String, String), usize>::new();
         for v in &violations {
             let from = v.file.split('/').next().unwrap_or("?").to_string(); // unwrap_or: a rel path always has a first component
             let to = v.source.split('`').nth(1).unwrap_or("?").to_string(); // unwrap_or: the source line is built by `check` with the backticked path
             *pairs.entry((from, to)).or_default() += 1;
         }
-        eprintln!("upward imports: {count} across {} module pairs", pairs.len());
+        eprintln!(
+            "upward imports: {count} across {} module pairs",
+            pairs.len()
+        );
         let mut worst: Vec<_> = pairs.into_iter().collect();
         worst.sort_by(|a, b| b.1.cmp(&a.1));
         for ((from, to), n) in worst.iter().take(8) {
             eprintln!("  {from} -> {to}: {n} lines");
         }
-        crate::ratchet::hold_sites("upward_imports", &violations, crate::ratchet::Touched::HeldOnly(crate::ratchet::HeldOnly::CrossFile), || {
-            "upward imports rose. A lower ring now names a higher ring: move the fact or verb \
+        crate::ratchet::hold_sites(
+            "upward_imports",
+            &violations,
+            crate::ratchet::Touched::HeldOnly(crate::ratchet::HeldOnly::CrossFile),
+            || {
+                "upward imports rose. A lower ring now names a higher ring: move the fact or verb \
              down to its owner, or place the module in its ring."
-                .to_string()
-        });
+                    .to_string()
+            },
+        );
     }
 }

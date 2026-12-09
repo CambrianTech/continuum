@@ -9,18 +9,16 @@ use super::components::*;
 /// Animate mouth + head nod on speaking entities.
 pub(in crate::live::video::bevy_renderer) fn animate_speaking(
     time: Res<Time>,
-    query: Query<
-        (
-            Entity,
-            &MorphTargets,
-            &MorphMeshLink,
-            &Skeleton,
-            Option<&SpeechClip>,
-            Option<&MouthWeight>,
-            Option<&AnimationConfig>,
-            Has<Speaking>,
-        ),
-    >,
+    query: Query<(
+        Entity,
+        &MorphTargets,
+        &MorphMeshLink,
+        &Skeleton,
+        Option<&SpeechClip>,
+        Option<&MouthWeight>,
+        Option<&AnimationConfig>,
+        Has<Speaking>,
+    )>,
     mut morph_weights: Query<&mut MorphWeights>,
     mut transforms: Query<&mut Transform>,
     mut commands: Commands,

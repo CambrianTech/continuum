@@ -221,11 +221,20 @@ mod tests {
             role: DriveRole::System,
             kind: DriveKind::Unknown,
         };
-        assert!(matches!(judge_published(None, 0), CapacityNow::Unmeasured { .. }));
+        assert!(matches!(
+            judge_published(None, 0),
+            CapacityNow::Unmeasured { .. }
+        ));
         assert_eq!(judge_published(Some(&drive(500)), 10), CapacityNow::Admits);
         let full = drive(10);
-        assert!(check_volume(&full, 0).is_err(), "the fixture is a refusing volume");
-        assert!(matches!(judge_published(Some(&full), 0), CapacityNow::Refuses { .. }));
+        assert!(
+            check_volume(&full, 0).is_err(),
+            "the fixture is a refusing volume"
+        );
+        assert!(matches!(
+            judge_published(Some(&full), 0),
+            CapacityNow::Refuses { .. }
+        ));
     }
 
     // Published b475 repeatedly filled the home drive although configured storage
@@ -248,13 +257,15 @@ mod tests {
                 mount: home.path().into(),
                 total_bytes: 1000,
                 available_bytes: 1,
-                role: DriveRole::System, kind: DriveKind::Unknown,
+                role: DriveRole::System,
+                kind: DriveKind::Unknown,
             },
             DriveInfo {
                 mount: storage.path().into(),
                 total_bytes: 1000,
                 available_bytes: 300,
-                role: DriveRole::Cold, kind: DriveKind::Unknown,
+                role: DriveRole::Cold,
+                kind: DriveKind::Unknown,
             },
         ];
         // Regression: three c7deff downloads were completed while the installed

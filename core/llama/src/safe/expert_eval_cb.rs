@@ -174,7 +174,8 @@ impl<'m> Context<'m> {
     /// pays the build on the CPU before the device starts.
     pub fn graphs_reused(&self) -> u64 {
         // SAFETY: `self.ptr` is a live context; the call only reads its counters.
-        u64::try_from(unsafe { sys::llama_perf_context(self.ptr.as_ptr()) }.n_reused).unwrap_or(0) // unwrap_or: libllama's counter starts at 0 and only counts up; a negative reads as none reused
+        u64::try_from(unsafe { sys::llama_perf_context(self.ptr.as_ptr()) }.n_reused).unwrap_or(0)
+        // unwrap_or: libllama's counter starts at 0 and only counts up; a negative reads as none reused
     }
 
     /// Context window size.
@@ -228,7 +229,8 @@ impl<'m> Context<'m> {
     /// <-1 — fatal
     /// A refusal is typed ([`DecodeRefusal`](super::DecodeRefusal)): every code is named.
     pub fn decode(&mut self, batch: &Batch) -> Result<(), super::DecodeRefusal> {
-        let rc = unsafe { crate::decode_boundary::decode(self.ptr.as_ptr(), batch.inner) }.map_err(super::DecodeRefusal::Threw)?;
+        let rc = unsafe { crate::decode_boundary::decode(self.ptr.as_ptr(), batch.inner) }
+            .map_err(super::DecodeRefusal::Threw)?;
         if rc == 0 {
             Ok(())
         } else {
@@ -258,10 +260,12 @@ impl<'m> Context<'m> {
         self.decode(&batch)?;
         let ptr = unsafe { sys::llama_get_embeddings_seq(self.ptr.as_ptr(), 0) };
         if ptr.is_null() {
-            return Err("embed: llama_get_embeddings_seq returned null — context not in \
+            return Err(
+                "embed: llama_get_embeddings_seq returned null — context not in \
                         embedding mode (ContextParams.embeddings=true + a pooling_type), \
                         or nothing was decoded"
-                .to_string());
+                    .to_string(),
+            );
         }
         let raw = unsafe { std::slice::from_raw_parts(ptr, n_embd as usize) };
         // L2-normalize so downstream cosine is a dot product; reject degenerate.
@@ -626,8 +630,16 @@ impl SamplerChainBuilder {
     /// `n_vocab` = the model's vocab size (upstream b10636 added it back to the
     /// signature); `last_n` = number of recent tokens to consider (0 disables,
     /// -1 = n_ctx).
-    pub fn penalties(self, n_vocab: i32, last_n: i32, repeat: f32, freq: f32, presence: f32) -> Self {
-        let s = unsafe { sys::llama_sampler_init_penalties(n_vocab, last_n, repeat, freq, presence) };
+    pub fn penalties(
+        self,
+        n_vocab: i32,
+        last_n: i32,
+        repeat: f32,
+        freq: f32,
+        presence: f32,
+    ) -> Self {
+        let s =
+            unsafe { sys::llama_sampler_init_penalties(n_vocab, last_n, repeat, freq, presence) };
         self.add(s)
     }
 

@@ -25,11 +25,11 @@
 //! the typed params/results below carry snake_case field names with NO `rename_all`,
 //! so the contract matches the established wire exactly.
 
-use continuum_base::time::EpochMs;
 use crate::log_info;
 use crate::runtime::MessageBus;
 use crate::runtime::{CommandResult, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
 use async_trait::async_trait;
+use continuum_base::time::EpochMs;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -576,7 +576,11 @@ impl ServiceModule for VisionModule {
     }
 
     fn commands(&self) -> Vec<Arc<dyn crate::sdk_codegen::DynCommand>> {
-        crate::commands::vision::command_objects(self.cache.clone(), self.executor.clone(), self.code.clone())
+        crate::commands::vision::command_objects(
+            self.cache.clone(),
+            self.executor.clone(),
+            self.code.clone(),
+        )
     }
 
     fn install_executor(&self, executor: Arc<crate::runtime::CommandExecutor>) {

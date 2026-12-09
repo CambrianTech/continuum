@@ -24,13 +24,26 @@ impl ServiceModule for ServingDaemonModule {
         // free functions + adapters read "what's live" as a pointer instead of
         // each probing /v1/models. Set-once (singleton daemon).
         for (seam, installed) in [
-            ("serving state", crate::inference::llama_server::install_serving_state(self.subscribe_serving())),
-            ("grants", crate::capacity::window_grant::install_grants(self.subscribe_grants())),
-            ("grant evaluations", crate::capacity::window_grant::install_evaluations(self.subscribe_evaluations())),
+            (
+                "serving state",
+                crate::inference::llama_server::install_serving_state(self.subscribe_serving()),
+            ),
+            (
+                "grants",
+                crate::capacity::window_grant::install_grants(self.subscribe_grants()),
+            ),
+            (
+                "grant evaluations",
+                crate::capacity::window_grant::install_evaluations(self.subscribe_evaluations()),
+            ),
         ] {
             if !installed {
                 // Set-once seams: a re-initialize keeps the first daemon's watches, said so.
-                continuum_base::probe!(class = "serving.seam.kept", seam = seam, "this seam was already installed; the first serving daemon's watch stays");
+                continuum_base::probe!(
+                    class = "serving.seam.kept",
+                    seam = seam,
+                    "this seam was already installed; the first serving daemon's watch stays"
+                );
             }
         }
         // THE DEVICE-BUDGET AUTHORITY, wired here rather than promised in a doc comment.

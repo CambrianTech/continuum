@@ -266,8 +266,12 @@ async fn gguf_lora_handler(
 fn convert_gguf_lora(req: &GgufLoraRequest, timeout: Duration) -> Result<ExportResult, String> {
     let checkpoint = Path::new(&req.checkpoint);
     let mlx_safetensors = match req.checkpoint_format {
-        continuum_core::forge::protocol::AdapterCheckpointFormat::Mlx => resolve_mlx_adapter(checkpoint)?,
-        continuum_core::forge::protocol::AdapterCheckpointFormat::Peft => checkpoint.join("adapter_model.safetensors"),
+        continuum_core::forge::protocol::AdapterCheckpointFormat::Mlx => {
+            resolve_mlx_adapter(checkpoint)?
+        }
+        continuum_core::forge::protocol::AdapterCheckpointFormat::Peft => {
+            checkpoint.join("adapter_model.safetensors")
+        }
     };
     let config_path = checkpoint.join("adapter_config.json");
     let config_bytes =
@@ -277,11 +281,14 @@ fn convert_gguf_lora(req: &GgufLoraRequest, timeout: Duration) -> Result<ExportR
         Peft(PeftLoraConfig),
     }
     let configuration = match req.checkpoint_format {
-        continuum_core::forge::protocol::AdapterCheckpointFormat::Peft =>
-            CheckpointConfig::Peft(PeftLoraConfig::parse(&config_bytes, &req.base_model_id)?),
+        continuum_core::forge::protocol::AdapterCheckpointFormat::Peft => {
+            CheckpointConfig::Peft(PeftLoraConfig::parse(&config_bytes, &req.base_model_id)?)
+        }
         continuum_core::forge::protocol::AdapterCheckpointFormat::Mlx => {
-            let (rank, alpha) = parse_mlx_lora_params(&serde_json::from_slice(&config_bytes)
-                .map_err(|e| format!("parse {}: {e}", config_path.display()))?)?;
+            let (rank, alpha) = parse_mlx_lora_params(
+                &serde_json::from_slice(&config_bytes)
+                    .map_err(|e| format!("parse {}: {e}", config_path.display()))?,
+            )?;
             CheckpointConfig::Mlx { rank, alpha }
         }
     };
@@ -328,13 +335,20 @@ fn convert_gguf_lora(req: &GgufLoraRequest, timeout: Duration) -> Result<ExportR
     let (peft_dir, conv) = match &configuration {
         CheckpointConfig::Mlx { .. } => {
             let directory = save_dir.join(format!("peft-{job}"));
-            let converted = mlx_adapters_to_peft(&mlx_safetensors, &directory, &req.base_model_id, rank, alpha)?;
+            let converted = mlx_adapters_to_peft(
+                &mlx_safetensors,
+                &directory,
+                &req.base_model_id,
+                rank,
+                alpha,
+            )?;
             (directory, converted)
         }
         CheckpointConfig::Peft(config) => {
-            let converted = continuum_core::forge::lora_convert::inspect_peft_adapter(checkpoint, config)?;
+            let converted =
+                continuum_core::forge::lora_convert::inspect_peft_adapter(checkpoint, config)?;
             (checkpoint.to_path_buf(), converted)
-        },
+        }
     };
 
     let base_dir = resolve_hf_base_dir(&req.base_model_id)?;

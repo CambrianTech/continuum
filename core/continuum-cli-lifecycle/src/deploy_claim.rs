@@ -162,7 +162,11 @@ pub enum DeployGate {
     /// A claim exists but no longer binds (owner gone, or older than the cap). Treated as
     /// Clear by every caller — but named so the caller can SAY it swept a stale claim
     /// rather than pretending the file was never there.
-    Abandoned { pid: i32, age_ms: u64, why: AbandonReason },
+    Abandoned {
+        pid: i32,
+        age_ms: u64,
+        why: AbandonReason,
+    },
     /// A live deploy waiting for publication or admission (see [`WaitMarker`]). Nothing
     /// is building beside the core and nothing is swapped, so it does not block: a launch now
     /// launches the build that is installed and running, and a decode measured now measures
@@ -211,7 +215,12 @@ impl DeployGate {
     pub fn excludes_deploy(&self) -> bool {
         matches!(
             self,
-            DeployGate::InProgress { .. } | DeployGate::Waiting { .. } | DeployGate::Abandoned { why: AbandonReason::Stalled, .. }
+            DeployGate::InProgress { .. }
+                | DeployGate::Waiting { .. }
+                | DeployGate::Abandoned {
+                    why: AbandonReason::Stalled,
+                    ..
+                }
         )
     }
 }
@@ -253,10 +262,20 @@ pub const WAIT_MARKER_FRESH_MS: u64 = 3 * 60 * 1000;
 /// is waiting on CI is [`DeployGate::Waiting`]; every other gate is unchanged.
 pub fn with_wait(gate: DeployGate, marker: Option<&WaitMarker>, now_ms: u64) -> DeployGate {
     match gate {
-        DeployGate::InProgress { pid, age_ms, target_sha }
-            if marker.is_some_and(|m| m.pid == pid && now_ms.saturating_sub(m.stamped_ms) < WAIT_MARKER_FRESH_MS) =>
+        DeployGate::InProgress {
+            pid,
+            age_ms,
+            target_sha,
+        } if marker.is_some_and(|m| {
+            m.pid == pid && now_ms.saturating_sub(m.stamped_ms) < WAIT_MARKER_FRESH_MS
+        }) =>
         {
-            DeployGate::Waiting { pid, age_ms, target_sha, kind: marker.and_then(|m| m.kind) }
+            DeployGate::Waiting {
+                pid,
+                age_ms,
+                target_sha,
+                kind: marker.and_then(|m| m.kind),
+            }
         }
         gate => gate,
     }
@@ -294,7 +313,11 @@ pub fn decide(claim: Option<&DeployClaim>, owner_alive: bool, now_ms: u64) -> De
         hung.then_some(AbandonReason::Stalled)
     };
     if let Some(why) = expired {
-        return DeployGate::Abandoned { pid: claim.pid, age_ms, why };
+        return DeployGate::Abandoned {
+            pid: claim.pid,
+            age_ms,
+            why,
+        };
     }
     DeployGate::InProgress {
         pid: claim.pid,
@@ -340,8 +363,12 @@ pub fn mark_waiting_for(root: &Path, pid: i32, now_ms: u64, kind: WaitKind) -> s
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let body = serde_json::to_string(&WaitMarker { pid, stamped_ms: now_ms, kind: Some(kind) }) // disk format: the wait marker file beside the claim
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let body = serde_json::to_string(&WaitMarker {
+        pid,
+        stamped_ms: now_ms,
+        kind: Some(kind),
+    }) // disk format: the wait marker file beside the claim
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     let tmp = path.with_extension(format!("waiting.tmp.{pid}"));
     std::fs::write(&tmp, body)?;
     std::fs::rename(&tmp, &path)
@@ -416,7 +443,11 @@ pub fn tree_cpu_percent(root: i32, procs: &[(i32, Option<i32>, f32)]) -> f32 {
             break;
         }
     }
-    procs.iter().filter(|(pid, _, _)| in_tree.contains(pid)).map(|(_, _, cpu)| cpu).sum()
+    procs
+        .iter()
+        .filter(|(pid, _, _)| in_tree.contains(pid))
+        .map(|(_, _, cpu)| cpu)
+        .sum()
 }
 
 /// Read the current claim, if any. A malformed file reads as None: an unparseable advisory
@@ -441,7 +472,11 @@ pub fn owner_alive(pid: i32) -> bool {
 pub fn in_flight(root: &Path, now_ms: u64) -> DeployGate {
     let claim = read(root);
     let alive = claim.as_ref().is_some_and(|c| owner_alive(c.pid));
-    with_wait(decide(claim.as_ref(), alive, now_ms), read_waiting(root).as_ref(), now_ms)
+    with_wait(
+        decide(claim.as_ref(), alive, now_ms),
+        read_waiting(root).as_ref(),
+        now_ms,
+    )
 }
 
 /// Drop the claim, but only if it is still `pid`'s. Idempotent: a missing file, or a claim
@@ -487,9 +522,14 @@ mod tests {
         let g = decide(Some(&claim(4242, 1_000)), true, 1_000 + 530_000);
         assert!(g.blocks(), "a 530s-old live deploy must still block: {g:?}");
         match g {
-            DeployGate::InProgress { pid, target_sha, .. } => {
+            DeployGate::InProgress {
+                pid, target_sha, ..
+            } => {
                 assert_eq!(pid, 4242);
-                assert_eq!(target_sha, "deadbeef", "the refusal names the build it protects");
+                assert_eq!(
+                    target_sha, "deadbeef",
+                    "the refusal names the build it protects"
+                );
             }
             other => panic!("expected InProgress, got {other:?}"),
         }
@@ -507,7 +547,11 @@ mod tests {
         assert!(!dead.blocks(), "a dead owner must not block: {dead:?}");
         assert!(matches!(
             dead,
-            DeployGate::Abandoned { why: AbandonReason::OwnerDead, pid: 4242, .. }
+            DeployGate::Abandoned {
+                why: AbandonReason::OwnerDead,
+                pid: 4242,
+                ..
+            }
         ));
 
         // Owner alive but the claim is older than any real build — hung, or a reused pid.
@@ -515,7 +559,10 @@ mod tests {
         assert!(!old.blocks(), "an expired claim must not block: {old:?}");
         assert!(matches!(
             old,
-            DeployGate::Abandoned { why: AbandonReason::Silent, .. }
+            DeployGate::Abandoned {
+                why: AbandonReason::Silent,
+                ..
+            }
         ));
 
         // One millisecond under the cap still blocks — the boundary is not off by one.
@@ -565,20 +612,38 @@ mod tests {
         };
         // 275 min into the build, renewed a minute ago: still in progress.
         let now = 275 * min;
-        assert!(decide(Some(&renewing(0, now - min)), true, now).blocks(), "a slow live build must keep the gate");
+        assert!(
+            decide(Some(&renewing(0, now - min)), true, now).blocks(),
+            "a slow live build must keep the gate"
+        );
         // The same claim silent for CLAIM_STALE_MS: abandoned, and said as Silent.
         let g = decide(Some(&renewing(0, now - CLAIM_STALE_MS)), true, now);
-        assert!(matches!(g, DeployGate::Abandoned { why: AbandonReason::Silent, .. }), "{g:?}");
+        assert!(
+            matches!(
+                g,
+                DeployGate::Abandoned {
+                    why: AbandonReason::Silent,
+                    ..
+                }
+            ),
+            "{g:?}"
+        );
         // Renewing, but past the hard cap: a hung build yields.
         let hung = CLAIM_HARD_CAP_MS + min;
-        assert!(!decide(Some(&renewing(0, hung - min)), true, hung).blocks(), "a hung build must not block forever");
+        assert!(
+            !decide(Some(&renewing(0, hung - min)), true, hung).blocks(),
+            "a hung build must not block forever"
+        );
         // A non-renewing writer (renewed_ms = 0): the old rule, 3 h blocks, 4 h does not.
         assert!(decide(Some(&renewing(0, 0)), true, 180 * min).blocks());
         assert!(!decide(Some(&renewing(0, 0)), true, CLAIM_MAX_AGE_MS).blocks());
         // The dead owner still wins over any renewal stamp.
         assert!(matches!(
             decide(Some(&renewing(0, now)), false, now),
-            DeployGate::Abandoned { why: AbandonReason::OwnerDead, .. }
+            DeployGate::Abandoned {
+                why: AbandonReason::OwnerDead,
+                ..
+            }
         ));
     }
 
@@ -599,39 +664,97 @@ mod tests {
             progress_ms,
         };
         let now = 15 * 60 * min; // 15 h into the build, past the old 12 h cap
-        assert!(decide(Some(&at(0, now - min, now - min)), true, now).blocks(), "compiling at 15 h: still in flight");
+        assert!(
+            decide(Some(&at(0, now - min, now - min)), true, now).blocks(),
+            "compiling at 15 h: still in flight"
+        );
         let hung = decide(Some(&at(0, now - min, now - CLAIM_STALLED_MS)), true, now);
-        assert!(matches!(hung, DeployGate::Abandoned { why: AbandonReason::Stalled, .. }), "renewing but workless for an hour: {hung:?}");
-        assert!(!decide(Some(&at(0, now - CLAIM_STALE_MS, now - min)), true, now).blocks(), "silence still expires");
+        assert!(
+            matches!(
+                hung,
+                DeployGate::Abandoned {
+                    why: AbandonReason::Stalled,
+                    ..
+                }
+            ),
+            "renewing but workless for an hour: {hung:?}"
+        );
+        assert!(
+            !decide(Some(&at(0, now - CLAIM_STALE_MS, now - min)), true, now).blocks(),
+            "silence still expires"
+        );
 
-        let root = std::env::temp_dir().join(format!("deploy-claim-progress-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("deploy-claim-progress-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         write(&root, &at(1_000, 1_000, 1_000)).expect("write");
         assert!(renew(&root, 7240, 5_000, false));
-        assert_eq!(read(&root).map(|c| (c.renewed_ms, c.progress_ms)), Some((5_000, 1_000)), "an idle interval renews without progress");
+        assert_eq!(
+            read(&root).map(|c| (c.renewed_ms, c.progress_ms)),
+            Some((5_000, 1_000)),
+            "an idle interval renews without progress"
+        );
         assert!(renew(&root, 7240, 9_000, true));
-        assert_eq!(read(&root).map(|c| (c.renewed_ms, c.progress_ms)), Some((9_000, 9_000)));
+        assert_eq!(
+            read(&root).map(|c| (c.renewed_ms, c.progress_ms)),
+            Some((9_000, 9_000))
+        );
         let _ = std::fs::remove_dir_all(&root);
 
         // reboot 7240 (idle) -> cargo 25000 (idle) -> rustc 34000 (compiling); 99 is unrelated
-        let procs = [(7240, Some(1), 0.2), (25000, Some(7240), 0.1), (34000, Some(25000), 96.0), (99, Some(1), 80.0)];
-        assert!(tree_cpu_percent(7240, &procs) >= WORKING_CPU_PERCENT, "the rustc under cargo is the owner's work");
-        assert!(tree_cpu_percent(25000, &procs[..2]) < WORKING_CPU_PERCENT, "an idle cargo is not working");
+        let procs = [
+            (7240, Some(1), 0.2),
+            (25000, Some(7240), 0.1),
+            (34000, Some(25000), 96.0),
+            (99, Some(1), 80.0),
+        ];
+        assert!(
+            tree_cpu_percent(7240, &procs) >= WORKING_CPU_PERCENT,
+            "the rustc under cargo is the owner's work"
+        );
+        assert!(
+            tree_cpu_percent(25000, &procs[..2]) < WORKING_CPU_PERCENT,
+            "an idle cargo is not working"
+        );
         // Cormac on #4524: an owner blocked on the cargo lock behind ANOTHER build is waiting on
         // progress, not hung; with no compiler busy anywhere on the host, it is hung.
-        assert!(deploy_working(0.1, 97.0), "lock-blocked behind a compiling build: working");
-        assert!(!deploy_working(0.1, 0.4), "nothing compiling anywhere: hung");
+        assert!(
+            deploy_working(0.1, 97.0),
+            "lock-blocked behind a compiling build: working"
+        );
+        assert!(
+            !deploy_working(0.1, 0.4),
+            "nothing compiling anywhere: hung"
+        );
         assert!(is_compiler("rustc") && is_compiler("cargo.exe") && !is_compiler("rustfmt"));
         // card 634f644d: however expiry guesses, a LIVE owner excludes the next deploy (it
         // never releases the deploy tree), while a launch is not wedged by it; only a dead
         // owner frees both.
-        assert!(hung.excludes_deploy() && !hung.blocks(), "hung and alive: no new deploy, but cores may launch");
+        assert!(
+            hung.excludes_deploy() && !hung.blocks(),
+            "hung and alive: no new deploy, but cores may launch"
+        );
         // Cormac on #4524: a SILENT claim may be a recycled pid, so it must release, or a
         // stranger's process would exclude deploys forever.
-        let silent = decide(Some(&at(0, now - CLAIM_STALE_MS, now - CLAIM_STALE_MS)), true, now);
-        assert!(matches!(silent, DeployGate::Abandoned { why: AbandonReason::Silent, .. }) && !silent.excludes_deploy());
+        let silent = decide(
+            Some(&at(0, now - CLAIM_STALE_MS, now - CLAIM_STALE_MS)),
+            true,
+            now,
+        );
+        assert!(
+            matches!(
+                silent,
+                DeployGate::Abandoned {
+                    why: AbandonReason::Silent,
+                    ..
+                }
+            ) && !silent.excludes_deploy()
+        );
         let dead = decide(Some(&at(0, now - min, now - min)), false, now);
-        assert!(!dead.excludes_deploy() && !dead.blocks(), "a dead owner releases the deploy tree");
+        assert!(
+            !dead.excludes_deploy() && !dead.blocks(),
+            "a dead owner releases the deploy tree"
+        );
     }
 
     // what this catches: the renewer overwriting a claim another deploy took after this
@@ -645,10 +768,19 @@ mod tests {
         write(&root, &mine).expect("write");
         assert!(renew(&root, 4242, 5_000, false), "its own claim renews");
         assert_eq!(read(&root).map(|c| c.renewed_ms), Some(5_000));
-        assert!(!renew(&root, 9999, 6_000, true), "a foreign pid never restamps");
-        assert_eq!(read(&root).map(|c| (c.pid, c.renewed_ms)), Some((4242, 5_000)));
+        assert!(
+            !renew(&root, 9999, 6_000, true),
+            "a foreign pid never restamps"
+        );
+        assert_eq!(
+            read(&root).map(|c| (c.pid, c.renewed_ms)),
+            Some((4242, 5_000))
+        );
         clear(&root, 4242).expect("clear");
-        assert!(!renew(&root, 4242, 7_000, true), "no claim: nothing to renew, and the renewer stops");
+        assert!(
+            !renew(&root, 4242, 7_000, true),
+            "no claim: nothing to renew, and the renewer stops"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -674,13 +806,21 @@ mod tests {
         assert_eq!(read(&dir).as_ref(), Some(&c), "claims round-trip verbatim");
 
         clear(&dir, 9999).expect("a foreign clear is not an error");
-        assert_eq!(read(&dir).as_ref(), Some(&c), "another deploy's release never removes this claim");
+        assert_eq!(
+            read(&dir).as_ref(),
+            Some(&c),
+            "another deploy's release never removes this claim"
+        );
         clear(&dir, 1234).expect("clear");
         assert_eq!(read(&dir), None, "the owner's release removes it");
         clear(&dir, 1234).expect("clear is idempotent — the release path may run twice");
 
         std::fs::write(claim_path(&dir), "{not json").expect("corrupt the claim");
-        assert_eq!(read(&dir), None, "a corrupt claim reads as absent, never as a block");
+        assert_eq!(
+            read(&dir),
+            None,
+            "a corrupt claim reads as absent, never as a block"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -690,16 +830,27 @@ mod tests {
     // sweeping it; no file reads Clear.
     #[test]
     fn the_core_reads_a_live_claim_as_a_deploy_in_flight_and_a_dead_one_as_clear() {
-        let dir = std::env::temp_dir().join(format!("deploy-claim-in-flight-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("deploy-claim-in-flight-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let now = 1_700_000_000_000u64;
-        assert_eq!(in_flight(&dir, now), DeployGate::Clear, "no claim = no deploy");
+        assert_eq!(
+            in_flight(&dir, now),
+            DeployGate::Clear,
+            "no claim = no deploy"
+        );
         // Our own pid is alive by definition.
         write(&dir, &claim(std::process::id() as i32, now - 1_000)).expect("write");
-        assert!(in_flight(&dir, now).blocks(), "a live owner's claim is a deploy in flight");
+        assert!(
+            in_flight(&dir, now).blocks(),
+            "a live owner's claim is a deploy in flight"
+        );
         // A pid no process holds (pid_max is 99998 on macOS, 4194304 on Linux; i32::MAX is neither).
         write(&dir, &claim(i32::MAX, now - 1_000)).expect("write");
-        assert!(!in_flight(&dir, now).blocks(), "a dead owner's claim never blocks");
+        assert!(
+            !in_flight(&dir, now).blocks(),
+            "a dead owner's claim never blocks"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -712,17 +863,40 @@ mod tests {
     fn a_deploy_waiting_on_ci_excludes_another_deploy_but_blocks_nothing() {
         let now = 10_000_000u64;
         let live = decide(Some(&claim(4242, 1_000)), true, now);
-        let mark = |pid, stamped_ms| WaitMarker { pid, stamped_ms, kind: Some(WaitKind::Publication) };
+        let mark = |pid, stamped_ms| WaitMarker {
+            pid,
+            stamped_ms,
+            kind: Some(WaitKind::Publication),
+        };
         let waiting = with_wait(live.clone(), Some(&mark(4242, now - 60_000)), now);
-        assert!(matches!(waiting, DeployGate::Waiting { pid: 4242, .. }), "{waiting:?}");
-        assert!(!waiting.blocks(), "a wait is not a swap: launches and decode samples go on");
-        assert!(waiting.excludes_deploy(), "a second deploy would check out a tree under the wait");
+        assert!(
+            matches!(waiting, DeployGate::Waiting { pid: 4242, .. }),
+            "{waiting:?}"
+        );
+        assert!(
+            !waiting.blocks(),
+            "a wait is not a swap: launches and decode samples go on"
+        );
+        assert!(
+            waiting.excludes_deploy(),
+            "a second deploy would check out a tree under the wait"
+        );
         // Not a wait: no marker, another deploy's marker, or a marker past its freshness.
         assert_eq!(with_wait(live.clone(), None, now), live);
         assert_eq!(with_wait(live.clone(), Some(&mark(7, now)), now), live);
-        assert_eq!(with_wait(live.clone(), Some(&mark(4242, now - WAIT_MARKER_FRESH_MS)), now), live);
+        assert_eq!(
+            with_wait(
+                live.clone(),
+                Some(&mark(4242, now - WAIT_MARKER_FRESH_MS)),
+                now
+            ),
+            live
+        );
         // A marker never makes a claim out of nothing, nor revives an abandoned one.
-        assert_eq!(with_wait(DeployGate::Clear, Some(&mark(4242, now)), now), DeployGate::Clear);
+        assert_eq!(
+            with_wait(DeployGate::Clear, Some(&mark(4242, now)), now),
+            DeployGate::Clear
+        );
         let dead = decide(Some(&claim(4242, 1_000)), false, now);
         assert_eq!(with_wait(dead.clone(), Some(&mark(4242, now)), now), dead);
     }
@@ -730,14 +904,25 @@ mod tests {
     // Admission must remain visible without blocking serving or allowing a second deploy.
     // Legacy markers cannot be reported as publication evidence they never recorded.
     #[test]
-    fn admission_and_legacy_waits_preserve_custody_without_inventing_a_reason() -> Result<(), serde_json::Error> {
+    fn admission_and_legacy_waits_preserve_custody_without_inventing_a_reason(
+    ) -> Result<(), serde_json::Error> {
         let now = 10_000_000;
         let live = decide(Some(&claim(4242, 1_000)), true, now);
-        let admission = WaitMarker { pid: 4242, stamped_ms: now, kind: Some(WaitKind::Admission) };
+        let admission = WaitMarker {
+            pid: 4242,
+            stamped_ms: now,
+            kind: Some(WaitKind::Admission),
+        };
         let encoded = serde_json::to_string(&admission)?;
         let decoded: WaitMarker = serde_json::from_str(&encoded)?;
         let gate = with_wait(live.clone(), Some(&decoded), now);
-        assert!(matches!(gate, DeployGate::Waiting { kind: Some(WaitKind::Admission), .. }));
+        assert!(matches!(
+            gate,
+            DeployGate::Waiting {
+                kind: Some(WaitKind::Admission),
+                ..
+            }
+        ));
         assert!(!gate.blocks() && gate.excludes_deploy());
         let legacy: WaitMarker = serde_json::from_str(r#"{"pid":4242,"stamped_ms":10000000}"#)?;
         let gate = with_wait(live, Some(&legacy), now);
@@ -760,9 +945,15 @@ mod tests {
         let gate = in_flight(&dir, now);
         assert!(!gate.blocks() && gate.excludes_deploy(), "{gate:?}");
         clear_waiting(&dir, pid + 1).expect("a foreign clear is a no-op");
-        assert!(!in_flight(&dir, now).blocks(), "another pid cannot end this deploy's wait");
+        assert!(
+            !in_flight(&dir, now).blocks(),
+            "another pid cannot end this deploy's wait"
+        );
         clear_waiting(&dir, pid).expect("clear");
-        assert!(in_flight(&dir, now).blocks(), "the wait ended: the claim blocks the swap again");
+        assert!(
+            in_flight(&dir, now).blocks(),
+            "the wait ended: the claim blocks the swap again"
+        );
         clear_waiting(&dir, pid).expect("clearing twice is fine");
         let _ = std::fs::remove_dir_all(&dir);
     }

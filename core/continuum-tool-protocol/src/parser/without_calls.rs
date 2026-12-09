@@ -54,7 +54,9 @@ fn fenced_blocks(text: &str) -> Vec<(usize, usize)> {
     let mut from = 0;
     while let Some(open) = text[from..].find("```").map(|i| from + i) {
         let body = open + 3;
-        let close = text[body..].find("```").map_or(text.len(), |i| body + i + 3); // map_or: an unclosed fence runs to the end
+        let close = text[body..]
+            .find("```")
+            .map_or(text.len(), |i| body + i + 3); // map_or: an unclosed fence runs to the end
         spans.push((open, close));
         from = close;
     }

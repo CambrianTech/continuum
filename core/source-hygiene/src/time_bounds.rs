@@ -26,7 +26,6 @@ use super::{lexer::split_code_and_comment, SourceFile, SourceRule, Violation};
 /// The marker a constant spends to say it is deliberately a constant.
 pub const JUSTIFICATION_MARKER: &str = "derived-or-floor:";
 
-
 /// The trees a live cognition / serving turn actually runs through. Violations are raised
 /// only here: `audio_constants.rs` and the video renderer are full of constants that are
 /// PHYSICS (a sample rate, a frame budget), and flagging them would bury the findings
@@ -41,7 +40,6 @@ const LIVE_PATHS: &[&str] = &[
     "capacity/",
     "system_resources/",
 ];
-
 
 pub struct TimeBounds;
 
@@ -66,7 +64,9 @@ impl SourceRule for TimeBounds {
             }
             // A constant times a constant is the shape wherever it appears — it needs no
             // live-path test, because it IS the defect this guard was written for.
-            if let Some((l, r)) = crate::lexer::constant_product(code).filter(|(l, r)| is_duration_name(l) || is_duration_name(r)) {
+            if let Some((l, r)) = crate::lexer::constant_product(code)
+                .filter(|(l, r)| is_duration_name(l) || is_duration_name(r))
+            {
                 out.push(Violation {
                     rule: "underived_duration",
                     file: file.repo.clone(),
@@ -103,9 +103,13 @@ mod tests {
     #[test]
     fn underived_durations_never_increase() {
         let violations = scan(&[&TimeBounds]);
-                let count = violations.len();
-                crate::ratchet::hold_sites("underived_durations", &violations, crate::ratchet::Touched::EndsClean, || {
-            format!(
+        let count = violations.len();
+        crate::ratchet::hold_sites(
+            "underived_durations",
+            &violations,
+            crate::ratchet::Touched::EndsClean,
+            || {
+                format!(
                 "underived, unjustified durations rose to {count}. Derive it from what the substrate \
                  measures (`inference::prefill_rate`, `inference::decode_knee`), or say on the line or \
                  in the block above why a constant is right there:\n    // {JUSTIFICATION_MARKER} <why>\n\
@@ -113,7 +117,8 @@ mod tests {
                 count.min(15),
                 violations.iter().take(15).map(|v| format!("  {}:{}  {}", v.file, v.line, v.source)).collect::<Vec<_>>().join("\n")
             )
-        });
+            },
+        );
     }
 
     /// What this catches: the guard going blind below a test-only helper gated inside an
@@ -123,9 +128,17 @@ mod tests {
         let raw = "impl Faculty {\n    #[cfg(test)]\n    fn helper() {}\n}\n\
                    let cap = TARGET_SECONDS * CONSERVATIVE_TOKENS_PER_S;\n\
                    #[cfg(test)]\nmod tests {}\n";
-        let file = SourceFile::fixture("cognition/llm_deliberation_faculty.rs", &crate::lexer::production_half(raw), raw);
+        let file = SourceFile::fixture(
+            "cognition/llm_deliberation_faculty.rs",
+            &crate::lexer::production_half(raw),
+            raw,
+        );
         let found = TimeBounds.check(&file);
-        assert_eq!(found.len(), 1, "the product below an indented #[cfg(test)] must still be seen");
+        assert_eq!(
+            found.len(),
+            1,
+            "the product below an indented #[cfg(test)] must still be seen"
+        );
         assert_eq!(found[0].line, 5);
     }
 
@@ -134,16 +147,58 @@ mod tests {
     /// and a size is not this rule's class.
     #[test]
     fn a_duration_is_found_a_reason_passes_and_a_size_is_not_its_class() {
-        let count = |rel: &str, raw: &str| TimeBounds.check(&SourceFile::fixture(rel, raw, raw)).len();
-        assert_eq!(count("cognition/x.rs", "let c = A_SECONDS * B_TOKENS_PER_S;"), 1);
-        assert_eq!(count("cognition/x.rs", "const PAGE_WEDGE_TIMEOUT_MS: u64 = 10_000;"), 1);
+        let count =
+            |rel: &str, raw: &str| TimeBounds.check(&SourceFile::fixture(rel, raw, raw)).len();
+        assert_eq!(
+            count("cognition/x.rs", "let c = A_SECONDS * B_TOKENS_PER_S;"),
+            1
+        );
+        assert_eq!(
+            count(
+                "cognition/x.rs",
+                "const PAGE_WEDGE_TIMEOUT_MS: u64 = 10_000;"
+            ),
+            1
+        );
         for visibility in ["pub", "pub(crate)", "pub(super)", "pub(in crate::owner)"] {
-            assert_eq!(count("cognition/x.rs", &format!("{visibility} const PAGE_WEDGE_TIMEOUT_MS: u64 = 10_000;")), 1, "{visibility}");
+            assert_eq!(
+                count(
+                    "cognition/x.rs",
+                    &format!("{visibility} const PAGE_WEDGE_TIMEOUT_MS: u64 = 10_000;")
+                ),
+                1,
+                "{visibility}"
+            );
         }
-        assert_eq!(count("cognition/x.rs", "const PAGE_WEDGE_TIMEOUT_MS: u64 = MEASURED_P99_MS * 4;"), 0, "a derivation");
-        assert_eq!(count("cognition/x.rs", "const PAGE_WEDGE_TIMEOUT_MS: u64 = 10_000; // derived-or-floor: ok"), 1, "a marker with no reason");
+        assert_eq!(
+            count(
+                "cognition/x.rs",
+                "const PAGE_WEDGE_TIMEOUT_MS: u64 = MEASURED_P99_MS * 4;"
+            ),
+            0,
+            "a derivation"
+        );
+        assert_eq!(
+            count(
+                "cognition/x.rs",
+                "const PAGE_WEDGE_TIMEOUT_MS: u64 = 10_000; // derived-or-floor: ok"
+            ),
+            1,
+            "a marker with no reason"
+        );
         assert_eq!(count("cognition/x.rs", "// derived-or-floor: the protocol's own stated deadline, not ours\nconst ACK_DEADLINE_MS: u64 = 500;"), 0);
-        assert_eq!(count("cognition/x.rs", "const FILL_CAP_TOKENS: usize = 15_000;"), 0, "a size is SelfSized's class");
-        assert_eq!(count("audio_constants.rs", "const SILENCE_THRESHOLD_MS: u64 = 704;"), 0, "off a live path");
+        assert_eq!(
+            count("cognition/x.rs", "const FILL_CAP_TOKENS: usize = 15_000;"),
+            0,
+            "a size is SelfSized's class"
+        );
+        assert_eq!(
+            count(
+                "audio_constants.rs",
+                "const SILENCE_THRESHOLD_MS: u64 = 704;"
+            ),
+            0,
+            "off a live path"
+        );
     }
 }

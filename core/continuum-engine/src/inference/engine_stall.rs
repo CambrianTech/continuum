@@ -48,18 +48,25 @@ pub fn engine_of(
     is_engine: impl Fn(u32) -> bool,
 ) -> Result<EngineIncarnation, String> {
     let root = root.trim_end_matches('/').trim_end_matches("/v1");
-    let mut serving = records.iter().filter(|record| record.root_url() == root).peekable();
+    let mut serving = records
+        .iter()
+        .filter(|record| record.root_url() == root)
+        .peekable();
     if serving.peek().is_none() {
         return Err(format!("no lane this node launched serves {root}"));
     }
     let live: Vec<EngineIncarnation> = serving
         .map(LaneRecord::incarnation)
-        .filter(|incarnation| incarnation.started_s != 0 && liveness(incarnation) == Liveness::Alive)
+        .filter(|incarnation| {
+            incarnation.started_s != 0 && liveness(incarnation) == Liveness::Alive
+        })
         .collect();
     match live.as_slice() {
         [one] if is_engine(one.pid) => Ok(*one),
         [one] => Err(format!("pid {} is not an engine", one.pid)),
-        [] => Err(format!("the engine recorded for {root} is no longer running as recorded")),
+        [] => Err(format!(
+            "the engine recorded for {root} is no longer running as recorded"
+        )),
         _ => Err(format!("{} live records claim {root}", live.len())),
     }
 }
@@ -73,7 +80,10 @@ pub async fn capture(root: &str) -> StallEvidence {
         EngineIncarnation::liveness,
         crate::inference::lane_process::is_llama_server,
     );
-    let silent_ms = engine.as_ref().ok().and_then(|engine| crate::inference::child_log::silent_ms(engine.pid));
+    let silent_ms = engine
+        .as_ref()
+        .ok()
+        .and_then(|engine| crate::inference::child_log::silent_ms(engine.pid));
     let log = crate::inference::child_log::llama_server_log;
     let sample = match engine {
         Ok(engine) => match log(engine.port) {
@@ -93,27 +103,47 @@ fn sample_incarnation(engine: EngineIncarnation, log: &Path) -> Result<PathBuf, 
     let out = sample(engine.pid, log)?;
     if engine.liveness() != Liveness::Alive {
         let _ = std::fs::remove_file(&out); // a discarded sample: its absence is the outcome wanted
-        return Err(format!("pid {} was replaced while it was sampled", engine.pid));
+        return Err(format!(
+            "pid {} was replaced while it was sampled",
+            engine.pid
+        ));
     }
     Ok(out)
 }
 
 fn sample(pid: u32, log: &Path) -> Result<PathBuf, String> {
     let dir = log.parent().ok_or("the engine log has no directory")?;
-    let out = dir.join(format!("engine-stall-{pid}-{}.txt", continuum_base::time::EpochMs::now().millis()));
+    let out = dir.join(format!(
+        "engine-stall-{pid}-{}.txt",
+        continuum_base::time::EpochMs::now().millis()
+    ));
     let sampler = continuum_host::stack_sample::sampler(pid, SAMPLE_SECONDS, &out)
         .ok_or("this host has no stack sampler")?;
     let args: Vec<&str> = sampler.args.iter().map(String::as_str).collect();
     let timeout = Duration::from_secs(u64::from(SAMPLE_SECONDS)) + SAMPLER_GRACE;
     let taken = match bounded_command::probe(sampler.program, &args, timeout) {
-        Probed::Exited { success: true, stdout } if !sampler.writes_out => {
+        Probed::Exited {
+            success: true,
+            stdout,
+        } if !sampler.writes_out => {
             std::fs::write(&out, stdout).map_err(|e| format!("writing {}: {e}", out.display()))
         }
         Probed::Exited { success: true, .. } => Ok(()),
-        Probed::Exited { success: false, stdout } => Err(format!("{} failed: {}", sampler.program, stdout.trim())),
-        Probed::Truncated => Err(format!("{}'s output passed the capture limit", sampler.program)),
-        Probed::TimedOut => Err(format!("{} did not finish within {timeout:?}", sampler.program)),
-        Probed::Unstartable { error } => Err(format!("{} could not start: {error}", sampler.program)),
+        Probed::Exited {
+            success: false,
+            stdout,
+        } => Err(format!("{} failed: {}", sampler.program, stdout.trim())),
+        Probed::Truncated => Err(format!(
+            "{}'s output passed the capture limit",
+            sampler.program
+        )),
+        Probed::TimedOut => Err(format!(
+            "{} did not finish within {timeout:?}",
+            sampler.program
+        )),
+        Probed::Unstartable { error } => {
+            Err(format!("{} could not start: {error}", sampler.program))
+        }
     };
     settle(dir, out, taken)
 }
@@ -131,7 +161,9 @@ fn settle(dir: &Path, out: PathBuf, taken: Result<(), String>) -> Result<PathBuf
 
 /// Keep the newest `keep` stall samples in `dir`.
 fn prune(dir: &Path, keep: usize) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut samples: Vec<(std::time::SystemTime, PathBuf)> = entries
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with("engine-stall-"))
@@ -153,14 +185,28 @@ mod tests {
     fn only_the_newest_samples_are_kept() {
         let dir = tempfile::tempdir().expect("tempdir");
         for n in 0..6 {
-            std::fs::write(dir.path().join(format!("engine-stall-1-{n}.txt")), "stack").expect("write");
+            std::fs::write(dir.path().join(format!("engine-stall-1-{n}.txt")), "stack")
+                .expect("write");
             std::thread::sleep(Duration::from_millis(20));
         }
         std::fs::write(dir.path().join("llama-server-58057.log"), "log").expect("write");
         prune(dir.path(), 4);
-        let mut left: Vec<String> = std::fs::read_dir(dir.path()).expect("read").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .expect("read")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
         left.sort();
-        assert_eq!(left, ["engine-stall-1-2.txt", "engine-stall-1-3.txt", "engine-stall-1-4.txt", "engine-stall-1-5.txt", "llama-server-58057.log"]);
+        assert_eq!(
+            left,
+            [
+                "engine-stall-1-2.txt",
+                "engine-stall-1-3.txt",
+                "engine-stall-1-4.txt",
+                "engine-stall-1-5.txt",
+                "llama-server-58057.log"
+            ]
+        );
     }
 
     fn record(pid: u32, port: u16, started_s: u64) -> LaneRecord {
@@ -176,12 +222,18 @@ mod tests {
     fn a_failed_sample_leaves_nothing_and_every_attempt_prunes() {
         let dir = tempfile::tempdir().expect("tempdir");
         for n in 0..5 {
-            std::fs::write(dir.path().join(format!("engine-stall-1-{n}.txt")), "stack").expect("write");
+            std::fs::write(dir.path().join(format!("engine-stall-1-{n}.txt")), "stack")
+                .expect("write");
             std::thread::sleep(Duration::from_millis(20));
         }
         let partial = dir.path().join("engine-stall-1-9.txt");
         std::fs::write(&partial, "half a stack").expect("write");
-        assert!(settle(dir.path(), partial.clone(), Err("sample did not finish".into())).is_err());
+        assert!(settle(
+            dir.path(),
+            partial.clone(),
+            Err("sample did not finish".into())
+        )
+        .is_err());
         assert!(!partial.exists(), "the partial sample is removed");
         let left = std::fs::read_dir(dir.path()).expect("read").count();
         assert_eq!(left, KEEP, "a failed attempt still prunes to the bound");
@@ -199,20 +251,50 @@ mod tests {
         let alive = |_: &EngineIncarnation| Liveness::Alive;
         let engine = |_: u32| true;
         let local = [record(41, 58057, 100)];
-        assert_eq!(engine_of("http://127.0.0.1:58057/", &local, alive, engine).map(|e| e.pid), Ok(41));
-        assert_eq!(engine_of("http://127.0.0.1:58057/v1", &local, alive, engine).map(|e| e.pid), Ok(41));
+        assert_eq!(
+            engine_of("http://127.0.0.1:58057/", &local, alive, engine).map(|e| e.pid),
+            Ok(41)
+        );
+        assert_eq!(
+            engine_of("http://127.0.0.1:58057/v1", &local, alive, engine).map(|e| e.pid),
+            Ok(41)
+        );
         // A remote or secondary endpoint: no lane this node launched serves it.
         assert!(engine_of("http://10.0.0.7:58057", &local, alive, engine).is_err());
         assert!(engine_of("http://127.0.0.1:58058", &local, alive, engine).is_err());
         // Replaced: the record's incarnation is no longer the process.
-        assert!(engine_of("http://127.0.0.1:58057", &local, |_: &EngineIncarnation| Liveness::Dead, engine).is_err());
+        assert!(engine_of(
+            "http://127.0.0.1:58057",
+            &local,
+            |_: &EngineIncarnation| Liveness::Dead,
+            engine
+        )
+        .is_err());
         // A reused pid that is not an engine; a legacy record with no start time.
         assert!(engine_of("http://127.0.0.1:58057", &local, alive, |_: u32| false).is_err());
-        assert!(engine_of("http://127.0.0.1:58057", &[record(41, 58057, 0)], alive, engine).is_err());
+        assert!(engine_of(
+            "http://127.0.0.1:58057",
+            &[record(41, 58057, 0)],
+            alive,
+            engine
+        )
+        .is_err());
         // A stale record beside the live one: the live incarnation answers, never the stale one.
         let both = [record(40, 58057, 90), record(41, 58057, 100)];
-        let only_41 = |i: &EngineIncarnation| if i.pid == 41 { Liveness::Alive } else { Liveness::Dead };
-        assert_eq!(engine_of("http://127.0.0.1:58057", &both, only_41, engine).map(|e| e.pid), Ok(41));
-        assert!(engine_of("http://127.0.0.1:58057", &both, alive, engine).is_err(), "two live claimants");
+        let only_41 = |i: &EngineIncarnation| {
+            if i.pid == 41 {
+                Liveness::Alive
+            } else {
+                Liveness::Dead
+            }
+        };
+        assert_eq!(
+            engine_of("http://127.0.0.1:58057", &both, only_41, engine).map(|e| e.pid),
+            Ok(41)
+        );
+        assert!(
+            engine_of("http://127.0.0.1:58057", &both, alive, engine).is_err(),
+            "two live claimants"
+        );
     }
 }

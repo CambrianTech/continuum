@@ -60,12 +60,18 @@ pub struct Outcome {
 /// whole predicted run (plus its transfer and queue), and priced within what may be spent. Observed
 /// capacity is never enough; neither is a lease that ends mid-run or costs past the budget.
 fn carries(lease: &Lease<Rate>, holder: &Holder, work: &Work, now: Instant) -> bool {
-    let (Some(predicted), Some(transfer), Some(queue)) = (work.predicted.value(), holder.transfer.value(), holder.queue.value()) else {
+    let (Some(predicted), Some(transfer), Some(queue)) = (
+        work.predicted.value(),
+        holder.transfer.value(),
+        holder.queue.value(),
+    ) else {
         return false; // an unmeasured term cannot be shown to fit
     };
     // The lease's guaranteed rate bounds how long the work takes there, whatever was predicted: a
     // zero or non-finite rate carries nothing (Codex on #6278).
-    let Ok(guaranteed) = Duration::try_from_secs_f64(work.units / lease.amount.0) else { return false };
+    let Ok(guaranteed) = Duration::try_from_secs_f64(work.units / lease.amount.0) else {
+        return false;
+    };
     if !(lease.amount.0.is_finite() && lease.amount.0 > 0.0) {
         return false;
     }
@@ -97,7 +103,11 @@ impl UseCase for Placement {
     }
 
     fn constraint(outcome: &Outcome) -> Option<Violation> {
-        (outcome.took > outcome.deadline).then_some(Violation { constraint: "the work's deadline (s)", measured: outcome.took.as_secs_f64(), limit: outcome.deadline.as_secs_f64() })
+        (outcome.took > outcome.deadline).then_some(Violation {
+            constraint: "the work's deadline (s)",
+            measured: outcome.took.as_secs_f64(),
+            limit: outcome.deadline.as_secs_f64(),
+        })
     }
 
     fn retain(slot: &mut Situation, from: &Situation) {
@@ -110,7 +120,21 @@ impl UseCase for Placement {
     }
 
     fn empty() -> Situation {
-        let unmeasured = Capacity::Observed { rate: Measured::Unmeasured, as_of: Instant::now() };
-        Situation { now: Instant::now(), work: Work { units: 0.0, predicted: Measured::Unmeasured, budget: 0.0 }, moves: 0, warm_here: false, here: unmeasured, holders: Vec::new() }
+        let unmeasured = Capacity::Observed {
+            rate: Measured::Unmeasured,
+            as_of: Instant::now(),
+        };
+        Situation {
+            now: Instant::now(),
+            work: Work {
+                units: 0.0,
+                predicted: Measured::Unmeasured,
+                budget: 0.0,
+            },
+            moves: 0,
+            warm_here: false,
+            here: unmeasured,
+            holders: Vec::new(),
+        }
     }
 }

@@ -53,7 +53,6 @@ pub(crate) fn classify_refusal(holder: Option<Uuid>, caller: Option<Uuid>) -> Cl
     }
 }
 
-
 /// Browse the live work board (read-only).
 pub struct WorkList {
     pub registry: PersonaAircRuntimeRegistry,
@@ -268,8 +267,15 @@ impl ActionCommand for WorkList {
         .await;
         let reader = airc_core::PeerId::from_uuid(me);
         let judges_her_own = |card: &airc_work::WorkCard| {
-            crate::cognition::review_verdict::judged_submission(card, &board.cards)
-                .is_some_and(|judged| crate::cognition::review_verdict::same_mind(&self.registry, judged.publisher, reader))
+            crate::cognition::review_verdict::judged_submission(card, &board.cards).is_some_and(
+                |judged| {
+                    crate::cognition::review_verdict::same_mind(
+                        &self.registry,
+                        judged.publisher,
+                        reader,
+                    )
+                },
+            )
         };
         // Render EVERY card once (holder resolution is the shared projection), then
         // filter on the rendered facts. Filtering before rendering would put the
@@ -287,7 +293,10 @@ impl ActionCommand for WorkList {
                         // The person, not the hex: a published name when known, "an
                         // unnamed peer" otherwise (its handle in owner_id), `YOU` when hers.
                         owner: holder.owner.map(|_| holder.display.clone()),
-                        owner_id: holder.owner.filter(|_| !holder.is_self).map(|o| o.as_uuid()),
+                        owner_id: holder
+                            .owner
+                            .filter(|_| !holder.is_self)
+                            .map(|o| o.as_uuid()),
                         // Never offered to the mind whose work it judges (card 0174211f).
                         claimable: holder.claimable() && !judges_her_own(c),
                         lease: holder.lease_word().map(str::to_string),
@@ -303,10 +312,15 @@ impl ActionCommand for WorkList {
 
         let total_on_board = rendered.len();
         let awaiting_reviewer = crate::cognition::review_queue::awaiting_reviewer(&board).count();
-        let unsubmitted_pull_requests = crate::cognition::review_queue::unsubmitted_pull_requests(&board).count();
+        let unsubmitted_pull_requests =
+            crate::cognition::review_queue::unsubmitted_pull_requests(&board).count();
         let claimable_now = rendered.iter().filter(|(r, ..)| r.claimable).count();
 
-        let selector = Selector { state: filter, claimable: p.claimable, group: p.group };
+        let selector = Selector {
+            state: filter,
+            claimable: p.claimable,
+            group: p.group,
+        };
         let (cards, folded) = listed(selector.select(rendered), selector.filters());
 
         // A zero that explains itself. `{"cards":[]}` on a full board is the receipt
@@ -361,7 +375,10 @@ impl Selector {
     }
 
     /// The rendered cards it selects, each with its group and recency.
-    pub fn select(self, rendered: impl IntoIterator<Item = (WorkListCard, CardState, Option<BoardGroup>, u64)>) -> Vec<(WorkListCard, Option<BoardGroup>, u64)> {
+    pub fn select(
+        self,
+        rendered: impl IntoIterator<Item = (WorkListCard, CardState, Option<BoardGroup>, u64)>,
+    ) -> Vec<(WorkListCard, Option<BoardGroup>, u64)> {
         rendered
             .into_iter()
             .filter(|(_, state, ..)| self.state.is_none_or(|want| *state == want))
@@ -376,11 +393,19 @@ impl Selector {
 /// a node opened, so every match whole (claimable first, then priority, then newest: the board's
 /// own order is arrival, the one order a citizen looking for work never wants); no filter is the
 /// board as her view shows it, collapsed by the one contract (`continuum_context::nav::collapse`).
-pub(crate) fn listed(matched: impl IntoIterator<Item = (WorkListCard, Option<BoardGroup>, u64)>, filtered: bool) -> (Vec<WorkListCard>, Vec<WorkListFold>) {
+pub(crate) fn listed(
+    matched: impl IntoIterator<Item = (WorkListCard, Option<BoardGroup>, u64)>,
+    filtered: bool,
+) -> (Vec<WorkListCard>, Vec<WorkListFold>) {
     use continuum_context::nav::{collapse, Entry, Origin};
     if filtered {
         let mut cards: Vec<WorkListCard> = matched.into_iter().map(|(card, ..)| card).collect();
-        cards.sort_by(|a, b| b.claimable.cmp(&a.claimable).then_with(|| a.priority.cmp(&b.priority)).then_with(|| a.age_hours.cmp(&b.age_hours)));
+        cards.sort_by(|a, b| {
+            b.claimable
+                .cmp(&a.claimable)
+                .then_with(|| a.priority.cmp(&b.priority))
+                .then_with(|| a.age_hours.cmp(&b.age_hours))
+        });
         return (cards, Vec::new());
     }
     let entries = matched.into_iter().map(|(card, group, recency)| {
@@ -397,10 +422,18 @@ pub(crate) fn listed(matched: impl IntoIterator<Item = (WorkListCard, Option<Boa
     for unit in collapse(entries.collect()) {
         match unit.origin {
             Origin::Entry(card) => cards.push(card),
-            Origin::Node { group, count, expand } => {
+            Origin::Node {
+                group,
+                count,
+                expand,
+            } => {
                 // Every node is one of `BoardGroup`'s: they are the only groups its entries carry.
                 if let Some(group) = BoardGroup::of_label(group) {
-                    folded.push(WorkListFold { group, count, open: expand.to_string() });
+                    folded.push(WorkListFold {
+                        group,
+                        count,
+                        open: expand.to_string(),
+                    });
                 }
             }
         }

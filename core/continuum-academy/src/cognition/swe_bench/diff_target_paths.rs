@@ -14,7 +14,9 @@ pub(super) fn diff_target_paths(diff: &str) -> Vec<String> {
         };
         // Trailing tab-separated timestamp is legal in unified diffs; git omits it, others don't.
         let rest = rest.split('\t').next().unwrap_or(rest).trim();
-        let rest = rest.strip_prefix('"').map_or(rest, |r| r.trim_end_matches('"'));
+        let rest = rest
+            .strip_prefix('"')
+            .map_or(rest, |r| r.trim_end_matches('"'));
         if rest == "/dev/null" {
             continue;
         }
@@ -387,7 +389,13 @@ pub(super) fn era_sdist_build_deps_for(repo: &str, year: u32) -> &'static [&'sta
         // 2026-09-12: 26323's only FAIL_TO_PASS test skipped on a pandas-less env and the
         // verdict voided a correct fix. Pins have py3.11 arm64 wheels; cython<3 for the
         // era's .pyx.
-        return &["numpy==1.24.4", "cython==0.29.36", "scipy==1.10.1", "pandas==2.0.3", "matplotlib==3.7.3"];
+        return &[
+            "numpy==1.24.4",
+            "cython==0.29.36",
+            "scipy==1.10.1",
+            "pandas==2.0.3",
+            "matplotlib==3.7.3",
+        ];
     }
     if repo == "scikit-learn/scikit-learn" && year >= 2020 {
         // Modern eras resolve their own numpy/cython fine — no reality pins; pandas rides
@@ -503,7 +511,10 @@ pub(super) fn clear_setuptools_build_debris(repo_dir: &Path) {
 /// repo — fresh build AND cached-env re-point (the re-point rebuilds the same
 /// extensions; matplotlib's vendored-freetype `make` died there twice because
 /// the fix rode only the fresh path). Returns owned pairs; empty for most repos.
-pub(super) fn repo_build_env(instance: &SweInstance, env_dir: &Path) -> Result<Vec<(String, String)>, String> {
+pub(super) fn repo_build_env(
+    instance: &SweInstance,
+    env_dir: &Path,
+) -> Result<Vec<(String, String)>, String> {
     if instance.repo == "scikit-learn/scikit-learn" {
         // OpenMP on Apple silicon (glass-boxed 2026-08-27, full ladder): Apple
         // clang rejects bare -fopenmp; numpy.distutils ignores env
@@ -663,7 +674,9 @@ pub async fn ensure_env(instance: &SweInstance, repo_dir: &Path) -> Result<PathB
                 let stderr = String::from_utf8_lossy(&out.stderr);
                 let tail: String = {
                     let t = stderr.trim();
-                    t.chars().skip(t.chars().count().saturating_sub(1500)).collect()
+                    t.chars()
+                        .skip(t.chars().count().saturating_sub(1500))
+                        .collect()
                 };
                 return Err(format!(
                     "{ENV_CACHE_REPOINT_FAILED}: could not re-point {}'s cached env at {}: {}",
@@ -675,8 +688,14 @@ pub async fn ensure_env(instance: &SweInstance, repo_dir: &Path) -> Result<PathB
             // An env cached BEFORE the test extra existed is silently ungradeable (its
             // conftest cannot import). Heal it here, once, guarded by the marker — the
             // operator should never have to know which envs predate a fix.
-            ensure_test_extra(&uv, &py_s, &env_dir, repo_dir, era_cutoff(instance).as_deref())
-                .await;
+            ensure_test_extra(
+                &uv,
+                &py_s,
+                &env_dir,
+                repo_dir,
+                era_cutoff(instance).as_deref(),
+            )
+            .await;
         }
         return Ok(py);
     }

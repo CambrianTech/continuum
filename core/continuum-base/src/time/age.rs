@@ -99,16 +99,28 @@ mod tests {
     fn an_age_renders_the_same_bytes_for_its_whole_bucket_and_never_per_minute() {
         assert_eq!(Age(30_000).span(), "under 2m");
         assert_eq!(Age(2 * MIN).span(), "2m+");
-        assert_eq!(Age(2 * MIN + 59_999).span(), "2m+", "a minute later, the same bytes");
+        assert_eq!(
+            Age(2 * MIN + 59_999).span(),
+            "2m+",
+            "a minute later, the same bytes"
+        );
         assert_eq!(Age(4 * MIN + 59_999).span(), "2m+");
         assert_eq!(Age(5 * MIN).span(), "5m+");
-        assert_eq!(Age(41 * MIN).span(), "40m+", "the board line that forfeited the cache");
+        assert_eq!(
+            Age(41 * MIN).span(),
+            "40m+",
+            "the board line that forfeited the cache"
+        );
         assert_eq!(Age(59 * MIN + 59_999).span(), "40m+");
         assert_eq!(Age(HOUR).span(), "1h+");
         assert_eq!(Age(3 * HOUR).span(), "2h+");
         assert_eq!(Age(23 * HOUR).span(), "16h+");
         assert_eq!(Age(3 * DAY).span(), "2d+");
-        assert_eq!(Age(10 * WEEK).span(), "8w+", "the last bucket is open-ended");
+        assert_eq!(
+            Age(10 * WEEK).span(),
+            "8w+",
+            "the last bucket is open-ended"
+        );
         assert_eq!(Age(30_000).ago(), "moments ago");
         assert_eq!(Age(5 * MIN).ago(), "5m+ ago");
         // Monotone: a later age never renders an earlier bucket.

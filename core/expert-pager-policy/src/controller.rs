@@ -239,7 +239,11 @@ mod tests {
             .expect("tiered write");
         let doc: PlanFileDocument =
             serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
-        assert_eq!(doc.default_tier, Some(2), "cold tail must carry default_tier");
+        assert_eq!(
+            doc.default_tier,
+            Some(2),
+            "cold tail must carry default_tier"
+        );
         assert_eq!(doc.pin_list.len(), 2);
         for p in &doc.pin_list {
             assert_eq!(p.tier, Some(0), "every hot pin must carry pin_tier: {p:?}");

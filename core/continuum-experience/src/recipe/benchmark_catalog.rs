@@ -465,7 +465,10 @@ pub fn known_benchmarks() -> &'static [BenchmarkSpec] {
 /// comes).
 pub fn submission_oracle_dataset(card_title: &str) -> Option<(String, &'static str)> {
     let (bench, _) = crate::recipe::bench_title::parse_card_title(card_title)?;
-    let dataset = known_benchmarks().iter().find(|b| b.name == bench).and_then(|s| s.swe_dataset())?;
+    let dataset = known_benchmarks()
+        .iter()
+        .find(|b| b.name == bench)
+        .and_then(|s| s.swe_dataset())?;
     Some((bench, dataset))
 }
 
@@ -483,9 +486,20 @@ mod tests {
     // graded at submit; a known bench that is not SWE, an unknown bench, and an ordinary card are not.
     #[test]
     fn only_a_known_swe_bench_card_is_graded_at_submit() {
-        assert!(graded_at_submit("[bench swe-bench-verified] django__django-15695: RenameIndex crashes"));
-        assert!(!graded_at_submit("[bench humaneval-rs] task_7: sum the list"), "a known bench that is not SWE");
-        assert!(!graded_at_submit("[bench no-such-bench] task_1: anything"), "an unknown bench");
-        assert!(!graded_at_submit("fix the deploy script"), "an ordinary card");
+        assert!(graded_at_submit(
+            "[bench swe-bench-verified] django__django-15695: RenameIndex crashes"
+        ));
+        assert!(
+            !graded_at_submit("[bench humaneval-rs] task_7: sum the list"),
+            "a known bench that is not SWE"
+        );
+        assert!(
+            !graded_at_submit("[bench no-such-bench] task_1: anything"),
+            "an unknown bench"
+        );
+        assert!(
+            !graded_at_submit("fix the deploy script"),
+            "an ordinary card"
+        );
     }
 }

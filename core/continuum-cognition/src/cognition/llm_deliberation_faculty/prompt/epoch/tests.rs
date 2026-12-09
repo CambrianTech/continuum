@@ -13,16 +13,25 @@ use crate::cognition::context_streams::Role;
 fn a_view_start_keeps_its_token_grant_with_uneven_message_sizes() {
     use continuum_context::flex::{AllocationState, FlexAllocation, SourceAllocation};
     let conversation = Conversation {
-        turns: (0..40).map(|n| Turn {
-            key: format!("density-{n}"),
-            role: Role::User,
-            line: if n < 20 { "long old message ".repeat(100) } else { "ok".to_owned() },
-            pointer: None,
-        }).collect(),
+        turns: (0..40)
+            .map(|n| Turn {
+                key: format!("density-{n}"),
+                role: Role::User,
+                line: if n < 20 {
+                    "long old message ".repeat(100)
+                } else {
+                    "ok".to_owned()
+                },
+                pointer: None,
+            })
+            .collect(),
         ..Default::default()
     };
     let items = conversation.items();
-    let full: usize = items.iter().map(|item| LlmDeliberationFaculty::message_cost(&item.full().to_chat())).sum();
+    let full: usize = items
+        .iter()
+        .map(|item| LlmDeliberationFaculty::message_cost(&item.full().to_chat()))
+        .sum();
     for granted in [32, 64, 128, 256, 512] {
         let plan = FlexAllocation {
             allocations: vec![SourceAllocation {
@@ -38,12 +47,21 @@ fn a_view_start_keeps_its_token_grant_with_uneven_message_sizes() {
             escalation_needed: false,
         };
         let sources: Vec<&dyn Source<ContextMessage>> = vec![&conversation];
-        let (view, _) = View::start(&AllocationEstimate::uncalibrated(), Vec::new(), &sources, |claims| {
-            start_grants(claims, &plan, granted as usize, None).expect("funded optional source")
-        }).expect("matching source grants");
+        let (view, _) = View::start(
+            &AllocationEstimate::uncalibrated(),
+            Vec::new(),
+            &sources,
+            |claims| {
+                start_grants(claims, &plan, granted as usize, None).expect("funded optional source")
+            },
+        )
+        .expect("matching source grants");
         let rendered: Vec<_> = view.render().map(ContextMessage::to_chat).collect();
         let actual = PromptCalibration::default().estimate_all(&rendered);
-        assert!(actual <= granted as usize, "start rendered {actual} tokens against grant {granted}");
+        assert!(
+            actual <= granted as usize,
+            "start rendered {actual} tokens against grant {granted}"
+        );
     }
 }
 
@@ -52,7 +70,12 @@ fn block(faculty: &str, text: &str) -> Grounding {
 }
 
 fn turn(n: usize) -> Turn {
-    Turn { key: format!("turn-{n}"), role: Role::User, line: format!("[occurred {n}] Operator: turn {n}"), pointer: None }
+    Turn {
+        key: format!("turn-{n}"),
+        role: Role::User,
+        line: format!("[occurred {n}] Operator: turn {n}"),
+        pointer: None,
+    }
 }
 
 /// One act's sources: a room window of six turns starting at `first_turn`, a settled map, the
@@ -60,7 +83,10 @@ fn turn(n: usize) -> Turn {
 /// that says something new every act.
 fn streams(first_turn: usize, recall: &str) -> Streams {
     Streams {
-        conversation: Conversation { turns: (first_turn..first_turn + 6).map(turn).collect(), ..Default::default() },
+        conversation: Conversation {
+            turns: (first_turn..first_turn + 6).map(turn).collect(),
+            ..Default::default()
+        },
         blocks: vec![
             block("workspace-map", "MAP: src/ tests/ docs/"),
             block("room-kanban", "BOARD: you hold 1 card; 3 claimable"),
@@ -80,8 +106,14 @@ fn ordered<'a>(
     if !conversation_first {
         return LlmDeliberationFaculty::view_sources(streams, Some(memory));
     }
-    let mut sources: Vec<&dyn Source<ContextMessage>> = vec![&streams.conversation, &memory.actions];
-    sources.extend(streams.blocks.iter().map(|block| block as &dyn Source<ContextMessage>));
+    let mut sources: Vec<&dyn Source<ContextMessage>> =
+        vec![&streams.conversation, &memory.actions];
+    sources.extend(
+        streams
+            .blocks
+            .iter()
+            .map(|block| block as &dyn Source<ContextMessage>),
+    );
     sources.push(&memory.thoughts);
     sources
 }
@@ -104,8 +136,13 @@ fn two_acts_and_a_turnover(conversation_first: bool) -> (usize, usize, usize) {
     let memory_streams = MemoryStreams::of(&memory, uuid::Uuid::nil());
     let first = streams(0, "RECALL: the repro lives in tests/");
     let whole = |claims: &[Claim]| claims.iter().map(|claim| claim.full).collect();
-    let (mut view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &ordered(&first, &memory_streams, conversation_first), whole)
-        .expect("test: one grant per source");
+    let (mut view, _) = View::start(
+        &continuum_context::cost::Chars,
+        Vec::new(),
+        &ordered(&first, &memory_streams, conversation_first),
+        whole,
+    )
+    .expect("test: one grant per source");
     let before = texts(&view);
 
     // Her next act: another result, the room slid by one turn, recall says something new.
@@ -120,11 +157,27 @@ fn two_acts_and_a_turnover(conversation_first: bool) -> (usize, usize, usize) {
         let grounding = crate::cognition::context_streams::priority::GROUNDING;
         claims
             .iter()
-            .map(|claim| if claim.priority >= grounding { claim.full } else { claim.full / 2 })
+            .map(|claim| {
+                if claim.priority >= grounding {
+                    claim.full
+                } else {
+                    claim.full / 2
+                }
+            })
             .collect()
     };
-    view.turn_over(&continuum_context::cost::Chars, Vec::new(), &sources, half_of_growing).expect("test: one grant per source");
-    (shared(&before, &advanced), before.len(), shared(&advanced, &texts(&view)))
+    view.turn_over(
+        &continuum_context::cost::Chars,
+        Vec::new(),
+        &sources,
+        half_of_growing,
+    )
+    .expect("test: one grant per source");
+    (
+        shared(&before, &advanced),
+        before.len(),
+        shared(&advanced, &texts(&view)),
+    )
 }
 
 // what this catches: a growing section rendered at the head of her view. Within an epoch the
@@ -140,8 +193,10 @@ fn consecutive_acts_share_the_whole_view_and_a_turnover_keeps_the_settled_front(
     let memory = WorkingMemory::new(8);
     let memory_streams = MemoryStreams::of(&memory, uuid::Uuid::nil());
     let now = streams(0, "RECALL: one");
-    let names: Vec<&str> =
-        LlmDeliberationFaculty::view_sources(&now, Some(&memory_streams)).iter().map(|s| s.name()).collect();
+    let names: Vec<&str> = LlmDeliberationFaculty::view_sources(&now, Some(&memory_streams))
+        .iter()
+        .map(|s| s.name())
+        .collect();
     assert_eq!(
         names,
         ["workspace-map", "room-kanban", "recall", "held-work", "actions", "conversation", "thoughts", "tasks", "open-views", "notices", "facts"],
@@ -149,14 +204,26 @@ fn consecutive_acts_share_the_whole_view_and_a_turnover_keeps_the_settled_front(
     );
 
     let (kept, length, survived) = two_acts_and_a_turnover(true);
-    assert_eq!(kept, length, "precondition: within an epoch every order appends");
-    assert_eq!(survived, 0, "precondition: her conversation first, a turnover keeps none of her view");
+    assert_eq!(
+        kept, length,
+        "precondition: within an epoch every order appends"
+    );
+    assert_eq!(
+        survived, 0,
+        "precondition: her conversation first, a turnover keeps none of her view"
+    );
 
     let (kept, length, survived) = two_acts_and_a_turnover(false);
-    assert_eq!(kept, length, "the next act's prompt holds the whole previous view, then its tail");
+    assert_eq!(
+        kept, length,
+        "the next act's prompt holds the whole previous view, then its tail"
+    );
     // The map and the `[actions]` banner at least: the first change is inside her actions (an
     // act the turnover collapsed, or the act the epoch had appended at its end).
-    assert!(survived >= 2, "a turnover, ordered by measured motion, keeps what never changed at its front: {survived}");
+    assert!(
+        survived >= 2,
+        "a turnover, ordered by measured motion, keeps what never changed at its front: {survived}"
+    );
 }
 
 // what this catches: a view that fits turning over, cold, to raise a collapsed item a level
@@ -165,13 +232,39 @@ fn consecutive_acts_share_the_whole_view_and_a_turnover_keeps_the_settled_front(
 // only then is a whole start priced; an overflow always turns over.
 #[test]
 fn a_fitting_view_restores_only_when_the_next_act_would_turn_it_over() {
-    let never = || -> Result<bool, ()> { panic!("a start is priced only when the next act would overflow") };
-    assert_eq!(turnover_due(21_000, 32_000, Some(5_000), never), Ok(Turnover::Keep), "room for the next act: keep appending");
-    assert_eq!(turnover_due(21_000, 32_000, None, never), Ok(Turnover::Keep), "nothing measured yet: keep appending");
-    assert_eq!(turnover_due(30_000, 32_000, Some(5_000), || Ok::<_, ()>(true)), Ok(Turnover::Restore), "the next act overflows: restore now");
-    assert_eq!(turnover_due(30_000, 32_000, Some(5_000), || Ok::<_, ()>(false)), Ok(Turnover::Keep), "nothing to restore: keep");
-    assert_eq!(turnover_due(33_000, 32_000, Some(5_000), never), Ok(Turnover::Overflow), "over its grant: turn over");
-    assert_eq!(turnover_due(30_000, 32_000, Some(5_000), || Err("mismatch")), Err("mismatch"), "a broken allocation refuses");
+    let never = || -> Result<bool, ()> {
+        panic!("a start is priced only when the next act would overflow")
+    };
+    assert_eq!(
+        turnover_due(21_000, 32_000, Some(5_000), never),
+        Ok(Turnover::Keep),
+        "room for the next act: keep appending"
+    );
+    assert_eq!(
+        turnover_due(21_000, 32_000, None, never),
+        Ok(Turnover::Keep),
+        "nothing measured yet: keep appending"
+    );
+    assert_eq!(
+        turnover_due(30_000, 32_000, Some(5_000), || Ok::<_, ()>(true)),
+        Ok(Turnover::Restore),
+        "the next act overflows: restore now"
+    );
+    assert_eq!(
+        turnover_due(30_000, 32_000, Some(5_000), || Ok::<_, ()>(false)),
+        Ok(Turnover::Keep),
+        "nothing to restore: keep"
+    );
+    assert_eq!(
+        turnover_due(33_000, 32_000, Some(5_000), never),
+        Ok(Turnover::Overflow),
+        "over its grant: turn over"
+    );
+    assert_eq!(
+        turnover_due(30_000, 32_000, Some(5_000), || Err("mismatch")),
+        Err("mismatch"),
+        "a broken allocation refuses"
+    );
 }
 
 // what this catches: a turn sized before her window is known (granted nothing) turning her view
@@ -182,13 +275,20 @@ fn a_view_granted_nothing_is_kept_never_started_empty() {
     let due = turnover_due::<()>(33_165, 0, Some(10_000), || Ok(true)).expect("pure");
     assert_eq!(due, Turnover::Keep, "no grant is not an overflow");
     let due = turnover_due::<()>(33_165, 29_000, Some(10_000), || Ok(true)).expect("pure");
-    assert_eq!(due, Turnover::Overflow, "a real grant it outgrew still turns over");
+    assert_eq!(
+        due,
+        Turnover::Overflow,
+        "a real grant it outgrew still turns over"
+    );
 }
 
 /// One growing source, priced in the allocation's tokens (her view's allocation estimate), whose one older item
 /// is measured as never asked for again, so the depth collapses it and starts the source at its
 /// base: her 1-token floor with her 6-token newest item whole.
-fn depth_one_token_under_her_newest() -> (Vec<continuum_context::view::Claim>, continuum_context::flex::FlexAllocation) {
+fn depth_one_token_under_her_newest() -> (
+    Vec<continuum_context::view::Claim>,
+    continuum_context::flex::FlexAllocation,
+) {
     use continuum_context::depth::Collapsible;
     use continuum_context::rereads::{Hazard, Tally};
     let claim = continuum_context::view::Claim {
@@ -200,7 +300,18 @@ fn depth_one_token_under_her_newest() -> (Vec<continuum_context::view::Claim>, c
         logged: 0,
         held: 0,
         instrumented: true,
-        collapsible: vec![Collapsible { whole: 4, saves: 4, age: 1, hazard: Hazard::Measured { tally: Tally { exposure: 1_000.0, events: 0.0 }, prior: 1.0 } }],
+        collapsible: vec![Collapsible {
+            whole: 4,
+            saves: 4,
+            age: 1,
+            hazard: Hazard::Measured {
+                tally: Tally {
+                    exposure: 1_000.0,
+                    events: 0.0,
+                },
+                prior: 1.0,
+            },
+        }],
     };
     let grant = continuum_context::flex::SourceAllocation {
         source_id: format!("{VIEW_CLAIM}results"),
@@ -211,7 +322,11 @@ fn depth_one_token_under_her_newest() -> (Vec<continuum_context::view::Claim>, c
         required: false,
         state: continuum_context::flex::AllocationState::Satisfied,
     };
-    let plan = continuum_context::flex::FlexAllocation { allocations: vec![grant], unallocated: 0, escalation_needed: false };
+    let plan = continuum_context::flex::FlexAllocation {
+        allocations: vec![grant],
+        unallocated: 0,
+        escalation_needed: false,
+    };
     (vec![claim], plan)
 }
 
@@ -224,12 +339,32 @@ fn depth_one_token_under_her_newest() -> (Vec<continuum_context::view::Claim>, c
 #[test]
 fn a_measured_depth_never_starts_her_under_her_newest_item() {
     let (claims, plan) = depth_one_token_under_her_newest();
-    let grants = start_grants(&claims, &plan, 100, Some(1)).expect("an optional source is never refused");
-    assert!(grants[0] >= claims[0].newest, "her newest item whole: granted {} of {} tokens", grants[0], claims[0].newest);
+    let grants =
+        start_grants(&claims, &plan, 100, Some(1)).expect("an optional source is never refused");
+    assert!(
+        grants[0] >= claims[0].newest,
+        "her newest item whole: granted {} of {} tokens",
+        grants[0],
+        claims[0].newest
+    );
     // The lowered grant itself, at the fixture's tokens: the depth chose 5, her newest needs 6.
-    let source = continuum_context::allocation::StartSource { priority: 0, fixed: false, required: false, floor: 1, grant: 10, newest: 6 };
+    let source = continuum_context::allocation::StartSource {
+        priority: 0,
+        fixed: false,
+        required: false,
+        floor: 1,
+        grant: 10,
+        newest: 6,
+    };
     assert_eq!(depth_grant(5, &source), 6, "never below her newest item");
-    assert_eq!(depth_grant(0, &continuum_context::allocation::StartSource { floor: 7, ..source }), 7, "never below its floor");
+    assert_eq!(
+        depth_grant(
+            0,
+            &continuum_context::allocation::StartSource { floor: 7, ..source }
+        ),
+        7,
+        "never below its floor"
+    );
     assert_eq!(depth_grant(40, &source), 10, "never above the plan's grant");
 }
 
@@ -237,23 +372,48 @@ fn a_measured_depth_never_starts_her_under_her_newest_item() {
 /// lines), started under [`start_grants`] with `grant` tokens and a floor of 0 (a turn leaves her
 /// view when collapsed), its want the actual messages' cost. What the start renders, charged by
 /// the final prompt's own cost ([`PromptCalibration::estimate_all`]), and how many messages.
-fn started_conversation(old: usize, long: &str, newest: usize, short: &str, grant: u32) -> (usize, usize) {
+fn started_conversation(
+    old: usize,
+    long: &str,
+    newest: usize,
+    short: &str,
+    grant: u32,
+) -> (usize, usize) {
     let turns: Vec<Turn> = (0..old)
         .map(|n| (n, long))
         .chain((old..old + newest).map(|n| (n, short)))
-        .map(|(n, line)| Turn { key: format!("turn-{n}"), role: Role::User, line: line.to_owned(), pointer: None })
+        .map(|(n, line)| Turn {
+            key: format!("turn-{n}"),
+            role: Role::User,
+            line: line.to_owned(),
+            pointer: None,
+        })
         .collect();
-    let conversation = Conversation { turns, ..Default::default() };
-    let messages: Vec<ChatMessage> = conversation.items().iter().map(|item| item.full().to_chat()).collect();
-    let newest_cost = messages.last().map_or(0, LlmDeliberationFaculty::message_cost); // map_or: the fixture always has turns
-    assert!(newest_cost <= grant as usize, "precondition: her newest turn alone fits the grant");
+    let conversation = Conversation {
+        turns,
+        ..Default::default()
+    };
+    let messages: Vec<ChatMessage> = conversation
+        .items()
+        .iter()
+        .map(|item| item.full().to_chat())
+        .collect();
+    let newest_cost = messages
+        .last()
+        .map_or(0, LlmDeliberationFaculty::message_cost); // map_or: the fixture always has turns
+    assert!(
+        newest_cost <= grant as usize,
+        "precondition: her newest turn alone fits the grant"
+    );
     let plan = continuum_context::flex::FlexAllocation {
         allocations: vec![continuum_context::flex::SourceAllocation {
             source_id: format!("{VIEW_CLAIM}conversation"),
             allocated_tokens: grant,
             requested_floor: 0,
             requested_min: 0,
-            requested_max: LlmDeliberationFaculty::clamp_u32(PromptCalibration::default().estimate_all(&messages)),
+            requested_max: LlmDeliberationFaculty::clamp_u32(
+                PromptCalibration::default().estimate_all(&messages),
+            ),
             required: false,
             state: continuum_context::flex::AllocationState::FloorOnly,
         }],
@@ -261,10 +421,22 @@ fn started_conversation(old: usize, long: &str, newest: usize, short: &str, gran
         escalation_needed: false,
     };
     let sources: Vec<&dyn Source<ContextMessage>> = vec![&conversation];
-    let sized = |claims: &[Claim]| start_grants(claims, &plan, grant as usize, None).expect("an optional source is never refused");
-    let (view, _) = View::start(&AllocationEstimate::uncalibrated(), Vec::new(), &sources, sized).expect("test: one grant per source");
+    let sized = |claims: &[Claim]| {
+        start_grants(claims, &plan, grant as usize, None)
+            .expect("an optional source is never refused")
+    };
+    let (view, _) = View::start(
+        &AllocationEstimate::uncalibrated(),
+        Vec::new(),
+        &sources,
+        sized,
+    )
+    .expect("test: one grant per source");
     let rendered: Vec<ChatMessage> = view.render().map(ContextMessage::to_chat).collect();
-    (PromptCalibration::default().estimate_all(&rendered), rendered.len())
+    (
+        PromptCalibration::default().estimate_all(&rendered),
+        rendered.len(),
+    )
 }
 
 // what this catches: Codex's defect (`a_view_start_keeps_its_token_grant_with_uneven_message_sizes`
@@ -281,7 +453,10 @@ fn a_view_start_keeps_its_token_grant_when_her_newest_turns_are_denser() {
     let long = "x".repeat(600);
     let (rendered, messages) = started_conversation(20, &long, 20, "了解しました。すぐ見ます", 32);
     assert!(messages >= 1, "her newest turn is kept whole: it fits");
-    assert!(rendered <= 32, "the start rendered {rendered} tokens in {messages} messages against a 32-token grant");
+    assert!(
+        rendered <= 32,
+        "the start rendered {rendered} tokens in {messages} messages against a 32-token grant"
+    );
 }
 
 // what this catches: the allocation estimate changing what a start keeps when every message costs alike: with
@@ -290,7 +465,10 @@ fn a_view_start_keeps_its_token_grant_when_her_newest_turns_are_denser() {
 fn a_view_start_with_uniform_message_sizes_keeps_what_it_kept() {
     let line = "y".repeat(90);
     let (rendered, messages) = started_conversation(20, &line, 20, &line, 300);
-    assert_eq!(messages, 5, "half the grant (150 tokens) at 30 tokens a turn: her newest five");
+    assert_eq!(
+        messages, 5,
+        "half the grant (150 tokens) at 30 tokens a turn: her newest five"
+    );
     assert!(rendered <= 300, "within its grant: {rendered}");
 }
 
@@ -304,18 +482,38 @@ fn a_view_start_with_uniform_message_sizes_keeps_what_it_kept() {
 #[test]
 fn a_view_start_keeps_its_token_grant_with_the_measured_template_overhead() {
     use continuum_context::flex::{AllocationState, FlexAllocation, SourceAllocation};
-    let measured = PromptCalibration::default().with_template(super::super::template::TemplateEstimate::from_measurement(&super::super::template::recorded_qwen36()));
+    let measured = PromptCalibration::default().with_template(
+        super::super::template::TemplateEstimate::from_measurement(
+            &super::super::template::recorded_qwen36(),
+        ),
+    );
     // The recorded engine's count of one "ok" user turn in a conversation (the fixture's sixth probe).
     let engine_ok_turn = 6;
     let conversation = Conversation {
         turns: (0..40)
-            .map(|n| Turn { key: format!("density-{n}"), role: Role::User, line: if n < 20 { "long old message ".repeat(100) } else { "ok".to_owned() }, pointer: None })
+            .map(|n| Turn {
+                key: format!("density-{n}"),
+                role: Role::User,
+                line: if n < 20 {
+                    "long old message ".repeat(100)
+                } else {
+                    "ok".to_owned()
+                },
+                pointer: None,
+            })
             .collect(),
         ..Default::default()
     };
     let sources: Vec<&dyn Source<ContextMessage>> = vec![&conversation];
     // What the final prompt prices a start's messages at: each at its allocation estimate.
-    let counted = |rendered: &[ChatMessage]| measured.charge(rendered.iter().map(|message| measured.estimate(message)).sum());
+    let counted = |rendered: &[ChatMessage]| {
+        measured.charge(
+            rendered
+                .iter()
+                .map(|message| measured.estimate(message))
+                .sum(),
+        )
+    };
     // A start priced by `cost`, its plan's want that cost's own claim, `granted` tokens.
     let start = |cost: AllocationEstimate, granted: u32| -> (usize, usize) {
         let full = continuum_context::view::claims(&cost, &sources)[0].full;
@@ -332,8 +530,10 @@ fn a_view_start_keeps_its_token_grant_with_the_measured_template_overhead() {
             unallocated: 0,
             escalation_needed: false,
         };
-        let (view, _) = View::start(&cost, Vec::new(), &sources, |claims| start_grants(claims, &plan, granted as usize, None).expect("funded optional source"))
-            .expect("matching source grants");
+        let (view, _) = View::start(&cost, Vec::new(), &sources, |claims| {
+            start_grants(claims, &plan, granted as usize, None).expect("funded optional source")
+        })
+        .expect("matching source grants");
         let rendered: Vec<ChatMessage> = view.render().map(ContextMessage::to_chat).collect();
         (counted(&rendered), rendered.len())
     };
@@ -342,8 +542,15 @@ fn a_view_start_keeps_its_token_grant_with_the_measured_template_overhead() {
     for granted in [32, 64, 128, 256, 512] {
         let (estimated, kept) = start(AllocationEstimate(measured), granted);
         assert!(kept >= 1, "her newest turn is kept whole");
-        assert!(estimated <= granted as usize, "start estimated at {estimated} tokens in {kept} turns against grant {granted}");
-        assert!(kept * engine_ok_turn <= estimated, "the estimate errs high: {kept} turns the engine counts at {}", kept * engine_ok_turn);
+        assert!(
+            estimated <= granted as usize,
+            "start estimated at {estimated} tokens in {kept} turns against grant {granted}"
+        );
+        assert!(
+            kept * engine_ok_turn <= estimated,
+            "the estimate errs high: {kept} turns the engine counts at {}",
+            kept * engine_ok_turn
+        );
     }
 }
 
@@ -356,10 +563,20 @@ fn a_view_start_keeps_its_token_grant_with_the_measured_template_overhead() {
 #[test]
 fn the_final_fit_and_a_view_start_price_a_multi_role_sequence_identically() {
     use continuum_context::cost::Estimate;
-    let pricing = PromptCalibration::default().with_template(super::super::template::TemplateEstimate::from_measurement(&super::super::template::recorded_qwen36()));
+    let pricing = PromptCalibration::default().with_template(
+        super::super::template::TemplateEstimate::from_measurement(
+            &super::super::template::recorded_qwen36(),
+        ),
+    );
     let call = ChatMessage {
         role: "assistant".into(),
-        content: crate::ai::types::MessageContent::Parts(vec![crate::ai::types::ContentPart::ToolUse { id: "c1".into(), name: "code_read".into(), input: serde_json::json!({ "path": "main.rs" }) }]),
+        content: crate::ai::types::MessageContent::Parts(vec![
+            crate::ai::types::ContentPart::ToolUse {
+                id: "c1".into(),
+                name: "code_read".into(),
+                input: serde_json::json!({ "path": "main.rs" }),
+            },
+        ]),
         name: None,
     };
     let sequence = vec![
@@ -371,9 +588,17 @@ fn the_final_fit_and_a_view_start_price_a_multi_role_sequence_identically() {
     ];
     let view_price: usize = sequence
         .iter()
-        .map(|message| AllocationEstimate(pricing).block(&ContextMessage::from_chat(message).expect("test: a message her view holds")))
+        .map(|message| {
+            AllocationEstimate(pricing)
+                .block(&ContextMessage::from_chat(message).expect("test: a message her view holds"))
+        })
         .sum();
-    let faculty = LlmDeliberationFaculty::new(uuid::Uuid::new_v4(), "T", "You are T.", std::sync::Arc::new(crate::ai::heuristic_adapter::HeuristicInferenceAdapter::new()));
+    let faculty = LlmDeliberationFaculty::new(
+        uuid::Uuid::new_v4(),
+        "T",
+        "You are T.",
+        std::sync::Arc::new(crate::ai::heuristic_adapter::HeuristicInferenceAdapter::new()),
+    );
     let prompt = PromptMessages {
         streams: Default::default(),
         result_pointers: Vec::new(),
@@ -385,8 +610,19 @@ fn the_final_fit_and_a_view_start_price_a_multi_role_sequence_identically() {
         action_statement: None,
         pricing,
     };
-    let fitted = faculty.fit_messages(prompt, view_price).expect("test: a budget of the sequence's own price holds it");
-    assert_eq!(fitted.receipt.history_tokens, view_price, "the final fit prices the sequence as her view's start does");
-    assert_eq!(fitted.receipt.dropped_messages, 0, "so a budget of the view's price keeps all of it");
-    assert!(view_price > PromptCalibration::default().estimate_all(&sequence), "precondition: the measured template adds to text alone");
+    let fitted = faculty
+        .fit_messages(prompt, view_price)
+        .expect("test: a budget of the sequence's own price holds it");
+    assert_eq!(
+        fitted.receipt.history_tokens, view_price,
+        "the final fit prices the sequence as her view's start does"
+    );
+    assert_eq!(
+        fitted.receipt.dropped_messages, 0,
+        "so a budget of the view's price keeps all of it"
+    );
+    assert!(
+        view_price > PromptCalibration::default().estimate_all(&sequence),
+        "precondition: the measured template adds to text alone"
+    );
 }

@@ -27,7 +27,14 @@ async fn prompt_preserves_stimulus_and_large_action_on_the_wire() {
             "x".repeat(window as usize * 2),
         );
         // saved, as the act path saves every result too large to keep in RAM (`spill`)
-        wm.record_receipt_typed(&[], &result, None, crate::ai::types::ResultCustody::Whole { handle: "wire-evidence".into() });
+        wm.record_receipt_typed(
+            &[],
+            &result,
+            None,
+            crate::ai::types::ResultCustody::Whole {
+                handle: "wire-evidence".into(),
+            },
+        );
         let faculty =
             LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
                 .with_context_window(window)
@@ -107,10 +114,8 @@ async fn prompt_preserves_stimulus_and_large_action_on_the_wire() {
         // result was muting citizens outright — 836 refusals, zero acts, 2026-09-10).
         // The fixture property is asserted where it actually lives now.
         assert!(
-            PromptCalibration::default().estimate_all(&[ChatMessage::text(
-                "user",
-                result.clone()
-            )]) > crate::inference::prefill_rate::UNMEASURED_FILL_FLOOR_TOKENS,
+            PromptCalibration::default().estimate_all(&[ChatMessage::text("user", result.clone())])
+                > crate::inference::prefill_rate::UNMEASURED_FILL_FLOOR_TOKENS,
             "fixture must present a genuinely oversized action result — measured \
                      against the substrate's own unmeasured-box fill floor, since the \
                      `30 × 500` product this used to compare with was the defect"
@@ -155,7 +160,11 @@ async fn prompt_preserves_stimulus_and_large_action_on_the_wire() {
             .map(|(_, last)| last)
             .filter(|last| !last.is_empty())
             .unwrap_or(result.as_str());
-        let last = request.messages.last().expect("test: a request has messages").content_text();
+        let last = request
+            .messages
+            .last()
+            .expect("test: a request has messages")
+            .content_text();
         assert!(
             last.ends_with(ending) || last.contains("wire-evidence"),
             "her newest result is the last thing she reads, whole or as a page naming its handle"
@@ -174,10 +183,7 @@ async fn prompt_preserves_stimulus_and_large_action_on_the_wire() {
             .contains("Held activity context"));
         let schema_tokens =
             crate::cognition::tool_surface::tool_surface_tokens_of(request.tools.as_ref().unwrap());
-        assert_eq!(
-            schema_tokens,
-            faculty.prompt_view(&ws).tools.tokens
-        );
+        assert_eq!(schema_tokens, faculty.prompt_view(&ws).tools.tokens);
         let prompt_tokens =
             LlmDeliberationFaculty::framing_cost(request.system_prompt.as_ref().unwrap())
                 + PromptCalibration::default().estimate_all(&request.messages)
@@ -186,7 +192,14 @@ async fn prompt_preserves_stimulus_and_large_action_on_the_wire() {
         // reserve the plan sized her view beside.
         assert_eq!(
             request.max_tokens,
-            request_allowance(TurnKind::Act, true, view.completion_reserve, window, prompt_tokens).ok(),
+            request_allowance(
+                TurnKind::Act,
+                true,
+                view.completion_reserve,
+                window,
+                prompt_tokens
+            )
+            .ok(),
             "the act's cap is the window's room after its prompt"
         );
         assert!(request.max_tokens.unwrap() >= view.completion_reserve);
@@ -218,9 +231,15 @@ async fn an_8192_window_keeps_required_content_and_refuses_an_act_past_her_need(
         reg.record_emission_in_memory(persona, 12_000, 9_000, EmissionStop::Landed, tick);
     }
     let need = reg.need_of(persona).expect("measured");
-    assert!(need.total() > window, "the fixture's need exceeds the whole seat");
+    assert!(
+        need.total() > window,
+        "the fixture's need exceeds the whole seat"
+    );
     let wm = Arc::new(WorkingMemory::new(8));
-    let result = format!("src/schema.rs:7: accounts_table_defined\n{}", "column detail ".repeat(40));
+    let result = format!(
+        "src/schema.rs:7: accounts_table_defined\n{}",
+        "column detail ".repeat(40)
+    );
     wm.record_receipt(&result);
     let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(
         FinishReason::Stop,
@@ -229,10 +248,10 @@ async fn an_8192_window_keeps_required_content_and_refuses_an_act_past_her_need(
     )]));
     let faculty =
         LlmDeliberationFaculty::new(persona, "Benchy", "You are Benchy.", adapter.clone())
-        .with_context_window(window)
-        .with_tools(vec![read_tool()])
-        .with_working_set(reg)
-        .with_working_memory(wm);
+            .with_context_window(window)
+            .with_tools(vec![read_tool()])
+            .with_working_set(reg)
+            .with_working_memory(wm);
     let ws = writing_workspace(crate::identity::ActivityRoom::mint(), 40, true);
 
     let view = faculty.prompt_view(&ws);
@@ -240,18 +259,46 @@ async fn an_8192_window_keeps_required_content_and_refuses_an_act_past_her_need(
     // Her view's EPOCH START (this first view starts her epoch and sizes it, Codex on #5779): on an
     // act her view's collapsed minimum is required, so a reply whose measured need exceeds the
     // window never shares it away at the start: her view is shown, and nothing refused it.
-    assert!(view.budget_fault.is_none(), "her view's start was not refused: {:?}", view.budget_fault);
-    assert!(view.refit.grounding_at > 0, "her view is shown at its start, at least at its collapsed minimum");
+    assert!(
+        view.budget_fault.is_none(),
+        "her view's start was not refused: {:?}",
+        view.budget_fault
+    );
+    assert!(
+        view.refit.grounding_at > 0,
+        "her view is shown at its start, at least at its collapsed minimum"
+    );
     let view_text = view.user_text();
-    assert!(view_text.contains("Write the migration file now"), "the stimulus is in her view");
-    assert!(view_text.contains("accounts_table_defined"), "the act's result is in her view");
-    let short = view.output_shortfall.expect("her need past the window is typed");
+    assert!(
+        view_text.contains("Write the migration file now"),
+        "the stimulus is in her view"
+    );
+    assert!(
+        view_text.contains("accounts_table_defined"),
+        "the act's result is in her view"
+    );
+    let short = view
+        .output_shortfall
+        .expect("her need past the window is typed");
     assert!(short.needed > window && short.window == window, "{short:?}");
     let contribution = faculty.contribute(&ws).await.expect("a typed refusal");
-    let refusal = contribution.capacity_refusal.as_ref().expect("refused for capacity");
-    let refused = refusal.output_room.clone().expect("typed as her output room"); // JUSTIFIED: test fixture
-    assert!(refused.needed > window && refused.window == window, "{refused:?}");
-    assert_eq!(adapter.call_count(), 0, "never sent with less than her need");
+    let refusal = contribution
+        .capacity_refusal
+        .as_ref()
+        .expect("refused for capacity");
+    let refused = refusal
+        .output_room
+        .clone()
+        .expect("typed as her output room"); // JUSTIFIED: test fixture
+    assert!(
+        refused.needed > window && refused.window == window,
+        "{refused:?}"
+    );
+    assert_eq!(
+        adapter.call_count(),
+        0,
+        "never sent with less than her need"
+    );
 }
 
 // what this catches (Codex on #5779: required means refuse if underfunded, never mint budget;
@@ -265,28 +312,78 @@ async fn an_8192_window_keeps_required_content_and_refuses_an_act_past_her_need(
 #[test]
 fn a_turn_whose_input_floors_exactly_fit_proceeds_and_one_token_short_is_refused_typed() {
     let build = |window: u32| {
-        LlmDeliberationFaculty::new(Uuid::new_v4(), "Benchy", "You are Benchy.", Arc::new(ScriptedAdapter::new(vec![])))
-            .with_context_window(window)
-            .with_tools(vec![read_tool()])
+        LlmDeliberationFaculty::new(
+            Uuid::new_v4(),
+            "Benchy",
+            "You are Benchy.",
+            Arc::new(ScriptedAdapter::new(vec![])),
+        )
+        .with_context_window(window)
+        .with_tools(vec![read_tool()])
     };
     let ws = writing_workspace(crate::identity::ActivityRoom::mint(), 40, true);
     let roomy = build(65_536).prompt_view(&ws);
-    let receipt = roomy.allocation.as_ref().expect("test: the view names its allocation"); // JUSTIFIED: test fixture
+    let receipt = roomy
+        .allocation
+        .as_ref()
+        .expect("test: the view names its allocation"); // JUSTIFIED: test fixture
     let input = |source: &str| {
-        ["framing", "required_input", "newest_result", "tools", "last_move"].contains(&source) || source.starts_with("view/")
+        [
+            "framing",
+            "required_input",
+            "newest_result",
+            "tools",
+            "last_move",
+        ]
+        .contains(&source)
+            || source.starts_with("view/")
     };
-    let floors: u32 = receipt.claims.iter().filter(|claim| input(&claim.source)).map(|claim| claim.floor).sum();
-    let whole: u32 = receipt.claims.iter().filter(|claim| input(&claim.source) && !claim.source.starts_with("view/")).map(|claim| claim.grant).sum();
-    let view_floors: u32 = receipt.claims.iter().filter(|claim| claim.source.starts_with("view/")).map(|claim| claim.floor).sum();
-    assert!(floors < whole + view_floors, "precondition: her parts collapse below their whole: floors {floors}, whole {}", whole + view_floors);
+    let floors: u32 = receipt
+        .claims
+        .iter()
+        .filter(|claim| input(&claim.source))
+        .map(|claim| claim.floor)
+        .sum();
+    let whole: u32 = receipt
+        .claims
+        .iter()
+        .filter(|claim| input(&claim.source) && !claim.source.starts_with("view/"))
+        .map(|claim| claim.grant)
+        .sum();
+    let view_floors: u32 = receipt
+        .claims
+        .iter()
+        .filter(|claim| claim.source.starts_with("view/"))
+        .map(|claim| claim.floor)
+        .sum();
+    assert!(
+        floors < whole + view_floors,
+        "precondition: her parts collapse below their whole: floors {floors}, whole {}",
+        whole + view_floors
+    );
     let collapsing = build(whole + view_floors - 1).prompt_view(&ws);
-    assert!(collapsing.capacity_error.is_none(), "one token under her parts whole collapses a part, never refuses: {:?}", collapsing.capacity_error);
+    assert!(
+        collapsing.capacity_error.is_none(),
+        "one token under her parts whole collapses a part, never refuses: {:?}",
+        collapsing.capacity_error
+    );
     let fits = build(floors).prompt_view(&ws);
-    assert!(fits.capacity_error.is_none(), "exactly her input floors: the turn proceeds: {:?}", fits.capacity_error);
+    assert!(
+        fits.capacity_error.is_none(),
+        "exactly her input floors: the turn proceeds: {:?}",
+        fits.capacity_error
+    );
     assert!(fits.budget_fault.is_none(), "{:?}", fits.budget_fault);
     let short = build(floors - 1).prompt_view(&ws);
-    assert!(short.capacity_error.is_some(), "one token short of her input floors: refused typed for capacity");
-    assert!(short.budget_fault.is_none(), "a capacity refusal, never a broken-contract fault: {:?}", short.budget_fault);
+    assert!(
+        short.capacity_error.is_some(),
+        "one token short of her input floors: refused typed for capacity"
+    );
+    assert!(
+        short.budget_fault.is_none(),
+        "a capacity refusal, never a broken-contract fault: {:?}",
+        short.budget_fault
+    );
 }
 
 // what this catches: an indivisible oversized stimulus, room update or active
@@ -313,13 +410,11 @@ async fn prompt_capacity_fault_keeps_demand_and_never_calls_the_adapter() {
         // Part 0 (the oversized stimulus) must never reach the adapter, so an EMPTY script
         // proves it. Parts 1-4 bound, shed or collapse and go on to think, so they need a
         // real response — reaching the model is the outcome those cases assert.
-        let adapter = Arc::new(ScriptedAdapter::new(
-            if oversized_part != 0 {
-                vec![make_response(FinishReason::Stop, "PASS", None)]
-            } else {
-                vec![]
-            },
-        ));
+        let adapter = Arc::new(ScriptedAdapter::new(if oversized_part != 0 {
+            vec![make_response(FinishReason::Stop, "PASS", None)]
+        } else {
+            vec![]
+        }));
         let registry = WorkingSetRegistry::new();
         let wm = Arc::new(WorkingMemory::new(8));
         let oversized = "payload ".repeat(window as usize);
@@ -332,7 +427,9 @@ async fn prompt_capacity_fault_keeps_demand_and_never_calls_the_adapter() {
                 &[],
                 &format!("{oversized}\nclaimable_now: 29\ntotal_on_board: 43"),
                 None,
-                crate::ai::types::ResultCustody::Whole { handle: "capacity-evidence".into() },
+                crate::ai::types::ResultCustody::Whole {
+                    handle: "capacity-evidence".into(),
+                },
             );
             let mut ws = Workspace::new("");
             ws.turns.clear();
@@ -385,7 +482,9 @@ async fn prompt_capacity_fault_keeps_demand_and_never_calls_the_adapter() {
         let view = faculty.prompt_view(&ws);
         if oversized_part == 2 {
             assert!(
-                view.messages.iter().any(|m| m.content_text().contains("reread with chat/history")),
+                view.messages
+                    .iter()
+                    .any(|m| m.content_text().contains("reread with chat/history")),
                 "an oversized room update is never unknown: the index names where it is"
             );
         }
@@ -464,11 +563,10 @@ async fn tool_use_response_becomes_an_act_verdict() {
     // to 0 — the exact state the delib.prompt.starved guard now refuses
     // (these two tests silently exercised the blank-prompt bug path for
     // months; the scripted adapter masked it).
-    let faculty =
-        LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
-            .with_tools(vec![read_tool()])
-            .with_working_memory(memory.clone())
-            .with_context_window(32_768);
+    let faculty = LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
+        .with_tools(vec![read_tool()])
+        .with_working_memory(memory.clone())
+        .with_context_window(32_768);
 
     let mut ws = Workspace::new("teammate asks: did the deploy fix land?");
     ws.activity_room_id = room;
@@ -504,13 +602,31 @@ async fn tool_use_response_becomes_an_act_verdict() {
             .contains("cursor declaration and its callers")
     }));
     ws.activity_room_id = Uuid::new_v4();
-    assert!(faculty.messages_unfitted(&ws, None).action_statement.is_none(), "another room cannot inherit it");
+    assert!(
+        faculty
+            .messages_unfitted(&ws, None)
+            .action_statement
+            .is_none(),
+        "another room cannot inherit it"
+    );
     ws.activity_room_id = room;
     memory.set_scope(Some("task-b".into()));
-    assert!(faculty.messages_unfitted(&ws, None).action_statement.is_none(), "another task cannot inherit it");
+    assert!(
+        faculty
+            .messages_unfitted(&ws, None)
+            .action_statement
+            .is_none(),
+        "another task cannot inherit it"
+    );
     memory.set_scope(Some("task-a".into()));
     memory.record_settlement("finished", Some(room));
-    assert!(faculty.messages_unfitted(&ws, None).action_statement.is_none(), "settlement ends this decision");
+    assert!(
+        faculty
+            .messages_unfitted(&ws, None)
+            .action_statement
+            .is_none(),
+        "settlement ends this decision"
+    );
 }
 
 // what this catches: the one budget's invariant (goal 7, `prompt/budget.rs`). A prompt whose
@@ -532,17 +648,36 @@ fn an_over_budget_prompt_is_a_budget_fault_never_a_clipped_prompt() {
     )
     .with_context_window(window)
     .with_tools(vec![read_tool()]);
-    let room = crate::identity::ActivityRoom::from_uuid(Uuid::new_v4()).expect("fixture room is non-nil");
+    let room =
+        crate::identity::ActivityRoom::from_uuid(Uuid::new_v4()).expect("fixture room is non-nil");
     let mut turns: Vec<_> = (0..40)
-        .map(|i| BurstTurn::attributed(i % 2 == 0, if i % 2 == 0 { "Ivar" } else { "Peer" }, format!("turn_{i} ").repeat(40), Some(i)))
+        .map(|i| {
+            BurstTurn::attributed(
+                i % 2 == 0,
+                if i % 2 == 0 { "Ivar" } else { "Peer" },
+                format!("turn_{i} ").repeat(40),
+                Some(i),
+            )
+        })
         .collect();
-    turns.push(BurstTurn::attributed(false, "Peer", "What changed?", Some(41)));
+    turns.push(BurstTurn::attributed(
+        false,
+        "Peer",
+        "What changed?",
+        Some(41),
+    ));
     let view = faculty.prompt_view(&Workspace::new(Burst::from_turns(room, turns)));
     assert!(view.budget_fault.is_none(), "{:?}", view.budget_fault);
-    let in_view = |v: &DeliberationPromptView| v.messages[..v.refit.grounding_at].iter().any(|m| m.content_text().contains("turn_0 "));
+    let in_view = |v: &DeliberationPromptView| {
+        v.messages[..v.refit.grounding_at]
+            .iter()
+            .any(|m| m.content_text().contains("turn_0 "))
+    };
     assert!(in_view(&view), "her view leads the prompt");
     let framing = LlmDeliberationFaculty::framing_cost(&view.system);
-    let tools = view.estimated_prompt_tokens - framing - PromptCalibration::default().estimate_all(&view.messages);
+    let tools = view.estimated_prompt_tokens
+        - framing
+        - PromptCalibration::default().estimate_all(&view.messages);
     let charged = view.estimated_prompt_tokens + view.completion_reserve as usize;
     let ledger = |context_window: usize| BudgetLedger {
         context_window: context_window as u32,
@@ -559,8 +694,13 @@ fn an_over_budget_prompt_is_a_budget_fault_never_a_clipped_prompt() {
         grounding_grant: 0,
         view_grant: 0,
     };
-    assert!(faculty.budget_violation(&ledger(charged)).is_none(), "at its window the prompt complies");
-    let fault = faculty.budget_violation(&ledger(charged - 1)).expect("one token over is a budget fault");
+    assert!(
+        faculty.budget_violation(&ledger(charged)).is_none(),
+        "at its window the prompt complies"
+    );
+    let fault = faculty
+        .budget_violation(&ledger(charged - 1))
+        .expect("one token over is a budget fault");
     assert!(fault.contains("prompt budget violated"), "{fault}");
     assert!(in_view(&view), "nothing was cut to comply");
 }
@@ -576,34 +716,80 @@ async fn a_refused_tail_rebuilds_her_request_without_it_once() {
 
     for refusals in [1usize, 2] {
         let persona = Uuid::new_v4();
-        let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(FinishReason::Stop, "PASS", None)]));
+        let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(
+            FinishReason::Stop,
+            "PASS",
+            None,
+        )]));
         let mut left = refusals;
-        *adapter.on_request.lock().expect("fixture request hook") = Some(Box::new(move |_request| {
-            (left > 0).then(|| {
-                left -= 1;
-                InferenceError::TailToolsUnreachable { model: "scripted".into() }
-            })
-        }));
-        let faculty = LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
-            .with_context_window(32_768)
-            .with_tools(vec![read_tool()]);
+        *adapter.on_request.lock().expect("fixture request hook") =
+            Some(Box::new(move |_request| {
+                (left > 0).then(|| {
+                    left -= 1;
+                    InferenceError::TailToolsUnreachable {
+                        model: "scripted".into(),
+                    }
+                })
+            }));
+        let faculty =
+            LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
+                .with_context_window(32_768)
+                .with_tools(vec![read_tool()]);
         let ws = Workspace::new(Burst::from_turns(
             crate::identity::ActivityRoom::mint(),
-            vec![BurstTurn::attributed(false, "Peer", "Read src/lib.rs and tell me what it exports.", Some(1))],
+            vec![BurstTurn::attributed(
+                false,
+                "Peer",
+                "Read src/lib.rs and tell me what it exports.",
+                Some(1),
+            )],
         ));
-        let contribution = faculty.contribute(&ws).await.expect("a verdict or named fault");
+        let contribution = faculty
+            .contribute(&ws)
+            .await
+            .expect("a verdict or named fault");
         let seen = adapter.seen.lock().expect("fixture requests");
-        assert_eq!(seen.len(), 2, "one refusal, one rebuilt send: never a third ({refusals} refusals)");
+        assert_eq!(
+            seen.len(),
+            2,
+            "one refusal, one rebuilt send: never a third ({refusals} refusals)"
+        );
         let rebuilt = &seen[1];
-        assert!(rebuilt.tail_tools.is_none(), "the rebuilt request carries no tail");
-        let offered: Vec<&str> = rebuilt.tools.as_deref().into_iter().flatten().map(|tool| tool.name.as_str()).collect();
-        let activity = faculty.tool_surface().select(&ws.room_affordances, &ws.held.move_commands());
-        let expected: Vec<&str> = activity.specs.iter().flat_map(|specs| specs.iter()).map(|tool| tool.name.as_str()).collect();
-        assert!(!offered.is_empty() && offered == expected, "she is offered exactly her activity's surface: {offered:?}");
+        assert!(
+            rebuilt.tail_tools.is_none(),
+            "the rebuilt request carries no tail"
+        );
+        let offered: Vec<&str> = rebuilt
+            .tools
+            .as_deref()
+            .into_iter()
+            .flatten()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        let activity = faculty
+            .tool_surface()
+            .select(&ws.room_affordances, &ws.held.move_commands());
+        let expected: Vec<&str> = activity
+            .specs
+            .iter()
+            .flat_map(|specs| specs.iter())
+            .map(|tool| tool.name.as_str())
+            .collect();
+        assert!(
+            !offered.is_empty() && offered == expected,
+            "she is offered exactly her activity's surface: {offered:?}"
+        );
         if refusals == 1 {
-            assert!(contribution.fault.is_none(), "the rebuilt request answered: {:?}", contribution.fault);
+            assert!(
+                contribution.fault.is_none(),
+                "the rebuilt request answered: {:?}",
+                contribution.fault
+            );
         } else {
-            assert!(contribution.fault.is_some(), "a refusal after the rebuild is a named fault");
+            assert!(
+                contribution.fault.is_some(),
+                "a refusal after the rebuild is a named fault"
+            );
         }
     }
 }
@@ -616,20 +802,38 @@ async fn a_refused_tail_rebuilds_her_request_without_it_once() {
 #[tokio::test(flavor = "current_thread")]
 async fn an_allocator_answering_for_the_wrong_sources_refuses_the_turn_before_dispatch() {
     use crate::cognition::workspace::Burst;
-    let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(FinishReason::Stop, "PASS", None)]));
-    let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Ivar", "You are Ivar.", adapter.clone())
-        .with_context_window(32_768)
-        .with_tools(vec![read_tool()]);
+    let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(
+        FinishReason::Stop,
+        "PASS",
+        None,
+    )]));
+    let faculty =
+        LlmDeliberationFaculty::new(Uuid::new_v4(), "Ivar", "You are Ivar.", adapter.clone())
+            .with_context_window(32_768)
+            .with_tools(vec![read_tool()]);
     let room = crate::identity::ActivityRoom::mint();
     let turns: Vec<_> = (0..20)
-        .map(|i| BurstTurn::attributed(i % 2 == 0, if i % 2 == 0 { "Ivar" } else { "Peer" }, format!("line {i} ").repeat(1_000), Some(i)))
+        .map(|i| {
+            BurstTurn::attributed(
+                i % 2 == 0,
+                if i % 2 == 0 { "Ivar" } else { "Peer" },
+                format!("line {i} ").repeat(1_000),
+                Some(i),
+            )
+        })
         .collect();
     let ws = Workspace::new(Burst::from_turns(room, turns));
     crate::cognition::llm_deliberation_faculty::prompt::SHORT_GRANTS.with(|short| short.set(true));
     let outcome = faculty.contribute(&ws).await;
     crate::cognition::llm_deliberation_faculty::prompt::SHORT_GRANTS.with(|short| short.set(false));
-    let fault = outcome.expect("a contribution").fault.expect("the turn is refused");
-    assert!(format!("{fault:?}").contains("could not be sized"), "{fault:?}");
+    let fault = outcome
+        .expect("a contribution")
+        .fault
+        .expect("the turn is refused");
+    assert!(
+        format!("{fault:?}").contains("could not be sized"),
+        "{fault:?}"
+    );
     assert_eq!(adapter.call_count(), 0, "nothing was sent to inference");
 }
 
@@ -643,9 +847,20 @@ async fn an_allocator_answering_for_the_wrong_sources_refuses_the_turn_before_di
 #[test]
 fn an_acts_cap_is_its_windows_room_and_a_pass_keeps_its_grant() {
     let (window, prompt, reserve) = (40_960u32, 25_000usize, 700u32);
-    assert_eq!(request_allowance(TurnKind::Act, true, reserve, window, prompt), Ok(window - prompt as u32 - 1));
-    assert_eq!(request_allowance(TurnKind::Pass, true, reserve, window, prompt), Ok(reserve), "a measured pass carries its grant");
-    assert_eq!(request_allowance(TurnKind::Pass, false, reserve, window, prompt), Ok(window - prompt as u32 - 1), "an unmeasured pass carries the room its prompt leaves, once");
+    assert_eq!(
+        request_allowance(TurnKind::Act, true, reserve, window, prompt),
+        Ok(window - prompt as u32 - 1)
+    );
+    assert_eq!(
+        request_allowance(TurnKind::Pass, true, reserve, window, prompt),
+        Ok(reserve),
+        "a measured pass carries its grant"
+    );
+    assert_eq!(
+        request_allowance(TurnKind::Pass, false, reserve, window, prompt),
+        Ok(window - prompt as u32 - 1),
+        "an unmeasured pass carries the room its prompt leaves, once"
+    );
     assert!(
         request_allowance(TurnKind::Act, true, reserve, window, window as usize).is_err(),
         "a prompt that leaves less than the reserve is refused, never a cap past the window"
@@ -668,29 +883,59 @@ async fn an_act_on_a_large_window_with_a_small_need_sends_the_room() {
         reg.record_emission_in_memory(persona, 700, 400, EmissionStop::Landed, tick);
     }
     for hands in [true, false] {
-        let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(FinishReason::Stop, "PASS", None)]));
-        let faculty = LlmDeliberationFaculty::new(persona, "Aiko", "You are Aiko.", adapter.clone())
-            .with_context_window(window)
-            .with_tools(if hands { vec![read_tool()] } else { Vec::new() })
-            .with_working_set(reg.clone());
+        let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(
+            FinishReason::Stop,
+            "PASS",
+            None,
+        )]));
+        let faculty =
+            LlmDeliberationFaculty::new(persona, "Aiko", "You are Aiko.", adapter.clone())
+                .with_context_window(window)
+                .with_tools(if hands { vec![read_tool()] } else { Vec::new() })
+                .with_working_set(reg.clone());
         let ws = writing_workspace(crate::identity::ActivityRoom::mint(), 40, false);
-        assert_eq!(faculty.turn_kind(&ws) == TurnKind::Act, hands, "precondition: a mind with hands acts, one without passes");
+        assert_eq!(
+            faculty.turn_kind(&ws) == TurnKind::Act,
+            hands,
+            "precondition: a mind with hands acts, one without passes"
+        );
         let view = faculty.prompt_view(&ws);
-        assert!(view.completion_reserve <= 700, "precondition: a read-sized grant: {}", view.completion_reserve);
-        let contribution = faculty.contribute(&ws).await.expect("a verdict or named fault");
+        assert!(
+            view.completion_reserve <= 700,
+            "precondition: a read-sized grant: {}",
+            view.completion_reserve
+        );
+        let contribution = faculty
+            .contribute(&ws)
+            .await
+            .expect("a verdict or named fault");
         assert!(contribution.fault.is_none(), "{:?}", contribution.fault);
         let seen = adapter.seen.lock().unwrap();
         let request = &seen[0];
         let prompt = LlmDeliberationFaculty::framing_cost(request.system_prompt.as_ref().unwrap())
             + PromptCalibration::default().estimate_all(&request.messages)
-            + request.tools.as_ref().map_or(0, |tools| crate::cognition::tool_surface::tool_surface_tokens_of(tools)); // map_or: a mind with no hands sends no schemas
+            + request.tools.as_ref().map_or(0, |tools| {
+                crate::cognition::tool_surface::tool_surface_tokens_of(tools)
+            }); // map_or: a mind with no hands sends no schemas
         let cap = request.max_tokens.expect("the reply is bounded");
         if hands {
-            assert!(cap as usize >= window as usize - prompt - 1, "an act's cap is the window's room: {cap}");
-            assert!(cap > view.completion_reserve, "and larger than her read-sized grant");
-            assert!(prompt + (cap as usize) < window as usize, "inside the window, under strict admission");
+            assert!(
+                cap as usize >= window as usize - prompt - 1,
+                "an act's cap is the window's room: {cap}"
+            );
+            assert!(
+                cap > view.completion_reserve,
+                "and larger than her read-sized grant"
+            );
+            assert!(
+                prompt + (cap as usize) < window as usize,
+                "inside the window, under strict admission"
+            );
         } else {
-            assert_eq!(cap, view.completion_reserve, "a pass is unchanged: its grant, verbatim");
+            assert_eq!(
+                cap, view.completion_reserve,
+                "a pass is unchanged: its grant, verbatim"
+            );
         }
     }
 }
@@ -703,30 +948,53 @@ async fn an_act_on_a_large_window_with_a_small_need_sends_the_room() {
 async fn an_acts_room_refusal_shrinks_the_cap_and_keeps_her_view() {
     use crate::ai::inference_error::InferenceError;
     let window = 40_960u32;
-    let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(FinishReason::Stop, "PASS", None)]));
+    let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(
+        FinishReason::Stop,
+        "PASS",
+        None,
+    )]));
     let mut excess = Some(500u32);
     *adapter.on_request.lock().unwrap() = Some(Box::new(move |request| {
         let excess = excess.take()?;
         let prompt = LlmDeliberationFaculty::framing_cost(request.system_prompt.as_deref().unwrap_or_default()) // unwrap_or_default: test fixture, no system prompt costs none
             + PromptCalibration::default().estimate_all(&request.messages)
             + request.tools.as_deref().map_or(0, crate::cognition::tool_surface::tool_surface_tokens_of); // map_or: no tools, no schemas
-        Some(InferenceError::ContextExceeded { requested: prompt as u32 + excess, available: window })
+        Some(InferenceError::ContextExceeded {
+            requested: prompt as u32 + excess,
+            available: window,
+        })
     }));
-    let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Aris", "You are Aris.", adapter.clone())
-        .with_context_window(window)
-        .with_tools(vec![read_tool()]);
+    let faculty =
+        LlmDeliberationFaculty::new(Uuid::new_v4(), "Aris", "You are Aris.", adapter.clone())
+            .with_context_window(window)
+            .with_tools(vec![read_tool()]);
     let ws = writing_workspace(crate::identity::ActivityRoom::mint(), 40, true);
-    let contribution = faculty.contribute(&ws).await.expect("a verdict or named fault");
-    assert!(contribution.fault.is_none() && contribution.capacity_refusal.is_none(), "{:?}", contribution.fault);
+    let contribution = faculty
+        .contribute(&ws)
+        .await
+        .expect("a verdict or named fault");
+    assert!(
+        contribution.fault.is_none() && contribution.capacity_refusal.is_none(),
+        "{:?}",
+        contribution.fault
+    );
     let seen = adapter.seen.lock().unwrap();
-    assert_eq!(seen.len(), 2, "the refused act and one resend at the measured room");
+    assert_eq!(
+        seen.len(),
+        2,
+        "the refused act and one resend at the measured room"
+    );
     assert_eq!(
         serde_json::to_value(&seen[0].messages).unwrap(),
         serde_json::to_value(&seen[1].messages).unwrap(),
         "her view is sent unchanged"
     );
     let (first, second) = (seen[0].max_tokens.unwrap(), seen[1].max_tokens.unwrap());
-    assert_eq!(first - second, 500, "the cap gives up exactly what the engine counted beyond the estimate");
+    assert_eq!(
+        first - second,
+        500,
+        "the cap gives up exactly what the engine counted beyond the estimate"
+    );
 }
 
 // what this catches: a write cut at the output limit (the M5, 2026-11-04: write-shaped calls as
@@ -759,7 +1027,10 @@ async fn a_tool_call_cut_at_the_limit_is_an_answer_cut_held_for_the_retry() {
         .with_working_set(reg.clone())
         .with_working_memory(wm.clone());
     let ws = writing_workspace(crate::identity::ActivityRoom::mint(), 0, true);
-    let contribution = faculty.contribute(&ws).await.expect("a verdict or named fault");
+    let contribution = faculty
+        .contribute(&ws)
+        .await
+        .expect("a verdict or named fault");
     match contribution.decision {
         Some(Decision::Act { calls, .. }) => {
             assert_eq!(calls.len(), 1);
@@ -771,26 +1042,57 @@ async fn a_tool_call_cut_at_the_limit_is_an_answer_cut_held_for_the_retry() {
         }
         other => panic!("expected the cut-act sentinel, got {other:?}"),
     }
-    let peak = reg.emission_of(persona).expect("the cut was measured").peak_tokens;
+    let peak = reg
+        .emission_of(persona)
+        .expect("the cut was measured")
+        .peak_tokens;
     assert_eq!(peak, 900, "the peak is what she wrote");
-    assert_eq!(reg.need_of(persona).and_then(|n| n.answer_at_least), Some(900), "her answer is a bound, raised at once");
-    assert_eq!(wm.pending_emission_peak(ws.activity_room_id), peak, "held for the retry");
+    assert_eq!(
+        reg.need_of(persona).and_then(|n| n.answer_at_least),
+        Some(900),
+        "her answer is a bound, raised at once"
+    );
+    assert_eq!(
+        wm.pending_emission_peak(ws.activity_room_id),
+        peak,
+        "held for the retry"
+    );
 
     // Codex on #5779: an incomplete tool call never executes, even when its arguments happen to
     // parse whole. Finish `length` means the model did not commit the call (the reply was cut by
     // the window, as the typed IrreducibleShortfall lets an act proceed with a reply at what is
     // left): it is reported as the cut-act sentinel, never run.
-    let parsed = ToolCall { id: "call-read".into(), name: "code/read".into(), input: json!({ "file_path": "src/accounts.rs" }) };
-    let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(FinishReason::Length, "", Some(vec![parsed]))]));
+    let parsed = ToolCall {
+        id: "call-read".into(),
+        name: "code/read".into(),
+        input: json!({ "file_path": "src/accounts.rs" }),
+    };
+    let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(
+        FinishReason::Length,
+        "",
+        Some(vec![parsed]),
+    )]));
     let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Aiko", "You are Aiko.", adapter)
         .with_context_window(40_960)
         .with_tools(vec![read_tool()]);
-    let contribution = faculty.contribute(&ws).await.expect("a verdict or named fault");
+    let contribution = faculty
+        .contribute(&ws)
+        .await
+        .expect("a verdict or named fault");
     match contribution.decision {
         Some(Decision::Act { calls, .. }) => {
-            assert_eq!(calls.len(), 1, "the cut call is not among the calls that run: {calls:?}");
-            assert_eq!(calls[0].name, crate::cognition::tool_executor::command_executor::CUT_AT_LIMIT_SENTINEL);
+            assert_eq!(
+                calls.len(),
+                1,
+                "the cut call is not among the calls that run: {calls:?}"
+            );
+            assert_eq!(
+                calls[0].name,
+                crate::cognition::tool_executor::command_executor::CUT_AT_LIMIT_SENTINEL
+            );
         }
-        other => panic!("expected the cut-act sentinel for a parseable call cut at the limit, got {other:?}"),
+        other => panic!(
+            "expected the cut-act sentinel for a parseable call cut at the limit, got {other:?}"
+        ),
     }
 }

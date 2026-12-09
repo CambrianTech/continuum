@@ -51,7 +51,8 @@ impl Known {
     fn base_mib(self) -> NonZeroU64 {
         match self.held_bytes {
             None => self.limit_mib,
-            Some(held) => NonZeroU64::new(whole_mib(held)).map_or(NonZeroU64::MIN, |held| held.min(self.limit_mib)),
+            Some(held) => NonZeroU64::new(whole_mib(held))
+                .map_or(NonZeroU64::MIN, |held| held.min(self.limit_mib)),
         }
     }
 }
@@ -61,11 +62,30 @@ impl Known {
 /// serving last learned stands, the limit never above the launch grant: a lowering is never a
 /// RAISE (taking the cache back is [`PromptCacheLever::plan_raise`], only within the host's
 /// measured headroom).
-pub(super) fn current_limit(last: Option<LastSet>, now: Option<EngineIncarnation>, grant: NonZeroU64) -> Known {
+pub(super) fn current_limit(
+    last: Option<LastSet>,
+    now: Option<EngineIncarnation>,
+    grant: NonZeroU64,
+) -> Known {
     match last {
-        Some(LastSet { engine: Some(was), .. }) if now.is_some_and(|is| is != was) => Known { limit_mib: grant, held_bytes: None },
-        Some(LastSet { limit_mib, held_bytes, .. }) => Known { limit_mib: grant.min(limit_mib), held_bytes: Some(held_bytes) },
-        None => Known { limit_mib: grant, held_bytes: None },
+        Some(LastSet {
+            engine: Some(was), ..
+        }) if now.is_some_and(|is| is != was) => Known {
+            limit_mib: grant,
+            held_bytes: None,
+        },
+        Some(LastSet {
+            limit_mib,
+            held_bytes,
+            ..
+        }) => Known {
+            limit_mib: grant.min(limit_mib),
+            held_bytes: Some(held_bytes),
+        },
+        None => Known {
+            limit_mib: grant,
+            held_bytes: None,
+        },
     }
 }
 
@@ -76,7 +96,9 @@ pub(super) fn next_limit(current_mib: NonZeroU64, target_bytes: u64) -> Option<N
     if current_mib == NonZeroU64::MIN {
         return None;
     }
-    let lowered = current_mib.get().saturating_sub(whole_mib(target_bytes).max(1));
+    let lowered = current_mib
+        .get()
+        .saturating_sub(whole_mib(target_bytes).max(1));
     Some(NonZeroU64::new(lowered).unwrap_or(NonZeroU64::MIN)) // unwrap_or: a target past the whole cache lowers it to the route's floor, the least limit it takes
 }
 
@@ -132,7 +154,10 @@ pub(super) struct PromptCacheLever {
 
 impl PromptCacheLever {
     pub(super) fn new(control: Arc<dyn PromptCacheControl>) -> Self {
-        Self { control, last: Mutex::new(None) }
+        Self {
+            control,
+            last: Mutex::new(None),
+        }
     }
 
     /// What serving last learned of the cache, on whichever engine it set it.
@@ -155,14 +180,22 @@ impl PromptCacheLever {
         };
         let room_mib = headroom.get().saturating_sub(unfilled) >> 20;
         let after = known.limit_mib.saturating_add(room_mib).min(grant);
-        (after > known.limit_mib).then_some(Raise { engine, before_mib: known.limit_mib, after_mib: after })
+        (after > known.limit_mib).then_some(Raise {
+            engine,
+            before_mib: known.limit_mib,
+            after_mib: after,
+        })
     }
 
     /// Carry a planned raise out on the engine; its reply is the receipt.
     pub(super) async fn raise(&self, raise: Raise) -> Result<Raised, LlamaServerError> {
         let reply = self.control.set_limit(raise.after_mib).await?;
         self.learned(raise.engine, raise.after_mib, reply.held_bytes);
-        Ok(Raised { before_mib: raise.before_mib, after_mib: raise.after_mib, held_bytes: reply.held_bytes })
+        Ok(Raised {
+            before_mib: raise.before_mib,
+            after_mib: raise.after_mib,
+            held_bytes: reply.held_bytes,
+        })
     }
 
     /// Plan the step for a reclaim of `target_bytes`, from what the cache holds when known,
@@ -173,22 +206,38 @@ impl PromptCacheLever {
         let engine = self.control.engine();
         let known = current_limit(*self.last.lock(), engine, grant);
         let after = next_limit(known.base_mib(), target_bytes)?;
-        Some(Step { engine, held_known: known.held_bytes.is_some(), before_mib: known.limit_mib, after_mib: after })
+        Some(Step {
+            engine,
+            held_known: known.held_bytes.is_some(),
+            before_mib: known.limit_mib,
+            after_mib: after,
+        })
     }
 
     /// Carry the step out on the engine. When the cache's contents were unknown and the first
     /// limit freed less than the target while the cache still holds more than the shortfall, one
     /// more limit is set from what it holds, in the same reclaim: never more than two calls. A
     /// refused second call keeps the first's result.
-    pub(super) async fn apply(&self, step: Step, target_bytes: u64) -> Result<Applied, LlamaServerError> {
+    pub(super) async fn apply(
+        &self,
+        step: Step,
+        target_bytes: u64,
+    ) -> Result<Applied, LlamaServerError> {
         let first = self.control.set_limit(step.after_mib).await?;
         self.learned(step.engine, step.after_mib, first.held_bytes);
-        let mut applied = Applied { limit_after_mib: step.after_mib, freed_bytes: first.freed_bytes, held_bytes: first.held_bytes, calls: 1 };
+        let mut applied = Applied {
+            limit_after_mib: step.after_mib,
+            freed_bytes: first.freed_bytes,
+            held_bytes: first.held_bytes,
+            calls: 1,
+        };
         let short = target_bytes.saturating_sub(first.freed_bytes);
         if step.held_known || short == 0 || first.held_bytes <= short {
             return Ok(applied);
         }
-        let Some(second_limit) = NonZeroU64::new(whole_mib(first.held_bytes)).and_then(|held| next_limit(held, short)) else {
+        let Some(second_limit) =
+            NonZeroU64::new(whole_mib(first.held_bytes)).and_then(|held| next_limit(held, short))
+        else {
             return Ok(applied);
         };
         if second_limit >= step.after_mib {
@@ -215,6 +264,10 @@ impl PromptCacheLever {
     }
 
     fn learned(&self, engine: Option<EngineIncarnation>, limit_mib: NonZeroU64, held_bytes: u64) {
-        *self.last.lock() = Some(LastSet { engine, limit_mib, held_bytes });
+        *self.last.lock() = Some(LastSet {
+            engine,
+            limit_mib,
+            held_bytes,
+        });
     }
 }

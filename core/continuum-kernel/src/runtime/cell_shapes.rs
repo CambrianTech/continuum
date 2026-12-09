@@ -59,8 +59,8 @@
 //! same whether the producer runs in-process, in a sibling module, or
 //! on a remote peer over grid/airc.
 
-use continuum_base::time::EpochMs;
 use super::handle::Handle;
+use continuum_base::time::EpochMs;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;

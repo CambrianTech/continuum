@@ -19,7 +19,9 @@ use uuid::Uuid;
 
 /// How loud a delta is, lowest to highest. `Ord` so the maximum across activities
 /// and the comparison against the dial are plain comparisons.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum SalienceLevel {
     /// Nothing above her cursor, or only her own words.
     Quiet,
@@ -55,16 +57,37 @@ pub enum ExpectedVerdict {
 /// curriculum lifter read the same reasons the wake policy read.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SalienceReason {
-    MentionedMe { by: Uuid },
-    HumanSpoke { who: Uuid },
-    VerdictOnMyWork { card_id: Uuid, outcome: ObservedVerdict },
-    TeammateWaitingOnMe { who: Uuid },
-    MyCardMoved { card_id: Uuid, by: Uuid },
-    Blocker { card_id: Uuid, what: String },
+    MentionedMe {
+        by: Uuid,
+    },
+    HumanSpoke {
+        who: Uuid,
+    },
+    VerdictOnMyWork {
+        card_id: Uuid,
+        outcome: ObservedVerdict,
+    },
+    TeammateWaitingOnMe {
+        who: Uuid,
+    },
+    MyCardMoved {
+        card_id: Uuid,
+        by: Uuid,
+    },
+    Blocker {
+        card_id: Uuid,
+        what: String,
+    },
     /// The world broke with her expectation. The three-job signal.
-    Surprise { expected: Expectation, observed: Observed },
+    Surprise {
+        expected: Expectation,
+        observed: Observed,
+    },
     /// Past the time she expected something by, nothing came.
-    Silent { expected_by_ms: u64, now_ms: u64 },
+    Silent {
+        expected_by_ms: u64,
+        now_ms: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -77,7 +100,10 @@ pub enum ObservedVerdict {
 /// What was observed when a `Surprise` fired, typed.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Observed {
-    Verdict { card_id: Uuid, outcome: ObservedVerdict },
+    Verdict {
+        card_id: Uuid,
+        outcome: ObservedVerdict,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -87,7 +113,10 @@ pub struct Salience {
 }
 
 impl Salience {
-    pub const QUIET: Salience = Salience { level: SalienceLevel::Quiet, reasons: Vec::new() };
+    pub const QUIET: Salience = Salience {
+        level: SalienceLevel::Quiet,
+        reasons: Vec::new(),
+    };
 
     fn raise(&mut self, level: SalienceLevel, reason: SalienceReason) {
         if level > self.level {
@@ -102,11 +131,25 @@ impl Salience {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BoardChange {
     /// `review` is the review's own id: the identity a duplicate delivery is recognised by.
-    Reviewed { card_id: Uuid, outcome: ObservedVerdict, reviewer: Uuid, review: Uuid },
+    Reviewed {
+        card_id: Uuid,
+        outcome: ObservedVerdict,
+        reviewer: Uuid,
+        review: Uuid,
+    },
     /// A card changed column (claimed, review, done...). Notable; Addressed on her own card.
-    Moved { card_id: Uuid, by: Uuid },
-    Blocked { card_id: Uuid, what: String },
-    WaitingOnMe { card_id: Uuid, who: Uuid },
+    Moved {
+        card_id: Uuid,
+        by: Uuid,
+    },
+    Blocked {
+        card_id: Uuid,
+        what: String,
+    },
+    WaitingOnMe {
+        card_id: Uuid,
+        who: Uuid,
+    },
 }
 
 /// Everything about her the function needs, so it stays pure.
@@ -149,7 +192,11 @@ impl SpeechLine {
         me: &super::persona_identity::PersonaIdentity,
     ) -> Self {
         let typed = matches!(event.target, MentionTarget::Peer(p) if p.as_uuid() == me.id);
-        let named = event.body.as_ref().and_then(|b| b.as_text()).is_some_and(|t| me.mentions(t));
+        let named = event
+            .body
+            .as_ref()
+            .and_then(|b| b.as_text())
+            .is_some_and(|t| me.mentions(t));
         Self {
             sender: event.peer_id.as_uuid(),
             addressed_to_me: typed || named,
@@ -185,19 +232,30 @@ pub fn salience(
             s.level = SalienceLevel::Notable;
         }
         if line.addressed_to_me {
-            s.raise(SalienceLevel::Addressed, SalienceReason::MentionedMe { by: sender });
+            s.raise(
+                SalienceLevel::Addressed,
+                SalienceReason::MentionedMe { by: sender },
+            );
         }
         if me.humans.contains(&sender) {
-            s.raise(SalienceLevel::Addressed, SalienceReason::HumanSpoke { who: sender });
+            s.raise(
+                SalienceLevel::Addressed,
+                SalienceReason::HumanSpoke { who: sender },
+            );
         }
     }
 
     for change in delta.board {
         match change {
-            BoardChange::Reviewed { card_id, outcome, .. } if me.held_cards.contains(card_id) => {
+            BoardChange::Reviewed {
+                card_id, outcome, ..
+            } if me.held_cards.contains(card_id) => {
                 s.raise(
                     SalienceLevel::Addressed,
-                    SalienceReason::VerdictOnMyWork { card_id: *card_id, outcome: *outcome },
+                    SalienceReason::VerdictOnMyWork {
+                        card_id: *card_id,
+                        outcome: *outcome,
+                    },
                 );
                 if let Some(exp) = expectation {
                     let contradicted = match (exp.verdict, outcome) {
@@ -210,7 +268,10 @@ pub fn salience(
                             SalienceLevel::Urgent,
                             SalienceReason::Surprise {
                                 expected: exp.clone(),
-                                observed: Observed::Verdict { card_id: *card_id, outcome: *outcome },
+                                observed: Observed::Verdict {
+                                    card_id: *card_id,
+                                    outcome: *outcome,
+                                },
                             },
                         );
                     }
@@ -219,17 +280,33 @@ pub fn salience(
             BoardChange::Blocked { card_id, what } if me.held_cards.contains(card_id) => {
                 s.raise(
                     SalienceLevel::Urgent,
-                    SalienceReason::Blocker { card_id: *card_id, what: what.clone() },
+                    SalienceReason::Blocker {
+                        card_id: *card_id,
+                        what: what.clone(),
+                    },
                 );
             }
             BoardChange::WaitingOnMe { who, .. } => {
-                s.raise(SalienceLevel::Addressed, SalienceReason::TeammateWaitingOnMe { who: *who });
+                s.raise(
+                    SalienceLevel::Addressed,
+                    SalienceReason::TeammateWaitingOnMe { who: *who },
+                );
             }
-            BoardChange::Moved { card_id, by } if *by != mine && me.held_cards.contains(card_id) => {
-                s.raise(SalienceLevel::Addressed, SalienceReason::MyCardMoved { card_id: *card_id, by: *by });
+            BoardChange::Moved { card_id, by }
+                if *by != mine && me.held_cards.contains(card_id) =>
+            {
+                s.raise(
+                    SalienceLevel::Addressed,
+                    SalienceReason::MyCardMoved {
+                        card_id: *card_id,
+                        by: *by,
+                    },
+                );
             }
             BoardChange::Moved { by, .. } if *by == mine => {}
-            BoardChange::Reviewed { .. } | BoardChange::Blocked { .. } | BoardChange::Moved { .. } => {
+            BoardChange::Reviewed { .. }
+            | BoardChange::Blocked { .. }
+            | BoardChange::Moved { .. } => {
                 if s.level < SalienceLevel::Notable {
                     s.level = SalienceLevel::Notable;
                 }
@@ -241,7 +318,13 @@ pub fn salience(
         if let Some(by) = exp.by_ms {
             let nothing_came = delta.speech.is_empty() && delta.board.is_empty();
             if nothing_came && now_ms > by {
-                s.raise(SalienceLevel::Addressed, SalienceReason::Silent { expected_by_ms: by, now_ms });
+                s.raise(
+                    SalienceLevel::Addressed,
+                    SalienceReason::Silent {
+                        expected_by_ms: by,
+                        now_ms,
+                    },
+                );
             }
         }
     }
@@ -254,7 +337,11 @@ mod tests {
     use super::*;
 
     fn element(from: Uuid, target: MentionTarget, _text: &str) -> SpeechLine {
-        SpeechLine { sender: from, addressed_to_me: matches!(target, MentionTarget::Peer(p) if p == PeerId::from_uuid(ME)), occurred_at_ms: 1_000 }
+        SpeechLine {
+            sender: from,
+            addressed_to_me: matches!(target, MentionTarget::Peer(p) if p == PeerId::from_uuid(ME)),
+            occurred_at_ms: 1_000,
+        }
     }
 
     const ME: Uuid = Uuid::from_u128(0x1);
@@ -263,7 +350,11 @@ mod tests {
     const CARD: Uuid = Uuid::from_u128(0x9);
 
     fn me<'a>(humans: &'a [Uuid], held: &'a [Uuid]) -> Me<'a> {
-        Me { peer_id: PeerId::from_uuid(ME), humans, held_cards: held }
+        Me {
+            peer_id: PeerId::from_uuid(ME),
+            humans,
+            held_cards: held,
+        }
     }
 
     // what this catches: the wake policy's inputs. Her own words are Quiet; a peer's
@@ -272,18 +363,62 @@ mod tests {
     #[test]
     fn mention_and_human_are_addressed_peer_is_notable_self_is_quiet() {
         let own = [element(ME, MentionTarget::All, "thinking")];
-        assert_eq!(salience(&ActivityDelta { speech: &own, board: &[] }, &me(&[], &[]), None, 0).level, SalienceLevel::Quiet);
+        assert_eq!(
+            salience(
+                &ActivityDelta {
+                    speech: &own,
+                    board: &[]
+                },
+                &me(&[], &[]),
+                None,
+                0
+            )
+            .level,
+            SalienceLevel::Quiet
+        );
 
         let peer = [element(PEER, MentionTarget::All, "hi all")];
-        assert_eq!(salience(&ActivityDelta { speech: &peer, board: &[] }, &me(&[], &[]), None, 0).level, SalienceLevel::Notable);
+        assert_eq!(
+            salience(
+                &ActivityDelta {
+                    speech: &peer,
+                    board: &[]
+                },
+                &me(&[], &[]),
+                None,
+                0
+            )
+            .level,
+            SalienceLevel::Notable
+        );
 
-        let mention = [element(PEER, MentionTarget::Peer(PeerId::from_uuid(ME)), "@her")];
-        let s = salience(&ActivityDelta { speech: &mention, board: &[] }, &me(&[], &[]), None, 0);
+        let mention = [element(
+            PEER,
+            MentionTarget::Peer(PeerId::from_uuid(ME)),
+            "@her",
+        )];
+        let s = salience(
+            &ActivityDelta {
+                speech: &mention,
+                board: &[],
+            },
+            &me(&[], &[]),
+            None,
+            0,
+        );
         assert_eq!(s.level, SalienceLevel::Addressed);
         assert!(matches!(s.reasons[0], SalienceReason::MentionedMe { by } if by == PEER));
 
         let human = [element(JOEL, MentionTarget::All, "how is it going")];
-        let s = salience(&ActivityDelta { speech: &human, board: &[] }, &me(&[JOEL], &[]), None, 0);
+        let s = salience(
+            &ActivityDelta {
+                speech: &human,
+                board: &[],
+            },
+            &me(&[JOEL], &[]),
+            None,
+            0,
+        );
         assert_eq!(s.level, SalienceLevel::Addressed);
         assert!(matches!(s.reasons[0], SalienceReason::HumanSpoke { who } if who == JOEL));
     }
@@ -294,24 +429,76 @@ mod tests {
     // lifter key on. A verdict on someone else's card is only Notable.
     #[test]
     fn a_verdict_against_her_expectation_is_a_surprise() {
-        let reviewed = [BoardChange::Reviewed { card_id: CARD, outcome: ObservedVerdict::Failed, reviewer: PEER, review: Uuid::from_u128(0x5e) }];
+        let reviewed = [BoardChange::Reviewed {
+            card_id: CARD,
+            outcome: ObservedVerdict::Failed,
+            reviewer: PEER,
+            review: Uuid::from_u128(0x5e),
+        }];
         let held = [CARD];
-        let s = salience(&ActivityDelta { speech: &[], board: &reviewed }, &me(&[], &held), None, 0);
+        let s = salience(
+            &ActivityDelta {
+                speech: &[],
+                board: &reviewed,
+            },
+            &me(&[], &held),
+            None,
+            0,
+        );
         assert_eq!(s.level, SalienceLevel::Addressed);
 
-        let expected_pass = Expectation { text: "review passes; then deploy".into(), by_ms: None, verdict: Some(ExpectedVerdict::Passed) };
-        let s = salience(&ActivityDelta { speech: &[], board: &reviewed }, &me(&[], &held), Some(&expected_pass), 0);
+        let expected_pass = Expectation {
+            text: "review passes; then deploy".into(),
+            by_ms: None,
+            verdict: Some(ExpectedVerdict::Passed),
+        };
+        let s = salience(
+            &ActivityDelta {
+                speech: &[],
+                board: &reviewed,
+            },
+            &me(&[], &held),
+            Some(&expected_pass),
+            0,
+        );
         assert_eq!(s.level, SalienceLevel::Urgent);
         assert!(s.reasons.iter().any(|r| matches!(r,
             SalienceReason::Surprise { expected, observed: Observed::Verdict { card_id, outcome: ObservedVerdict::Failed } }
             if *card_id == CARD && expected.verdict == Some(ExpectedVerdict::Passed))));
 
-        let expected_fail = Expectation { verdict: Some(ExpectedVerdict::Failed), ..expected_pass.clone() };
-        let s = salience(&ActivityDelta { speech: &[], board: &reviewed }, &me(&[], &held), Some(&expected_fail), 0);
-        assert_eq!(s.level, SalienceLevel::Addressed, "a confirmed expectation is not a surprise");
+        let expected_fail = Expectation {
+            verdict: Some(ExpectedVerdict::Failed),
+            ..expected_pass.clone()
+        };
+        let s = salience(
+            &ActivityDelta {
+                speech: &[],
+                board: &reviewed,
+            },
+            &me(&[], &held),
+            Some(&expected_fail),
+            0,
+        );
+        assert_eq!(
+            s.level,
+            SalienceLevel::Addressed,
+            "a confirmed expectation is not a surprise"
+        );
 
-        let s = salience(&ActivityDelta { speech: &[], board: &reviewed }, &me(&[], &[]), Some(&expected_pass), 0);
-        assert_eq!(s.level, SalienceLevel::Notable, "someone else's verdict: {s:?}");
+        let s = salience(
+            &ActivityDelta {
+                speech: &[],
+                board: &reviewed,
+            },
+            &me(&[], &[]),
+            Some(&expected_pass),
+            0,
+        );
+        assert_eq!(
+            s.level,
+            SalienceLevel::Notable,
+            "someone else's verdict: {s:?}"
+        );
     }
 
     // what this catches: silence as a signal. Past the time she expected a reply
@@ -319,15 +506,55 @@ mod tests {
     // Quiet; and a blocker on her held card is Urgent regardless of her dial.
     #[test]
     fn silence_past_her_deadline_and_a_blocker_on_her_card() {
-        let exp = Expectation { text: "Cormac replies".into(), by_ms: Some(10_000), verdict: None };
+        let exp = Expectation {
+            text: "Cormac replies".into(),
+            by_ms: Some(10_000),
+            verdict: None,
+        };
         let s = salience(&ActivityDelta::default(), &me(&[], &[]), Some(&exp), 20_000);
         assert_eq!(s.level, SalienceLevel::Addressed);
-        assert!(matches!(s.reasons[0], SalienceReason::Silent { expected_by_ms: 10_000, now_ms: 20_000 }));
-        assert_eq!(salience(&ActivityDelta::default(), &me(&[], &[]), Some(&exp), 5_000).level, SalienceLevel::Quiet);
+        assert!(matches!(
+            s.reasons[0],
+            SalienceReason::Silent {
+                expected_by_ms: 10_000,
+                now_ms: 20_000
+            }
+        ));
+        assert_eq!(
+            salience(&ActivityDelta::default(), &me(&[], &[]), Some(&exp), 5_000).level,
+            SalienceLevel::Quiet
+        );
 
-        let blocked = [BoardChange::Blocked { card_id: CARD, what: "CI red".into() }];
+        let blocked = [BoardChange::Blocked {
+            card_id: CARD,
+            what: "CI red".into(),
+        }];
         let held = [CARD];
-        assert_eq!(salience(&ActivityDelta { speech: &[], board: &blocked }, &me(&[], &held), None, 0).level, SalienceLevel::Urgent);
-        assert_eq!(salience(&ActivityDelta { speech: &[], board: &blocked }, &me(&[], &[]), None, 0).level, SalienceLevel::Notable);
+        assert_eq!(
+            salience(
+                &ActivityDelta {
+                    speech: &[],
+                    board: &blocked
+                },
+                &me(&[], &held),
+                None,
+                0
+            )
+            .level,
+            SalienceLevel::Urgent
+        );
+        assert_eq!(
+            salience(
+                &ActivityDelta {
+                    speech: &[],
+                    board: &blocked
+                },
+                &me(&[], &[]),
+                None,
+                0
+            )
+            .level,
+            SalienceLevel::Notable
+        );
     }
 }

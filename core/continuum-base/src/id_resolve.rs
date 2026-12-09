@@ -132,7 +132,8 @@ pub fn handle_prefix(s: &str) -> Option<String> {
     if let Ok(id) = Uuid::parse_str(s) {
         return Some(id.simple().to_string());
     }
-    ((MIN_PREFIX_HEX..32).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_hexdigit())).then(|| s.to_ascii_lowercase())
+    ((MIN_PREFIX_HEX..32).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_hexdigit()))
+        .then(|| s.to_ascii_lowercase())
 }
 
 /// Every DISTINCT candidate whose simple-hex form starts with `needle` (lowercase hex), sorted.
@@ -188,7 +189,9 @@ mod tests {
     fn strict_handles_preserve_disambiguating_digits() {
         let a = u("12345678-1000-4000-8000-000000000001");
         let b = u("12345678-2000-4000-8000-000000000002");
-        assert!(resolve_handle("12345678", &[a, b], "execution").unwrap_err().contains("ambiguous"));
+        assert!(resolve_handle("12345678", &[a, b], "execution")
+            .unwrap_err()
+            .contains("ambiguous"));
         assert_eq!(resolve_handle("123456781", &[a, b], "execution"), Ok(a));
         assert_eq!(resolve_handle(&a.to_string(), &[a, b], "execution"), Ok(a));
         assert!(resolve_handle("12345678garbage", &[a], "execution").is_err());

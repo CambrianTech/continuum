@@ -11,12 +11,18 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::pr_head::{read_at_head, GithubAnnotationsRead, GithubCheck, GithubCheckAnnotation, GithubCheckFailure, GithubCheckState, GithubFailedLogRead, PrAddress, RolledCheck};
+use super::pr_head::{
+    read_at_head, GithubAnnotationsRead, GithubCheck, GithubCheckAnnotation, GithubCheckFailure,
+    GithubCheckState, GithubFailedLogRead, PrAddress, RolledCheck,
+};
 use super::{run_gh_owned, workspace_root_for, GhRunError};
 use crate::modules::code::CodeState;
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubPrChecksParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubPrChecksParams.ts"
+)]
 pub struct GithubPrChecksParams {
     /// `owner/name`; omit for your workspace's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -29,12 +35,18 @@ pub struct GithubPrChecksParams {
 
 impl GithubPrChecksParams {
     pub fn address(&self) -> PrAddress<'_> {
-        PrAddress { repo: self.repo.as_deref(), number: self.number }
+        PrAddress {
+            repo: self.repo.as_deref(),
+            number: self.number,
+        }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubPrChecksResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubPrChecksResult.ts"
+)]
 pub struct GithubPrChecksResult {
     #[ts(type = "number")]
     pub number: u64,
@@ -60,20 +72,36 @@ fn annotations_of(answer: &str) -> Result<Vec<GithubCheckAnnotation>, serde_json
     let listed: Vec<ApiAnnotation> = serde_json::from_str(answer.trim())?;
     Ok(listed
         .into_iter()
-        .map(|a| GithubCheckAnnotation { path: a.path, line: a.start_line, level: a.annotation_level, title: a.title.filter(|t| !t.is_empty()), message: a.message })
+        .map(|a| GithubCheckAnnotation {
+            path: a.path,
+            line: a.start_line,
+            level: a.annotation_level,
+            title: a.title.filter(|t| !t.is_empty()),
+            message: a.message,
+        })
         .collect())
 }
 
 /// What failed workflow job `job` left to read: its annotations and its failing steps' log, each
 /// read on its own, so one GitHub has not served yet never hides the other.
 async fn failure_of(root: &Path, pr: &PrAddress<'_>, job: u64) -> GithubCheckFailure {
-    let api = vec!["api".to_string(), format!("repos/{}/check-runs/{job}/annotations?per_page=100", pr.api_repo())];
+    let api = vec![
+        "api".to_string(),
+        format!(
+            "repos/{}/check-runs/{job}/annotations?per_page=100",
+            pr.api_repo()
+        ),
+    ];
     let annotations = match run_gh_owned(root, &api, None).await {
         Ok(answer) => match annotations_of(&answer) {
             Ok(annotations) => GithubAnnotationsRead::Read { annotations },
-            Err(unread) => GithubAnnotationsRead::Unavailable { why: unread.to_string() },
+            Err(unread) => GithubAnnotationsRead::Unavailable {
+                why: unread.to_string(),
+            },
         },
-        Err(unserved) => GithubAnnotationsRead::Unavailable { why: unserved.to_string() },
+        Err(unserved) => GithubAnnotationsRead::Unavailable {
+            why: unserved.to_string(),
+        },
     };
     let mut log_args: Vec<String> = ["run", "view", "--job"].map(str::to_string).to_vec();
     log_args.extend([job.to_string(), "--log-failed".to_string()]);
@@ -82,7 +110,9 @@ async fn failure_of(root: &Path, pr: &PrAddress<'_>, job: u64) -> GithubCheckFai
     }
     let log = match run_gh_owned(root, &log_args, None).await {
         Ok(log) => GithubFailedLogRead::Read { log },
-        Err(unserved) => GithubFailedLogRead::Unavailable { why: unserved.to_string() },
+        Err(unserved) => GithubFailedLogRead::Unavailable {
+            why: unserved.to_string(),
+        },
     };
     GithubCheckFailure { annotations, log }
 }
@@ -105,10 +135,22 @@ fn ordered(mut checks: Vec<GithubCheck>) -> Vec<GithubCheck> {
 
 /// Pull request `pr`'s checks at its head, read from `root`. The failed jobs' details are fetched
 /// together.
-pub async fn checks_of(root: &Path, pr: &PrAddress<'_>) -> Result<GithubPrChecksResult, GhRunError> {
+pub async fn checks_of(
+    root: &Path,
+    pr: &PrAddress<'_>,
+) -> Result<GithubPrChecksResult, GhRunError> {
     let at = read_at_head(root, pr).await?;
-    let checks = futures::future::join_all(at.checks.into_iter().map(|rolled| reported(root, pr, rolled))).await;
-    Ok(GithubPrChecksResult { number: at.number, head: at.head.to_string(), checks: ordered(checks) })
+    let checks = futures::future::join_all(
+        at.checks
+            .into_iter()
+            .map(|rolled| reported(root, pr, rolled)),
+    )
+    .await;
+    Ok(GithubPrChecksResult {
+        number: at.number,
+        head: at.head.to_string(),
+        checks: ordered(checks),
+    })
 }
 
 crate::action_command! {
@@ -132,7 +174,14 @@ mod tests {
     use super::*;
 
     fn check(name: &str, state: GithubCheckState) -> GithubCheck {
-        GithubCheck { name: name.into(), workflow: None, state, conclusion: None, link: None, failure: None }
+        GithubCheck {
+            name: name.into(),
+            workflow: None,
+            state,
+            conclusion: None,
+            link: None,
+            failure: None,
+        }
     }
 
     // what this catches: a red check buried under green ones, so the reader acts on the wrong one;
@@ -159,9 +208,18 @@ mod tests {
         let read = annotations_of(answer).expect("annotations");
         assert_eq!(
             read[0],
-            GithubCheckAnnotation { path: "src/lib.rs".into(), line: 42, level: "failure".into(), title: None, message: "error[E0308]: mismatched types".into() }
+            GithubCheckAnnotation {
+                path: "src/lib.rs".into(),
+                line: 42,
+                level: "failure".into(),
+                title: None,
+                message: "error[E0308]: mismatched types".into()
+            }
         );
         assert_eq!(read[1].title.as_deref(), Some("Node 16"));
-        assert!(annotations_of("not json").is_err(), "a malformed answer is said, never an empty list");
+        assert!(
+            annotations_of("not json").is_err(),
+            "a malformed answer is said, never an empty list"
+        );
     }
 }

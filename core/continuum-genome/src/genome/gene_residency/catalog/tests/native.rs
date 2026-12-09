@@ -35,7 +35,9 @@ impl Engine {
 }
 
 fn required(var: &str) -> String {
-    std::env::var(var).unwrap_or_else(|_| panic!("test: set {var} to run the native gene-catalog proof")) // test: names the missing input
+    std::env::var(var)
+        .unwrap_or_else(|_| panic!("test: set {var} to run the native gene-catalog proof"))
+    // test: names the missing input
 }
 
 /// A free local port, released for the engine to bind.
@@ -43,7 +45,11 @@ fn required(var: &str) -> String {
 /// [`GENE`]: the gene the catalog loads and retires. (The engine wrote it over HTTP once; that writer
 /// was the trainer's and left with it, card 28aac827.)
 fn place_gene(train_dir: &std::path::Path) {
-    std::fs::copy(required("CONTINUUM_NATIVE_ENGINE_GENE"), train_dir.join(GENE)).expect("test: the gene is placed in the train dir");
+    std::fs::copy(
+        required("CONTINUUM_NATIVE_ENGINE_GENE"),
+        train_dir.join(GENE),
+    )
+    .expect("test: the gene is placed in the train dir");
 }
 
 fn free_port() -> u16 {
@@ -55,7 +61,18 @@ fn free_port() -> u16 {
 /// readiness line, never a timer). A process that exits first fails the test with what it printed.
 async fn start(port: u16, train_dir: &std::path::Path) -> Engine {
     let mut child = tokio::process::Command::new(required("CONTINUUM_NATIVE_ENGINE_BIN"))
-        .args(["-m", &required("CONTINUUM_NATIVE_ENGINE_MODEL"), "--host", "127.0.0.1", "--port", &port.to_string(), "-np", "3", "-c", "6144"])
+        .args([
+            "-m",
+            &required("CONTINUUM_NATIVE_ENGINE_MODEL"),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "-np",
+            "3",
+            "-c",
+            "6144",
+        ])
         .arg("--train-dir")
         .arg(train_dir)
         .stdout(Stdio::null())
@@ -66,28 +83,47 @@ async fn start(port: u16, train_dir: &std::path::Path) -> Engine {
     let mut lines = BufReader::new(child.stderr.take().expect("test: stderr was piped")).lines(); // test: piped above
     let mut printed = Vec::new();
     loop {
-        match lines.next_line().await.expect("test: the engine's stderr reads") { // test: a pipe read
+        match lines
+            .next_line()
+            .await
+            .expect("test: the engine's stderr reads")
+        {
+            // test: a pipe read
             Some(line) if line.contains("listening on") => break, // printed after the model loads
             Some(line) => printed.push(line),
-            None => panic!("test: the engine exited before listening:\n{}", printed.join("\n")),
+            None => panic!(
+                "test: the engine exited before listening:\n{}",
+                printed.join("\n")
+            ),
         }
     }
     // keep draining stderr so the engine never blocks on a full pipe
     tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-    Engine { child, root: format!("http://127.0.0.1:{port}") }
+    Engine {
+        child,
+        root: format!("http://127.0.0.1:{port}"),
+    }
 }
 
 /// The engine as the learning routes know it: its process incarnation at `port`.
 fn learning(engine: &Engine, port: u16) -> LearningEngine {
     let pid = engine.child.id().expect("test: a running engine has a pid"); // test: spawned above
-    LearningEngine::of(EngineIncarnation::of(pid, port).expect("test: its start time is readable")) // test: a live local process
+    LearningEngine::of(EngineIncarnation::of(pid, port).expect("test: its start time is readable"))
+    // test: a live local process
 }
 
 /// The engine's identity, read first, as `converge_genome` reads it before the catalog.
 async fn identity(engine: &LearningEngine) -> LedgerEngine {
-    match engine.learn_ledger().await.expect("test: the ledger answers") { // test: a live engine with --train-dir
+    match engine
+        .learn_ledger()
+        .await
+        .expect("test: the ledger answers")
+    {
+        // test: a live engine with --train-dir
         LedgerAnswer::Ledger(snapshot) => snapshot.engine,
-        LedgerAnswer::NoLedger => panic!("test: this engine has no learning ledger; build the fork with the learning routes"),
+        LedgerAnswer::NoLedger => panic!(
+            "test: this engine has no learning ledger; build the fork with the learning routes"
+        ),
     }
 }
 
@@ -103,17 +139,30 @@ async fn act(client: &reqwest::Client, root: &str, slot: u32, prompt: &str) -> u
         .json()
         .await
         .expect("test: the completion reply is JSON"); // test: the engine's own reply shape
-    reply["timings"]["cache_n"].as_u64().expect("test: the reply names its cached prefix") // test: the fork reports timings.cache_n
+    reply["timings"]["cache_n"]
+        .as_u64()
+        .expect("test: the reply names its cached prefix") // test: the fork reports timings.cache_n
 }
 
 /// The ids the engine lists for adapter `name`.
 async fn listed(client: &reqwest::Client, root: &str, name: &str) -> Vec<i64> {
-    let catalog: serde_json::Value = client.get(format!("{root}/lora-adapters")).send().await.expect("test: the catalog answers").json().await.expect("test: the catalog is JSON"); // test: a live engine
+    let catalog: serde_json::Value = client
+        .get(format!("{root}/lora-adapters"))
+        .send()
+        .await
+        .expect("test: the catalog answers")
+        .json()
+        .await
+        .expect("test: the catalog is JSON"); // test: a live engine
     catalog
         .as_array()
         .expect("test: the catalog is a list") // test: the engine's own reply shape
         .iter()
-        .filter(|entry| entry["path"].as_str().is_some_and(|path| path.ends_with(name)))
+        .filter(|entry| {
+            entry["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with(name))
+        })
         .filter_map(|entry| entry["id"].as_i64())
         .collect()
 }
@@ -127,7 +176,10 @@ const RESIDENTS: [&str; 2] = [
 async fn residents_kept_their_kv(client: &reqwest::Client, root: &str, before: &[u64], when: &str) {
     for ((slot, prompt), reused) in (0u32..).zip(RESIDENTS).zip(before) {
         let cached = act(client, root, slot, prompt).await;
-        assert_eq!(cached, *reused, "{when}: resident in slot {slot} lost her cached prefix");
+        assert_eq!(
+            cached, *reused,
+            "{when}: resident in slot {slot} lost her cached prefix"
+        );
     }
 }
 
@@ -147,7 +199,10 @@ async fn an_adopted_engines_gene_change_keeps_every_residents_kv() {
         act(&client, &engine.root, slot, prompt).await;
         before.push(act(&client, &engine.root, slot, prompt).await); // the prefix she reuses
     }
-    assert!(before.iter().all(|cached| *cached > 0), "the engine reuses each resident's prefix: {before:?}");
+    assert!(
+        before.iter().all(|cached| *cached > 0),
+        "the engine reuses each resident's prefix: {before:?}"
+    );
 
     // the gene: a LoRA for this model, placed in the engine's train dir
     let learner = learning(&engine, port);
@@ -157,7 +212,10 @@ async fn an_adopted_engines_gene_change_keeps_every_residents_kv() {
     // adopted: the catalog's owner, under a held serving gate, bound to the identity read first
     // the operation is held on the catalog's OWN gate: admission inside another gate's operation refuses
     let catalog_authority = Authority::isolated(u64::MAX / 2);
-    let operation = catalog_authority.serving.try_operation().expect("test: a fresh gate is free"); // test: nothing else holds it
+    let operation = catalog_authority
+        .serving
+        .try_operation()
+        .expect("test: a fresh gate is free"); // test: nothing else holds it
     let catalog = GeneCatalog::new(catalog_authority);
     let ledger = identity(&learner).await;
     let gene = train_dir.path().join(GENE).to_string_lossy().into_owned();
@@ -166,18 +224,42 @@ async fn an_adopted_engines_gene_change_keeps_every_residents_kv() {
         engine: learner.clone(),
         ledger: ledger.clone(),
         retire: vec![],
-        add: vec![Add { gene: gene.clone(), name: GENE.into(), staged: train_dir.path().join(GENE) }],
+        add: vec![Add {
+            gene: gene.clone(),
+            name: GENE.into(),
+            staged: train_dir.path().join(GENE),
+        }],
     };
     let loaded = catalog.converge(add).await;
-    assert_eq!(loaded.end, CatalogEnd::Done, "the gene loads inside a leased residency: {loaded:?}");
+    assert_eq!(
+        loaded.end,
+        CatalogEnd::Done,
+        "the gene loads inside a leased residency: {loaded:?}"
+    );
     let ids = listed(&client, &engine.root, GENE).await;
     assert_eq!(ids.len(), 1, "the engine lists the gene once");
     residents_kept_their_kv(&client, &engine.root, &before, "after the gene loaded").await;
 
-    let retire = CatalogChange { operation: &operation, engine: learner.clone(), ledger, retire: vec![Retire { gene: gene.clone(), id: ids[0] }], add: vec![] };
+    let retire = CatalogChange {
+        operation: &operation,
+        engine: learner.clone(),
+        ledger,
+        retire: vec![Retire {
+            gene: gene.clone(),
+            id: ids[0],
+        }],
+        add: vec![],
+    };
     let retired = catalog.converge(retire).await;
-    assert_eq!(retired.end, CatalogEnd::Done, "the gene retires bound to this engine: {retired:?}");
-    assert!(listed(&client, &engine.root, GENE).await.is_empty(), "the engine no longer lists it");
+    assert_eq!(
+        retired.end,
+        CatalogEnd::Done,
+        "the gene retires bound to this engine: {retired:?}"
+    );
+    assert!(
+        listed(&client, &engine.root, GENE).await.is_empty(),
+        "the engine no longer lists it"
+    );
     residents_kept_their_kv(&client, &engine.root, &before, "after the gene retired").await;
 }
 
@@ -198,7 +280,10 @@ async fn a_replacement_on_the_same_port_refuses_the_change_bound_to_the_old_engi
     let second = start(port, train_dir.path()).await;
     let client = reqwest::Client::new();
 
-    let operation = authority.serving.try_operation().expect("test: a fresh gate is free"); // test: nothing else holds it
+    let operation = authority
+        .serving
+        .try_operation()
+        .expect("test: a fresh gate is free"); // test: nothing else holds it
     let resources = std::sync::Arc::clone(&authority.resources);
     let catalog = GeneCatalog::new(authority);
     let gene = train_dir.path().join(GENE).to_string_lossy().into_owned();
@@ -207,24 +292,65 @@ async fn a_replacement_on_the_same_port_refuses_the_change_bound_to_the_old_engi
         engine: learner.clone(),
         ledger: stale.clone(),
         retire: vec![],
-        add: vec![Add { gene: gene.clone(), name: GENE.into(), staged: train_dir.path().join(GENE) }],
+        add: vec![Add {
+            gene: gene.clone(),
+            name: GENE.into(),
+            staged: train_dir.path().join(GENE),
+        }],
     };
     let refused = catalog.converge(add).await;
-    assert_eq!(refused.end, CatalogEnd::Refused(CatalogRefusal::EngineReplaced), "{refused:?}");
-    assert!(listed(&client, &second.root, GENE).await.is_empty(), "nothing loaded into the replacement");
-    assert_eq!(resources.available_for("an observer", crate::resources::ResourceKind::Vram), u64::MAX / 2, "nothing leased");
+    assert_eq!(
+        refused.end,
+        CatalogEnd::Refused(CatalogRefusal::EngineReplaced),
+        "{refused:?}"
+    );
+    assert!(
+        listed(&client, &second.root, GENE).await.is_empty(),
+        "nothing loaded into the replacement"
+    );
+    assert_eq!(
+        resources.available_for("an observer", crate::resources::ResourceKind::Vram),
+        u64::MAX / 2,
+        "nothing leased"
+    );
 
     // the replacement holds a gene of its own; a retire bound to the old identity must not touch it
     let replacement = learning(&second, port);
     let own = identity(&replacement).await;
     let operation_two = Authority::isolated(u64::MAX / 2);
-    let held = operation_two.serving.try_operation().expect("test: a fresh gate is free"); // test: nothing else holds it
+    let held = operation_two
+        .serving
+        .try_operation()
+        .expect("test: a fresh gate is free"); // test: nothing else holds it
     let theirs = GeneCatalog::new(operation_two);
-    let load = CatalogChange { operation: &held, engine: replacement, ledger: own, retire: vec![], add: vec![Add { gene: gene.clone(), name: GENE.into(), staged: train_dir.path().join(GENE) }] };
+    let load = CatalogChange {
+        operation: &held,
+        engine: replacement,
+        ledger: own,
+        retire: vec![],
+        add: vec![Add {
+            gene: gene.clone(),
+            name: GENE.into(),
+            staged: train_dir.path().join(GENE),
+        }],
+    };
     assert_eq!(theirs.converge(load).await.end, CatalogEnd::Done);
     let ids = listed(&client, &second.root, GENE).await;
-    let retire = CatalogChange { operation: &operation, engine: learner, ledger: stale, retire: vec![Retire { gene, id: ids[0] }], add: vec![] };
+    let retire = CatalogChange {
+        operation: &operation,
+        engine: learner,
+        ledger: stale,
+        retire: vec![Retire { gene, id: ids[0] }],
+        add: vec![],
+    };
     let refused = catalog.converge(retire).await;
-    assert!(matches!(refused.end, CatalogEnd::Refused(_)), "a retire bound to the old engine refuses: {refused:?}");
-    assert_eq!(listed(&client, &second.root, GENE).await, ids, "the replacement still holds its gene");
+    assert!(
+        matches!(refused.end, CatalogEnd::Refused(_)),
+        "a retire bound to the old engine refuses: {refused:?}"
+    );
+    assert_eq!(
+        listed(&client, &second.root, GENE).await,
+        ids,
+        "the replacement still holds its gene"
+    );
 }

@@ -51,7 +51,11 @@ pub fn said_line(said: &str) -> String {
 /// compiler's stderr, and `code/shell` handing back a still-RUNNING handle, both
 /// read as success in the room. An accepted call is not a finished one, and a
 /// result nobody could decode is not a success either.
-pub fn act_line(verb: &str, object: &str, verdict: continuum_kernel::sdk_codegen::ActVerdict) -> String {
+pub fn act_line(
+    verb: &str,
+    object: &str,
+    verdict: continuum_kernel::sdk_codegen::ActVerdict,
+) -> String {
     let mark = match verdict {
         v if v.failed() => FAIL,
         v if v.running() => RUNNING,
@@ -82,9 +86,16 @@ mod tests {
         )));
         assert!(is_presence_line("  ⚙ code/edit swe/x.py ✗"));
         assert!(!is_presence_line("Joel here — which card do you hold?"));
-        assert_eq!(said_line("checking the parser first"), "💭 checking the parser first");
         assert_eq!(
-            act_line("code/edit", "a.py", ActVerdict::Declared(ToolVerdict::Failed)),
+            said_line("checking the parser first"),
+            "💭 checking the parser first"
+        );
+        assert_eq!(
+            act_line(
+                "code/edit",
+                "a.py",
+                ActVerdict::Declared(ToolVerdict::Failed)
+            ),
             "⚙ code/edit a.py ✗"
         );
 
@@ -92,7 +103,11 @@ mod tests {
         // A shell handed back still running, and a result the substrate could not
         // decode, both used to print the success tick.
         assert_eq!(
-            act_line("code/shell", "cargo test", ActVerdict::Declared(ToolVerdict::Running)),
+            act_line(
+                "code/shell",
+                "cargo test",
+                ActVerdict::Declared(ToolVerdict::Running)
+            ),
             "⚙ code/shell cargo test ⋯",
             "accepted is not finished"
         );

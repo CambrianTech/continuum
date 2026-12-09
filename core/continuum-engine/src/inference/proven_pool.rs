@@ -47,7 +47,10 @@ impl PoolContract {
     /// The contract the RUNNING engine serves under: the live lane's engine build (an engine
     /// installed since its launch is not the one that proved this pool) and the KV plan.
     pub fn running() -> Self {
-        PoolContract { engine: crate::inference::engine_slots::live_lane_build(), ..Self::live() }
+        PoolContract {
+            engine: crate::inference::engine_slots::live_lane_build(),
+            ..Self::live()
+        }
     }
 }
 
@@ -69,14 +72,19 @@ struct Proven {
 impl Proven {
     /// The largest pool `model` ran at under `contract`; `None` under any other or before any run.
     fn of(&self, model: &str, contract: &PoolContract) -> Option<u64> {
-        (&self.contract == contract).then(|| self.pools.get(model).copied()).flatten()
+        (&self.contract == contract)
+            .then(|| self.pools.get(model).copied())
+            .flatten()
     }
 
     /// Record `pool` for `model` under `contract`, raising its proof; a new contract starts empty.
     /// `true` when the record changed.
     fn raise(&mut self, model: &str, pool: u64, contract: PoolContract) -> bool {
         if self.contract != contract {
-            *self = Proven { contract, pools: BTreeMap::new() };
+            *self = Proven {
+                contract,
+                pools: BTreeMap::new(),
+            };
         }
         let held = self.pools.entry(model.to_string()).or_insert(0);
         let raised = pool > *held;
@@ -89,7 +97,9 @@ struct ProvenPools;
 impl SavedState for ProvenPools {
     const KIND: &'static str = "proven-pools";
     const FORMAT: u32 = 1;
-    const RETENTION: Retention = Retention::PerKey { bound: "one file per node, one record per model it has served" };
+    const RETENTION: Retention = Retention::PerKey {
+        bound: "one file per node, one record per model it has served",
+    };
     type Key = Singleton;
     type Contract = PoolContract;
     type Value = BTreeMap<String, u64>;
@@ -131,7 +141,12 @@ mod tests {
     use super::*;
 
     fn contract(engine: &str, cache_type: &str) -> PoolContract {
-        PoolContract { engine: Some(engine.into()), cache_type: cache_type.into(), flash_attn: false, backend: crate::inference::kv_cache_plan::ServingBackend::Cpu }
+        PoolContract {
+            engine: Some(engine.into()),
+            cache_type: cache_type.into(),
+            flash_attn: false,
+            backend: crate::inference::kv_cache_plan::ServingBackend::Cpu,
+        }
     }
 
     // what this catches: a core restart forgetting the pool a model ran at (Fable on #5835: a
@@ -140,7 +155,9 @@ mod tests {
     // or KV type loading as Diverged.
     #[test]
     fn a_proven_pool_survives_a_restart_and_no_other_contract_inherits_it() {
-        let Ok(dir) = tempfile::tempdir() else { panic!("a temp dir") };
+        let Ok(dir) = tempfile::tempdir() else {
+            panic!("a temp dir")
+        };
         let pools = BTreeMap::from([("m".to_string(), 152_064)]);
         continuum_saved_state::round_trip::every_outcome::<ProvenPools>(
             dir.path(),
@@ -156,17 +173,38 @@ mod tests {
     #[test]
     fn a_proof_holds_only_under_its_contract_and_only_rises() {
         let old = contract("abc:cpu", "f16");
-        let mut proven = Proven { contract: old.clone(), pools: BTreeMap::new() };
+        let mut proven = Proven {
+            contract: old.clone(),
+            pools: BTreeMap::new(),
+        };
         assert!(proven.raise("m", 100_000, old.clone()));
-        assert!(!proven.raise("m", 60_000, old.clone()), "a smaller healthy pool never lowers the proof");
+        assert!(
+            !proven.raise("m", 60_000, old.clone()),
+            "a smaller healthy pool never lowers the proof"
+        );
         assert_eq!(proven.of("m", &old), Some(100_000));
         assert_eq!(proven.of("other", &old), None);
-        let other_backend = PoolContract { backend: crate::inference::kv_cache_plan::ServingBackend::Metal, ..old.clone() };
-        for changed in [contract("def:cpu", "f16"), contract("abc:cpu", "q8_0"), other_backend] {
-            assert_eq!(proven.of("m", &changed), None, "{changed:?} inherits nothing");
+        let other_backend = PoolContract {
+            backend: crate::inference::kv_cache_plan::ServingBackend::Metal,
+            ..old.clone()
+        };
+        for changed in [
+            contract("def:cpu", "f16"),
+            contract("abc:cpu", "q8_0"),
+            other_backend,
+        ] {
+            assert_eq!(
+                proven.of("m", &changed),
+                None,
+                "{changed:?} inherits nothing"
+            );
         }
         let new = contract("def:cpu", "f16");
         assert!(proven.raise("m", 50_000, new.clone()));
-        assert_eq!((proven.of("m", &new), proven.of("m", &old)), (Some(50_000), None), "a new contract starts empty");
+        assert_eq!(
+            (proven.of("m", &new), proven.of("m", &old)),
+            (Some(50_000), None),
+            "a new contract starts empty"
+        );
     }
 }

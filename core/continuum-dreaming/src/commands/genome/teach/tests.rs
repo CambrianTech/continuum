@@ -11,7 +11,10 @@ use super::*;
 fn the_default_lesson_set_resolves_wherever_the_process_stands() {
     let tasks = lesson_tasks(None, None, None, true).expect("the default set resolves");
     assert!(!tasks.is_empty(), "the default set has lessons");
-    assert!(tasks.iter().all(|t| t.test.is_some()), "every default lesson carries its test");
+    assert!(
+        tasks.iter().all(|t| t.test.is_some()),
+        "every default lesson carries its test"
+    );
 }
 
 // what this catches: the command's wire name mirrors its file path

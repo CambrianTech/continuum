@@ -49,12 +49,18 @@ pub async fn import(
     collection: &'static str,
     max_epoch: u64,
 ) -> Result<Option<usize>, LegacyWatermarkImportError> {
-    let writer = adapter.writer().map_err(LegacyWatermarkImportError::Adapter)?;
+    let writer = adapter
+        .writer()
+        .map_err(LegacyWatermarkImportError::Adapter)?;
     tokio::task::spawn_blocking(move || {
-        let mut conn = writer
-            .lock()
-            .map_err(|e| LegacyWatermarkImportError::Adapter(format!("writer lock poisoned: {e}")))?;
-        import_in(&mut conn, &super::adapter::naming::to_table_name(collection), max_epoch)
+        let mut conn = writer.lock().map_err(|e| {
+            LegacyWatermarkImportError::Adapter(format!("writer lock poisoned: {e}"))
+        })?;
+        import_in(
+            &mut conn,
+            &super::adapter::naming::to_table_name(collection),
+            max_epoch,
+        )
     })
     .await
     .map_err(|e| LegacyWatermarkImportError::Join(e.to_string()))?
@@ -77,8 +83,14 @@ fn import_in(
     if !exists {
         return Ok(None);
     }
-    let rows: Vec<(rusqlite::types::Value, rusqlite::types::Value, rusqlite::types::Value)> = {
-        let mut stmt = tx.prepare(&format!("SELECT grantee, epoch, updated_at_ms FROM {LEGACY_TABLE}"))?;
+    let rows: Vec<(
+        rusqlite::types::Value,
+        rusqlite::types::Value,
+        rusqlite::types::Value,
+    )> = {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT grantee, epoch, updated_at_ms FROM {LEGACY_TABLE}"
+        ))?;
         let mapped = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         mapped.collect::<Result<_, _>>()?
     };
@@ -95,7 +107,10 @@ fn import_in(
         let grantee = exact_grantee(grantee)?;
         let epoch = exact_count(&grantee, "epoch", epoch, max_epoch)?;
         let updated_at_ms = exact_count(&grantee, "updated_at_ms", updated_at_ms, i64::MAX as u64)?;
-        tx.execute(&upsert, params![grantee.to_string(), now, epoch, updated_at_ms])?;
+        tx.execute(
+            &upsert,
+            params![grantee.to_string(), now, epoch, updated_at_ms],
+        )?;
     }
     tx.execute(&format!("DROP TABLE {LEGACY_TABLE}"), [])?;
     tx.commit()?;
@@ -104,9 +119,12 @@ fn import_in(
 
 fn exact_grantee(value: &rusqlite::types::Value) -> Result<Uuid, LegacyWatermarkImportError> {
     match value {
-        rusqlite::types::Value::Text(text) => Uuid::parse_str(text).map_err(|e| {
-            LegacyWatermarkImportError::CorruptRow { grantee: text.clone(), reason: format!("grantee is not a UUID: {e}") }
-        }),
+        rusqlite::types::Value::Text(text) => {
+            Uuid::parse_str(text).map_err(|e| LegacyWatermarkImportError::CorruptRow {
+                grantee: text.clone(),
+                reason: format!("grantee is not a UUID: {e}"),
+            })
+        }
         other => Err(LegacyWatermarkImportError::CorruptRow {
             grantee: format!("{other:?}"),
             reason: "grantee is not text".to_string(),
@@ -121,10 +139,15 @@ fn exact_count(
     value: &rusqlite::types::Value,
     max: u64,
 ) -> Result<i64, LegacyWatermarkImportError> {
-    let corrupt = |reason: String| LegacyWatermarkImportError::CorruptRow { grantee: grantee.to_string(), reason };
+    let corrupt = |reason: String| LegacyWatermarkImportError::CorruptRow {
+        grantee: grantee.to_string(),
+        reason,
+    };
     match value {
         rusqlite::types::Value::Integer(n) if *n >= 0 && (*n as u64) <= max => Ok(*n),
-        rusqlite::types::Value::Integer(n) => Err(corrupt(format!("{column} {n} is outside 0..={max}"))),
+        rusqlite::types::Value::Integer(n) => {
+            Err(corrupt(format!("{column} {n} is outside 0..={max}")))
+        }
         other => Err(corrupt(format!("{column} is not an integer: {other:?}"))),
     }
 }

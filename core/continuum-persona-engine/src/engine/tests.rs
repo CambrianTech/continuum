@@ -15,7 +15,17 @@ fn id(n: u128) -> PersonaId {
 }
 
 fn mind(n: u128) -> Unit {
-    PersonaUnit::new(id(n), Epoch(1), PersonaParts { blocks: (), tokens: Vec::new(), genome: (), learning: (), decode: () })
+    PersonaUnit::new(
+        id(n),
+        Epoch(1),
+        PersonaParts {
+            blocks: (),
+            tokens: Vec::new(),
+            genome: (),
+            learning: (),
+            decode: (),
+        },
+    )
 }
 
 /// A transfer or a decode the test lands by hand.
@@ -56,9 +66,19 @@ impl Tier for Recording {
     fn blocks_for(&mut self, _mind: MindId) -> Result<(), TierRefusal> {
         Ok(())
     }
-    fn begin(&mut self, mind: MindId, (): &mut (), direction: Direction) -> Result<Pending, TierRefusal> {
+    fn begin(
+        &mut self,
+        mind: MindId,
+        (): &mut (),
+        direction: Direction,
+    ) -> Result<Pending, TierRefusal> {
         if self.refuse.get() == Some(direction) {
-            return Err(TierRefusal { tier: "recording", mind, reason: "refused by the test", native: Native::NotAsked });
+            return Err(TierRefusal {
+                tier: "recording",
+                mind,
+                reason: "refused by the test",
+                native: Native::NotAsked,
+            });
         }
         let tag = FenceTag { mind, direction };
         let landed = Rc::new(Cell::new(false));
@@ -70,7 +90,10 @@ impl Execute for Recording {
     type Work = ();
     type Done = Pending;
     fn submit(&mut self, mind: MindId, (): ()) -> Result<Pending, TierRefusal> {
-        let tag = FenceTag { mind, direction: Direction::In };
+        let tag = FenceTag {
+            mind,
+            direction: Direction::In,
+        };
         let landed = Rc::new(Cell::new(false));
         self.decodes.borrow_mut().push((tag, Rc::clone(&landed)));
         Ok(Pending { tag, landed })
@@ -88,7 +111,12 @@ impl Execute for Recording {
         Ok(at)
     }
     fn rewind(&mut self, mind: MindId, from: &Option<u32>) -> Result<(), TierRefusal> {
-        from.map(|_| ()).ok_or(TierRefusal { tier: "recording", mind, reason: "nothing taken", native: Native::NotAsked })
+        from.map(|_| ()).ok_or(TierRefusal {
+            tier: "recording",
+            mind,
+            reason: "nothing taken",
+            native: Native::NotAsked,
+        })
     }
     fn clear(&mut self, _mind: MindId) -> Result<(), TierRefusal> {
         Ok(())
@@ -111,8 +139,17 @@ struct Harness {
 
 fn engine() -> Harness {
     let tier = Recording::default();
-    let (moves, decodes, refuse) = (Rc::clone(&tier.moves), Rc::clone(&tier.decodes), Rc::clone(&tier.refuse));
-    Harness { engine: PersonaEngine::new(tier), moves, decodes, refuse }
+    let (moves, decodes, refuse) = (
+        Rc::clone(&tier.moves),
+        Rc::clone(&tier.decodes),
+        Rc::clone(&tier.refuse),
+    );
+    Harness {
+        engine: PersonaEngine::new(tier),
+        moves,
+        decodes,
+        refuse,
+    }
 }
 
 /// Mind 1 active (her copy-in landed, handed off), nothing in flight.
@@ -129,16 +166,32 @@ fn with_one_active() -> Harness {
 // only for the active mind, and a second step waits for the first to land.
 #[test]
 fn a_step_runs_only_for_the_active_mind_and_one_at_a_time() {
-    assert_eq!(engine().engine.submit(()), Err(DecodeError::NoneActive), "nobody active, nothing decodes");
+    assert_eq!(
+        engine().engine.submit(()),
+        Err(DecodeError::NoneActive),
+        "nobody active, nothing decodes"
+    );
     let mut h = with_one_active();
     assert!(h.engine.stage(mind(2)).is_ok());
 
     assert_eq!(h.engine.submit(()), Ok(()));
     let asked = h.decodes.borrow().last().map(|(tag, _)| tag.mind.persona);
-    assert_eq!(asked, Some(id(1)), "the tier decodes the active mind, never the staged one");
-    assert_eq!(h.engine.submit(()), Err(DecodeError::InFlight { active: id(1) }), "one decode in flight");
+    assert_eq!(
+        asked,
+        Some(id(1)),
+        "the tier decodes the active mind, never the staged one"
+    );
+    assert_eq!(
+        h.engine.submit(()),
+        Err(DecodeError::InFlight { active: id(1) }),
+        "one decode in flight"
+    );
     land_last(&h.decodes);
-    assert_eq!(h.engine.submit(()), Ok(()), "the next step once the first landed");
+    assert_eq!(
+        h.engine.submit(()),
+        Ok(()),
+        "the next step once the first landed"
+    );
     assert_eq!(h.decodes.borrow().len(), 2);
 }
 
@@ -149,19 +202,32 @@ fn a_step_runs_only_for_the_active_mind_and_one_at_a_time() {
 fn a_handoff_waits_for_the_active_decode_while_the_next_mind_streams_in() {
     let mut h = with_one_active();
     assert_eq!(h.engine.submit(()), Ok(()));
-    assert!(h.engine.stage(mind(2)).is_ok(), "staging progresses while she decodes");
+    assert!(
+        h.engine.stage(mind(2)).is_ok(),
+        "staging progresses while she decodes"
+    );
     land_last(&h.moves);
 
-    assert_eq!(h.engine.handoff(), Err(HandoffError::DecodeInFlight { active: id(1) }));
+    assert_eq!(
+        h.engine.handoff(),
+        Err(HandoffError::DecodeInFlight { active: id(1) })
+    );
     assert_eq!(h.engine.active(), Some(id(1)), "she is still bound");
     assert_eq!(h.engine.staged(), Some(id(2)), "next is still staged");
     assert_eq!(h.moves.borrow().len(), 2, "no copy-out began for her");
 
-    assert_eq!(h.engine.settle(), Ok(()), "the tier attests the device finished");
+    assert_eq!(
+        h.engine.settle(),
+        Ok(()),
+        "the tier attests the device finished"
+    );
     assert!(h.engine.decode_landed());
     assert_eq!(h.engine.handoff(), Ok(Some(id(1))));
     assert_eq!(h.engine.active(), Some(id(2)));
-    assert!(h.engine.decode_landed(), "the new mind starts with nothing in flight");
+    assert!(
+        h.engine.decode_landed(),
+        "the new mind starts with nothing in flight"
+    );
 }
 
 // what this catches: the swap as suspend-then-resume (MODULE-ARCHITECTURE 9.4). The previous mind's
@@ -176,9 +242,22 @@ fn the_previous_mind_retires_after_the_bind_and_is_released_once_her_copy_out_la
     assert_eq!(h.engine.handoff(), Ok(Some(id(1))));
     assert_eq!(h.engine.active(), Some(id(2)));
     let last = h.moves.borrow().last().map(|(tag, _)| *tag);
-    assert_eq!(last, Some(FenceTag { mind: MindId { persona: id(1), epoch: Epoch(1) }, direction: Direction::Out }), "her copy-out began after the bind");
+    assert_eq!(
+        last,
+        Some(FenceTag {
+            mind: MindId {
+                persona: id(1),
+                epoch: Epoch(1)
+            },
+            direction: Direction::Out
+        }),
+        "her copy-out began after the bind"
+    );
 
-    assert!(matches!(h.engine.release_retired(), Err(RetireRefusal::NotLanded { .. })));
+    assert!(matches!(
+        h.engine.release_retired(),
+        Err(RetireRefusal::NotLanded { .. })
+    ));
     land_last(&h.moves);
     assert_eq!(h.engine.release_retired().map(|unit| unit.id()), Ok(id(1)));
     assert_eq!(h.engine.retiring(), None);
@@ -189,7 +268,12 @@ fn the_previous_mind_retires_after_the_bind_and_is_released_once_her_copy_out_la
 fn a_handoff_before_the_copy_in_lands_changes_nothing() {
     let mut h = engine();
     assert!(h.engine.stage(mind(1)).is_ok());
-    assert_eq!(h.engine.handoff(), Err(HandoffError::Pipeline(HandoffRefusal::NotReady { staged: id(1) })));
+    assert_eq!(
+        h.engine.handoff(),
+        Err(HandoffError::Pipeline(HandoffRefusal::NotReady {
+            staged: id(1)
+        }))
+    );
     assert_eq!(h.engine.active(), None);
     assert_eq!(h.engine.staged(), Some(id(1)));
 }
@@ -200,14 +284,28 @@ fn a_refused_stage_starts_no_transfer_and_returns_her() {
     let mut h = engine();
     assert!(h.engine.stage(mind(1)).is_ok());
     let refused = h.engine.stage(mind(2)).err();
-    assert!(matches!(refused.as_ref().map(|r| &r.reason), Some(StageError::Pipeline(StageRefusal::NextOccupied { .. }))));
-    assert_eq!(refused.map(|r| r.returned.id()), Some(id(2)), "she came back");
-    assert_eq!(h.moves.borrow().len(), 1, "no copy-in began for the refused stage");
+    assert!(matches!(
+        refused.as_ref().map(|r| &r.reason),
+        Some(StageError::Pipeline(StageRefusal::NextOccupied { .. }))
+    ));
+    assert_eq!(
+        refused.map(|r| r.returned.id()),
+        Some(id(2)),
+        "she came back"
+    );
+    assert_eq!(
+        h.moves.borrow().len(),
+        1,
+        "no copy-in began for the refused stage"
+    );
 
     let mut fresh = engine();
     fresh.refuse.set(Some(Direction::In));
     let refused = fresh.engine.stage(mind(3)).err();
-    assert!(matches!(refused.as_ref().map(|r| &r.reason), Some(StageError::Tier(_))));
+    assert!(matches!(
+        refused.as_ref().map(|r| &r.reason),
+        Some(StageError::Tier(_))
+    ));
     assert_eq!(refused.map(|r| r.returned.id()), Some(id(3)));
     assert_eq!(fresh.engine.staged(), None);
     assert!(fresh.moves.borrow().is_empty());
@@ -222,10 +320,19 @@ fn a_refused_copy_out_keeps_her_retiring_until_it_begins() {
     land_last(&h.moves);
 
     h.refuse.set(Some(Direction::Out));
-    assert!(matches!(h.engine.handoff(), Err(HandoffError::CopyOut { previous, .. }) if previous == id(1)));
+    assert!(
+        matches!(h.engine.handoff(), Err(HandoffError::CopyOut { previous, .. }) if previous == id(1))
+    );
     assert_eq!(h.engine.active(), Some(id(2)), "the bind happened");
-    assert_eq!(h.engine.retiring(), Some(id(1)), "she is still held, awaiting her copy-out");
-    assert!(matches!(h.engine.release_retired(), Err(RetireRefusal::NotBegun { .. })));
+    assert_eq!(
+        h.engine.retiring(),
+        Some(id(1)),
+        "she is still held, awaiting her copy-out"
+    );
+    assert!(matches!(
+        h.engine.release_retired(),
+        Err(RetireRefusal::NotBegun { .. })
+    ));
 
     h.refuse.set(None);
     assert_eq!(h.engine.retry_retire(), Ok(()));
@@ -242,24 +349,57 @@ fn a_refused_copy_out_is_finished_before_the_next_switch_and_given_back_once() {
     assert!(h.engine.stage(mind(2)).is_ok());
     land_last(&h.moves);
     h.refuse.set(Some(Direction::Out));
-    assert!(matches!(h.engine.handoff(), Err(HandoffError::CopyOut { .. })));
+    assert!(matches!(
+        h.engine.handoff(),
+        Err(HandoffError::CopyOut { .. })
+    ));
 
-    assert!(matches!(h.engine.finish_retirement(), Err(RetireError::CopyOut(_))), "still refused");
+    assert!(
+        matches!(h.engine.finish_retirement(), Err(RetireError::CopyOut(_))),
+        "still refused"
+    );
     assert_eq!(h.engine.retiring(), Some(id(1)), "she stays in custody");
     let held: Vec<_> = h.engine.units().map(|mind| mind.id()).collect();
-    assert_eq!(held, [id(2), id(1)], "both active and retiring minds remain in custody");
+    assert_eq!(
+        held,
+        [id(2), id(1)],
+        "both active and retiring minds remain in custody"
+    );
     h.refuse.set(None);
-    assert!(matches!(h.engine.finish_retirement(), Err(RetireError::Release(RetireRefusal::NotLanded { .. }))), "begun, not landed");
+    assert!(
+        matches!(
+            h.engine.finish_retirement(),
+            Err(RetireError::Release(RetireRefusal::NotLanded { .. }))
+        ),
+        "begun, not landed"
+    );
     land_last(&h.moves);
-    assert_eq!(h.engine.finish_retirement().map(|unit| unit.map(|unit| unit.id())), Ok(Some(id(1))));
-    assert_eq!(h.engine.finish_retirement().map(|unit| unit.is_none()), Ok(true), "given back once");
+    assert_eq!(
+        h.engine
+            .finish_retirement()
+            .map(|unit| unit.map(|unit| unit.id())),
+        Ok(Some(id(1)))
+    );
+    assert_eq!(
+        h.engine.finish_retirement().map(|unit| unit.is_none()),
+        Ok(true),
+        "given back once"
+    );
 
     assert!(h.engine.stage(mind(1)).is_ok(), "A comes back after B");
     land_last(&h.moves);
     assert_eq!(h.engine.handoff(), Ok(Some(id(2))));
     land_last(&h.moves);
-    assert_eq!(h.engine.finish_retirement().map(|unit| unit.map(|unit| unit.id())), Ok(Some(id(2))));
-    assert_eq!((h.engine.active(), h.engine.staged(), h.engine.retiring()), (Some(id(1)), None, None));
+    assert_eq!(
+        h.engine
+            .finish_retirement()
+            .map(|unit| unit.map(|unit| unit.id())),
+        Ok(Some(id(2)))
+    );
+    assert_eq!(
+        (h.engine.active(), h.engine.staged(), h.engine.retiring()),
+        (Some(id(1)), None, None)
+    );
 }
 
 // what this catches (CONTINUUM-ENGINE 4.16, restore is the norm): a stop that cannot take the last
@@ -272,9 +412,26 @@ fn the_active_mind_retires_with_nobody_to_follow_through_the_same_copy_out() {
     assert_eq!(h.engine.retire_active(), Ok(Some(id(1))));
     assert_eq!(h.engine.active(), None);
     let last = h.moves.borrow().last().map(|(tag, _)| *tag);
-    assert_eq!(last, Some(FenceTag { mind: MindId { persona: id(1), epoch: Epoch(1) }, direction: Direction::Out }), "her copy-out began");
-    assert!(matches!(h.engine.release_retired(), Err(RetireRefusal::NotLanded { .. })));
+    assert_eq!(
+        last,
+        Some(FenceTag {
+            mind: MindId {
+                persona: id(1),
+                epoch: Epoch(1)
+            },
+            direction: Direction::Out
+        }),
+        "her copy-out began"
+    );
+    assert!(matches!(
+        h.engine.release_retired(),
+        Err(RetireRefusal::NotLanded { .. })
+    ));
     land_last(&h.moves);
     assert_eq!(h.engine.release_retired().map(|unit| unit.id()), Ok(id(1)));
-    assert_eq!(h.engine.retire_active(), Ok(None), "nobody active: nothing retires");
+    assert_eq!(
+        h.engine.retire_active(),
+        Ok(None),
+        "nobody active: nothing retires"
+    );
 }

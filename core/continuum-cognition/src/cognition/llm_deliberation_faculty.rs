@@ -35,14 +35,18 @@ use std::collections::BTreeSet;
 use uuid::Uuid;
 
 use super::deliberation_budget::turn_message_line_addressed;
-use continuum_base::token_estimate::{estimate_guard_tokens, GUARD_CHARS_PER_TOKEN};
 use super::deliberation_parse::decision_from_response;
 use super::deliberation_prompt;
 use super::genome_slot::{empty_genome, GenomeHandle};
 use super::persona_tools;
-use super::workspace::{Contribution, Decision, Faculty, FacultyId, TurnAttention, TurnVoice, Workspace};
+use super::workspace::{
+    Contribution, Decision, Faculty, FacultyId, TurnAttention, TurnVoice, Workspace,
+};
 use crate::ai::adapter::AIProviderAdapter;
-use crate::ai::types::{ChatMessage, FinishReason, NativeToolSpec, TextGenerationRequest, TextGenerationResponse};
+use crate::ai::types::{
+    ChatMessage, FinishReason, NativeToolSpec, TextGenerationRequest, TextGenerationResponse,
+};
+use continuum_base::token_estimate::{estimate_guard_tokens, GUARD_CHARS_PER_TOKEN};
 
 /// Ambient deliberation yields to measured foreground work. Human opportunity
 /// keeps its existing turn class even when the message did not name the persona.
@@ -81,17 +85,17 @@ pub use super::model_binding::ModelBinding;
 
 mod prompt;
 pub use self::prompt::*;
-mod request;
 mod admission;
+mod request;
 use self::request::*;
-mod reply_claim;
 mod act_room;
+mod reply_claim;
 use self::act_room::*;
 mod read_receipt;
-pub use read_receipt::ReadReceipt;
 use self::reply_claim::*;
-mod verdict;
+pub use read_receipt::ReadReceipt;
 mod tool_surface;
+mod verdict;
 use super::tool_surface::{SelectedSurface, ToolSurface};
 
 pub struct ActiveVisualFeedback {
@@ -223,7 +227,12 @@ pub struct LlmDeliberationFaculty {
     tools_epoch: parking_lot::Mutex<Option<prompt::ToolsEpoch>>,
     /// Each standing block's last version per room (`prompt/messages.rs`): a block this
     /// cycle did not gather keeps its place in her view instead of leaving it.
-    held_blocks: parking_lot::Mutex<std::collections::HashMap<(Uuid, String), crate::cognition::context_streams::blocks::Grounding>>,
+    held_blocks: parking_lot::Mutex<
+        std::collections::HashMap<
+            (Uuid, String),
+            crate::cognition::context_streams::blocks::Grounding,
+        >,
+    >,
     /// A measurement fork's (`fork_eval_cycle`): its turns warm their own page, never hers.
     forked: bool,
 }
@@ -244,7 +253,11 @@ impl LlmDeliberationFaculty {
             // `with_model_binding` (so a `serving/pin` re-home is seen here), and
             // `with_model`/`with_context_window` mutate it for tests. Mirrors how
             // `new` builds an `empty_genome()` that `with_genome` then shares in.
-            binding: model_binding(Arc::clone(&adapter), None, adapter.capabilities().max_context_window.unwrap_or(0)), // unwrap_or: an adapter that reports no window binds none (nothing fits, so an unreplaced binding refuses loudly instead of serving on an invented floor); the spawn replaces it
+            binding: model_binding(
+                Arc::clone(&adapter),
+                None,
+                adapter.capabilities().max_context_window.unwrap_or(0),
+            ), // unwrap_or: an adapter that reports no window binds none (nothing fits, so an unreplaced binding refuses loudly instead of serving on an invented floor); the spawn replaces it
             prompt_feedback: ArcSwapOption::empty(),
             temperature: DEFAULT_TEMPERATURE,
             tools: Vec::new(),
@@ -435,7 +448,6 @@ impl LlmDeliberationFaculty {
         estimate_guard_tokens(&bare) as u32
     }
 
-
     /// The TIME term's budgets, in seconds, per turn kind — `budget × her measured
     /// decode rate` is a FLOOR the allowance may rise to on a fast lane (the 5090 at
     /// 40 tok/s: an act may run to 6,000 tokens), never the bound. The bound is her
@@ -448,7 +460,6 @@ impl LlmDeliberationFaculty {
 
     // derived-or-floor: the pass's floor, overridden by her measured need like the act's
     pub const PASS_LATENCY_BUDGET_SECS: f64 = 60.0;
-
 
     /// Does she hold a card IN PROGRESS this tick? Typed claim state, read once by the cycle
     /// (`Workspace::held`), never decoded from rendered text. Drives the working-presence
@@ -548,8 +559,12 @@ impl LlmDeliberationFaculty {
         let images: Vec<_> = wm
             .active_action_observations(seq)
             .into_iter()
-            .flat_map(|act| act.output.image.into_iter()
-                .chain(act.output.additional_images.into_iter().flatten()))
+            .flat_map(|act| {
+                act.output
+                    .image
+                    .into_iter()
+                    .chain(act.output.additional_images.into_iter().flatten())
+            })
             .collect();
         if images.is_empty() {
             return Ok(None);
@@ -631,7 +646,11 @@ pub(crate) fn expected_occupancy_for(persona_id: uuid::Uuid) -> Option<std::time
 /// PURE: the wall time one turn of `shape` is expected to occupy the lane at this box's
 /// measured rates — the UNCACHED prompt at `prefill_tps` plus the output at `decode_tps`.
 /// `None` unless both rates are positive numbers: an absence (or a NaN) is not a number.
-fn occupancy_of(shape: TurnShape, prefill_tps: f64, decode_tps: f64) -> Option<std::time::Duration> {
+fn occupancy_of(
+    shape: TurnShape,
+    prefill_tps: f64,
+    decode_tps: f64,
+) -> Option<std::time::Duration> {
     if !(prefill_tps > 0.0 && decode_tps > 0.0) {
         return None;
     }
@@ -662,16 +681,19 @@ pub mod test_support {
     };
     use crate::cognition::workspace::{BurstTurn, Workspace};
 
-    /// The surface internals core's registry tests price against the live registry.
-    pub use crate::cognition::tool_surface::{core_hands, hands_surface};
     pub use super::prompt::grounding::GroundingPiece;
     pub use super::reply_claim::reply_claim;
     pub use super::request::TurnKind;
     pub use crate::cognition::tool_surface::SelectedSurface;
     pub use crate::cognition::tool_surface::SurfaceReason;
+    /// The surface internals core's registry tests price against the live registry.
+    pub use crate::cognition::tool_surface::{core_hands, hands_surface};
 
     pub type WindowReadHook = Box<dyn FnOnce() + Send>;
-    pub type RequestHook = Box<dyn FnMut(&TextGenerationRequest) -> Option<crate::ai::inference_error::InferenceError> + Send>;
+    pub type RequestHook = Box<
+        dyn FnMut(&TextGenerationRequest) -> Option<crate::ai::inference_error::InferenceError>
+            + Send,
+    >;
 
     pub fn make_response(
         finish: FinishReason,
@@ -757,8 +779,12 @@ pub mod test_support {
             terms: crate::ai::types::DispatchTerms,
             sink: tokio::sync::mpsc::UnboundedSender<crate::ai::adapter::GenerationChunk>,
         ) -> Result<TextGenerationResponse, crate::ai::inference_error::InferenceError> {
-            self.terms_seen.lock().expect("fixture terms log").push(terms); // JUSTIFIED: test fixture lock, never poisoned
-            self.generate_stream_checked(request, sink, crate::ai::adapter::Dispatched::fixture()).await
+            self.terms_seen
+                .lock()
+                .expect("fixture terms log")
+                .push(terms); // JUSTIFIED: test fixture lock, never poisoned
+            self.generate_stream_checked(request, sink, crate::ai::adapter::Dispatched::fixture())
+                .await
         }
     }
 
@@ -773,7 +799,10 @@ pub mod test_support {
         fn capabilities(&self) -> crate::ai::adapter::AdapterCapabilities {
             // The scripted model reports the window these tests were written against, as a real
             // adapter reports its own: a faculty with no reported window binds none.
-            crate::ai::adapter::AdapterCapabilities { max_context_window: Some(2048), ..crate::ai::adapter::AdapterCapabilities::text_only() }
+            crate::ai::adapter::AdapterCapabilities {
+                max_context_window: Some(2048),
+                ..crate::ai::adapter::AdapterCapabilities::text_only()
+            }
         }
 
         fn default_model(&self) -> &str {
@@ -796,8 +825,13 @@ pub mod test_support {
             if let Some(hook) = hook {
                 hook();
             }
-            let mut sequence = self.window_sequence.lock().expect("fixture window sequence");
-            if sequence.len() > 1 { sequence.pop_front() } else {
+            let mut sequence = self
+                .window_sequence
+                .lock()
+                .expect("fixture window sequence");
+            if sequence.len() > 1 {
+                sequence.pop_front()
+            } else {
                 sequence.front().copied().or(self.live_window)
             }
         }
@@ -806,10 +840,13 @@ pub mod test_support {
             request: TextGenerationRequest,
             sink: tokio::sync::mpsc::UnboundedSender<crate::ai::adapter::GenerationChunk>,
             dispatched: crate::ai::adapter::Dispatched,
-        ) -> Result<TextGenerationResponse, crate::ai::inference_error::InferenceError>
-        {
-            let injected = self.on_request.lock().expect("fixture request hook")
-                .as_mut().and_then(|hook| hook(&request));
+        ) -> Result<TextGenerationResponse, crate::ai::inference_error::InferenceError> {
+            let injected = self
+                .on_request
+                .lock()
+                .expect("fixture request hook")
+                .as_mut()
+                .and_then(|hook| hook(&request));
             if let Some(error) = injected {
                 self.seen.lock().expect("fixture request log").push(request);
                 return Err(error);
@@ -844,7 +881,11 @@ pub mod test_support {
 
     /// A writing activity: history worth trading, then the ask. Shared by the flex
     /// reply tests below so each compares one workspace shape.
-    pub fn writing_workspace(room: crate::identity::ActivityRoom, history: usize, deliverable: bool) -> Workspace {
+    pub fn writing_workspace(
+        room: crate::identity::ActivityRoom,
+        history: usize,
+        deliverable: bool,
+    ) -> Workspace {
         use crate::cognition::workspace::Burst;
         let mut turns: Vec<_> = (0..history)
             .map(|i| {
@@ -873,12 +914,7 @@ pub mod test_support {
         Workspace::new(Burst::from_turns(
             room,
             vec![
-                BurstTurn::attributed(
-                    false,
-                    "Peer",
-                    "old chatter line\n".repeat(2000),
-                    Some(1),
-                ),
+                BurstTurn::attributed(false, "Peer", "old chatter line\n".repeat(2000), Some(1)),
                 BurstTurn::attributed(false, "Peer", stimulus, Some(2)),
             ],
         ))

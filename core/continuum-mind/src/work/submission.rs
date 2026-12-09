@@ -1,15 +1,15 @@
 //! Public submission/review commands on the existing work owner. Artifact
 //! references carry content identity; publication does not imply blob verification.
 
-use continuum_base::time::EpochMs;
 use super::*;
-use airc_core::shown_id::{Shown, ShownIdError};
 use crate::persona::training_producer::reviewed::{self, SubmissionSelection};
 use crate::runtime::{CommandExecutor, InProcessTransport, LateBound};
+use airc_core::shown_id::{Shown, ShownIdError};
+use continuum_base::time::EpochMs;
 use continuum_client::Connection;
 
-use crate::persona::work_board::submissions::*;
 use crate::cognition::review_verdict::{author_may_review, same_mind, verified_head, ReviewState};
+use crate::persona::work_board::submissions::*;
 
 mod benchmark_adapter;
 pub mod card_pull_request;
@@ -21,8 +21,8 @@ mod submodule_drift;
 pub use next_after_submission::*;
 mod staged_evidence_page;
 pub use staged_evidence_page::*;
-mod work_submission;
 mod submission_handle;
+mod work_submission;
 pub use submission_handle::*;
 
 /// Her credit store, reached as her: the `@persona:` handle resolves through this identity.
@@ -30,10 +30,13 @@ fn credit_connection(
     executor: Option<std::sync::Arc<CommandExecutor>>,
     persona_id: Uuid,
 ) -> Result<Connection<InProcessTransport>, CommandError> {
-    let executor = executor.ok_or_else(|| CommandError::Internal("work executor is not ready".into()))?;
+    let executor =
+        executor.ok_or_else(|| CommandError::Internal("work executor is not ready".into()))?;
     Ok(Connection::new(InProcessTransport::new(
         executor,
-        Some(crate::routing::CallerIdentity::local_persona(crate::identity::PeerId::from_uuid(persona_id))),
+        Some(crate::routing::CallerIdentity::local_persona(
+            crate::identity::PeerId::from_uuid(persona_id),
+        )),
     )))
 }
 

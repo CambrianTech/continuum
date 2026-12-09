@@ -27,7 +27,10 @@ pub fn command_objects(
     started_at: Instant,
     readiness: Arc<crate::runtime::ModuleReadiness>,
 ) -> Vec<Arc<dyn DynCommand>> {
-    vec![Arc::new(check::HealthCheck { started_at, readiness })]
+    vec![Arc::new(check::HealthCheck {
+        started_at,
+        readiness,
+    })]
 }
 
 #[cfg(test)]
@@ -40,7 +43,10 @@ mod tests {
     // separately in its own file (it's stateless, not in this Vec).
     #[test]
     fn family_exposes_the_health_check_verb() {
-        let objs = command_objects(Instant::now(), Arc::new(crate::runtime::ModuleReadiness::new()));
+        let objs = command_objects(
+            Instant::now(),
+            Arc::new(crate::runtime::ModuleReadiness::new()),
+        );
         let names: Vec<&str> = objs.iter().map(|c| c.name()).collect();
         assert!(names.contains(&"health-check"), "got {names:?}");
     }

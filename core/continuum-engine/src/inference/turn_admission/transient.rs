@@ -23,25 +23,30 @@ impl TurnAdmission {
     ) -> Result<Self, String> {
         self._slot_permit = Some(permit);
         self._endpoint.check_ready()?;
-        let page_io = crate::inference::slots::admit_page_io(page_io).map_err(|closed| closed.to_string())?;
+        let page_io =
+            crate::inference::slots::admit_page_io(page_io).map_err(|closed| closed.to_string())?;
         let (previous, pin) = pool.take_resident(slot);
         self._pin = pin;
         if let Some(previous) = previous {
             let pool = pool.clone();
             let client = client.clone();
             let paging_root = root.to_owned();
-            self = self.retain_paging(root, move |mut admission, _interested| async move {
-                // Held until this save's ledger update: the stop waits for it.
-                let _page_io = page_io;
-                pool.note_page_lost(&previous);
-                let saved;
-                (admission, saved) = admission.page_action(&client, &paging_root, slot, &previous, PageAction::Save).await?;
-                if saved {
-                    pool.note_saved(previous);
-                    admission.saved_evictee = true;
-                }
-                Ok(admission)
-            }).await?;
+            self = self
+                .retain_paging(root, move |mut admission, _interested| async move {
+                    // Held until this save's ledger update: the stop waits for it.
+                    let _page_io = page_io;
+                    pool.note_page_lost(&previous);
+                    let saved;
+                    (admission, saved) = admission
+                        .page_action(&client, &paging_root, slot, &previous, PageAction::Save)
+                        .await?;
+                    if saved {
+                        pool.note_saved(previous);
+                        admission.saved_evictee = true;
+                    }
+                    Ok(admission)
+                })
+                .await?;
         }
         self.slot = Some(slot);
         Ok(self)
@@ -115,7 +120,8 @@ pub(super) async fn admit_transient_through(
     }
     // It holds no lane and no adapter permit, so waiting for the slot here holds nothing.
     let permit = pool.acquire_slot(slot).await?;
-    admission = admission.borrow_slot_for_transient(&pool, slot, permit, client, root, page_io).await?;
+    admission = admission
+        .borrow_slot_for_transient(&pool, slot, permit, client, root, page_io)
+        .await?;
     Ok(admission)
 }
-

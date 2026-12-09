@@ -431,7 +431,8 @@ async fn partial_disable_restores_only_generic_custody_and_keeps_both_errors() {
 }
 
 #[tokio::test]
-async fn deploy_permit_obeys_exclusion_and_recovery_evidence() -> Result<(), Box<dyn std::error::Error>> {
+async fn deploy_permit_obeys_exclusion_and_recovery_evidence(
+) -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let permit = StartupPermit::acquire_deploy(root.path())?;
     // Reboot and installed-service take shared startup custody, not exclusive

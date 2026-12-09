@@ -1,6 +1,5 @@
 //! Turn bookkeeping: last-turn stamps, in-flight turns and turn shapes.
 
-
 pub(super) static LAST_TURN_MS: std::sync::LazyLock<
     parking_lot::Mutex<std::collections::HashMap<uuid::Uuid, u64>>,
 > = std::sync::LazyLock::new(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
@@ -39,9 +38,19 @@ impl TurnShape {
     /// (`None` for her first). An EMA with a 1/4 step — a few turns to settle, one
     /// slow turn never the whole story; the first sample of either is taken whole.
     pub fn observe(self, turn_ms: u64, gap_ms: Option<u64>) -> Self {
-        let ema = |old: u64, new: u64| if old == 0 { new } else { old - old / 4 + new / 4 };
+        let ema = |old: u64, new: u64| {
+            if old == 0 {
+                new
+            } else {
+                old - old / 4 + new / 4
+            }
+        };
         Self {
-            turn_ms: if self.turns == 0 { turn_ms } else { ema(self.turn_ms, turn_ms) },
+            turn_ms: if self.turns == 0 {
+                turn_ms
+            } else {
+                ema(self.turn_ms, turn_ms)
+            },
             cadence_ms: match gap_ms {
                 Some(g) => ema(self.cadence_ms, g),
                 None => self.cadence_ms,
@@ -75,8 +84,9 @@ pub(super) struct Turn {
 }
 
 /// Every turn in flight, by its own id.
-pub(super) static TURNS: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<TurnId, Turn>>> =
-    std::sync::LazyLock::new(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
+pub(super) static TURNS: std::sync::LazyLock<
+    parking_lot::Mutex<std::collections::HashMap<TurnId, Turn>>,
+> = std::sync::LazyLock::new(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
 
 /// A turn in flight for `persona`: stamps the start (as [`note_turn_started`]) and marks
 /// it IN FLIGHT until dropped — so every exit of the service-loop turn, including a
@@ -92,8 +102,20 @@ pub struct TurnInFlight {
 pub fn begin_turn(persona: uuid::Uuid, now_ms: u64) -> TurnInFlight {
     let previous_start_ms = LAST_TURN_MS.lock().insert(persona, now_ms);
     let id = TurnId(NEXT_TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-    TURNS.lock().insert(id, Turn { persona, started_ms: now_ms, confirmed: false });
-    TurnInFlight { id, persona, started: std::time::Instant::now(), previous_start_ms }
+    TURNS.lock().insert(
+        id,
+        Turn {
+            persona,
+            started_ms: now_ms,
+            confirmed: false,
+        },
+    );
+    TurnInFlight {
+        id,
+        persona,
+        started: std::time::Instant::now(),
+        previous_start_ms,
+    }
 }
 
 impl TurnInFlight {
@@ -110,11 +132,18 @@ impl Drop for TurnInFlight {
     fn drop(&mut self) {
         TURNS.lock().remove(&self.id);
         let turn_ms = self.started.elapsed().as_millis() as u64;
-        let gap_ms = self
-            .previous_start_ms
-            .and_then(|prev| LAST_TURN_MS.lock().get(&self.persona).map(|start| start.saturating_sub(prev)));
+        let gap_ms = self.previous_start_ms.and_then(|prev| {
+            LAST_TURN_MS
+                .lock()
+                .get(&self.persona)
+                .map(|start| start.saturating_sub(prev))
+        });
         let mut shapes = TURN_SHAPES.lock();
-        let shape = shapes.get(&self.persona).copied().unwrap_or_default().observe(turn_ms, gap_ms); // unwrap_or_default: her first turn folds into an empty shape
+        let shape = shapes
+            .get(&self.persona)
+            .copied()
+            .unwrap_or_default()
+            .observe(turn_ms, gap_ms); // unwrap_or_default: her first turn folds into an empty shape
         shapes.insert(self.persona, shape);
     }
 }
@@ -171,7 +200,11 @@ pub(crate) fn confirmed_in_flight() -> u64 {
 /// the global count moves under every other test thread (Fable on #5737).
 #[cfg(test)]
 pub(crate) fn confirmed_turns_of(persona: uuid::Uuid) -> usize {
-    TURNS.lock().values().filter(|t| t.persona == persona && t.confirmed).count()
+    TURNS
+        .lock()
+        .values()
+        .filter(|t| t.persona == persona && t.confirmed)
+        .count()
 }
 
 /// Self-ticks in flight: a mind's own initiative (`Wake::Tick` / `Wake::Mind`), which consumes
@@ -203,7 +236,11 @@ pub(crate) fn self_ticks_in_flight() -> u64 {
 
 /// Her measured turn shape; `None` until a turn has finished this boot.
 pub fn turn_shape_of(persona: uuid::Uuid) -> Option<TurnShape> {
-    TURN_SHAPES.lock().get(&persona).copied().filter(|s| s.turns > 0)
+    TURN_SHAPES
+        .lock()
+        .get(&persona)
+        .copied()
+        .filter(|s| s.turns > 0)
 }
 
 /// The TYPICAL turn among `personas`: the median of their measured turn durations.
@@ -236,13 +273,30 @@ mod tests {
         let act = begin_turn(persona, 1_000);
         let fork = begin_turn(persona, 2_000);
         act.confirm();
-        assert_eq!(confirmed_turns_of(persona), 1, "only the confirmed one counts as confirmed");
-        let hers = |turns: &[(uuid::Uuid, u64)]| turns.iter().find(|(p, _)| *p == persona).map(|(_, s)| *s);
-        assert_eq!(hers(&in_flight_starts()), Some(1_000), "her start is the longest-running turn's");
+        assert_eq!(
+            confirmed_turns_of(persona),
+            1,
+            "only the confirmed one counts as confirmed"
+        );
+        let hers = |turns: &[(uuid::Uuid, u64)]| {
+            turns.iter().find(|(p, _)| *p == persona).map(|(_, s)| *s)
+        };
+        assert_eq!(
+            hers(&in_flight_starts()),
+            Some(1_000),
+            "her start is the longest-running turn's"
+        );
 
         drop(act);
-        assert!(turn_in_flight(persona), "ending the confirmed turn leaves the fork in flight");
-        assert_eq!(confirmed_turns_of(persona), 0, "and its confirmation ends with it, not the fork's state");
+        assert!(
+            turn_in_flight(persona),
+            "ending the confirmed turn leaves the fork in flight"
+        );
+        assert_eq!(
+            confirmed_turns_of(persona),
+            0,
+            "and its confirmation ends with it, not the fork's state"
+        );
         assert_eq!(hers(&in_flight_starts()), Some(2_000));
 
         drop(fork);

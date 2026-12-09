@@ -20,11 +20,20 @@ fn tool_answer() -> TextGenerationResponse {
         finish_reason: FinishReason::ToolUse,
         model: "qwen".into(),
         provider: "local".into(),
-        usage: UsageMetrics { input_tokens: 120, output_tokens: 9, total_tokens: 129, estimated_cost: None },
+        usage: UsageMetrics {
+            input_tokens: 120,
+            output_tokens: 9,
+            total_tokens: 129,
+            estimated_cost: None,
+        },
         response_time_ms: 0,
         request_id: "r1".into(),
         content: None,
-        tool_calls: Some(vec![ToolCall { id: "call_1".into(), name: "read_file".into(), input: json!({"path": "a.rs"}) }]),
+        tool_calls: Some(vec![ToolCall {
+            id: "call_1".into(),
+            name: "read_file".into(),
+            input: json!({"path": "a.rs"}),
+        }]),
         reasoning: None,
         routing: None,
         error: None,
@@ -56,11 +65,27 @@ fn anthropic_carries_tools_both_ways_and_streams_blocks_in_order() {
     }))
     .expect("test: decodes");
     assert!(call.stream);
-    assert_eq!(call.request.system_prompt.as_deref(), Some("You are a coder."));
-    assert_eq!(call.request.tools.as_ref().map(|t| t[0].input_schema.required.clone()), Some(Some(vec!["path".to_string()])));
-    assert_eq!(call.request.messages[1].role, "user", "Claude Code's mid-list system message is not sent as system");
-    assert!(matches!(&parts(&call.request.messages[2])[0], ContentPart::ToolUse { id, .. } if id == "call_0"));
-    assert!(matches!(&parts(&call.request.messages[3])[0], ContentPart::ToolResult { content, .. } if content == "fn b() {}"));
+    assert_eq!(
+        call.request.system_prompt.as_deref(),
+        Some("You are a coder.")
+    );
+    assert_eq!(
+        call.request
+            .tools
+            .as_ref()
+            .map(|t| t[0].input_schema.required.clone()),
+        Some(Some(vec!["path".to_string()]))
+    );
+    assert_eq!(
+        call.request.messages[1].role, "user",
+        "Claude Code's mid-list system message is not sent as system"
+    );
+    assert!(
+        matches!(&parts(&call.request.messages[2])[0], ContentPart::ToolUse { id, .. } if id == "call_0")
+    );
+    assert!(
+        matches!(&parts(&call.request.messages[3])[0], ContentPart::ToolResult { content, .. } if content == "fn b() {}")
+    );
 
     let whole = Anthropic::answer(&tool_answer(), Finish::ToolUse, "msg_1");
     assert_eq!(whole["stop_reason"], "tool_use");
@@ -72,14 +97,28 @@ fn anthropic_carries_tools_both_ways_and_streams_blocks_in_order() {
     frames.extend(s.chunk(&GenerationChunk::Token("Reading".into())));
     frames.extend(s.chunk(&GenerationChunk::Token(" it.".into())));
     frames.extend(s.finished(&tool_answer(), Finish::ToolUse));
-    let names: Vec<_> = frames.iter().map(|f| f.name.clone().expect("test: named")).collect();
-    assert_eq!(names, [
-        "message_start",
-        "content_block_start", "content_block_delta", "content_block_stop", // thinking, index 0
-        "content_block_start", "content_block_delta", "content_block_delta", "content_block_stop", // text, index 1
-        "content_block_start", "content_block_delta", "content_block_stop", // tool_use, index 2
-        "message_delta", "message_stop",
-    ]);
+    let names: Vec<_> = frames
+        .iter()
+        .map(|f| f.name.clone().expect("test: named"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "message_start",
+            "content_block_start",
+            "content_block_delta",
+            "content_block_stop", // thinking, index 0
+            "content_block_start",
+            "content_block_delta",
+            "content_block_delta",
+            "content_block_stop", // text, index 1
+            "content_block_start",
+            "content_block_delta",
+            "content_block_stop", // tool_use, index 2
+            "message_delta",
+            "message_stop",
+        ]
+    );
     assert_eq!(frames[4].json()["index"], 1);
     assert_eq!(frames[8].json()["content_block"]["id"], "call_1");
     assert_eq!(frames[11].json()["delta"]["stop_reason"], "tool_use");
@@ -103,22 +142,38 @@ fn chat_completions_keeps_one_leading_system_and_ends_its_stream() {
     }))
     .expect("test: decodes");
     assert_eq!(call.request.system_prompt.as_deref(), Some("Be terse."));
-    assert!(matches!(&parts(&call.request.messages[1])[0], ContentPart::ToolUse { input, .. } if input["dir"] == "."));
-    assert!(matches!(&parts(&call.request.messages[2])[0], ContentPart::ToolResult { tool_use_id, .. } if tool_use_id == "call_0"));
-    assert_eq!(call.request.messages[3].role, "user", "a later system message is not sent as system");
+    assert!(
+        matches!(&parts(&call.request.messages[1])[0], ContentPart::ToolUse { input, .. } if input["dir"] == ".")
+    );
+    assert!(
+        matches!(&parts(&call.request.messages[2])[0], ContentPart::ToolResult { tool_use_id, .. } if tool_use_id == "call_0")
+    );
+    assert_eq!(
+        call.request.messages[3].role, "user",
+        "a later system message is not sent as system"
+    );
     assert!(matches!(&call.request.tool_choice, Some(ToolChoice::Mode(m)) if m == "any"));
 
     let whole = Chat::answer(&tool_answer(), Finish::ToolUse, "chatcmpl_1");
     assert_eq!(whole["choices"][0]["finish_reason"], "tool_calls");
-    assert_eq!(whole["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"], "{\"path\":\"a.rs\"}");
+    assert_eq!(
+        whole["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"],
+        "{\"path\":\"a.rs\"}"
+    );
 
     let mut s = Chat::streamer("qwen", "chatcmpl_1");
     let mut frames = s.opened();
     frames.extend(s.chunk(&GenerationChunk::Token("Reading it.".into())));
     frames.extend(s.finished(&tool_answer(), Finish::ToolUse));
     assert_eq!(frames.last(), Some(&Frame::done()));
-    assert_eq!(frames[2].json()["choices"][0]["delta"]["tool_calls"][0]["index"], 0);
-    assert_eq!(frames[3].json()["choices"][0]["finish_reason"], "tool_calls");
+    assert_eq!(
+        frames[2].json()["choices"][0]["delta"]["tool_calls"][0]["index"],
+        0
+    );
+    assert_eq!(
+        frames[3].json()["choices"][0]["finish_reason"],
+        "tool_calls"
+    );
     assert_eq!(frames[4].json()["usage"]["prompt_tokens"], 120);
 }
 
@@ -127,8 +182,13 @@ fn chat_completions_keeps_one_leading_system_and_ends_its_stream() {
 // whose sequence numbers skip or that never completes.
 #[test]
 fn responses_groups_items_refuses_missing_state_and_numbers_its_events() {
-    let refused = Responses::decode(json!({"model": "qwen", "input": "hi", "previous_response_id": "resp_9"}));
-    assert!(refused.is_err(), "no session memory yet: refuse, never answer without history");
+    let refused = Responses::decode(
+        json!({"model": "qwen", "input": "hi", "previous_response_id": "resp_9"}),
+    );
+    assert!(
+        refused.is_err(),
+        "no session memory yet: refuse, never answer without history"
+    );
 
     let call = Responses::decode(json!({
         "model": "qwen", "instructions": "You are Grok.", "stream": true,
@@ -144,8 +204,16 @@ fn responses_groups_items_refuses_missing_state_and_numbers_its_events() {
         "tools": [{"type": "function", "name": "read", "parameters": {"type": "object", "properties": {"p": {"type": "string"}}}}],
     }))
     .expect("test: decodes");
-    assert_eq!(call.request.system_prompt.as_deref(), Some("You are Grok.\n\nSandbox: workspace-write."), "a leading developer item joins the instructions");
-    assert_eq!(call.request.messages.len(), 4, "user, one assistant turn with both calls, two tool replies");
+    assert_eq!(
+        call.request.system_prompt.as_deref(),
+        Some("You are Grok.\n\nSandbox: workspace-write."),
+        "a leading developer item joins the instructions"
+    );
+    assert_eq!(
+        call.request.messages.len(),
+        4,
+        "user, one assistant turn with both calls, two tool replies"
+    );
     assert_eq!(parts(&call.request.messages[1]).len(), 2);
     assert_eq!(call.request.tools.as_deref().map(<[_]>::len), Some(1));
 
@@ -154,11 +222,21 @@ fn responses_groups_items_refuses_missing_state_and_numbers_its_events() {
     frames.extend(s.chunk(&GenerationChunk::Token("Reading".into())));
     frames.extend(s.chunk(&GenerationChunk::Token(" it.".into())));
     frames.extend(s.finished(&tool_answer(), Finish::ToolUse));
-    let sequence: Vec<u64> = frames.iter().map(|f| f.json()["sequence_number"].as_u64().expect("test: numbered")).collect();
+    let sequence: Vec<u64> = frames
+        .iter()
+        .map(|f| {
+            f.json()["sequence_number"]
+                .as_u64()
+                .expect("test: numbered")
+        })
+        .collect();
     assert_eq!(sequence, (0..frames.len() as u64).collect::<Vec<_>>());
     let last = frames.last().expect("test: frames").json();
     assert_eq!(last["type"], "response.completed");
-    assert_eq!(last["response"]["output"][0]["content"][0]["text"], "Reading it.");
+    assert_eq!(
+        last["response"]["output"][0]["content"][0]["text"],
+        "Reading it."
+    );
     assert_eq!(last["response"]["output"][1]["call_id"], "call_1");
 }
 
@@ -170,13 +248,19 @@ fn refused_by_every_format(fields: Value) -> Vec<String> {
         }
         body
     };
-    let anthropic = merge(json!({"model": "qwen", "max_tokens": 64, "messages": [{"role": "user", "content": "go"}]}));
+    let anthropic = merge(
+        json!({"model": "qwen", "max_tokens": 64, "messages": [{"role": "user", "content": "go"}]}),
+    );
     let chat = merge(json!({"model": "qwen", "messages": [{"role": "user", "content": "go"}]}));
     let responses = merge(json!({"model": "qwen", "input": "go"}));
     [
-        Anthropic::decode(anthropic).err().map(|BadRequest(why)| why),
+        Anthropic::decode(anthropic)
+            .err()
+            .map(|BadRequest(why)| why),
         Chat::decode(chat).err().map(|BadRequest(why)| why),
-        Responses::decode(responses).err().map(|BadRequest(why)| why),
+        Responses::decode(responses)
+            .err()
+            .map(|BadRequest(why)| why),
     ]
     .into_iter()
     .map(|why| why.unwrap_or_else(|| panic!("test: {fields} must refuse in every format")))
@@ -188,31 +272,59 @@ fn refused_by_every_format(fields: Value) -> Vec<String> {
 // first step of `server::serve`, so a refusal here is before selection and generation.
 #[test]
 fn a_malformed_tool_entry_refuses_the_call_in_every_format() {
-    let anthropic = Anthropic::decode(json!({"model": "qwen", "max_tokens": 64, "messages": [{"role": "user", "content": "go"}],
-        "tools": [{"name": "ls", "input_schema": {"type": "object"}}, {"description": "no name", "input_schema": {"type": "object"}}]}));
-    let chat = Chat::decode(json!({"model": "qwen", "messages": [{"role": "user", "content": "go"}],
-        "tools": [{"type": "function", "function": {"name": "ls", "parameters": {"type": "object", "required": ["dir", 7]}}}]}));
+    let anthropic = Anthropic::decode(
+        json!({"model": "qwen", "max_tokens": 64, "messages": [{"role": "user", "content": "go"}],
+        "tools": [{"name": "ls", "input_schema": {"type": "object"}}, {"description": "no name", "input_schema": {"type": "object"}}]}),
+    );
+    let chat = Chat::decode(
+        json!({"model": "qwen", "messages": [{"role": "user", "content": "go"}],
+        "tools": [{"type": "function", "function": {"name": "ls", "parameters": {"type": "object", "required": ["dir", 7]}}}]}),
+    );
     let responses = Responses::decode(json!({"model": "qwen", "input": "go",
         "tools": [{"type": "function", "name": "ls", "parameters": "not a schema"}]}));
-    for (format, outcome) in [("anthropic", anthropic), ("chat", chat), ("responses", responses)] {
-        let Err(BadRequest(why)) = outcome else { panic!("test: {format} must refuse a malformed tool") };
-        assert!(why.starts_with("`tools["), "{format} names the entry: {why}");
+    for (format, outcome) in [
+        ("anthropic", anthropic),
+        ("chat", chat),
+        ("responses", responses),
+    ] {
+        let Err(BadRequest(why)) = outcome else {
+            panic!("test: {format} must refuse a malformed tool")
+        };
+        assert!(
+            why.starts_with("`tools["),
+            "{format} names the entry: {why}"
+        );
     }
     let whys = refused_by_every_format(json!({"tools": {"name": "ls"}}));
-    assert!(whys.iter().all(|why| why.contains("must be an array")), "{whys:?}");
+    assert!(
+        whys.iter().all(|why| why.contains("must be an array")),
+        "{whys:?}"
+    );
 }
 
 // what this catches: a provider built-in tool (web search, a server tool) silently dropped,
 // so the agent expects a capability the model was never shown.
 #[test]
 fn an_unsupported_tool_type_refuses_the_call() {
-    let anthropic = Anthropic::decode(json!({"model": "qwen", "max_tokens": 64, "messages": [{"role": "user", "content": "go"}],
-        "tools": [{"type": "web_search_20250305", "name": "web_search"}]}));
-    let chat = Chat::decode(json!({"model": "qwen", "messages": [{"role": "user", "content": "go"}],
-        "tools": [{"type": "custom", "custom": {"name": "apply_patch"}}]}));
-    let responses = Responses::decode(json!({"model": "qwen", "input": "go", "tools": [{"type": "web_search"}]}));
-    for (format, outcome) in [("anthropic", anthropic), ("chat", chat), ("responses", responses)] {
-        let Err(BadRequest(why)) = outcome else { panic!("test: {format} must refuse an unserved tool type") };
+    let anthropic = Anthropic::decode(
+        json!({"model": "qwen", "max_tokens": 64, "messages": [{"role": "user", "content": "go"}],
+        "tools": [{"type": "web_search_20250305", "name": "web_search"}]}),
+    );
+    let chat = Chat::decode(
+        json!({"model": "qwen", "messages": [{"role": "user", "content": "go"}],
+        "tools": [{"type": "custom", "custom": {"name": "apply_patch"}}]}),
+    );
+    let responses = Responses::decode(
+        json!({"model": "qwen", "input": "go", "tools": [{"type": "web_search"}]}),
+    );
+    for (format, outcome) in [
+        ("anthropic", anthropic),
+        ("chat", chat),
+        ("responses", responses),
+    ] {
+        let Err(BadRequest(why)) = outcome else {
+            panic!("test: {format} must refuse an unserved tool type")
+        };
         assert!(why.contains("does not serve"), "{format} says why: {why}");
     }
 }
@@ -221,17 +333,46 @@ fn an_unsupported_tool_type_refuses_the_call() {
 // became 1) and a zero limit reaching the engine.
 #[test]
 fn an_out_of_range_token_limit_refuses_the_call() {
-    for limit in [json!(4_294_967_296u64), json!(0), json!(-1), json!(1.5), json!("64")] {
-        let anthropic = Anthropic::decode(json!({"model": "qwen", "max_tokens": limit, "messages": [{"role": "user", "content": "go"}]}));
-        let chat = Chat::decode(json!({"model": "qwen", "max_completion_tokens": limit, "messages": [{"role": "user", "content": "go"}]}));
-        let older = Chat::decode(json!({"model": "qwen", "max_completion_tokens": 64, "max_tokens": limit, "messages": [{"role": "user", "content": "go"}]}));
-        let responses = Responses::decode(json!({"model": "qwen", "max_output_tokens": limit, "input": "go"}));
-        for (format, outcome) in [("anthropic", anthropic), ("chat", chat), ("chat max_tokens", older), ("responses", responses)] {
-            assert!(outcome.is_err(), "{format} must refuse a token limit of {limit}");
+    for limit in [
+        json!(4_294_967_296u64),
+        json!(0),
+        json!(-1),
+        json!(1.5),
+        json!("64"),
+    ] {
+        let anthropic = Anthropic::decode(
+            json!({"model": "qwen", "max_tokens": limit, "messages": [{"role": "user", "content": "go"}]}),
+        );
+        let chat = Chat::decode(
+            json!({"model": "qwen", "max_completion_tokens": limit, "messages": [{"role": "user", "content": "go"}]}),
+        );
+        let older = Chat::decode(
+            json!({"model": "qwen", "max_completion_tokens": 64, "max_tokens": limit, "messages": [{"role": "user", "content": "go"}]}),
+        );
+        let responses =
+            Responses::decode(json!({"model": "qwen", "max_output_tokens": limit, "input": "go"}));
+        for (format, outcome) in [
+            ("anthropic", anthropic),
+            ("chat", chat),
+            ("chat max_tokens", older),
+            ("responses", responses),
+        ] {
+            assert!(
+                outcome.is_err(),
+                "{format} must refuse a token limit of {limit}"
+            );
         }
     }
-    let largest = Chat::decode(json!({"model": "qwen", "max_tokens": u32::MAX, "messages": [{"role": "user", "content": "go"}]}));
-    assert_eq!(largest.expect("test: the largest u32 is a limit").request.max_tokens, Some(u32::MAX));
+    let largest = Chat::decode(
+        json!({"model": "qwen", "max_tokens": u32::MAX, "messages": [{"role": "user", "content": "go"}]}),
+    );
+    assert_eq!(
+        largest
+            .expect("test: the largest u32 is a limit")
+            .request
+            .max_tokens,
+        Some(u32::MAX)
+    );
 }
 
 // what this catches: a stop sequence that is not a string dropped from the list, so the
@@ -245,8 +386,13 @@ fn malformed_sampling_refuses_the_call() {
     refused_by_every_format(json!({"temperature": "warm"}));
     refused_by_every_format(json!({"top_p": 1.5}));
     refused_by_every_format(json!({"stream": "yes"}));
-    let call = Chat::decode(json!({"model": "qwen", "stop": ["END", "STOP"], "messages": [{"role": "user", "content": "go"}]}));
-    assert_eq!(call.expect("test: decodes").request.stop_sequences, Some(vec!["END".to_string(), "STOP".to_string()]));
+    let call = Chat::decode(
+        json!({"model": "qwen", "stop": ["END", "STOP"], "messages": [{"role": "user", "content": "go"}]}),
+    );
+    assert_eq!(
+        call.expect("test: decodes").request.stop_sequences,
+        Some(vec!["END".to_string(), "STOP".to_string()])
+    );
 }
 
 // what this catches (#5638 on the gateway): a stream that ended without a finish reason, or an
@@ -254,16 +400,32 @@ fn malformed_sampling_refuses_the_call() {
 // finish: the call fails with why, and only reported finishes map to a wire stop.
 #[test]
 fn only_a_finish_the_engine_reported_is_an_answer() {
-    let with = |finish_reason| TextGenerationResponse { finish_reason, tool_calls: None, ..tool_answer() };
-    assert!(Finish::reported(&with(FinishReason::Unreported)).is_err(), "no finish reason is not a stop");
-    assert!(Finish::reported(&with(FinishReason::Error)).is_err(), "an engine error is not a stop");
+    let with = |finish_reason| TextGenerationResponse {
+        finish_reason,
+        tool_calls: None,
+        ..tool_answer()
+    };
+    assert!(
+        Finish::reported(&with(FinishReason::Unreported)).is_err(),
+        "no finish reason is not a stop"
+    );
+    assert!(
+        Finish::reported(&with(FinishReason::Error)).is_err(),
+        "an engine error is not a stop"
+    );
     for (reason, finish, chat, anthropic) in [
         (FinishReason::Stop, Finish::Stop, "stop", "end_turn"),
         (FinishReason::Length, Finish::Length, "length", "max_tokens"),
     ] {
         let response = with(reason);
         assert_eq!(Finish::reported(&response), Ok(finish));
-        assert_eq!(Chat::answer(&response, finish, "c")["choices"][0]["finish_reason"], chat);
-        assert_eq!(Anthropic::answer(&response, finish, "m")["stop_reason"], anthropic);
+        assert_eq!(
+            Chat::answer(&response, finish, "c")["choices"][0]["finish_reason"],
+            chat
+        );
+        assert_eq!(
+            Anthropic::answer(&response, finish, "m")["stop_reason"],
+            anthropic
+        );
     }
 }

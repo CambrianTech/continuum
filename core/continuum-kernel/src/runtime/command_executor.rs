@@ -82,17 +82,32 @@ pub struct DispatchFailure {
 
 impl DispatchFailure {
     pub(crate) fn not_committed(message: String) -> Self {
-        Self { outcome: DispatchOutcome::NotCommitted, message, unavailable: None, refusal: None }
+        Self {
+            outcome: DispatchOutcome::NotCommitted,
+            message,
+            unavailable: None,
+            refusal: None,
+        }
     }
 
     /// A handler, interceptor or transport was reached (or may have been) and failed.
     pub fn uncertain(message: String) -> Self {
-        Self { outcome: DispatchOutcome::Uncertain, message, unavailable: None, refusal: None }
+        Self {
+            outcome: DispatchOutcome::Uncertain,
+            message,
+            unavailable: None,
+            refusal: None,
+        }
     }
 
     /// A command object's handler ran and failed, its refusal (when it has one) kept typed.
     fn of_command(failure: crate::sdk_codegen::CommandFailure) -> Self {
-        Self { outcome: DispatchOutcome::Uncertain, message: failure.message, unavailable: None, refusal: failure.refusal }
+        Self {
+            outcome: DispatchOutcome::Uncertain,
+            message: failure.message,
+            unavailable: None,
+            refusal: failure.refusal,
+        }
     }
 
     /// Refused before any handler ran because the owning module is unavailable.
@@ -200,7 +215,10 @@ impl CommandExecutor {
     /// The trust this executor's policy resolves for `caller`: the same policy its gate uses
     /// ([`AuthPolicy::caller_trust`](crate::routing::AuthPolicy::caller_trust)). `None` when the
     /// policy cannot resolve it, which an owner-only handler treats as a refusal.
-    pub fn caller_trust(&self, caller: Option<&crate::routing::CallerIdentity>) -> Option<crate::routing::trust_level::TrustLevel> {
+    pub fn caller_trust(
+        &self,
+        caller: Option<&crate::routing::CallerIdentity>,
+    ) -> Option<crate::routing::trust_level::TrustLevel> {
         self.policy.caller_trust(caller)
     }
 
@@ -440,7 +458,8 @@ impl CommandExecutor {
         // Around-dispatch concerns (a caller's hands admission, the cognition pulse's work
         // accounting) are installed by their owners at boot (`dispatch_hook`); one refusal
         // ends the dispatch with nothing committed.
-        let scopes = super::dispatch_hook::enter_all(caller).map_err(DispatchFailure::not_committed)?;
+        let scopes =
+            super::dispatch_hook::enter_all(caller).map_err(DispatchFailure::not_committed)?;
         let in_command = scopes.clone();
         let decision = route(command);
         // Local in-process dispatches pass `None` — substrate's own
@@ -464,7 +483,9 @@ impl CommandExecutor {
             // proceeds to transport selection.
             match verdict {
                 Verdict::Forbidden { reason } => {
-                    return Err(DispatchFailure::not_committed(format!("forbidden: {reason}")));
+                    return Err(DispatchFailure::not_committed(format!(
+                        "forbidden: {reason}"
+                    )));
                 }
                 Verdict::Deferred {
                     reason,
@@ -586,7 +607,10 @@ impl CommandExecutor {
             let module_name = module.config().name;
             // Waited on while its initialize runs (bounded by the init deadline); refused by type
             // past it, never a hang inside a half-initialized module.
-            self.registry.admit(Some(module_name)).await.map_err(DispatchFailure::unavailable)?;
+            self.registry
+                .admit(Some(module_name))
+                .await
+                .map_err(DispatchFailure::unavailable)?;
             // catch_unwind guard — same shape `Runtime::route_command`
             // uses. Persona tool execution flows through this path; a
             // panicking handler converts to typed Err instead of
@@ -647,11 +671,15 @@ impl CommandExecutor {
             command_name: command.to_string(),
             duration_ms,
             success: outcome.is_ok(),
-            error: outcome.as_ref().err().map(|failure| failure.message.clone()),
+            error: outcome
+                .as_ref()
+                .err()
+                .map(|failure| failure.message.clone()),
             handle,
             result,
         };
-        match serde_json::to_value(&event) { // boundary: the bus carries JSON payloads to every subscriber, socket clients included
+        match serde_json::to_value(&event) {
+            // boundary: the bus carries JSON payloads to every subscriber, socket clients included
             Ok(payload) => bus.publish_async_only(COMMAND_COMPLETED_TOPIC, payload),
             Err(e) => {
                 // Should be impossible (the struct is plain fields
@@ -730,12 +758,14 @@ impl CommandExecutor {
             TS_COMMAND_SOCKET
         ));
         // A Unix socket, or TCP on Windows: the OS difference lives in continuum_host::core_ipc.
-        let stream = continuum_host::core_ipc::connect(TS_COMMAND_SOCKET).await.map_err(|e| {
-            format!(
-                "Failed to connect to CommandRouterServer at {}: {}",
-                TS_COMMAND_SOCKET, e
-            )
-        })?;
+        let stream = continuum_host::core_ipc::connect(TS_COMMAND_SOCKET)
+            .await
+            .map_err(|e| {
+                format!(
+                    "Failed to connect to CommandRouterServer at {}: {}",
+                    TS_COMMAND_SOCKET, e
+                )
+            })?;
 
         let (reader, mut writer) = stream.into_split();
         let mut buf_reader = BufReader::new(reader);

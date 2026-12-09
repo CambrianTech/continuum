@@ -27,8 +27,8 @@
 //! pattern keeps the boot sequence in `ipc/mod.rs` uniform and gives the
 //! broker the same shutdown / metrics treatment as everything else.
 
-use crate::governor::{governor_alert_sink, SubstrateGovernor};
 use crate::docker_tier_pool::DockerTierPool;
+use crate::governor::{governor_alert_sink, SubstrateGovernor};
 use crate::paging::{BrokerConfig, PressureBroker, ResourcePool};
 use crate::runtime::{CommandResult, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
 use async_trait::async_trait;
@@ -101,7 +101,8 @@ impl PressureBrokerModule {
         if let Some(data) = self.disk_data.get() {
             crate::system_resources::disk_reporters::restore_cargo_roots(
                 data.adapter("@node").await?,
-            ).await?;
+            )
+            .await?;
         }
         Ok(())
     }
@@ -131,7 +132,9 @@ impl ServiceModule for PressureBrokerModule {
     }
 
     async fn initialize(&self, ctx: &ModuleContext) -> Result<(), String> {
-        if !crate::system_resources::disk_reporters::registry_installed() { return Ok(()) }
+        if !crate::system_resources::disk_reporters::registry_installed() {
+            return Ok(());
+        }
         let storage = ctx.storage("disk ownership")?;
         // Bind before I/O: a transient disk failure or boot deadline must not
         // strand writer admission forever. The existing broker tick retries.

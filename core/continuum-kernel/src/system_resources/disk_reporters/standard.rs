@@ -30,7 +30,10 @@ use super::*;
 /// `home` is the user's home, where airc keeps its own state. `continuum` is the continuum home,
 /// resolved once by `paths::continuum_home` (card 4dedb177), so `$CONTINUUM_HOME` and a test's
 /// home hold for every continuum class instead of a hand-built `~/.continuum`.
-pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path) -> Vec<Arc<TrackedDir>> {
+pub fn standard_tracked_dirs(
+    home: &std::path::Path,
+    continuum: &std::path::Path,
+) -> Vec<Arc<TrackedDir>> {
     // The HF cache is relocatable (HF_HOME / config.env, set by the cold-storage installer), so ask
     // the resolver instead of assuming the default. `huggingface_cache_root()` returns `<root>/hub`;
     // track the PARENT so the class covers the whole cache (blobs, snapshots, locks, refs), which is
@@ -124,7 +127,10 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         kept(continuum, "benchmarks"),
         // The retired benchmark harness's state, moved here once at boot (card c4f4b8cd
         // step 2; `harness_archive`). Written once, never grown.
-        TrackedDir::new("benchmark-harness-archive", continuum.join("archive/benchmark-harness")),
+        TrackedDir::new(
+            "benchmark-harness-archive",
+            continuum.join("archive/benchmark-harness"),
+        ),
         // Managed clones of repos a citizen claimed a card for when this node had no
         // checkout (`card_staging::ensure_managed_clone`). One full clone per repo, and
         // every per-card worktree for that repo is cut from it.
@@ -173,8 +179,16 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         TrackedDir::new("airc-worktrees", home.join(".airc/worktrees")),
         // File roots with the companions they own: the store's WAL and shared-memory
         // index, the log's one rotated predecessor (airc 551fe5ae).
-        TrackedDir::with_companions("airc-store", home.join(".airc/events.sqlite"), &["-wal", "-shm"]),
-        TrackedDir::with_companions("airc-daemon-log", home.join(".airc/airc-daemon.log"), &[".1"]),
+        TrackedDir::with_companions(
+            "airc-store",
+            home.join(".airc/events.sqlite"),
+            &["-wal", "-shm"],
+        ),
+        TrackedDir::with_companions(
+            "airc-daemon-log",
+            home.join(".airc/airc-daemon.log"),
+            &[".1"],
+        ),
         // The node's bare repo mirrors that residents' card clones borrow objects from
         // (card d166e4f2). One per repo; it grows with the repo's history and is never
         // pruned (preciousObjects), so its size is the class to watch.
@@ -224,7 +238,11 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         // Written for months without a row (docs/architecture/SAVED-STATE.md, inventory 1a/1c).
         kept(continuum, "state"),
         TrackedDir::new("training-demand", continuum.join("genome/training-demand")),
-        TrackedDir::with_companions("training-rate", continuum.join("genome/training-rate.json"), &[]),
+        TrackedDir::with_companions(
+            "training-rate",
+            continuum.join("genome/training-rate.json"),
+            &[],
+        ),
     ];
     // Present only when its real location is KNOWN (see the warn above). Kept
     // CONDITIONAL rather than defaulted: fabricating a path here is how a class
@@ -236,12 +254,18 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
             dirs.push(TrackedDir::new("core-artifacts-configured", root));
         }
         Ok(_) => {}
-        Err(error) => tracing::warn!(probe_class = "disk.tracked_dirs", %error, "configured artifact root unavailable"),
+        Err(error) => {
+            tracing::warn!(probe_class = "disk.tracked_dirs", %error, "configured artifact root unavailable")
+        }
     }
     // Artifacts written before the home moved stay where they were written: tracked, once, while
     // they exist, so relocating `$CONTINUUM_HOME` never hides bytes already on disk (card 4dedb177).
     let legacy = crate::paths::artifacts::legacy_root(home);
-    if legacy.is_dir() && dirs.iter().all(|tracked| tracked.path() != legacy.as_path()) {
+    if legacy.is_dir()
+        && dirs
+            .iter()
+            .all(|tracked| tracked.path() != legacy.as_path())
+    {
         dirs.push(TrackedDir::new("core-artifacts-legacy", legacy));
     }
     if let Some(root) = hf_root {

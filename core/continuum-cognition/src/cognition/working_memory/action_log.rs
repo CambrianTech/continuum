@@ -51,11 +51,18 @@ pub enum ActOutputRefusal {
     /// She named an output and an act, and they are not the same output: two readings, so the
     /// call is hers to make again with one. `act_output` is the act's own saved output, if any.
     #[error("outputId {output} and act #{act} name different outputs; name one")]
-    Disagree { act: u64, output: crate::cognition::result_store::output_id::OutputId, act_output: Option<String> },
+    Disagree {
+        act: u64,
+        output: crate::cognition::result_store::output_id::OutputId,
+        act_output: Option<String>,
+    },
     /// The act left RAM for her archive and its span was compacted past her reopen horizon: its
     /// own line and output are gone, and the span's summary is what remains. The answer, typed.
     #[error("act #{act} was compacted into its span, {span}: its own line and output are no longer kept, and this summary is what remains")]
-    Compacted { act: u64, span: super::archive::SpanSummary },
+    Compacted {
+        act: u64,
+        span: super::archive::SpanSummary,
+    },
     /// The act's archive segment was deleted by disk-pressure retention.
     #[error("act #{act} was archived and its span has since been deleted under disk pressure: nothing of it remains to reopen")]
     Retired { act: u64 },
@@ -91,7 +98,11 @@ pub(crate) struct RepeatRun {
 
 impl std::fmt::Display for RepeatRun {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "[the same request {} times in a row; its output byte-identical each time]", self.times)
+        write!(
+            f,
+            "[the same request {} times in a row; its output byte-identical each time]",
+            self.times
+        )
     }
 }
 
@@ -151,7 +162,11 @@ pub(crate) struct ActionRecord {
     /// a build before it was kept, or a legacy text receipt: such an act is never a repeat.
     /// Derived: one that no longer decodes is dropped (`derived::or_none`), so that act is never a
     /// repeat, and the checkpoint still restores.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "super::derived::or_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::derived::or_none"
+    )]
     pub act: Option<continuum_context::cause::Act>,
     /// How many of her acts in its room, ending with this one, made this exact request and got a
     /// byte-identical outcome: taken as it is pushed, from the room's last act, so the run is a fact
@@ -170,7 +185,10 @@ pub(crate) struct ActionRecord {
 impl ActionRecord {
     /// What the act returned, as its hash: of the resident result, or kept from when it left RAM.
     fn outcome(&self) -> Option<continuum_context::cause::ContentHash> {
-        self.result.as_deref().map(continuum_context::cause::ContentHash::of).or(self.stored_content)
+        self.result
+            .as_deref()
+            .map(continuum_context::cause::ContentHash::of)
+            .or(self.stored_content)
     }
 
     /// The key its per-call dependencies are filed under: its saved handle, or `seq:N` for
@@ -189,7 +207,6 @@ impl ActionRecord {
             .map(|text| text.as_ref().map_or(0, |text| text.len() as u64))
             .sum()
     }
-
 }
 
 /// A shed moves its result body to its saved copy (`residency`); the line and the summary stay with
@@ -218,7 +235,10 @@ impl super::residency::Resident for ActionRecord {
 
     fn shed_body(&mut self) {
         self.stored_chars = self.result.as_ref().map(|result| result.chars().count());
-        self.stored_content = self.result.as_deref().map(continuum_context::cause::ContentHash::of);
+        self.stored_content = self
+            .result
+            .as_deref()
+            .map(continuum_context::cause::ContentHash::of);
         self.result = None;
     }
 }
@@ -254,7 +274,10 @@ impl ActionLog {
             records.sort_by_key(|record| record.seq);
             records.dedup_by_key(|record| record.seq);
         }
-        let mut log = Self { records: VecDeque::with_capacity(records.len()), last: Default::default() };
+        let mut log = Self {
+            records: VecDeque::with_capacity(records.len()),
+            last: Default::default(),
+        };
         records.into_iter().for_each(|record| log.push(record));
         log
     }
@@ -291,11 +314,17 @@ impl ActionLog {
     }
 
     pub fn get(&self, seq: u64) -> Option<&ActionRecord> {
-        self.records.binary_search_by_key(&seq, |record| record.seq).ok().map(|index| &self.records[index])
+        self.records
+            .binary_search_by_key(&seq, |record| record.seq)
+            .ok()
+            .map(|index| &self.records[index])
     }
 
     pub fn get_mut(&mut self, seq: u64) -> Option<&mut ActionRecord> {
-        let index = self.records.binary_search_by_key(&seq, |record| record.seq).ok()?;
+        let index = self
+            .records
+            .binary_search_by_key(&seq, |record| record.seq)
+            .ok()?;
         self.records.get_mut(index)
     }
 
@@ -304,7 +333,9 @@ impl ActionLog {
     /// byte-identical outcome. `None` for a run of one.
     pub fn repeat_run(&self, seq: u64) -> Option<RepeatRun> {
         let times = self.get(seq)?.run?;
-        (times > 1).then_some(RepeatRun { times: times as usize })
+        (times > 1).then_some(RepeatRun {
+            times: times as usize,
+        })
     }
 
     /// Every record, oldest first.
@@ -320,10 +351,18 @@ impl ActionLog {
     pub fn acts_since_change(&self, room: Uuid, since_ms: u64) -> usize {
         self.records
             .iter()
-            .filter(|record| record.room == Some(room) && record.received_ms.is_some_and(|at| at >= since_ms))
+            .filter(|record| {
+                record.room == Some(room) && record.received_ms.is_some_and(|at| at >= since_ms)
+            })
             .fold(0, |acts, record| {
-                let changed = record.act.as_ref().is_some_and(|act| act.effect == continuum_base::tool_effect::ToolEffect::Changes);
-                if changed { 0 } else { acts + 1 }
+                let changed = record.act.as_ref().is_some_and(|act| {
+                    act.effect == continuum_base::tool_effect::ToolEffect::Changes
+                });
+                if changed {
+                    0
+                } else {
+                    acts + 1
+                }
             })
     }
 

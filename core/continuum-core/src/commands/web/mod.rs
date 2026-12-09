@@ -351,7 +351,8 @@ pub async fn web_fetch(p: WebFetchParams) -> Result<WebFetchResult, CommandError
     // Honest scale of the WHOLE page, independent of any filter — so `chars` always
     // reports how much is really there even when `content` is a filtered slice.
     let chars = readable.chars().count() as u32;
-    let content = filtered_or_fallback(readable, p.filter.as_deref(), p.context_lines.unwrap_or(0))?; // 0 context lines = exact-match only; documented default of the param
+    let content =
+        filtered_or_fallback(readable, p.filter.as_deref(), p.context_lines.unwrap_or(0))?; // 0 context lines = exact-match only; documented default of the param
 
     Ok(WebFetchResult {
         url,
@@ -368,8 +369,7 @@ pub async fn web_fetch(p: WebFetchParams) -> Result<WebFetchResult, CommandError
 /// rate-limit / timeout signals a real browser can often get past, and `5xx` is transient,
 /// so those fall through to `render_dom`. Pure → unit-testable.
 fn url_error_for_status(code: u16, reason: &str, url: &str) -> Option<CommandError> {
-    let definitive_client_error =
-        (400..500).contains(&code) && !matches!(code, 403 | 408 | 429);
+    let definitive_client_error = (400..500).contains(&code) && !matches!(code, 403 | 408 | 429);
     definitive_client_error.then(|| {
         CommandError::Invalid(format!(
             "web/fetch: {url} returned HTTP {code} {reason} — the URL is wrong. Check the \
@@ -441,7 +441,8 @@ static TAG_RE: LazyLock<regex::Regex> =
 /// `<pre>`, and a doc's code samples are `<pre>`/`<code>`). `(?is)` = case-insensitive
 /// + `.` spans newlines; non-greedy so adjacent pre blocks don't merge.
 static PRE_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"(?is)<pre\b[^>]*>(.*?)</pre>").expect("static pre regex is valid") // static regex literal, validated at first use forever
+    regex::Regex::new(r"(?is)<pre\b[^>]*>(.*?)</pre>").expect("static pre regex is valid")
+    // static regex literal, validated at first use forever
 });
 
 /// Block-level close tags + `<br>` — a rendered line break. Turned into `\n` BEFORE
@@ -556,14 +557,24 @@ mod tests {
         // ctx=0: only matching lines.
         let out = grep_lines(text, &re, 0);
         assert!(out.contains("TimeDelta is the class") && out.contains("see TimeDelta.sec"));
-        assert!(!out.contains("unrelated middle"), "non-matching line dropped: {out}");
+        assert!(
+            !out.contains("unrelated middle"),
+            "non-matching line dropped: {out}"
+        );
         assert!(!out.contains("intro line"));
         // ctx=1: one line of context around each match, de-duped (no doubled lines).
         let ctx = grep_lines(text, &re, 1);
         assert!(ctx.contains("intro line") && ctx.contains("unrelated middle"));
-        assert_eq!(ctx.matches("TimeDelta is the class").count(), 1, "overlap must not double a line");
+        assert_eq!(
+            ctx.matches("TimeDelta is the class").count(),
+            1,
+            "overlap must not double a line"
+        );
         // no match → honest empty.
-        assert_eq!(grep_lines(text, &regex::Regex::new("nonexistent").unwrap(), 0), "");
+        assert_eq!(
+            grep_lines(text, &regex::Regex::new("nonexistent").unwrap(), 0),
+            ""
+        );
     }
 
     use super::*;
@@ -652,7 +663,10 @@ mod tests {
                     </body></html>";
         let body = extract_readable(html);
         // prose collapses horizontal ws but keeps its own line
-        assert!(body.contains("Intro prose here."), "prose collapsed on one line: {body:?}");
+        assert!(
+            body.contains("Intro prose here."),
+            "prose collapsed on one line: {body:?}"
+        );
         // <pre> keeps indentation AND newlines verbatim (entities decoded)
         assert!(
             body.contains("    if len(data.dtype) > 1:"),
@@ -664,7 +678,10 @@ mod tests {
         );
         // real lines exist — grep can target one line, not the whole page
         let hit = grep_lines(&body, &regex::Regex::new("NdarrayMixin").unwrap(), 0);
-        assert_eq!(hit, "        data = data.view(NdarrayMixin)", "grep isolates ONE line: {hit:?}");
+        assert_eq!(
+            hit, "        data = data.view(NdarrayMixin)",
+            "grep isolates ONE line: {hit:?}"
+        );
     }
 
     // what this catches: a zero-match filter is NEVER silently empty (the exact blindness
@@ -676,8 +693,14 @@ mod tests {
         let page = "line one\nline two\nline three".to_string();
         let out = filtered_or_fallback(page.clone(), Some("NOPE_NO_MATCH"), 0).unwrap();
         assert!(!out.trim().is_empty(), "must never be silently empty");
-        assert!(out.contains("matched 0 of 3 lines"), "announces the miss + scale: {out}");
-        assert!(out.contains("line one") && out.contains("line three"), "returns the page: {out}");
+        assert!(
+            out.contains("matched 0 of 3 lines"),
+            "announces the miss + scale: {out}"
+        );
+        assert!(
+            out.contains("line one") && out.contains("line three"),
+            "returns the page: {out}"
+        );
     }
 
     // what this catches: regression for astropy-13236 — a 404 (her v5.1.0 URL) FAILS LOUD
@@ -691,11 +714,17 @@ mod tests {
         for code in [400u16, 404, 410, 451] {
             let e = url_error_for_status(code, "Not Found", "https://x/y")
                 .unwrap_or_else(|| panic!("HTTP {code} must fail loud"));
-            assert!(format!("{e:?}").contains(&code.to_string()), "names the code {code}: {e:?}");
+            assert!(
+                format!("{e:?}").contains(&code.to_string()),
+                "names the code {code}: {e:?}"
+            );
         }
         // bot-block / rate-limit / timeout / transient → proceed (browser may get past)
         for code in [200u16, 301, 403, 408, 429, 500, 503] {
-            assert!(url_error_for_status(code, "x", "https://x/y").is_none(), "HTTP {code} must proceed");
+            assert!(
+                url_error_for_status(code, "x", "https://x/y").is_none(),
+                "HTTP {code} must proceed"
+            );
         }
     }
 

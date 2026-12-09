@@ -173,10 +173,7 @@ fn parse_gpu_csv_line(line: &str) -> Option<SmiReading> {
     let mib_to_bytes = |s: &str| -> Option<u64> { s.parse::<u64>().ok().map(|m| m * 1024 * 1024) };
     let free_bytes = mib_to_bytes(cols[0])?;
     let total_bytes = mib_to_bytes(cols[1])?;
-    let utilization = cols[2]
-        .parse::<f32>()
-        .ok()
-        .map(|p| p / 100.0);
+    let utilization = cols[2].parse::<f32>().ok().map(|p| p / 100.0);
     let temperature_c = cols[3].parse::<f32>().ok();
     let power_watts = cols[4].parse::<f32>().ok();
     Some(SmiReading {
@@ -318,11 +315,18 @@ pub async fn compatibility_report() -> CompatibilityReport {
 }
 
 async fn smi_stdout(args: &[&str]) -> Option<String> {
-    let out = tokio::time::timeout(NVIDIA_PROBE_TIMEOUT, tokio::process::Command::new("nvidia-smi").args(args).output())
-        .await
-        .ok()?
-        .ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    let out = tokio::time::timeout(
+        NVIDIA_PROBE_TIMEOUT,
+        tokio::process::Command::new("nvidia-smi")
+            .args(args)
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Async per-tick process-VRAM query. Sums compute-apps owned by our PID.
@@ -364,7 +368,10 @@ mod tests {
         let s = parse_gpu_csv_line("8192, 24564, 37, 52, 210.5").expect("parses");
         assert_eq!(s.free_bytes, 8192 * 1024 * 1024);
         assert_eq!(s.total_bytes, 24564 * 1024 * 1024);
-        assert!(s.utilization.is_some_and(|u| (u - 0.37).abs() < 1e-6), "util 37% → 0.37");
+        assert!(
+            s.utilization.is_some_and(|u| (u - 0.37).abs() < 1e-6),
+            "util 37% → 0.37"
+        );
         assert_eq!(s.temperature_c, Some(52.0));
         assert_eq!(s.power_watts, Some(210.5));
     }
@@ -377,7 +384,10 @@ mod tests {
         let s = parse_gpu_csv_line("1000, 2000, [N/A], [N/A], [N/A]").expect("parses");
         assert_eq!(s.free_bytes, 1000 * 1024 * 1024);
         assert_eq!(s.total_bytes, 2000 * 1024 * 1024);
-        assert_eq!(s.utilization, None, "unparseable util is unknown, never idle");
+        assert_eq!(
+            s.utilization, None,
+            "unparseable util is unknown, never idle"
+        );
         assert_eq!(s.temperature_c, None);
         assert_eq!(s.power_watts, None);
 

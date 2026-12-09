@@ -166,10 +166,14 @@ mod tests {
         assert!(
             matches!(
                 err,
-                CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::Field(crate::sdk_codegen::FieldRefusal {
-                    problem: crate::sdk_codegen::FieldProblem::Id(airc_core::shown_id::ShownIdError::NotAnId { .. }),
-                    ..
-                }))
+                CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::Field(
+                    crate::sdk_codegen::FieldRefusal {
+                        problem: crate::sdk_codegen::FieldProblem::Id(
+                            airc_core::shown_id::ShownIdError::NotAnId { .. }
+                        ),
+                        ..
+                    }
+                ))
             ),
             "airc's typed id refusal, kept whole: {err:?}"
         );

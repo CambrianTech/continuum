@@ -17,7 +17,11 @@ fn calibrated_windows() -> (u32, u32) {
     let admits = (1..=512)
         .map(|k| k * 1024)
         .find(|w| {
-            faculty_with_the_real_registry(*w).prompt_view(&work_turn()).tools.tokens >= core
+            faculty_with_the_real_registry(*w)
+                .prompt_view(&work_turn())
+                .tools
+                .tokens
+                >= core
         })
         .expect("some served window admits her core hands");
     (admits, admits - 1024)
@@ -51,10 +55,18 @@ fn a_turn_is_budgeted_for_her_hands_not_for_the_registry() {
     let (fits, _narrow) = calibrated_windows();
     let faculty = faculty_with_the_real_registry(fits);
     let roomy = faculty_with_the_real_registry(fits * 4);
-    for (faculty, ws) in [(&faculty, work_turn()), (&faculty, Workspace::new("anything open?")), (&roomy, work_turn())] {
+    for (faculty, ws) in [
+        (&faculty, work_turn()),
+        (&faculty, Workspace::new("anything open?")),
+        (&roomy, work_turn()),
+    ] {
         let selected = faculty.prompt_view(&ws).tools;
         assert_eq!(selected.reason, SurfaceReason::Hands);
-        assert_eq!(selected.tokens, core_tokens(faculty), "charged for what goes on the wire, however roomy the window");
+        assert_eq!(
+            selected.tokens,
+            core_tokens(faculty),
+            "charged for what goes on the wire, however roomy the window"
+        );
         assert!(
             selected.tokens < faculty.tool_surface().hands_tokens() && selected.tokens < faculty.describe_tool_tokens(),
             "the saving must be REAL: core hands ({}) must cost less than her hands ({}) and the registry ({})",
@@ -75,11 +87,31 @@ fn a_window_that_cannot_hold_her_core_hands_whole_collapses_them_and_never_sends
     let (fits, narrow) = calibrated_windows();
     let faculty = faculty_with_the_real_registry(narrow);
     let view = faculty.prompt_view(&work_turn());
-    assert!(view.capacity_error.is_none() && view.budget_fault.is_none(), "collapse, never refuse: {:?} {:?}", view.capacity_error, view.budget_fault);
-    assert!(view.tools.tokens < core_tokens(&faculty), "her hands collapsed: {} of {}", view.tools.tokens, core_tokens(&faculty));
-    let whole = faculty_with_the_real_registry(fits).prompt_view(&work_turn()).tools;
-    assert_eq!(faculty.tool_surface().names_of(&view.tools), faculty.tool_surface().names_of(&whole), "every verb still sent");
-    assert_eq!(view.tools.demand_tokens(), core_tokens(&faculty), "her demand prices them whole");
+    assert!(
+        view.capacity_error.is_none() && view.budget_fault.is_none(),
+        "collapse, never refuse: {:?} {:?}",
+        view.capacity_error,
+        view.budget_fault
+    );
+    assert!(
+        view.tools.tokens < core_tokens(&faculty),
+        "her hands collapsed: {} of {}",
+        view.tools.tokens,
+        core_tokens(&faculty)
+    );
+    let whole = faculty_with_the_real_registry(fits)
+        .prompt_view(&work_turn())
+        .tools;
+    assert_eq!(
+        faculty.tool_surface().names_of(&view.tools),
+        faculty.tool_surface().names_of(&whole),
+        "every verb still sent"
+    );
+    assert_eq!(
+        view.tools.demand_tokens(),
+        core_tokens(&faculty),
+        "her demand prices them whole"
+    );
 }
 
 // what this catches: the mirror error, inflating `over_window` on a turn that sent what it
@@ -98,10 +130,17 @@ fn an_untruncated_surface_does_not_inflate_demand() {
 #[test]
 fn the_cost_reported_is_always_the_cost_of_the_surface_reported() {
     let (fits, narrow) = calibrated_windows();
-    for (label, window) in [("collapsed", narrow), ("core hands", fits), ("roomy", fits * 4)] {
+    for (label, window) in [
+        ("collapsed", narrow),
+        ("core hands", fits),
+        ("roomy", fits * 4),
+    ] {
         let faculty = faculty_with_the_real_registry(window);
         let selected = faculty.prompt_view(&work_turn()).tools;
-        let specs = selected.specs.as_deref().expect("a tool surface was offered");
+        let specs = selected
+            .specs
+            .as_deref()
+            .expect("a tool surface was offered");
         assert_eq!(
             selected.tokens,
             crate::cognition::tool_surface::tool_surface_tokens_of(specs),
@@ -129,9 +168,8 @@ fn the_structurally_mute_sensor_still_asks_for_the_whole_surface() {
     // did not move it: hands + framing already clears the registry's raw
     // token count, so the assertion held while the sensor measured the
     // wrong surface. A bound satisfied by accident pins nothing.
-    let hands_based = faculty.tool_surface().hands_tokens() as u32
-        + faculty.framing_floor_tokens()
-        + 1;
+    let hands_based =
+        faculty.tool_surface().hands_tokens() as u32 + faculty.framing_floor_tokens() + 1;
 
     assert!(
         needed > hands_based,
@@ -167,13 +205,29 @@ async fn a_scaled_calibration_after_turnovers_keeps_her_view_within_the_window()
         make_response(FinishReason::Stop, "PASS", None),
     ]));
     // The engine counted 29,722 for a prompt estimated at about half that: a text density.
-    adapter.rejections.lock().expect("fixture rejection queue").extend([
-        InferenceError::ContextExceeded { requested: 29_722, available: window },
-        InferenceError::ContextExceeded { requested: 29_722, available: window },
-    ]);
+    adapter
+        .rejections
+        .lock()
+        .expect("fixture rejection queue")
+        .extend([
+            InferenceError::ContextExceeded {
+                requested: 29_722,
+                available: window,
+            },
+            InferenceError::ContextExceeded {
+                requested: 29_722,
+                available: window,
+            },
+        ]);
     let registry = WorkingSetRegistry::new();
     for tick in 0..3 {
-        registry.record_emission_in_memory(persona, 834, 0, crate::cognition::working_set::EmissionStop::Landed, tick);
+        registry.record_emission_in_memory(
+            persona,
+            834,
+            0,
+            crate::cognition::working_set::EmissionStop::Landed,
+            tick,
+        );
     }
     let faculty = LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
         .with_context_window(window)
@@ -190,16 +244,28 @@ async fn a_scaled_calibration_after_turnovers_keeps_her_view_within_the_window()
             )
         })
         .collect();
-    turns.push(BurstTurn::attributed(false, "Peer", "Review the current artifact.", Some(161)));
+    turns.push(BurstTurn::attributed(
+        false,
+        "Peer",
+        "Review the current artifact.",
+        Some(161),
+    ));
     let ws = Workspace::new(Burst::from_turns(room, turns.clone()));
     // Bounded: two refusals end the turn, as a fault or a typed capacity refusal (the
     // newest-result refit's end), never a third request.
     let refused = faculty.contribute(&ws).await.expect("bounded refusal");
-    assert!(refused.fault.is_some() || refused.capacity_refusal.is_some(), "{:?}", refused.fault);
+    assert!(
+        refused.fault.is_some() || refused.capacity_refusal.is_some(),
+        "{:?}",
+        refused.fault
+    );
     let next = faculty.contribute(&ws).await.expect("next tick");
     assert!(next.fault.is_none(), "{:?}", next.fault);
     let (effective, calibration) = faculty.prompt_fit(&faculty.binding.load());
-    assert!(calibration.charge(10_000) > 10_000, "the refusal scaled the calibration");
+    assert!(
+        calibration.charge(10_000) > 10_000,
+        "the refusal scaled the calibration"
+    );
     let within = |view: &DeliberationPromptView| {
         assert!(view.capacity_error.is_none(), "{:?}", view.capacity_error);
         assert!(view.budget_fault.is_none(), "{:?}", view.budget_fault);
@@ -214,12 +280,19 @@ async fn a_scaled_calibration_after_turnovers_keeps_her_view_within_the_window()
     within(&faculty.prompt_view(&Workspace::in_room("What changed?", ws.room_id)));
 
     // Back in the room, one turn on: her view's sources hold its history again.
-    turns.push(BurstTurn::attributed(false, "Peer", "What changed?", Some(162)));
+    turns.push(BurstTurn::attributed(
+        false,
+        "Peer",
+        "What changed?",
+        Some(162),
+    ));
     let follow = Workspace::new(Burst::from_turns(room, turns));
     let view = faculty.prompt_view(&follow);
     within(&view);
     assert!(
-        view.messages.iter().any(|m| m.content_text().contains("distinct_history_159 ")),
+        view.messages
+            .iter()
+            .any(|m| m.content_text().contains("distinct_history_159 ")),
         "her view is present with its newest turn whole"
     );
     let outcome = faculty.contribute(&follow).await.expect("follow-up turn");

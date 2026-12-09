@@ -180,7 +180,11 @@ pub(super) async fn run_dod(root: Option<&std::path::Path>, cmd: &str) -> DodVer
 /// visible DoD's verdict: it runs only when that verdict passed, and its own verdict text
 /// never carries the command or its output, because both would teach the rule it checks.
 /// What the command printed goes to the probe stream, where an operator reads it.
-pub(crate) async fn run_held_out(root: Option<&std::path::Path>, t: &EvalTask, visible: DodVerdict) -> DodVerdict {
+pub(crate) async fn run_held_out(
+    root: Option<&std::path::Path>,
+    t: &EvalTask,
+    visible: DodVerdict,
+) -> DodVerdict {
     let (cmd, seen) = match (t.held_out_shell.as_deref(), visible) {
         (Some(cmd), DodVerdict::Pass(seen)) => (cmd, seen),
         (_, visible) => return visible,
@@ -208,7 +212,11 @@ pub(crate) async fn run_held_out(root: Option<&std::path::Path>, t: &EvalTask, v
 /// A workspace task's whole grade: its visible definition of done, then its held-out check.
 /// The one composition every grader of a `dod_shell` task runs (the eval's fallback and team
 /// arms, the room's gym grader), so no grader can skip the held-out half.
-pub async fn run_workspace_grade(root: Option<&std::path::Path>, t: &EvalTask, dod: &str) -> DodVerdict {
+pub async fn run_workspace_grade(
+    root: Option<&std::path::Path>,
+    t: &EvalTask,
+    dod: &str,
+) -> DodVerdict {
     run_held_out(root, t, run_dod(root, dod).await).await
 }
 
@@ -551,8 +559,9 @@ pub fn live_eval_run_id() -> Option<String> {
         .and_then(|g| g.as_ref().and_then(|m| m.run_id.clone()))
 }
 
-pub(super) static EVAL_PROGRESS: std::sync::OnceLock<tokio::sync::watch::Sender<Option<EvalPassProgress>>> =
-    std::sync::OnceLock::new();
+pub(super) static EVAL_PROGRESS: std::sync::OnceLock<
+    tokio::sync::watch::Sender<Option<EvalPassProgress>>,
+> = std::sync::OnceLock::new();
 
 pub(super) fn eval_progress_tx() -> &'static tokio::sync::watch::Sender<Option<EvalPassProgress>> {
     EVAL_PROGRESS.get_or_init(|| tokio::sync::watch::channel(None).0)
@@ -644,7 +653,8 @@ pub(super) fn report_task_graded(
     }
     let _ = eval_progress_tx().send_replace(Some(snap.clone()));
     if let Some(bus) = crate::runtime::MessageBus::global() {
-        if let Ok(v) = serde_json::to_value(&snap) { // the bus hands eval:progress to its IPC subscribers (web client) as JSON
+        if let Ok(v) = serde_json::to_value(&snap) {
+            // the bus hands eval:progress to its IPC subscribers (web client) as JSON
             bus.publish_async_only("eval:progress", v);
         }
     }

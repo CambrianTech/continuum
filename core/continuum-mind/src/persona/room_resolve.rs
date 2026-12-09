@@ -18,7 +18,10 @@ use crate::sdk_codegen::CommandError;
 /// handle can read or write (the same bound `AircRecipeReader::recipe_posts`
 /// states), so an unknown room is refused by name with the rooms that ARE in
 /// reach, never silently swapped for the current one.
-pub async fn resolve_room(airc: &Airc, named: Option<&str>) -> Result<airc_lib::Room, CommandError> {
+pub async fn resolve_room(
+    airc: &Airc,
+    named: Option<&str>,
+) -> Result<airc_lib::Room, CommandError> {
     let Some(named) = named.map(str::trim).filter(|s| !s.is_empty()) else {
         return airc.current_room().await.map_err(|source| {
             CommandError::Internal(format!("could not resolve the current room: {source}"))
@@ -46,7 +49,9 @@ pub async fn resolve_room(airc: &Airc, named: Option<&str>) -> Result<airc_lib::
         Some(needle) => cards_on_the_boards(airc, &rooms, &needle).await,
         None => CardLookup::default(),
     };
-    Err(CommandError::Invalid(not_in_reach(named, wanted, &names, &lookup)))
+    Err(CommandError::Invalid(not_in_reach(
+        named, wanted, &names, &lookup,
+    )))
 }
 
 /// One card a name matched: its id, title and the room whose board holds it.
@@ -77,7 +82,11 @@ async fn cards_on_the_boards(airc: &Airc, rooms: &[airc_lib::Room], needle: &str
             continue;
         };
         for card in board.snapshot().cards.iter() {
-            seen.push((card.card_id.as_uuid(), card.title.clone(), room.name.clone()));
+            seen.push((
+                card.card_id.as_uuid(),
+                card.title.clone(),
+                room.name.clone(),
+            ));
         }
     }
     let ids: Vec<uuid::Uuid> = seen.iter().map(|(id, _, _)| *id).collect();
@@ -85,11 +94,13 @@ async fn cards_on_the_boards(airc: &Airc, rooms: &[airc_lib::Room], needle: &str
         .into_iter()
         .filter_map(|id| {
             // a card visible from two rooms is one card: its first room names it
-            seen.iter().find(|(seen_id, _, _)| *seen_id == id).map(|(id, title, room)| CardMatch {
-                id: id.to_string(),
-                title: title.clone(),
-                room: room.clone(),
-            })
+            seen.iter()
+                .find(|(seen_id, _, _)| *seen_id == id)
+                .map(|(id, title, room)| CardMatch {
+                    id: id.to_string(),
+                    title: title.clone(),
+                    room: room.clone(),
+                })
         })
         .collect();
     CardLookup { matches, unread }
@@ -99,7 +110,11 @@ async fn cards_on_the_boards(airc: &Airc, rooms: &[airc_lib::Room], needle: &str
 /// meant. Kimi sent `swe-bench` for `#bench-swe-bench-verified-1789170698` three times in an
 /// hour (2026-10-06, QA 598de62b): the list held the answer, but nothing pointed at it.
 fn not_in_reach(named: &str, wanted: &str, names: &[String], lookup: &CardLookup) -> String {
-    let listed = names.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ");
+    let listed = names
+        .iter()
+        .map(|n| format!("#{n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
     // Only what the lookup established: an id match, never ownership (BigMama on #4973: Kimi
     // takes a frame's statements as facts).
     let verbs = "the work verbs that act on a card (work/note, work/get, work/state, work/submit) take it as card_id";
@@ -110,7 +125,12 @@ fn not_in_reach(named: &str, wanted: &str, names: &[String], lookup: &CardLookup
     } else {
         format!(
             " (among the boards that could be read; {} could not be)",
-            lookup.unread.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ")
+            lookup
+                .unread
+                .iter()
+                .map(|n| format!("#{n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
         )
     };
     match lookup.matches.as_slice() {
@@ -137,16 +157,23 @@ fn not_in_reach(named: &str, wanted: &str, names: &[String], lookup: &CardLookup
     }
     let lower = wanted.to_lowercase();
     let containing: Vec<&String> = if lower.len() >= 3 {
-        names.iter().filter(|n| n.to_lowercase().contains(&lower)).collect()
+        names
+            .iter()
+            .filter(|n| n.to_lowercase().contains(&lower))
+            .collect()
     } else {
         Vec::new() // two letters are inside half the room names: a listing is more honest
     };
     let meant = match containing.as_slice() {
         [one] => Some(format!("did you mean #{one}? ")),
-        [] => crate::code::path_security::nearest_name(wanted, names).map(|n| format!("did you mean #{n}? ")),
+        [] => crate::code::path_security::nearest_name(wanted, names)
+            .map(|n| format!("did you mean #{n}? ")),
         many => Some(format!(
             "rooms with {wanted:?} in their name: {}. ",
-            many.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ")
+            many.iter()
+                .map(|n| format!("#{n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
         )),
     };
     format!(
@@ -176,18 +203,25 @@ mod tests {
     #[tokio::test]
     async fn a_named_room_resolves_by_name_or_id_regardless_of_the_pointer() {
         let (_home, airc) = two_room_scope().await;
-        airc.join("academy").await.expect("point the scope at academy");
+        airc.join("academy")
+            .await
+            .expect("point the scope at academy");
         let current = airc.current_room().await.expect("current room");
         assert_eq!(current.name, "academy", "the pointer stands on academy");
 
-        let by_name = resolve_room(&airc, Some("#widgets")).await.expect("by name");
+        let by_name = resolve_room(&airc, Some("#widgets"))
+            .await
+            .expect("by name");
         assert_eq!(by_name.name, "widgets");
         let id = by_name.channel.as_uuid().to_string();
         let by_id = resolve_room(&airc, Some(&id)).await.expect("by id");
         assert_eq!(by_id.channel, by_name.channel);
 
         let none = resolve_room(&airc, None).await.expect("unnamed = current");
-        assert_eq!(none.name, "academy", "no name given → the caller's current room");
+        assert_eq!(
+            none.name, "academy",
+            "no name given → the caller's current room"
+        );
     }
 
     // what this catches: a room outside the caller's reach silently swapped for
@@ -199,7 +233,10 @@ mod tests {
             .await
             .expect_err("an unsubscribed room is not resolvable from this handle");
         let text = err.to_string();
-        assert!(text.contains("somewhere-else"), "names the room asked for: {text}");
+        assert!(
+            text.contains("somewhere-else"),
+            "names the room asked for: {text}"
+        );
         assert!(
             text.contains("#academy") && text.contains("#widgets"),
             "names the rooms that ARE in reach: {text}"
@@ -212,15 +249,32 @@ mod tests {
     // containing rooms are named together; nothing close names nothing.
     #[test]
     fn a_refused_room_leads_with_the_one_she_meant() {
-        let names: Vec<String> =
-            ["general", "bench-swe-bench-verified-1789170698", "bench-humaneval-1789170001", "academy"]
-                .map(String::from)
-                .to_vec();
-        let lead = |want: &str| not_in_reach(want, want.trim_start_matches('#'), &names, &CardLookup::default());
+        let names: Vec<String> = [
+            "general",
+            "bench-swe-bench-verified-1789170698",
+            "bench-humaneval-1789170001",
+            "academy",
+        ]
+        .map(String::from)
+        .to_vec();
+        let lead = |want: &str| {
+            not_in_reach(
+                want,
+                want.trim_start_matches('#'),
+                &names,
+                &CardLookup::default(),
+            )
+        };
 
         let contained = lead("swe-bench");
-        assert!(contained.contains("did you mean #bench-swe-bench-verified-1789170698?"), "{contained}");
-        assert!(contained.contains("#general"), "still lists every room in reach: {contained}");
+        assert!(
+            contained.contains("did you mean #bench-swe-bench-verified-1789170698?"),
+            "{contained}"
+        );
+        assert!(
+            contained.contains("#general"),
+            "still lists every room in reach: {contained}"
+        );
 
         let several = lead("bench");
         assert!(
@@ -228,9 +282,18 @@ mod tests {
             "{several}"
         );
 
-        assert!(lead("#acadmy").contains("did you mean #academy?"), "a typo resolves by edit distance");
-        assert!(!lead("default").contains("did you mean"), "nothing close: no guess");
-        assert!(!lead("ge").contains("did you mean"), "too short to contain-match");
+        assert!(
+            lead("#acadmy").contains("did you mean #academy?"),
+            "a typo resolves by edit distance"
+        );
+        assert!(
+            !lead("default").contains("did you mean"),
+            "nothing close: no guess"
+        );
+        assert!(
+            !lead("ge").contains("did you mean"),
+            "too short to contain-match"
+        );
     }
 
     // what this catches (card 7d03cef2): a card's id passed where a room goes, refused without
@@ -240,26 +303,83 @@ mod tests {
     #[test]
     fn a_card_id_passed_as_a_room_is_named_only_when_it_is_unique() {
         let names: Vec<String> = ["cambriantech", "general"].map(String::from).to_vec();
-        let card = |id: &str, title: &str| CardMatch { id: id.into(), title: title.into(), room: "cambriantech".into() };
-        let found = |matches: Vec<CardMatch>, unread: &[&str]| CardLookup { matches, unread: unread.iter().map(|s| s.to_string()).collect() };
-        let one = found(vec![card("db0aa5b2-9bba-4168-9b6f-df9b66c2270b", "wall paging: expand cursor")], &[]);
+        let card = |id: &str, title: &str| CardMatch {
+            id: id.into(),
+            title: title.into(),
+            room: "cambriantech".into(),
+        };
+        let found = |matches: Vec<CardMatch>, unread: &[&str]| CardLookup {
+            matches,
+            unread: unread.iter().map(|s| s.to_string()).collect(),
+        };
+        let one = found(
+            vec![card(
+                "db0aa5b2-9bba-4168-9b6f-df9b66c2270b",
+                "wall paging: expand cursor",
+            )],
+            &[],
+        );
         let text = not_in_reach("db0aa5b2", "db0aa5b2", &names, &one);
-        assert!(text.contains("is card \"wall paging: expand cursor\" in #cambriantech, not a room"), "{text}");
-        assert!(!text.contains("your"), "the lookup never checked ownership: {text}");
-        assert!(text.contains("card_id") && text.contains("work/note"), "names the verbs that take a card: {text}");
-        assert!(text.contains("#cambriantech, #general"), "still lists the rooms: {text}");
-        let two = found(vec![card("db0aa5b2-0000-4000-8000-000000000001", "one"), card("db0aa5b2-0000-4000-8000-000000000002", "two")], &[]);
+        assert!(
+            text.contains("is card \"wall paging: expand cursor\" in #cambriantech, not a room"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("your"),
+            "the lookup never checked ownership: {text}"
+        );
+        assert!(
+            text.contains("card_id") && text.contains("work/note"),
+            "names the verbs that take a card: {text}"
+        );
+        assert!(
+            text.contains("#cambriantech, #general"),
+            "still lists the rooms: {text}"
+        );
+        let two = found(
+            vec![
+                card("db0aa5b2-0000-4000-8000-000000000001", "one"),
+                card("db0aa5b2-0000-4000-8000-000000000002", "two"),
+            ],
+            &[],
+        );
         let text = not_in_reach("db0aa5b2", "db0aa5b2", &names, &two);
         assert!(text.contains("is the start of 2 card ids"), "{text}");
-        assert!(text.contains("\"one\"") && text.contains("\"two\""), "both are listed, neither is guessed: {text}");
+        assert!(
+            text.contains("\"one\"") && text.contains("\"two\""),
+            "both are listed, neither is guessed: {text}"
+        );
         // One survivor with a board unread is a match among what was read, never an identification.
-        let partial = found(vec![card("db0aa5b2-9bba-4168-9b6f-df9b66c2270b", "wall paging: expand cursor")], &["general"]);
+        let partial = found(
+            vec![card(
+                "db0aa5b2-9bba-4168-9b6f-df9b66c2270b",
+                "wall paging: expand cursor",
+            )],
+            &["general"],
+        );
         let text = not_in_reach("db0aa5b2", "db0aa5b2", &names, &partial);
-        assert!(text.contains("matches card") && !text.contains("is card"), "{text}");
-        assert!(text.contains("#general could not be"), "names the board it could not read: {text}");
+        assert!(
+            text.contains("matches card") && !text.contains("is card"),
+            "{text}"
+        );
+        assert!(
+            text.contains("#general could not be"),
+            "names the board it could not read: {text}"
+        );
         // what decides a lookup is id_resolve's strict handle reading, never a parse of our own
-        assert_eq!(continuum_base::id_resolve::handle_prefix("db0aa5b2").as_deref(), Some("db0aa5b2"));
-        assert_eq!(continuum_base::id_resolve::handle_prefix("academy"), None, "a room name is never looked up");
-        assert_eq!(continuum_base::id_resolve::handle_prefix("abc"), None, "nor a short word");
+        assert_eq!(
+            continuum_base::id_resolve::handle_prefix("db0aa5b2").as_deref(),
+            Some("db0aa5b2")
+        );
+        assert_eq!(
+            continuum_base::id_resolve::handle_prefix("academy"),
+            None,
+            "a room name is never looked up"
+        );
+        assert_eq!(
+            continuum_base::id_resolve::handle_prefix("abc"),
+            None,
+            "nor a short word"
+        );
     }
 }

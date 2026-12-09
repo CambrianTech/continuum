@@ -18,7 +18,9 @@ use std::path::{Component, Path, PathBuf};
 mod preparation;
 #[cfg(windows)]
 pub use preparation::prepare_online_windows;
-pub use preparation::{hold_restoration, prepare_online, OnlinePreparation, ProducerCustody, RestorationPlacement};
+pub use preparation::{
+    hold_restoration, prepare_online, OnlinePreparation, ProducerCustody, RestorationPlacement,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MigrationStage {
@@ -611,8 +613,7 @@ fn freeze_in(
         if copy_root != &destination {
             // Directory publication fences the destination name before a
             // receipt can point to it. The source still exists on every error.
-            continuum_host::durable::replace(copy_root, &destination)
-                .map_err(|e| e.to_string())?;
+            continuum_host::durable::replace(copy_root, &destination).map_err(|e| e.to_string())?;
         }
         verify_tree(root, &placement.files, false, false)?;
         custody.revalidate(root, MigrationStage::Publish)?;

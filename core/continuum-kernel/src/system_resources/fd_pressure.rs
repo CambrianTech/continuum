@@ -46,13 +46,21 @@ impl FdPressurePool {
     /// (airc supplies the daemon restart, [`crate::airc::fd_relief::DaemonRestartRelief`];
     /// the kernel only names the contract, so it does not reach up into airc).
     pub fn with_relief(relief: Box<dyn FdRelief>) -> Self {
-        Self::new(relief, fd_soft_limit().unwrap_or(DEFAULT_FD_BUDGET), RELIEF_COOLDOWN_MS) // unwrap_or: unlimited/unreadable = the measured practical ceiling
+        Self::new(
+            relief,
+            fd_soft_limit().unwrap_or(DEFAULT_FD_BUDGET),
+            RELIEF_COOLDOWN_MS,
+        ) // unwrap_or: unlimited/unreadable = the measured practical ceiling
     }
 
     pub fn new(relief: Box<dyn FdRelief>, capacity: u64, cooldown_ms: u64) -> Self {
-        Self { relief, capacity: capacity.max(1), cooldown_ms, last_acted_ms: AtomicU64::new(0) }
+        Self {
+            relief,
+            capacity: capacity.max(1),
+            cooldown_ms,
+            last_acted_ms: AtomicU64::new(0),
+        }
     }
-
 }
 
 impl ResourcePool for FdPressurePool {
@@ -95,7 +103,10 @@ mod tests {
     impl FdRelief for Counting {
         fn relieve(&self) -> ReliefOutcome {
             self.0.fetch_add(1, Ordering::SeqCst);
-            ReliefOutcome { action: "counted", freed: 7 }
+            ReliefOutcome {
+                action: "counted",
+                freed: 7,
+            }
         }
     }
 
@@ -106,12 +117,20 @@ mod tests {
     fn the_owner_acts_once_per_cooldown_and_reads_its_table() {
         let pool = FdPressurePool::new(Box::new(Counting(AtomicUsize::new(0))), 100, 60_000);
         assert_eq!(pool.evict_at_least(1), 7, "first call acts");
-        assert_eq!(pool.evict_at_least(1), 0, "second call inside the cooldown does not");
+        assert_eq!(
+            pool.evict_at_least(1),
+            0,
+            "second call inside the cooldown does not"
+        );
         let hot = FdPressurePool::new(Box::new(Counting(AtomicUsize::new(0))), 100, 0);
         assert_eq!(hot.evict_at_least(1), 7);
         assert_eq!(hot.evict_at_least(1), 7, "a zero cooldown acts every time");
         assert!(pool.usage_bytes() >= 3, "this process holds at least stdio");
         assert_eq!(pool.tier_name(), "process-fds");
-        assert_eq!(FdPressurePool::new(Box::new(Counting(AtomicUsize::new(0))), 0, 0).capacity_bytes(), 1, "capacity never zero");
+        assert_eq!(
+            FdPressurePool::new(Box::new(Counting(AtomicUsize::new(0))), 0, 0).capacity_bytes(),
+            1,
+            "capacity never zero"
+        );
     }
 }

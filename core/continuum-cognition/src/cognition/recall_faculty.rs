@@ -41,9 +41,9 @@ use async_trait::async_trait;
 use futures_util::future::{join, join_all};
 use uuid::Uuid;
 
-use crate::ai::embedding::EmbeddingProvider;
 use super::working_memory::WorkingMemory;
 use super::workspace::{Contribution, Faculty, FacultyId, Workspace};
+use crate::ai::embedding::EmbeddingProvider;
 use crate::cognition::admission_state::AdmissionState;
 use crate::cognition::engram::{Engram, EngramOrigin};
 
@@ -139,9 +139,7 @@ pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 /// The default wall clock (ms since unix epoch).
 fn wall_clock() -> Clock {
-    Arc::new(|| {
-        EpochMs::now().millis()
-    })
+    Arc::new(|| EpochMs::now().millis())
 }
 
 /// The hippocampus, exposed as a `Faculty`. Persona-scoped: it owns an
@@ -199,7 +197,17 @@ pub struct RecallFaculty {
     /// the rent ledger attributed warm KV breaks to, with staleness bounded at
     /// [`RECALL_STICKY_TURNS`] turns and a new TOP memory always fresh. Tiny:
     /// N-rooms entries of a few KB each, per persona.
-    sticky: parking_lot::Mutex<std::collections::HashMap<Uuid, (Vec<Uuid>, String, std::sync::Arc<[crate::cognition::rag_budget::RagItem]>, u8)>>,
+    sticky: parking_lot::Mutex<
+        std::collections::HashMap<
+            Uuid,
+            (
+                Vec<Uuid>,
+                String,
+                std::sync::Arc<[crate::cognition::rag_budget::RagItem]>,
+                u8,
+            ),
+        >,
+    >,
 }
 
 impl RecallFaculty {
@@ -643,7 +651,9 @@ impl Faculty for RecallFaculty {
         // tunable ("tune it as we go").
         {
             let mut sticky = self.sticky.lock();
-            if let Some((prev_ids, prev_content, prev_units, remaining)) = sticky.get_mut(&ws.room_id) {
+            if let Some((prev_ids, prev_content, prev_units, remaining)) =
+                sticky.get_mut(&ws.room_id)
+            {
                 let set_equal = *prev_ids == surfaced_ids;
                 let top_already_cached = surfaced_ids
                     .first()
@@ -678,14 +688,25 @@ impl Faculty for RecallFaculty {
             .iter()
             .map(|(_, engram, _, _)| (engram, render_memory_line(engram, self.persona_id, now_ms)))
             .collect();
-        let lines = rendered.iter().map(|(_, line)| line.as_str()).collect::<Vec<_>>().join("\n");
+        let lines = rendered
+            .iter()
+            .map(|(_, line)| line.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         // Each memory a unit at its levels, so her view can show the block at gists or
         // handles when it cannot hold every memory whole; the frame stays whole.
-        let units: Vec<crate::cognition::rag_budget::RagItem> = std::iter::once(
-            crate::cognition::rag_budget::RagItem::whole("frame", RECALL_MEMORY_FRAME, serde_json::Value::Null),
-        )
-        .chain(rendered.iter().map(|(engram, line)| memory_unit(engram, line)))
-        .collect();
+        let units: Vec<crate::cognition::rag_budget::RagItem> =
+            std::iter::once(crate::cognition::rag_budget::RagItem::whole(
+                "frame",
+                RECALL_MEMORY_FRAME,
+                serde_json::Value::Null,
+            ))
+            .chain(
+                rendered
+                    .iter()
+                    .map(|(engram, line)| memory_unit(engram, line)),
+            )
+            .collect();
         // Label the section AS memory, inline, so a transcript-trained model reads the
         // lines below as RECOLLECTION — "I remember/recall that …" — not as statements
         // about the present. Glass-boxed 2026-07-14 (Joel, "in prose/rag form engrams
@@ -698,7 +719,12 @@ impl Faculty for RecallFaculty {
         let units: std::sync::Arc<[crate::cognition::rag_budget::RagItem]> = units.into();
         self.sticky.lock().insert(
             ws.room_id,
-            (surfaced_ids, content.clone(), std::sync::Arc::clone(&units), RECALL_STICKY_TURNS),
+            (
+                surfaced_ids,
+                content.clone(),
+                std::sync::Arc::clone(&units),
+                RECALL_STICKY_TURNS,
+            ),
         );
         let reasoning = format!(
             "recalled {} memor{} ({}) — salience-uplifted, loop closed",
@@ -745,7 +771,9 @@ const RECALL_MEMORY_FRAME: &str =
 /// the projection must carry it or a fact and a bystander's question render
 /// identically (the silver-harbor IDK — see the call site).
 fn provenance_prefix(engram: &Engram, persona_id: Uuid, now_ms: u64) -> String {
-    let age = EpochMs::from_millis(now_ms).since(EpochMs::from_millis(engram.admitted_at_ms)).ago();
+    let age = EpochMs::from_millis(now_ms)
+        .since(EpochMs::from_millis(engram.admitted_at_ms))
+        .ago();
     let who = match &engram.origin {
         EngramOrigin::Chat(r) => {
             if r.sender_id == persona_id {
@@ -790,8 +818,15 @@ fn provenance_prefix(engram: &Engram, persona_id: Uuid, now_ms: u64) -> String {
 /// handle she reopens through `cognition/recall`.
 fn memory_unit(engram: &Engram, line: &str) -> crate::cognition::rag_budget::RagItem {
     let id = engram.id.to_string();
-    let unit = crate::cognition::rag_budget::RagItem::whole(id.clone(), line, serde_json::json!({ "engram_id": id }))
-        .with_pointer(format!("- [memory {} — cognition/recall]", airc_core::shown_id::shown_form(engram.id)));
+    let unit = crate::cognition::rag_budget::RagItem::whole(
+        id.clone(),
+        line,
+        serde_json::json!({ "engram_id": id }),
+    )
+    .with_pointer(format!(
+        "- [memory {} — cognition/recall]",
+        airc_core::shown_id::shown_form(engram.id)
+    ));
     match line.find(". ").map(|end| &line[..=end]) {
         Some(gist) if gist.len() < line.len() => unit.with_summary(gist),
         _ => unit,

@@ -99,8 +99,9 @@ fn cargo_test(
     };
     // The blocking miner borrows the batch's existing admission. Its compiler
     // uses the same owned child path as code/cargo, including unresolved ends.
-    let result: Result<_, String> =
-        runtime.block_on(crate::identity::hands_gate::admitted(Some(admission), async {
+    let result: Result<_, String> = runtime.block_on(crate::identity::hands_gate::admitted(
+        Some(admission),
+        async {
             let target = crate::paths::cargo::target_dir(dir)?;
             let cargo =
                 crate::system_resources::disk_reporters::admit_cargo_target(&target, dir, None)
@@ -120,16 +121,12 @@ fn cargo_test(
             command.env("CARGO_TARGET_DIR", target);
             continuum_process::holding(
                 cargo.kept(),
-                continuum_process::run_owned(
-                    command,
-                    None,
-                    "gym cargo",
-                    std::sync::Arc::default(),
-                ),
+                continuum_process::run_owned(command, None, "gym cargo", std::sync::Arc::default()),
             )
             .await
             .map_err(|error| error.to_string())
-        }));
+        },
+    ));
     match result {
         Ok(o) => {
             let mut s = String::from_utf8_lossy(&o.stdout.bytes).into_owned();
@@ -156,7 +153,9 @@ fn cargo_test(
 fn shared_target_dir(cwd: &Path) -> Result<String, CommandError> {
     let path = crate::paths::cargo::target_dir(cwd).map_err(CommandError::Internal)?;
     let text = path.into_os_string().into_string().map_err(|_| {
-        CommandError::Invalid("gym oracle shell text cannot represent this non-UTF-8 Cargo target".into())
+        CommandError::Invalid(
+            "gym oracle shell text cannot represent this non-UTF-8 Cargo target".into(),
+        )
     })?;
     Ok(format!("'{}'", text.replace('\'', "'\\''")))
 }
@@ -279,7 +278,7 @@ impl ActionCommand for GymMine {
                 .ok_or_else(|| CommandError::Internal("mining needs process admission".into()))?;
             tokio::task::spawn_blocking(move || mine(&repo, &tasks_dir, limit, admission))
                 .await
-            .map_err(|e| CommandError::Internal(format!("mining task panicked: {e}")))?
+                .map_err(|e| CommandError::Internal(format!("mining task panicked: {e}")))?
         })
         .await
         .map_err(CommandError::Internal)??;
@@ -325,7 +324,9 @@ struct MineOutcome {
 
 /// The blocking mining walk. Newest-first over non-merge commits touching `.rs`.
 fn mine(
-    repo: &Path, tasks_dir: &Path, limit: usize,
+    repo: &Path,
+    tasks_dir: &Path,
+    limit: usize,
     admission: std::sync::Arc<crate::identity::hands_gate::HandsLease>,
 ) -> Result<MineOutcome, CommandError> {
     let log = git(repo, &["log", "--no-merges", "--pretty=%H", "--", "*.rs"])?;
@@ -621,7 +622,7 @@ mod tests {
         rt.block_on(crate::system_resources::disk_reporters::prepare_writer_fixture());
         let out = rt
             .block_on(async move {
-            crate::identity::hands_gate::scoped_admitted(async move {
+                crate::identity::hands_gate::scoped_admitted(async move {
                     let admission = crate::identity::hands_gate::current().unwrap();
                     tokio::task::spawn_blocking(move || mine(&repo, &tasks_dir, 5, admission))
                         .await

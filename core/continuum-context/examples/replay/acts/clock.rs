@@ -35,7 +35,8 @@ pub fn parse(text: &str) -> Option<u64> {
     let hour: i64 = time.next()?.parse().ok()?;
     let minute: i64 = time.next()?.parse().ok()?;
     let seconds: f64 = time.next().map_or(Some(0.0), |s| s.parse().ok())?; // map_or: minutes alone are :00
-    let ms = (days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60) * 1_000 + (seconds * 1_000.0) as i64;
+    let ms = (days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60) * 1_000
+        + (seconds * 1_000.0) as i64;
     u64::try_from(ms).ok()
 }
 
@@ -44,7 +45,12 @@ pub fn iso(ms: u64) -> String {
     let seconds = (ms / 1_000) as i64;
     let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
     let of_day = seconds.rem_euclid(86_400);
-    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", of_day / 3_600, of_day % 3_600 / 60, of_day % 60)
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        of_day / 3_600,
+        of_day % 3_600 / 60,
+        of_day % 60
+    )
 }
 
 /// Unix milliseconds as `22:00:00`, the table's time column.

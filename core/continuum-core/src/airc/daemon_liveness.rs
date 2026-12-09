@@ -65,17 +65,25 @@ pub fn decide(
         return Decision::Alive;
     }
     if absent_periods < GRACE_PERIODS {
-        return Decision::Grace { periods: absent_periods };
+        return Decision::Grace {
+            periods: absent_periods,
+        };
     }
     match since_last_attempt {
         Some(elapsed) if failed_attempts > 0 => {
             let wait = backoff_after(failed_attempts);
             if elapsed < wait {
-                return Decision::BackingOff { remaining: wait - elapsed };
+                return Decision::BackingOff {
+                    remaining: wait - elapsed,
+                };
             }
-            Decision::Revive { attempt: failed_attempts + 1 }
+            Decision::Revive {
+                attempt: failed_attempts + 1,
+            }
         }
-        _ => Decision::Revive { attempt: failed_attempts + 1 },
+        _ => Decision::Revive {
+            attempt: failed_attempts + 1,
+        },
     }
 }
 
@@ -217,15 +225,24 @@ mod tests {
         assert_eq!(backoff_after(2), Duration::from_secs(60));
         assert_eq!(backoff_after(4), Duration::from_secs(240));
         assert_eq!(backoff_after(5), BACKOFF_CAP);
-        assert_eq!(backoff_after(40), BACKOFF_CAP, "the shift is bounded, the cap holds");
+        assert_eq!(
+            backoff_after(40),
+            BACKOFF_CAP,
+            "the shift is bounded, the cap holds"
+        );
         assert_eq!(
             decide(false, 9, 1, Some(Duration::from_secs(10))),
-            Decision::BackingOff { remaining: Duration::from_secs(20) }
+            Decision::BackingOff {
+                remaining: Duration::from_secs(20)
+            }
         );
         assert_eq!(
             decide(false, 9, 1, Some(Duration::from_secs(30))),
             Decision::Revive { attempt: 2 }
         );
-        assert_eq!(decide(true, 9, 3, Some(Duration::from_secs(1))), Decision::Alive);
+        assert_eq!(
+            decide(true, 9, 3, Some(Duration::from_secs(1))),
+            Decision::Alive
+        );
     }
 }

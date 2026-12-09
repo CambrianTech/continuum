@@ -67,14 +67,16 @@ impl RelaunchWait {
 
 /// Where a request hears its relaunching lane is back, marked seen as of now: only a publish
 /// after this call (after the attempt's POST) wakes [`await_relaunch`].
-fn relaunch_edge() -> Option<tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>> {
+fn relaunch_edge(
+) -> Option<tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>> {
     let mut edge = serving_edges()?;
     drop(edge.borrow_and_update());
     Some(edge)
 }
 
 #[cfg(not(test))]
-fn serving_edges() -> Option<tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>> {
+fn serving_edges(
+) -> Option<tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>> {
     crate::inference::llama_server::serving_state_receiver()
 }
 
@@ -86,23 +88,30 @@ thread_local! {
 }
 
 #[cfg(test)]
-fn serving_edges() -> Option<tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>> {
+fn serving_edges(
+) -> Option<tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>> {
     TEST_SERVING_EDGES.with(|edges| edges.borrow().clone())
 }
 
 /// Stand in for the serving daemon's snapshots on this test's thread.
 #[cfg(test)]
-pub(crate) fn publish_serving_for_test(edges: Option<tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>>) {
+pub(crate) fn publish_serving_for_test(
+    edges: Option<tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>>,
+) {
     TEST_SERVING_EDGES.with(|slot| *slot.borrow_mut() = edges);
 }
 
 /// Wait for the daemon's next LIVE publish since `edge` was marked seen, never a timer; the
 /// deadline only ends a relaunch that never lands.
 async fn await_relaunch(
-    edge: Option<&mut tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>>,
+    edge: Option<
+        &mut tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>,
+    >,
     deadline: tokio::time::Instant,
 ) -> RelaunchWait {
-    let Some(edge) = edge else { return RelaunchWait::NoOwner };
+    let Some(edge) = edge else {
+        return RelaunchWait::NoOwner;
+    };
     let live = async {
         loop {
             if edge.changed().await.is_err() {
@@ -136,7 +145,6 @@ fn engine_root(cfg: &OpenAICompatibleConfig) -> Option<String> {
     let trimmed = cfg.base_url.trim_end_matches('/');
     Some(trimmed.strip_suffix("/v1").unwrap_or(trimmed).to_string()) // a base without /v1 is already the engine root: a form, not a missing value
 }
-
 
 /// What one send carried, for the receipt a tripped wait leaves behind: the model the
 /// lane was asked for and the prompt it was asked to prefill (chars/4 —
@@ -228,14 +236,20 @@ pub(crate) async fn send_with_lane_retry(
             // same prepared body on EVERY attempt; never reuse its predecessor's
             // template/projector count. A failed quote refuses this attempt.
             super::serving_guard::guard_resident_model(
-                cfg, quote.dedicated_lane, fill.model, super::serving_guard::PromptCount::Estimated(0), quote.caller,
-            ).await?;
+                cfg,
+                quote.dedicated_lane,
+                fill.model,
+                super::serving_guard::PromptCount::Estimated(0),
+                quote.caller,
+            )
+            .await?;
             let count_started = Instant::now();
             fill.prompt_tokens = super::serving_guard::quote_prompt(
                 quote.client,
                 &request_builder,
                 header_bound.saturating_sub(quote_started.elapsed()),
-            ).await?;
+            )
+            .await?;
             let count_elapsed_ms = count_started.elapsed().as_millis() as u64;
             // ONE bound per request (CONTINUUM-ENGINE.md, serving engine: admission (4.8)). An admitted request is bounded
             // by its grant: admission sized it against the engine's own geometry and holds
@@ -249,16 +263,38 @@ pub(crate) async fn send_with_lane_retry(
                     // The quote awaited the engine, which may have been replaced meanwhile:
                     // residency again (Codex on #5947), then the size against her grant.
                     super::serving_guard::guard_resident_model(
-                        cfg, quote.dedicated_lane, fill.model, super::serving_guard::PromptCount::Estimated(0), quote.caller,
-                    ).await?;
+                        cfg,
+                        quote.dedicated_lane,
+                        fill.model,
+                        super::serving_guard::PromptCount::Estimated(0),
+                        quote.caller,
+                    )
+                    .await?;
                     (request_builder, attempt_reply) = measured_reply(
-                        request_builder, fill.prompt_tokens, admission.window, quote.reply,
+                        request_builder,
+                        fill.prompt_tokens,
+                        admission.window,
+                        quote.reply,
                     )?;
-                    super::serving_guard::PromptCount::Measured { prompt: fill.prompt_tokens, reply: attempt_reply }
-                        .check(admission.window, &cfg.name, quote.caller)?;
+                    super::serving_guard::PromptCount::Measured {
+                        prompt: fill.prompt_tokens,
+                        reply: attempt_reply,
+                    }
+                    .check(admission.window, &cfg.name, quote.caller)?;
                 }
-                None => super::serving_guard::guard_resident_model(cfg, quote.dedicated_lane, fill.model,
-                    super::serving_guard::PromptCount::Measured { prompt: fill.prompt_tokens, reply: quote.reply }, quote.caller).await?,
+                None => {
+                    super::serving_guard::guard_resident_model(
+                        cfg,
+                        quote.dedicated_lane,
+                        fill.model,
+                        super::serving_guard::PromptCount::Measured {
+                            prompt: fill.prompt_tokens,
+                            reply: quote.reply,
+                        },
+                        quote.caller,
+                    )
+                    .await?
+                }
             }
             continuum_base::probe!(
                 class = "inference.prompt.prompt_quote",
@@ -274,33 +310,60 @@ pub(crate) async fn send_with_lane_retry(
         // the count just taken on this attempt's engine): a grant that moved since render, a
         // replacement engine, or a count past it refuses typed and nothing is sent; a reserved
         // lease holds every regrant off until the engine's terminal receipt.
-        if let Some(DispatchAdmission { persona, admission, engine }) = fill.admission {
+        if let Some(DispatchAdmission {
+            persona,
+            admission,
+            engine,
+        }) = fill.admission
+        {
             if let Some(leased) = admission.lease {
                 // Bound to the engine this request's endpoint admission holds, never inferred from
                 // the published grants: a lease on any other incarnation (or none known) is refused.
                 let leased_on = leased.engine.map(|e| (e.pid, e.started_s));
                 if engine.is_none() || leased_on != engine {
                     *reservation = None;
-                    return Err(InferenceError::GrantChanged { rendered: leased.tokens, current: None });
+                    return Err(InferenceError::GrantChanged {
+                        rendered: leased.tokens,
+                        current: None,
+                    });
                 }
                 let needed = (fill.prompt_tokens as u64)
                     .saturating_add(u64::from(attempt_reply))
                     .min(u64::from(u32::MAX)) as u32;
-                crate::capacity::window_grant::reserve_attempt(reservation, persona, leased, needed).map_err(|refused| match refused {
+                crate::capacity::window_grant::reserve_attempt(
+                    reservation,
+                    persona,
+                    leased,
+                    needed,
+                )
+                .map_err(|refused| match refused {
                     crate::capacity::window_grant::ReserveRefused::Changed { leased, current } => {
-                        InferenceError::GrantChanged { rendered: leased.tokens, current: current.map(|lease| lease.tokens) }
+                        InferenceError::GrantChanged {
+                            rendered: leased.tokens,
+                            current: current.map(|lease| lease.tokens),
+                        }
                     }
                     crate::capacity::window_grant::ReserveRefused::Retiring { leased } => {
-                        InferenceError::GrantChanged { rendered: leased.tokens, current: None }
+                        InferenceError::GrantChanged {
+                            rendered: leased.tokens,
+                            current: None,
+                        }
                     }
                     crate::capacity::window_grant::ReserveRefused::Over { count, grant } => {
-                        InferenceError::ContextExceeded { requested: count, available: grant }
+                        InferenceError::ContextExceeded {
+                            requested: count,
+                            available: grant,
+                        }
                     }
                 })?;
             }
         }
         // Marked seen just before the POST: a live publish from here on is this relaunch landing.
-        let mut relaunch = if cfg.single_resident_model { relaunch_edge() } else { None };
+        let mut relaunch = if cfg.single_resident_model {
+            relaunch_edge()
+        } else {
+            None
+        };
         let send_start = Instant::now();
         let attempt_builder = request_builder
             .try_clone()
@@ -350,32 +413,31 @@ pub(crate) async fn send_with_lane_retry(
             .ok_or(()),
             None => tokio::time::timeout(header_bound, attempt_builder.send()).await.map_err(|_| ()),
         };
-        let sent = sent
-            .map_err(|_| {
-                crate::inference::turn_bound::probe_tripped(
-                    "pre_stream_headers",
-                    &cfg.name,
-                    header_bound,
-                    header_source,
-                    turn_bound,
-                );
-                // The trip IS a measurement: `prompt_tokens` sent, no headers inside
-                // `header_bound` — the lane prefilled at most that fast. Recorded so the
-                // next fill cap is derived from this failure, not from the last success
-                // (card c30a4757: 25 of 29 turns tripped on a stale rate that no trip
-                // could move).
-                let waited = send_started.elapsed();
-                crate::inference::prefill_rate::observe_bound(fill.model, fill.prompt_tokens, waited);
-                format!(
-                    "{}: no response headers after {}s, and the engine's work did not move \
+        let sent = sent.map_err(|_| {
+            crate::inference::turn_bound::probe_tripped(
+                "pre_stream_headers",
+                &cfg.name,
+                header_bound,
+                header_source,
+                turn_bound,
+            );
+            // The trip IS a measurement: `prompt_tokens` sent, no headers inside
+            // `header_bound` — the lane prefilled at most that fast. Recorded so the
+            // next fill cap is derived from this failure, not from the last success
+            // (card c30a4757: 25 of 29 turns tripped on a stale rate that no trip
+            // could move).
+            let waited = send_started.elapsed();
+            crate::inference::prefill_rate::observe_bound(fill.model, fill.prompt_tokens, waited);
+            format!(
+                "{}: no response headers after {}s, and the engine's work did not move \
                      through a {}s checkpoint ({} bound) — hung prefill / poisoned backend; \
                      releasing the lane instead of holding it forever",
-                    cfg.name,
-                    waited.as_secs(),
-                    header_bound.as_secs(),
-                    header_source.as_str()
-                )
-            })?;
+                cfg.name,
+                waited.as_secs(),
+                header_bound.as_secs(),
+                header_source.as_str()
+            )
+        })?;
         match sent {
             // A relaunching lane refuses the connection only while nothing is
             // LISTENING. Once the new process binds, it accepts and answers
@@ -398,8 +460,10 @@ pub(crate) async fn send_with_lane_retry(
                 if resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
                     && cfg.single_resident_model =>
             {
-                let deadline = *relaunch_deadline
-                    .get_or_insert_with(|| tokio::time::Instant::now() + crate::inference::llama_server::DEFAULT_SERVING_WAIT);
+                let deadline = *relaunch_deadline.get_or_insert_with(|| {
+                    tokio::time::Instant::now()
+                        + crate::inference::llama_server::DEFAULT_SERVING_WAIT
+                });
                 let waited = Instant::now();
                 match await_relaunch(relaunch.as_mut(), deadline).await {
                     RelaunchWait::Resumed => {
@@ -421,8 +485,10 @@ pub(crate) async fn send_with_lane_retry(
             }
             Ok(resp) => break resp,
             Err(e) if e.is_connect() && cfg.single_resident_model => {
-                let deadline = *relaunch_deadline
-                    .get_or_insert_with(|| tokio::time::Instant::now() + crate::inference::llama_server::DEFAULT_SERVING_WAIT);
+                let deadline = *relaunch_deadline.get_or_insert_with(|| {
+                    tokio::time::Instant::now()
+                        + crate::inference::llama_server::DEFAULT_SERVING_WAIT
+                });
                 let waited = Instant::now();
                 match await_relaunch(relaunch.as_mut(), deadline).await {
                     RelaunchWait::Resumed => {
@@ -504,28 +570,51 @@ fn measured_reply(
     grant: u32,
     requested: u32,
 ) -> Result<(reqwest::RequestBuilder, u32), InferenceError> {
-    let prompt = u32::try_from(prompt)
-        .map_err(|_| InferenceError::Protocol("measured prompt exceeds the capacity receipt's token range".into()))?;
+    let prompt = u32::try_from(prompt).map_err(|_| {
+        InferenceError::Protocol(
+            "measured prompt exceeds the capacity receipt's token range".into(),
+        )
+    })?;
     if requested == 0 {
         return Ok((builder, requested));
     }
     // PromptCount::check and the engine reject totals >= the window; one below is the exact edge.
-    let remaining = grant.checked_sub(prompt).and_then(|n| n.checked_sub(1))
+    let remaining = grant
+        .checked_sub(prompt)
+        .and_then(|n| n.checked_sub(1))
         .filter(|n| *n > 0)
-        .ok_or(InferenceError::ContextExceeded { requested: prompt, available: grant })?;
+        .ok_or(InferenceError::ContextExceeded {
+            requested: prompt,
+            available: grant,
+        })?;
     let reply = requested.min(remaining);
-    let request = builder.try_clone()
-        .ok_or_else(|| InferenceError::Protocol("reply pricing requires a replayable request".into()))?
-        .build().map_err(|error| InferenceError::Protocol(format!("reply pricing request: {error}")))?;
-    let bytes = request.body().and_then(reqwest::Body::as_bytes)
-        .ok_or_else(|| InferenceError::Protocol("reply pricing requires a prepared byte body".into()))?;
+    let request = builder
+        .try_clone()
+        .ok_or_else(|| {
+            InferenceError::Protocol("reply pricing requires a replayable request".into())
+        })?
+        .build()
+        .map_err(|error| InferenceError::Protocol(format!("reply pricing request: {error}")))?;
+    let bytes = request
+        .body()
+        .and_then(reqwest::Body::as_bytes)
+        .ok_or_else(|| {
+            InferenceError::Protocol("reply pricing requires a prepared byte body".into())
+        })?;
     let mut value: serde_json::Value = serde_json::from_slice(bytes)
         .map_err(|error| InferenceError::Protocol(format!("reply pricing JSON: {error}")))?;
-    let output = value.as_object_mut().and_then(|object| object.get_mut("max_tokens"))
-        .ok_or_else(|| InferenceError::Protocol("explicit reply allowance has no max_tokens field".into()))?;
+    let output = value
+        .as_object_mut()
+        .and_then(|object| object.get_mut("max_tokens"))
+        .ok_or_else(|| {
+            InferenceError::Protocol("explicit reply allowance has no max_tokens field".into())
+        })?;
     *output = serde_json::Value::from(reply);
-    let bytes = serde_json::to_vec(&value) // boundary: OpenAI-compatible HTTP POST body sent to the engine
-        .map_err(|error| InferenceError::Protocol(format!("reply pricing encoding: {error}")))?;
+    let bytes =
+        serde_json::to_vec(&value) // boundary: OpenAI-compatible HTTP POST body sent to the engine
+            .map_err(|error| {
+                InferenceError::Protocol(format!("reply pricing encoding: {error}"))
+            })?;
     Ok((builder.body(bytes), reply))
 }
 
@@ -536,23 +625,49 @@ mod measured_reply_tests {
     #[test]
     fn measured_prompt_reprices_wire_reply_and_retry_keeps_original_limit() {
         let original = serde_json::json!({"messages": [{"role": "user", "content": "same prompt"}], "max_tokens": 120000});
-        let builder = reqwest::Client::new().post("http://localhost/chat/completions").json(&original);
+        let builder = reqwest::Client::new()
+            .post("http://localhost/chat/completions")
+            .json(&original);
         let (builder, reply) = measured_reply(builder, 66780, 181826, 120000).expect("prompt fits");
         assert_eq!(reply, 115045);
-        let wire = builder.try_clone().expect("replayable").build().expect("request");
-        let body: serde_json::Value = serde_json::from_slice(wire.body().expect("body").as_bytes().expect("bytes")).expect("JSON");
+        let wire = builder
+            .try_clone()
+            .expect("replayable")
+            .build()
+            .expect("request");
+        let body: serde_json::Value =
+            serde_json::from_slice(wire.body().expect("body").as_bytes().expect("bytes"))
+                .expect("JSON");
         assert_eq!(body["max_tokens"], reply);
         assert_eq!(body["messages"], original["messages"]);
-        let (_, retry_reply) = measured_reply(builder, 60000, 181826, 120000).expect("retry quote fits");
-        assert_eq!(retry_reply, 120000, "a smaller retry quote may restore the original allowance");
+        let (_, retry_reply) =
+            measured_reply(builder, 60000, 181826, 120000).expect("retry quote fits");
+        assert_eq!(
+            retry_reply, 120000,
+            "a smaller retry quote may restore the original allowance"
+        );
     }
 
     #[test]
     fn measured_reply_preserves_small_limits_and_refuses_no_output_room() {
-        let request = || reqwest::Client::new().post("http://localhost/chat/completions")
-            .json(&serde_json::json!({"max_tokens": 12}));
-        assert_eq!(measured_reply(request(), 50, 100, 12).expect("small explicit limit").1, 12);
-        assert!(matches!(measured_reply(request(), 99, 100, 12), Err(InferenceError::ContextExceeded { .. })));
-        assert!(matches!(measured_reply(request(), 100, 100, 12), Err(InferenceError::ContextExceeded { .. })));
+        let request = || {
+            reqwest::Client::new()
+                .post("http://localhost/chat/completions")
+                .json(&serde_json::json!({"max_tokens": 12}))
+        };
+        assert_eq!(
+            measured_reply(request(), 50, 100, 12)
+                .expect("small explicit limit")
+                .1,
+            12
+        );
+        assert!(matches!(
+            measured_reply(request(), 99, 100, 12),
+            Err(InferenceError::ContextExceeded { .. })
+        ));
+        assert!(matches!(
+            measured_reply(request(), 100, 100, 12),
+            Err(InferenceError::ContextExceeded { .. })
+        ));
     }
 }

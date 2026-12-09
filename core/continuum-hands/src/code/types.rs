@@ -371,7 +371,6 @@ pub struct GlobResult {
     pub error: Option<String>,
 }
 
-
 // NOTE: `code/*` commands are deliberately NOT registered via `CommandSpec` yet.
 // There is no Rust `code` ServiceModule — `code/read` et al. are served today by
 // the legacy TS mixin (`bindings/modules/code.ts`), which carries a `persona_id`

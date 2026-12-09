@@ -1,8 +1,8 @@
 //! Beacon-driven recovery and offload orchestration.
 use crate::persona::placement_switch::{
-    choose_offloads, decide, moves_between_machines, seat_starves, switches, LocalShape,
-    PeerOffer, PlacementInputs, PlacementMove, PlacementSwitch, Seat, SeatFit,
-    MOVE_COOLDOWN_MS, REMOTE_SEAT_FRESH_MS,
+    choose_offloads, decide, moves_between_machines, seat_starves, switches, LocalShape, PeerOffer,
+    PlacementInputs, PlacementMove, PlacementSwitch, Seat, SeatFit, MOVE_COOLDOWN_MS,
+    REMOTE_SEAT_FRESH_MS,
 };
 use std::sync::Arc;
 use uuid::Uuid;
@@ -21,7 +21,8 @@ pub async fn follow_the_fleet(
 ) -> Vec<String> {
     let heard: std::collections::HashMap<Uuid, u64> =
         peers.iter().map(|p| (p.peer, p.beacon_age_ms)).collect();
-    let offers: std::collections::HashMap<Uuid, &PeerOffer> = peers.iter().map(|p| (p.peer, p)).collect();
+    let offers: std::collections::HashMap<Uuid, &PeerOffer> =
+        peers.iter().map(|p| (p.peer, p)).collect();
     let home_wait_p50_ms = {
         let (p50, samples) = crate::inference::resource_admission::local_lane_wait_p50_ms();
         (samples > 0).then_some(p50)
@@ -40,7 +41,10 @@ pub async fn follow_the_fleet(
         let Some(peer) = sw.peer() else {
             // Home-born, never bound: a candidate for an offload when eligible.
             if cooled {
-                at_home.push((sw.persona_id(), crate::cognition::health_ledger::lane_grants_of(sw.persona_id())));
+                at_home.push((
+                    sw.persona_id(),
+                    crate::cognition::health_ledger::lane_grants_of(sw.persona_id()),
+                ));
             }
             continue;
         };
@@ -90,7 +94,10 @@ pub async fn follow_the_fleet(
         // the same rule with the offer granted, so a cooldown or a queued seat is never
         // miscounted as "no slot".
         if !inputs.seat_offers_slot
-            && decide(PlacementInputs { seat_offers_slot: true, ..inputs }) == PlacementMove::ReturnRemote
+            && decide(PlacementInputs {
+                seat_offers_slot: true,
+                ..inputs
+            }) == PlacementMove::ReturnRemote
         {
             *withheld.entry(peer).or_default() += 1;
         }
@@ -100,7 +107,9 @@ pub async fn follow_the_fleet(
         // reservation below, so a deferred move never burns a grant. Deferred, not
         // refused: the next tick asks again, and the act-end sync retries the push.
         if moves_between_machines(&mv, seat_is_self) {
-            if let Some(why) = crate::persona::workspace_transfer::move_blocker_bounded(sw.persona_id()).await {
+            if let Some(why) =
+                crate::persona::workspace_transfer::move_blocker_bounded(sw.persona_id()).await
+            {
                 continuum_base::probe!(
                     class = "placement.move.deferred_unpushed",
                     persona = %sw.persona_name(),
@@ -121,10 +130,19 @@ pub async fn follow_the_fleet(
         // stay home until its beacon shows room. Refused or unanswered = Stay, receipted.
         if mv == PlacementMove::ReturnRemote {
             let asked = match sw.airc_handle() {
-                Some(a) => crate::persona::placement_reservation::request_reservation(&a, peer, sw.persona_id()).await,
-                None => Err(crate::persona::placement_reservation::ReservationAskError::Transport(
-                    "no airc handle for her — cannot ask the seat".to_string(),
-                )), // no local wire at all: closest typed class is transport (nothing was sent, so no fault row either)
+                Some(a) => {
+                    crate::persona::placement_reservation::request_reservation(
+                        &a,
+                        peer,
+                        sw.persona_id(),
+                    )
+                    .await
+                }
+                None => Err(
+                    crate::persona::placement_reservation::ReservationAskError::Transport(
+                        "no airc handle for her — cannot ask the seat".to_string(),
+                    ),
+                ), // no local wire at all: closest typed class is transport (nothing was sent, so no fault row either)
             };
             match asked {
                 Ok(g) if g.granted => continuum_base::probe!(
@@ -183,7 +201,10 @@ pub async fn follow_the_fleet(
         // the chooser may bind her to a seat that is capacity now (S1b). Her old seat is
         // only re-chosen if it is; `decide` above already refused a queued return.
         if mv == PlacementMove::Stay && sw.seat() == Seat::Home && cooled {
-            at_home.push((sw.persona_id(), crate::cognition::health_ledger::lane_grants_of(sw.persona_id())));
+            at_home.push((
+                sw.persona_id(),
+                crate::cognition::health_ledger::lane_grants_of(sw.persona_id()),
+            ));
         }
     }
     for (peer, minds) in withheld {
@@ -202,17 +223,21 @@ pub async fn follow_the_fleet(
         );
     }
     let moves = choose_offloads(local, &peers, rank_of, &at_home, &|mind| {
-        working_set.sent_median_of(&[mind])
+        working_set
+            .sent_median_of(&[mind])
             .map(crate::inference::planning::serving_plan::prompt_floor_of)
     });
     if !moves.is_empty() {
-        let by_id: std::collections::HashMap<Uuid, Arc<PlacementSwitch>> =
-            switches().into_iter().map(|s| (s.persona_id(), s)).collect();
+        let by_id: std::collections::HashMap<Uuid, Arc<PlacementSwitch>> = switches()
+            .into_iter()
+            .map(|s| (s.persona_id(), s))
+            .collect();
         for (mind, peer, model) in moves {
             let Some(sw) = by_id.get(&mind) else { continue };
             // A spill is a move between machines too (card 73eefbbb): same gate, before
             // the seat is asked for a grant that a deferral would waste.
-            if let Some(why) = crate::persona::workspace_transfer::move_blocker_bounded(mind).await {
+            if let Some(why) = crate::persona::workspace_transfer::move_blocker_bounded(mind).await
+            {
                 continuum_base::probe!(
                     class = "placement.move.deferred_unpushed",
                     persona = %sw.persona_name(),
@@ -227,10 +252,14 @@ pub async fn follow_the_fleet(
             // her room, where the seat's core listens. Refused or unanswered = she stays
             // home this tick, receipted (S1b).
             let asked = match sw.airc_handle() {
-                Some(a) => crate::persona::placement_reservation::request_reservation(&a, peer, mind).await,
-                None => Err(crate::persona::placement_reservation::ReservationAskError::Transport(
-                    "no airc handle for her — cannot ask the seat".to_string(),
-                )), // no local wire at all: closest typed class is transport (nothing was sent, so no fault row either)
+                Some(a) => {
+                    crate::persona::placement_reservation::request_reservation(&a, peer, mind).await
+                }
+                None => Err(
+                    crate::persona::placement_reservation::ReservationAskError::Transport(
+                        "no airc handle for her — cannot ask the seat".to_string(),
+                    ),
+                ), // no local wire at all: closest typed class is transport (nothing was sent, so no fault row either)
             };
             let grant = match asked {
                 Ok(g) if g.granted => g,

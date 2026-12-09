@@ -56,7 +56,10 @@ pub fn command_objects(
         Arc::new(PersonaInstancesGet {
             registry: registry.clone(),
         }),
-        Arc::new(PersonaDespawn { registry, dormancy: Arc::clone(&dormancy) }),
+        Arc::new(PersonaDespawn {
+            registry,
+            dormancy: Arc::clone(&dormancy),
+        }),
         Arc::new(PersonaWake { dormancy }),
     ]
 }

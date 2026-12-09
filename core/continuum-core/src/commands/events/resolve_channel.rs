@@ -57,7 +57,9 @@ crate::action_command! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::event_classes::{declare_event_class, EventClassChannelStrategy, EventClassConfig};
+    use crate::runtime::event_classes::{
+        declare_event_class, EventClassChannelStrategy, EventClassConfig,
+    };
     use crate::sdk_codegen::{ActionCommand, Ctx};
 
     // what this catches: name/access wiring — channel resolution is a read on the
