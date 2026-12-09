@@ -142,7 +142,19 @@ impl LiveReadCommand {
 
         let domains = params.domains.unwrap_or_default();
         let mut result = LiveReadResult::default();
-        result.since_ms = if since_ms > 0 { now_ms.saturating_sub(since_ms) } else { 0u64 };
+
+        // Compute the window start from the since value.
+        // If since is Some(val), show data after (now - val). Otherwise show all time.
+        let window_start_ms: u64 = if let Some(since_val) = &params.since {
+            match parse_since(&format!("{}", since_val)) {
+                Ok(Some(val)) => now_ms.saturating_sub(val),
+                _ => 0u64, // fallback to all time on parse failure
+            }
+        } else {
+            0u64
+        };
+
+        result.since_ms = window_start_ms;
 
         if matches!(domains, LiveReadDomains::All | LiveReadDomains::Minds) {
             result.minds = Vec::new(); // TODO: wire to MINDS snapshot
@@ -235,7 +247,7 @@ impl continuum_kernel::sdk_codegen::ActionCommand for LiveReadCommand {
     type Output = LiveReadResult;
 
     async fn run(&self, _ctx: &continuum_kernel::sdk_codegen::Ctx, params: Self::Params) -> Result<Self::Output, continuum_kernel::sdk_codegen::CommandError> {
-        self.read(&params).await.map_err(|e| continuum_kernel::sdk_codegen::CommandError::InvalidInput(e))
+        self.read(&params).await.map_err(continuum_kernel::sdk_codegen::CommandError::Invalid)
     }
 }
 
