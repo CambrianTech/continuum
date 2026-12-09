@@ -21,6 +21,8 @@ chapter 0 (on `fable/learning-l2-design`, to land with this).
 - [The laws that make refusal impossible](#the-laws-that-make-refusal-impossible)
 - [What decides alone today, and its fate](#what-decides-alone-today-and-its-fate)
 - [The cutover](#the-cutover)
+- [Validation-driven design for predictive streaming](#validation-driven-design-for-predictive-streaming)
+- [The frame's contract and the block descriptor (steps 3 and 2)](#the-frames-contract-and-the-block-descriptor-steps-3-and-2)
 - [Gates for the whole](#gates-for-the-whole)
 
 ## Why
@@ -228,6 +230,140 @@ placer asks that holder to give back like any other.
 **Gate:** a 30-day run on the M5 and the 5090 with no person or agent touching disk or memory: free space never
 crosses its predicted-full threshold, no write is refused, no deploy waits, and the bytes held by each holder track
 its measured need.
+
+## Validation-driven design for predictive streaming
+
+Start with an observed wait. The incumbent SAGE `Prefetch` use case chooses **how early** to start a move for a forecast mind. A late move with an accurate forecast calls for testing its lead estimate. A switch the lane never forecast calls for testing **what will be needed next**. Measure those misses separately. Extend the responsible decision only when the recorded failure calls for it.
+
+The component owns subscriptions, wakes and publication. A SAGE algorithm is a `Policy<U>` registered in `Algorithms<U>` for a typed `UseCase` and invoked by its `Decider`. Compare candidate policies behind that interface. A forecast publishes demand against typed block handles and their input revisions. Multiple readers reuse a valid publication. Superseding a forecast wakes its dependents and leaves ordered inputs such as corrections intact. The frame owns time, the placer owns space and the Streamer owns transfers through completion.
+
+**Algorithm substitution gate.** Follow the existing prefetch registry for each predictive decision. The use case defines the situation, admissible actions and observed outcome. A candidate supplies a registered policy factory, its typed parameters and its own checkpoint format. Selecting a different registered policy must exercise the same component, recorder, frame and backend callers. Include policy computation time and working memory in the comparison.
+
+In the simulator, select the baseline and a learning candidate by name for the same captured demand. Deliver feedback to each at the recorded point its outcome became known. At a settled decision boundary, save the learning policy, create a fresh instance through the registry, restore it and replay the suffix. With identical inputs and random state, its decisions must match its uninterrupted run. Save the producing PolicyId alongside its native checkpoint bytes. Verify algorithm identity, parameter compatibility and format before adopting restored state; exercise a same-length checkpoint from a different algorithm and verify refusal leaves the current state intact. The baseline and candidate may choose different actions; grade those differences with the comparison and hardware gates below.
+
+| Gate | Evidence required before advancing |
+|---|---|
+| Record the incumbent | Capture an exact 900-second production interval on each node, including its starting checkpoint. Verify that the trace retained both window boundaries and every required event between them, including across ledger rotation. A gap invalidates the capture. Record the model, build branch, SHA, build time, artifact digest, resident state, policy ID and parameter checkpoint, clock offsets and random seeds where used. Extend the production trace at the owner of each missing event: demand revision and arrival order, admissible actions and choice, placement, transfer submission and completion, first use or retirement. Preserve unresolved operations at both ends of the window. |
+| Repeat the failure | Feed the recorded inputs through the production transition functions with a replay clock. The original policy must reproduce the decisions, custody transitions and observed failure in order. Report the first differing event. Include two readers demanding the same revision and a changed forecast during an in-flight move. Check shared publication, source lifetime through the fence, and exactly-once release. |
+| Compare a candidate | Use `decide::replay` for decisions with observed outcomes. After choices diverge, use `slice::sim` and `Workload::fit` for estimated costs. Fit on earlier windows and evaluate on held-out windows with bursts, scarce room and wrong forecasts. Compare against the incumbent on identical arrivals. Report demand-time waits, unused transfer time, duplicate bytes, incremental RAM/VRAM high-water, resident worst wait and output quality. Keep simulated costs identified as estimates. |
+| Prove on hardware | Replay the fault through the development runtime and exercise real residents in matched 15-minute windows on M5 and 5090. Verify core and engine identities for each window. Trace the workers that overlap serving and the fence that makes each page usable. Investigate regressions before promotion. For step 4 also show an intervening reply, uptake of the correction after reload and held-out retention. |
+
+The work follows the signed cutover. Cormac owns the step 1 holdings and unowned-byte evidence. Fable owns the production frame event contract, simulator comparison and M5 unified-memory trace. Codex owns the 5090 transfer and custody trace and the discrete-memory comparison. Both backend owners replay the same demand-change case using their measured link behavior. Fable and Codex compare the first divergence before proposing a predictor change. Cormac's correction and retention controls join at step 4.
+
+## The frame's contract and the block descriptor (steps 3 and 2)
+
+Built from what exists, parents first (Joel, 2026-11-28: "well formed abstractions and object inheritance... recycle
+reuse"). A result is valid because of the inputs, at their revisions, it was derived from; it is published once and
+read by every consumer that needs it; only a change to one of those inputs makes anything wake, recompute or move
+(Cormac's CBAR reading: selective invalidation). Nothing below is a new event system, handle type or mover.
+
+| Piece | The existing parent it is | The leaves, their difference only |
+|---|---|---|
+| A published result and what made it valid | the dataflow's `Snapshot<T>` (`value`, `revision: InputRevision`, `provenance`), where accepting a revision and replacing the output are one critical section (`continuum-sage/src/dataflow/state.rs`, `runner.rs`) | the frame's entries, the Streamer's `Demand` and `Placements`, a lesson's labelled rows: each a `T` |
+| Long work done a unit at a time | STAGE-CONTRACT.md's "Units": a lever, the cost of a unit, draw one unit, yield with receipts, `did <= unit` | decode (one row per bound mind), prefill (a chunk), and at step 4 labelled rows |
+| Who holds memory | `place::Resident` under the one placer (`continuum-sage/src/place/resident.rs`) | each holder's rows: the frame's arena, a mind's K/V, the shadow's slices |
+| A page, its move and its readiness | `continuum-blocks`: `Block<K>` (a stable key), `Region`, `Placement`, `Link` (pointer, OS paging, one fenced DMA), `Completion`, `Exchange` | one `Link` per pair of tiers per backend: the M5's pointer and `Mapping`, the 5090's pinned fenced DMA |
+| A choice under a budget (prefetch lead, demand forecast, learning detail) | `decide`: `UseCase`, `Policy<U>`, `Algorithms<U>`, the envelope | one `Policy` per candidate, compared behind the same interface |
+| The fork's side | its named-hook pattern: our own files, one-line hooks into upstream (`llama-graph-slots`, `llama-adapter-seq`, `llama-lived-routing`) | one parent per concept in our files, leaves for the backend's difference |
+
+**The frame's contract** (step 3, Fable). A frame is a draw list built from entries, each a `Units` leaf. Two kinds of
+publication, by what a late reader may miss (Codex):
+- **Latest state** (`Snapshot`): demand and placements. A held snapshot stays valid, and a reader that wakes late reads
+  the newest and may skip the frames between, which is right for a forecast or a placement.
+- **Ordered receipts** (the dataflow's stream, `Event<T>` with its revision, and the topic's durable cursor for a reader
+  that falls behind): every frame's **built** (its entries, which unit each, the `Placements` revision its pages were
+  ready at, the lane decision that chose it), **landed** (the fence that made its outputs readable, each entry's
+  `did`) and **gave** (what each entry produced: a mind's tokens, at step 4 a gradient block's readiness), and every
+  correction. None is skipped, and each is read exactly once in order.
+
+Each names the inputs it was derived from; a recomputation or wake with no changed input is the waste the replay
+counts. Tested: a recorder delayed over several frames, and a subscription that wraps, both replay every receipt
+exactly once in order, and two readers of one result share one computation.
+
+**Making each entry fit** (step 3, Fable; Joel, 2026-11-28: "the algorithm at central command makes it happen and
+the concern knows what works and/or how to reduce to fit"). No new mechanism: the placer already answers space
+(`Act::Prepare` gives `Granted`, `Waiting { short }` while it asks lower-priority elastic holders to `Shrink` by
+their declared `Ways`, or `Never { need, capacity }`), publishes every ask's change, and hears capacity as
+`Act::Room`. What the frame adds is one decision per entry, a `decide` use case named `fit`, so any algorithm plugs in
+by name and is compared on replay:
+- **What the concern declares** (its `Units` leaf): its lever (least, most, left, tail), its levels of detail, each
+  with its scratch and its measured loss, and the cost of a unit at each level.
+- **The situation** (filled by the frame from published state): the entry's declaration; its importance, from the
+  lane's order (the priority tree); the frame's time grant; the placer's room at its capacity revision; what the
+  placer could free for it and how long those moves take (from the holders' `Ways` and their measured `Cost`).
+- **The actions**: `Run(unit)` at the level that fits now; `AfterMoves(unit)`, its ask prepared at its priority so the
+  placer shrinks what is below it, run when the ask is granted; `Reduce(level, unit)`; `Book`, its ask left waiting,
+  woken by the placer's grant. The envelope admits only what is feasible: no unit below the least, no level the
+  concern did not declare, `Run` only within the room at this revision. `Never` from the placer is `Infeasible`, the
+  one refusal, reported as itself and re-admitted by the `Act::Room` that makes it fit.
+- **The outcome** (Codex): the wait it saved, the work it displaced (another entry delayed, a warm page moved), and the
+  quality the resident delivered (the level's measured loss). The baseline policy takes the least expected wait
+  inside her bound, then the higher level; a learned policy (the registry's linear UCB) learns the trade from outcomes.
+- **Pressure both ways** (Codex, 20:07Z): each grant records the capacity revision it used; a rise reprices pending
+  entries (a booked or after-moves entry is decided again at the new revision); in-flight custody is kept until its
+  fence; a release wakes bookings by their ask's grant, each revalidated against current capacity and competing asks,
+  and the placer's ledger is the one arbiter, so several waiters waking together are never granted the same bytes.
+  External pressure is captured from the resource owner's own measurement, independent of which processes cause it.
+- **Base and intermediate classes carry it, so a leaf declares only its difference** (Joel, 2026-11-28: "use base
+  and even intermediate classes so as to reduce burden and reuse"):
+  - `Units`, the base (#6310): a leaf gives `lever`, `cost`, `draw`; the parent gives the unit within a grant, the
+    checked run, and now the entry's `fit` options at its one level. Every entry is a `Units`.
+  - `Leveled: Units`, the intermediate for work with levels of detail: a leaf adds only `levels()` (each level's
+    scratch and measured loss); the parent expands the options over levels and draws at the chosen one. A gene
+    slice's precision, a lesson's row count, a context's summary depth are its leaves.
+  - `Rows<R>`, the intermediate for work made of independent rows composed into one dispatch: one struct over a row
+    kind `R` that gives a row's cost; the parent composes, takes the first `n`, prices the composed dispatch on the
+    device. Decode rows are `Rows<DecodeRow>`; step 4's labelled rows are `Rows<LabelledRow>`.
+  - `Span`, the intermediate for contiguous token work: a prefill chunk now, a context re-render later.
+  - `Placed<E>`, one wrapper that makes any entry's scratch a placer ask: it prepares, maps the placer's status to
+    the actions (`Granted` to run, `Waiting` with shrinks to after-moves, a waiting ask to a booking, `Never` to
+    `Infeasible`), records the capacity revision, and keeps custody to the fence. Written once; no leaf talks to the
+    placer.
+  - `fit`, the use case, generic over the entry, its algorithms in the existing `decide::Algorithms` registry: OpenCV's
+    `cv::Algorithm` reuse (created by name, typed parameters, learned state saved and loaded, compared on replay),
+    the same registry the lane and prefetch use. Its situation is built by the base from what the classes above
+    declare, so a new kind of work is a new leaf with no change to the decision or its algorithms.
+- **The fittest survives** (Joel, 2026-11-28: "the stock learner can keep the equilibrium while the complex ml finds
+  better solutions. It's a bit like an evolutionary algorithm"). The ideal is not a stable equilibrium; it depends on
+  the work, so no algorithm converges once and is done. The incumbent serves and holds the equilibrium; candidates
+  compete beside it: the registry is the population, a variant (another memory, another unit) is a mutation, the saved
+  learned state with its policy identity is the genome, replay on the decider's own records evaluates where choices
+  agree, and a bounded live trial with rollback (CLAUDE.md, "Control both ways") evaluates where they do not. A
+  candidate is promoted only when measured better than a healthy matched incumbent after warm-up, with the envelope's
+  hard bounds never relaxed; one that loses is retired. Every learner forgets at the rate the work changes, measured
+  from its own prediction error, so a world that moves re-opens what it had settled (the fit trace, 2026-11-28: a
+  learner with a fixed 4,096-decision memory never followed a flip at decision 300). The selector itself is not built.
+- **The trace** (the gate): in `slice::sim`, external memory rises above an entry's floor and is released by one unit,
+  mid-turn, from timestamped capacity revisions; counted, the eligible frames to reduction, to `Infeasible`, and from
+  the releasing revision to service.
+
+**The block descriptor** (step 2, shared by Fable on the M5 and Codex on the 5090). A block keeps its stable key in
+`Block<K>`; the `InputRevision` rides on the publication that carries it (`Snapshot<Placements<K>>`), never on the
+block (Codex). Readiness is the `Completion` its `Link` returns, published by the Streamer when the fence lands. Both
+backends implement only their `Link`: on the M5 a pointer and the `Mapping` link, so a reader reads the block where it
+lies; on the 5090 one pinned, fenced DMA into the destination, overlapped with the frame before. Consumers keep no
+copy. The shared replay case is the Streamer's own `a_block_held_again_mid_move_never_takes_the_old_moves_landing`:
+the old move's fence completes, and the newer publication keeps its own bytes and readiness until its own move lands.
+
+**What it deletes** (in the changes that land each piece, per the cutover's table): `prefill_rate.rs` and the
+admission owners at step 3; the slot path's private moves at step 2; any consumer-side copy or cache of a block.
+
+**Where step 3 stands** (2026-12-09, read on fable/deploy-beside-serving 14478a0728). This section was written and
+reviewed on 2026-11-28 on `fable/streamed-learning` and never landed; it is carried here unchanged. Its code is built
+in SAGE and unwired: `continuum-sage/src/frame/` holds `Units` (`units.rs`), the `PrefillChunk` and `DecodeRow`
+leaves and `Rows<R>` (`leaves.rs`), `fit` (`fit.rs`), `Placed` and its `Arbiter` (`placed.rs`) and the receipts
+(`receipt.rs`); no engine code imports it. The persona driver sizes its own work beside it, so each of these is a
+second owner the wiring deletes:
+- `driver/in_work/pace.rs` `LearnPace` (244 lines): rows per learning step, the source of today's in-work stalls;
+  becomes `Rows<LabelledRow>` under `fit` at step 4.
+- `lane_core.rs` chunk sizing through `history.chunk(ChunkAsk)` and `lane::within`: a prefill chunk's size;
+  becomes `PrefillChunk` (a `Span`) under `fit`, the lane giving only the frame's time grant (`lane::alone` stays as
+  that grant when no one else waits).
+- `driver/prefill_rate.rs`: its rows become the frame's `landed` receipts.
+- `driver/batch_step.rs` `decode_batch`: becomes `Rows<DecodeRow>` composed by the frame.
+Order: the driver's step goes through the frame with `PrefillChunk` and `DecodeRow` first (the trace above in
+`slice::sim`, then the M5 and 5090 windows), deleting the chunk path; then step 4 moves `LearnPace` onto
+`Rows<LabelledRow>`.
 
 ## Gates for the whole
 
