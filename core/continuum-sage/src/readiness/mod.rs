@@ -37,8 +37,15 @@ pub struct Horizon<M> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Upcoming<M> {
     pub mind: M,
-    /// How long until stepping her later would carry her past her bound.
-    pub slack: Duration,
+    pub slack: Slack,
+}
+
+/// How long until stepping her later would carry her past her need's bound, or that her need has none. Ordered most
+/// pressed first: every bounded wait before any unbounded one, so no "longest" duration stands for "no bound".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Slack {
+    Within(Duration),
+    Unbounded,
 }
 
 /// What a mind needs from a part now.

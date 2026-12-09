@@ -59,11 +59,11 @@ pub(super) fn choose<'a, B: PartialEq + 'a>(held: History<'_, B>, kept: impl Int
         return decide(Reuse::Restart(Miss::Basis));
     }
     // A checkpoint's end must be held unchanged by both, and leave a token to sample from.
-    decide(same_genes
-        .map(|kept| kept.end)
-        .filter(|end| *end > 0 && *end < prompt.len() && *end <= shared)
-        .max()
-        .map_or(Reuse::Restart(Miss::Diverged), |from| Reuse::Rewind { from }))
+    let rewind = same_genes.map(|kept| kept.end).filter(|end| *end > 0 && *end < prompt.len() && *end <= shared).max();
+    decide(match rewind {
+        Some(from) => Reuse::Rewind { from },
+        None => Reuse::Restart(Miss::Diverged),
+    })
 }
 
 #[cfg(test)]

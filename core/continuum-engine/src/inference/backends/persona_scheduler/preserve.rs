@@ -257,7 +257,10 @@ impl SavedState for PreservedMinds {
         }
         let minds: Vec<PreservedMindV2> = matches!(found, 1 | 2).then(|| serde_json::from_value(old).ok()).flatten()?; // disk boundary: the saved-state envelope's format-1/2 body
         Some(Positional(minds.into_iter().map(|m| PreservedMind {
-            record: m.blocks.unwrap_or_else(|| format!("{}.cpb", m.persona)), // unwrap_or_else: format 1 named no file; hers was fixed
+            record: match m.blocks {
+                Some(named) => named,
+                None => format!("{}.cpb", m.persona), // format 1 named no file: hers was at this fixed name
+            },
             persona: m.persona,
             epoch: m.epoch,
             basis: m.basis,
@@ -375,7 +378,8 @@ fn unreferenced(dir: &Path, manifest: &[PreservedMind]) -> std::io::Result<Vec<P
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
-        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default(); // unwrap_or_default: a non-UTF-8 name is no file of ours
+        // every file of ours is named in UTF-8: any other name is not ours to sweep
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else { continue };
         let ours = [".cpb", ".cpb.tmp", ".kv", ".tok", ".ckp", ".ckp.tmp", ".iwa", ".iwo"].iter().any(|suffix| name.ends_with(suffix));
         if ours && !named.contains(name) {
             out.push(path);

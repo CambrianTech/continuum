@@ -139,10 +139,10 @@ impl Driver<'_, '_> {
     /// twice or never (the tail opens with it; her decoded generation never holds it).
     fn strand(&self, id: PersonaId, generation: crate::inference::llama_server::GenerationKey, tail: Vec<i32>) -> Result<(Vec<i32>, usize), super::super::ContinuationLost> {
         let history = self.engine.units().chain(self.parked.values()).find(|her| her.id() == id).map(|her| &her.parts().tokens);
-        let history = history.ok_or(super::super::ContinuationLost::NothingHeld)?;
+        let history = history.ok_or(super::super::ContinuationLost::NotResident)?;
         let seam = history.follows(generation)?;
         // her blocks through her answered generation; anything past it (an unanswered turn's prompt) is rewritten
-        let held = history.tokens().get(..seam).ok_or(super::super::ContinuationLost::NothingHeld)?;
+        let held = history.tokens().get(..seam).ok_or(super::super::ContinuationLost::StreamMoved { shared: history.tokens().len(), seam })?;
         let opens = tail.first().is_some_and(|&first| self.model.is_eog_token(first));
         let closed = held.last().is_some_and(|&last| self.model.is_eog_token(last));
         if !opens || closed {

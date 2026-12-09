@@ -148,7 +148,7 @@ impl History {
     pub(super) fn follows(&self, generation: GenerationKey) -> Result<usize, ContinuationLost> {
         match self.answered.as_ref().map(|mark| (GenerationKey::of(&mark.request), mark.end)) {
             Some((held, end)) if held == generation => Ok(end),
-            Some((held, _)) => Err(ContinuationLost::OtherGeneration { held: Some(held), asked: generation }),
+            Some((held, _)) => Err(ContinuationLost::OtherGeneration { held, asked: generation }),
             None => Err(ContinuationLost::NothingHeld),
         }
     }
@@ -202,11 +202,8 @@ impl Boundaries {
         .filter_map(|(kind, end)| Some((kind, end?)))
     }
     pub(super) fn next_end(&self, pos: usize, prompt_end: usize) -> usize {
-        self.entries()
-            .map(|(_, end)| end)
-            .filter(|end| *end > pos)
-            .min()
-            .unwrap_or(prompt_end) // unwrap_or: the prompt ends the final frame
+        // the nearest of her kept ends past `pos`, and the prompt's end, which ends the final frame
+        self.entries().map(|(_, end)| end).filter(|end| *end > pos).fold(prompt_end, usize::min)
     }
     pub(super) fn at(&self, end: usize) -> Option<Boundary> {
         self.entries()
@@ -419,7 +416,7 @@ mod tests {
         assert_eq!(history.follows(first), Err(ContinuationLost::NothingHeld), "nothing answered: nothing to follow");
         history.answered("act-1");
         assert_eq!(history.follows(first), Ok(3), "her act after it appends at its end");
-        assert_eq!(history.follows(second), Err(ContinuationLost::OtherGeneration { held: Some(first), asked: second }));
+        assert_eq!(history.follows(second), Err(ContinuationLost::OtherGeneration { held: first, asked: second }));
 
         history.append(&[4, 5]);
         assert_eq!(history.follows(first), Ok(3), "an unanswered turn's prompt past it leaves it standing");

@@ -66,7 +66,10 @@ impl Driver<'_, '_> {
             steps.push((turn.id, Step { tokens: Tokens::Span { of: Arc::clone(&turn.prompt), from: chunk.pos, to: chunk.end }, from: chunk.from, logits_at_end: false, genes: Arc::clone(&turn.genes), learns: None }));
             Some((index, chunk))
         });
-        let lead_rows = lead.as_ref().map_or(0, |(_, chunk)| chunk.end - chunk.pos);
+        let lead_rows = match lead.as_ref() {
+            Some((_, chunk)) => chunk.end - chunk.pos,
+            None => 0, // no prefilling mind leads this step
+        };
         for &index in members {
             let turn = &mut turns[index];
             if turn.req.response_tx.is_closed() {

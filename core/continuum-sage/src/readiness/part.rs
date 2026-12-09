@@ -41,7 +41,7 @@ enum State<R: Readies> {
 
 struct Entry<R: Readies> {
     mind: R::Mind,
-    slack: Duration,
+    slack: super::Slack,
     state: State<R>,
 }
 
@@ -147,7 +147,7 @@ impl<R: Readies> Readiness<R> {
     /// Each mind's readiness: a preparing mind is ready once her work and every more pressed mind's ahead of her is.
     fn table(&self) -> Table<R::Mind, R::Refusal> {
         let per_unit = self.per_unit.mean();
-        let mut preparing: Vec<(Duration, u64, R::Mind)> = self
+        let mut preparing: Vec<(super::Slack, u64, R::Mind)> = self
             .minds
             .iter()
             .filter_map(|entry| match &entry.state {

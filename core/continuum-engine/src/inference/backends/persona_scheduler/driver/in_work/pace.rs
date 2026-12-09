@@ -82,11 +82,20 @@ impl LearnPace {
             return None;
         }
         let Some(price) = self.price() else { return Some(NonZeroU32::MIN) }; // the first step prices one row
-        let allowed_ms = allowed.map_or(f64::INFINITY, |allowed| allowed.as_secs_f64() * 1e3);
-        // never priced past twice the most measured: the line is trusted only one doubling beyond what tested it
-        let widest = self.priced.iter().map(|&(rows, _)| rows).max().map_or(1, |rows| rows.max(1));
-        let rows = price.within(allowed_ms).min(u64::from(widest) * 2).min(u64::from(self.ceiling.get()));
-        let rows = NonZeroU32::new(u32::try_from(rows).map_or(u32::MAX, |rows| rows))?;
+        let allowed_ms = match allowed {
+            Some(allowed) => allowed.as_secs_f64() * 1e3,
+            None => f64::INFINITY, // no wait bound on this step: the price alone limits it
+        };
+        // never priced past twice the most measured (at least one row): the line is trusted only one doubling beyond
+        // what tested it
+        let widest = self.priced.iter().map(|&(rows, _)| rows).fold(1, u32::max);
+        let priced = price.within(allowed_ms).min(u64::from(widest) * 2);
+        // her ceiling bounds it; a price past every u32 is past her ceiling too
+        let rows = match u32::try_from(priced) {
+            Ok(rows) => rows.min(self.ceiling.get()),
+            Err(_) => self.ceiling.get(),
+        };
+        let rows = NonZeroU32::new(rows)?;
         // learned once the serving spent has paid for it: learning adds at most the serving time it follows
         (self.served.1 >= price.at(rows.get())).then_some(rows)
     }

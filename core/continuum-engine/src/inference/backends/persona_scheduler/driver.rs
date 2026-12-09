@@ -146,7 +146,10 @@ struct Bound<'t, 'c, 'm> {
 
 impl Footprint for Bound<'_, '_, '_> {
     fn held(&self) -> Held {
-        self.tier.state_bytes_of(self.mind).map_or_else(Held::default, Held::device) // an unbound mind holds nothing in the context
+        match self.tier.state_bytes_of(self.mind) {
+            Some(bytes) => Held::device(bytes),
+            None => Held { host: 0, device: 0 }, // an unbound mind holds nothing in the context
+        }
     }
 }
 
@@ -229,7 +232,7 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
         let epoch = Epoch(mind.epoch);
         match preserved.restore(tier, &mind) {
             Ok(preserve::Restored { blocks, held, checkpoints }) => {
-                continuum_base::probe!(class = "persona.engine.resumed", persona = %mind.persona, tokens = held.len() as u64, in_place = mind.kv.is_some(), basis = %mind.basis, checkpoints = checkpoints.len() as u64,
+                continuum_base::probe!(class = "persona.engine.resumed", persona = %mind.persona, tokens = held.len() as u64, in_place = mind.kv.is_some(), marked = mind.answered.is_some(), basis = %mind.basis, checkpoints = checkpoints.len() as u64,
                     "a mind came back from her preserved files, under the genes her blocks were computed with");
                 // a mind resumed from disk keeps her genes and their files, never the adapters themselves
                 let genome = Basis::resumed(mind.basis, mind.genes).applied(basis::Holder::Resident(mind.persona)); let mut tokens = History::from(held).with_checkpoints(checkpoints, &genome);

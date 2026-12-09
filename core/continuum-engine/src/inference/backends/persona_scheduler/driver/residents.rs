@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::component::{node, Bus, Key, Source, Urgency};
-use continuum_sage::readiness::{Horizon, Upcoming, HORIZON};
+use continuum_sage::readiness::{Horizon, Slack, Upcoming, HORIZON};
 use parking_lot::Mutex;
 
 use super::emit::AnswerSeq;
@@ -147,9 +147,12 @@ impl Hosted {
     }
 }
 
-/// How long until stepping her later carries her past her need's bound: no bound (`Content`), no limit.
-fn slack(need: Urgency, waited: Duration) -> Duration {
-    need.wait_bound().map_or(Duration::MAX, |bound| bound.saturating_sub(waited))
+/// How long until stepping her later carries her past her need's bound; a need with none (`Content`) is unbounded.
+fn slack(need: Urgency, waited: Duration) -> Slack {
+    match need.wait_bound() {
+        Some(bound) => Slack::Within(bound.saturating_sub(waited)),
+        None => Slack::Unbounded,
+    }
 }
 
 /// The horizon's one writer on a bus: the node's for the process, so a driver that starts again says on the same

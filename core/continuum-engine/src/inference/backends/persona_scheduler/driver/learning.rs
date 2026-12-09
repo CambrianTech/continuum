@@ -189,7 +189,7 @@ impl Driver<'_, '_> {
         self.lane.learned(took);
         // each job's engine-thread time, by kind: how much of a slow turn was learning (Cormac, the 5090's
         // 4c3e window: a cold 162,435-token prefill unfinished at 854 s beside 13 Loads)
-        continuum_base::probe!(class = "learning.job", kind = kind.unwrap_or("none"), ms = took.as_millis() as u64, // unwrap_or: no job was waiting, the pass did nothing
+        continuum_base::probe!(class = "learning.job", kind = ?kind, ms = took.as_millis() as u64, // None: no job was waiting, the pass did nothing
             "one learning job on the engine thread");
         // a job may grow the workspace or add or free a seat's buffers: the board holds what the Core holds now
         self.on_board.read(self.engine.tier());

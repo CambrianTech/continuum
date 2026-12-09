@@ -4,7 +4,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use uuid::Uuid;
 
-use super::{Advanced, Horizon, Needs, Readies, Readiness, Ready, Table, Upcoming, HORIZON};
+use super::{Advanced, Horizon, Needs, Readies, Readiness, Ready, Slack, Table, Upcoming, HORIZON};
 use crate::component::{start, Bus, Key};
 use continuum_flow::dataflow::{OwnerId, Provenance, RunId, StageId, StageIncarnation, TopicName};
 use continuum_flow::Qos;
@@ -70,7 +70,7 @@ fn by() -> Provenance {
 }
 
 fn horizon(minds: &[(u8, u64)]) -> Horizon<u8> {
-    Horizon { minds: minds.iter().map(|&(mind, slack_ms)| Upcoming { mind, slack: Duration::from_millis(slack_ms) }).collect() }
+    Horizon { minds: minds.iter().map(|&(mind, slack_ms)| Upcoming { mind, slack: Slack::Within(Duration::from_millis(slack_ms)) }).collect() }
 }
 
 async fn until(table: &mut continuum_flow::dataflow::Reader<Table<u8, &'static str>>, done: impl Fn(&Table<u8, &'static str>) -> bool) -> Table<u8, &'static str> {

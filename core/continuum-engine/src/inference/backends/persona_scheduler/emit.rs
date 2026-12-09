@@ -72,7 +72,7 @@ impl Stops {
 
     /// The bytes of the longest text stop: all of the tail that can ever end with one.
     fn longest(&self) -> usize {
-        self.texts.iter().map(|stop| stop.len()).max().unwrap_or(0) // unwrap_or: no text stop needs no tail
+        self.texts.iter().map(|stop| stop.len()).fold(0, usize::max) // no text stop needs no tail
     }
 }
 

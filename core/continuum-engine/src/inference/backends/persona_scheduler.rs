@@ -16,6 +16,7 @@
 //!
 //! Not yet: overlapping the next mind's copy-in with the active decode (the tier's moves are
 //! synchronous today), and paging cold minds out of RAM.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::disallowed_methods)] // her swap and follow path: no guess compiles (Joel 12-09)
 
 mod driver;
 /// Where a lane's decisions are captured, passed in by the engine's owner.
@@ -198,9 +199,12 @@ pub fn prepare(model: &Model, prompt: &str, view: Option<&str>) -> Result<(Vec<i
     let held = view.filter(|view| view.as_ptr() == prompt.as_ptr() && view.len() <= prompt.len());
     let (tokens, view_end) = match held {
         Some(view) => {
+            // `view` is a slice of `prompt` at its start, so the split lands on a char boundary: a refusal is this
+            // function's defect, said as one
+            let Some(after) = prompt.get(view.len()..) else { return Err(format!("her view does not split her prompt at {} bytes", view.len())) };
             let mut tokens = model.tokenize(view, true, true)?;
             let end = tokens.len();
-            tokens.extend(model.tokenize(prompt.get(view.len()..).unwrap_or(""), false, true)?); // unwrap_or: a view as long as the prompt leaves nothing after it
+            tokens.extend(model.tokenize(after, false, true)?);
             (tokens, Some(end))
         }
         None => {
@@ -350,7 +354,7 @@ pub struct Scheduler {
 }
 
 /// The engine the stop suspends: the last one spawned in this process.
-static SUSPENDS: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<Submission>>> = std::sync::Mutex::new(None);
+static SUSPENDS: parking_lot::Mutex<Option<tokio::sync::mpsc::UnboundedSender<Submission>>> = parking_lot::Mutex::new(None);
 
 /// What a stop's report adds about its turns' records: nothing when processed with no failed write.
 fn records_note(records: Records) -> String {
@@ -374,7 +378,7 @@ impl crate::runtime::extensions::SettleBeforeStop for EngineSettle {
     }
 
     fn settle(&self, cap: std::time::Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<crate::runtime::HeldCustody>> + Send + 'static>> {
-        let sender = SUSPENDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone(); // a poisoned slot still holds its sender
+        let sender = SUSPENDS.lock().clone();
         Box::pin(async move {
             let held = |why: &str| {
                 vec![crate::runtime::HeldCustody { endpoint: format!("persona_engine: {why}"), process: None, state: crate::runtime::CustodyState::Retained }]
@@ -438,7 +442,7 @@ impl Scheduler {
                 }
             })
             .map_err(|spawn| SchedulerError::Spawn(Arc::new(spawn)))?;
-        *SUSPENDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(request_tx.clone()); // a poisoned slot is replaced whole
+        *SUSPENDS.lock() = Some(request_tx.clone());
         crate::runtime::extensions::install_settle_before_stop(Arc::new(EngineSettle));
         Ok(Self { request_tx, state, snapshot })
     }

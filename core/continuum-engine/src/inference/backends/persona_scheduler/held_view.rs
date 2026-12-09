@@ -49,7 +49,10 @@ pub enum ContinuationLost {
     #[error("no act of hers is held on this stream")]
     NothingHeld,
     #[error("her stream's last answered generation is {held:?}, not {asked:?}")]
-    OtherGeneration { held: Option<GenerationKey>, asked: GenerationKey },
+    OtherGeneration { held: GenerationKey, asked: GenerationKey },
+    /// No mind of hers is on this engine, bound or parked.
+    #[error("no mind of hers is on this engine")]
+    NotResident,
     /// The engine holds her stream only through `shared` of the `seam` tokens the act appends after (a rewind,
     /// a restore or a genes change between her acts).
     #[error("the engine holds her stream through {shared} tokens, not the {seam} this act appends after")]
