@@ -81,7 +81,7 @@ impl Driver<'_, '_> {
     /// step her pace skips, when the engine has no policy, or when she is not the mind bound.
     pub(super) fn in_work_learns(&mut self, persona: PersonaId) -> Option<continuum_persona_llama::Learns> {
         let policy = Arc::clone(self.in_work.as_ref()?);
-        let allowed = self.lane.step_tokens(); // what the lane lets this step move: a learning step's time fits it
+        let allowed = self.lane.slack_beside(persona); // a learning step holds the Core: it fits every other mind's slack
         let her = self.engine.active_mut().filter(|her| her.id() == persona)?;
         let mind = MindId { persona, epoch: her.epoch() };
         let kept = her.parts().learning.kept.clone();

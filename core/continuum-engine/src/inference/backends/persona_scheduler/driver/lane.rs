@@ -197,6 +197,14 @@ impl Lanes {
         self.core.learned(took);
     }
 
+    /// The least slack any other mind has left before her wait bound, as the lane last saw them: how long a step of
+    /// `her` may hold the Core without carrying another past it. `None` when nobody else waits under a bound.
+    pub(super) fn slack_beside(&self, her: PersonaId) -> Option<Duration> {
+        let seen = self.core.situation();
+        seen.running.iter().chain(seen.ready.iter()).filter(|other| other.mind != her)
+            .filter_map(|other| other.deadline.map(|bound| bound.saturating_sub(other.waited))).min()
+    }
+
     /// How many tokens the step just picked may move.
     pub(super) fn step_tokens(&self) -> usize {
         self.tokens
