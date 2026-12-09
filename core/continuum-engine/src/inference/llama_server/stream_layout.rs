@@ -3,8 +3,8 @@
 pub enum StreamLayout {
     Roster,
     /// The in-process Core: a stream per mind it binds at once, every one a whole window (object model 4.11; THE-LANE-
-    /// ON-SAGE.md, open question 1). One today (`WholeWindows::one_stream` in serving): a mind swaps by pointer only on one; never a window
-    /// divided to seat another mind.
+    /// ON-SAGE.md, open question 1). How many is serving's fit (`WholeWindows::that_fit`); never a window divided to seat
+    /// another mind.
     PersonaScheduler,
 }
 

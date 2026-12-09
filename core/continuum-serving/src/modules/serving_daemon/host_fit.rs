@@ -168,12 +168,12 @@ pub(super) fn pool_fit(demand: u64, footprint: Option<&ModelFootprint>, rooms: R
     }
 }
 
-/// The Core holds one stream, and it is the whole window: one mind on the Core at a time, swapped by pointer. A mind's
-/// KV moves by pointer only where the context has one stream (the fork's `persona_by_pointer`: `n_stream == 1`); with
-/// several, every swap copied rows and every restart refused her KV file (the M5, 0df7811aa, 2026-11-29 21:57Z: four
-/// streams, all four residents' restores refused "this node's device cannot view her KV file"; the 5090's replay the
-/// same hour spent 52.8% of its wall in switches). The window it serves is the footprint's verified one, at most the
-/// trained one (Codex on 8aab69b666: a window above the verified one is never served).
+/// The Core's streams: as many minds as it binds at once, each the whole window, never a window divided to seat
+/// another (2026-11-21: two streams halved the context and seven turns died at the half's end). Another stream is held
+/// only when another whole window fits every room read, up to the roster; with no room read, one. A bound mind keeps
+/// her stream, so a switch between bound minds moves nothing, and her storage is one stream slot at any count (sage
+/// 29fc9b7c4: before it, several streams refused every restore, the M5 2026-11-29 21:57Z, and 369d4fed58 held the Core
+/// at one). The window is the footprint's verified one, at most the trained one (Codex on 8aab69b666).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct WholeWindows {
     pub(super) streams: u32,
@@ -181,9 +181,19 @@ pub(super) struct WholeWindows {
 }
 
 impl WholeWindows {
-    pub(super) fn one_stream(footprint: Option<&ModelFootprint>, trained: u32) -> Self {
+    pub(super) fn that_fit(footprint: Option<&ModelFootprint>, trained: u32, rooms: Rooms, host_cache_bytes: u64, roster: u32) -> Self {
         let window = footprint.map_or(trained, |footprint| trained.min(footprint.context_window)); // map_or: no footprint read yet serves the trained window
-        Self { streams: 1, window }
+        let fits = |streams: u32| {
+            matches!(pool_fit(u64::from(streams) * u64::from(window), footprint, rooms, host_cache_bytes, streams, window), PoolFit::Fits { .. })
+        };
+        let mut streams = 1;
+        for more in 2..=roster {
+            if !fits(more) {
+                break;
+            }
+            streams = more;
+        }
+        Self { streams, window }
     }
 }
 
@@ -243,17 +253,24 @@ mod tests {
         assert!(pool_in(fp.weights_bytes + fp.compute_buffer_per_lane() * 3 / 2) > 0, "one stream's fixed bytes, and room for her tokens");
     }
 
-    // what this catches (the M5, 0df7811aa, 2026-11-29 21:57Z): a Core holding several streams, where the fork holds no
-    // mind's KV by pointer, so every swap copies rows and every restart refuses her KV file. However much room is read,
-    // the Core holds one stream, and it serves the verified window where that sits below the trained one.
+    // what this catches: batching that divides a mind's window to seat another (2026-11-21), a stream admitted without
+    // the memory for its whole window, more streams than minds, and the verified window ignored (8aab69b666). With no
+    // room read the Core holds one.
     #[test]
-    fn the_core_holds_one_whole_stream() {
+    fn the_core_holds_another_stream_only_for_another_whole_window() {
         let fp = crate::inference::planning::serving_plan::footprint::footprint_from_parts("m", 20 * GB, 262_144, true, None).expect("test: a footprint");
-        assert_eq!(WholeWindows::one_stream(Some(&fp), fp.context_window), WholeWindows { streams: 1, window: 262_144 });
+        let room_for = |windows: u32| fp.weights_bytes + u64::from(windows) * (fp.compute_buffer_per_lane() + fp.kv_per_token * 262_144 * 2);
+        let streams = |room: Option<u64>, roster| WholeWindows::that_fit(Some(&fp), fp.context_window, Rooms { host: None, device: room }, 0, roster).streams;
+        assert_eq!(streams(None, 5), 1, "no room read: one stream");
+        assert_eq!(streams(Some(fp.weights_bytes + fp.compute_buffer_per_lane()), 5), 1, "not two whole windows: one stream");
+        let four = streams(Some(room_for(4)), 5);
+        assert!((2..=5).contains(&four), "room for about four whole windows holds several streams: {four}");
+        assert!(matches!(pool_fit(u64::from(four) * 262_144, Some(&fp), Rooms { host: None, device: Some(room_for(4)) }, 0, four, 262_144), PoolFit::Fits { .. }), "and every one of them whole");
+        assert_eq!(streams(Some(room_for(8)), 2), 2, "never more than the roster");
         let mut verified = fp.clone();
         verified.context_window = 131_072;
-        assert_eq!(WholeWindows::one_stream(Some(&verified), 262_144), WholeWindows { streams: 1, window: 131_072 }, "the verified window");
-        assert_eq!(WholeWindows::one_stream(None, 262_144), WholeWindows { streams: 1, window: 262_144 }, "no footprint yet: the trained window");
+        assert_eq!(WholeWindows::that_fit(Some(&verified), 262_144, Rooms { host: None, device: None }, 0, 5), WholeWindows { streams: 1, window: 131_072 }, "the verified window");
+        assert_eq!(WholeWindows::that_fit(None, 262_144, Rooms { host: None, device: None }, 0, 5), WholeWindows { streams: 1, window: 262_144 }, "no footprint yet: the trained window");
     }
 
     // what this catches (the M5, 2026-11-14 01:22Z: the embedder's 186,908,672 B lease refused at

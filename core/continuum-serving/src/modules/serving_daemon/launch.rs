@@ -65,17 +65,17 @@ impl ServingDaemonModule {
             Some(OwnCredit::ToApply) | None => boot_device_room(&self.resource_daemon),
         };
         let rooms = host_fit::Rooms { host: self.host_room(released), device };
-        // The Core holds one whole stream (`WholeWindows::one_stream`: a mind swaps by pointer only on one);
+        // The Core holds a whole window per mind it binds at once, as many as fit (`WholeWindows::that_fit`);
         // a roster's other layouts hold a sequence per mind.
         let whole = match layout {
-            StreamLayout::PersonaScheduler => host_fit::WholeWindows::one_stream(footprint.as_ref(), model.context_window),
+            StreamLayout::PersonaScheduler => host_fit::WholeWindows::that_fit(footprint.as_ref(), model.context_window, rooms, host_cache_bytes, roster),
             StreamLayout::Roster => host_fit::WholeWindows { streams: layout.sequences(roster), window: model.context_window },
         };
         let sequences = whole.streams;
         // The size is the seated minds' need with the grants' growth margin; the plan's pool only
-        // when no mind is remembered (`host_fit::need_with_growth`). The Core's one stream is a whole window.
+        // when no mind is remembered (`host_fit::need_with_growth`). Each of the Core's streams is a whole window.
         let demand = match (layout, sequences) {
-            (StreamLayout::PersonaScheduler, _) => u64::from(whole.window),
+            (StreamLayout::PersonaScheduler, _) => u64::from(whole.streams) * u64::from(whole.window),
             _ => match host_fit::need_with_growth(&self.seated_claims(model), roster, model.context_window) {
                 Some(need) => need,
                 None => launch_pool(footprint.as_ref(), usable, served_ctx, lanes, sequences, model.context_window, seated),
