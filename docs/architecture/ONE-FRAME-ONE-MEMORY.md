@@ -231,6 +231,93 @@ placer asks that holder to give back like any other.
 crosses its predicted-full threshold, no write is refused, no deploy waits, and the bytes held by each holder track
 its measured need.
 
+### Where steps 0, 1 and 6 stand (Cormac, 2026-12-09, read at ab92516fb)
+
+**Inherits:**
+- *Step 0:* the ORM's own schema plan and migrator (`orm/sqlite/schema_plan.rs`, `migrate.rs`).
+- *Step 1:* SAGE's `PlacerCore` (`continuum-sage/src/place/core.rs`) as the one record, under the kernel's ledger
+  (`resources/ledger.rs:186`).
+- *Step 6:*
+  - the disk classes `TrackedDir` `kept`/`cached`, one row each (`disk_reporters/standard.rs`, `tracked_dir(name)` the
+    one owner of a path);
+  - the host's `derived_dir` `exclude`/`include` pair;
+  - `Topology` (`resources/topology.rs`) as the regions over the board.
+
+No new root.
+
+**The measured truth: the owners this plan deletes have not shrunk.** Line counts by `git grep -c ''`, at 5138272cc
+(the plan's base) and at ab92516fb:
+
+| Directory | At 5138272cc | At ab92516fb | Change |
+|---|---|---|---|
+| `continuum-kernel/src/resources` | 9,470 | 11,394 | +1,924 |
+| `continuum-kernel/src/system_resources` | 15,477 | 16,145 | +668 (the engine-train relocation among them) |
+| `continuum-kernel/src/governor` | 5,364 | 5,364 | unchanged |
+| `continuum-kernel/src/paging` | 2,758 | 2,758 | unchanged |
+
+Every type in the step 1 and step 6 rows of "What decides alone today" still exists. By files naming each:
+
+| Type | Files |
+|---|---|
+| `PressureBroker` | 47 |
+| `ResourceGovernor` | 27 |
+| `MemoryPressureMonitor` | 27 |
+| `DiskPressureMonitor` | 21 |
+| `SubstrateGovernor` | 21 |
+| `CargoTargetPool` | 11 |
+| `LeaseArbiter`, `TieredArbiter`, `ResourceBroker`, `UnifiedMemoryPool` | 5 each |
+| `FilesystemTierPool` | 4 |
+
+Built so far adds; it has not yet deleted. The slices below are ordered so each deletes more than it adds.
+
+**Step 0, the durable store.**
+- *Built:*
+  - 0a reports each collection against its table at open (#6297);
+  - 0b records each collection's generation and applies an additive migration with it in one transaction (#6301).
+- *Next:*
+  - 0c: a Breaking plan refuses only its collection, by type, once the three nodes' `data/schema-plan` inventories are
+    posted.
+  - 0d: delete evolve-on-write, that is `evolve_table_schema` and its two error-text retries (`open_connection.rs:318`,
+    `:498`) and the projection site in `sqlite_adapter.rs`, with `UndeclaredColumn` in their place.
+  - Rule 5: a branch build migrates an isolated snapshot of the store. Nothing in `orm/` does this yet.
+- *Validator:* the gate in "The durable store" below.
+- *Live:* the 5090's control opens its store after a review window and serves its residents.
+
+**Step 1, one record.**
+- *Built:*
+  - the ledger keeps its sizes in `PlacerCore` (#6287);
+  - every place's account (physical, ours, placed, external, `unowned`) is a `resources.account` probe
+    (`resources/daemon.rs:622`).
+- *Not yet posted:* the gate number itself. No node's `unowned` series has been quoted since #6287.
+- *Next:*
+  - 1a: quote `unowned` per place on the M5 and the 5090 from their probe sinks, the baseline every later step must
+    lower;
+  - 1b: move `training_admission`, the capacity leases and the lanes onto the ledger, deleting `LeaseArbiter`,
+    `TieredArbiter`, `ResourceBroker` and `UnifiedMemoryPool` as each one's last caller moves.
+- *Validator:* for each holder's key, the placer's total equals the holder's measured allocation, on a recorded board
+  replay.
+
+**Step 6, disk and memory kept continuously.**
+- *Proved on the M5 by the engine-train generations (2026-12-08):*
+  - a class's durability is its `TrackedDir` row;
+  - a misclassed class moves once by rename, unmarked, never overwriting (`disk.class.relocated`, live 20:08:02Z).
+- *Next, each slice deleting what it replaces:*
+  - 6a: register every writer under the state directories as a holder. Its validator walks the directories and fails
+    on any unregistered writer. `cache/blocks` (`topology.rs` `flash_dir`) is unregistered today.
+  - 6b: move the two guard tests onto the placer (`every_cache_class_has_a_decided_eviction_story`,
+    `broker_relieve_actually_deletes_from_an_over_budget_pool`). Add the case that no form a manifest can name sits in
+    a cached class (UNIFIED-PAGING, "Her K/V blocks on the lifecycle").
+  - 6c: predicted time to full replaces the 95% admission refusal, deleting `DiskPressureMonitor`, the disk-admission
+    refusal and the five pools as their bytes become holders' blocks.
+  - 6d: `MemoryPressureMonitor` becomes `Topology`'s memory reading.
+- *Validator:* a recorded fill (the M5's 2026-11-27, 185 GB of checkouts and a 15 GB stderr) replays to relief before
+  full, with no write refused.
+
+**Step 4 with Fable.** A lesson's rows are an ephemeral block under the key (mind, lesson). They are never in her
+manifest, and retiring them touches none of her blocks, so WouldCutHerContext has nothing to cut. The FA grad sinks
+(sage 4e85c0ad6, merged into `fable/rows-kept` 2026-12-09) already confine the lesson's K/V gradient to those rows.
+On the M5 at a 135k window, that cut the step's fixed part from ~2.7 s to 0.24-1.2 s (`learning.pace`, Fable).
+
 ## Validation-driven design for predictive streaming
 
 Start with an observed wait. The incumbent SAGE `Prefetch` use case chooses **how early** to start a move for a forecast mind. A late move with an accurate forecast calls for testing its lead estimate. A switch the lane never forecast calls for testing **what will be needed next**. Measure those misses separately. Extend the responsible decision only when the recorded failure calls for it.

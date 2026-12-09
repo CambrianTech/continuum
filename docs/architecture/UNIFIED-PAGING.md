@@ -574,6 +574,102 @@ are read; an encoding exists only at a boundary outside us that demands one (a g
   re-tokenized; text and a tokenizer only for a credit whose tokens she never held;
 - already right: her prefill's labels are a span of her prompt's shared tokens; a stop's tokens file is raw i32.
 
+### Her K/V blocks on the lifecycle (Cormac, 2026-12-09; Fable accepted 18:23Z)
+
+**Inherits, adds no new root.**
+- *The block objects of "A mind's memory" above:* `FormKind`, `Revision`, `Library`, `HeldViews`
+  (continuum-context `block/`).
+- *This lifecycle's stamp, intent, restore, handover and cleanup.*
+- *The disk classes:* `TrackedDir` `kept`/`cached` (`disk_reporters/standard.rs`), with `tracked_dir(name)` the one
+  owner of a class's path.
+- *Three shapes the engine-train generations proved:*
+  - a kept class (`kept(continuum, "engine-train")`);
+  - a one-time boot move by rename that never overwrites (`disk_reporters::relocate_classes`, live on the M5 since
+    2026-12-08 20:08:02Z: `disk.class.relocated engine-train Moved { moved: 1 }`);
+  - a lost generation returning its lessons once, atomically (`durable::forget_lost`).
+
+**1. Recurrent state on hybrids is a sparse form, never one per block.** Measured on IntelMac (CPU, Qwen3.5-0.8B
+Q4_K_M, fork `build-cpu`, 2026-12-09), the attention K/V is 12,288 B per token (768 MiB at 65,536 cells, 6 attention
+layers of 24). The recurrent state is 19.27 MiB per sequence at any length (R 1.27 MiB, S 18.00 MiB). That has three
+consequences:
+- *A snapshot per block costs more than the block.* At a 2,048-token block (24 MiB of K/V) a snapshot adds 80%, and at
+  512 tokens it outweighs the block.
+- *The state is cumulative.* A valid `Kv` block past the last snapshot still has to be prefilled again, because the
+  recurrent layers must see its tokens.
+
+So `FormKind::Recurrent` sits on the block it ends, and only at chosen boundaries:
+- *Revision:* the layout plus the hash of the prefix through that block.
+- *Where snapshots go, by the codec's FIFO (CONTINUUM-ENGINE, "governing law"):* one at her end at every stop, which is
+  today's state, and one at the end of her stable head and middle, so a tail change re-prefills only the tail.
+- *Restore* resumes at the latest snapshot at or before the first stale `Kv` block.
+- *Retired:* History's kept points become these forms.
+
+**2. Every block carries a content digest; its revision alone is not integrity.** A revision proves the layout and
+prefix match. It cannot see a torn or corrupted page.
+- *Written:* a mover computes the digest at handover, off the engine thread, over the byte ranges its `Kv` handle's
+  adapter reports. For *Extent*, those are N per-layer ranges of her region (layers x its row range). For *Shared*,
+  they are the Library block's own ranges. The digest is one per block whatever the adapter, and verifying it never
+  branches on which adapter holds the block.
+- *Checked:* restore verifies every block's digest in parallel on movers before anything binds it.
+- *On a mismatch:* that block is `Stale`, and she re-prefills from the snapshot before it (R2: a shortfall is a wait
+  for that prefill, never a refusal).
+- *A move between adapters is a handover too.* When the block layer moves a block from *Extent* to *Shared* (after
+  the fork's variable-extent streams, `llama-kv-streams` with the `get_k`/`get_v` views), the new copy is digested
+  and named by a manifest before the old one is released.
+
+**3. A stop commits by manifest; blocks are immutable; the sweep counts manifests.**
+- *What a stop writes:* only her rewritten tail block and the blocks she has not yet saved. The head and middle only
+  append, so a block written under a revision never changes again.
+- *The commit:* her manifest is published last, by rename: her ordered block ids, her snapshot ids and its parent
+  manifest. A block written without a manifest is torn, and nothing reads it.
+- *Reclaiming:* a block no published manifest names is reclaimed. Sharing across minds (the `Library`) and her history
+  (rollback by time or by why) need no refcount: the sweep counts the manifests that name a block, from the manifests
+  themselves.
+- *Engine-train generations take the same shape.* A generation's adapter and optimizer blocks plus its manifest. A
+  manifest naming a missing block returns its lessons to pending, which is `forget_lost` generalized from one row to
+  any manifest. It deletes the suffix and name-pattern sweeps (`preserve.rs` unreferenced, `in_place/evict.rs`,
+  `cleaner.rs`).
+
+**4. Today's whole-window files migrate once; no mind starts cold at cutover (durable data, reviewed by two).**
+On the M5 each of the seven minds holds one `live/<instance>/<mind>.1.kv` (1,575,813,120 B each). At the first boot on
+blocks, once, on movers before any mind is seated:
+1. Cut each file at her held blocks' boundaries, the positions coming from her `.tok`.
+2. Stamp each block with the current layout and digest it.
+3. Take a recurrent snapshot at her end from her record.
+4. Publish her manifest.
+5. Delete the old file only after the manifest has been read back and verified.
+
+A file whose layout does not match today's makes only that mind's blocks `Stale`, so she re-prefills. It is never a
+refusal, and the file stays until her manifest is published.
+
+**Where the bytes live: a kept class, never under `cache/`.**
+- *Today:* the flash tier's scratch is `cache/blocks` (`resources/topology.rs` `flash_dir`), which is in no
+  `TrackedDir` row, and `kv-pages` is `cached`.
+- *The risk:* that repeats the engine-train defect the moment a block becomes durable. A `cached` class is
+  CACHEDIR-tagged and skipped by backups, and the next sweep can take it as derived.
+- *The fix:* her manifested blocks and manifests live in a kept class (`persona-blocks`, already kept), and the flash
+  tier's scratch stays `cached` and is registered.
+- *The guard:* `every_cache_class_has_a_decided_eviction_story` gains one case, that no form a manifest can name sits
+  in a cached class.
+
+**Deletes:** the length check that refuses a whole mind (`kv_home.rs` `handed`) and the `map_err(|_| …)` that drops
+its cause (`unified_tier.rs` `restore`); `.tok` (her blocks' `Tokens` form); the History checkpoint format; the
+learner's three suffix and name-pattern sweeps; `contopt2`'s header and `optimizer.gguf`'s write.
+
+**Validators** (seconds, CPU, the fork's Qwen3.5-0.8B fixture):
+- A mind saved at 8k under layout A and restored with block k corrupted resumes at the snapshot before k, and her next
+  tokens equal the uninterrupted control's. The same holds with the tail block stamped under layout B.
+- A stop killed between the blocks and the manifest leaves the previous manifest whole, and the torn blocks are swept.
+- Two minds sharing a head hold it once. Retiring one mind's manifests leaves the other's blocks.
+- The migration turns a whole-window file into blocks whose bytes equal the file's, range by range.
+- No form a manifest names sits in a cached class.
+
+**Gates.**
+- *M5:* the first boot on blocks resumes all seven minds warm. Every `disk.class.relocated` and migration probe reads
+  Moved, and no mind's first act re-prefills her head.
+- *5090:* the same, for its residents.
+- *Both nodes:* the stop's bytes written per act fall to the tail's.
+
 Order: the first live committed continuous step first (Cormac's continuous seat, card e9bc43cf). Then the lifecycle is
 extracted from `preserve`/`mind_files` into `continuum-blocks`, a mind's stop moves onto it unchanged (its validators
 the gate), and a gene's generation and the gene block move onto it, deleting `contopt2`, `optimizer.gguf`'s orphan
