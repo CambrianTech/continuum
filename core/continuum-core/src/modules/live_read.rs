@@ -26,12 +26,23 @@ pub enum LiveReadDomains {
 }
 
 /// Parse a `--since` value: either a boot timestamp (u64 ms since epoch) or a duration string.
-fn parse_since(raw: &str) -> Result<Option<u64>, String> {
+fn parse_since(raw: &str) -> Result<Option<SinceMode>, String> {
     if let Ok(ts) = raw.parse::<u64>() {
-        return Ok(Some(ts));
+        return Ok(Some(SinceMode::BootTimestamp(ts)));
     }
-    parse_duration(raw)
+    match parse_duration(raw)? {
+        Some(ms) => Ok(Some(SinceMode::DurationMs(ms))),
+        None => Ok(None),
+    }
 }
+
+/// Boot timestamp (absolute ms since epoch) or duration in milliseconds.
+#[derive(Clone, Copy)]
+enum SinceMode {
+    BootTimestamp(u64),
+    DurationMs(u64),
+}
+
 
 /// Parse duration strings like "5m", "1h30m", "2d" into milliseconds.
 fn parse_duration(s: &str) -> Result<Option<u64>, String> {
@@ -135,27 +146,20 @@ pub struct LiveReadCommand {}
 impl LiveReadCommand {
     async fn read(&self, params: &LiveReadParams) -> Result<LiveReadResult, String> {
         let now_ms = continuum_base::time::EpochMs::now().millis();
-        let since_ms = match &params.since {
-            None => 0u64,
-            Some(s) => match parse_since(s) {
-                Ok(Some(val)) => val,
-                _ => 0u64,
-            },
-        };
 
-        let domains = params.domains.unwrap_or_default();
+        let domains: LiveReadDomains = params.domains.clone().unwrap_or_default();
         let mut result = LiveReadResult::default();
 
         // Compute the window start from the since value.
-        // If since is Some(val), show data after (now - val). Otherwise show all time.
-        let window_start_ms: u64 = if let Some(since_val) = &params.since {
-            match parse_since(&format!("{}", since_val)) {
-                Ok(Some(val)) => now_ms.saturating_sub(val),
+        let window_start_ms: u64 = match &params.since {
+            None => 0u64,
+            Some(s) => match parse_since(s) {
+                Ok(Some(SinceMode::BootTimestamp(ts))) => ts,
+                Ok(Some(SinceMode::DurationMs(ms))) => now_ms.saturating_sub(ms),
                 _ => 0u64, // fallback to all time on parse failure
-            }
-        } else {
-            0u64
+            },
         };
+
 
         result.since_ms = window_start_ms;
 
