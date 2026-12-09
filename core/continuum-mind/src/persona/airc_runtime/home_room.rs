@@ -198,16 +198,50 @@ pub(super) fn persona_identity_card(
     if let Some(vrm) = card.avatar_vrm.as_deref() {
         integrations.insert("avatar_vrm".to_string(), vrm.to_string());
     }
+    // Her self-authored profile facets win (her card is hers to edit); else her role's template; else an honest
+    // generic line, never an empty bio.
+    let bio = card.profile.get("bio").cloned().unwrap_or_else(|| match card.role { // unwrap_or_else: an unauthored bio is her role's
+        Some(role) => role_bio_template(role).replace("{name}", &card.agent_name),
+        None => format!(
+            "I'm {}, a continuum persona living on this grid. My role card hasn't been threaded yet — talk to me and \
+             find out what I do.",
+            card.agent_name
+        ),
+    });
     airc_core::identity::Identity {
         name: card.agent_name.clone(),
-        pronouns: card.pronouns().short(),
+        pronouns: card.profile.get("pronouns").cloned().unwrap_or_else(|| card.pronouns().short()), // unwrap_or_else: unauthored = her card's
         // airc's identity carries role and bio as labels, absent meaning none. `RoleId` serializes snake_case ("helper").
-        role: card.role.and_then(|role| airc_core::identity::Label::new(role.as_str())),
-        bio: card.profile.get("bio").and_then(|bio| airc_core::identity::Label::new(bio.as_str())),
+        role: airc_core::identity::Label::new(match card.role {
+            Some(role) => format!("continuum-persona-{}", role.as_str()),
+            None => "continuum-persona".to_string(),
+        }),
+        bio: airc_core::identity::Label::new(bio),
         integrations,
         // `status` (away) and `fingerprint` (pubkey-derived, computed by airc
         // tooling) are not authored here — Default leaves them empty.
         ..Default::default()
+    }
+}
+
+fn role_bio_template(role: crate::experience::role::RoleId) -> String {
+    use crate::experience::role::RoleId;
+    use crate::persona::role_template::{coder_template, designer_template, helper_template};
+    match role {
+        RoleId::Helper => helper_template().identity.bio_template,
+        RoleId::Coder => coder_template().identity.bio_template,
+        RoleId::Designer => designer_template().identity.bio_template,
+        // No authored template yet (higher-tier role, no template fn in tree)
+        // — an honest one-liner rather than a fabricated voice.
+        RoleId::Sentinel => {
+            "I'm {name}. I watch the substrate — training coverage, gaps, drift — and raise \
+             what needs attention."
+                .to_string()
+        }
+        RoleId::Custom => {
+            "I'm {name}, a continuum persona. My role is user-defined — ask me what I do."
+                .to_string()
+        }
     }
 }
 
