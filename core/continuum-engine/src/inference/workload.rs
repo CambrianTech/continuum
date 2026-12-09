@@ -24,12 +24,25 @@ pub struct SequenceId(pub u64);
 #[derive(Debug, Clone, PartialEq)]
 pub enum WorkloadEvent {
     /// Something happened to one mind's sequence.
-    Sequence { engine: EngineIncarnation, sequence: SequenceId, mind: OwnerId, change: SequenceChange },
+    Sequence {
+        engine: EngineIncarnation,
+        sequence: SequenceId,
+        mind: OwnerId,
+        change: SequenceChange,
+    },
     /// The engine began one step on the sequences it chose, recorded when the step began, so the
     /// ready set it chose from is the one at that moment.
-    StepBegan { engine: EngineIncarnation, step: StepId, chosen: Vec<SequenceId> },
+    StepBegan {
+        engine: EngineIncarnation,
+        step: StepId,
+        chosen: Vec<SequenceId>,
+    },
     /// That step ended: what each chosen sequence did.
-    StepEnded { engine: EngineIncarnation, step: StepId, work: Vec<StepWork> },
+    StepEnded {
+        engine: EngineIncarnation,
+        step: StepId,
+        work: Vec<StepWork>,
+    },
 }
 
 /// One engine step, by the engine's own count: meaningful only with its incarnation.

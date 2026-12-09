@@ -102,7 +102,11 @@ fn with_persona_labels_the_breaker_probes() {
     let transport =
         StubInferenceTransport::always_failing(RemoteInferenceError::Timeout { elapsed_ms: 1 });
     let unlabeled = AircRemoteInferenceAdapter::new(transport.clone());
-    assert_eq!(unlabeled.persona_label(), "-", "no persona bound = '-', never a citizen's name");
+    assert_eq!(
+        unlabeled.persona_label(),
+        "-",
+        "no persona bound = '-', never a citizen's name"
+    );
     let labeled = AircRemoteInferenceAdapter::new(transport).with_persona("mathis");
     assert_eq!(labeled.persona_label(), "mathis");
 }
@@ -133,7 +137,10 @@ async fn remote_adapter_over_local_heuristic_transport_round_trips() {
     let transport = LocalAdapterTransport::new(heuristic);
     let adapter = AircRemoteInferenceAdapter::new(transport);
 
-    let response = adapter.generate_text(req("hello grid"), crate::ai::adapter::Dispatched::fixture()).await.unwrap();
+    let response = adapter
+        .generate_text(req("hello grid"), crate::ai::adapter::Dispatched::fixture())
+        .await
+        .unwrap();
     assert!(response.text.starts_with("[heuristic:"));
     assert!(response.text.contains("hello grid"));
     // The adapter rewrites `provider` to "airc-remote" so
@@ -157,11 +164,17 @@ async fn remote_adapter_deterministic_when_peer_is_deterministic() {
     let adapter2 = AircRemoteInferenceAdapter::new(LocalAdapterTransport::new(heuristic2));
 
     let r1 = adapter1
-        .generate_text(req("identical prompt"), crate::ai::adapter::Dispatched::fixture())
+        .generate_text(
+            req("identical prompt"),
+            crate::ai::adapter::Dispatched::fixture(),
+        )
         .await
         .unwrap();
     let r2 = adapter2
-        .generate_text(req("identical prompt"), crate::ai::adapter::Dispatched::fixture())
+        .generate_text(
+            req("identical prompt"),
+            crate::ai::adapter::Dispatched::fixture(),
+        )
         .await
         .unwrap();
     assert_eq!(r1.text, r2.text);
@@ -171,12 +184,14 @@ async fn remote_adapter_deterministic_when_peer_is_deterministic() {
 
 #[tokio::test]
 async fn transport_error_surfaces_as_adapter_error_string() {
-    let transport =
-        StubInferenceTransport::always_failing(RemoteInferenceError::NoPeerReachable {
-            message: "all peers down".to_string(),
-        });
+    let transport = StubInferenceTransport::always_failing(RemoteInferenceError::NoPeerReachable {
+        message: "all peers down".to_string(),
+    });
     let adapter = AircRemoteInferenceAdapter::new(transport);
-    let err = adapter.generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture()).await.unwrap_err();
+    let err = adapter
+        .generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture())
+        .await
+        .unwrap_err();
     assert!(err.contains("no remote peer reachable"));
     assert!(err.contains("all peers down"));
 }
@@ -194,11 +209,17 @@ async fn three_deadline_misses_make_the_lane_cold_and_the_next_request_fails_fas
     let adapter = AircRemoteInferenceAdapter::new(transport).with_target_peer("df72dbf2");
     for _ in 0..COLD_AFTER_DEADLINES {
         assert!(!adapter.is_cold(), "warm until the third miss");
-        let err = adapter.generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture()).await.unwrap_err();
+        let err = adapter
+            .generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture())
+            .await
+            .unwrap_err();
         assert!(err.contains("timed out"), "a real round trip: {err}");
     }
     assert!(adapter.is_cold());
-    let err = adapter.generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture()).await.unwrap_err();
+    let err = adapter
+        .generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture())
+        .await
+        .unwrap_err();
     assert!(err.contains("cold"), "refused here, not on the wire: {err}");
     assert!(err.contains("df72dbf2"));
 }
@@ -213,22 +234,39 @@ async fn no_session_and_no_route_count_as_misses_and_make_the_lane_cold() {
         RemoteInferenceError::Transport {
             message: "transport: addressed: no session with the peer before the deadline".into(),
         },
-        RemoteInferenceError::NoPeerReachable { message: "route: no route".into() },
-        RemoteInferenceError::Transport { message: "addressed transport: write failed".into() },
+        RemoteInferenceError::NoPeerReachable {
+            message: "route: no route".into(),
+        },
+        RemoteInferenceError::Transport {
+            message: "addressed transport: write failed".into(),
+        },
     ];
     let next = std::sync::atomic::AtomicUsize::new(0);
     let transport = StubInferenceTransport::new(move |_| {
         let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Err(misses[i % misses.len()].clone())
     });
-    let adapter = AircRemoteInferenceAdapter::new(transport).with_target_peer("ce043fcc-no-session");
+    let adapter =
+        AircRemoteInferenceAdapter::new(transport).with_target_peer("ce043fcc-no-session");
     for _ in 0..COLD_AFTER_DEADLINES {
         assert!(!adapter.is_cold(), "warm until the misses add up");
-        adapter.generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture()).await.unwrap_err();
+        adapter
+            .generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture())
+            .await
+            .unwrap_err();
     }
-    assert!(adapter.is_cold(), "no session and no route are misses, not answers");
-    let err = adapter.generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture()).await.unwrap_err();
-    assert!(err.contains("cold"), "refused here, not after another full deadline: {err}");
+    assert!(
+        adapter.is_cold(),
+        "no session and no route are misses, not answers"
+    );
+    let err = adapter
+        .generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture())
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("cold"),
+        "refused here, not after another full deadline: {err}"
+    );
 }
 
 // what this catches: the mirror. A peer that ANSWERS, even with a refusal, is alive: the misses
@@ -236,10 +274,16 @@ async fn no_session_and_no_route_count_as_misses_and_make_the_lane_cold() {
 #[tokio::test]
 async fn an_answering_refusal_resets_the_misses() {
     let script: [Result<RemoteInferenceResponse, RemoteInferenceError>; 5] = [
-        Err(RemoteInferenceError::Transport { message: "no session".into() }),
+        Err(RemoteInferenceError::Transport {
+            message: "no session".into(),
+        }),
         Err(RemoteInferenceError::Timeout { elapsed_ms: 1 }),
-        Err(RemoteInferenceError::PeerAdapterFailed { message: "the peer's adapter refused".into() }),
-        Err(RemoteInferenceError::Transport { message: "no session".into() }),
+        Err(RemoteInferenceError::PeerAdapterFailed {
+            message: "the peer's adapter refused".into(),
+        }),
+        Err(RemoteInferenceError::Transport {
+            message: "no session".into(),
+        }),
         Err(RemoteInferenceError::Timeout { elapsed_ms: 1 }),
     ];
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -248,30 +292,40 @@ async fn an_answering_refusal_resets_the_misses() {
     });
     let adapter = AircRemoteInferenceAdapter::new(transport).with_target_peer("ce043fcc-answers");
     for _ in 0..5 {
-        adapter.generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture()).await.unwrap_err();
+        adapter
+            .generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture())
+            .await
+            .unwrap_err();
     }
-    assert!(!adapter.is_cold(), "two misses, an answer, two misses: never three in a row");
+    assert!(
+        !adapter.is_cold(),
+        "two misses, an answer, two misses: never three in a row"
+    );
 }
 
 #[tokio::test]
 async fn timeout_error_surfaces_with_elapsed_ms() {
-    let transport = StubInferenceTransport::always_failing(RemoteInferenceError::Timeout {
-        elapsed_ms: 5_000,
-    });
+    let transport =
+        StubInferenceTransport::always_failing(RemoteInferenceError::Timeout { elapsed_ms: 5_000 });
     let adapter = AircRemoteInferenceAdapter::new(transport);
-    let err = adapter.generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture()).await.unwrap_err();
+    let err = adapter
+        .generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture())
+        .await
+        .unwrap_err();
     assert!(err.contains("timed out"));
     assert!(err.contains("5000"));
 }
 
 #[tokio::test]
 async fn policy_denied_surfaces_through_adapter() {
-    let transport =
-        StubInferenceTransport::always_failing(RemoteInferenceError::PolicyDenied {
-            reason: "persona scope mismatch".to_string(),
-        });
+    let transport = StubInferenceTransport::always_failing(RemoteInferenceError::PolicyDenied {
+        reason: "persona scope mismatch".to_string(),
+    });
     let adapter = AircRemoteInferenceAdapter::new(transport);
-    let err = adapter.generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture()).await.unwrap_err();
+    let err = adapter
+        .generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture())
+        .await
+        .unwrap_err();
     assert!(err.contains("policy denied"));
     assert!(err.contains("persona scope mismatch"));
 }
@@ -312,7 +366,10 @@ async fn the_adapter_stamps_its_model_on_a_request_that_names_none() {
         })
     });
     let adapter = AircRemoteInferenceAdapter::new(transport).with_model("qwen3.8-27b");
-    let out = adapter.generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture()).await.unwrap();
+    let out = adapter
+        .generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture())
+        .await
+        .unwrap();
     assert_eq!(
         out.model, "qwen3.8-27b",
         "the override's model must ride the wire"
@@ -322,7 +379,10 @@ async fn the_adapter_stamps_its_model_on_a_request_that_names_none() {
     // wait; the lane's model wins and the difference is a probe row.
     let mut named = req("hi");
     named.model = Some("ornith-ai/Ornith-1.5-35B-A3B-GGUF".to_string());
-    let out = adapter.generate_text(named, crate::ai::adapter::Dispatched::fixture()).await.unwrap();
+    let out = adapter
+        .generate_text(named, crate::ai::adapter::Dispatched::fixture())
+        .await
+        .unwrap();
     assert_eq!(
         out.model, "qwen3.8-27b",
         "the lane's model is the truth for every request on it"
@@ -359,9 +419,11 @@ async fn with_target_peer_threads_through_to_transport_envelope() {
             },
         })
     });
-    let adapter =
-        AircRemoteInferenceAdapter::new(transport).with_target_peer("test-remote-peer");
-    let _ = adapter.generate_text(req("anything"), crate::ai::adapter::Dispatched::fixture()).await.unwrap();
+    let adapter = AircRemoteInferenceAdapter::new(transport).with_target_peer("test-remote-peer");
+    let _ = adapter
+        .generate_text(req("anything"), crate::ai::adapter::Dispatched::fixture())
+        .await
+        .unwrap();
     // The test verifies via the stub's served_by echo; the
     // adapter overwrites response.provider to airc-remote, so
     // we can't read served_by directly off the response. The
@@ -399,7 +461,10 @@ async fn without_target_peer_sends_envelope_with_none() {
         })
     });
     let adapter = AircRemoteInferenceAdapter::new(transport);
-    let _ = adapter.generate_text(req("any"), crate::ai::adapter::Dispatched::fixture()).await.unwrap();
+    let _ = adapter
+        .generate_text(req("any"), crate::ai::adapter::Dispatched::fixture())
+        .await
+        .unwrap();
 }
 
 // ── health ────────────────────────────────────────────────
@@ -436,7 +501,10 @@ async fn health_check_flips_to_healthy_after_first_successful_round_trip() {
     assert!(matches!(h_before.status, HealthState::Unhealthy));
 
     // One real round-trip.
-    let _ = adapter.generate_text(req("anything"), crate::ai::adapter::Dispatched::fixture()).await.unwrap();
+    let _ = adapter
+        .generate_text(req("anything"), crate::ai::adapter::Dispatched::fixture())
+        .await
+        .unwrap();
 
     // Post-roundtrip: Healthy.
     let h_after = adapter.health_check().await;
@@ -504,8 +572,15 @@ async fn the_served_window_on_an_answer_reaches_the_sink() {
         }));
     // Arm 1 (2026-09-18): UNHEARD is None — the binding window stands until the seat
     // has spoken for itself; never a stand-in number.
-    assert_eq!(adapter.live_served_window(), None, "unheard seat is unmeasured, not 0");
-    let response = adapter.generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture()).await.unwrap();
+    assert_eq!(
+        adapter.live_served_window(),
+        None,
+        "unheard seat is unmeasured, not 0"
+    );
+    let response = adapter
+        .generate_text(req("hi"), crate::ai::adapter::Dispatched::fixture())
+        .await
+        .unwrap();
     assert_eq!(*seen.lock().unwrap(), Some(26_112));
     let route = response.routing.unwrap();
     assert!(!route.is_local);
@@ -513,12 +588,19 @@ async fn the_served_window_on_an_answer_reaches_the_sink() {
     assert_eq!(route.served_context_window, Some(26_112));
     // what this catches (2026-09-18): the window is LIVE on the adapter the moment it
     // is heard — a bound mind's next prompt budgets to the seat, not to her re-host.
-    assert_eq!(adapter.live_served_window(), Some(26_112), "arm 2: the seat's window is reported live once heard");
+    assert_eq!(
+        adapter.live_served_window(),
+        Some(26_112),
+        "arm 2: the seat's window is reported live once heard"
+    );
     // Arm 3: the seat re-plans — the second answer's window replaces the first (never
     // the first only), and the sink hears it too, so the durable override follows.
     let changed = adapter.capacity_changed(Some(26_112));
     let another = adapter.capacity_changed(Some(26_112));
-    let again = adapter.generate_text(req("hi again"), crate::ai::adapter::Dispatched::fixture()).await.unwrap();
+    let again = adapter
+        .generate_text(req("hi again"), crate::ai::adapter::Dispatched::fixture())
+        .await
+        .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
         tokio::join!(changed, another);
     })
@@ -562,26 +644,51 @@ async fn the_grid_lane_carries_a_think_budget_only_to_a_seat_that_advertises_it(
     let counted = sent.clone();
     let transport = StubInferenceTransport::new(move |_| {
         counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Err(RemoteInferenceError::Transport { message: "not reached".to_string() })
+        Err(RemoteInferenceError::Transport {
+            message: "not reached".to_string(),
+        })
     });
-    let adapter = AircRemoteInferenceAdapter::new(transport).with_target_peer(uuid::Uuid::new_v4().to_string());
+    let adapter = AircRemoteInferenceAdapter::new(transport)
+        .with_target_peer(uuid::Uuid::new_v4().to_string());
     let (sink, _rx) = tokio::sync::mpsc::unbounded_channel();
     let terms = DispatchTerms::thinking(crate::ai::types::Think::Budget(ThinkBudget(338)));
     let refused = adapter.generate_admitted(req("act"), terms, sink).await;
-    assert!(matches!(refused, Err(crate::ai::inference_error::InferenceError::ThinkUnenforceable { .. })), "{refused:?}");
-    assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0, "never sent unbounded");
+    assert!(
+        matches!(
+            refused,
+            Err(crate::ai::inference_error::InferenceError::ThinkUnenforceable { .. })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        sent.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "never sent unbounded"
+    );
 
     let mut offer: crate::capacity::gossip::CapacityOffer = serde_json::from_value(serde_json::json!({
         "gpuTotalBytes": 1u64, "gpuFreeBytesLive": 0u64, "systemRamFreeBytes": 0u64, "atMs": 0u64,
     }))
     .expect("the wire shape of a seat's beacon");
-    assert!(!takes_think(Some(&offer)), "an older seat advertises nothing: refused");
+    assert!(
+        !takes_think(Some(&offer)),
+        "an older seat advertises nothing: refused"
+    );
     assert!(!takes_think(None), "no beacon heard: refused");
     offer.capabilities = crate::capacity::gossip::this_build_capabilities();
     assert!(takes_think(Some(&offer)), "this build's seat advertises it");
 
-    let wire = RemoteInferenceRequest::new(req("act")).with_think(Some(ThinkBudget(0))).wire_params().expect("serializable");
-    assert_eq!(wire["think"], serde_json::json!(0), "zero is a budget on the wire too");
-    let plain = RemoteInferenceRequest::new(req("act")).wire_params().expect("serializable");
+    let wire = RemoteInferenceRequest::new(req("act"))
+        .with_think(Some(ThinkBudget(0)))
+        .wire_params()
+        .expect("serializable");
+    assert_eq!(
+        wire["think"],
+        serde_json::json!(0),
+        "zero is a budget on the wire too"
+    );
+    let plain = RemoteInferenceRequest::new(req("act"))
+        .wire_params()
+        .expect("serializable");
     assert!(plain.get("think").is_none(), "no budget, no field");
 }

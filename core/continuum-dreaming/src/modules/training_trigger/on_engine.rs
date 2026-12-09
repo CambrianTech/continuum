@@ -23,10 +23,13 @@ use super::seat_run::{Heard, NotTold, SeatRun};
 use super::{BucketKey, TrainingTriggerState};
 use crate::genome::learner::example::learn_messages;
 use crate::genome::learner::seat::{lease_memory_within, Authority, LeasedMemory, SeatRefusal};
-use crate::inference::learning::{leased, Fit, LearnPort, Lesson, Measure, MemoryRow, Optimizer, PersonaId, Said, SeatId, ShadowSource};
+use crate::inference::learning::FreshShadow;
+use crate::inference::learning::{
+    leased, Fit, LearnPort, Lesson, Measure, MemoryRow, Optimizer, PersonaId, Said, SeatId,
+    ShadowSource,
+};
 use crate::inference::training_admission::TrainingWait;
 use crate::resources::{Ask, AskTicket, Free, LeaseGuard, ResourceKind};
-use crate::inference::learning::FreshShadow;
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 
 /// The disk class the engine writes generations into and the trainer writes their manifests into.
@@ -112,7 +115,8 @@ pub(crate) struct OnEngine {
     /// Each bucket's minted competence signature, with the rows it was minted from: minting embeds
     /// every example, so it is minted again only when the bucket's rows change (Codex on the 5090
     /// replay, 2026-11-25: a bucket decide() answered NotNow was re-embedded on every wake).
-    signatures: parking_lot::Mutex<HashMap<BucketKey, (RowsSeen, crate::genome::signature::GeneSignature)>>,
+    signatures:
+        parking_lot::Mutex<HashMap<BucketKey, (RowsSeen, crate::genome::signature::GeneSignature)>>,
     /// The pending buckets on a base this engine does not serve, as last said, with the base it
     /// served: said again only when either changes, so a node whose lessons were taken on another
     /// base says so once instead of seating nothing in silence (the M5, 2026-11-26: 1,454 examples
@@ -135,7 +139,9 @@ impl OnEngine {
         let mut held = self.held_off.lock();
         let still = match held.get_mut(key) {
             None => return false,
-            Some(HeldOff::Defect { engine }) => std::ptr::addr_eq(engine.as_ptr(), Arc::as_ptr(port)),
+            Some(HeldOff::Defect { engine }) => {
+                std::ptr::addr_eq(engine.as_ptr(), Arc::as_ptr(port))
+            }
             Some(HeldOff::Asked { ticket }) => !self.reserve_granted(key, ticket),
         };
         if !still {
@@ -146,7 +152,9 @@ impl OnEngine {
 
     /// Take `ticket`'s grant into `key`'s reserve, if it was granted.
     fn reserve_granted(&self, key: &BucketKey, ticket: &mut AskTicket) -> bool {
-        let Some(granted) = ticket.granted() else { return false };
+        let Some(granted) = ticket.granted() else {
+            return false;
+        };
         let key = key.clone();
         self.reserves.lock().entry(key).or_default().push(granted);
         true
@@ -156,11 +164,17 @@ impl OnEngine {
     /// changed since last said.
     fn say_unserved(&self, served: &str, elsewhere: Vec<BucketKey>) {
         let mut said = self.unserved.lock();
-        if said.as_ref().is_some_and(|(base, keys)| base == served && *keys == elsewhere) {
+        if said
+            .as_ref()
+            .is_some_and(|(base, keys)| base == served && *keys == elsewhere)
+        {
             return;
         }
         if !elsewhere.is_empty() {
-            let mut bases: Vec<&str> = elsewhere.iter().map(|key| key.base_model.as_str()).collect();
+            let mut bases: Vec<&str> = elsewhere
+                .iter()
+                .map(|key| key.base_model.as_str())
+                .collect();
             bases.sort_unstable();
             bases.dedup();
             continuum_base::probe!(class = "training.on_engine.unserved_base", served = %served, buckets = elsewhere.len(), bases = ?bases,
@@ -171,7 +185,10 @@ impl OnEngine {
 
     /// Whether any bucket waits for memory.
     fn waits_for_memory(&self) -> bool {
-        self.held_off.lock().values().any(|hold| matches!(hold, HeldOff::Asked { .. }))
+        self.held_off
+            .lock()
+            .values()
+            .any(|hold| matches!(hold, HeldOff::Asked { .. }))
     }
 
     /// The buckets whose asks were granted and that hold no seat, their grants taken into their reserves
@@ -221,12 +238,24 @@ impl OnEngine {
     /// Hold `key` off after the authority refused `needed` bytes of `kind` for `rows`: a defect past the
     /// whole governed device, otherwise an ask for that much, which waits until it is granted (granted at
     /// once, it is the bucket's reserve and nothing is held).
-    fn hold_off(&self, key: &BucketKey, port: &Arc<dyn LearnPort>, wait: Short, ask: impl FnOnce(ResourceKind, u64) -> Result<Ask, crate::resources::LeaseError>) {
-        let Short { kind, needed, capacity } = wait;
+    fn hold_off(
+        &self,
+        key: &BucketKey,
+        port: &Arc<dyn LearnPort>,
+        wait: Short,
+        ask: impl FnOnce(ResourceKind, u64) -> Result<Ask, crate::resources::LeaseError>,
+    ) {
+        let Short {
+            kind,
+            needed,
+            capacity,
+        } = wait;
         let defect = |why: &str| {
             continuum_base::probe!(class = "training.on_engine.measure_defect", persona = %key.persona_id, kind = ?kind, needed, capacity = ?capacity, why = why,
                 "the engine measured more than the whole governed device holds: a measurement defect, not a wait; this bucket is not seated again on this engine");
-            HeldOff::Defect { engine: Arc::downgrade(port) }
+            HeldOff::Defect {
+                engine: Arc::downgrade(port),
+            }
         };
         let held = match capacity {
             Some(capacity) if needed > capacity => defect("past the governed capacity"),
@@ -255,7 +284,11 @@ struct RowsSeen(Vec<(Uuid, usize)>);
 
 impl RowsSeen {
     fn of(rows: &[Arrival]) -> Self {
-        Self(rows.iter().map(|row| (row.id, row.examples.len())).collect())
+        Self(
+            rows.iter()
+                .map(|row| (row.id, row.examples.len()))
+                .collect(),
+        )
     }
 }
 
@@ -284,7 +317,10 @@ fn fit_beside(free: &Free, weights: &[MemoryRow]) -> Fit {
         (Some(governed), Some(held)) => governed.ceiling.saturating_sub(held),
         (None, _) | (_, None) => 0,
     };
-    Fit { vram: room(ResourceKind::Vram), ram: room(ResourceKind::Ram) }
+    Fit {
+        vram: room(ResourceKind::Vram),
+        ram: room(ResourceKind::Ram),
+    }
 }
 
 /// What `authority` shows free now.
@@ -325,9 +361,19 @@ fn said_kind(said: &Said) -> &'static str {
 fn why_of(said: &Said) -> &str {
     use crate::inference::learning::{GenerationOutcome, SeatState, StepOutcome};
     match said {
-        Said::Seat { state: SeatState::Refused { why } | SeatState::Kept { why } | SeatState::Quarantined { why }, .. }
-        | Said::Step { outcome: StepOutcome::Refused { why }, .. }
-        | Said::Generation { outcome: GenerationOutcome::Refused { why }, .. } => why,
+        Said::Seat {
+            state:
+                SeatState::Refused { why } | SeatState::Kept { why } | SeatState::Quarantined { why },
+            ..
+        }
+        | Said::Step {
+            outcome: StepOutcome::Refused { why },
+            ..
+        }
+        | Said::Generation {
+            outcome: GenerationOutcome::Refused { why },
+            ..
+        } => why,
         _ => "",
     }
 }
@@ -337,8 +383,14 @@ fn why_of(said: &Said) -> &str {
 fn progress_of(said: &Said) -> (Option<u64>, Option<f64>) {
     use crate::inference::learning::{GenerationOutcome, StepOutcome};
     match said {
-        Said::Step { outcome: StepOutcome::Learned { steps, loss }, .. } => (Some(steps.get()), *loss),
-        Said::Generation { outcome: GenerationOutcome::Saved { steps, .. }, .. } => (Some(*steps), None),
+        Said::Step {
+            outcome: StepOutcome::Learned { steps, loss },
+            ..
+        } => (Some(steps.get()), *loss),
+        Said::Generation {
+            outcome: GenerationOutcome::Saved { steps, .. },
+            ..
+        } => (Some(*steps), None),
         _ => (None, None),
     }
 }
@@ -352,18 +404,36 @@ fn seat_of(said: &Said) -> SeatId {
 
 /// PURE: the next lesson of `rows`, past what the journal, the newest generation (`checkpointed`)
 /// and the seat's volatile `progress` hold.
-fn next_lesson(rows: &[Arrival], checkpointed: &HashMap<Uuid, u32>, progress: &HashMap<Uuid, u32>) -> Option<(Position, Lesson)> {
+fn next_lesson(
+    rows: &[Arrival],
+    checkpointed: &HashMap<Uuid, u32>,
+    progress: &HashMap<Uuid, u32>,
+) -> Option<(Position, Lesson)> {
     rows.iter().find_map(|row| {
-        let learned = start(row.learned, checkpointed.get(&row.id).copied(), progress.get(&row.id).copied());
+        let learned = start(
+            row.learned,
+            checkpointed.get(&row.id).copied(),
+            progress.get(&row.id).copied(),
+        );
         let example = row.examples.get(usize::try_from(learned).ok()?)?;
-        Some((Position { submission: row.id, learned }, learn_messages(example)))
+        Some((
+            Position {
+                submission: row.id,
+                learned,
+            },
+            learn_messages(example),
+        ))
     })
 }
 
 /// Tell `held` to save what it learned as a new generation in the engine train dir.
 fn checkpoint(port: &dyn LearnPort, held: &mut EngineSeat) -> Result<(), OnEngineError> {
     let train = ClassWriter::of(ENGINE_TRAIN).map_err(OnEngineError::TrainDir)?;
-    let name = format!("{}-{}.gguf", bucket_stem(&held.key), Uuid::new_v4().simple());
+    let name = format!(
+        "{}-{}.gguf",
+        bucket_stem(&held.key),
+        Uuid::new_v4().simple()
+    );
     let into = train.dir().join(format!("{name}.checkpoint"));
     held.run.checkpoint(port, into, Arc::clone(&held.binding))?;
     held.names.push_back(name);
@@ -395,7 +465,9 @@ impl TrainingTriggerState {
     pub(crate) async fn heard_from_engine(self: &Arc<Self>, said: Said) {
         match port() {
             Some(port) => self.on_said(&port, said).await,
-            None => continuum_base::probe!(class = "training.on_engine.no_port", said = ?said, "a Said arrived with no node engine installed: nothing is told for it"),
+            None => {
+                continuum_base::probe!(class = "training.on_engine.no_port", said = ?said, "a Said arrived with no node engine installed: nothing is told for it")
+            }
         }
     }
 
@@ -405,15 +477,23 @@ impl TrainingTriggerState {
         if !self.on_engine.waits_for_memory() {
             return; // nothing held: the engine is not asked what it serves
         }
-        let (Some(port), Some(served)) = (port(), served_model().await) else { return };
+        let (Some(port), Some(served)) = (port(), served_model().await) else {
+            return;
+        };
         self.on_free(&port, &served).await;
     }
 
     /// Seat every bucket whose base `served_model` serves and that has a lesson waiting, through
     /// `port`. A bucket already seated learns on from what the engine says.
-    pub(crate) async fn learn_on_engine(self: &Arc<Self>, port: &Arc<dyn LearnPort>, served_model: &str) -> Result<(), OnEngineError> {
+    pub(crate) async fn learn_on_engine(
+        self: &Arc<Self>,
+        port: &Arc<dyn LearnPort>,
+        served_model: &str,
+    ) -> Result<(), OnEngineError> {
         let store = self.durable.require().map_err(OnEngineError::Journal)?;
-        let waiting = super::in_place::waiting_by_base(&store, served_model).await.map_err(OnEngineError::Journal)?;
+        let waiting = super::in_place::waiting_by_base(&store, served_model)
+            .await
+            .map_err(OnEngineError::Journal)?;
         self.on_engine.say_unserved(served_model, waiting.elsewhere);
         for key in waiting.here {
             if let Err(why) = self.seat_bucket(port, &key).await {
@@ -422,13 +502,19 @@ impl TrainingTriggerState {
             }
         }
         // every bucket's newest generation is candidate work of its own, retried until taken
-        self.sweep_all(served_model).await.map_err(OnEngineError::Journal)
+        self.sweep_all(served_model)
+            .await
+            .map_err(OnEngineError::Journal)
     }
 
     /// Seat bucket `key` if it is not seated and has a lesson waiting, under its gate. Its rows are
     /// read again under the gate: a re-key that moved them after the pass listed the bucket leaves
     /// nothing here to seat (Codex on #6226), and the moved rows learn under their new key.
-    pub(crate) async fn seat_bucket(self: &Arc<Self>, port: &Arc<dyn LearnPort>, key: &BucketKey) -> Result<(), OnEngineError> {
+    pub(crate) async fn seat_bucket(
+        self: &Arc<Self>,
+        port: &Arc<dyn LearnPort>,
+        key: &BucketKey,
+    ) -> Result<(), OnEngineError> {
         let _gate = self.submit_gates.acquire(key).await;
         if self.on_engine.seated(key) || self.on_engine.holds(key, port) {
             return Ok(());
@@ -449,18 +535,45 @@ impl TrainingTriggerState {
     }
 
     /// Decide and measure `key`'s seat, sized for her next lesson.
-    async fn seat_on_engine(self: &Arc<Self>, port: &Arc<dyn LearnPort>, key: &BucketKey, rows: &[Arrival]) -> Result<(), OnEngineError> {
-        let Some(first) = rows.first() else { return Ok(()) };
+    async fn seat_on_engine(
+        self: &Arc<Self>,
+        port: &Arc<dyn LearnPort>,
+        key: &BucketKey,
+        rows: &[Arrival],
+    ) -> Result<(), OnEngineError> {
+        let Some(first) = rows.first() else {
+            return Ok(());
+        };
         let signature = self.signature_of(key, rows).await;
         let in_flight: Vec<(Uuid, crate::genome::signature::GeneSignature)> = {
             let seats = self.on_engine.seats.lock();
-            super::in_place::in_flight(key, seats.iter().map(|(id, held)| (&held.key, id.0, held.signature.as_ref())))
+            super::in_place::in_flight(
+                key,
+                seats
+                    .iter()
+                    .map(|(id, held)| (&held.key, id.0, held.signature.as_ref())),
+            )
         };
-        let pending = Pending { row: first, examples: rows.iter().map(|row| row.examples.len()).sum(), signature };
-        let Decision::Learn(Decided { policy, signature, generation }) = decide(self, key, pending, &in_flight).await.map_err(OnEngineError::Journal)? else {
+        let pending = Pending {
+            row: first,
+            examples: rows.iter().map(|row| row.examples.len()).sum(),
+            signature,
+        };
+        let Decision::Learn(Decided {
+            policy,
+            signature,
+            generation,
+        }) = decide(self, key, pending, &in_flight)
+            .await
+            .map_err(OnEngineError::Journal)?
+        else {
             return Ok(());
         };
-        let checkpointed: HashMap<Uuid, u32> = generation.iter().flat_map(|g| g.positions.iter()).map(|p| (p.submission, p.learned)).collect();
+        let checkpointed: HashMap<Uuid, u32> = generation
+            .iter()
+            .flat_map(|g| g.positions.iter())
+            .map(|p| (p.submission, p.learned))
+            .collect();
         let Some((_, sized_for)) = next_lesson(rows, &checkpointed, &HashMap::new()) else {
             return Ok(()); // everything pending is already in her newest generation
         };
@@ -478,7 +591,13 @@ impl TrainingTriggerState {
         };
         let from_generation = matches!(shadow, ShadowSource::Generation(_));
         let lesson_messages = sized_for.messages.len();
-        let measure = Measure { seat: SeatId(id), mind: PersonaId(key.persona_id), shadow, optimizer: Optimizer::adamw(policy.learning_rate), sized_for };
+        let measure = Measure {
+            seat: SeatId(id),
+            mind: PersonaId(key.persona_id),
+            shadow,
+            optimizer: Optimizer::adamw(policy.learning_rate),
+            sized_for,
+        };
         let run = SeatRun::measure(port.as_ref(), measure)?;
         continuum_base::probe!(class = "training.on_engine.measure_told", persona = %key.persona_id, trait_kind = %key.trait_kind, seat = %id, from_generation, lesson_messages,
             "a seat was measured on the node engine; its Measured (or Refused) is what follows");
@@ -487,7 +606,10 @@ impl TrainingTriggerState {
             run,
             signature,
             persona_name: first.persona_name.clone(),
-            binding: Arc::from(format!("{}:{}:{}", key.persona_id, key.trait_kind, key.base_model)),
+            binding: Arc::from(format!(
+                "{}:{}:{}",
+                key.persona_id, key.trait_kind, key.base_model
+            )),
             checkpointed,
             names: VecDeque::new(),
             finishing: false,
@@ -506,7 +628,9 @@ impl TrainingTriggerState {
         let gate = self.submit_gates.acquire(&key).await;
         let heard = {
             let mut seats = self.on_engine.seats.lock();
-            let Some(held) = seats.get_mut(&seat) else { return };
+            let Some(held) = seats.get_mut(&seat) else {
+                return;
+            };
             held.run.hear(port.as_ref(), &said)
         };
         let (steps, loss) = progress_of(&said);
@@ -555,11 +679,25 @@ impl TrainingTriggerState {
         }
     }
 
-    async fn act(self: &Arc<Self>, port: &Arc<dyn LearnPort>, seat: SeatId, key: &BucketKey, heard: Heard) -> Result<(), OnEngineError> {
+    async fn act(
+        self: &Arc<Self>,
+        port: &Arc<dyn LearnPort>,
+        seat: SeatId,
+        key: &BucketKey,
+        heard: Heard,
+    ) -> Result<(), OnEngineError> {
         let consumer = format!("learning:{}:{}", key.persona_id, key.trait_kind);
         match heard {
             Heard::LeaseWeights(rows) => {
-                let weights = self.lease(port, key, Lease { consumer: &consumer, rows: &rows, whole: &rows })?;
+                let weights = self.lease(
+                    port,
+                    key,
+                    Lease {
+                        consumer: &consumer,
+                        rows: &rows,
+                        whole: &rows,
+                    },
+                )?;
                 // the engine sizes the lesson a seat learns within what the device governs beside them
                 let fit = fit_beside(&free_now(&self.authority), &rows);
                 self.with_seat(seat, |held| {
@@ -568,17 +706,42 @@ impl TrainingTriggerState {
                 });
                 Ok(())
             }
-            Heard::LeaseSeat { optimizer, workspace, .. } => {
+            Heard::LeaseSeat {
+                optimizer,
+                workspace,
+                ..
+            } => {
                 // The whole seat: what seating it again takes, its weights included.
                 let whole = self.whole_seat(seat, &optimizer, &workspace);
-                let optimizer = self.lease(port, key, Lease { consumer: &consumer, rows: &optimizer, whole: &whole })?;
-                let workspace = self.lease(port, key, Lease { consumer: &format!("{consumer}:workspace"), rows: &workspace, whole: &whole })?;
+                let optimizer = self.lease(
+                    port,
+                    key,
+                    Lease {
+                        consumer: &consumer,
+                        rows: &optimizer,
+                        whole: &whole,
+                    },
+                )?;
+                let workspace = self.lease(
+                    port,
+                    key,
+                    Lease {
+                        consumer: &format!("{consumer}:workspace"),
+                        rows: &workspace,
+                        whole: &whole,
+                    },
+                )?;
                 let view = optimizer.view().map_err(OnEngineError::Coverage)?;
-                self.with_seat(seat, |held| held.run.seat(port.as_ref(), Box::new(view), optimizer, workspace));
+                self.with_seat(seat, |held| {
+                    held.run
+                        .seat(port.as_ref(), Box::new(view), optimizer, workspace)
+                });
                 self.on_engine.release_reserve(key); // every stage is leased: what is left of the reserve goes back
                 Ok(())
             }
-            Heard::Seated { .. } | Heard::Learned { .. } | Heard::Again { .. } => self.advance(port, seat, key).await,
+            Heard::Seated { .. } | Heard::Learned { .. } | Heard::Again { .. } => {
+                self.advance(port, seat, key).await
+            }
             Heard::TooLong { .. } | Heard::StepRefused { .. } => {
                 self.with_seat(seat, |held| {
                     held.finishing = true;
@@ -586,8 +749,21 @@ impl TrainingTriggerState {
                 });
                 self.advance(port, seat, key).await
             }
-            Heard::Saved { into, steps, positions } => {
-                self.commit(seat, key, Saved { into, steps, positions }).await?;
+            Heard::Saved {
+                into,
+                steps,
+                positions,
+            } => {
+                self.commit(
+                    seat,
+                    key,
+                    Saved {
+                        into,
+                        steps,
+                        positions,
+                    },
+                )
+                .await?;
                 self.advance(port, seat, key).await
             }
             Heard::Unsaved { why, .. } => {
@@ -617,18 +793,30 @@ impl TrainingTriggerState {
 
     /// Tell the seat's next act: its next lesson, or (none waiting, or finishing) a checkpoint of
     /// what it learned, or its release.
-    async fn advance(self: &Arc<Self>, port: &Arc<dyn LearnPort>, seat: SeatId, key: &BucketKey) -> Result<(), OnEngineError> {
+    async fn advance(
+        self: &Arc<Self>,
+        port: &Arc<dyn LearnPort>,
+        seat: SeatId,
+        key: &BucketKey,
+    ) -> Result<(), OnEngineError> {
         let rows = self.rows_of(key).await?;
         let mut seats = self.on_engine.seats.lock();
-        let Some(held) = seats.get_mut(&seat) else { return Ok(()) };
+        let Some(held) = seats.get_mut(&seat) else {
+            return Ok(());
+        };
         if !held.run.ready() {
             return Ok(());
         }
         if !held.finishing {
-            if let Some((position, lesson)) = next_lesson(&rows, &held.checkpointed, held.run.progress()) {
-                let workspace = held.run.workspace().ok_or(OnEngineError::Unanswered("a ready seat holds no workspace lease"))?;
+            if let Some((position, lesson)) =
+                next_lesson(&rows, &held.checkpointed, held.run.progress())
+            {
+                let workspace = held.run.workspace().ok_or(OnEngineError::Unanswered(
+                    "a ready seat holds no workspace lease",
+                ))?;
                 let admission = workspace.view().map_err(OnEngineError::Coverage)?;
-                held.run.learn(port.as_ref(), position, lesson, Box::new(admission))?;
+                held.run
+                    .learn(port.as_ref(), position, lesson, Box::new(admission))?;
                 return Ok(());
             }
         }
@@ -671,13 +859,32 @@ impl TrainingTriggerState {
 
     /// Commit a saved generation: its manifest, then the durable checkpoint that moves the journal's
     /// cursor to its positions.
-    async fn commit(self: &Arc<Self>, seat: SeatId, key: &BucketKey, saved: Saved) -> Result<(), OnEngineError> {
-        let Saved { into, steps, positions } = saved;
+    async fn commit(
+        self: &Arc<Self>,
+        seat: SeatId,
+        key: &BucketKey,
+        saved: Saved,
+    ) -> Result<(), OnEngineError> {
+        let Saved {
+            into,
+            steps,
+            positions,
+        } = saved;
         let (name, binding, persona_name, signature, mut consumed) = {
             let mut seats = self.on_engine.seats.lock();
-            let held = seats.get_mut(&seat).ok_or(OnEngineError::Unanswered("the seat left before its generation was committed"))?;
-            let name = held.names.pop_front().ok_or(OnEngineError::Unanswered("a Saved answers no Checkpoint told"))?;
-            (name, Arc::clone(&held.binding), held.persona_name.clone(), held.signature.clone(), held.checkpointed.clone())
+            let held = seats.get_mut(&seat).ok_or(OnEngineError::Unanswered(
+                "the seat left before its generation was committed",
+            ))?;
+            let name = held.names.pop_front().ok_or(OnEngineError::Unanswered(
+                "a Saved answers no Checkpoint told",
+            ))?;
+            (
+                name,
+                Arc::clone(&held.binding),
+                held.persona_name.clone(),
+                held.signature.clone(),
+                held.checkpointed.clone(),
+            )
         };
         // the manifest records what the generation consumed (ONE-RESIDENT 9.2): each submission and how
         // many of its examples, merged over the generations before it
@@ -685,27 +892,41 @@ impl TrainingTriggerState {
             let held = consumed.entry(position.submission).or_default();
             *held = (*held).max(position.learned);
         }
-        let consumed: Vec<Position> = consumed.into_iter().map(|(submission, learned)| Position { submission, learned }).collect();
+        let consumed: Vec<Position> = consumed
+            .into_iter()
+            .map(|(submission, learned)| Position {
+                submission,
+                learned,
+            })
+            .collect();
         let provenance = serde_json::json!({
             "personaId": key.persona_id, "traitKind": key.trait_kind, "baseModel": key.base_model,
             "consumed": consumed, "signature": signature.as_ref().map(|sig| sig.corpus.content_hash.clone()),
         });
-        let manifest = serde_json::json!({ "binding": &*binding, "steps": steps, "provenance": provenance });
+        let manifest =
+            serde_json::json!({ "binding": &*binding, "steps": steps, "provenance": provenance });
         let bytes = serde_json::to_vec_pretty(&manifest).map_err(OnEngineError::Manifest)?;
         let relative = PathBuf::from(format!("{name}.checkpoint")).join("manifest.json");
         let train = ClassWriter::of(ENGINE_TRAIN).map_err(OnEngineError::TrainDir)?;
-        tokio::task::spawn_blocking(move || train.publish_new(&relative, &bytes)).await.map_err(OnEngineError::Write)?.map_err(OnEngineError::TrainDir)?;
+        tokio::task::spawn_blocking(move || train.publish_new(&relative, &bytes))
+            .await
+            .map_err(OnEngineError::Write)?
+            .map_err(OnEngineError::TrainDir)?;
         let generation = Generation {
             name,
             path: into.to_string_lossy().into_owned(), // a path the trainer built under the continuum home
             binding: binding.to_string(),
-            steps: i64::try_from(steps).map_err(|_| OnEngineError::Unanswered("a generation's step count past i64"))?,
+            steps: i64::try_from(steps)
+                .map_err(|_| OnEngineError::Unanswered("a generation's step count past i64"))?,
             provenance,
             persona_name,
             signature,
         };
         let store = self.durable.require().map_err(OnEngineError::Journal)?;
-        store.commit_checkpoint(key, generation, &positions).await.map_err(OnEngineError::Journal)?;
+        store
+            .commit_checkpoint(key, generation, &positions)
+            .await
+            .map_err(OnEngineError::Journal)?;
         if let Some(held) = self.on_engine.seats.lock().get_mut(&seat) {
             for position in &positions {
                 let floor = held.checkpointed.entry(position.submission).or_default();
@@ -721,20 +942,49 @@ impl TrainingTriggerState {
     /// seat's own weights freed by its release, and it was measured, loaded and refused again in a loop
     /// (the 5090, 2026-11-26: 97 Loaded, 0 Seated in four minutes); a hold that only watched what is free
     /// was never woken while serving held the device.
-    fn lease(&self, port: &Arc<dyn LearnPort>, key: &BucketKey, ask: Lease<'_>) -> Result<LeasedMemory, OnEngineError> {
-        let Lease { consumer, rows, whole } = ask;
+    fn lease(
+        &self,
+        port: &Arc<dyn LearnPort>,
+        key: &BucketKey,
+        ask: Lease<'_>,
+    ) -> Result<LeasedMemory, OnEngineError> {
+        let Lease {
+            consumer,
+            rows,
+            whole,
+        } = ask;
         let leased_now = {
             let reserves = self.on_engine.reserves.lock();
             let reserve = reserves.get(key).map_or(&[][..], Vec::as_slice); // map_or: no reserve is an empty one
             lease_memory_within(&self.authority, reserve, consumer, rows.iter().cloned())
         };
         leased_now.map_err(|refusal| {
-            if let SeatRefusal::AwaitingMemory(TrainingWait::Capacity { kind, needed, .. }) = &refusal {
+            if let SeatRefusal::AwaitingMemory(TrainingWait::Capacity { kind, needed, .. }) =
+                &refusal
+            {
                 // a kind the rows do not name, or rows past a byte count, ask for the refused lease alone
                 let seat = leased(whole, *kind).map_or(*needed, |seat| seat.max(*needed));
-                let whole_seat = |kind, bytes| crate::inference::training_admission::ask_training_memory(&self.authority.resources, consumer, kind, bytes);
-                let capacity = free_now(&self.authority).kind(*kind).map(|governed| governed.capacity);
-                self.on_engine.hold_off(key, port, Short { kind: *kind, needed: seat, capacity }, whole_seat);
+                let whole_seat = |kind, bytes| {
+                    crate::inference::training_admission::ask_training_memory(
+                        &self.authority.resources,
+                        consumer,
+                        kind,
+                        bytes,
+                    )
+                };
+                let capacity = free_now(&self.authority)
+                    .kind(*kind)
+                    .map(|governed| governed.capacity);
+                self.on_engine.hold_off(
+                    key,
+                    port,
+                    Short {
+                        kind: *kind,
+                        needed: seat,
+                        capacity,
+                    },
+                    whole_seat,
+                );
             }
             OnEngineError::Lease(refusal)
         })
@@ -742,15 +992,28 @@ impl TrainingTriggerState {
 
     /// `key`'s competence signature over `rows`: the one minted for these same rows if there is one,
     /// otherwise minted now (every example embedded) and kept for the next pass.
-    async fn signature_of(&self, key: &BucketKey, rows: &[Arrival]) -> Option<crate::genome::signature::GeneSignature> {
+    async fn signature_of(
+        &self,
+        key: &BucketKey,
+        rows: &[Arrival],
+    ) -> Option<crate::genome::signature::GeneSignature> {
         let seen = RowsSeen::of(rows);
         if let Some((minted_from, signature)) = self.on_engine.signatures.lock().get(key) {
             if *minted_from == seen {
                 return Some(signature.clone());
             }
         }
-        let minted = super::competence::mint_signature(key.persona_id, format!("inline:{}", key.trait_kind), &key.trait_kind, rows.iter().flat_map(|row| row.examples.iter())).await?;
-        self.on_engine.signatures.lock().insert(key.clone(), (seen, minted.clone()));
+        let minted = super::competence::mint_signature(
+            key.persona_id,
+            format!("inline:{}", key.trait_kind),
+            &key.trait_kind,
+            rows.iter().flat_map(|row| row.examples.iter()),
+        )
+        .await?;
+        self.on_engine
+            .signatures
+            .lock()
+            .insert(key.clone(), (seen, minted.clone()));
         Some(minted)
     }
 
@@ -762,19 +1025,31 @@ impl TrainingTriggerState {
 
     /// The whole seat `seat` asks for: the weights the engine measured for it, its `optimizer` and its
     /// `workspace`, every row seating it again leases.
-    fn whole_seat(&self, seat: SeatId, optimizer: &[MemoryRow], workspace: &[MemoryRow]) -> Vec<MemoryRow> {
+    fn whole_seat(
+        &self,
+        seat: SeatId,
+        optimizer: &[MemoryRow],
+        workspace: &[MemoryRow],
+    ) -> Vec<MemoryRow> {
         let seats = self.on_engine.seats.lock();
         let weights: &[MemoryRow] = match seats.get(&seat) {
             Some(held) => &held.weights,
             None => &[], // a seat already let go has no weights left to lease again
         };
-        weights.iter().chain(optimizer).chain(workspace).cloned().collect()
+        weights
+            .iter()
+            .chain(optimizer)
+            .chain(workspace)
+            .cloned()
+            .collect()
     }
 
     /// Run `act` on `seat` if the trainer still holds it; a command no engine took is probed.
     fn with_seat(&self, seat: SeatId, act: impl FnOnce(&mut EngineSeat) -> Result<(), NotTold>) {
         let mut seats = self.on_engine.seats.lock();
-        let Some(held) = seats.get_mut(&seat) else { return };
+        let Some(held) = seats.get_mut(&seat) else {
+            return;
+        };
         if let Err(not) = act(held) {
             continuum_base::probe!(class = "training.on_engine.not_told", persona = %held.key.persona_id, not = %not,
                 "a seat command was not told; the seat keeps what it holds and the next pass or Said tries again");

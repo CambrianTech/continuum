@@ -30,9 +30,12 @@ static PENDING: LazyLock<Mutex<HashMap<Uuid, Arc<Pending>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn cell(persona: Uuid) -> Arc<Pending> {
-    let mut map = PENDING.lock().unwrap_or_else(|e| e.into_inner());  // poisoned lock = read the last state, same policy as every lock in this crate
+    let mut map = PENDING.lock().unwrap_or_else(|e| e.into_inner()); // poisoned lock = read the last state, same policy as every lock in this crate
     Arc::clone(map.entry(persona).or_insert_with(|| {
-        Arc::new(Pending { state: AtomicU64::new(0), notify: Notify::new() })
+        Arc::new(Pending {
+            state: AtomicU64::new(0),
+            notify: Notify::new(),
+        })
     }))
 }
 
@@ -42,7 +45,12 @@ pub fn signal(persona: Uuid) {
     // A compare-exchange loop, not `fetch_update`: the update is unconditional, so there is
     // no refusal for a Result to carry.
     let mut state = c.state.load(Ordering::SeqCst);
-    while let Err(actual) = c.state.compare_exchange_weak(state, state.wrapping_add(2) | 1, Ordering::SeqCst, Ordering::SeqCst) {
+    while let Err(actual) = c.state.compare_exchange_weak(
+        state,
+        state.wrapping_add(2) | 1,
+        Ordering::SeqCst,
+        Ordering::SeqCst,
+    ) {
         state = actual;
     }
     c.notify.notify_waiters();
@@ -59,7 +67,10 @@ pub fn observe(persona: Uuid) -> Observation {
 /// Acknowledge only the observed generation; a concurrent arrival stays pending.
 pub fn acknowledge(persona: Uuid, observed: Observation) {
     let _ = cell(persona).state.compare_exchange(
-        observed.0, observed.0 & !1, Ordering::SeqCst, Ordering::SeqCst,
+        observed.0,
+        observed.0 & !1,
+        Ordering::SeqCst,
+        Ordering::SeqCst,
     );
 }
 
@@ -78,7 +89,8 @@ pub fn is_pending(persona: Uuid) -> bool {
 /// reserve is never lent to work, so a directed call finds its lane.
 pub fn any_pending() -> bool {
     let map = PENDING.lock().unwrap_or_else(|e| e.into_inner()); // poisoned lock = read the last state, same policy as every lock in this crate
-    map.values().any(|c| c.state.load(Ordering::SeqCst) & 1 != 0)
+    map.values()
+        .any(|c| c.state.load(Ordering::SeqCst) & 1 != 0)
 }
 
 /// Resolve when a directed line is pending — immediately if one already is.
@@ -114,7 +126,10 @@ mod tests {
         let drained = observe(p);
         signal(p); // a newer input arrives after the consumer captured its batch
         acknowledge(p, drained);
-        assert!(is_pending(p), "acknowledging an old batch must retain the newer wake");
+        assert!(
+            is_pending(p),
+            "acknowledging an old batch must retain the newer wake"
+        );
         wait(p).await;
         acknowledge(p, observe(p));
         assert!(!is_pending(p));
@@ -134,7 +149,9 @@ mod tests {
             .unwrap();
         clear(p);
         assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(50), wait(p)).await.is_err(),
+            tokio::time::timeout(std::time::Duration::from_millis(50), wait(p))
+                .await
+                .is_err(),
             "a cleared flag parks the next wait"
         );
     }

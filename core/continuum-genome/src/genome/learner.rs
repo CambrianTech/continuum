@@ -4,5 +4,5 @@
 
 pub mod custody;
 pub mod example;
-pub mod seat;
 pub mod policy;
+pub mod seat;

@@ -19,5 +19,7 @@ pub async fn with_urgency<F: Future>(urgency: Urgency, call: F) -> F::Output {
 /// The calling mind's urgency. A caller that set none is background work (a dream, a sentinel, a
 /// probe), and Content is what that caller is, not a stand-in for an unknown.
 pub fn current() -> Urgency {
-    URGENCY.try_with(|urgency| *urgency).unwrap_or(Urgency::Content) // unwrap_or: no scope means a caller that is not a mind's deliberation, which is background work by definition
+    URGENCY
+        .try_with(|urgency| *urgency)
+        .unwrap_or(Urgency::Content) // unwrap_or: no scope means a caller that is not a mind's deliberation, which is background work by definition
 }

@@ -85,7 +85,10 @@ impl FlexAllocation {
 /// The sum of `claims`' floors, saturating. Never her need: that is the window her act's
 /// allocation chose (`allocation::need`), and a sum of requested floors overstated it.
 pub fn floors(claims: &[FlexClaim]) -> u32 {
-    claims.iter().map(|c| c.floor_tokens).fold(0, u32::saturating_add)
+    claims
+        .iter()
+        .map(|c| c.floor_tokens)
+        .fold(0, u32::saturating_add)
 }
 
 /// `available` tokens shared across `claims` by the one flexbox (`continuum_sage::place::Flexbox`, the
@@ -96,10 +99,21 @@ pub fn flex_allocate(available: u32, claims: &[FlexClaim]) -> FlexAllocation {
     let tokens = |n: u32| Tokens(u64::from(n));
     let flex: Vec<Flex<Tokens>> = claims
         .iter()
-        .map(|c| Flex { priority: c.priority, floor: tokens(c.floor_tokens), min: tokens(c.min_tokens), max: tokens(c.max_tokens), required: c.required })
+        .map(|c| Flex {
+            priority: c.priority,
+            floor: tokens(c.floor_tokens),
+            min: tokens(c.min_tokens),
+            max: tokens(c.max_tokens),
+            required: c.required,
+        })
         .collect();
     let mut shares = Vec::with_capacity(claims.len());
-    let shared = Flexbox::default().share(tokens(available), &flex, |a, b| claims[a].source_id.cmp(&claims[b].source_id), &mut shares);
+    let shared = Flexbox::default().share(
+        tokens(available),
+        &flex,
+        |a, b| claims[a].source_id.cmp(&claims[b].source_id),
+        &mut shares,
+    );
     let narrow = |t: Tokens| u32::try_from(t.0).unwrap_or(available); // unwrap_or: a share never exceeds `available`, the bound it already keeps
     let allocations = claims
         .iter()
@@ -119,7 +133,11 @@ pub fn flex_allocate(available: u32, claims: &[FlexClaim]) -> FlexAllocation {
             },
         })
         .collect();
-    FlexAllocation { allocations, unallocated: narrow(shared.unallocated), escalation_needed: shared.escalation_needed }
+    FlexAllocation {
+        allocations,
+        unallocated: narrow(shared.unallocated),
+        escalation_needed: shared.escalation_needed,
+    }
 }
 
 #[cfg(test)]

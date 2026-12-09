@@ -13,7 +13,9 @@ use futures_util::future::join_all;
 use uuid::Uuid;
 
 use super::genome_slot::{empty_genome, GenomeHandle};
-use super::llm_deliberation_faculty::{relaxed_decoding, DecodingHandle, ModelBinding, ModelBindingHandle};
+use super::llm_deliberation_faculty::{
+    relaxed_decoding, DecodingHandle, ModelBinding, ModelBindingHandle,
+};
 use super::workspace::*;
 use crate::ai::types::ActiveAdapterRequest;
 
@@ -26,7 +28,6 @@ mod tick;
 
 #[cfg(test)]
 mod tests;
-
 
 /// One service-tick of cognition over a CONSOLIDATED burst (never per-event):
 /// every faculty bids in parallel over the same world-state, the arbiter

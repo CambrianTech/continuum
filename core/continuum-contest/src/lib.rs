@@ -8,7 +8,10 @@
 //! - [`assign`]: seeded, balanced assignment.
 //! - [`differentiator`]: two contestants' evidence in, better, worse, alike or not yet out; [`differentiator::Sequential`]
 //!   the first rule.
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 pub mod assign;
 pub mod differentiator;

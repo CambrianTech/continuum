@@ -40,6 +40,10 @@ mod tests {
         assert_eq!(current(), Audience::Interactive);
         let seen = with(Audience::Unattended, async { current() }).await;
         assert_eq!(seen, Audience::Unattended);
-        assert_eq!(current(), Audience::Interactive, "the scope ends with the future");
+        assert_eq!(
+            current(),
+            Audience::Interactive,
+            "the scope ends with the future"
+        );
     }
 }

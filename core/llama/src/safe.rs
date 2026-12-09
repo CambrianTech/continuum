@@ -11,18 +11,24 @@ use crate::sys;
 
 mod backend_init;
 mod native_log;
-pub use native_log::{set_native_log_sink, NativeLog, NativeLogSink};
 pub use backend_init::*;
+pub use native_log::{set_native_log_sink, NativeLog, NativeLogSink};
 mod expert_eval_cb;
 pub use expert_eval_cb::*;
 mod chat;
-pub use chat::{ChatRefusal, ChatRender, ChatTemplates, ReasoningFormat, SamplingKnobs, TurnSampler};
+pub use chat::{
+    ChatRefusal, ChatRender, ChatTemplates, ReasoningFormat, SamplingKnobs, TurnSampler,
+};
 mod held;
 pub use held::{BufferHeld, Held, Unaccounted};
 mod learn;
 mod optimizer_slots;
+pub use learn::{
+    BufferType, Finished, FreshGeometry, Label, LearnRefusal, LearnRun, Learner, MemoryRole,
+    MemoryRow, Optimizer, Progress, Recovered, Refused, Reply, ReplyAdmission, Shadow,
+    ShadowMeasure, Walk,
+};
 pub use optimizer_slots::{OptimizerLease, Role, Slot};
-pub use learn::{BufferType, Finished, FreshGeometry, Label, ShadowMeasure, LearnRefusal, LearnRun, Learner, MemoryRole, MemoryRow, Optimizer, Progress, Recovered, Refused, Reply, ReplyAdmission, Shadow, Walk};
 mod persona;
 pub use persona::{BindRefusal, PersonaBlocks, PersonaCheckpoint, PersonaOwner, PersonaRefusal};
 mod decode_refusal;

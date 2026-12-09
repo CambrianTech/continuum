@@ -49,7 +49,12 @@ impl TrainingTriggerState {
     /// `operations` so shutdown's join waits for it, named for its kind. What every owned operation
     /// runs through, a bucket's or the trainer's recovery pass, which holds no bucket (Codex on #6240:
     /// a pass outside `operations` let shutdown return while its storage read went on).
-    pub(crate) async fn run_operation<T, Fut>(self: &Arc<Self>, kind: super::super::OwnedKind, persona: Option<Uuid>, operation: Fut) -> Result<T, OperationRefused>
+    pub(crate) async fn run_operation<T, Fut>(
+        self: &Arc<Self>,
+        kind: super::super::OwnedKind,
+        persona: Option<Uuid>,
+        operation: Fut,
+    ) -> Result<T, OperationRefused>
     where
         T: Send + 'static,
         Fut: std::future::Future<Output = T> + Send + 'static,
@@ -122,13 +127,21 @@ impl TrainingTriggerState {
         })
         .await;
         // nothing learns now: leave no seat held
-        let released = super::super::shutdown_step("shutdown.let_go_seats", async { self.let_go_seats() }).await;
-        continuum_base::probe!(class = "training.on_engine.stopped", released = released as u64, "the trigger stopped: every seat on the node engine was let go");
+        let released =
+            super::super::shutdown_step("shutdown.let_go_seats", async { self.let_go_seats() })
+                .await;
+        continuum_base::probe!(
+            class = "training.on_engine.stopped",
+            released = released as u64,
+            "the trigger stopped: every seat on the node engine was let go"
+        );
         failure.map_or(Ok(()), Err)
     }
 
     /// Every bucket holding examples not yet learned, read from the journal's pending rows.
-    pub(crate) async fn pending_views(&self) -> Result<Vec<crate::commands::training_trigger::status::PendingBucketView>, String> {
+    pub(crate) async fn pending_views(
+        &self,
+    ) -> Result<Vec<crate::commands::training_trigger::status::PendingBucketView>, String> {
         use crate::commands::training_trigger::status::PendingBucketView;
         let store = self.durable.require()?;
         let mut views: Vec<PendingBucketView> = Vec::new();
@@ -138,7 +151,11 @@ impl TrainingTriggerState {
             let full = page.len() == 256;
             for row in &page {
                 let unlearned = (row.examples.len() as u32).saturating_sub(row.learned);
-                match views.iter_mut().find(|v| v.persona_id == row.key.persona_id && v.trait_kind == row.key.trait_kind && v.base_model == row.key.base_model) {
+                match views.iter_mut().find(|v| {
+                    v.persona_id == row.key.persona_id
+                        && v.trait_kind == row.key.trait_kind
+                        && v.base_model == row.key.base_model
+                }) {
                     Some(view) => view.examples_pending += unlearned,
                     None => views.push(PendingBucketView {
                         persona_id: row.key.persona_id,
@@ -165,7 +182,6 @@ impl TrainingTriggerState {
         }
         Ok(())
     }
-
 
     pub(crate) async fn initialize_storage(
         &self,
@@ -211,15 +227,8 @@ impl TrainingTriggerState {
             return self.initialize_storage(adapter.clone()).await;
         }
         let data = self.data.require()?;
-        self.initialize_storage(data.adapter("main").await?)
-            .await
+        self.initialize_storage(data.adapter("main").await?).await
     }
-
-
-
-
-
-
 
     /// Caller holds the bucket gate. The independent ID gate prevents a changed
     /// request selecting another bucket from racing the same durable primary key.
@@ -243,7 +252,12 @@ impl TrainingTriggerState {
             .await
             .map_err(|e| ("PersistenceFailed", e.to_string()))?
         {
-            if existing.key() != *key || !store.replay_matches(&existing, &batch).await.map_err(|e| ("RecoveryRequired", e))? {
+            if existing.key() != *key
+                || !store
+                    .replay_matches(&existing, &batch)
+                    .await
+                    .map_err(|e| ("RecoveryRequired", e))?
+            {
                 return Err((
                     "SubmissionConflict",
                     format!("submission {id} already binds different content or policy"),
@@ -255,9 +269,17 @@ impl TrainingTriggerState {
             });
         }
         // a bucket's policy is its oldest pending submission's (first arrival wins)
-        let first = store.pending_page(key, 0, 1).await.map_err(|e| ("PersistenceFailed", e))?;
+        let first = store
+            .pending_page(key, 0, 1)
+            .await
+            .map_err(|e| ("PersistenceFailed", e))?;
         let pinned = match first.first() {
-            Some(row) => Some(store.effective_batch(row).await.map_err(|e| ("RecoveryRequired", e))?),
+            Some(row) => Some(
+                store
+                    .effective_batch(row)
+                    .await
+                    .map_err(|e| ("RecoveryRequired", e))?,
+            ),
             None => None,
         };
         if pinned.is_some_and(|pending| !pending.same_policy(&batch)) {
@@ -349,7 +371,9 @@ impl TrainingTriggerState {
         #[cfg(not(test))]
         let trials = crate::genome::gene_trial::GeneTrials::default_store();
         #[cfg(test)]
-        let trials = Some(crate::genome::gene_trial::GeneTrials::at(self.test_trials.path()));
+        let trials = Some(crate::genome::gene_trial::GeneTrials::at(
+            self.test_trials.path(),
+        ));
         let Some(trials) = trials else {
             return Ok(None); // no home directory: no trial file can exist, nothing to hold
         };
@@ -369,21 +393,24 @@ impl TrainingTriggerState {
         let now_ms = continuum_base::time::EpochMs::now().millis(); // pre-epoch clock: every landed gene reads as settling, the conservative side
         Ok(all
             .iter()
-            .find(|t| t.persona_id == key.persona_id && t.alias == key.trait_kind && t.base_model_id == key.base_model && t.is_settling(now_ms))
+            .find(|t| {
+                t.persona_id == key.persona_id
+                    && t.alias == key.trait_kind
+                    && t.base_model_id == key.base_model
+                    && t.is_settling(now_ms)
+            })
             .map(|t| t.id))
     }
-
-
 }
-
-
 
 /// Why an owned operation did not run to its result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum OperationRefused {
     #[error("training-trigger is shutting down")]
     ShuttingDown,
-    #[error("training owner operation ended without a result; inspect durable status before retry")]
+    #[error(
+        "training owner operation ended without a result; inspect durable status before retry"
+    )]
     Lost,
 }
 

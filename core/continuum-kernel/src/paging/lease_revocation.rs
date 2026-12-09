@@ -32,8 +32,8 @@
 
 use std::collections::HashMap;
 
-use crate::resources::throughput_lease::{ThroughputLease, ThroughputLeaseRevocationPolicy};
 use crate::paging::broker::PressureTier;
+use crate::resources::throughput_lease::{ThroughputLease, ThroughputLeaseRevocationPolicy};
 
 /// Disruption rank of revoking `lease` at `now_ms` — lower is revoked
 /// first. `None` means "must not revoke" (an active `Pinned` lease).

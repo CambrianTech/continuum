@@ -20,7 +20,6 @@ pub struct LaneLeaseTerms {
 /// it is NOT a conservative reserve that idles the GPU.
 pub const GPU_PLACEMENT_MARGIN_BYTES: u64 = 256 * 1024 * 1024;
 
-
 /// Where a coexisting single-purpose lane runs + WHY. Rides out on the eval result so a CPU
 /// placement is VISIBLE in the harness (a CPU-pinned lane is ~10× slower; surfacing
 /// the device + the headroom numbers means a slow run is explained by data, never a

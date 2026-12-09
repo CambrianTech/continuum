@@ -11,8 +11,13 @@ pub(super) fn volatile_path(persona_id: Uuid) -> std::io::Result<std::path::Path
 /// bytes, and what her archive's tick did first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Checkpointed {
-    Unchanged { archive: crate::cognition::working_memory::ArchiveTick },
-    Written { bytes: usize, archive: crate::cognition::working_memory::ArchiveTick },
+    Unchanged {
+        archive: crate::cognition::working_memory::ArchiveTick,
+    },
+    Written {
+        bytes: usize,
+        archive: crate::cognition::working_memory::ArchiveTick,
+    },
 }
 
 /// Everything a checkpoint writes, as the last write found it: her memory's generation and what
@@ -29,7 +34,8 @@ struct Mark {
 
 /// The mark of each persona's last written checkpoint, one row per resident.
 fn last_marks() -> &'static parking_lot::Mutex<std::collections::HashMap<Uuid, Mark>> {
-    static MARKS: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<Uuid, Mark>>> = std::sync::OnceLock::new();
+    static MARKS: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<Uuid, Mark>>> =
+        std::sync::OnceLock::new();
     MARKS.get_or_init(Default::default)
 }
 
@@ -87,7 +93,8 @@ pub(super) fn save_volatile(
             handoff
         }),
     };
-    if matches!(reason, SaveReason::Periodic) && last_marks().lock().get(&persona_id) == Some(&mark) {
+    if matches!(reason, SaveReason::Periodic) && last_marks().lock().get(&persona_id) == Some(&mark)
+    {
         return Ok(Checkpointed::Unchanged { archive });
     }
     let mut snapshot = wm.snapshot();
@@ -95,26 +102,37 @@ pub(super) fn save_volatile(
     snapshot.acting_card = acting_card;
     let persisted = PersistedVolatile { wm: snapshot };
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} names no checkpoint file", path.display())));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} names no checkpoint file", path.display()),
+        ));
     };
     let bytes = serde_json::to_vec(&persisted)?; // file on disk: her checkpoint, read back at her next spawn
-    // The list beside it never names fewer handles than the checkpoint on disk: the old one's and
-    // this one's before the replace, this one's alone after (`spill::checkpoint_handles`).
+                                                 // The list beside it never names fewer handles than the checkpoint on disk: the old one's and
+                                                 // this one's before the replace, this one's alone after (`spill::checkpoint_handles`).
     let names = named_handles(&persisted);
     let before = match handles::listed(&path)? {
         Some(listed) => listed,
         // No list yet (a checkpoint from before lists): the old checkpoint's own handles.
-        None => read_volatile(&path).ok().flatten().map(|old| named_handles(&old)).unwrap_or_default(), // JUSTIFIED: an unreadable old checkpoint names nothing a restore could reach
+        None => read_volatile(&path)
+            .ok()
+            .flatten()
+            .map(|old| named_handles(&old))
+            .unwrap_or_default(), // JUSTIFIED: an unreadable old checkpoint names nothing a restore could reach
     };
     handles::write(&path, &before.union(&names).cloned().collect())?;
     // Staged beside it in her held directory, synced, and renamed over it: a reader sees the last
     // checkpoint or this one, never half, and the placement survives power loss.
-    let mut staging = continuum_host::durable::Staging::new(&continuum_host::confine::open_root(dir)?)?;
+    let mut staging =
+        continuum_host::durable::Staging::new(&continuum_host::confine::open_root(dir)?)?;
     staging.write_all(&bytes)?;
     staging.replace(std::path::Path::new(name))?;
     handles::write(&path, &names)?;
     last_marks().lock().insert(persona_id, mark);
-    Ok(Checkpointed::Written { bytes: bytes.len(), archive })
+    Ok(Checkpointed::Written {
+        bytes: bytes.len(),
+        archive,
+    })
 }
 
 /// The saved results a checkpoint names: its results ring AND its collapsed pointers (each pointer
@@ -133,7 +151,9 @@ pub(super) fn load_volatile(persona_id: Uuid) -> std::io::Result<Option<Persiste
     load_volatile_at(&volatile_path(persona_id)?)
 }
 
-pub(super) fn load_volatile_at(path: &std::path::Path) -> std::io::Result<Option<PersistedVolatile>> {
+pub(super) fn load_volatile_at(
+    path: &std::path::Path,
+) -> std::io::Result<Option<PersistedVolatile>> {
     let _lock = checkpoint_adoption::lock_checkpoint(path, true)?;
     read_volatile(path)
 }

@@ -397,7 +397,11 @@ pub(super) fn core_process_evidence() -> std::io::Result<CoreProcessEvidence> {
     )
 }
 
-pub(super) fn process_matches_fragment(name: &std::ffi::OsStr, exe: Option<&Path>, fragment: &str) -> bool {
+pub(super) fn process_matches_fragment(
+    name: &std::ffi::OsStr,
+    exe: Option<&Path>,
+    fragment: &str,
+) -> bool {
     name.to_string_lossy().contains(fragment)
         || exe
             .and_then(Path::file_name)
@@ -588,11 +592,7 @@ pub(super) fn process_parents(sys: &sysinfo::System) -> std::collections::HashMa
 pub(super) fn kill_pid_trees_preserving(roots: &[i32], keep: &[i32]) {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
     let mut sys = System::new();
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing(),
-    );
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     let parents = process_parents(&sys);
     for step in kill_plan(roots, &parents, &keep_with_self(keep)) {
         #[cfg(windows)]
@@ -633,7 +633,11 @@ pub(super) fn kill_pid_trees_preserving(roots: &[i32], keep: &[i32]) {
 /// hang `reboot` forever. Bounded, an unresolvable chain answers "not
 /// descended", which is the safe direction only because the caller pairs it
 /// with an ownership test — we never kill something we do not own.
-pub(super) fn descends_from(parents: &std::collections::HashMap<i32, i32>, pid: i32, keep: &[i32]) -> bool {
+pub(super) fn descends_from(
+    parents: &std::collections::HashMap<i32, i32>,
+    pid: i32,
+    keep: &[i32],
+) -> bool {
     let mut current = pid;
     // No acyclic chain can contain more parent edges than the snapshot. Unlike
     // a fixed hop limit, this never mistakes a deep protected lane for absence.
@@ -653,7 +657,8 @@ pub(super) fn descends_from(parents: &std::collections::HashMap<i32, i32>, pid: 
 pub(super) fn owned_engine_orphans(keep: &[i32]) -> Vec<(i32, String)> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
     let owned_root = match continuum_core::paths::continuum_home()
-        .and_then(|home| continuum_core::paths::payload_root(&home)) {
+        .and_then(|home| continuum_core::paths::payload_root(&home))
+    {
         Ok(root) => root.join("bin"),
         Err(error) => {
             eprintln!("cannot establish managed engine ownership: {error}");

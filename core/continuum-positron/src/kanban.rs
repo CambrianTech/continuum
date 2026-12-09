@@ -104,7 +104,10 @@ pub enum KanbanCardState {
 /// the persona's board line and the human's card agree by construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/positron/KanbanHold.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/positron/KanbanHold.ts"
+)]
 pub enum KanbanHold {
     /// A live claim — someone is genuinely on this card right now.
     Held,
@@ -119,7 +122,10 @@ pub enum KanbanHold {
 /// projector maps it exhaustively at the seam, like [`KanbanCardState`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/positron/KanbanReviewOutcome.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/positron/KanbanReviewOutcome.ts"
+)]
 pub enum KanbanReviewOutcome {
     Passed,
     Failed,
@@ -131,7 +137,10 @@ pub enum KanbanReviewOutcome {
 /// docs/architecture/ONE-BOARD-THROUGH-POSITRON.md). A verdict without its finding taught
 /// nothing: residents on the M5 saw "review on card X: Failed" and nothing more (2026-10-24).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/positron/KanbanReviewView.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/positron/KanbanReviewView.ts"
+)]
 pub struct KanbanReviewView {
     /// The submission this review judged (the card's latest).
     #[ts(type = "string")]

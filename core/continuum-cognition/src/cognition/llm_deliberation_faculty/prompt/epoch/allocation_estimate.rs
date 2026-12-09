@@ -23,7 +23,9 @@ use super::*;
 /// turn cost nothing, and a start kept twenty of them against a 32-token grant (Codex: 100 > 32). A
 /// charge rounds up once per prompt; charged per block it errs high by under one more token a block.
 #[derive(Clone, Copy)]
-pub(in crate::cognition::llm_deliberation_faculty) struct AllocationEstimate(pub(in crate::cognition::llm_deliberation_faculty) PromptCalibration);
+pub(in crate::cognition::llm_deliberation_faculty) struct AllocationEstimate(
+    pub(in crate::cognition::llm_deliberation_faculty) PromptCalibration,
+);
 
 impl AllocationEstimate {
     /// Her estimate with no calibration: for a start that grants every source its whole, where the
@@ -43,6 +45,9 @@ impl Estimate<ContextMessage> for AllocationEstimate {
     /// resident message's estimate plus the stored characters beyond it at the guard rate.
     fn stored(&self, resident: &ContextMessage, chars: usize) -> usize {
         let beyond = chars.saturating_sub(resident.text.chars().count());
-        self.0.charge(self.0.estimate(&resident.to_chat()) + beyond / continuum_base::token_estimate::GUARD_CHARS_PER_TOKEN)
+        self.0.charge(
+            self.0.estimate(&resident.to_chat())
+                + beyond / continuum_base::token_estimate::GUARD_CHARS_PER_TOKEN,
+        )
     }
 }

@@ -7,5 +7,9 @@ use continuum_saved_state::{OwnedFile, SavedState, Store};
 
 /// The store for kind `K` under this node's state dir; unrooted when there is no continuum home.
 pub(crate) fn store<K: SavedState<Medium = OwnedFile>>() -> Store<K> {
-    Store::new(crate::paths::continuum_home().ok().map(|home| home.join("state")))
+    Store::new(
+        crate::paths::continuum_home()
+            .ok()
+            .map(|home| home.join("state")),
+    )
 }

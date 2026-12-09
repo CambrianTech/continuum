@@ -193,7 +193,9 @@ pub fn holder(
         // sentence never carries an id (Joel, 2026-10-06: "uuid should never be inside
         // or part of a string in any way"). She can still reach the holder: the typed
         // `owner` rides beside this, rendered as a handle only in its own field.
-        Some(o) => names.name_of(&o).unwrap_or_else(|| UNNAMED_HOLDER.to_string()),
+        Some(o) => names
+            .name_of(&o)
+            .unwrap_or_else(|| UNNAMED_HOLDER.to_string()),
     };
     let quiet_for_ms = owner
         .and(card.last_heartbeat_at_ms)
@@ -237,7 +239,12 @@ impl CardHolder {
         // like any engineer, always"). No advice about whether to take it.
         let quiet = self
             .quiet_for_ms
-            .map(|ms| format!(", silent {}", continuum_base::time::age::Age::from_millis(ms).span()))
+            .map(|ms| {
+                format!(
+                    ", silent {}",
+                    continuum_base::time::age::Age::from_millis(ms).span()
+                )
+            })
             .unwrap_or_default();
         let owner = match self.hold {
             Hold::Unclaimed => "unclaimed".to_string(),
@@ -250,7 +257,9 @@ impl CardHolder {
             return owner;
         }
         match self.hold {
-            Hold::Held if !self.is_self => format!("{owner} — you can take it over (work/claim; the holder sees the release)"),
+            Hold::Held if !self.is_self => {
+                format!("{owner} — you can take it over (work/claim; the holder sees the release)")
+            }
             Hold::Lapsed if self.is_self => format!("{owner} — claimable, resume it"),
             Hold::Lapsed => format!("{owner} — claimable"),
             _ => owner,
@@ -300,7 +309,10 @@ impl CardHolder {
 /// A card whose work is over (merged or closed): never held, never renewed, whatever its
 /// claim fields still say. The one rule for the walk and the followed claims alike.
 pub fn settled_card(state: &airc_work::model::CardState) -> bool {
-    matches!(state, airc_work::model::CardState::Closed | airc_work::model::CardState::Merged)
+    matches!(
+        state,
+        airc_work::model::CardState::Closed | airc_work::model::CardState::Merged
+    )
 }
 
 /// The HELD subset of an owned walk: lease live, not claimable, not settled. Split from the
@@ -316,8 +328,8 @@ pub fn held_of_owned(
             // A settled card is nobody's work, whatever its lease says: a closed card
             // whose claim fields outlive the close read as HELD, focused her ticks on a
             // finished room and made the pull think she had work (2026-09-13 14:0xZ).
-            !settled_card(&card.state) && hold_of(card, now_ms)
-                == Hold::Held
+            !settled_card(&card.state)
+                && hold_of(card, now_ms) == Hold::Held
                 && !claimable_now(card, now_ms)
         })
         .collect()
@@ -403,7 +415,8 @@ mod tests {
                         "{state:?}: {text}"
                     );
                     assert_eq!(
-                        projection.owner, Some(owner),
+                        projection.owner,
+                        Some(owner),
                         "lifecycle does not erase attribution"
                     );
                 }
@@ -450,8 +463,16 @@ mod tests {
         let c = card(Some(ghost), true, Some(u64::MAX));
         let h = holder(&c, me, 1_000, &NoNames);
         let short = short8(&ghost.as_uuid());
-        assert!(h.render().starts_with(&format!("owner {UNNAMED_HOLDER}")), "{}", h.render());
-        assert!(!h.render().contains(&short), "no id inside the sentence: {}", h.render());
+        assert!(
+            h.render().starts_with(&format!("owner {UNNAMED_HOLDER}")),
+            "{}",
+            h.render()
+        );
+        assert!(
+            !h.render().contains(&short),
+            "no id inside the sentence: {}",
+            h.render()
+        );
         assert!(!h.render().contains("someone"), "{}", h.render());
         assert_eq!(h.owner, Some(ghost), "the holder is still reachable, typed");
     }

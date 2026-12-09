@@ -21,9 +21,14 @@ impl Driver<'_, '_> {
             return Ok(());
         }
         // never under genes she was not served with: a mind resumed from disk kept only their identity
-        let genes = her.parts().genome.served_genes().ok_or(TurnError::GenesNotHeld)?;
+        let genes = her
+            .parts()
+            .genome
+            .served_genes()
+            .ok_or(TurnError::GenesNotHeld)?;
         // one copy, shared by every chunk below (the engine borrow ends before they are submitted)
-        let prefix: std::sync::Arc<[i32]> = std::sync::Arc::from(history.held.get(..served).ok_or(TurnError::TooLong)?);
+        let prefix: std::sync::Arc<[i32]> =
+            std::sync::Arc::from(history.held.get(..served).ok_or(TurnError::TooLong)?);
         let mut pos = match history.deepest_at_or_below(served) {
             Some(end) => {
                 self.rewind_to_checkpoint(end)?;
@@ -41,7 +46,16 @@ impl Driver<'_, '_> {
         while pos < prefix.len() {
             let end = prefix.len().min(pos + self.batch.get());
             let at = Pos::try_from(pos).map_err(|_| TurnError::TooLong)?;
-            self.engine.submit(Step { tokens: Tokens::Span { of: std::sync::Arc::clone(&prefix), from: pos, to: end }, from: at, logits_at_end: false, genes: std::sync::Arc::clone(&genes) })?;
+            self.engine.submit(Step {
+                tokens: Tokens::Span {
+                    of: std::sync::Arc::clone(&prefix),
+                    from: pos,
+                    to: end,
+                },
+                from: at,
+                logits_at_end: false,
+                genes: std::sync::Arc::clone(&genes),
+            })?;
             self.engine.settle()?;
             self.record(|her| her.tokens.held.extend_from_slice(&prefix[pos..end]))?;
             pos = end;

@@ -17,7 +17,6 @@
 //! every hands map uses. The caller stays the authorization identity; the key only says
 //! WHICH of her hands.
 
-
 use crate::identity::hands_context::{ContextKind, HandsContext};
 use crate::identity::hands_gate::{admit, admitted, HandsLease};
 
@@ -54,9 +53,13 @@ impl HandsKey {
             Some(context) if context.kind() == ContextKind::Isolated => key == self.map_key(),
             _ => {
                 key == self.caller
-                    || key.strip_prefix(&self.caller).and_then(|rest| rest.strip_prefix('#')).is_some_and(|rest| {
-                        rest.starts_with(ContextKind::Claim.tag()) || rest.starts_with(ContextKind::Unbound.tag())
-                    })
+                    || key
+                        .strip_prefix(&self.caller)
+                        .and_then(|rest| rest.strip_prefix('#'))
+                        .is_some_and(|rest| {
+                            rest.starts_with(ContextKind::Claim.tag())
+                                || rest.starts_with(ContextKind::Unbound.tag())
+                        })
             }
         }
     }
@@ -136,11 +139,14 @@ impl crate::runtime::dispatch_hook::DispatchHook for HandsAdmission {
     fn enter(
         &self,
         caller: Option<&crate::routing::CallerIdentity>,
-    ) -> Result<Option<std::sync::Arc<dyn crate::runtime::dispatch_hook::DispatchScope>>, String> {
+    ) -> Result<Option<std::sync::Arc<dyn crate::runtime::dispatch_hook::DispatchScope>>, String>
+    {
         let Some(context) = caller.filter(|c| !c.releases_hands).and_then(|c| c.hands) else {
             return Ok(None);
         };
-        Ok(Some(std::sync::Arc::new(Admitted(std::sync::Arc::new(admit(context)?)))))
+        Ok(Some(std::sync::Arc::new(Admitted(std::sync::Arc::new(
+            admit(context)?,
+        )))))
     }
 }
 
@@ -176,9 +182,24 @@ mod tests {
         let live = HandsKey::new(caller.clone(), None);
         let eval = HandsKey::new(caller.clone(), Some(HandsContext::fresh()));
         let solve = HandsKey::new(caller.clone(), Some(HandsContext::fresh()));
-        assert_eq!(live.map_key(), caller, "the default context is the caller's existing hands");
-        assert_ne!(eval.map_key(), live.map_key(), "an eval is not her live hands");
-        assert_ne!(eval.map_key(), solve.map_key(), "two contexts are two sets of hands");
-        assert!(eval.map_key().starts_with(&caller), "a context's hands stay attributable to their caller");
+        assert_eq!(
+            live.map_key(),
+            caller,
+            "the default context is the caller's existing hands"
+        );
+        assert_ne!(
+            eval.map_key(),
+            live.map_key(),
+            "an eval is not her live hands"
+        );
+        assert_ne!(
+            eval.map_key(),
+            solve.map_key(),
+            "two contexts are two sets of hands"
+        );
+        assert!(
+            eval.map_key().starts_with(&caller),
+            "a context's hands stay attributable to their caller"
+        );
     }
 }

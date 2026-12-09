@@ -8,12 +8,33 @@ use super::*;
 // is never a relaunch.
 #[test]
 fn a_lane_on_an_older_engine_than_the_installed_one_is_stale() {
-    assert!(!lane_runs_installed_engine("b10765-965d38a90", "9733aca6c"), "older engine: relaunch");
-    assert!(lane_runs_installed_engine("b10765-965d38a90", "965d38a90"), "same commit");
-    assert!(lane_runs_installed_engine("b10765-965d38a90", "965d38a900bc82e28900683f9e30f7333cbf3936"), "short vs full SHA");
-    assert!(lane_runs_installed_engine("", "9733aca6c"), "a lane naming no build is not stale");
-    assert!(lane_runs_installed_engine("b10765-965d38a90", ""), "no stamp: nothing to compare");
-    assert!(lane_runs_installed_engine("b10765-unknown", "9733aca6c"), "a non-SHA build is not evidence");
+    assert!(
+        !lane_runs_installed_engine("b10765-965d38a90", "9733aca6c"),
+        "older engine: relaunch"
+    );
+    assert!(
+        lane_runs_installed_engine("b10765-965d38a90", "965d38a90"),
+        "same commit"
+    );
+    assert!(
+        lane_runs_installed_engine(
+            "b10765-965d38a90",
+            "965d38a900bc82e28900683f9e30f7333cbf3936"
+        ),
+        "short vs full SHA"
+    );
+    assert!(
+        lane_runs_installed_engine("", "9733aca6c"),
+        "a lane naming no build is not stale"
+    );
+    assert!(
+        lane_runs_installed_engine("b10765-965d38a90", ""),
+        "no stamp: nothing to compare"
+    );
+    assert!(
+        lane_runs_installed_engine("b10765-unknown", "9733aca6c"),
+        "a non-SHA build is not evidence"
+    );
 }
 
 // what this catches: an engine older than --train-dir being handed the flag (it refuses to
@@ -43,20 +64,30 @@ async fn a_probe_that_times_out_is_busy_and_only_a_missing_socket_is_unreachable
     let client = reqwest::Client::new();
     let short = std::time::Duration::from_millis(200);
     // Busy: a listener that accepts and holds the connection without answering.
-    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: bind");
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test: bind");
     let root = format!("http://{}", silent.local_addr().expect("test: addr"));
     let hold = tokio::spawn(async move {
         let (stream, _) = silent.accept().await.expect("test: accept");
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         drop(stream);
     });
-    assert_eq!(engine_probe_within(&root, &client, short).await, EngineProbe::Busy);
+    assert_eq!(
+        engine_probe_within(&root, &client, short).await,
+        EngineProbe::Busy
+    );
     hold.abort();
     // Unreachable: a port that was ours a moment ago and now has no listener.
-    let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: bind");
+    let gone = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test: bind");
     let root = format!("http://{}", gone.local_addr().expect("test: addr"));
     drop(gone);
-    assert_eq!(engine_probe_within(&root, &client, short).await, EngineProbe::Unreachable);
+    assert_eq!(
+        engine_probe_within(&root, &client, short).await,
+        EngineProbe::Unreachable
+    );
     // Progress: a slots array is a fingerprint.
     let app = axum::Router::new().route(
         "/slots",
@@ -64,11 +95,16 @@ async fn a_probe_that_times_out_is_busy_and_only_a_missing_socket_is_unreachable
             axum::Json(serde_json::json!([{"id_task": 7, "n_prompt_tokens_processed": 100, "next_token": [{"n_decoded": 5}], "is_processing": true}]))
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: bind");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test: bind");
     let root = format!("http://{}", listener.local_addr().expect("test: addr"));
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
     let probe = engine_probe_within(&root, &client, std::time::Duration::from_secs(2)).await;
-    assert!(matches!(probe, EngineProbe::Progress(p) if p.any_processing && p.fingerprint == 112), "{probe:?}");
+    assert!(
+        matches!(probe, EngineProbe::Progress(p) if p.any_processing && p.fingerprint == 112),
+        "{probe:?}"
+    );
     server.abort();
 }
 
@@ -116,12 +152,22 @@ fn the_engine_launches_on_one_shared_pool() {
     let mut planned = target("pool-fixture");
     planned.context_window = 58_112;
     planned.lanes = 5;
-    let invocation = super::super::shared_pool::on_shared_pool(crate::inference::lane_args::base_invocation(
-        Path::new("fixture.gguf"), planned.model_id(), "127.0.0.1", 1,
-        planned.parallel_lanes(), planned.served_total_ctx(),
-        planned.host_prompt_cache_mib, Path::new("pages"),
-    ));
+    let invocation =
+        super::super::shared_pool::on_shared_pool(crate::inference::lane_args::base_invocation(
+            Path::new("fixture.gguf"),
+            planned.model_id(),
+            "127.0.0.1",
+            1,
+            planned.parallel_lanes(),
+            planned.served_total_ctx(),
+            planned.host_prompt_cache_mib,
+            Path::new("pages"),
+        ));
     assert_eq!(invocation.value_of("-c"), Some("290560"));
     assert_eq!(invocation.value_of("--parallel"), Some("5"));
-    assert_eq!(super::super::shared_pool::pool_launch(&invocation.args), super::super::PoolLaunch::Shared, "the launch and the read-back agree");
+    assert_eq!(
+        super::super::shared_pool::pool_launch(&invocation.args),
+        super::super::PoolLaunch::Shared,
+        "the launch and the read-back agree"
+    );
 }

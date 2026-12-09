@@ -10,17 +10,16 @@
 //! Gated to the caller's own trust: you only get help for commands you could
 //! actually run (no teaching the format of an Owner-only command to a persona).
 
-
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::routing::command_acl::is_command_authorized;
 use crate::modules::grid::trust_policy::caller_trust;
-use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
+use crate::routing::command_acl::is_command_authorized;
 use crate::sdk_codegen::ai_help::{did_you_mean, render_ai_help};
 use crate::sdk_codegen::ext::command_registry_live;
+use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
 #[ts(
@@ -64,7 +63,8 @@ impl ActionCommand for CommandsHelp {
     const NAME: &'static str = "commands/help";
     const ALIASES: &'static [&'static str] = &["help"];
     const NATIVE: bool = true; // discovery pair — the on-demand "how do I call this?" tool
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::Always;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::Always;
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
         "Show how to CALL a command: its exact tool-call format + arguments. Pass `name` \
@@ -86,7 +86,12 @@ impl ActionCommand for CommandsHelp {
             .collect();
 
         // A query → the commands that best match what she wants to do, ranked, one line each.
-        if let Some(query) = p.query.as_deref().filter(|q| !q.trim().is_empty()).filter(|_| p.name.is_none()) {
+        if let Some(query) = p
+            .query
+            .as_deref()
+            .filter(|q| !q.trim().is_empty())
+            .filter(|_| p.name.is_none())
+        {
             return Ok(ranked_matches(query, &authorized));
         }
 
@@ -143,22 +148,35 @@ crate::register_stateless_command!(CommandsHelp);
 
 /// The authorized commands whose name and description best match `query`, through the same
 /// relevance seam the learned tool head reads (`tool_working_set::relevance`).
-fn ranked_matches(query: &str, authorized: &[crate::sdk_codegen::CommandDescriptor]) -> CommandsHelpResult {
+fn ranked_matches(
+    query: &str,
+    authorized: &[crate::sdk_codegen::CommandDescriptor],
+) -> CommandsHelpResult {
     use tool_working_set::relevance::{Lexical, Relevance};
     use tool_working_set::vocab::{ToolSchema, Vocabulary};
     let schemas: Vec<ToolSchema> = authorized
         .iter()
-        .map(|d| ToolSchema { name: d.name.to_string(), description: d.description.to_string(), tokens: 0 })
+        .map(|d| ToolSchema {
+            name: d.name.to_string(),
+            description: d.description.to_string(),
+            tokens: 0,
+        })
         .collect();
     let lines = match Vocabulary::new(schemas) {
         Ok(vocab) => {
             let relevance = Lexical::new(&vocab).relevance(query);
-            let mut ranked: Vec<(f32, tool_working_set::ToolId)> =
-                vocab.ids().map(|tool| (relevance[tool.index()], tool)).filter(|(score, _)| *score > 0.0).collect();
+            let mut ranked: Vec<(f32, tool_working_set::ToolId)> = vocab
+                .ids()
+                .map(|tool| (relevance[tool.index()], tool))
+                .filter(|(score, _)| *score > 0.0)
+                .collect();
             ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
             // The leading group: every match above the largest drop in relevance, measured on this
             // query's own scores, never a fixed count.
-            let gaps = ranked.windows(2).enumerate().map(|(i, pair)| (i + 1, pair[0].0 - pair[1].0));
+            let gaps = ranked
+                .windows(2)
+                .enumerate()
+                .map(|(i, pair)| (i + 1, pair[0].0 - pair[1].0));
             let lead = match gaps.max_by(|a, b| a.1.total_cmp(&b.1)) {
                 Some((cut, _)) => cut,
                 None => ranked.len(),
@@ -166,7 +184,13 @@ fn ranked_matches(query: &str, authorized: &[crate::sdk_codegen::CommandDescript
             ranked
                 .into_iter()
                 .take(lead)
-                .map(|(_, tool)| format!("- {} — {}", vocab.name(tool), vocab.schema(tool).description))
+                .map(|(_, tool)| {
+                    format!(
+                        "- {} — {}",
+                        vocab.name(tool),
+                        vocab.schema(tool).description
+                    )
+                })
                 .collect::<Vec<_>>()
         }
         Err(refused) => vec![format!("(the registry could not be ranked: {refused})")],
@@ -200,11 +224,28 @@ mod tests {
     fn a_query_in_her_words_ranks_the_verb_she_means_over_the_live_registry() {
         let registry = command_registry_live();
         let result = ranked_matches("open a pull request on github", &registry);
-        let names: Vec<&str> = result.manual.lines().filter_map(|l| l.strip_prefix("- ")).map(|l| l.split(" — ").next().unwrap_or(l)).collect(); // unwrap_or: a line without a description is all name
-        assert!(names.first().is_some_and(|n| n.contains("pr-create")), "{}", result.manual);
-        assert!(!names.is_empty() && names.len() < registry.len(), "the leading group, not the registry: {}", result.manual);
+        let names: Vec<&str> = result
+            .manual
+            .lines()
+            .filter_map(|l| l.strip_prefix("- "))
+            .map(|l| l.split(" — ").next().unwrap_or(l))
+            .collect(); // unwrap_or: a line without a description is all name
+        assert!(
+            names.first().is_some_and(|n| n.contains("pr-create")),
+            "{}",
+            result.manual
+        );
+        assert!(
+            !names.is_empty() && names.len() < registry.len(),
+            "the leading group, not the registry: {}",
+            result.manual
+        );
         let none = ranked_matches("zzqx", &registry);
-        assert!(none.manual.starts_with("No command matches"), "{}", none.manual);
+        assert!(
+            none.manual.starts_with("No command matches"),
+            "{}",
+            none.manual
+        );
     }
 
     // what this catches: an underscored bare guess getting NO suggestion at all, which
@@ -280,9 +321,20 @@ mod tests {
         // Publish one's schema and lower this; it never rises.
         const UNDECLARED_CEILING: usize = 5;
         let registry = command_registry_live();
-        assert!(registry.len() > 50, "the live registry is linked: {}", registry.len());
-        let undeclared: Vec<&str> = registry.iter().filter(|d| d.params_schema.is_null()).map(|d| d.name).collect();
-        assert!(undeclared.len() <= UNDECLARED_CEILING, "a command added without a params schema: {undeclared:?}");
+        assert!(
+            registry.len() > 50,
+            "the live registry is linked: {}",
+            registry.len()
+        );
+        let undeclared: Vec<&str> = registry
+            .iter()
+            .filter(|d| d.params_schema.is_null())
+            .map(|d| d.name)
+            .collect();
+        assert!(
+            undeclared.len() <= UNDECLARED_CEILING,
+            "a command added without a params schema: {undeclared:?}"
+        );
         let refused: Vec<String> = registry
             .iter()
             .filter_map(|d| {
@@ -292,22 +344,35 @@ mod tests {
                 } else if d.params_schema.is_null() {
                     match crate::sdk_codegen::read_call(&manual) {
                         Err(_) => return None,
-                        Ok(_) => "shows an example call for a contract it never published".to_owned(),
+                        Ok(_) => {
+                            "shows an example call for a contract it never published".to_owned()
+                        }
                     }
                 } else {
                     match crate::sdk_codegen::read_call(&manual) {
                         Err(miss) => miss.to_string(),
-                        Ok((name, _)) if resolve_wire_name(&name) != d.name => format!("`{name}` resolves to `{}`", resolve_wire_name(&name)),
+                        Ok((name, _)) if resolve_wire_name(&name) != d.name => {
+                            format!("`{name}` resolves to `{}`", resolve_wire_name(&name))
+                        }
                         Ok((_, args)) => match d.arguments.check(&Value::Object(args)) {
                             Ok(()) => return None,
                             Err(refusal) => refusal.to_string(),
                         },
                     }
                 };
-                Some(format!("{} ({}): {problem}\n{manual}", d.name, d.access_level.as_str()))
+                Some(format!(
+                    "{} ({}): {problem}\n{manual}",
+                    d.name,
+                    d.access_level.as_str()
+                ))
             })
             .collect();
-        assert!(refused.is_empty(), "{} manuals teach a call that does not decode:\n\n{}", refused.len(), refused.join("\n\n"));
+        assert!(
+            refused.is_empty(),
+            "{} manuals teach a call that does not decode:\n\n{}",
+            refused.len(),
+            refused.join("\n\n")
+        );
     }
 
     // what this catches: regression for card 1d9c0a64 on the exact captured case. She sent
@@ -323,12 +388,24 @@ mod tests {
             let d = command_descriptor(canonical).expect("registered");
             let manual = render_ai_help(d);
             let offered = offered_name_of_stored(canonical);
-            assert!(!manual.contains("tool_call") && !manual.contains("\"arguments\""), "{manual}");
+            assert!(
+                !manual.contains("tool_call") && !manual.contains("\"arguments\""),
+                "{manual}"
+            );
             let (name, args) = crate::sdk_codegen::read_call(&manual).expect("an example call");
-            assert_eq!(name, offered, "the example names her offered tool: {manual}");
+            assert_eq!(
+                name, offered,
+                "the example names her offered tool: {manual}"
+            );
             assert_eq!(resolve_wire_name(&name), canonical);
-            assert!(manual.starts_with(&format!("{offered}({{")) || manual.contains(&format!("\n{offered}({{")), "{manual}");
-            d.arguments.check(&Value::Object(args)).unwrap_or_else(|refusal| panic!("{canonical}: {refusal}\n{manual}"));
+            assert!(
+                manual.starts_with(&format!("{offered}({{"))
+                    || manual.contains(&format!("\n{offered}({{")),
+                "{manual}"
+            );
+            d.arguments
+                .check(&Value::Object(args))
+                .unwrap_or_else(|refusal| panic!("{canonical}: {refusal}\n{manual}"));
         }
     }
 
@@ -337,6 +414,9 @@ mod tests {
     fn no_args_command_renders_cleanly() {
         let d = crate::sdk_codegen::command_descriptor("ping").expect("registered");
         let manual = render_ai_help(d);
-        assert!(manual.contains("\nping({})\n"), "only optional arguments: the example is the bare call: {manual}");
+        assert!(
+            manual.contains("\nping({})\n"),
+            "only optional arguments: the example is the bare call: {manual}"
+        );
     }
 }

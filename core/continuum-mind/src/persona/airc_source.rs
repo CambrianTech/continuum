@@ -55,7 +55,10 @@ impl AircRagSource {
                 "transcript lines the speak gate would refuse were kept out of her burst — the contagion carrier (card 169eb543)"
             );
         }
-        units.into_iter().map(|unit| Self::format_item(&items[unit.last_idx], unit.collapsed)).collect()
+        units
+            .into_iter()
+            .map(|unit| Self::format_item(&items[unit.last_idx], unit.collapsed))
+            .collect()
     }
 
     fn collapse_work_receipts(items: &[Item], working: bool) -> (Vec<PackUnit>, usize) {
@@ -78,7 +81,11 @@ impl AircRagSource {
                 .iter()
                 .enumerate()
                 .filter(|(idx, item)| contributes[*idx] && !is_work_receipt(&item.text))
-                .map(|(idx, _)| PackUnit { last_idx: idx, order_idx: idx, collapsed: None })
+                .map(|(idx, _)| PackUnit {
+                    last_idx: idx,
+                    order_idx: idx,
+                    collapsed: None,
+                })
                 .collect();
             return (units, quarantined);
         }
@@ -98,7 +105,10 @@ impl AircRagSource {
                     Some(&r) => runs[r].receipts.push(idx),
                     None => {
                         open.insert(item.sender, runs.len());
-                        runs.push(Run { first: idx, receipts: vec![idx] });
+                        runs.push(Run {
+                            first: idx,
+                            receipts: vec![idx],
+                        });
                     }
                 }
             } else {
@@ -111,7 +121,11 @@ impl AircRagSource {
                 continue; // refused at the speak seam → never shown at the perception seam
             }
             if !is_work_receipt(&item.text) {
-                units.push(PackUnit { last_idx: idx, order_idx: idx, collapsed: None });
+                units.push(PackUnit {
+                    last_idx: idx,
+                    order_idx: idx,
+                    collapsed: None,
+                });
             }
         }
         for run in &runs {
@@ -119,9 +133,16 @@ impl AircRagSource {
             let collapsed = if run.receipts.len() == 1 {
                 None
             } else {
-                Some(Self::collapsed_receipt_text(run.receipts.iter().map(|i| items[*i].text.as_str()), run.receipts.len()))
+                Some(Self::collapsed_receipt_text(
+                    run.receipts.iter().map(|i| items[*i].text.as_str()),
+                    run.receipts.len(),
+                ))
             };
-            units.push(PackUnit { last_idx: newest, order_idx: run.first, collapsed });
+            units.push(PackUnit {
+                last_idx: newest,
+                order_idx: run.first,
+                collapsed,
+            });
         }
         units.sort_by_key(|u| u.order_idx);
         (units, quarantined)
@@ -135,7 +156,8 @@ impl AircRagSource {
                 let line = line.trim();
                 if line.starts_with(crate::cognition::presence_glyph::THOUGHT) {
                     last_thought = Some(line);
-                } else if let Some(rest) = line.strip_prefix(crate::cognition::presence_glyph::ACT) {
+                } else if let Some(rest) = line.strip_prefix(crate::cognition::presence_glyph::ACT)
+                {
                     let mut parts = rest.split_whitespace();
                     let verb = parts.next().unwrap_or("?"); // unwrap_or: a bare marker still tallies as unknown
                     let mark = parts.last().unwrap_or("·"); // unwrap_or: a verb without a mark tallies as neutral
@@ -147,11 +169,24 @@ impl AircRagSource {
                 }
             }
         }
-        let acts: Vec<String> = tally.iter().map(|(k, n)| if *n > 1 { format!("{k}×{n}") } else { k.clone() }).collect();
+        let acts: Vec<String> = tally
+            .iter()
+            .map(|(k, n)| {
+                if *n > 1 {
+                    format!("{k}×{n}")
+                } else {
+                    k.clone()
+                }
+            })
+            .collect();
         format!(
             "{} · ⚙ {batches} act batches: {}",
             last_thought.unwrap_or("💭 (working)"), // unwrap_or: a run of bare act lines has no thought to lead with
-            if acts.is_empty() { "(no receipts)".to_string() } else { acts.join(" · ") }
+            if acts.is_empty() {
+                "(no receipts)".to_string()
+            } else {
+                acts.join(" · ")
+            }
         )
     }
 
@@ -205,11 +240,17 @@ impl RagSource for AircRagSource {
             continuum_base::probe!(class = "airc_rag.unpinned", persona = %self.persona_id, "the turn pinned no thread of a room: nothing was said that she can see");
             return RagDelivery::empty(AIRC);
         };
-        if ctx.airc_room.is_some_and(|room| room.as_uuid() != thread.room) {
+        if ctx
+            .airc_room
+            .is_some_and(|room| room.as_uuid() != thread.room)
+        {
             continuum_base::probe!(class = "airc_rag.thread_elsewhere", persona = %self.persona_id, thread = %thread.room, "the pinned thread is of another room than the turn's: refused");
             return RagDelivery::empty(AIRC);
         }
-        let items = Self::thread_items(thread, crate::cognition::persona_workspace::acting_root_of(self.persona_id).is_some());
+        let items = Self::thread_items(
+            thread,
+            crate::cognition::persona_workspace::acting_root_of(self.persona_id).is_some(),
+        );
         tracing::debug!(persona_id = %self.persona_id, room = %thread.room, revision = thread.revision, items = items.len(), "airc_rag: deliver (pinned thread, every unit whole)");
         RagDelivery::of(AIRC, items, false)
     }
@@ -218,7 +259,11 @@ impl RagSource for AircRagSource {
 #[async_trait::async_trait]
 impl crate::cognition::llm_deliberation_faculty::ReadReceipt for AircRagSource {
     async fn read_through(&self, room: uuid::Uuid, record: &TranscriptEvent) {
-        if let Err(err) = self.reader.advance_read_cursor(self.persona_id, room, record).await {
+        if let Err(err) = self
+            .reader
+            .advance_read_cursor(self.persona_id, room, record)
+            .await
+        {
             tracing::warn!(
                 error = %err,
                 persona_id = %self.persona_id,

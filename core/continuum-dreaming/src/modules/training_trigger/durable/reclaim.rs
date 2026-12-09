@@ -12,36 +12,60 @@ use super::*;
 impl DurableStore {
     /// Return every active dispatch's submissions to pending and close the intent, then every row a
     /// closed intent left stranded; the count of submissions returned.
-    pub(in crate::modules::training_trigger) async fn reclaim_dispatched(&self) -> Result<usize, String> {
+    pub(in crate::modules::training_trigger) async fn reclaim_dispatched(
+        &self,
+    ) -> Result<usize, String> {
         let mut returned = 0;
         // the active-intent index only, a page at a time: each intent closed here leaves the index,
         // so the next page is the next active ones, and history is never scanned
         loop {
-        let result = self.adapter.query(QueryBuilder::new(DispatchIntent::COLLECTION).filter_eq("isActive", true).limit(64).build()).await;
-        if !result.success {
-            return Err(result.error.unwrap_or_else(|| "active dispatch query refused".into())); // the query failed; this supplies its missing diagnostic, never rows
-        }
-        let rows = result.data.ok_or("active dispatch query omitted rows")?;
-        if rows.is_empty() {
-            break;
-        }
-        for row in rows {
-            let mut intent: DispatchIntent = row.decode().map_err(|e| e.to_string())?; // decode the persisted ORM row into its typed owner
-            let id = entity_id(&intent.base)?;
-            for submission in &intent.submission_ids {
-                let Some(mut row) = self.submissions.find_by_id(*submission).await.map_err(|e| e.to_string())? else {
-                    continue; // a purged submission: nothing left to learn
-                };
-                if row.dispatch_id == Some(id) && row.retirement_id.is_none() {
-                    row.is_pending = true;
-                    row.dispatch_id = None;
-                    self.submissions.update(*submission, &row).await.map_err(|e| e.to_string())?;
-                    returned += 1;
-                }
+            let result = self
+                .adapter
+                .query(
+                    QueryBuilder::new(DispatchIntent::COLLECTION)
+                        .filter_eq("isActive", true)
+                        .limit(64)
+                        .build(),
+                )
+                .await;
+            if !result.success {
+                return Err(result
+                    .error
+                    .unwrap_or_else(|| "active dispatch query refused".into()));
+                // the query failed; this supplies its missing diagnostic, never rows
             }
-            intent.is_active = false;
-            self.dispatches.update(id, &intent).await.map_err(|e| e.to_string())?;
-        }
+            let rows = result.data.ok_or("active dispatch query omitted rows")?;
+            if rows.is_empty() {
+                break;
+            }
+            for row in rows {
+                let mut intent: DispatchIntent = row.decode().map_err(|e| e.to_string())?; // decode the persisted ORM row into its typed owner
+                let id = entity_id(&intent.base)?;
+                for submission in &intent.submission_ids {
+                    let Some(mut row) = self
+                        .submissions
+                        .find_by_id(*submission)
+                        .await
+                        .map_err(|e| e.to_string())?
+                    else {
+                        continue; // a purged submission: nothing left to learn
+                    };
+                    if row.dispatch_id == Some(id) && row.retirement_id.is_none() {
+                        row.is_pending = true;
+                        row.dispatch_id = None;
+                        self.submissions
+                            .update(*submission, &row)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        returned += 1;
+                    }
+                }
+                intent.is_active = false;
+                self.dispatches
+                    .update(id, &intent)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
         }
         Ok(returned + self.reclaim_stranded().await?)
     }
@@ -67,9 +91,14 @@ impl DurableStore {
                 )
                 .await;
             if !result.success {
-                return Err(result.error.unwrap_or_else(|| "stranded submission query refused".into())); // the query failed; this supplies its missing diagnostic, never rows
+                return Err(result
+                    .error
+                    .unwrap_or_else(|| "stranded submission query refused".into()));
+                // the query failed; this supplies its missing diagnostic, never rows
             }
-            let rows = result.data.ok_or("stranded submission query omitted rows")?;
+            let rows = result
+                .data
+                .ok_or("stranded submission query omitted rows")?;
             if rows.is_empty() {
                 return Ok(returned);
             }
@@ -78,7 +107,10 @@ impl DurableStore {
                 let id = entity_id(&submission.base)?;
                 submission.is_pending = true;
                 submission.dispatch_id = None;
-                self.submissions.update(id, &submission).await.map_err(|e| e.to_string())?;
+                self.submissions
+                    .update(id, &submission)
+                    .await
+                    .map_err(|e| e.to_string())?;
                 returned += 1;
             }
         }
@@ -119,31 +151,69 @@ mod tests {
         let (retired_row, mut retired) = submission(4, 2);
         let (open_id, open_intent) = intent(&[open_row], true);
         let (closed_id, closed_intent) = intent(&[stranded_row, retired_row], false);
-        for (row, dispatch) in [(&mut open, Some(open_id)), (&mut stranded, Some(closed_id)), (&mut retired, Some(closed_id))] {
+        for (row, dispatch) in [
+            (&mut open, Some(open_id)),
+            (&mut stranded, Some(closed_id)),
+            (&mut retired, Some(closed_id)),
+        ] {
             row.is_pending = false;
             row.dispatch_id = dispatch;
         }
         retired.retirement_id = Some(Uuid::new_v4());
         learned.is_pending = false;
         learned.learned = 2;
-        for (id, row) in [(open_row, &open), (stranded_row, &stranded), (learned_row, &learned), (retired_row, &retired)] {
+        for (id, row) in [
+            (open_row, &open),
+            (stranded_row, &stranded),
+            (learned_row, &learned),
+            (retired_row, &retired),
+        ] {
             store.submissions.save(id, row).await.expect("test: saved");
         }
-        store.dispatches.save(open_id, &open_intent).await.expect("test: open intent");
-        store.dispatches.save(closed_id, &closed_intent).await.expect("test: closed intent");
+        store
+            .dispatches
+            .save(open_id, &open_intent)
+            .await
+            .expect("test: open intent");
+        store
+            .dispatches
+            .save(closed_id, &closed_intent)
+            .await
+            .expect("test: closed intent");
 
-        assert_eq!(store.reclaim_dispatched().await.expect("test: reclaimed"), 2, "the open intent's row and the stranded row");
+        assert_eq!(
+            store.reclaim_dispatched().await.expect("test: reclaimed"),
+            2,
+            "the open intent's row and the stranded row"
+        );
         let state = |id| {
             let store = &store;
             async move {
-                let row = store.submissions.find_by_id(id).await.expect("test: read").expect("test: present");
+                let row = store
+                    .submissions
+                    .find_by_id(id)
+                    .await
+                    .expect("test: read")
+                    .expect("test: present");
                 (row.is_pending, row.dispatch_id.is_some())
             }
         };
         assert_eq!(state(open_row).await, (true, false));
         assert_eq!(state(stranded_row).await, (true, false));
-        assert_eq!(state(learned_row).await, (false, false), "a learned row stays learned");
-        assert_eq!(state(retired_row).await, (false, true), "a retired row keeps its receipt");
-        assert_eq!(store.reclaim_dispatched().await.expect("test: second pass"), 0, "idempotent");
+        assert_eq!(
+            state(learned_row).await,
+            (false, false),
+            "a learned row stays learned"
+        );
+        assert_eq!(
+            state(retired_row).await,
+            (false, true),
+            "a retired row keeps its receipt"
+        );
+        assert_eq!(
+            store.reclaim_dispatched().await.expect("test: second pass"),
+            0,
+            "idempotent"
+        );
     }
 }

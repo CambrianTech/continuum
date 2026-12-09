@@ -12,7 +12,8 @@ fn lane_snapshot(live: bool) -> crate::inference::llama_server::ServingSnapshot 
 
 /// A stand-in serving daemon for this test's single-resident lane: what it sends is what a
 /// request waiting out a relaunch hears.
-fn serving_daemon_fixture() -> std::sync::Arc<tokio::sync::watch::Sender<crate::inference::llama_server::ServingSnapshot>> {
+fn serving_daemon_fixture(
+) -> std::sync::Arc<tokio::sync::watch::Sender<crate::inference::llama_server::ServingSnapshot>> {
     let (daemon, published) = tokio::sync::watch::channel(lane_snapshot(true));
     crate::inference::lane_send::publish_serving_for_test(Some(published));
     std::sync::Arc::new(daemon)
@@ -22,8 +23,10 @@ fn serving_daemon_fixture() -> std::sync::Arc<tokio::sync::watch::Sender<crate::
 // must restore the original reply ceiling, not inherit the first reduction.
 #[tokio::test]
 async fn measured_reply_transport_retry_uses_each_quote() {
-    use crate::inference::lane_send::{send_with_lane_retry, DispatchAdmission, FillReceipt, PromptQuote};
     use crate::ai::types::{PromptAdmission, RequestAdmission};
+    use crate::inference::lane_send::{
+        send_with_lane_retry, DispatchAdmission, FillReceipt, PromptQuote,
+    };
     use axum::{http::StatusCode, routing::post, Json, Router};
     use std::sync::{Arc, Mutex};
     let posts = Arc::new(Mutex::new(Vec::<Value>::new()));
@@ -55,7 +58,9 @@ async fn measured_reply_transport_retry_uses_each_quote() {
                 }
             }
         }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("fixture listener");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("fixture listener");
     let address = listener.local_addr().expect("fixture address");
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
     let mut adapter = test_adapter();
@@ -63,20 +68,48 @@ async fn measured_reply_transport_retry_uses_each_quote() {
     adapter.config.single_resident_model = true;
     let original = serde_json::json!({"messages": [{"role":"user", "content":"unchanged prompt"}], "max_tokens":120000});
     let mut dispatched = 0;
-    let result = tokio::time::timeout(std::time::Duration::from_secs(5), send_with_lane_retry(
-        &adapter.config,
-        adapter.client.post(format!("http://{address}/v1/chat/completions")).header("Content-Type", "application/json"),
-        serde_json::to_vec(&original).expect("fixture JSON"), None,
-        FillReceipt {
-            model: "fixture", prompt_tokens: 4,
-            prompt_quote: Some(PromptQuote { client: &adapter.client, dedicated_lane: true, caller: "fixture", reply: 120000, request_id: "reply-retry" }),
-            admission: Some(DispatchAdmission { persona: uuid::Uuid::new_v4(), engine: None,
-                admission: RequestAdmission { window: 181826, lease: None, priced: PromptAdmission::EngineCounted } }),
-        }, &mut None, || dispatched += 1,
-    )).await;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        send_with_lane_retry(
+            &adapter.config,
+            adapter
+                .client
+                .post(format!("http://{address}/v1/chat/completions"))
+                .header("Content-Type", "application/json"),
+            serde_json::to_vec(&original).expect("fixture JSON"),
+            None,
+            FillReceipt {
+                model: "fixture",
+                prompt_tokens: 4,
+                prompt_quote: Some(PromptQuote {
+                    client: &adapter.client,
+                    dedicated_lane: true,
+                    caller: "fixture",
+                    reply: 120000,
+                    request_id: "reply-retry",
+                }),
+                admission: Some(DispatchAdmission {
+                    persona: uuid::Uuid::new_v4(),
+                    engine: None,
+                    admission: RequestAdmission {
+                        window: 181826,
+                        lease: None,
+                        priced: PromptAdmission::EngineCounted,
+                    },
+                }),
+            },
+            &mut None,
+            || dispatched += 1,
+        ),
+    )
+    .await;
     server.abort();
     let _ = server.await;
-    assert!(result.expect("bounded transport").expect("fits both measured quotes").status().is_success());
+    assert!(result
+        .expect("bounded transport")
+        .expect("fits both measured quotes")
+        .status()
+        .is_success());
     assert_eq!(dispatched, 2);
     let posts = posts.lock().expect("fixture posts");
     let quotes = quotes.lock().expect("fixture quotes");
@@ -97,7 +130,10 @@ async fn measured_reply_transport_retry_uses_each_quote() {
 #[test]
 fn only_the_output_limit_reads_as_a_cut() {
     use continuum_tool_protocol::{GenerationEnd, UnparsedArguments};
-    let runaway = format!("{{\"content\":\"x\",\"file_path\":\"/a{}", "e072".repeat(50));
+    let runaway = format!(
+        "{{\"content\":\"x\",\"file_path\":\"/a{}",
+        "e072".repeat(50)
+    );
     for (finish, end) in [
         (FinishReason::Length, GenerationEnd::OutputLimit),
         (FinishReason::Stop, GenerationEnd::Finished),
@@ -106,7 +142,8 @@ fn only_the_output_limit_reads_as_a_cut() {
         (FinishReason::Unreported, GenerationEnd::Unreported),
     ] {
         assert_eq!(finish.generation_end(), end, "{finish}");
-        let unparsed = UnparsedArguments::parse(runaway.clone(), end).expect_err("the fixture is not JSON"); // JUSTIFIED: the fixture is invalid by construction
+        let unparsed =
+            UnparsedArguments::parse(runaway.clone(), end).expect_err("the fixture is not JSON"); // JUSTIFIED: the fixture is invalid by construction
         let expected = match end {
             GenerationEnd::OutputLimit => matches!(unparsed, UnparsedArguments::Cut { .. }),
             GenerationEnd::Finished => matches!(unparsed, UnparsedArguments::Malformed { .. }),
@@ -127,17 +164,35 @@ async fn a_props_transport_failure_is_a_named_miss_and_never_latches() {
     // test could rebind); the path keeps this root's directory entry its own.
     let mut adapter = test_adapter();
     adapter.config.base_url = "http://127.0.0.1:0/slot-discovery-transport-miss".into();
-    let Err(miss) = crate::inference::slots::directory().discover_pool(&adapter.client, adapter.endpoints().root()).await else { panic!("test: nothing listens, yet a pool came back") };
+    let Err(miss) = crate::inference::slots::directory()
+        .discover_pool(&adapter.client, adapter.endpoints().root())
+        .await
+    else {
+        panic!("test: nothing listens, yet a pool came back")
+    };
     assert_eq!(miss.as_str(), "transport", "{miss:?}");
-    assert!(matches!(crate::inference::slots::directory().get(adapter.endpoints().root()), continuum_base::probed::Probed::NotAsked), "a transport error never latches");
+    assert!(
+        matches!(
+            crate::inference::slots::directory().get(adapter.endpoints().root()),
+            continuum_base::probed::Probed::NotAsked
+        ),
+        "a transport error never latches"
+    );
 }
 
 // Exercise the generation boundary, not just discovery: no miss may turn into
 // permit-only admission and an HTTP generation on an unowned slot.
 #[tokio::test]
 async fn slot_discovery_failure_refuses_generation_before_http_dispatch() {
-    use axum::{http::StatusCode, routing::{get, post}, Router};
-    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    use axum::{
+        http::StatusCode,
+        routing::{get, post},
+        Router,
+    };
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
 
     for (status, body, cause) in [
         (StatusCode::SERVICE_UNAVAILABLE, "loading", "not_ready"),
@@ -149,14 +204,22 @@ async fn slot_discovery_failure_refuses_generation_before_http_dispatch() {
         let counted = Arc::clone(&generations);
         let app = Router::new()
             .route("/props", get(move || async move { (status, body) }))
-            .route("/v1/chat/completions", post(move || {
-                let counted = Arc::clone(&counted);
-                async move {
-                    counted.fetch_add(1, Ordering::SeqCst);
-                    (StatusCode::INTERNAL_SERVER_ERROR, "generation must not be reached")
-                }
-            }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("fixture bind");
+            .route(
+                "/v1/chat/completions",
+                post(move || {
+                    let counted = Arc::clone(&counted);
+                    async move {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "generation must not be reached",
+                        )
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("fixture bind");
         let address = listener.local_addr().expect("fixture address");
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
         let mut adapter = test_adapter();
@@ -169,15 +232,28 @@ async fn slot_discovery_failure_refuses_generation_before_http_dispatch() {
         };
         let (sink, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let error = tokio::time::timeout(
-            std::time::Duration::from_secs(5), adapter.generate_stream_checked(request, sink, crate::ai::adapter::Dispatched::fixture()),
-        ).await.expect("bounded fixture").expect_err("discovery must refuse");
-        assert!(matches!(error, crate::ai::inference_error::InferenceError::Unavailable(_)), "{error}");
+            std::time::Duration::from_secs(5),
+            adapter.generate_stream_checked(
+                request,
+                sink,
+                crate::ai::adapter::Dispatched::fixture(),
+            ),
+        )
+        .await
+        .expect("bounded fixture")
+        .expect_err("discovery must refuse");
+        assert!(
+            matches!(
+                error,
+                crate::ai::inference_error::InferenceError::Unavailable(_)
+            ),
+            "{error}"
+        );
         assert!(error.to_string().contains(cause), "{error}");
         assert_eq!(generations.load(Ordering::SeqCst), 0, "{cause}");
         server.abort();
     }
 }
-
 
 // what this catches: be553169 — `live_served_window` is now the ONLY thing that stamps
 // RoutingInfo.served_context_window (ai/generate no longer gates on `is_local`, which
@@ -248,7 +324,9 @@ async fn a_server_error_frame_fails_the_act_never_an_empty_completion() {
     .expect("bounded fixture request");
     let error = result.expect_err("a server error frame is a failed act, never a completion");
     assert!(
-        error.to_string().contains("failed to process speculative batch"),
+        error
+            .to_string()
+            .contains("failed to process speculative batch"),
         "the server's own words reach the act's failure: {error}"
     );
     server.abort();
@@ -369,27 +447,57 @@ async fn structured_overflow_survives_adapter_and_prepared_transport_retry() {
             available: 29440
         })
     ));
-    assert_eq!(*quotes.lock().expect("actual quotes"), vec![body.clone(), body.clone()],
-        "the 503 transport retry must re-quote the unchanged prepared body");
+    assert_eq!(
+        *quotes.lock().expect("actual quotes"),
+        vec![body.clone(), body.clone()],
+        "the 503 transport retry must re-quote the unchanged prepared body"
+    );
     // Regression: text density varies across Kimi's turns. The finalized HTTP
     // count, not the previous turn's byte estimate, drives the same capacity
     // check used by guard_resident_model. Reply allowance stays separate from
     // the typed prompt count returned to the existing corrective fitter.
     let measured = crate::inference::serving_guard::quote_prompt(
         &adapter.client,
-        &adapter.client.post(format!("http://{address}/v1/chat/completions")).body(body.clone()),
+        &adapter
+            .client
+            .post(format!("http://{address}/v1/chat/completions"))
+            .body(body.clone()),
         std::time::Duration::from_secs(5),
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     use crate::inference::serving_guard::PromptCount;
-    assert!(PromptCount::Estimated(4).check(1400, "fixture", "fixture").is_ok());
-    assert!(matches!(PromptCount::Measured { prompt: measured, reply: 128 }
+    assert!(PromptCount::Estimated(4)
+        .check(1400, "fixture", "fixture")
+        .is_ok());
+    assert!(matches!(
+        PromptCount::Measured {
+            prompt: measured,
+            reply: 128
+        }
         .check(1400, "fixture", "fixture"),
-        Err(InferenceError::ContextExceeded { requested: 1319, available: 1400 })));
-    assert!(PromptCount::Estimated(2000).check(1600, "fixture", "fixture").is_err());
-    assert!(PromptCount::Measured { prompt: measured, reply: 128 }
-        .check(1600, "fixture", "fixture").is_ok(),
-        "a heuristic overestimate cannot veto a measured fit");
-    assert_eq!(received.lock().unwrap().len(), 3, "counting and refusal never generate");
+        Err(InferenceError::ContextExceeded {
+            requested: 1319,
+            available: 1400
+        })
+    ));
+    assert!(PromptCount::Estimated(2000)
+        .check(1600, "fixture", "fixture")
+        .is_err());
+    assert!(
+        PromptCount::Measured {
+            prompt: measured,
+            reply: 128
+        }
+        .check(1600, "fixture", "fixture")
+        .is_ok(),
+        "a heuristic overestimate cannot veto a measured fit"
+    );
+    assert_eq!(
+        received.lock().unwrap().len(),
+        3,
+        "counting and refusal never generate"
+    );
     // Use this same transport fixture to verify that quote failures remain
     // errors, never a zero-cost image estimate or a generation request.
     for (path, expected) in [
@@ -399,9 +507,13 @@ async fn structured_overflow_survives_adapter_and_prepared_transport_retry() {
     ] {
         let quoted = crate::inference::serving_guard::quote_prompt(
             &adapter.client,
-            &adapter.client.post(format!("http://{address}/{path}")).body(body.clone()),
+            &adapter
+                .client
+                .post(format!("http://{address}/{path}"))
+                .body(body.clone()),
             std::time::Duration::from_secs(5),
-        ).await;
+        )
+        .await;
         match expected {
             Ok(tokens) => assert_eq!(quoted.unwrap(), tokens),
             Err(message) => assert!(quoted.unwrap_err().contains(message)),
@@ -411,26 +523,42 @@ async fn structured_overflow_survives_adapter_and_prepared_transport_retry() {
     // from a failed connection without leaking URL, auth, or prompt data.
     // The short patience is fixture input, not a production timeout policy.
     let secret = "quote-fixture-secret";
-    let quote_failure = |path: &str| adapter.client
-        .post(format!("http://{address}/{path}?credential={secret}"))
-        .bearer_auth(secret).body(secret);
+    let quote_failure = |path: &str| {
+        adapter
+            .client
+            .post(format!("http://{address}/{path}?credential={secret}"))
+            .bearer_auth(secret)
+            .body(secret)
+    };
     let timeout = crate::inference::serving_guard::quote_prompt(
-        &adapter.client, &quote_failure("silent/chat/completions"),
+        &adapter.client,
+        &quote_failure("silent/chat/completions"),
         std::time::Duration::from_millis(50),
-    ).await.unwrap_err();
+    )
+    .await
+    .unwrap_err();
     assert!(timeout.contains("timeout=true"), "{timeout}");
-    assert!(!timeout.contains(secret) && !timeout.contains(&address.to_string()), "{timeout}");
+    assert!(
+        !timeout.contains(secret) && !timeout.contains(&address.to_string()),
+        "{timeout}"
+    );
     server.abort();
     let _ = server.await;
     // Do not reuse a keep-alive connection accepted before listener shutdown.
     let disconnected_client = reqwest::Client::builder().no_proxy().build().unwrap();
     let disconnected = crate::inference::serving_guard::quote_prompt(
-        &disconnected_client, &quote_failure("v1/chat/completions"),
+        &disconnected_client,
+        &quote_failure("v1/chat/completions"),
         std::time::Duration::from_secs(5),
-    ).await.unwrap_err();
+    )
+    .await
+    .unwrap_err();
     assert!(disconnected.contains("connect=true"), "{disconnected}");
     assert!(disconnected.contains("io_source=Some"), "{disconnected}");
-    assert!(!disconnected.contains(secret) && !disconnected.contains(&address.to_string()), "{disconnected}");
+    assert!(
+        !disconnected.contains(secret) && !disconnected.contains(&address.to_string()),
+        "{disconnected}"
+    );
     let received = received.lock().expect("actual wire requests");
     assert_eq!(received.len(), 3);
     assert_eq!(received[1], body);
@@ -550,26 +678,52 @@ async fn single_slot_background_use_preserves_only_successfully_saved_activity_p
     let root = adapter.endpoints().root().to_owned();
     let endpoint = crate::inference::slots::directory().endpoint(&root);
     let transition = endpoint.transition().await;
-    let generation = transition.start_generation().expect("fixture engine generation");
-    transition.ready(&root, &generation, crate::inference::slots::KvPageContract {
-        model_id: "test-model".into(), model: "fixture.gguf".into(), adapters: vec![],
-        page_dir: None, context: 8192, slots: 1, cache_type: None, flash_attn: None,
-        revisions: None,
-    }).expect("fixture owned engine readiness");
+    let generation = transition
+        .start_generation()
+        .expect("fixture engine generation");
+    transition
+        .ready(
+            &root,
+            &generation,
+            crate::inference::slots::KvPageContract {
+                model_id: "test-model".into(),
+                model: "fixture.gguf".into(),
+                adapters: vec![],
+                page_dir: None,
+                context: 8192,
+                slots: 1,
+                cache_type: None,
+                flash_attn: None,
+                revisions: None,
+            },
+        )
+        .expect("fixture owned engine readiness");
     drop(transition);
-    assert!(matches!(crate::inference::slots::directory().discover_pool(&adapter.client, adapter.endpoints().root()).await,
-        Err(crate::inference::slots::PoolDiscoveryMiss::GeometryMismatch { .. })),
-        "props cannot authorize an already installed pool with different geometry");
+    assert!(
+        matches!(
+            crate::inference::slots::directory()
+                .discover_pool(&adapter.client, adapter.endpoints().root())
+                .await,
+            Err(crate::inference::slots::PoolDiscoveryMiss::GeometryMismatch { .. })
+        ),
+        "props cannot authorize an already installed pool with different geometry"
+    );
     assert!(!crate::inference::slots::directory().page_admission_known(&root));
     props_slots.store(1, Ordering::SeqCst);
-    assert!(crate::inference::slots::directory().discover_pool(&adapter.client, adapter.endpoints().root()).await.is_ok());
+    assert!(crate::inference::slots::directory()
+        .discover_pool(&adapter.client, adapter.endpoints().root())
+        .await
+        .is_ok());
     assert!(crate::inference::slots::directory().page_admission_known(&root));
     let owned_geometry = endpoint.served_geometry().expect("fixture owned geometry");
-    let observed_service = || crate::inference::resource_admission::leased_in_sent_samples()
-        .iter().filter_map(|sample| sample.served(&root, Some("test-model"))).collect::<Vec<_>>();
-    let activity =
-        crate::inference::slots::PageKey::mind(uuid::Uuid::new_v4())
-            .expect("non-nil fixture activity");
+    let observed_service = || {
+        crate::inference::resource_admission::leased_in_sent_samples()
+            .iter()
+            .filter_map(|sample| sample.served(&root, Some("test-model")))
+            .collect::<Vec<_>>()
+    };
+    let activity = crate::inference::slots::PageKey::mind(uuid::Uuid::new_v4())
+        .expect("non-nil fixture activity");
     let turn = TextGenerationRequest {
         messages: vec![ChatMessage::text("user", "activity")],
         persona_id: Some(activity.persona().to_string()),
@@ -603,15 +757,30 @@ async fn single_slot_background_use_preserves_only_successfully_saved_activity_p
         persona_id: Some(uuid::Uuid::new_v4().to_string()),
         ..turn.clone()
     };
-    assert!(!observed_service().is_empty(), "real adapter terminal records owned service");
-    assert!(observed_service().iter().all(|tokens| *tokens == 4), "full prompt includes cached prefix; evaluated suffix is not the count");
-    assert_eq!(crate::inference::resource_admission::PromptSample::geometry_median(
-        &crate::inference::resource_admission::leased_in_sent_samples(), &root, &owned_geometry,
-    ), Some(4), "real adapter terminal preserves launch model, window, lanes and generation");
+    assert!(
+        !observed_service().is_empty(),
+        "real adapter terminal records owned service"
+    );
+    assert!(
+        observed_service().iter().all(|tokens| *tokens == 4),
+        "full prompt includes cached prefix; evaluated suffix is not the count"
+    );
+    assert_eq!(
+        crate::inference::resource_admission::PromptSample::geometry_median(
+            &crate::inference::resource_admission::leased_in_sent_samples(),
+            &root,
+            &owned_geometry,
+        ),
+        Some(4),
+        "real adapter terminal preserves launch model, window, lanes and generation"
+    );
     generation_mode.store(1, Ordering::SeqCst);
     assert!(tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        adapter.generate_text(failed_turn.clone(), crate::ai::adapter::Dispatched::fixture()),
+        adapter.generate_text(
+            failed_turn.clone(),
+            crate::ai::adapter::Dispatched::fixture()
+        ),
     )
     .await
     .expect("bounded failed generation")
@@ -632,8 +801,8 @@ async fn single_slot_background_use_preserves_only_successfully_saved_activity_p
     assert_eq!(
         actions,
         [
-            "generate", "save", "generate", "restore", "generate", "save", "generate",
-            "generate", "save", "generate", "restore", "generate"
+            "generate", "save", "generate", "restore", "generate", "save", "generate", "generate",
+            "save", "generate", "restore", "generate"
         ]
     );
     let filename = crate::inference::slots::page_filename(&activity);
@@ -659,7 +828,11 @@ async fn single_slot_background_use_preserves_only_successfully_saved_activity_p
             // assertion that cancellation stops a production backend.
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             {
-                let generation = adapter.generate_stream(failed_turn.clone(), tx, crate::ai::adapter::Dispatched::fixture());
+                let generation = adapter.generate_stream(
+                    failed_turn.clone(),
+                    tx,
+                    crate::ai::adapter::Dispatched::fixture(),
+                );
                 tokio::pin!(generation);
                 tokio::time::timeout(std::time::Duration::from_secs(5), async {
                     tokio::select! {
@@ -673,7 +846,10 @@ async fn single_slot_background_use_preserves_only_successfully_saved_activity_p
         } else {
             let result = tokio::time::timeout(
                 std::time::Duration::from_secs(5),
-                adapter.generate_text(failed_turn.clone(), crate::ai::adapter::Dispatched::fixture()),
+                adapter.generate_text(
+                    failed_turn.clone(),
+                    crate::ai::adapter::Dispatched::fixture(),
+                ),
             )
             .await
             .expect("bounded interrupted generation");
@@ -685,7 +861,10 @@ async fn single_slot_background_use_preserves_only_successfully_saved_activity_p
                 assert_eq!(result.expect("existing EOF response").text, "partial");
             }
         }
-        assert!(!observed_service().contains(&4444), "partial usage before EOF/error/cancellation cannot certify service");
+        assert!(
+            !observed_service().contains(&4444),
+            "partial usage before EOF/error/cancellation cannot certify service"
+        );
         generation_mode.store(0, Ordering::SeqCst);
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -747,11 +926,22 @@ async fn single_slot_background_use_preserves_only_successfully_saved_activity_p
         ["save", "generate", "restore", "generate", "generate"]
     );
     generation_mode.store(5, Ordering::SeqCst);
-    tokio::time::timeout(std::time::Duration::from_secs(5), adapter.generate_text(TextGenerationRequest::default(), crate::ai::adapter::Dispatched::fixture()))
-        .await.expect("bounded foreign alias response").expect("response compatibility");
-    assert!(!crate::inference::resource_admission::leased_in_sent_samples().iter()
-        .any(|sample| sample.served(&root, Some("foreign-alias")).is_some()),
-        "a wire alias that differs from the admitted engine cannot certify local service");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        adapter.generate_text(
+            TextGenerationRequest::default(),
+            crate::ai::adapter::Dispatched::fixture(),
+        ),
+    )
+    .await
+    .expect("bounded foreign alias response")
+    .expect("response compatibility");
+    assert!(
+        !crate::inference::resource_admission::leased_in_sent_samples()
+            .iter()
+            .any(|sample| sample.served(&root, Some("foreign-alias")).is_some()),
+        "a wire alias that differs from the admitted engine cannot certify local service"
+    );
     server.abort();
     let _ = server.await;
 }
@@ -763,11 +953,23 @@ fn generation_admission_follows_effective_endpoint_not_provider_label() {
     use crate::ai::adapter::GenerationAdmissionOwner;
     let mut adapter = test_adapter();
     adapter.config.provider_id = "arbitrary-http-protocol".into();
-    assert!(!adapter.capabilities().is_local, "historical HTTP metadata is remote");
-    assert_eq!(adapter.generation_admission_for("http://127.0.0.1:0/v1/"), GenerationAdmissionOwner::SharedLocal);
-    assert_eq!(adapter.generation_admission_for("http://127.0.0.1:42"), GenerationAdmissionOwner::Adapter);
+    assert!(
+        !adapter.capabilities().is_local,
+        "historical HTTP metadata is remote"
+    );
+    assert_eq!(
+        adapter.generation_admission_for("http://127.0.0.1:0/v1/"),
+        GenerationAdmissionOwner::SharedLocal
+    );
+    assert_eq!(
+        adapter.generation_admission_for("http://127.0.0.1:42"),
+        GenerationAdmissionOwner::Adapter
+    );
     let adapter = adapter.with_dedicated_lane();
-    assert_eq!(adapter.generation_admission_for("http://127.0.0.1:0"), GenerationAdmissionOwner::Adapter);
+    assert_eq!(
+        adapter.generation_admission_for("http://127.0.0.1:0"),
+        GenerationAdmissionOwner::Adapter
+    );
 }
 
 // what this catches (timer audit row H4, 2026-11-14): a POST refused mid-relaunch (503 loading)
@@ -783,49 +985,81 @@ async fn a_relaunch_refusal_resends_on_the_live_publish_and_never_on_a_timer() {
     let (posted_tx, mut posted) = tokio::sync::mpsc::unbounded_channel::<usize>();
     let count = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&count);
-    let app = Router::new().route("/v1/chat/completions", post(move || {
-        let posted_tx = posted_tx.clone();
-        let count = Arc::clone(&counter);
-        async move {
-            let n = count.fetch_add(1, Ordering::SeqCst) + 1;
-            drop(posted_tx.send(n));
-            if n == 1 { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK }
-        }
-    }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("fixture listener");
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let posted_tx = posted_tx.clone();
+            let count = Arc::clone(&counter);
+            async move {
+                let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+                drop(posted_tx.send(n));
+                if n == 1 {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::OK
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("fixture listener");
     let address = listener.local_addr().expect("fixture address");
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
     let mut adapter = test_adapter();
     adapter.config.base_url = format!("http://{address}");
     adapter.config.single_resident_model = true;
     let url = format!("http://{address}/v1/chat/completions");
-    let fill = crate::inference::lane_send::FillReceipt { model: "fixture", prompt_tokens: 1, prompt_quote: None, admission: None };
+    let fill = crate::inference::lane_send::FillReceipt {
+        model: "fixture",
+        prompt_tokens: 1,
+        prompt_quote: None,
+        admission: None,
+    };
     let mut reservation = None;
 
     let daemon = serving_daemon_fixture();
     let drive = async {
-        assert_eq!(posted.recv().await, Some(1), "the first POST meets a loading lane");
+        assert_eq!(
+            posted.recv().await,
+            Some(1),
+            "the first POST meets a loading lane"
+        );
         daemon.send_replace(lane_snapshot(false));
         assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(200), posted.recv()).await.is_err(),
+            tokio::time::timeout(std::time::Duration::from_millis(200), posted.recv())
+                .await
+                .is_err(),
             "a publish that is not live keeps the request waiting"
         );
         daemon.send_replace(lane_snapshot(true));
-        assert_eq!(posted.recv().await, Some(2), "the live publish resends the same request");
+        assert_eq!(
+            posted.recv().await,
+            Some(2),
+            "the live publish resends the same request"
+        );
     };
     let send = crate::inference::lane_send::send_with_lane_retry(
         &adapter.config,
-        adapter.client.post(&url).header("Content-Type", "application/json"),
+        adapter
+            .client
+            .post(&url)
+            .header("Content-Type", "application/json"),
         b"{}".to_vec(),
         None,
         fill,
         &mut reservation,
         || {},
     );
-    let (sent, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async { tokio::join!(send, drive) })
-        .await
-        .expect("test: bounded");
-    assert!(sent.expect("the resend reaches the relaunched lane").status().is_success());
+    let (sent, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(send, drive)
+    })
+    .await
+    .expect("test: bounded");
+    assert!(sent
+        .expect("the resend reaches the relaunched lane")
+        .status()
+        .is_success());
 
     // No serving daemon publishes this lane: nothing relaunches it, so the 503 stands at once.
     crate::inference::lane_send::publish_serving_for_test(None);
@@ -834,7 +1068,10 @@ async fn a_relaunch_refusal_resends_on_the_live_publish_and_never_on_a_timer() {
         std::time::Duration::from_secs(10),
         crate::inference::lane_send::send_with_lane_retry(
             &adapter.config,
-            adapter.client.post(&url).header("Content-Type", "application/json"),
+            adapter
+                .client
+                .post(&url)
+                .header("Content-Type", "application/json"),
             b"{}".to_vec(),
             None,
             fill,
@@ -844,7 +1081,10 @@ async fn a_relaunch_refusal_resends_on_the_live_publish_and_never_on_a_timer() {
     )
     .await
     .expect("test: bounded");
-    assert!(refused.is_err(), "a 503 with no daemon to relaunch the lane is classified, never waited on");
+    assert!(
+        refused.is_err(),
+        "a 503 with no daemon to relaunch the lane is classified, never waited on"
+    );
     assert_eq!(posted.recv().await, Some(1));
     assert!(posted.try_recv().is_err(), "it was sent once, never resent");
     server.abort();

@@ -280,7 +280,11 @@ impl GpuMonitor for MockMonitor {
         // the scenario sets the reading as it happens: observed now, taken before the read
         let observed = crate::resources::Observed::now();
         let ours = crate::resources::Reading::Measured(self.process_bytes());
-        self.free_bytes().map(|free| GpuFrame { free, ours, observed })
+        self.free_bytes().map(|free| GpuFrame {
+            free,
+            ours,
+            observed,
+        })
     }
     fn process_bytes(&self) -> u64 {
         self.process_bytes
@@ -368,7 +372,9 @@ pub struct GpuBackendFactory {
 inventory::collect!(GpuBackendFactory);
 
 /// The first monitor any factory brings up, asking in preference order; later factories are never called.
-fn first_monitor<'a>(factories: impl IntoIterator<Item = &'a GpuBackendFactory>) -> Option<Arc<dyn GpuMonitor>> {
+fn first_monitor<'a>(
+    factories: impl IntoIterator<Item = &'a GpuBackendFactory>,
+) -> Option<Arc<dyn GpuMonitor>> {
     let mut ordered: Vec<&GpuBackendFactory> = factories.into_iter().collect();
     ordered.sort_by_key(|factory| factory.preference);
     ordered.into_iter().find_map(|factory| (factory.monitor)())
@@ -488,14 +494,38 @@ mod tests {
             LATE_ASKS.fetch_add(1, Ordering::SeqCst);
             Some(Arc::new(MockMonitor::new(9)))
         }
-        let late_factory = GpuBackendFactory { preference: 2, name: "late", monitor: late };
-        let found_factory = GpuBackendFactory { preference: 1, name: "found", monitor: found };
-        let absent_factory = GpuBackendFactory { preference: 0, name: "absent", monitor: absent };
+        let late_factory = GpuBackendFactory {
+            preference: 2,
+            name: "late",
+            monitor: late,
+        };
+        let found_factory = GpuBackendFactory {
+            preference: 1,
+            name: "found",
+            monitor: found,
+        };
+        let absent_factory = GpuBackendFactory {
+            preference: 0,
+            name: "absent",
+            monitor: absent,
+        };
         // registration order is not preference order
-        let chosen = first_monitor([&late_factory, &found_factory, &absent_factory]).map(|m| m.total_bytes());
-        assert_eq!(chosen, Some(7), "the preferred backend with a device answers");
-        assert_eq!(LATE_ASKS.load(Ordering::SeqCst), 0, "a backend after the winner is never asked");
-        assert!(first_monitor([&absent_factory]).is_none(), "no device on any backend is None, never a stand-in");
+        let chosen = first_monitor([&late_factory, &found_factory, &absent_factory])
+            .map(|m| m.total_bytes());
+        assert_eq!(
+            chosen,
+            Some(7),
+            "the preferred backend with a device answers"
+        );
+        assert_eq!(
+            LATE_ASKS.load(Ordering::SeqCst),
+            0,
+            "a backend after the winner is never asked"
+        );
+        assert!(
+            first_monitor([&absent_factory]).is_none(),
+            "no device on any backend is None, never a stand-in"
+        );
     }
 
     #[tokio::test]

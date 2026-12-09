@@ -24,14 +24,31 @@ pub enum TrainingWait {
     /// The serving lifecycle refuses admission now (a boot or relaunch window, a core handoff).
     Serving(GateRefusal),
     /// Governed capacity in `kind` is short for `consumer`: resumable once that much is free.
-    Capacity { consumer: String, kind: ResourceKind, needed: u64, available: u64 },
+    Capacity {
+        consumer: String,
+        kind: ResourceKind,
+        needed: u64,
+        available: u64,
+    },
 }
 
 impl std::fmt::Display for TrainingWait {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Serving(refusal) => write!(f, "the serving lifecycle refuses training admission now ({})", refusal.name()),
-            Self::Capacity { consumer, kind, needed, available } => write!(f, "{consumer}: {available} of {needed} governed {kind:?} bytes are free"),
+            Self::Serving(refusal) => write!(
+                f,
+                "the serving lifecycle refuses training admission now ({})",
+                refusal.name()
+            ),
+            Self::Capacity {
+                consumer,
+                kind,
+                needed,
+                available,
+            } => write!(
+                f,
+                "{consumer}: {available} of {needed} governed {kind:?} bytes are free"
+            ),
         }
     }
 }
@@ -40,7 +57,13 @@ impl std::fmt::Display for TrainingWait {
 /// mind's serving resources (her act gate, a lane, a slot) tries here, and on a [`TrainingWait`]
 /// lets them all go and ends its pass; its next pass asks again (#5925). Same authority, same
 /// gate, no capacity made up.
-pub fn try_training_memory(daemon: &std::sync::Arc<ResourceDaemon>, admission: Admission<'_>, consumer: &str, kind: ResourceKind, bytes: u64) -> Result<Result<LeaseGuard, TrainingWait>, String> {
+pub fn try_training_memory(
+    daemon: &std::sync::Arc<ResourceDaemon>,
+    admission: Admission<'_>,
+    consumer: &str,
+    kind: ResourceKind,
+    bytes: u64,
+) -> Result<Result<LeaseGuard, TrainingWait>, String> {
     if bytes == 0 {
         return Err("training memory requirement must be measured before admission".into());
     }
@@ -58,9 +81,19 @@ pub fn try_training_memory(daemon: &std::sync::Arc<ResourceDaemon>, admission: A
     match attempt {
         Ok(guard) => Ok(Ok(guard)),
         Err(LeaseError::InsufficientCapacity { available, .. }) => {
-            continuum_base::probe!(class = "training.admission.waiting", consumer = consumer, footprint_bytes = bytes, available_bytes = available,
-                "a training lease waits for governed capacity, holding no serving resource");
-            Ok(Err(TrainingWait::Capacity { consumer: consumer.to_owned(), kind, needed: bytes, available }))
+            continuum_base::probe!(
+                class = "training.admission.waiting",
+                consumer = consumer,
+                footprint_bytes = bytes,
+                available_bytes = available,
+                "a training lease waits for governed capacity, holding no serving resource"
+            );
+            Ok(Err(TrainingWait::Capacity {
+                consumer: consumer.to_owned(),
+                kind,
+                needed: bytes,
+                available,
+            }))
         }
         Err(error) => Err(format!("training memory admission failed: {error:?}")),
     }
@@ -70,15 +103,28 @@ pub fn try_training_memory(daemon: &std::sync::Arc<ResourceDaemon>, admission: A
 /// keeps until a release grants it (never refused for pressure, only past what the memory could ever
 /// hold). The serving gate is not held while waiting; what is granted is spent through [`try_carve`],
 /// which checks it.
-pub fn ask_training_memory(daemon: &std::sync::Arc<ResourceDaemon>, consumer: &str, kind: ResourceKind, bytes: u64) -> Result<crate::resources::Ask, LeaseError> {
+pub fn ask_training_memory(
+    daemon: &std::sync::Arc<ResourceDaemon>,
+    consumer: &str,
+    kind: ResourceKind,
+    bytes: u64,
+) -> Result<crate::resources::Ask, LeaseError> {
     daemon.ask(&request(consumer, kind, bytes))
 }
 
 /// [`try_training_memory`], spent from `reserve` (a granted ask its owner keeps) instead of asked for:
 /// the bytes move from the reserve to the new lease in one transition. A serving gate that refuses now
 /// leaves the reserve as it was, for the caller to try again or let go.
-pub fn try_carve(daemon: &std::sync::Arc<ResourceDaemon>, admission: Admission<'_>, stage: Carve<'_>) -> Result<Result<LeaseGuard, TrainingWait>, crate::resources::CarveError> {
-    let Carve { reserve, consumer, bytes } = stage;
+pub fn try_carve(
+    daemon: &std::sync::Arc<ResourceDaemon>,
+    admission: Admission<'_>,
+    stage: Carve<'_>,
+) -> Result<Result<LeaseGuard, TrainingWait>, crate::resources::CarveError> {
+    let Carve {
+        reserve,
+        consumer,
+        bytes,
+    } = stage;
     let decided = match admission {
         Admission::Free(gate) => gate.hold_for_admission().map(Some),
         Admission::Within(gate, operation) => gate.admit_within(operation).map(|()| None),
@@ -87,7 +133,12 @@ pub fn try_carve(daemon: &std::sync::Arc<ResourceDaemon>, admission: Admission<'
         Ok(hold) => hold,
         Err(refusal) => return Ok(Err(TrainingWait::Serving(refusal))),
     };
-    let Some(kind) = reserve.kind() else { return Err(LeaseError::MissingLease { lease_id: reserve.lease_id().to_owned() }.into()) };
+    let Some(kind) = reserve.kind() else {
+        return Err(LeaseError::MissingLease {
+            lease_id: reserve.lease_id().to_owned(),
+        }
+        .into());
+    };
     let carved = daemon.carve(reserve, &request(consumer, kind, bytes));
     drop(hold);
     carved.map(Ok)
@@ -102,7 +153,11 @@ pub struct Carve<'a> {
 
 /// The caller retains this guard through child exit/reap. This non-expiring, pinned lease cannot be
 /// reclaimed while the child runs: the lifetime of the process, not a timer, owns release.
-pub fn acquire_training_memory(consumer: &str, kind: ResourceKind, bytes: u64) -> Result<LeaseGuard, String> {
+pub fn acquire_training_memory(
+    consumer: &str,
+    kind: ResourceKind,
+    bytes: u64,
+) -> Result<LeaseGuard, String> {
     if bytes == 0 {
         return Err("training memory requirement must be measured before admission".into());
     }

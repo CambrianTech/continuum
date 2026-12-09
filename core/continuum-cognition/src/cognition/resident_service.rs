@@ -62,7 +62,10 @@ pub fn close_windows(span: Window) -> Vec<(Uuid, ResidentWindow)> {
         .iter_mut()
         .map(|mut entry| {
             let persona = *entry.key();
-            let since = in_flight.iter().find(|(p, _)| *p == persona).map(|(_, start)| *start);
+            let since = in_flight
+                .iter()
+                .find(|(p, _)| *p == persona)
+                .map(|(_, start)| *start);
             (persona, entry.value_mut().close(span, since))
         })
         .collect()
@@ -106,7 +109,10 @@ fn turn_of(
         None if deferred_before_dispatch => Some(Refusal::LaneStarved),
         None => None,
     };
-    Turn { completion, refusal }
+    Turn {
+        completion,
+        refusal,
+    }
 }
 
 fn saturating_u32(n: usize) -> u32 {
@@ -121,7 +127,11 @@ mod tests {
     fn served(model: &str) -> GenerationReceipt {
         GenerationReceipt {
             submitted_request_id: "r".into(),
-            outcome: GenerationOutcome::Served { model: model.into(), provider: "llamacpp".into(), provider_request_id: None },
+            outcome: GenerationOutcome::Served {
+                model: model.into(),
+                provider: "llamacpp".into(),
+                provider_request_id: None,
+            },
             capture: None,
             genes: Vec::new(),
             gene_scales: Vec::new(),
@@ -134,20 +144,41 @@ mod tests {
     // turn that served generations and then parked is a completion AND the parking refusal.
     #[test]
     fn a_refusal_before_inference_is_demand_with_no_completion_and_keeps_its_numbers() {
-        let kimi = CapacityRefusal::from(PromptCapacityError { required_tokens: 26_101, budget_tokens: 17_829 });
+        let kimi = CapacityRefusal::from(PromptCapacityError {
+            required_tokens: 26_101,
+            budget_tokens: 17_829,
+        });
         let metrics = TurnMetrics::default();
         let turn = turn_of(Some(&kimi), false, true, &[], &metrics, 0, 2_000);
         assert_eq!(turn.completion, None);
         assert_eq!(
             turn.refusal,
-            Some(Refusal::PromptCapacity { required_tokens: 26_101, budget_tokens: 17_829, context_window: None })
+            Some(Refusal::PromptCapacity {
+                required_tokens: 26_101,
+                budget_tokens: 17_829,
+                context_window: None
+            })
         );
 
-        let worked = turn_of(Some(&kimi), false, false, &[served("qwen3.6-35b-a3b")], &metrics, 2, 90_000);
-        assert_eq!(worked.completion.map(|c| (c.acts, c.model)), Some((2, "qwen3.6-35b-a3b".to_string())));
+        let worked = turn_of(
+            Some(&kimi),
+            false,
+            false,
+            &[served("qwen3.6-35b-a3b")],
+            &metrics,
+            2,
+            90_000,
+        );
+        assert_eq!(
+            worked.completion.map(|c| (c.acts, c.model)),
+            Some((2, "qwen3.6-35b-a3b".to_string()))
+        );
         assert!(worked.refusal.is_some());
 
         let starved = turn_of(None, false, true, &[], &metrics, 0, 600_000);
-        assert_eq!((starved.completion, starved.refusal), (None, Some(Refusal::LaneStarved)));
+        assert_eq!(
+            (starved.completion, starved.refusal),
+            (None, Some(Refusal::LaneStarved))
+        );
     }
 }

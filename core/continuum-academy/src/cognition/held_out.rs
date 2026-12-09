@@ -66,7 +66,9 @@ impl CardTask {
     /// A review card's title names no set, so a review of a lesson reads as real work.
     pub fn coursework_set(&self) -> Option<crate::cognition::coursework::CourseworkSet> {
         match self {
-            CardTask::Task(identity) => crate::cognition::coursework::CourseworkSet::parse(&identity.set),
+            CardTask::Task(identity) => {
+                crate::cognition::coursework::CourseworkSet::parse(&identity.set)
+            }
             CardTask::ReviewOf(_) | CardTask::NotATask => None,
         }
     }

@@ -37,10 +37,10 @@
 #[cfg(test)]
 mod tests;
 
+use crate::persona::Carries;
 use crate::persona::{MindId, PersonaId};
 use crate::pipeline::{HandoffRefusal, Identified, Refused, RetireRefusal, Roles, StageRefusal};
 use crate::residency::{Completion, Direction, Execute, Learns, Native, TierRefusal};
-use crate::persona::Carries;
 
 /// Why a mind was not staged. Either way she is handed back.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -75,7 +75,10 @@ pub enum HandoffError {
     /// The bind happened (next is active); the previous mind's copy-out could not begin. She stays
     /// retiring, awaiting a copy-out, in the engine's custody: [`PersonaEngine::retry_retire`].
     #[error("{previous:?} is bound out but her copy-out did not begin: {refusal}")]
-    CopyOut { previous: PersonaId, refusal: TierRefusal },
+    CopyOut {
+        previous: PersonaId,
+        refusal: TierRefusal,
+    },
 }
 
 /// Why a retirement did not finish. She stays retiring, in the engine's custody.
@@ -103,7 +106,11 @@ where
     T: Execute,
 {
     pub fn new(tier: T) -> Self {
-        Self { roles: Roles::default(), tier, decoding: None }
+        Self {
+            roles: Roles::default(),
+            tier,
+            decoding: None,
+        }
     }
 
     /// The mind decoding now.
@@ -157,7 +164,9 @@ where
     pub fn submit(&mut self, work: T::Work) -> Result<(), DecodeError> {
         let mind = self.active_mind()?;
         if !self.decode_landed() {
-            return Err(DecodeError::InFlight { active: mind.persona });
+            return Err(DecodeError::InFlight {
+                active: mind.persona,
+            });
         }
         self.decoding = Some(self.tier.submit(mind, work)?);
         Ok(())
@@ -191,7 +200,10 @@ where
     }
 
     fn active_mind(&self) -> Result<MindId, DecodeError> {
-        self.roles.active().map(Identified::mind).ok_or(DecodeError::NoneActive)
+        self.roles
+            .active()
+            .map(Identified::mind)
+            .ok_or(DecodeError::NoneActive)
     }
 
     /// Begin `unit`'s copy-in (the tier is handed the blocks she carries) and hold her as next.
@@ -199,16 +211,25 @@ where
     /// never leaves a copy-in running for nobody. Runs while the active mind decodes.
     pub fn stage(&mut self, mut unit: U) -> Result<(), Refused<StageError, U>> {
         if let Some(reason) = self.roles.admits(unit.persona()) {
-            return Err(Refused { reason: reason.into(), returned: unit });
+            return Err(Refused {
+                reason: reason.into(),
+                returned: unit,
+            });
         }
         let mind = unit.mind();
         let fence = match self.tier.begin(mind, unit.blocks_mut(), Direction::In) {
             Ok(fence) => fence,
-            Err(refusal) => return Err(Refused { reason: refusal.into(), returned: unit }),
+            Err(refusal) => {
+                return Err(Refused {
+                    reason: refusal.into(),
+                    returned: unit,
+                })
+            }
         };
-        self.roles
-            .stage(unit, fence)
-            .map_err(|refused| Refused { reason: refused.reason.into(), returned: refused.returned.0 })
+        self.roles.stage(unit, fence).map_err(|refused| Refused {
+            reason: refused.reason.into(),
+            returned: refused.returned.0,
+        })
     }
 
     /// Bind next once the active mind's decode and next's copy-in have landed, then begin the
@@ -250,16 +271,28 @@ where
     /// tier is handed her own blocks. Does nothing when no copy-out awaits.
     pub fn retry_retire(&mut self) -> Result<(), HandoffError> {
         let tier_name = self.tier.name();
-        let Some((tag, unit)) = self.roles.awaiting_copy_out_mut() else { return Ok(()) };
+        let Some((tag, unit)) = self.roles.awaiting_copy_out_mut() else {
+            return Ok(());
+        };
         let fence = self
             .tier
             .begin(tag.mind, unit.blocks_mut(), Direction::Out)
-            .map_err(|refusal| HandoffError::CopyOut { previous: tag.mind.persona, refusal })?;
+            .map_err(|refusal| HandoffError::CopyOut {
+                previous: tag.mind.persona,
+                refusal,
+            })?;
         // The tag came from the pipeline itself, so the fence it carries is the one it expects.
-        self.roles.begin_retire(fence).map_err(|refused| HandoffError::CopyOut {
-            previous: tag.mind.persona,
-            refusal: TierRefusal { tier: tier_name, mind: tag.mind, reason: refusal_reason(&refused.reason), native: Native::NotAsked },
-        })
+        self.roles
+            .begin_retire(fence)
+            .map_err(|refused| HandoffError::CopyOut {
+                previous: tag.mind.persona,
+                refusal: TierRefusal {
+                    tier: tier_name,
+                    mind: tag.mind,
+                    reason: refusal_reason(&refused.reason),
+                    native: Native::NotAsked,
+                },
+            })
     }
 
     /// Give the previous mind back once her copy-out has landed.
@@ -301,13 +334,24 @@ where
 
     /// What an attached `shadow`'s optimizer and a lesson of up to `rows` would hold, for `mind`:
     /// `(optimizer, workspace)`. Waits for a submitted step to land first.
-    pub fn measure_shadow(&mut self, mind: MindId, shadow: &T::Shadow, rows: crate::residency::LessonRows) -> Result<(Vec<T::Row>, Vec<T::Row>), TierRefusal> {
+    pub fn measure_shadow(
+        &mut self,
+        mind: MindId,
+        shadow: &T::Shadow,
+        rows: crate::residency::LessonRows,
+    ) -> Result<(Vec<T::Row>, Vec<T::Row>), TierRefusal> {
         self.decoding = None;
         self.tier.measure(mind, shadow, rows)
     }
 
     /// Save `shadow` as a generation in `into`, bound to `binding`: the optimizer steps it holds.
-    pub fn save_shadow(&mut self, mind: MindId, shadow: &T::Shadow, into: &std::path::Path, binding: &str) -> Result<u64, TierRefusal> {
+    pub fn save_shadow(
+        &mut self,
+        mind: MindId,
+        shadow: &T::Shadow,
+        into: &std::path::Path,
+        binding: &str,
+    ) -> Result<u64, TierRefusal> {
         self.decoding = None;
         self.tier.save(mind, shadow, into, binding)
     }
@@ -318,13 +362,23 @@ where
     }
 
     /// Release a shadow once native code frees its optimizer; `mind` names whose it was.
-    pub fn release_shadow(&mut self, mind: MindId, shadow: &T::Shadow) -> Result<T::Lease, TierRefusal> {
+    pub fn release_shadow(
+        &mut self,
+        mind: MindId,
+        shadow: &T::Shadow,
+    ) -> Result<T::Lease, TierRefusal> {
         self.tier.release(mind, shadow)
     }
 
     /// The active mind learns `reply` into `shadow`, asking `go_on` between chunks. Waits for her
     /// submitted step to land first, so the reply begins from what she decoded.
-    pub fn learn_active(&mut self, shadow: &T::Shadow, reply: &T::Reply, admission: T::Admission, go_on: &mut dyn FnMut() -> bool) -> Result<T::Learned, (DecodeError, T::Admission)> {
+    pub fn learn_active(
+        &mut self,
+        shadow: &T::Shadow,
+        reply: &T::Reply,
+        admission: T::Admission,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Result<T::Learned, (DecodeError, T::Admission)> {
         // A reply learns only on a bound mind's stream: the tier refuses one naming a mind not bound.
         if let Err(none) = self.active_mind() {
             return Err((none, admission));
@@ -333,7 +387,9 @@ where
             return Err((refused.into(), admission));
         }
         self.decoding = None;
-        self.tier.learn(shadow, reply, admission, go_on).map_err(|(refused, admission)| (refused.into(), admission))
+        self.tier
+            .learn(shadow, reply, admission, go_on)
+            .map_err(|(refused, admission)| (refused.into(), admission))
     }
 }
 

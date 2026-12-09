@@ -43,7 +43,10 @@ impl NeedWindow {
     /// `tokens` as a need on a model whose trained context is `trained`.
     pub fn within(tokens: u32, trained: TrainedContext) -> Result<Self, BeyondTrained> {
         match trained {
-            TrainedContext::Reported(limit) if tokens > limit.get() => Err(BeyondTrained { needed: tokens, trained: limit }),
+            TrainedContext::Reported(limit) if tokens > limit.get() => Err(BeyondTrained {
+                needed: tokens,
+                trained: limit,
+            }),
             _ => Ok(Self(tokens)),
         }
     }

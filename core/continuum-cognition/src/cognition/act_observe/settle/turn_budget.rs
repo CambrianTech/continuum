@@ -5,10 +5,21 @@
 
 /// A turn's step budget. On the wire a caller declares it: `"unbounded"` or `{"steps": n}`.
 #[derive(
-    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema, ts_rs::TS,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+    ts_rs::TS,
 )]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/cognition/TurnBudget.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/cognition/TurnBudget.ts"
+)]
 pub enum TurnBudget {
     /// A live turn: she acts until she settles.
     Unbounded,

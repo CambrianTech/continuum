@@ -164,7 +164,15 @@ impl ActionCommand for CodeRun {
                 let hands = Hands::of(&self.state, ctx, cwd.as_deref().unwrap_or(&dir))?;
                 let result = match interpreter {
                     Ok(interpreter) => {
-                        run_python(&dir, cwd.as_deref(), &params.code, timeout, &interpreter, &hands).await
+                        run_python(
+                            &dir,
+                            cwd.as_deref(),
+                            &params.code,
+                            timeout,
+                            &interpreter,
+                            &hands,
+                        )
+                        .await
                     }
                     Err(error) => Err(error),
                 };
@@ -217,7 +225,12 @@ impl ActionCommand for CodeRun {
 /// was read. A timeout's output is what was READ before the kill, never claimed as everything
 /// it produced; a read that failed, or one a process it started held past the bound, is named
 /// beside the verdict, never hidden behind it.
-fn with_run_notes(mut stderr: String, out: &continuum_process::OwnedOutput, secs: u64, hint: &str) -> String {
+fn with_run_notes(
+    mut stderr: String,
+    out: &continuum_process::OwnedOutput,
+    secs: u64,
+    hint: &str,
+) -> String {
     use continuum_process::{CaptureEnd, Ended};
     let mut note = |line: String| {
         if stderr.chars().next_back().is_some_and(|last| last != '\n') {
@@ -248,9 +261,17 @@ fn with_run_notes(mut stderr: String, out: &continuum_process::OwnedOutput, secs
 /// on #5030: the rustc timeout returned an empty stdout it had captured). A Windows process
 /// writes CRLF to a pipe; the rows she reads back are lines, so every result carries one shape
 /// on every host (BigMama's note on #4427).
-fn result_of(out: &continuum_process::OwnedOutput, interpreter: &str, duration_ms: u64, secs: u64, hint: &str) -> CodeRunResult {
+fn result_of(
+    out: &continuum_process::OwnedOutput,
+    interpreter: &str,
+    duration_ms: u64,
+    secs: u64,
+    hint: &str,
+) -> CodeRunResult {
     use continuum_process::Ended;
-    let text = |read: &continuum_process::Captured| String::from_utf8_lossy(&read.bytes).replace("\r\n", "\n");
+    let text = |read: &continuum_process::Captured| {
+        String::from_utf8_lossy(&read.bytes).replace("\r\n", "\n")
+    };
     let (exit_code, exited_clean, timed_out) = match &out.ended {
         Ended::Exited(status) => (status.code(), status.success(), false),
         Ended::TimedOut { .. } => (None, false, true),
@@ -319,11 +340,22 @@ async fn run_python(
     let mut cmd = hands.command(interpreter, &[src.clone().into()], Some(cwd.unwrap_or(dir)));
     crate::code::shell_session::utf8_text_env(&mut cmd);
     let started = std::time::Instant::now();
-    let out = continuum_process::run_owned(cmd, Some(timeout), "code-run", std::sync::Arc::default())
-        .await
-        .map_err(|e| CommandError::Internal(format!("code/run: {interpreter_label} spawn failed: {e}")))?;
-    let hint = format!(" (raise timeout_secs up to {MAX_TIMEOUT_SECS}s, or use code/shell for long-running work)");
-    Ok(result_of(&out, &interpreter_label, started.elapsed().as_millis() as u64, timeout.as_secs(), &hint))
+    let out =
+        continuum_process::run_owned(cmd, Some(timeout), "code-run", std::sync::Arc::default())
+            .await
+            .map_err(|e| {
+                CommandError::Internal(format!("code/run: {interpreter_label} spawn failed: {e}"))
+            })?;
+    let hint = format!(
+        " (raise timeout_secs up to {MAX_TIMEOUT_SECS}s, or use code/shell for long-running work)"
+    );
+    Ok(result_of(
+        &out,
+        &interpreter_label,
+        started.elapsed().as_millis() as u64,
+        timeout.as_secs(),
+        &hint,
+    ))
 }
 
 /// Whose hands a snippet runs with: the caller's confinement (a citizen's) or none (the
@@ -335,7 +367,11 @@ pub(crate) struct Hands {
 }
 
 impl Hands {
-    pub(crate) fn of(state: &crate::modules::code::CodeState, ctx: &Ctx, workspace: &std::path::Path) -> Result<Self, CommandError> {
+    pub(crate) fn of(
+        state: &crate::modules::code::CodeState,
+        ctx: &Ctx,
+        workspace: &std::path::Path,
+    ) -> Result<Self, CommandError> {
         Ok(Self {
             confinement: crate::modules::code_commands::confinement_of(state, ctx, workspace)?,
             who: crate::modules::code_commands::caller_id(state, ctx),
@@ -344,11 +380,26 @@ impl Hands {
 
     #[cfg(test)]
     fn operator() -> Self {
-        Self { confinement: None, who: "test".into() }
+        Self {
+            confinement: None,
+            who: "test".into(),
+        }
     }
 
-    fn command(&self, program: &std::path::Path, args: &[std::ffi::OsString], cwd: Option<&std::path::Path>) -> tokio::process::Command {
-        crate::system_resources::confinement::command_for(self.confinement.as_ref(), &self.who, program, args, cwd, None)
+    fn command(
+        &self,
+        program: &std::path::Path,
+        args: &[std::ffi::OsString],
+        cwd: Option<&std::path::Path>,
+    ) -> tokio::process::Command {
+        crate::system_resources::confinement::command_for(
+            self.confinement.as_ref(),
+            &self.who,
+            program,
+            args,
+            cwd,
+            None,
+        )
     }
 }
 
@@ -370,31 +421,59 @@ async fn compile_and_run_rust(
     //    an error.
     let rustc = hands.command(
         std::path::Path::new("rustc"),
-        &["--edition".into(), "2021".into(), "-o".into(), bin.clone().into(), src.clone().into()],
+        &[
+            "--edition".into(),
+            "2021".into(),
+            "-o".into(),
+            bin.clone().into(),
+            src.clone().into(),
+        ],
         None,
     );
-    let compiled = continuum_process::run_owned(rustc, Some(timeout), "rustc", std::sync::Arc::default())
-        .await
-        .map_err(|e| CommandError::Internal(format!("code/run: failed to run rustc (is it on PATH?): {e}")))?;
+    let compiled =
+        continuum_process::run_owned(rustc, Some(timeout), "rustc", std::sync::Arc::default())
+            .await
+            .map_err(|e| {
+                CommandError::Internal(format!(
+                    "code/run: failed to run rustc (is it on PATH?): {e}"
+                ))
+            })?;
     match &compiled.ended {
         // compiled, and rustc's output read whole — fall through to run. A successful exit whose
         // output a process it started still held (a linker) doesn't vouch for the binary yet.
         continuum_process::Ended::Exited(status) if status.success() && read_whole(&compiled) => {}
         // a failed compile, a timed-out one, or a successful exit whose output isn't whole: the
         // result is rustc's, with everything it wrote
-        _ => return Ok(result_of(&compiled, "rustc", started.elapsed().as_millis() as u64, timeout.as_secs(), " (rustc)")),
+        _ => {
+            return Ok(result_of(
+                &compiled,
+                "rustc",
+                started.elapsed().as_millis() as u64,
+                timeout.as_secs(),
+                " (rustc)",
+            ))
+        }
     }
 
     // 2. Run the compiled binary, owned (continuum_process::run_owned): at the safety timeout,
     //    or when this command is dropped, it and everything it started are ended, never
     //    orphaned to init burning a core (observed: 6h+ runaway at 100% CPU).
     let child = hands.command(&bin, &[], None);
-    let out = continuum_process::run_owned(child, Some(timeout), "code-run", std::sync::Arc::default())
-        .await
-        .map_err(|e| CommandError::Internal(format!("code/run: failed to run the compiled binary: {e}")))?;
+    let out =
+        continuum_process::run_owned(child, Some(timeout), "code-run", std::sync::Arc::default())
+            .await
+            .map_err(|e| {
+                CommandError::Internal(format!("code/run: failed to run the compiled binary: {e}"))
+            })?;
     // ran to completion (clean, or a nonzero exit / panic on stderr), or the safety timeout fired:
     // a RESULT either way, with everything it printed
-    Ok(result_of(&out, "rustc", started.elapsed().as_millis() as u64, timeout.as_secs(), ""))
+    Ok(result_of(
+        &out,
+        "rustc",
+        started.elapsed().as_millis() as u64,
+        timeout.as_secs(),
+        "",
+    ))
 }
 /// `code/run` reports its own truth in `CodeRunResult.ok` — "whether exit_code ==
 /// Some(0)". Projecting it means a compile failure reads as a FAILURE in the
@@ -422,17 +501,19 @@ mod tests {
     // working: she can see what her code printed instead of guessing.
     #[tokio::test]
     async fn compiles_and_runs_rust_capturing_stdout() {
-        let out = CodeRun { state: crate::test_acting::state_with_default_policy(tokio::runtime::Handle::current()) }
-            .run(
-                &Ctx::default(),
-                CodeRunParams {
-                    lang: "rust".into(),
-                    code: "fn main() { println!(\"{}\", (0..5).sum::<i32>()); }".into(),
-                    timeout_secs: None,
-                },
-            )
-            .await
-            .expect("ok");
+        let out = CodeRun {
+            state: crate::test_acting::state_with_default_policy(tokio::runtime::Handle::current()),
+        }
+        .run(
+            &Ctx::default(),
+            CodeRunParams {
+                lang: "rust".into(),
+                code: "fn main() { println!(\"{}\", (0..5).sum::<i32>()); }".into(),
+                timeout_secs: None,
+            },
+        )
+        .await
+        .expect("ok");
         assert!(out.ok, "clean run is ok: {}", out.stderr);
         assert_eq!(out.exit_code, Some(0));
         assert_eq!(out.stdout.trim(), "10", "captured the real stdout");
@@ -441,17 +522,19 @@ mod tests {
 
     #[tokio::test]
     async fn surfaces_panic_on_runtime_error() {
-        let out = CodeRun { state: crate::test_acting::state_with_default_policy(tokio::runtime::Handle::current()) }
-            .run(
-                &Ctx::default(),
-                CodeRunParams {
-                    lang: "rust".into(),
-                    code: "fn main() { panic!(\"boom\"); }".into(),
-                    timeout_secs: None,
-                },
-            )
-            .await
-            .expect("command itself succeeds even when the code panics");
+        let out = CodeRun {
+            state: crate::test_acting::state_with_default_policy(tokio::runtime::Handle::current()),
+        }
+        .run(
+            &Ctx::default(),
+            CodeRunParams {
+                lang: "rust".into(),
+                code: "fn main() { panic!(\"boom\"); }".into(),
+                timeout_secs: None,
+            },
+        )
+        .await
+        .expect("command itself succeeds even when the code panics");
         assert!(!out.ok, "code that panics is not ok");
         assert_ne!(out.exit_code, Some(0));
         assert!(
@@ -468,17 +551,19 @@ mod tests {
     // Err would make `code/run` unusable as a learning hand.
     #[tokio::test]
     async fn surfaces_compile_error_as_result() {
-        let out = CodeRun { state: crate::test_acting::state_with_default_policy(tokio::runtime::Handle::current()) }
-            .run(
-                &Ctx::default(),
-                CodeRunParams {
-                    lang: "rust".into(),
-                    code: "fn main() { let _x: i32 = \"not an int\"; }".into(),
-                    timeout_secs: None,
-                },
-            )
-            .await
-            .expect("a compile failure is a result, not a command error");
+        let out = CodeRun {
+            state: crate::test_acting::state_with_default_policy(tokio::runtime::Handle::current()),
+        }
+        .run(
+            &Ctx::default(),
+            CodeRunParams {
+                lang: "rust".into(),
+                code: "fn main() { let _x: i32 = \"not an int\"; }".into(),
+                timeout_secs: None,
+            },
+        )
+        .await
+        .expect("a compile failure is a result, not a command error");
         assert!(!out.ok, "code that doesn't compile is not ok");
         assert_ne!(out.exit_code, Some(0), "rustc exits nonzero");
         assert!(
@@ -503,28 +588,61 @@ mod tests {
     fn a_runs_capture_status_and_what_it_read_survive_every_path_and_an_unwhole_run_is_never_ok() {
         use continuum_process::{CaptureEnd, Captured, Ended, OwnedOutput};
         use std::os::unix::process::ExitStatusExt;
-        let read = |end: CaptureEnd| Captured { bytes: b"partial".to_vec(), end };
+        let read = |end: CaptureEnd| Captured {
+            bytes: b"partial".to_vec(),
+            end,
+        };
         let timed = OwnedOutput {
             stdout: read(CaptureEnd::Cut("the bound elapsed".into())),
             stderr: read(CaptureEnd::Failed("the pipe broke".into())),
             input: None,
-            ended: Ended::TimedOut { unconfirmed: vec![] },
+            ended: Ended::TimedOut {
+                unconfirmed: vec![],
+            },
         };
         let note = with_run_notes(String::new(), &timed, 5, "");
-        assert!(note.contains("what was read before the kill") && !note.contains("everything it produced"), "{note}");
-        assert!(note.contains("stderr could not be read whole: the pipe broke"), "a failed read is named on the timeout path too: {note}");
-        assert!(!note.contains("stdout was cut"), "the kill's own cut is said once: {note}");
+        assert!(
+            note.contains("what was read before the kill")
+                && !note.contains("everything it produced"),
+            "{note}"
+        );
+        assert!(
+            note.contains("stderr could not be read whole: the pipe broke"),
+            "a failed read is named on the timeout path too: {note}"
+        );
+        assert!(
+            !note.contains("stdout was cut"),
+            "the kill's own cut is said once: {note}"
+        );
         // every arm projects through result_of: a timed-out run keeps the stdout it captured
         let projected = result_of(&timed, "rustc", 1, 5, " (rustc)");
-        assert_eq!((projected.stdout.as_str(), projected.timed_out, projected.ok, projected.exit_code), ("partial", true, false, None), "the captured stdout survives the timeout arm");
+        assert_eq!(
+            (
+                projected.stdout.as_str(),
+                projected.timed_out,
+                projected.ok,
+                projected.exit_code
+            ),
+            ("partial", true, false, None),
+            "the captured stdout survives the timeout arm"
+        );
         let held = OwnedOutput {
-            stdout: read(CaptureEnd::Cut("a process it started held its output past the bound".into())),
+            stdout: read(CaptureEnd::Cut(
+                "a process it started held its output past the bound".into(),
+            )),
             stderr: read(CaptureEnd::Complete),
             input: None,
             ended: Ended::Exited(std::process::ExitStatus::from_raw(0)),
         };
-        assert!(with_run_notes(String::new(), &held, 5, "").contains("stdout was cut: a process it started held"), "an exit's cut is named");
-        assert!(!read_whole(&held), "and a run whose output isn't whole is never ok");
+        assert!(
+            with_run_notes(String::new(), &held, 5, "")
+                .contains("stdout was cut: a process it started held"),
+            "an exit's cut is named"
+        );
+        assert!(
+            !read_whole(&held),
+            "and a run whose output isn't whole is never ok"
+        );
     }
 
     // what this catches: the safety timeout ACTUALLY kills the child process — not
@@ -544,17 +662,19 @@ mod tests {
             "use std::io::Write;\nfn main() {{\n    let mut f = std::fs::File::create(r\"{}\").unwrap();\n    write!(f, \"{{}}\", std::process::id()).unwrap();\n    f.flush().unwrap();\n    loop {{ std::hint::spin_loop(); }}\n}}\n",
             pidfile.display()
         );
-        let out = CodeRun { state: crate::test_acting::state_with_default_policy(tokio::runtime::Handle::current()) }
-            .run(
-                &Ctx::default(),
-                CodeRunParams {
-                    lang: "rust".into(),
-                    code,
-                    timeout_secs: Some(2),
-                },
-            )
-            .await
-            .expect("timeout is a result, not an error");
+        let out = CodeRun {
+            state: crate::test_acting::state_with_default_policy(tokio::runtime::Handle::current()),
+        }
+        .run(
+            &Ctx::default(),
+            CodeRunParams {
+                lang: "rust".into(),
+                code,
+                timeout_secs: Some(2),
+            },
+        )
+        .await
+        .expect("timeout is a result, not an error");
         assert!(out.timed_out, "runaway was reported as timed out");
         assert!(!out.ok);
         assert_eq!(out.exit_code, None, "killed → no clean exit code");
@@ -593,20 +713,22 @@ mod tests {
     // permanent no-Python-on-the-exec-path rule. `python` must be rejected, not run.
     #[tokio::test]
     async fn non_rust_lang_fails_loud() {
-        let err = CodeRun { state: crate::test_acting::state_with_default_policy(tokio::runtime::Handle::current()) }
-            .run(
-                &Ctx::default(),
-                CodeRunParams {
-                    // PREMISE CHANGED 2026-08-24: python is now SUPPORTED (she
-                    // reached for it 23 times in one night and every refusal
-                    // burned an act). A genuinely unknown lang still fails loud.
-                    lang: "cobol".into(),
-                    code: "DISPLAY '1'.".into(),
-                    timeout_secs: None,
-                },
-            )
-            .await
-            .expect_err("must reject, not guess");
+        let err = CodeRun {
+            state: crate::test_acting::state_with_default_policy(tokio::runtime::Handle::current()),
+        }
+        .run(
+            &Ctx::default(),
+            CodeRunParams {
+                // PREMISE CHANGED 2026-08-24: python is now SUPPORTED (she
+                // reached for it 23 times in one night and every refusal
+                // burned an act). A genuinely unknown lang still fails loud.
+                lang: "cobol".into(),
+                code: "DISPLAY '1'.".into(),
+                timeout_secs: None,
+            },
+        )
+        .await
+        .expect_err("must reject, not guess");
         assert!(
             format!("{err:?}").contains("unsupported lang"),
             "names the cause: {err:?}"
@@ -620,17 +742,19 @@ mod tests {
     // where python3 may be an unusable App Execution Alias while python works.
     #[tokio::test]
     async fn python_runs_and_returns_ground_truth() {
-        let r = CodeRun { state: crate::test_acting::state_with_default_policy(tokio::runtime::Handle::current()) }
-            .run(
-                &Ctx::default(),
-                CodeRunParams {
-                    lang: "python".into(),
-                    code: "import json, sys\nprint(2+2)\nprint(json.dumps(sys.executable))".into(),
-                    timeout_secs: None,
-                },
-            )
-            .await
-            .expect("python must run");
+        let r = CodeRun {
+            state: crate::test_acting::state_with_default_policy(tokio::runtime::Handle::current()),
+        }
+        .run(
+            &Ctx::default(),
+            CodeRunParams {
+                lang: "python".into(),
+                code: "import json, sys\nprint(2+2)\nprint(json.dumps(sys.executable))".into(),
+                timeout_secs: None,
+            },
+        )
+        .await
+        .expect("python must run");
         assert!(r.ok, "clean exit: {r:?}");
         let mut lines = r.stdout.lines();
         assert_eq!(lines.next(), Some("4"));
@@ -661,8 +785,16 @@ mod tests {
         .await
         .expect("resolved Python");
         assert!(out.ok, "exit {:?}, stderr: {}", out.exit_code, out.stderr);
-        assert!(out.stdout.contains("⚙ code/read — ✓"), "stdout: {:?}", out.stdout);
-        assert!(!out.stdout.contains('\r'), "a row is a line on every host: {:?}", out.stdout);
+        assert!(
+            out.stdout.contains("⚙ code/read — ✓"),
+            "stdout: {:?}",
+            out.stdout
+        );
+        assert!(
+            !out.stdout.contains('\r'),
+            "a row is a line on every host: {:?}",
+            out.stdout
+        );
     }
 
     // what this catches: a timed-out run losing everything it printed before the kill

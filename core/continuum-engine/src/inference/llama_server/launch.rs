@@ -1,7 +1,6 @@
 //! Launch responsibility of the llama-server process owner.
 use super::*;
 impl LlamaServerProcess {
-
     pub(super) async fn launch_prepared(
         &self,
         prepared: Arc<PreparedLocalLaunch>,
@@ -21,7 +20,9 @@ impl LlamaServerProcess {
         let endpoint = crate::inference::slots::directory().endpoint(&self.root);
         let incumbent = endpoint.incumbent();
         if restoring {
-            prepared.validate_restoration(&self.root, &prepared.engine_program).await?;
+            prepared
+                .validate_restoration(&self.root, &prepared.engine_program)
+                .await?;
         }
         let target = &prepared.target;
         let gguf = prepared.gguf.clone();
@@ -52,7 +53,8 @@ impl LlamaServerProcess {
             Some(checked) if !owns_child() => checked,
             _ => Ok(()),
         };
-        let condemn_incumbent = || condemn("a replacement is decided: its drain must not wait on acts in flight");
+        let condemn_incumbent =
+            || condemn("a replacement is decided: its drain must not wait on acts in flight");
         let drained = match restore_generation.as_ref() {
             Some(expected) => {
                 endpoint
@@ -72,7 +74,13 @@ impl LlamaServerProcess {
             }
             None => {
                 endpoint
-                    .drain_for_replacement(incumbent.as_ref(), None, preflight, condemn_incumbent, current)
+                    .drain_for_replacement(
+                        incumbent.as_ref(),
+                        None,
+                        preflight,
+                        condemn_incumbent,
+                        current,
+                    )
                     .await
             }
         };
@@ -101,19 +109,26 @@ impl LlamaServerProcess {
         // the reclaim wait; a fresh claim (we own none) is where a crashed
         // predecessor's orphan may still hold the canonical port.
         let had_own_child = self.child.lock().unwrap().is_some(); // JUSTIFIED: poison means a prior panic mutating the owned child.
-        // The engine being replaced holds the residents' freshest KV in its slots, newer than
-        // any page on disk. Save each attributed resident before the kill, through the same
-        // owner the restore session uses: on the M5 at 2026-10-23 05:09Z a relaunch killed two
-        // residents' slots unsaved and their next acts re-prefilled 70k-115k tokens. The
-        // transition has drained every reader, so no turn is decoding. A failed save
-        // defers replacement rather than destroying the only fresh resident state.
-        // An engine that has already exited holds no KV: its slots died with it, so there is
-        // nothing to save, and a save to it is refused every time (the M5, 2026-11-10 20:27Z: the
-        // engine exited, every relaunch deferred on a rejected checkpoint, no engine for minutes).
-        let child_running = self.child.lock().unwrap().as_mut().is_some_and(|owned| matches!(owned.child.try_wait(), Ok(None))); // JUSTIFIED: poison means a prior panic mutating the owned child.
+                                                                  // The engine being replaced holds the residents' freshest KV in its slots, newer than
+                                                                  // any page on disk. Save each attributed resident before the kill, through the same
+                                                                  // owner the restore session uses: on the M5 at 2026-10-23 05:09Z a relaunch killed two
+                                                                  // residents' slots unsaved and their next acts re-prefilled 70k-115k tokens. The
+                                                                  // transition has drained every reader, so no turn is decoding. A failed save
+                                                                  // defers replacement rather than destroying the only fresh resident state.
+                                                                  // An engine that has already exited holds no KV: its slots died with it, so there is
+                                                                  // nothing to save, and a save to it is refused every time (the M5, 2026-11-10 20:27Z: the
+                                                                  // engine exited, every relaunch deferred on a rejected checkpoint, no engine for minutes).
+        let child_running = self
+            .child
+            .lock()
+            .unwrap()
+            .as_mut()
+            .is_some_and(|owned| matches!(owned.child.try_wait(), Ok(None))); // JUSTIFIED: poison means a prior panic mutating the owned child.
         if had_own_child && child_running && !restoring {
             let started = std::time::Instant::now();
-            let outcome = transition.checkpoint_before_replacement(&self.client, &self.root, current).await;
+            let outcome = transition
+                .checkpoint_before_replacement(&self.client, &self.root, current)
+                .await;
             continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "inference.kv_page.relaunch_checkpoint",
                 ok = outcome.is_ok(),
                 error = %outcome.as_ref().err().map_or("", String::as_str),
@@ -286,7 +301,10 @@ impl LlamaServerProcess {
             Ok(child) => child,
             Err(error) => {
                 generation.observed_exit(); // No child was created for this generation.
-                return Err(LlamaServerError::Spawn(format!("{}: {error}", prepared.engine_program)));
+                return Err(LlamaServerError::Spawn(format!(
+                    "{}: {error}",
+                    prepared.engine_program
+                )));
             }
         };
         let child_pid = child.id();
@@ -332,7 +350,10 @@ impl LlamaServerProcess {
             // An engine nobody reads: its faults would go unseen, and a full pipe would block
             // its writes. It does not serve (card 1d7d6d4c).
             self.kill_child();
-            return Err(LlamaServerError::Spawn(format!("{}: {reason}", prepared.engine_program)));
+            return Err(LlamaServerError::Spawn(format!(
+                "{}: {reason}",
+                prepared.engine_program
+            )));
         }
 
         // Record the child pid so a SIGKILLed core's successor can reclaim THIS
@@ -352,10 +373,12 @@ impl LlamaServerProcess {
                         );
                     }
                 }
-                None => continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.lane_pidfile",
-                    port = port,
-                    "spawned child has no pid — orphan reclaim disarmed for this run",
-                ),
+                None => {
+                    continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.lane_pidfile",
+                        port = port,
+                        "spawned child has no pid — orphan reclaim disarmed for this run",
+                    )
+                }
             }
         }
 
@@ -422,10 +445,16 @@ impl LlamaServerProcess {
 
     /// Publish the spawned `pid`'s `tail_tools` evidence from `program`'s slot stamp, on a lane
     /// that has an evidence cell ([`LaunchedEvidence`]).
-    pub(super) fn publish_launched_evidence(&self, program: &str, pid: Option<u32>) -> Option<LaunchedEvidence> {
+    pub(super) fn publish_launched_evidence(
+        &self,
+        program: &str,
+        pid: Option<u32>,
+    ) -> Option<LaunchedEvidence> {
         let (_, port) = split_host_port(&self.root);
-        let incarnation = pid.and_then(|pid| crate::inference::engine_residency::EngineIncarnation::of(pid, port));
-        self.served_evidence.map(|cell| LaunchedEvidence::publish(cell, program, incarnation))
+        let incarnation = pid
+            .and_then(|pid| crate::inference::engine_residency::EngineIncarnation::of(pid, port));
+        self.served_evidence
+            .map(|cell| LaunchedEvidence::publish(cell, program, incarnation))
     }
 }
 

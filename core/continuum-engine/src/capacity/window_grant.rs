@@ -19,11 +19,16 @@ use std::collections::BTreeMap;
 use crate::inference::planning::window_allocator::Tokens;
 
 mod lease;
-pub(crate) use lease::{record_reclaimed_grant, record_refused_grant};
-pub use lease::is_grant_retiring;
 #[cfg(test)]
 pub(crate) use lease::dyno_seam;
-pub use lease::{hold_for_act, ActHold, publish_at_the_act, DispatchState, DispatchWait, begin_grant_handoff, GrantHandoff, HandoffRefused, grant_with_reservations, honoring_reservations, honoring_reservations_and_receipts, reserve_attempt, settle, GrantReservation, ReserveRefused, TerminalReceipt};
+pub use lease::is_grant_retiring;
+pub use lease::{
+    begin_grant_handoff, grant_with_reservations, hold_for_act, honoring_reservations,
+    honoring_reservations_and_receipts, publish_at_the_act, reserve_attempt, settle, ActHold,
+    DispatchState, DispatchWait, GrantHandoff, GrantReservation, HandoffRefused, ReserveRefused,
+    TerminalReceipt,
+};
+pub(crate) use lease::{record_reclaimed_grant, record_refused_grant};
 
 /// One publication of one mind's grant: monotonic and never reused in this process. A grant that
 /// moves, or a new engine incarnation, takes a new revision, so a lease priced at an old one fails
@@ -125,7 +130,12 @@ impl PoolGrants {
     /// is owed. `None` when she is not owed: granted, or not waiting on this pool.
     pub fn owed_rank(&self, persona: uuid::Uuid) -> Option<usize> {
         let since = *self.owed.get(&persona)?;
-        Some(self.owed.iter().filter(|(mind, at)| (**at, **mind) < (since, persona)).count())
+        Some(
+            self.owed
+                .iter()
+                .filter(|(mind, at)| (**at, **mind) < (since, persona))
+                .count(),
+        )
     }
 
     /// Her grant, when she is one of the minds on this pool.
@@ -144,7 +154,8 @@ impl PoolGrants {
     }
 }
 
-static GRANTS: std::sync::OnceLock<tokio::sync::watch::Receiver<Option<PoolGrants>>> = std::sync::OnceLock::new();
+static GRANTS: std::sync::OnceLock<tokio::sync::watch::Receiver<Option<PoolGrants>>> =
+    std::sync::OnceLock::new();
 
 /// Install the serving daemon's grants as the process-wide readable seam, beside
 /// `install_serving_state`. Set once; a second call is ignored. `true` iff this call installed it.
@@ -184,11 +195,13 @@ pub enum WaitingPlace {
 pub fn waiting_place(persona: uuid::Uuid) -> Option<WaitingPlace> {
     let grants = GRANTS.get()?.borrow();
     let grants = grants.as_ref()?;
-    Some(match (grants.grant_for(persona), grants.owed_rank(persona)) {
-        (Some(_), _) => WaitingPlace::Granted,
-        (None, Some(ahead)) => WaitingPlace::Owed { ahead },
-        (None, None) => WaitingPlace::Unqueued,
-    })
+    Some(
+        match (grants.grant_for(persona), grants.owed_rank(persona)) {
+            (Some(_), _) => WaitingPlace::Granted,
+            (None, Some(ahead)) => WaitingPlace::Owed { ahead },
+            (None, None) => WaitingPlace::Unqueued,
+        },
+    )
 }
 
 /// How wide one seat on this node's engine is: the most ONE mind may be granted, as the grant owner
@@ -307,15 +320,26 @@ pub enum Waiting {
 impl GrantEvaluation {
     /// Why `persona` holds no grant after this evaluation; `None` when she holds one.
     pub fn ungranted(&self, persona: uuid::Uuid) -> Option<Ungranted> {
-        if self.grants.as_ref().and_then(|g| g.grant_for(persona)).is_some() {
+        if self
+            .grants
+            .as_ref()
+            .and_then(|g| g.grant_for(persona))
+            .is_some()
+        {
             return None;
         }
-        Some(match (self.nobody, self.excluded.get(&persona), self.waiting.get(&persona)) {
-            (Some(nobody), _, _) => Ungranted::Nobody(nobody),
-            (None, Some(excluded), _) => Ungranted::Excluded(*excluded),
-            (None, None, Some(waiting)) => Ungranted::Waiting(*waiting),
-            (None, None, None) => Ungranted::NotADemand,
-        })
+        Some(
+            match (
+                self.nobody,
+                self.excluded.get(&persona),
+                self.waiting.get(&persona),
+            ) {
+                (Some(nobody), _, _) => Ungranted::Nobody(nobody),
+                (None, Some(excluded), _) => Ungranted::Excluded(*excluded),
+                (None, None, Some(waiting)) => Ungranted::Waiting(*waiting),
+                (None, None, None) => Ungranted::NotADemand,
+            },
+        )
     }
 }
 
@@ -343,7 +367,11 @@ impl Ungranted {
     /// (26512dc03, 2026-11-16 06:22-06:37Z; card d50e8e66, Joel: "Have we taken away persona freedom
     /// and agency?"). Every other reason names a defect.
     pub fn awaits_room(&self) -> bool {
-        matches!(self, Self::Waiting(Waiting::ForReclaim | Waiting::Reclaiming | Waiting::BehindActs { .. }) | Self::Nobody(NoGrants::NotReady))
+        matches!(
+            self,
+            Self::Waiting(Waiting::ForReclaim | Waiting::Reclaiming | Waiting::BehindActs { .. })
+                | Self::Nobody(NoGrants::NotReady)
+        )
     }
 }
 
@@ -351,14 +379,20 @@ impl std::fmt::Display for Ungranted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Nobody(why) => write!(f, "the grants publisher could grant nobody: {why:?}"),
-            Self::Excluded(why) => write!(f, "her requirement was left out of the demands: {why:?}"),
-            Self::Waiting(why) => write!(f, "her demand reached the grants publisher and waits: {why:?}"),
+            Self::Excluded(why) => {
+                write!(f, "her requirement was left out of the demands: {why:?}")
+            }
+            Self::Waiting(why) => write!(
+                f,
+                "her demand reached the grants publisher and waits: {why:?}"
+            ),
             Self::NotADemand => f.write_str("no requirement of hers reached the grants publisher"),
         }
     }
 }
 
-static EVALUATIONS: std::sync::OnceLock<tokio::sync::watch::Receiver<Option<GrantEvaluation>>> = std::sync::OnceLock::new();
+static EVALUATIONS: std::sync::OnceLock<tokio::sync::watch::Receiver<Option<GrantEvaluation>>> =
+    std::sync::OnceLock::new();
 
 /// Install the grants publisher's evaluations beside its grants ([`install_grants`]). Set once.
 pub fn install_evaluations(rx: tokio::sync::watch::Receiver<Option<GrantEvaluation>>) -> bool {
@@ -375,7 +409,8 @@ pub fn evaluations_receiver() -> Option<tokio::sync::watch::Receiver<Option<Gran
 /// move. A `Notify` woke one waiter of all the process's listeners (`notify_one`), so a second listener
 /// (another daemon's in the test process, a relaunch's) took the wake meant for this one (the M5,
 /// 2026-11-25: a_demand_move_publishes_the_grants_without_a_tick timing out under parallel load).
-static DEMAND_MOVED: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> = std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(0));
+static DEMAND_MOVED: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(0));
 
 /// A mind became ready without a grant, or an act ended and its cells came free: the grants
 /// publisher evaluates now, never at its next tick (RTOS rule 10; the M5 2026-11-15: every ready
@@ -429,7 +464,11 @@ impl Demand<uuid::Uuid> {
         // refused for good (BigMama, Sahar on 10523b95e: 'NeedAboveCeiling need127103 ceiling58112'
         // while her fit was 28,928). A declared size stays a hard floor (an authored requirement),
         // and the wish never enters `Observed`, so no ring reader can take it for a sample (Codex).
-        let observed = r.measure.observed_need().ok_or(Excluded::NeedUnobserved)?.map(|need| need.min(trained));
+        let observed = r
+            .measure
+            .observed_need()
+            .ok_or(Excluded::NeedUnobserved)?
+            .map(|need| need.min(trained));
         let need = match (r.measure, Tokens::new(ceiling)) {
             (Measure::Wished { .. }, Some(ceiling)) => observed.value().min(ceiling),
             _ => observed.within(ceiling),
@@ -446,7 +485,10 @@ impl Demand<uuid::Uuid> {
         // a priced decision, never "fill because the pool has room" (the M5, 2026-11-07: targets of
         // 150-557k from untrimmed demand grew grants to 197k, 71 acts vs 158; 7b7a696a).
         let headroom = crate::inference::planning::serving_plan::SENT_HEADROOM;
-        let target = Tokens::new((f64::from(need.get()) * headroom) as u32).ok_or(Excluded::NoTarget)?.max(wish).min(trained);
+        let target = Tokens::new((f64::from(need.get()) * headroom) as u32)
+            .ok_or(Excluded::NoTarget)?
+            .max(wish)
+            .min(trained);
         Ok(Demand {
             mind: r.persona,
             need,
@@ -463,7 +505,12 @@ impl Demand<uuid::Uuid> {
 /// Grants every mind a window from the pool, given every mind's current demand and the grants
 /// they hold now.
 pub trait WindowPolicy<K> {
-    fn grant(&mut self, demands: &[Demand<K>], held: &BTreeMap<K, u32>, pool_tokens: u32) -> BTreeMap<K, u32>;
+    fn grant(
+        &mut self,
+        demands: &[Demand<K>],
+        held: &BTreeMap<K, u32>,
+        pool_tokens: u32,
+    ) -> BTreeMap<K, u32>;
 }
 
 /// Demand-following over one shared pool. A grant is never below a mind's need: below it she cannot
@@ -518,7 +565,8 @@ impl<K: Ord + Copy> WindowPolicy<K> for DemandFollowing {
         // What each mind keeps when there is room for everyone: at least her need, and what she already
         // holds when that is more (no shrink for drift).
         let want = |d: &Demand<K>| need(d).max(holds(d));
-        let total = |f: &dyn Fn(&Demand<K>) -> u32| demands.iter().map(|d| u64::from(f(d))).sum::<u64>();
+        let total =
+            |f: &dyn Fn(&Demand<K>) -> u32| demands.iter().map(|d| u64::from(f(d))).sum::<u64>();
         let pool = u64::from(pool_tokens);
         // Every mind's target, never below what she needs. When every target fits, every mind is
         // sized to it, settled or not: a mind settled at a small grant stayed there with the pool
@@ -572,7 +620,8 @@ impl<K: Ord + Copy> WindowPolicy<K> for DemandFollowing {
             let bounds = |d: &Demand<K>| -> (u32, u32) {
                 let share = share(d);
                 let held = holds(d);
-                let above_band = f64::from(held) > f64::from(share) * crate::inference::planning::serving_plan::SENT_HEADROOM;
+                let above_band = f64::from(held)
+                    > f64::from(share) * crate::inference::planning::serving_plan::SENT_HEADROOM;
                 match d.settled && !d.in_flight && above_band {
                     true => (share, share),
                     false => (want(d), want(d).max(share)),
@@ -592,7 +641,10 @@ impl<K: Ord + Copy> WindowPolicy<K> for DemandFollowing {
                         false => left * range / room,
                     };
                     // `add` is at most `range`, a u32 difference.
-                    (d.mind, low + u32::try_from(add).map_or(high - low, |add| add))
+                    (
+                        d.mind,
+                        low + u32::try_from(add).map_or(high - low, |add| add),
+                    )
                 })
                 .collect();
         }
@@ -641,7 +693,6 @@ impl<K: Ord + Copy> WindowPolicy<K> for DemandFollowing {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -651,7 +702,15 @@ mod tests {
 
     /// A mind whose need is her target (a wish with no held turn yet).
     fn demand(mind: u32, need: u32, in_flight: bool, ceiling: u32) -> Demand<u32> {
-        Demand { mind, need: t(need), target: t(need), wish: t(need), in_flight, settled: true, ceiling }
+        Demand {
+            mind,
+            need: t(need),
+            target: t(need),
+            wish: t(need),
+            in_flight,
+            settled: true,
+            ceiling,
+        }
     }
 
     // what this catches (Codex on card 06254dcc): a waiting mind's place read wrong, which her grant
@@ -660,12 +719,31 @@ mod tests {
     #[test]
     fn her_rank_counts_older_cohorts_then_ids_and_absent_is_not_rank_zero() {
         let mind = uuid::Uuid::from_u128;
-        let grants = PoolGrants { owed: BTreeMap::from([(mind(1), 7), (mind(2), 9), (mind(3), 9), (mind(4), 12)]), ..PoolGrants::default() };
-        assert_eq!(grants.owed_rank(mind(1)), Some(0), "the oldest waits behind no one");
-        assert_eq!(grants.owed_rank(mind(2)), Some(1), "same publication as mind 3: the lower id goes first");
-        assert_eq!(grants.owed_rank(mind(3)), Some(2), "behind the older one and her cohort's lower id");
+        let grants = PoolGrants {
+            owed: BTreeMap::from([(mind(1), 7), (mind(2), 9), (mind(3), 9), (mind(4), 12)]),
+            ..PoolGrants::default()
+        };
+        assert_eq!(
+            grants.owed_rank(mind(1)),
+            Some(0),
+            "the oldest waits behind no one"
+        );
+        assert_eq!(
+            grants.owed_rank(mind(2)),
+            Some(1),
+            "same publication as mind 3: the lower id goes first"
+        );
+        assert_eq!(
+            grants.owed_rank(mind(3)),
+            Some(2),
+            "behind the older one and her cohort's lower id"
+        );
         assert_eq!(grants.owed_rank(mind(4)), Some(3));
-        assert_eq!(grants.owed_rank(mind(5)), None, "not owed: no rank, never rank zero");
+        assert_eq!(
+            grants.owed_rank(mind(5)),
+            None,
+            "not owed: no rank, never rank zero"
+        );
     }
 
     // what this catches: a window divided by a count (Joel, 2026-11-03: "What a mind needs not what
@@ -674,11 +752,22 @@ mod tests {
     #[test]
     fn every_mind_gets_what_she_needs_and_the_rest_stays_in_the_pool() {
         let pool = 257_536;
-        let demands = [demand(1, 70_000, false, pool), demand(2, 20_000, false, pool), demand(3, 10_000, false, pool)];
+        let demands = [
+            demand(1, 70_000, false, pool),
+            demand(2, 20_000, false, pool),
+            demand(3, 10_000, false, pool),
+        ];
         let grants = DemandFollowing.grant(&demands, &BTreeMap::new(), pool);
-        assert_eq!(grants, BTreeMap::from([(1, 70_000), (2, 20_000), (3, 10_000)]));
-        let too_big = DemandFollowing.grant(&[demand(1, 40_000, false, 32_768)], &BTreeMap::new(), pool);
-        assert!(too_big.is_empty(), "a need above what one sequence holds now waits, never trimmed: {too_big:?}");
+        assert_eq!(
+            grants,
+            BTreeMap::from([(1, 70_000), (2, 20_000), (3, 10_000)])
+        );
+        let too_big =
+            DemandFollowing.grant(&[demand(1, 40_000, false, 32_768)], &BTreeMap::new(), pool);
+        assert!(
+            too_big.is_empty(),
+            "a need above what one sequence holds now waits, never trimmed: {too_big:?}"
+        );
     }
 
     // what this catches (the M5, 2026-11-14: `grid.mind.unservable widest_window=132300` on 958ea3056,
@@ -687,12 +776,35 @@ mod tests {
     // per-sequence limit, and before it reports there is no seat, never the share.
     #[test]
     fn a_seat_is_what_one_sequence_holds_and_unreported_until_the_grant_owner_reads_it() {
-        let grants = |cap| PoolGrants { pool_tokens: 551_936, per_sequence_cap: cap, ..PoolGrants::default() };
-        assert_eq!(SeatWindow::of(Some(&grants(262_144))), SeatWindow::Reported(t(262_144)), "the engine's per-sequence limit");
-        assert_eq!(SeatWindow::of(Some(&grants(262_144))).wire_tokens(), 262_144);
-        assert_eq!(SeatWindow::of(None), SeatWindow::Unreported, "no grants evaluation yet: no seat, never 110,387");
-        assert_eq!(SeatWindow::of(Some(&grants(0))), SeatWindow::Unreported, "a zero limit is no report");
-        assert_eq!(SeatWindow::Unreported.wire_tokens(), 0, "the wire's own unknown");
+        let grants = |cap| PoolGrants {
+            pool_tokens: 551_936,
+            per_sequence_cap: cap,
+            ..PoolGrants::default()
+        };
+        assert_eq!(
+            SeatWindow::of(Some(&grants(262_144))),
+            SeatWindow::Reported(t(262_144)),
+            "the engine's per-sequence limit"
+        );
+        assert_eq!(
+            SeatWindow::of(Some(&grants(262_144))).wire_tokens(),
+            262_144
+        );
+        assert_eq!(
+            SeatWindow::of(None),
+            SeatWindow::Unreported,
+            "no grants evaluation yet: no seat, never 110,387"
+        );
+        assert_eq!(
+            SeatWindow::of(Some(&grants(0))),
+            SeatWindow::Unreported,
+            "a zero limit is no report"
+        );
+        assert_eq!(
+            SeatWindow::Unreported.wire_tokens(),
+            0,
+            "the wire's own unknown"
+        );
     }
 
     // what this catches (the M5, 2026-11-03, 2bbfa56c9): a grant below need. The 2,048-token launch
@@ -701,20 +813,39 @@ mod tests {
     #[test]
     fn a_grant_is_never_below_need_a_mind_that_does_not_fit_waits() {
         let grants = DemandFollowing.grant(
-            &[demand(1, 20_000, false, 2_048), demand(2, 30_000, false, 2_048)],
+            &[
+                demand(1, 20_000, false, 2_048),
+                demand(2, 30_000, false, 2_048),
+            ],
             &BTreeMap::new(),
             2_048,
         );
-        assert!(grants.is_empty(), "a 2,048 pool holds no one's need: nobody is bound to a sliver: {grants:?}");
+        assert!(
+            grants.is_empty(),
+            "a 2,048 pool holds no one's need: nobody is bound to a sliver: {grants:?}"
+        );
         let pool = 65_536;
         let grants = DemandFollowing.grant(
-            &[demand(1, 40_000, false, pool), demand(2, 20_000, false, pool), demand(3, 30_000, false, pool)],
+            &[
+                demand(1, 40_000, false, pool),
+                demand(2, 20_000, false, pool),
+                demand(3, 30_000, false, pool),
+            ],
             &BTreeMap::new(),
             pool,
         );
-        assert!(grants.iter().all(|(m, g)| *g == [0, 40_000, 20_000, 30_000][*m as usize]), "whole needs only: {grants:?}");
+        assert!(
+            grants
+                .iter()
+                .all(|(m, g)| *g == [0, 40_000, 20_000, 30_000][*m as usize]),
+            "whole needs only: {grants:?}"
+        );
         assert!(grants.values().map(|&g| u64::from(g)).sum::<u64>() <= u64::from(pool));
-        assert_eq!(grants.len(), 2, "the third need does not fit and waits: {grants:?}");
+        assert_eq!(
+            grants.len(),
+            2,
+            "the third need does not fit and waits: {grants:?}"
+        );
     }
 
     // what this catches (the M5, 2026-11-03): every resident rebound every 2-3 minutes as her estimate
@@ -726,22 +857,45 @@ mod tests {
         let held = BTreeMap::from([(1, 50_000), (2, 30_000)]);
         // Targets as production builds them: her held need with the sent headroom (x1.25). A drift
         // inside the headroom keeps her grant; that headroom is what makes drift free (7b7a696a).
-        let real = |m, need: u32| Demand { mind: m, need: t(need), target: t(need + need / 4), wish: t(need), in_flight: false, settled: true, ceiling: pool };
+        let real = |m, need: u32| Demand {
+            mind: m,
+            need: t(need),
+            target: t(need + need / 4),
+            wish: t(need),
+            in_flight: false,
+            settled: true,
+            ceiling: pool,
+        };
         let drift = DemandFollowing.grant(&[real(1, 44_000), real(2, 31_000)], &held, pool);
-        assert_eq!(drift[&1], 50_000, "her need drifted down inside her headroom: she keeps what she holds");
-        assert_eq!(drift[&2], 38_750, "her need rose above what she holds: she grows to her target");
+        assert_eq!(
+            drift[&1], 50_000,
+            "her need drifted down inside her headroom: she keeps what she holds"
+        );
+        assert_eq!(
+            drift[&2], 38_750,
+            "her need rose above what she holds: she grows to her target"
+        );
         let pool = 65_536;
         let held = BTreeMap::from([(1, 40_000), (2, 20_000)]);
         let tight = DemandFollowing.grant(
-            &[demand(1, 20_000, true, pool), demand(2, 10_000, false, pool), demand(3, 30_000, false, pool)],
+            &[
+                demand(1, 20_000, true, pool),
+                demand(2, 10_000, false, pool),
+                demand(3, 30_000, false, pool),
+            ],
             &held,
             pool,
         );
         assert_eq!(tight[&1], 40_000, "a turn in flight keeps what it holds");
-        assert_eq!(tight[&2], 10_000, "a mind not in a turn gives back her surplus to make room");
-        assert!(!tight.contains_key(&3) || tight[&3] == 30_000, "a newcomer gets her whole need or waits");
+        assert_eq!(
+            tight[&2], 10_000,
+            "a mind not in a turn gives back her surplus to make room"
+        );
+        assert!(
+            !tight.contains_key(&3) || tight[&3] == 30_000,
+            "a newcomer gets her whole need or waits"
+        );
     }
-
 
     // what this catches (Cormac on #5745): ordered admission overspending the pool. A mind left out
     // keeps her binding, so what is bound (grants, plus the bindings of minds without one) never
@@ -751,18 +905,42 @@ mod tests {
     fn what_is_bound_never_exceeds_the_pool() {
         let pool = 65_536;
         let held = BTreeMap::from([(1, 40_000), (2, 25_000)]);
-        let demands = [demand(1, 50_000, false, pool), demand(2, 25_000, false, pool), demand(3, 20_000, false, pool)];
+        let demands = [
+            demand(1, 50_000, false, pool),
+            demand(2, 25_000, false, pool),
+            demand(3, 20_000, false, pool),
+        ];
         let grants = DemandFollowing.grant(&demands, &held, pool);
         let bound: u64 = demands
             .iter()
-            .map(|d| u64::from(grants.get(&d.mind).copied().or_else(|| held.get(&d.mind).copied()).unwrap_or(0)))
+            .map(|d| {
+                u64::from(
+                    grants
+                        .get(&d.mind)
+                        .copied()
+                        .or_else(|| held.get(&d.mind).copied())
+                        .unwrap_or(0),
+                )
+            })
             .sum();
-        assert!(bound <= u64::from(pool), "bound {bound} on a {pool} pool: {grants:?}");
-        assert_eq!(grants.get(&2), Some(&25_000), "B keeps her binding as a floor");
-        assert!(grants.get(&1).is_some_and(|&g| g >= 40_000), "A keeps at least what she holds: {grants:?}");
-        assert!(!grants.contains_key(&3), "the newcomer waits: no room for her whole need");
+        assert!(
+            bound <= u64::from(pool),
+            "bound {bound} on a {pool} pool: {grants:?}"
+        );
+        assert_eq!(
+            grants.get(&2),
+            Some(&25_000),
+            "B keeps her binding as a floor"
+        );
+        assert!(
+            grants.get(&1).is_some_and(|&g| g >= 40_000),
+            "A keeps at least what she holds: {grants:?}"
+        );
+        assert!(
+            !grants.contains_key(&3),
+            "the newcomer waits: no room for her whole need"
+        );
     }
-
 
     // what this catches (Cormac on #5745): a holder whose need outgrew one sequence dropped from the
     // grants while keeping her binding, so a newcomer's grant bound past the pool. She keeps what she
@@ -771,16 +949,33 @@ mod tests {
     fn a_holder_whose_need_outgrew_the_sequence_keeps_her_counted_binding() {
         let pool = 65_536;
         let held = BTreeMap::from([(1, 40_000)]);
-        let demands = [demand(1, 70_000, false, pool), demand(2, 60_000, false, pool)];
+        let demands = [
+            demand(1, 70_000, false, pool),
+            demand(2, 60_000, false, pool),
+        ];
         let grants = DemandFollowing.grant(&demands, &held, pool);
-        assert_eq!(grants.get(&1), Some(&40_000), "she keeps what she holds: {grants:?}");
+        assert_eq!(
+            grants.get(&1),
+            Some(&40_000),
+            "she keeps what she holds: {grants:?}"
+        );
         let bound: u64 = demands
             .iter()
-            .map(|d| u64::from(grants.get(&d.mind).copied().or_else(|| held.get(&d.mind).copied()).unwrap_or(0)))
+            .map(|d| {
+                u64::from(
+                    grants
+                        .get(&d.mind)
+                        .copied()
+                        .or_else(|| held.get(&d.mind).copied())
+                        .unwrap_or(0),
+                )
+            })
             .sum();
-        assert!(bound <= u64::from(pool), "bound {bound} on a {pool} pool: {grants:?}");
+        assert!(
+            bound <= u64::from(pool),
+            "bound {bound} on a {pool} pool: {grants:?}"
+        );
     }
-
 
     // what this catches (the M5, 2026-11-03, b7c815484): grants sized from her wish instead of her
     // need. Benchy's wish took the model's whole 262,144 of a 524,288 pool, Aiko's 104,015 and
@@ -789,16 +984,41 @@ mod tests {
     #[test]
     fn needs_are_granted_before_any_target_and_targets_only_when_all_fit() {
         let pool = 524_288;
-        let mind = |m, need, target| Demand { mind: m, need: t(need), target: t(target), wish: t(target), in_flight: false, settled: true, ceiling: 262_144 };
-        let wishes = [mind(1, 70_000, 262_144), mind(2, 60_000, 104_015), mind(3, 50_000, 88_380), mind(4, 40_000, 90_000)];
+        let mind = |m, need, target| Demand {
+            mind: m,
+            need: t(need),
+            target: t(target),
+            wish: t(target),
+            in_flight: false,
+            settled: true,
+            ceiling: 262_144,
+        };
+        let wishes = [
+            mind(1, 70_000, 262_144),
+            mind(2, 60_000, 104_015),
+            mind(3, 50_000, 88_380),
+            mind(4, 40_000, 90_000),
+        ];
         let grants = DemandFollowing.grant(&wishes, &BTreeMap::new(), pool);
         // 220,000 of needs leave 304,288, shared in proportion to growths 192,144 / 44,015 / 38,380 / 50,000.
-        assert_eq!(grants, BTreeMap::from([(1, 250_154), (2, 101_268), (3, 85_985), (4, 86_880)]), "every need first, then the surplus: {grants:?}");
-        let modest = [mind(1, 70_000, 100_000), mind(2, 60_000, 104_015), mind(3, 50_000, 88_380), mind(4, 40_000, 90_000)];
+        assert_eq!(
+            grants,
+            BTreeMap::from([(1, 250_154), (2, 101_268), (3, 85_985), (4, 86_880)]),
+            "every need first, then the surplus: {grants:?}"
+        );
+        let modest = [
+            mind(1, 70_000, 100_000),
+            mind(2, 60_000, 104_015),
+            mind(3, 50_000, 88_380),
+            mind(4, 40_000, 90_000),
+        ];
         let grants = DemandFollowing.grant(&modest, &BTreeMap::new(), pool);
-        assert_eq!(grants, BTreeMap::from([(1, 100_000), (2, 104_015), (3, 88_380), (4, 90_000)]), "every target fits: each reads whole");
+        assert_eq!(
+            grants,
+            BTreeMap::from([(1, 100_000), (2, 104_015), (3, 88_380), (4, 90_000)]),
+            "every target fits: each reads whole"
+        );
     }
-
 
     // what this catches (the M5, 2026-11-04 07:40Z): three minds settled at their needs beside one
     // holding most of the pool, so their views kept 81-88 tokens of history and turned over on every
@@ -808,16 +1028,40 @@ mod tests {
     #[test]
     fn every_mind_grows_to_her_target_when_every_target_fits() {
         let pool = 323_840;
-        let mind = |m, need, target| Demand { mind: m, need: t(need), target: t(target), wish: t(target), in_flight: false, settled: true, ceiling: 262_144 };
-        let demands = [mind(1, 19_384, 78_000), mind(2, 14_499, 35_000), mind(3, 16_004, 51_000), mind(4, 14_477, 42_000)];
+        let mind = |m, need, target| Demand {
+            mind: m,
+            need: t(need),
+            target: t(target),
+            wish: t(target),
+            in_flight: false,
+            settled: true,
+            ceiling: 262_144,
+        };
+        let demands = [
+            mind(1, 19_384, 78_000),
+            mind(2, 14_499, 35_000),
+            mind(3, 16_004, 51_000),
+            mind(4, 14_477, 42_000),
+        ];
         let held = BTreeMap::from([(1, 262_144), (2, 14_445), (3, 18_213), (4, 14_242)]);
         let grants = DemandFollowing.grant(&demands, &held, pool);
-        assert_eq!(grants, BTreeMap::from([(1, 78_000), (2, 35_000), (3, 51_000), (4, 42_000)]), "every target: {grants:?}");
+        assert_eq!(
+            grants,
+            BTreeMap::from([(1, 78_000), (2, 35_000), (3, 51_000), (4, 42_000)]),
+            "every target: {grants:?}"
+        );
         let roomy = DemandFollowing.grant(&demands, &BTreeMap::from([(1, 100_000)]), pool);
         // A settled holder above her target is released to it even when the pool has room: every held
         // token slows every act (the M5, 2026-11-07: grants grown to 197k, 71 acts vs 158; 7b7a696a).
-        assert_eq!(roomy[&1], 78_000, "a settled holder above her target is released to it");
-        assert_eq!(DemandFollowing.grant(&demands, &grants, pool), grants, "a steady demand is a steady grant");
+        assert_eq!(
+            roomy[&1], 78_000,
+            "a settled holder above her target is released to it"
+        );
+        assert_eq!(
+            DemandFollowing.grant(&demands, &grants, pool),
+            grants,
+            "a steady demand is a steady grant"
+        );
     }
 
     // what this catches (the M5, 2026-11-07 06:50Z, fe91c2b55): surplus left idle when the wants fit
@@ -828,14 +1072,39 @@ mod tests {
     #[test]
     fn surplus_above_every_need_grows_minds_toward_their_targets() {
         let pool = 152_832;
-        let mind = |m, need, target| Demand { mind: m, need: t(need), target: t(target), wish: t(target), in_flight: false, settled: true, ceiling: pool };
-        let demands = [mind(1, 24_012, 150_000), mind(2, 30_195, 557_000), mind(3, 29_589, 200_000), mind(4, 34_018, 180_000)];
+        let mind = |m, need, target| Demand {
+            mind: m,
+            need: t(need),
+            target: t(target),
+            wish: t(target),
+            in_flight: false,
+            settled: true,
+            ceiling: pool,
+        };
+        let demands = [
+            mind(1, 24_012, 150_000),
+            mind(2, 30_195, 557_000),
+            mind(3, 29_589, 200_000),
+            mind(4, 34_018, 180_000),
+        ];
         // Negative control: the needs alone leave the surplus this spends.
         let needs: u32 = demands.iter().map(|d| d.need.get()).sum();
-        assert_eq!(pool - needs, 35_018, "precondition: the 06:50Z ungranted surplus");
+        assert_eq!(
+            pool - needs,
+            35_018,
+            "precondition: the 06:50Z ungranted surplus"
+        );
         let grants = DemandFollowing.grant(&demands, &BTreeMap::new(), pool);
-        assert_eq!(grants, BTreeMap::from([(1, 33_003), (2, 38_947), (3, 38_384), (4, 42_497)]), "{grants:?}");
-        assert_eq!(DemandFollowing.grant(&demands, &grants, pool), grants, "a steady demand is a steady grant");
+        assert_eq!(
+            grants,
+            BTreeMap::from([(1, 33_003), (2, 38_947), (3, 38_384), (4, 42_497)]),
+            "{grants:?}"
+        );
+        assert_eq!(
+            DemandFollowing.grant(&demands, &grants, pool),
+            grants,
+            "a steady demand is a steady grant"
+        );
     }
 
     // what this catches (the M5, 2026-11-07 08:46-09:46Z, a947e4ed1): a slow mind starved by the
@@ -847,19 +1116,51 @@ mod tests {
     #[test]
     fn the_largest_demand_gets_the_largest_share_and_only_a_settled_holder_gives_back() {
         let pool = 152_832;
-        let mind = |m, need, target, settled| Demand { mind: m, need: t(need), target: t(target), wish: t(target), in_flight: false, settled, ceiling: pool };
+        let mind = |m, need, target, settled| Demand {
+            mind: m,
+            need: t(need),
+            target: t(target),
+            wish: t(target),
+            in_flight: false,
+            settled,
+            ceiling: pool,
+        };
         let held = BTreeMap::from([(1, 80_000), (2, 30_000), (3, 14_353), (4, 28_479)]);
-        let demands = [mind(1, 30_000, 60_000, true), mind(2, 30_000, 70_000, true), mind(3, 14_353, 140_000, true), mind(4, 20_000, 120_000, true)];
+        let demands = [
+            mind(1, 30_000, 60_000, true),
+            mind(2, 30_000, 70_000, true),
+            mind(3, 14_353, 140_000, true),
+            mind(4, 20_000, 120_000, true),
+        ];
         let grants = DemandFollowing.grant(&demands, &held, pool);
-        assert_eq!(grants, BTreeMap::from([(1, 35_934), (2, 37_912), (3, 39_205), (4, 39_780)]), "{grants:?}");
-        assert!(grants[&3] > 2 * held[&3], "Atlas grows from 14,353: {grants:?}");
-        assert_eq!(DemandFollowing.grant(&demands, &grants, pool), grants, "a steady demand is a steady grant");
+        assert_eq!(
+            grants,
+            BTreeMap::from([(1, 35_934), (2, 37_912), (3, 39_205), (4, 39_780)]),
+            "{grants:?}"
+        );
+        assert!(
+            grants[&3] > 2 * held[&3],
+            "Atlas grows from 14,353: {grants:?}"
+        );
+        assert_eq!(
+            DemandFollowing.grant(&demands, &grants, pool),
+            grants,
+            "a steady demand is a steady grant"
+        );
         // Aris has not served on her 80,000 yet: she keeps it. The pool is spent, so the others keep
         // what they hold (none below her share is shrunk to feed another) and Atlas grows once Aris
         // has served (above).
-        let unserved = [mind(1, 30_000, 60_000, false), demands[1], demands[2], demands[3]];
+        let unserved = [
+            mind(1, 30_000, 60_000, false),
+            demands[1],
+            demands[2],
+            demands[3],
+        ];
         let grants = DemandFollowing.grant(&unserved, &held, pool);
-        assert_eq!(grants, held, "nothing moves until the holder above her share has served: {grants:?}");
+        assert_eq!(
+            grants, held,
+            "nothing moves until the holder above her share has served: {grants:?}"
+        );
     }
 
     // what this catches (the M5, 2026-11-07, 19426f454; card 7b7a696a): grants grown toward
@@ -870,14 +1171,32 @@ mod tests {
     #[test]
     fn a_settled_holder_above_her_target_is_released_to_it() {
         let pool = 755_456;
-        let mind = |m, settled| Demand { mind: m, need: t(30_000), target: t(37_500), wish: t(400_000), in_flight: false, settled, ceiling: pool };
+        let mind = |m, settled| Demand {
+            mind: m,
+            need: t(30_000),
+            target: t(37_500),
+            wish: t(400_000),
+            in_flight: false,
+            settled,
+            ceiling: pool,
+        };
         let held = BTreeMap::from([(1, 197_000), (2, 30_000)]);
         let grants = DemandFollowing.grant(&[mind(1, true), mind(2, true)], &held, pool);
         assert_eq!(grants[&1], 37_500, "released to her target: {grants:?}");
         let grants = DemandFollowing.grant(&[mind(1, false), mind(2, true)], &held, pool);
-        assert_eq!(grants[&1], 197_000, "not yet served on it: kept until she has: {grants:?}");
-        let in_flight = Demand { in_flight: true, ..mind(1, true) };
-        assert_eq!(DemandFollowing.grant(&[in_flight, mind(2, true)], &held, pool)[&1], 197_000, "never under a turn in flight");
+        assert_eq!(
+            grants[&1], 197_000,
+            "not yet served on it: kept until she has: {grants:?}"
+        );
+        let in_flight = Demand {
+            in_flight: true,
+            ..mind(1, true)
+        };
+        assert_eq!(
+            DemandFollowing.grant(&[in_flight, mind(2, true)], &held, pool)[&1],
+            197_000,
+            "never under a turn in flight"
+        );
     }
 
     // what this catches (Cormac on #5758): growing on every upward move of a target recomputed every
@@ -887,7 +1206,15 @@ mod tests {
     #[test]
     fn a_rising_wish_regrants_only_when_it_passes_the_grant() {
         let pool = 323_840;
-        let at = |wish: u32| Demand { mind: 1u32, need: t(10_000), target: t(wish + wish / 4), wish: t(wish), in_flight: false, settled: true, ceiling: 262_144 };
+        let at = |wish: u32| Demand {
+            mind: 1u32,
+            need: t(10_000),
+            target: t(wish + wish / 4),
+            wish: t(wish),
+            in_flight: false,
+            settled: true,
+            ceiling: 262_144,
+        };
         let mut held = BTreeMap::new();
         let mut regrants = 0;
         for call in 0..100u32 {
@@ -896,11 +1223,18 @@ mod tests {
             if held.get(&1) != grants.get(&1) {
                 regrants += 1;
             }
-            assert!(grants[&1] >= wish, "the grant always covers her wish: {} < {wish}", grants[&1]);
+            assert!(
+                grants[&1] >= wish,
+                "the grant always covers her wish: {} < {wish}",
+                grants[&1]
+            );
             held = grants;
         }
         // 20,000 -> 49,700 is about 2.5x: a grant regrows by 25% each time, so ~5 regrants, not ~100.
-        assert!((3..=8).contains(&regrants), "{regrants} regrants over 100 calls of a rising wish");
+        assert!(
+            (3..=8).contains(&regrants),
+            "{regrants} regrants over 100 calls of a rising wish"
+        );
     }
 
     // what this catches (the M5, 2026-11-03, d47c5c2a6: 22 rebinds in 15 minutes): a grant that moves
@@ -911,21 +1245,58 @@ mod tests {
     #[test]
     fn a_regime_flip_never_rebinds_a_mind_whose_grant_still_fits() {
         let pool = 200_000;
-        let mind = |m, need, target| Demand { mind: m, need: t(need), target: t(target), wish: t(target), in_flight: false, settled: true, ceiling: pool };
-        let first = [mind(1, 14_000, 47_000), mind(2, 20_000, 53_000), mind(3, 20_000, 51_000), mind(4, 14_000, 45_000)];
+        let mind = |m, need, target| Demand {
+            mind: m,
+            need: t(need),
+            target: t(target),
+            wish: t(target),
+            in_flight: false,
+            settled: true,
+            ceiling: pool,
+        };
+        let first = [
+            mind(1, 14_000, 47_000),
+            mind(2, 20_000, 53_000),
+            mind(3, 20_000, 51_000),
+            mind(4, 14_000, 45_000),
+        ];
         let held = DemandFollowing.grant(&first, &BTreeMap::new(), pool);
-        assert_eq!(held, BTreeMap::from([(1, 47_000), (2, 53_000), (3, 51_000), (4, 45_000)]), "every target fits");
+        assert_eq!(
+            held,
+            BTreeMap::from([(1, 47_000), (2, 53_000), (3, 51_000), (4, 45_000)]),
+            "every target fits"
+        );
         // Mind 4's need grows to 49,000: the targets no longer all fit (47+53+51+60 > 200), but her need
         // fits in what the others hold above theirs (47+53+51+49 = 200).
-        let flipped = [mind(1, 14_000, 47_000), mind(2, 20_000, 53_000), mind(3, 20_000, 51_000), mind(4, 49_000, 60_000)];
+        let flipped = [
+            mind(1, 14_000, 47_000),
+            mind(2, 20_000, 53_000),
+            mind(3, 20_000, 51_000),
+            mind(4, 49_000, 60_000),
+        ];
         let next = DemandFollowing.grant(&flipped, &held, pool);
         for m in [1, 2, 3] {
-            assert_eq!(next.get(&m), held.get(&m), "mind {m} still holds at least her need: no rebind ({next:?})");
+            assert_eq!(
+                next.get(&m),
+                held.get(&m),
+                "mind {m} still holds at least her need: no rebind ({next:?})"
+            );
         }
-        assert_eq!(next.get(&4), Some(&49_000), "the grower gets her need from what the others leave");
-        assert!(next.values().map(|&g| u64::from(g)).sum::<u64>() <= u64::from(pool), "bound within the pool: {next:?}");
+        assert_eq!(
+            next.get(&4),
+            Some(&49_000),
+            "the grower gets her need from what the others leave"
+        );
+        assert!(
+            next.values().map(|&g| u64::from(g)).sum::<u64>() <= u64::from(pool),
+            "bound within the pool: {next:?}"
+        );
         // And the same grants again: nothing moves.
-        assert_eq!(DemandFollowing.grant(&flipped, &next, pool), next, "a steady demand is a steady grant");
+        assert_eq!(
+            DemandFollowing.grant(&flipped, &next, pool),
+            next,
+            "a steady demand is a steady grant"
+        );
     }
 
     // what this catches (Cormac on #5773): a censored need above the ceiling dropped a mind holding
@@ -936,18 +1307,45 @@ mod tests {
     #[test]
     fn a_bound_above_the_ceiling_is_granted_the_ceiling_and_an_exact_need_waits() {
         let (pool, ceiling) = (654_336, 8_192);
-        let at = |need: Tokens| Demand { mind: 1u32, need, target: need, wish: need, in_flight: false, settled: true, ceiling };
-        let bound = Observed::AtLeast { at_least: t(65_672) };
+        let at = |need: Tokens| Demand {
+            mind: 1u32,
+            need,
+            target: need,
+            wish: need,
+            in_flight: false,
+            settled: true,
+            ceiling,
+        };
+        let bound = Observed::AtLeast {
+            at_least: t(65_672),
+        };
         let grants = DemandFollowing.grant(&[at(bound.within(ceiling))], &BTreeMap::new(), pool);
-        assert_eq!(grants, BTreeMap::from([(1, ceiling)]), "a bound past one sequence is granted one sequence, never dropped");
-        let exact = DemandFollowing.grant(&[at(Observed::Exact(t(65_672)).within(ceiling))], &BTreeMap::new(), pool);
-        assert!(exact.is_empty(), "an exact need past the ceiling still waits for room: {exact:?}");
+        assert_eq!(
+            grants,
+            BTreeMap::from([(1, ceiling)]),
+            "a bound past one sequence is granted one sequence, never dropped"
+        );
+        let exact = DemandFollowing.grant(
+            &[at(Observed::Exact(t(65_672)).within(ceiling))],
+            &BTreeMap::new(),
+            pool,
+        );
+        assert!(
+            exact.is_empty(),
+            "an exact need past the ceiling still waits for room: {exact:?}"
+        );
         // Negative control, the pre-fix read: the bound's value taken as her need drops her.
         let unclamped = DemandFollowing.grant(&[at(bound.value())], &BTreeMap::new(), pool);
-        assert!(unclamped.is_empty(), "precondition: the unclamped bound is the drop this fixes: {unclamped:?}");
-        assert_eq!(Observed::AtLeast { at_least: t(4_096) }.within(ceiling), t(4_096), "a bound within the ceiling is untouched");
+        assert!(
+            unclamped.is_empty(),
+            "precondition: the unclamped bound is the drop this fixes: {unclamped:?}"
+        );
+        assert_eq!(
+            Observed::AtLeast { at_least: t(4_096) }.within(ceiling),
+            t(4_096),
+            "a bound within the ceiling is untouched"
+        );
     }
-
 
     // what this catches (Aris on the M5, 2026-11-13, 2b17c41df: alone on a 247,040-token pool,
     // granted 43,807 = 1.25 x her collapsed-render wish of 35,046 while her priced need read at least
@@ -960,16 +1358,33 @@ mod tests {
         let (pool, trained) = (247_040, t(262_144));
         let aris = uuid::Uuid::from_u128(0x8044b75b);
         let full_detail = t(63_000);
-        let requirement = LaneRequirement::wished(aris, full_detail, crate::inference::planning::serving_plan::SENT_HEADROOM)
-            .held(Observed::Exact(t(38_075)));
-        let demand = Demand::of(&requirement, trained, pool, false).expect("test: a held requirement is a demand"); // expect: a wished and held requirement has a need, target and wish
+        let requirement = LaneRequirement::wished(
+            aris,
+            full_detail,
+            crate::inference::planning::serving_plan::SENT_HEADROOM,
+        )
+        .held(Observed::Exact(t(38_075)));
+        let demand = Demand::of(&requirement, trained, pool, false)
+            .expect("test: a held requirement is a demand"); // expect: a wished and held requirement has a need, target and wish
         assert_eq!(demand.wish, full_detail);
-        assert!(demand.target >= full_detail, "her target holds her whole view: {demand:?}");
-        let settled = Demand { settled: true, ..demand };
+        assert!(
+            demand.target >= full_detail,
+            "her target holds her whole view: {demand:?}"
+        );
+        let settled = Demand {
+            settled: true,
+            ..demand
+        };
         let grants = DemandFollowing.grant(&[settled], &BTreeMap::from([(aris, 109_745)]), pool);
-        assert!(grants[&aris] >= full_detail.get(), "a settled grant on an idle pool never falls below her whole view: {grants:?}");
+        assert!(
+            grants[&aris] >= full_detail.get(),
+            "a settled grant on an idle pool never falls below her whole view: {grants:?}"
+        );
         let fresh = DemandFollowing.grant(&[settled], &BTreeMap::new(), pool);
-        assert!(fresh[&aris] >= full_detail.get(), "granted her whole view at once: {fresh:?}");
+        assert!(
+            fresh[&aris] >= full_detail.get(),
+            "granted her whole view at once: {fresh:?}"
+        );
     }
 
     // what this catches: a floored need crossing a JSON boundary (requirements to the serving
@@ -977,9 +1392,22 @@ mod tests {
     // in order and ignore unknown fields; and a bare bound or exact size no longer reading as before.
     #[test]
     fn every_need_shape_survives_a_json_round_trip() {
-        for need in [Observed::Exact(t(30_000)), Observed::AtLeast { at_least: t(116_240) }, Observed::Floored { at_least: t(116_240), floor: t(60_000) }] {
+        for need in [
+            Observed::Exact(t(30_000)),
+            Observed::AtLeast {
+                at_least: t(116_240),
+            },
+            Observed::Floored {
+                at_least: t(116_240),
+                floor: t(60_000),
+            },
+        ] {
             let json = serde_json::to_string(&need).expect("test: a need serializes"); // expect: plain numbers always serialize
-            assert_eq!(serde_json::from_str::<Observed<Tokens>>(&json).expect("test: it reads back"), need, "{json}"); // expect: written by the line above
+            assert_eq!(
+                serde_json::from_str::<Observed<Tokens>>(&json).expect("test: it reads back"),
+                need,
+                "{json}"
+            ); // expect: written by the line above
         }
     }
 }

@@ -1,12 +1,12 @@
 #![cfg(test)]
 
 use super::*;
-use crate::cognition::workspace_cycle::WorkspaceCycle;
-use crate::cognition::workspace::SalienceArbiter;
 use crate::ai::types::ToolCall;
-use uuid::Uuid;
+use crate::cognition::workspace::SalienceArbiter;
+use crate::cognition::workspace_cycle::WorkspaceCycle;
 use std::sync::Arc;
 use std::sync::Mutex;
+use uuid::Uuid;
 
 // what this catches: the causal spine's first production wiring (task #447,
 // CAUSAL-MEMORY-GRAPH.md slice A). Two acts driven through ONE chain must
@@ -28,7 +28,19 @@ async fn a_settle_chain_links_each_act_caused_by_its_predecessor() {
     let chain = ActChain::new();
 
     // Act 1 — starts the chain: no predecessor, so no edge.
-    acts_of(apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "start", room, &chain, None, None).await);
+    acts_of(
+        apply_act(
+            &cycle,
+            &[tool_call()],
+            crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+            "start",
+            room,
+            &chain,
+            None,
+            None,
+        )
+        .await,
+    );
     let first = chain.prior().expect("first act admitted onto the chain");
     assert!(
         adm.engram_neighbors(&first).is_empty(),
@@ -42,7 +54,19 @@ async fn a_settle_chain_links_each_act_caused_by_its_predecessor() {
         name: "code/read".into(),
         input: serde_json::json!({ "file_path": "src/main.rs" }),
     };
-    acts_of(apply_act(&cycle, &[second_call], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "inspect", room, &chain, None, None).await);
+    acts_of(
+        apply_act(
+            &cycle,
+            &[second_call],
+            crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+            "inspect",
+            room,
+            &chain,
+            None,
+            None,
+        )
+        .await,
+    );
     let second = chain.prior().expect("second act admitted onto the chain");
     assert_ne!(first, second, "two acts, two engrams");
 
@@ -88,14 +112,28 @@ async fn a_chain_rooted_in_its_trigger_links_the_first_act_to_what_caused_the_tu
     let trigger = Uuid::new_v4();
     let chain = ActChain::rooted_in(&crate::cognition::workspace::Cause::Stimulus(trigger));
 
-    acts_of(apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "start", room, &chain, None, None).await);
+    acts_of(
+        apply_act(
+            &cycle,
+            &[tool_call()],
+            crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+            "start",
+            room,
+            &chain,
+            None,
+            None,
+        )
+        .await,
+    );
     let first = chain.prior().expect("first act admitted onto the chain");
     assert_ne!(first, trigger, "the act is its own engram, not the trigger");
 
     let edges = adm.engram_neighbors(&first);
     assert!(
-        edges.iter().any(|e| e.target == trigger
-            && e.kind == crate::cognition::engram_graph::EdgeKind::CausedBy),
+        edges
+            .iter()
+            .any(|e| e.target == trigger
+                && e.kind == crate::cognition::engram_graph::EdgeKind::CausedBy),
         "the FIRST act must chain to the trigger that caused the turn — without \
          this edge there is no path from a work card to the acts done for it; \
          got {edges:?}"
@@ -118,7 +156,19 @@ async fn an_unrooted_chain_leaves_its_first_act_honestly_unlinked() {
         .with_acting(body(exec.clone(), adm.clone()));
     let chain = ActChain::rooted_in(&crate::cognition::workspace::Cause::Ambient);
 
-    acts_of(apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "start", Uuid::new_v4(), &chain, None, None).await);
+    acts_of(
+        apply_act(
+            &cycle,
+            &[tool_call()],
+            crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+            "start",
+            Uuid::new_v4(),
+            &chain,
+            None,
+            None,
+        )
+        .await,
+    );
     let first = chain.prior().expect("first act admitted");
     assert!(
         adm.engram_neighbors(&first).is_empty(),

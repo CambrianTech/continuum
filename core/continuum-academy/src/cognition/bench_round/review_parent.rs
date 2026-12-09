@@ -12,7 +12,9 @@ pub fn unsettled_cards_with<V>(lookup: impl Fn(&str) -> Option<V>) -> Vec<(Uuid,
             if settled.is_some() {
                 continue;
             }
-            let Some(instance) = r.card_instances.get(card) else { continue };
+            let Some(instance) = r.card_instances.get(card) else {
+                continue;
+            };
             if let Some(v) = lookup(instance) {
                 out.push((*card, instance.clone(), v));
             }
@@ -97,4 +99,3 @@ pub fn observe_card_event(payload: &Value) {
         }
     }
 }
-

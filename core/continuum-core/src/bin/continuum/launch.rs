@@ -91,7 +91,10 @@ pub(super) enum LaunchSource<'a> {
     /// An explicitly supplied Windows core uses the installed runtime closure,
     /// never the developer preparation script. The caller retains its file pins.
     #[cfg(any(windows, test))]
-    ExplicitPrebuilt(&'a PrebuiltCore, Option<&'a continuum_cli_lifecycle::installed_release::Release>),
+    ExplicitPrebuilt(
+        &'a PrebuiltCore,
+        Option<&'a continuum_cli_lifecycle::installed_release::Release>,
+    ),
 }
 
 /// The resolved launch, given the policy and what actually exists on this machine.
@@ -146,7 +149,10 @@ pub(super) fn plan_launch(
     }
 }
 
-pub(super) async fn launch_core(wait_for_death: &[i32], policy: LaunchSource<'_>) -> Result<u64, String> {
+pub(super) async fn launch_core(
+    wait_for_death: &[i32],
+    policy: LaunchSource<'_>,
+) -> Result<u64, String> {
     let socket = socket_path();
     let logfile = start_logfile();
     let log = std::fs::File::create(&logfile)
@@ -202,39 +208,46 @@ pub(super) async fn launch_core(wait_for_death: &[i32], policy: LaunchSource<'_>
             #[cfg(windows)]
             LaunchSource::ExplicitPrebuilt(candidate, runtime) => {
                 eprintln!("▶ starting explicit prebuilt core: {} (build {}, no source builders; log: {logfile})", candidate.path.display(), candidate.build_sha);
-                explicit_prebuilt_command(candidate, &socket, runtime, &PreparedCoreService::shell()?)
+                explicit_prebuilt_command(
+                    candidate,
+                    &socket,
+                    runtime,
+                    &PreparedCoreService::shell()?,
+                )
             }
             #[cfg(all(test, not(windows)))]
-            LaunchSource::ExplicitPrebuilt(..) => unreachable!("Windows launch policy is exercised through command fixtures on this platform"),
+            LaunchSource::ExplicitPrebuilt(..) => unreachable!(
+                "Windows launch policy is exercised through command fixtures on this platform"
+            ),
             LaunchSource::Prebuilt(candidate) => {
-            match script.as_ref() {
-                // ONE start path (2026-09-16): the verified artifact launches THROUGH
-                // start-server.sh in prebuilt mode — every cargo build skipped, every
-                // piece of launch environment kept (desktop dist, power assertion, airc
-                // daemon, llama-server PATH). The bare direct launch darkened the M5's
-                // desktop and dropped its sleep assertion on the first warm-build reboot.
-                Some(script) => {
-                    eprintln!(
+                match script.as_ref() {
+                    // ONE start path (2026-09-16): the verified artifact launches THROUGH
+                    // start-server.sh in prebuilt mode — every cargo build skipped, every
+                    // piece of launch environment kept (desktop dist, power assertion, airc
+                    // daemon, llama-server PATH). The bare direct launch darkened the M5's
+                    // desktop and dropped its sleep assertion on the first warm-build reboot.
+                    Some(script) => {
+                        eprintln!(
                         "▶ starting verified prebuilt core: {} (build {}, no rebuild) via {} (log: {logfile})",
                         candidate.path.display(),
                         candidate.build_sha,
                         script.display()
                     );
-                    let mut c = std::process::Command::new(locate_bash()?);
-                    c.arg(script);
-                    c.env("CONTINUUM_PREBUILT_CORE", &candidate.path);
-                    c
-                }
-                // No source tree (an installed-only box): the bare launch is all there is.
-                None => {
-                    eprintln!(
+                        let mut c = std::process::Command::new(locate_bash()?);
+                        c.arg(script);
+                        c.env("CONTINUUM_PREBUILT_CORE", &candidate.path);
+                        c
+                    }
+                    // No source tree (an installed-only box): the bare launch is all there is.
+                    None => {
+                        eprintln!(
                         "▶ starting verified prebuilt core: {} (build {}, no rebuild, no start script; log: {logfile})",
                         candidate.path.display(),
                         candidate.build_sha
                     );
-                    direct_core_command(&candidate.path, &socket)
+                        direct_core_command(&candidate.path, &socket)
+                    }
                 }
-            }
             }
             _ => unreachable!("only a validated prebuilt source selects this plan"),
         },

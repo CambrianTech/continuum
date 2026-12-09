@@ -42,7 +42,6 @@ const PREVIOUS_FILE: &str = "previous";
 /// and demoting a good engine on one of those would silently run the node on the older one.
 const VERIFIED_FILE: &str = ".verified";
 
-
 /// The engine's stamp file inside a slot (`<commit>:<backend>`, written last by the installer
 /// after the binary verified).
 pub const STAMP_FILE: &str = ".llama-server.stamp";
@@ -91,19 +90,32 @@ pub struct MaintenanceEngines {
 #[cfg(windows)]
 impl MaintenanceEngines {
     pub fn verified_identity(program: &Path) -> Result<String, String> {
-        super::engine_install::EngineInstallReceipt::maintenance_snapshot(program)?.maintenance_identity()
+        super::engine_install::EngineInstallReceipt::maintenance_snapshot(program)?
+            .maintenance_identity()
     }
 
     pub fn capture(home: &Path) -> Result<Self, String> {
-        Self::capture_at(root(home)?, super::llama_server::engine_override(), live_lane_engines()?)
+        Self::capture_at(
+            root(home)?,
+            super::llama_server::engine_override(),
+            live_lane_engines()?,
+        )
     }
 
-    pub(crate) fn capture_at(root: PathBuf, override_bin: Option<String>, live_engines: Vec<Option<PathBuf>>) -> Result<Self, String> {
+    pub(crate) fn capture_at(
+        root: PathBuf,
+        override_bin: Option<String>,
+        live_engines: Vec<Option<PathBuf>>,
+    ) -> Result<Self, String> {
         if let Some(value) = &override_bin {
             let path = Path::new(value);
-            let slot = slot_of(&root, path).ok_or("operator engine is outside managed maintenance custody")?;
+            let slot = slot_of(&root, path)
+                .ok_or("operator engine is outside managed maintenance custody")?;
             if path.canonicalize().map_err(|e| e.to_string())?
-                != slot_bin(&root, slot).canonicalize().map_err(|e| e.to_string())? {
+                != slot_bin(&root, slot)
+                    .canonicalize()
+                    .map_err(|e| e.to_string())?
+            {
                 return Err("operator engine differs from the managed executable".into());
             }
         }
@@ -113,9 +125,14 @@ impl MaintenanceEngines {
             let text = match std::fs::symlink_metadata(&path) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => return Err(e.to_string()),
-                Ok(_) => Some(continuum_cli_lifecycle::installed_release::read_receipt(&path)?),
+                Ok(_) => Some(continuum_cli_lifecycle::installed_release::read_receipt(
+                    &path,
+                )?),
             };
-            if text.as_ref().is_some_and(|value| !SLOTS.contains(&value.trim())) {
+            if text
+                .as_ref()
+                .is_some_and(|value| !SLOTS.contains(&value.trim()))
+            {
                 return Err("unknown engine selector blocks maintenance".into());
             }
             selectors.push((path, text));
@@ -130,39 +147,68 @@ impl MaintenanceEngines {
             match std::fs::symlink_metadata(&directory) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => absent.push(directory),
                 Err(e) => return Err(e.to_string()),
-                Ok(_) => engines.push((directory, super::engine_install::EngineInstallReceipt::maintenance_snapshot(&slot_bin(&root, slot))?)),
+                Ok(_) => engines.push((
+                    directory,
+                    super::engine_install::EngineInstallReceipt::maintenance_snapshot(&slot_bin(
+                        &root, slot,
+                    ))?,
+                )),
             }
         }
         for (_, selected) in &selectors {
             if let Some(selected) = selected {
-                if !engines.iter().any(|(directory, _)| *directory == root.join(selected.trim())) {
-                    return Err("selected engine is absent from the sealed maintenance closure".into());
+                if !engines
+                    .iter()
+                    .any(|(directory, _)| *directory == root.join(selected.trim()))
+                {
+                    return Err(
+                        "selected engine is absent from the sealed maintenance closure".into(),
+                    );
                 }
             }
         }
         for engine in live_engines {
             let engine = engine.ok_or("live lane has no engine provenance")?;
             let slot = slot_of(&root, &engine).ok_or("live lane uses an unmanaged engine")?;
-            if engine != slot_bin(&root, slot) && engine.canonicalize().map_err(|e| e.to_string())?
-                != slot_bin(&root, slot).canonicalize().map_err(|e| e.to_string())? {
+            if engine != slot_bin(&root, slot)
+                && engine.canonicalize().map_err(|e| e.to_string())?
+                    != slot_bin(&root, slot)
+                        .canonicalize()
+                        .map_err(|e| e.to_string())?
+            {
                 return Err("live engine differs from managed executable".into());
             }
         }
-        Ok(Self { root, override_bin, selectors, engines, absent })
+        Ok(Self {
+            root,
+            override_bin,
+            selectors,
+            engines,
+            absent,
+        })
     }
 
-    pub fn exclude(&self, pins: &mut continuum_cli_lifecycle::installed_release::ExclusiveFiles) -> Result<(), String> {
+    pub fn exclude(
+        &self,
+        pins: &mut continuum_cli_lifecycle::installed_release::ExclusiveFiles,
+    ) -> Result<(), String> {
         self.revalidate()?;
         for (path, text) in &self.selectors {
             if let Some(expected) = text {
                 use std::io::Read;
                 let mut actual = String::new();
-                pins.pin(path)?.take(continuum_cli_lifecycle::installed_release::MAX_RECEIPT_BYTES + 1)
-                    .read_to_string(&mut actual).map_err(|e| e.to_string())?;
-                if &actual != expected { return Err("engine selector changed before exclusion".into()); }
+                pins.pin(path)?
+                    .take(continuum_cli_lifecycle::installed_release::MAX_RECEIPT_BYTES + 1)
+                    .read_to_string(&mut actual)
+                    .map_err(|e| e.to_string())?;
+                if &actual != expected {
+                    return Err("engine selector changed before exclusion".into());
+                }
             }
         }
-        for (_, engine) in &self.engines { engine.exclude_for_maintenance(pins)?; }
+        for (_, engine) in &self.engines {
+            engine.exclude_for_maintenance(pins)?;
+        }
         Ok(())
     }
 
@@ -175,7 +221,9 @@ impl MaintenanceEngines {
             return Err("engine override changed during maintenance".into());
         }
         for (path, expected) in &self.selectors {
-            if expected.is_none() && !matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            if expected.is_none()
+                && !matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
                 return Err("engine selector appeared during maintenance".into());
             }
         }
@@ -185,7 +233,9 @@ impl MaintenanceEngines {
                 _ => return Err("an engine slot appeared during maintenance".into()),
             }
         }
-        for (_, engine) in &self.engines { engine.maintenance_namespace_unchanged()?; }
+        for (_, engine) in &self.engines {
+            engine.maintenance_namespace_unchanged()?;
+        }
         Ok(())
     }
 }
@@ -204,7 +254,9 @@ pub fn slot_of(root: &Path, bin: &Path) -> Option<&'static str> {
     // normalized: the service-host derives `root` from the descriptor's own engine path, so a
     // verbatim descriptor gives a verbatim root, and stripping only `bin` refused the slot and
     // kept the core from starting.
-    SLOTS.into_iter().find(|slot| crate::paths::has_path_prefix(bin, &root.join(slot)))
+    SLOTS
+        .into_iter()
+        .find(|slot| crate::paths::has_path_prefix(bin, &root.join(slot)))
 }
 
 /// Why no slot is idle.
@@ -247,7 +299,12 @@ fn idle_slot_reserved(
         .into_iter()
         .filter(|slot| Some(*slot) != current)
         .filter(|slot| !reserved.contains(slot))
-        .filter(|slot| !live.iter().flatten().any(|bin| slot_of(root, bin) == Some(*slot)))
+        .filter(|slot| {
+            !live
+                .iter()
+                .flatten()
+                .any(|bin| slot_of(root, bin) == Some(*slot))
+        })
         .filter(|slot| !(unknown_lane && populated(slot)))
         .collect();
     free.iter()
@@ -261,8 +318,9 @@ fn idle_slot_reserved(
 /// fail-closed: an unreadable registry is an error, never an empty census that would call a
 /// running slot idle.
 pub fn live_lane_engines() -> Result<Vec<Option<PathBuf>>, String> {
-    let records = crate::inference::lane_registry::records_checked()
-        .map_err(|e| format!("the lane registry is unreadable ({e}): no slot can be proven idle"))?;
+    let records = crate::inference::lane_registry::records_checked().map_err(|e| {
+        format!("the lane registry is unreadable ({e}): no slot can be proven idle")
+    })?;
     Ok(records
         .into_iter()
         .filter(|r| crate::inference::lane_process::is_llama_server(r.pid))
@@ -285,12 +343,17 @@ static RESTORED: parking_lot::Mutex<Option<&'static str>> = parking_lot::const_m
 /// nothing to roll back from (no slot recorded), the current engine has proven itself, or it is
 /// the one a rollback already restored. The caller skips this under an operator override (their engine, not a slot) and
 /// while a deploy holds the claim (it is mid-promote).
-pub fn rollback_after_failed_launch(root: &Path) -> Result<Option<(&'static str, &'static str)>, String> {
+pub fn rollback_after_failed_launch(
+    root: &Path,
+) -> Result<Option<(&'static str, &'static str)>, String> {
     rollback_after_failed_launch_reason(root, "launch failed")
 }
 
 /// Failure class only: diagnostic environment values are never serialized.
-pub fn rollback_after_failed_launch_reason(root: &Path, reason: &str) -> Result<Option<(&'static str, &'static str)>, String> {
+pub fn rollback_after_failed_launch_reason(
+    root: &Path,
+    reason: &str,
+) -> Result<Option<(&'static str, &'static str)>, String> {
     let Some(failed) = current_slot(root).filter(|slot| !is_verified(root, slot)) else {
         return Ok(None);
     };
@@ -303,16 +366,22 @@ pub fn rollback_after_failed_launch_reason(root: &Path, reason: &str) -> Result<
         match attempts::failed_selection(root, back) {
             Ok(true) => return Ok(None),
             Ok(false) => {}
-            Err(reason) => continuum_base::probe!(class = "serving.engine.attempt_receipt_failed", reason = reason.as_str(),
-                "fallback attempt disposition is unreadable; retain ordinary restoration authority"),
+            Err(reason) => continuum_base::probe!(
+                class = "serving.engine.attempt_receipt_failed",
+                reason = reason.as_str(),
+                "fallback attempt disposition is unreadable; retain ordinary restoration authority"
+            ),
         }
     }
     // Failed bookkeeping cannot strand serving. Promotion still refuses corrupt
     // evidence, while restoration of the intact fallback remains available.
     if let Some(back) = previous_slot(root) {
         if let Err(reason) = attempts::failed(root, failed, back, reason) {
-            continuum_base::probe!(class = "serving.engine.attempt_receipt_failed", reason = reason.as_str(),
-                "failed attempt could not be persisted; restoring the intact fallback");
+            continuum_base::probe!(
+                class = "serving.engine.attempt_receipt_failed",
+                reason = reason.as_str(),
+                "failed attempt could not be persisted; restoring the intact fallback"
+            );
         }
     }
     let back = rollback(root, failed)?;
@@ -357,7 +426,12 @@ pub fn run_verb(args: &[String]) -> Result<String, VerbError> {
             "usage: continuum engine root | idle-slot | promote <slot> <commit:backend> | attempt <slot> | retry <slot> <commit:backend> <artifact-identity> | rollback <failed-slot>".into(),
         )
     };
-    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
         ["root"] => Ok(root.to_string_lossy().into_owned()),
         ["idle-slot", exclusions @ ..] => {
             let mut reserved = Vec::new();
@@ -369,7 +443,14 @@ pub fn run_verb(args: &[String]) -> Result<String, VerbError> {
             }
             let live = live_lane_engines().map_err(VerbError::Failed)?;
             let populated = |s: &str| slot_bin(&root, s).is_file();
-            let slot = idle_slot_reserved(&root, current_slot(&root), previous_slot(&root), &live, &reserved, populated)
+            let slot = idle_slot_reserved(
+                &root,
+                current_slot(&root),
+                previous_slot(&root),
+                &live,
+                &reserved,
+                populated,
+            )
             .map_err(|NotIdle::AllInUse| VerbError::NoIdleSlot)?;
             Ok(root.join(slot).to_string_lossy().into_owned())
         }
@@ -380,12 +461,18 @@ pub fn run_verb(args: &[String]) -> Result<String, VerbError> {
             // whole install). A real switch onto a slot a lane runs is still refused.
             if !is_current_with(&root, slot, stamp) {
                 let live = live_lane_engines().map_err(VerbError::Failed)?;
-                if live.iter().flatten().any(|bin| slot_of(&root, bin) == Some(*slot)) {
-                    return Err(VerbError::Failed(format!("{slot} is run by a live lane: it was never idle")));
+                if live
+                    .iter()
+                    .flatten()
+                    .any(|bin| slot_of(&root, bin) == Some(*slot))
+                {
+                    return Err(VerbError::Failed(format!(
+                        "{slot} is run by a live lane: it was never idle"
+                    )));
                 }
             }
-            let retry = (args.first().map(String::as_str) == Some("retry"))
-                .then(|| args[3].as_str());
+            let retry =
+                (args.first().map(String::as_str) == Some("retry")).then(|| args[3].as_str());
             match promote_with_retry(&root, slot, stamp, retry).map_err(VerbError::Failed)? {
                 Promotion::Deferred(fallback) => Err(VerbError::DeferredFailedAttempt(format!(
                     "failed engine attempt held; verified {fallback} remains current; use engine retry with the exact artifact identity reported by engine attempt"
@@ -398,7 +485,9 @@ pub fn run_verb(args: &[String]) -> Result<String, VerbError> {
             .map_err(VerbError::Failed),
         ["rollback", failed] => {
             let back = rollback(&root, failed).map_err(VerbError::Failed)?;
-            Ok(format!("{back} is the current engine again ({failed} kept as previous)"))
+            Ok(format!(
+                "{back} is the current engine again ({failed} kept as previous)"
+            ))
         }
         _ => Err(usage()),
     }
@@ -424,7 +513,11 @@ pub enum Resolved {
 
 /// PURE: the engine the core launches: an operator override, then the slot `current` names,
 /// then the pre-slot install when it exists.
-pub fn resolve(root: &Path, operator_override: Option<&str>, current: Option<&'static str>) -> Resolved {
+pub fn resolve(
+    root: &Path,
+    operator_override: Option<&str>,
+    current: Option<&'static str>,
+) -> Resolved {
     if let Some(bin) = operator_override {
         return Resolved::Operator(bin.to_string());
     }
@@ -453,12 +546,18 @@ pub fn stamp_of_bin(bin: &Path) -> Option<String> {
 /// relaunches onto a new engine after it is installed): the identity a training measurement was
 /// taken against (card de9e1342).
 pub fn live_lane_build() -> Option<String> {
-    stamp_of_bin(crate::inference::lane_registry::live_lane()?.engine_bin.as_deref()?)
+    stamp_of_bin(
+        crate::inference::lane_registry::live_lane()?
+            .engine_bin
+            .as_deref()?,
+    )
 }
 
 /// A slot's stamp, trimmed, when it has one.
 pub fn slot_stamp(root: &Path, slot: &str) -> Option<String> {
-    std::fs::read_to_string(root.join(slot).join(STAMP_FILE)).ok().map(|s| s.trim().to_string())
+    std::fs::read_to_string(root.join(slot).join(STAMP_FILE))
+        .ok()
+        .map(|s| s.trim().to_string())
 }
 
 /// What a successful [`promote`] did.
@@ -490,16 +589,28 @@ pub fn promote(root: &Path, slot: &str, want_stamp: &str) -> Result<Promotion, S
     promote_with_retry(root, slot, want_stamp, None)
 }
 
-fn promote_with_retry(root: &Path, slot: &str, want_stamp: &str, retry: Option<&str>) -> Result<Promotion, String> {
+fn promote_with_retry(
+    root: &Path,
+    slot: &str,
+    want_stamp: &str,
+    retry: Option<&str>,
+) -> Result<Promotion, String> {
     let slot = known(slot)?;
     let bin = slot_bin(root, slot);
     if !bin.is_file() {
-        return Err(format!("{} has no engine binary; build it before promoting", bin.display()));
+        return Err(format!(
+            "{} has no engine binary; build it before promoting",
+            bin.display()
+        ));
     }
-    let stamp = slot_stamp(root, slot)
-        .ok_or_else(|| format!("{slot} has no stamp: the build did not verify, so it is not promoted"))?;
+    let stamp = slot_stamp(root, slot).ok_or_else(|| {
+        format!("{slot} has no stamp: the build did not verify, so it is not promoted")
+    })?;
     if stamp != want_stamp.trim() {
-        return Err(format!("{slot} holds {stamp} but the deploy built {}: not promoted", want_stamp.trim()));
+        return Err(format!(
+            "{slot} holds {stamp} but the deploy built {}: not promoted",
+            want_stamp.trim()
+        ));
     }
     if current_slot(root) == Some(slot) {
         return Ok(Promotion::AlreadyCurrent);
@@ -527,8 +638,11 @@ fn promote_with_retry(root: &Path, slot: &str, want_stamp: &str, retry: Option<&
 pub fn mark_verified(root: &Path, slot: &str) -> Result<(), String> {
     let slot = known(slot)?;
     if let Err(reason) = attempts::ready(root, slot) {
-        continuum_base::probe!(class = "serving.engine.attempt_receipt_failed", reason = reason.as_str(),
-            "engine is ready but prior attempt bookkeeping could not be reconciled");
+        continuum_base::probe!(
+            class = "serving.engine.attempt_receipt_failed",
+            reason = reason.as_str(),
+            "engine is ready but prior attempt bookkeeping could not be reconciled"
+        );
     }
     let path = root.join(slot).join(VERIFIED_FILE);
     if path.is_file() {
@@ -563,9 +677,12 @@ pub fn rollback(root: &Path, failed: &str) -> Result<&'static str, String> {
             current.unwrap_or("unrecorded") // unwrap_or: names the absent pointer in the refusal
         ));
     }
-    let back = previous_slot(root).ok_or("no previous engine is recorded: nothing to roll back to")?;
+    let back =
+        previous_slot(root).ok_or("no previous engine is recorded: nothing to roll back to")?;
     if back == failed || !slot_bin(root, back).is_file() || slot_stamp(root, back).is_none() {
-        return Err(format!("the previous engine ({back}) is not intact: not rolled back"));
+        return Err(format!(
+            "the previous engine ({back}) is not intact: not rolled back"
+        ));
     }
     write_pointer(root, PREVIOUS_FILE, failed)?;
     write_pointer(root, CURRENT_FILE, back)?;
@@ -589,7 +706,11 @@ impl HandoffSelection {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(format!("read prior engine selection: {error}")),
         };
-        Ok(Self { root: root.to_owned(), promoted, prior })
+        Ok(Self {
+            root: root.to_owned(),
+            promoted,
+            prior,
+        })
     }
 
     pub fn confirm(&self) -> Result<(), String> {
@@ -620,7 +741,9 @@ impl HandoffSelection {
     pub fn restore(&self) -> Result<(), String> {
         // Preparation can refuse before promotion, or a previous recovery may
         // already have restored this exact selection. Neither changes a pointer.
-        if current_slot(&self.root) == self.prior { return Ok(()); }
+        if current_slot(&self.root) == self.prior {
+            return Ok(());
+        }
         self.confirm()?;
         match self.prior {
             Some(prior) => {
@@ -669,11 +792,13 @@ pub fn register(root: &Path, slot: &str) -> Result<bool, String> {
 pub fn bootstrap_service_engine(root: &Path, engine: &Path) -> Result<bool, String> {
     // A standing engine wins before anything about the release is checked: the core runs
     // `current`, and a release that names a stale or foreign path does not stop it.
-    let standing = current_slot(root).filter(|c| slot_bin(root, c).is_file() && slot_stamp(root, c).is_some());
+    let standing =
+        current_slot(root).filter(|c| slot_bin(root, c).is_file() && slot_stamp(root, c).is_some());
     if standing.is_some() {
         return Ok(false);
     }
-    let slot = slot_of(root, engine).ok_or_else(|| format!("{} is not in an engine slot", engine.display()))?;
+    let slot = slot_of(root, engine)
+        .ok_or_else(|| format!("{} is not in an engine slot", engine.display()))?;
     register(root, slot)
 }
 
@@ -698,7 +823,8 @@ fn known(slot: &str) -> Result<&'static str, String> {
 fn write_pointer(root: &Path, file: &str, slot: &str) -> Result<(), String> {
     let tmp = root.join(format!("{file}.tmp"));
     std::fs::write(&tmp, format!("{slot}\n")).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, root.join(file)).map_err(|e| format!("{}: {e}", root.join(file).display()))
+    std::fs::rename(&tmp, root.join(file))
+        .map_err(|e| format!("{}: {e}", root.join(file).display()))
 }
 
 /// A launch about to run a bare `llama-server` from PATH that no operator chose: nothing owned

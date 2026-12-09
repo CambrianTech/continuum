@@ -14,8 +14,8 @@
 /// exactly when it is both cheap and meaningful. Same principle as the airc delivery receipts:
 /// health is recently-ACKed delivery, never the existence of a connection.
 /// [[a-benchmark-zero-is-a-claim-about-the-harness-until-proven-otherwise]]
-pub(super) static LAST_REAL_DECODE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
+pub(super) static LAST_REAL_DECODE_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// Consecutive REAL generations that FAILED on the served lane since the last success —
 /// the other half of "delivery beats probing" (#363). The 2026-08-07 blackout proved a
@@ -24,8 +24,8 @@ pub(super) static LAST_REAL_DECODE_MS: std::sync::atomic::AtomicU64 = std::sync:
 /// synthetic probe still passes — "can generate" is not "can serve the actual working
 /// set". Sustained real-turn failure is the honest wedge evidence, symmetric with real
 /// tokens being the honest liveness evidence above.
-pub(super) static REAL_DECODE_FAILS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
+pub(super) static REAL_DECODE_FAILS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// Record that a real generation FAILED terminally on the served lane (stream read
 /// error, mid-stream silence, transport death). Called from the adapter's error paths —
@@ -35,7 +35,6 @@ pub fn note_real_decode_failure() {
     REAL_DECODE_FAILS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-
 /// Consecutive real-generation failures since the last success. The serving daemon's
 /// heartbeat treats `>= HEALTH_FAILS_TO_RELAUNCH` as wedge evidence that OUTRANKS both
 /// the recent-decode trust window and a passing smoke probe.
@@ -43,14 +42,12 @@ pub fn consecutive_real_decode_failures() -> u64 {
     REAL_DECODE_FAILS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-
 /// Reset the failure streak — called when the lane is declared wedged (so the freshly
 /// relaunched lane starts clean instead of being instantly re-condemned by its
 /// predecessor's record) and implicitly by every successful decode.
 pub fn reset_real_decode_failures() {
     REAL_DECODE_FAILS.store(0, std::sync::atomic::Ordering::Relaxed);
 }
-
 
 /// What a FINISHED real generation says about the served lane's health.
 ///
@@ -82,7 +79,6 @@ pub enum RealDecodeOutcome {
     NotOurLane,
 }
 
-
 /// Classify a finished real generation for the lane-health record.
 ///
 /// `delivered_something` is the OR of content, reasoning and tool calls: a native tool
@@ -109,12 +105,12 @@ pub fn classify_real_decode(
         // The cap ended it: the lane generated, the allowance ran out. Healthy hardware.
         FinishReason::Length => RealDecodeOutcome::CappedBeforeOutput,
         // Stop / ToolUse-with-no-call / Error / an unreported end, all empty: nothing was produced.
-        FinishReason::Stop | FinishReason::ToolUse | FinishReason::Error | FinishReason::Unreported => {
-            RealDecodeOutcome::DeliveredNothing
-        }
+        FinishReason::Stop
+        | FinishReason::ToolUse
+        | FinishReason::Error
+        | FinishReason::Unreported => RealDecodeOutcome::DeliveredNothing,
     }
 }
-
 
 /// Record that a real generation produced tokens on the served lane. Called from the adapter's
 /// success path — the one place that knows tokens actually came out.
@@ -130,12 +126,8 @@ pub fn note_real_decode() {
         );
         return;
     };
-    LAST_REAL_DECODE_MS.store(
-        since_epoch.millis(),
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    LAST_REAL_DECODE_MS.store(since_epoch.millis(), std::sync::atomic::Ordering::Relaxed);
 }
-
 
 /// How a NEVER-STARTED stream timeout should be read. The adapter's queue-budget
 /// timeout fires for two very different worlds that look identical from inside one
@@ -162,7 +154,6 @@ pub enum NeverStartedClass {
     WedgeEvidence,
 }
 
-
 /// Classify a stream timeout (never started, or started and then stalled with the stream still
 /// carrying keepalive bytes, card 2caa0de5) using the lane's OWN delivery record —
 /// the same "health is recent delivery, never a synthetic probe" principle as
@@ -181,7 +172,6 @@ pub fn classify_never_started_timeout(
     }
 }
 
-
 /// How a missed decode SMOKE PROBE should be read, judged by the server's own
 /// `/slots` activity between two consecutive misses (L11) — the exact sibling of
 /// [`classify_never_started_timeout`], one layer up: that one classifies a REQUEST
@@ -198,7 +188,6 @@ pub enum SmokeMissVerdict {
     /// error). Counts toward the relaunch threshold exactly as before L11.
     CountMiss,
 }
-
 
 /// Judge a smoke-probe miss by comparing `/slots` fingerprints across misses. Pure so
 /// the busy-lane / frozen-lane / first-miss / no-endpoint rows are table-testable.
@@ -222,14 +211,12 @@ pub fn wedge_miss_threshold(
     }
 }
 
-
 pub fn judge_smoke_miss(prev_fp: Option<u64>, cur_fp: Option<u64>) -> SmokeMissVerdict {
     match (prev_fp, cur_fp) {
         (Some(prev), Some(cur)) if prev != cur => SmokeMissVerdict::AliveViaSlotProgress,
         _ => SmokeMissVerdict::CountMiss,
     }
 }
-
 
 /// Fingerprint of the server's own `/slots` activity state — the lane-level work
 /// evidence that survives every blind spot the adapter-side stamps have (L11).
@@ -268,7 +255,6 @@ pub fn slots_max_inflight_prompt_tokens_of(slots: &serde_json::Value) -> Option<
         .max()
 }
 
-
 pub fn slots_activity_fingerprint_of(slots: &serde_json::Value) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let arr = slots.as_array()?;
@@ -277,7 +263,9 @@ pub fn slots_activity_fingerprint_of(slots: &serde_json::Value) -> Option<u64> {
     for slot in arr {
         slot.get("id").and_then(|v| v.as_u64()).hash(&mut h);
         slot.get("id_task").and_then(|v| v.as_i64()).hash(&mut h);
-        slot.get("is_processing").and_then(|v| v.as_bool()).hash(&mut h);
+        slot.get("is_processing")
+            .and_then(|v| v.as_bool())
+            .hash(&mut h);
         slot.get("n_prompt_tokens_processed")
             .and_then(|v| v.as_u64())
             .hash(&mut h);
@@ -302,11 +290,12 @@ pub fn slots_activity_fingerprint_of(slots: &serde_json::Value) -> Option<u64> {
         // live: 47,211 → 47,704 over 16s of pure decode). Work-driven, monotone — NOT a
         // timing blob (the doc's churn hazard), so hashing it can only exonerate a lane
         // that is provably extending a sequence.
-        slot.get("n_prompt_tokens").and_then(|v| v.as_u64()).hash(&mut h);
+        slot.get("n_prompt_tokens")
+            .and_then(|v| v.as_u64())
+            .hash(&mut h);
     }
     Some(h.finish())
 }
-
 
 /// Wall-clock ms of the last real PREFILL advance on the served lane. The decode stamp
 /// above is blind to a lane that is 100% mid-prefill: eight 17k prompts saturate the
@@ -317,8 +306,8 @@ pub fn slots_activity_fingerprint_of(slots: &serde_json::Value) -> Option<u64> {
 /// per-request detector already learned PREFILL IS PROGRESS; this is the same lesson at
 /// the lane level. Stamped from the adapter's prefill-progress site, same local-lane
 /// gating as the decode stamp.
-pub(super) static LAST_REAL_PREFILL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
+pub(super) static LAST_REAL_PREFILL_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// Record that a real generation's PREFILL advanced on the served lane.
 pub fn note_real_prefill_progress() {
@@ -327,12 +316,8 @@ pub fn note_real_prefill_progress() {
         // an unreadable clock must not erase a real stamp.
         return;
     };
-    LAST_REAL_PREFILL_MS.store(
-        since_epoch.millis(),
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    LAST_REAL_PREFILL_MS.store(since_epoch.millis(), std::sync::atomic::Ordering::Relaxed);
 }
-
 
 /// Milliseconds since the lane last did REAL WORK for anyone — a decode that produced
 /// tokens OR a prefill that advanced, whichever is fresher. This is the liveness
@@ -347,7 +332,6 @@ pub fn ms_since_real_work() -> Option<u64> {
     }
 }
 
-
 pub(super) fn ms_since_stamp(stamp: &std::sync::atomic::AtomicU64) -> Option<u64> {
     let last = stamp.load(std::sync::atomic::Ordering::Relaxed);
     if last == 0 {
@@ -356,7 +340,6 @@ pub(super) fn ms_since_stamp(stamp: &std::sync::atomic::AtomicU64) -> Option<u64
     let now = continuum_base::time::EpochMs::read().ok()?.millis();
     Some(now.saturating_sub(last))
 }
-
 
 /// Milliseconds since the last real token-producing generation, or `None` if none has been
 /// observed yet (fresh boot) — the caller must then fall back to probing.

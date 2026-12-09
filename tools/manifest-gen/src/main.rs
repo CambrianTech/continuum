@@ -16,7 +16,10 @@
 //! Ownership: the Windows PS projection is validated end-to-end on a live RTX 5090
 //! (BigMama). The unix .sh projection is a first-cut shape (flat assoc arrays) for
 //! M5's bash runner to consume/reshape — she owns that consumer.
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -253,7 +256,12 @@ fn render_windows(m: &Manifest) -> String {
             format!("tier = {}", module.tier),
         ];
         if !module.flags.is_empty() {
-            let arr = module.flags.iter().map(|f| ps(f)).collect::<Vec<_>>().join(", ");
+            let arr = module
+                .flags
+                .iter()
+                .map(|f| ps(f))
+                .collect::<Vec<_>>()
+                .join(", ");
             fields.push(format!("flags = @({arr})"));
         }
         if let Some(a) = &module.applies {
@@ -278,7 +286,11 @@ fn render_windows(m: &Manifest) -> String {
             let arr = rp.iter().map(|p| ps(p)).collect::<Vec<_>>().join(", ");
             fields.push(format!("runtime_path = @({arr})"));
         }
-        out.push_str(&format!("  {} = @{{ {} }}\n", ps(&module.id), fields.join("; ")));
+        out.push_str(&format!(
+            "  {} = @{{ {} }}\n",
+            ps(&module.id),
+            fields.join("; ")
+        ));
     }
     out.push_str("}\n");
     out.push_str(&render_disk_capacity());
@@ -329,7 +341,11 @@ fn render_unix(m: &Manifest, os: &str) -> String {
     array("MOD_ORDER", &|x| Some(x.order.to_string()));
     array("MOD_TIER", &|x| Some(x.tier.to_string()));
     array("MOD_FLAGS", &|x| {
-        if x.flags.is_empty() { None } else { Some(x.flags.join(",")) }
+        if x.flags.is_empty() {
+            None
+        } else {
+            Some(x.flags.join(","))
+        }
     });
     array("MOD_APPLIES", &|x| x.applies.clone());
     array("MOD_ACCEPT", &|x| {
@@ -343,18 +359,38 @@ fn render_unix(m: &Manifest, os: &str) -> String {
             .or_else(|| x.accept.clone())
     });
     array("MOD_TYPE", &|x| x.sources.get(os).map(|s| s.kind.clone()));
-    array("MOD_URL", &|x| x.sources.get(os).and_then(|s| s.url.clone()));
-    array("MOD_VERSION", &|x| x.sources.get(os).and_then(|s| s.version.clone()));
-    array("MOD_SHA256", &|x| x.sources.get(os).and_then(|s| s.sha256.clone()));
-    array("MOD_EXTRACT", &|x| x.sources.get(os).and_then(|s| s.extract.clone()));
-    array("MOD_REDIST_MANIFEST", &|x| x.sources.get(os).and_then(|s| s.manifest.clone()));
-    array("MOD_COMPONENTS", &|x| {
-        x.sources.get(os).and_then(|s| s.components.as_ref().map(|c| c.join(",")))
+    array("MOD_URL", &|x| {
+        x.sources.get(os).and_then(|s| s.url.clone())
     });
-    array("MOD_FORMULA", &|x| x.sources.get(os).and_then(|s| s.formula.clone()));
-    array("MOD_PACKAGE", &|x| x.sources.get(os).and_then(|s| s.package.clone()));
-    array("MOD_ARGS", &|x| x.sources.get(os).and_then(|s| s.args.clone()));
-    array("MOD_RUN", &|x| x.sources.get(os).and_then(|s| s.run.clone()));
+    array("MOD_VERSION", &|x| {
+        x.sources.get(os).and_then(|s| s.version.clone())
+    });
+    array("MOD_SHA256", &|x| {
+        x.sources.get(os).and_then(|s| s.sha256.clone())
+    });
+    array("MOD_EXTRACT", &|x| {
+        x.sources.get(os).and_then(|s| s.extract.clone())
+    });
+    array("MOD_REDIST_MANIFEST", &|x| {
+        x.sources.get(os).and_then(|s| s.manifest.clone())
+    });
+    array("MOD_COMPONENTS", &|x| {
+        x.sources
+            .get(os)
+            .and_then(|s| s.components.as_ref().map(|c| c.join(",")))
+    });
+    array("MOD_FORMULA", &|x| {
+        x.sources.get(os).and_then(|s| s.formula.clone())
+    });
+    array("MOD_PACKAGE", &|x| {
+        x.sources.get(os).and_then(|s| s.package.clone())
+    });
+    array("MOD_ARGS", &|x| {
+        x.sources.get(os).and_then(|s| s.args.clone())
+    });
+    array("MOD_RUN", &|x| {
+        x.sources.get(os).and_then(|s| s.run.clone())
+    });
 
     // build-core: features/profile per os
     array("MOD_BUILD_FEATURES", &|x| {
@@ -416,11 +452,17 @@ fn main() {
             match std::fs::read_to_string(path) {
                 Ok(have) if &have == want => {}
                 Ok(_) => {
-                    eprintln!("DRIFT: {} is stale (regenerate: cargo run -p manifest-gen)", path.display());
+                    eprintln!(
+                        "DRIFT: {} is stale (regenerate: cargo run -p manifest-gen)",
+                        path.display()
+                    );
                     drift = true;
                 }
                 Err(_) => {
-                    eprintln!("DRIFT: {} missing (regenerate: cargo run -p manifest-gen)", path.display());
+                    eprintln!(
+                        "DRIFT: {} missing (regenerate: cargo run -p manifest-gen)",
+                        path.display()
+                    );
                     drift = true;
                 }
             }

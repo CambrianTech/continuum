@@ -19,7 +19,9 @@ use serde::Serialize;
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::call_frames::{self, CallFrame, CallKey, CallStatus, ReplaySource, SubmittedHead, TerminalHead};
+use crate::call_frames::{
+    self, CallFrame, CallKey, CallStatus, ReplaySource, SubmittedHead, TerminalHead,
+};
 use crate::call_index::{CallIndex, CallPlaces, Placed};
 use crate::capture_log::{self, LogError};
 use crate::frame::{self, FrameError};
@@ -32,7 +34,10 @@ pub enum PlaybackError {
     #[error("no captured frames for {}: not written yet, or removed by retention", cursor_of(.0))]
     NotCaptured(CallKey),
     #[error("{}: {refusal}", cursor_of(key))]
-    Undecodable { key: CallKey, refusal: DecodeRefusal },
+    Undecodable {
+        key: CallKey,
+        refusal: DecodeRefusal,
+    },
     #[error(transparent)]
     Log(#[from] LogError),
     #[error(transparent)]
@@ -52,12 +57,18 @@ pub fn key_of(cursor: &str) -> Result<CallKey, PlaybackError> {
     if request_id.is_empty() {
         return Err(bad());
     }
-    Ok(CallKey { session_id, request_id: request_id.to_owned() })
+    Ok(CallKey {
+        session_id,
+        request_id: request_id.to_owned(),
+    })
 }
 
 /// One call as the glass box lists it.
 #[derive(Debug, Clone, Serialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/cognition/CallHeader.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/cognition/CallHeader.ts"
+)]
 pub struct CallHeader {
     pub request_id: String,
     #[ts(type = "string")]
@@ -83,7 +94,10 @@ pub struct CallHeader {
 
 /// A page of calls, oldest first.
 #[derive(Debug, Serialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/cognition/PlaybackPage.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/cognition/PlaybackPage.ts"
+)]
 pub struct PlaybackPage {
     pub entries: Vec<CallHeader>,
     pub older: Option<String>,
@@ -109,7 +123,10 @@ pub struct CapturedEnd {
 
 /// One call whole.
 #[derive(Debug, Serialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/cognition/PlaybackDetail.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/cognition/PlaybackDetail.ts"
+)]
 pub struct PlaybackDetail {
     pub header: CallHeader,
     #[ts(type = "unknown")]
@@ -152,7 +169,8 @@ pub fn decode(detail: PlaybackDetail) -> Result<CapturedCall, DecodeRefusal> {
 }
 
 /// Each owner's index, held for the process and refreshed on every read.
-static INDEXES: LazyLock<parking_lot::Mutex<HashMap<PathBuf, Arc<parking_lot::Mutex<CallIndex>>>>> = LazyLock::new(Default::default);
+static INDEXES: LazyLock<parking_lot::Mutex<HashMap<PathBuf, Arc<parking_lot::Mutex<CallIndex>>>>> =
+    LazyLock::new(Default::default);
 
 /// One persona's captured calls.
 pub struct Playback {
@@ -162,7 +180,9 @@ pub struct Playback {
 impl Playback {
     /// `persona`'s calls in `class` (the prompt-captures scope, `capture::prompt_class`).
     pub fn of(class: &ClassWriter, persona: Uuid) -> Self {
-        Self { writer: class.owned_by(persona) }
+        Self {
+            writer: class.owned_by(persona),
+        }
     }
 
     /// `persona`'s calls under a `fixtures` class rooted at `dir`, for a test or tool.
@@ -173,22 +193,32 @@ impl Playback {
 
     /// The owner's index, refreshed with what was appended since the last read.
     fn index(&self) -> Result<Arc<parking_lot::Mutex<CallIndex>>, PlaybackError> {
-        let index = Arc::clone(INDEXES.lock().entry(self.writer.dir()).or_insert_with(|| Arc::new(parking_lot::Mutex::new(CallIndex::new(self.writer.clone())))));
+        let index = Arc::clone(INDEXES.lock().entry(self.writer.dir()).or_insert_with(|| {
+            Arc::new(parking_lot::Mutex::new(CallIndex::new(self.writer.clone())))
+        }));
         index.lock().refresh()?;
         Ok(index)
     }
 
     fn frame(&self, placed: Placed) -> Result<CallFrame, PlaybackError> {
-        let bytes = capture_log::frame_at(&self.writer, placed.cursor.generation, &placed.entry).map_err(LogError::from)?;
+        let bytes = capture_log::frame_at(&self.writer, placed.cursor.generation, &placed.entry)
+            .map_err(LogError::from)?;
         let (frame, _) = frame::decode(&bytes)?;
         Ok(call_frames::read(&frame)?)
     }
 
     fn header(&self, key: &CallKey, places: &CallPlaces) -> Result<CallHeader, PlaybackError> {
-        let submitted = places.submitted.ok_or_else(|| PlaybackError::NotCaptured(key.clone()))?;
-        let (_, raw) = capture_log::frame_head(&self.writer, submitted.cursor.generation, &submitted.entry)?;
+        let submitted = places
+            .submitted
+            .ok_or_else(|| PlaybackError::NotCaptured(key.clone()))?;
+        let (_, raw) =
+            capture_log::frame_head(&self.writer, submitted.cursor.generation, &submitted.entry)?;
         let head: SubmittedHead = rmp_serde::from_slice(&raw).map_err(FrameError::from)?;
-        let newest = [places.submitted, places.terminal, places.incomplete].iter().flatten().map(|p| p.entry.captured_at_ms).max();
+        let newest = [places.submitted, places.terminal, places.incomplete]
+            .iter()
+            .flatten()
+            .map(|p| p.entry.captured_at_ms)
+            .max();
         Ok(CallHeader {
             cursor: cursor_of(key),
             request_id: head.key.request_id,
@@ -206,7 +236,12 @@ impl Playback {
 
     /// Up to `limit` calls older than `position` (the newest when none), or newer with `newer`;
     /// oldest first. A call whose submission retention removed is an issue, never a guessed header.
-    pub fn page(&self, position: Option<&str>, newer: bool, limit: NonZeroUsize) -> Result<PlaybackPage, PlaybackError> {
+    pub fn page(
+        &self,
+        position: Option<&str>,
+        newer: bool,
+        limit: NonZeroUsize,
+    ) -> Result<PlaybackPage, PlaybackError> {
         let index = self.index()?;
         let index = index.lock();
         let calls = index.oldest_first();
@@ -216,7 +251,10 @@ impl Playback {
             .filter(|(key, places)| {
                 let whole = places.submitted.is_some();
                 if !whole {
-                    issues.push(format!("{}: its submission was removed by retention", cursor_of(key)));
+                    issues.push(format!(
+                        "{}: its submission was removed by retention",
+                        cursor_of(key)
+                    ));
                 }
                 whole
             })
@@ -224,18 +262,35 @@ impl Playback {
         let boundary = match position {
             Some(position) => {
                 let key = key_of(position)?;
-                let at = listed.iter().position(|(k, _)| **k == key).ok_or(PlaybackError::NotCaptured(key))?;
+                let at = listed
+                    .iter()
+                    .position(|(k, _)| **k == key)
+                    .ok_or(PlaybackError::NotCaptured(key))?;
                 at + usize::from(newer)
             }
             None if newer => 0,
             None => listed.len(),
         };
-        let (start, end) = if newer { (boundary, (boundary + limit.get()).min(listed.len())) } else { (boundary.saturating_sub(limit.get()), boundary) };
-        let entries = listed[start..end].iter().map(|(key, places)| self.header(key, places)).collect::<Result<Vec<_>, _>>()?;
+        let (start, end) = if newer {
+            (boundary, (boundary + limit.get()).min(listed.len()))
+        } else {
+            (boundary.saturating_sub(limit.get()), boundary)
+        };
+        let entries = listed[start..end]
+            .iter()
+            .map(|(key, places)| self.header(key, places))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(PlaybackPage {
-            older: if start > 0 { entries.first().map(|e| e.cursor.clone()) } else { None },
+            older: if start > 0 {
+                entries.first().map(|e| e.cursor.clone())
+            } else {
+                None
+            },
             // a tail cursor even at the end: the next refresh reads only what is newer
-            newer: entries.last().map(|e| e.cursor.clone()).or_else(|| position.map(str::to_owned)),
+            newer: entries
+                .last()
+                .map(|e| e.cursor.clone())
+                .or_else(|| position.map(str::to_owned)),
             entries,
             issues,
         })
@@ -245,7 +300,11 @@ impl Playback {
     pub fn detail(&self, cursor: &str) -> Result<PlaybackDetail, PlaybackError> {
         let key = key_of(cursor)?;
         let index = self.index()?;
-        let places = index.lock().get(&key).cloned().ok_or_else(|| PlaybackError::NotCaptured(key.clone()))?;
+        let places = index
+            .lock()
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| PlaybackError::NotCaptured(key.clone()))?;
         let header = self.header(&key, &places)?;
         let mut issues = Vec::new();
         let mut read = |placed: Option<Placed>| match placed.map(|p| self.frame(p)) {
@@ -257,14 +316,35 @@ impl Playback {
             None => None,
         };
         let submitted = match read(places.submitted) {
-            Some(CallFrame::Submitted { head, request, replay }) => Some(CapturedSubmission { head, request, replay }),
+            Some(CallFrame::Submitted {
+                head,
+                request,
+                replay,
+            }) => Some(CapturedSubmission {
+                head,
+                request,
+                replay,
+            }),
             _ => None,
         };
         let terminal = match read(places.terminal) {
-            Some(CallFrame::Terminal { head, response, wire }) => Some(CapturedEnd { head, response, wire }),
+            Some(CallFrame::Terminal {
+                head,
+                response,
+                wire,
+            }) => Some(CapturedEnd {
+                head,
+                response,
+                wire,
+            }),
             _ => None,
         };
-        Ok(PlaybackDetail { header, submitted, terminal, issues })
+        Ok(PlaybackDetail {
+            header,
+            submitted,
+            terminal,
+            issues,
+        })
     }
 
     /// The call `cursor` names as its typed request and response, or why it is not whole.
@@ -283,13 +363,19 @@ impl Playback {
             .oldest_first()
             .into_iter()
             .rev()
-            .filter(|(_, places)| places.ended == Some(CallStatus::Completed) && places.submitted.is_some())
+            .filter(|(_, places)| {
+                places.ended == Some(CallStatus::Completed) && places.submitted.is_some()
+            })
             .map(|(key, _)| key.clone())
             .collect();
         let mut calls = Vec::new();
         for key in candidates {
             let call = self.call(&cursor_of(&key))?;
-            if call.response.as_ref().is_some_and(|r| r.generation_error().is_none()) {
+            if call
+                .response
+                .as_ref()
+                .is_some_and(|r| r.generation_error().is_none())
+            {
                 calls.push(call);
             }
             if calls.len() == limit.get() {

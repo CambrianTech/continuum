@@ -13,7 +13,9 @@
 use super::{lexer::split_code_and_comment, SourceFile, SourceRule, Violation};
 
 /// The receivers whose text is an error or a process's report, not data.
-const ERROR_LIKE: &[&str] = &["err", "e", "error", "msg", "message", "stderr", "stdout", "reason"];
+const ERROR_LIKE: &[&str] = &[
+    "err", "e", "error", "msg", "message", "stderr", "stdout", "reason",
+];
 
 /// The text predicates a decision is made with.
 const PREDICATES: &[&str] = &[".contains(", ".starts_with(", ".ends_with("];
@@ -80,21 +82,36 @@ mod tests {
              freshly formatted string on every call."
                 .to_string()
         };
-        crate::ratchet::hold_sites("error_text_matches", &violations, crate::ratchet::Touched::EndsClean, advice);
+        crate::ratchet::hold_sites(
+            "error_text_matches",
+            &violations,
+            crate::ratchet::Touched::EndsClean,
+            advice,
+        );
     }
 
     // what this catches: the predicate missing the shapes it exists for, or flagging data.
     #[test]
     fn the_predicate_flags_error_text_and_leaves_data_alone() {
-        assert!(matches_error_text(r#"if e.to_string().contains("no such table") {"#));
+        assert!(matches_error_text(
+            r#"if e.to_string().contains("no such table") {"#
+        ));
         assert!(matches_error_text(r#"if err.contains("refused") {"#));
         assert!(matches_error_text(r#"stderr.starts_with("fatal")"#));
-        assert!(!matches_error_text(r#"if names.contains(&name) {"#), "a collection is data");
-        assert!(!matches_error_text(r#"if path.starts_with(root) {"#), "a path is data");
+        assert!(
+            !matches_error_text(r#"if names.contains(&name) {"#),
+            "a collection is data"
+        );
+        assert!(
+            !matches_error_text(r#"if path.starts_with(root) {"#),
+            "a path is data"
+        );
         assert!(
             !matches_error_text(r#".filter(|id| id.simple().to_string().starts_with(needle))"#),
             "an id rendered to text is data (id_resolve.rs:147)"
         );
-        assert!(matches_error_text(r#"error.to_string().ends_with("timed out")"#));
+        assert!(matches_error_text(
+            r#"error.to_string().ends_with("timed out")"#
+        ));
     }
 }

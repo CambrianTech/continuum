@@ -25,11 +25,23 @@ impl<T: Block> View<T> {
             .iter()
             .flat_map(|source| {
                 let name = source.name().to_owned();
-                source.items().into_iter().map(move |item| (key(&name, &item.key), item))
+                source
+                    .items()
+                    .into_iter()
+                    .map(move |item| (key(&name, &item.key), item))
             })
-            .filter(|(id, _)| (self.collapsed.contains(id) || self.summarized.contains(id)) && !self.folded.contains(id))
+            .filter(|(id, _)| {
+                (self.collapsed.contains(id) || self.summarized.contains(id))
+                    && !self.folded.contains(id)
+            })
             .map(|(id, item)| {
-                let rendered = self.epoch.events().iter().rev().find(|event| event.source == id).map_or(0, |event| cost.block(&event.text)); // map_or: an item that left on collapse renders nothing
+                let rendered = self
+                    .epoch
+                    .events()
+                    .iter()
+                    .rev()
+                    .find(|event| event.source == id)
+                    .map_or(0, |event| cost.block(&event.text)); // map_or: an item that left on collapse renders nothing
                 crate::cost::whole(&item, cost).saturating_sub(rendered)
             })
             .sum()

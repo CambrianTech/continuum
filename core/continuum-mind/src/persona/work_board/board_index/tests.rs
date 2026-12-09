@@ -13,7 +13,12 @@ struct CountingFetch {
 
 impl CountingFetch {
     fn new(boards: HashMap<RoomId, Vec<WorkCard>>) -> Self {
-        Self { boards, reads: Mutex::default(), total: AtomicUsize::new(0), refuse: Mutex::default() }
+        Self {
+            boards,
+            reads: Mutex::default(),
+            total: AtomicUsize::new(0),
+            refuse: Mutex::default(),
+        }
     }
 
     fn total(&self) -> usize {
@@ -21,7 +26,12 @@ impl CountingFetch {
     }
 
     fn reads_of(&self, room: RoomId) -> usize {
-        self.reads.lock().expect("reads lock").get(&room).copied().unwrap_or(0) // unwrap_or: a room never read counts zero reads
+        self.reads
+            .lock()
+            .expect("reads lock")
+            .get(&room)
+            .copied()
+            .unwrap_or(0) // unwrap_or: a room never read counts zero reads
     }
 }
 
@@ -31,11 +41,21 @@ impl BoardFetch for CountingFetch {
         // Yield so concurrent askers really overlap one read in flight.
         tokio::task::yield_now().await;
         self.total.fetch_add(1, Ordering::SeqCst);
-        *self.reads.lock().expect("reads lock").entry(room.channel).or_default() += 1;
+        *self
+            .reads
+            .lock()
+            .expect("reads lock")
+            .entry(room.channel)
+            .or_default() += 1;
         if *self.refuse.lock().expect("refuse lock") == Some(room.channel) {
-            return Err(AircError::NotSubscribed(format!("{} refused in this fixture", room.name)));
+            return Err(AircError::NotSubscribed(format!(
+                "{} refused in this fixture",
+                room.name
+            )));
         }
-        Ok(snapshot(self.boards.get(&room.channel).cloned().unwrap_or_default())) // unwrap_or_default: an unseeded room is an empty board
+        Ok(snapshot(
+            self.boards.get(&room.channel).cloned().unwrap_or_default(),
+        )) // unwrap_or_default: an unseeded room is an empty board
     }
 }
 
@@ -100,13 +120,22 @@ fn fixture() -> Fixture {
     let mine = held.card_id;
     let mut boards = HashMap::new();
     for (i, room) in rooms.iter().enumerate() {
-        let mut cards = vec![card(None, None), card(Some(teammate), Some(LEASE_END_MS * 2))];
+        let mut cards = vec![
+            card(None, None),
+            card(Some(teammate), Some(LEASE_END_MS * 2)),
+        ];
         if i == 5 {
             cards.push(held.clone());
         }
         boards.insert(room.channel, cards);
     }
-    Fixture { _home: home, rooms, me, mine, fetch: CountingFetch::new(boards) }
+    Fixture {
+        _home: home,
+        rooms,
+        me,
+        mine,
+        fetch: CountingFetch::new(boards),
+    }
 }
 
 // what this catches (card 522419e5, CB1): the per-tick rebuild. Every self-tick and claim
@@ -130,7 +159,11 @@ async fn a_hundred_self_ticks_read_no_board_and_one_change_reads_one_room() {
         let owned = index.owned(&f.fetch, &f.rooms, now + tick).await;
         assert_eq!(owned.len(), 1);
     }
-    assert_eq!(f.fetch.total(), 68, "100 self-ticks with nothing changed read zero boards");
+    assert_eq!(
+        f.fetch.total(),
+        68,
+        "100 self-ticks with nothing changed read zero boards"
+    );
 
     index.room_changed(f.rooms[7].channel);
     let owned = index.owned(&f.fetch, &f.rooms, now + 200).await;
@@ -152,13 +185,25 @@ async fn a_lease_crossing_its_expiry_rereads_its_room_once() {
     index.owned(&f.fetch, &f.rooms, 10).await;
     assert_eq!(f.fetch.total(), 68);
     index.owned(&f.fetch, &f.rooms, LEASE_END_MS - 1).await;
-    assert_eq!(f.fetch.total(), 68, "before any lease ends nothing is stale");
+    assert_eq!(
+        f.fetch.total(),
+        68,
+        "before any lease ends nothing is stale"
+    );
     index.owned(&f.fetch, &f.rooms, LEASE_END_MS).await;
-    assert_eq!(f.fetch.total(), 69, "only room 5 carries a lease ending here");
+    assert_eq!(
+        f.fetch.total(),
+        69,
+        "only room 5 carries a lease ending here"
+    );
     assert_eq!(f.fetch.reads_of(f.rooms[5].channel), 2);
     assert_eq!(index.reads_for(ReadReason::LeaseCrossed), 1);
     index.owned(&f.fetch, &f.rooms, LEASE_END_MS + 1).await;
-    assert_eq!(f.fetch.total(), 69, "a re-read past the crossing is current again");
+    assert_eq!(
+        f.fetch.total(),
+        69,
+        "a re-read past the crossing is current again"
+    );
 }
 
 // what this catches: an unreadable room erasing her holds in the other rooms, or never being
@@ -170,10 +215,18 @@ async fn an_unreadable_room_keeps_her_other_holds_and_is_retried_alone() {
     *f.fetch.refuse.lock().expect("refuse lock") = Some(f.rooms[9].channel);
     let owned = index.owned(&f.fetch, &f.rooms, 10).await;
     assert_eq!(f.fetch.total(), 68);
-    assert_eq!(owned.len(), 1, "one unreadable room does not erase her hold elsewhere");
+    assert_eq!(
+        owned.len(),
+        1,
+        "one unreadable room does not erase her hold elsewhere"
+    );
     *f.fetch.refuse.lock().expect("refuse lock") = None;
     index.owned(&f.fetch, &f.rooms, 20).await;
-    assert_eq!(f.fetch.total(), 69, "the unreadable room stays stale and is retried, alone");
+    assert_eq!(
+        f.fetch.total(),
+        69,
+        "the unreadable room stays stale and is retried, alone"
+    );
 }
 
 // what this catches: the tick, the renewal and the room-board faculty asking for one stale
@@ -210,7 +263,7 @@ fn a_followed_claim_outside_her_rooms_joins_the_owned_walk_once() {
     let walked_rooms = vec![room("academy").channel.as_uuid()];
     let recorded = vec![
         claim("org-room", 1), // her review card's room, not walked: read it
-        claim("academy", 2),      // a walked room: the walk already saw it
+        claim("academy", 2),  // a walked room: the walk already saw it
         claim("org-room", 3), // not walked, but the walk found the card: no second read
     ];
     let walked_cards = vec![uuid::Uuid::from_u128(3)];

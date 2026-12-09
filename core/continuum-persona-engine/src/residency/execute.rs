@@ -35,7 +35,8 @@ pub trait Execute: Tier {
 
     /// Take `persona`'s checkpoint at her current position without moving her; her last position it
     /// holds through. Refused when she is not bound here at `epoch`; a refusal leaves no checkpoint.
-    fn checkpoint(&mut self, mind: MindId, into: &mut Self::Checkpoint) -> Result<u32, TierRefusal>;
+    fn checkpoint(&mut self, mind: MindId, into: &mut Self::Checkpoint)
+        -> Result<u32, TierRefusal>;
 
     /// Put `persona` back at `from`'s position: what she holds past it is cut. Refused (and she is
     /// left as she was) when she is not bound here at `epoch` or the checkpoint is ahead of her.

@@ -30,7 +30,9 @@ fn test_mod_lines(file: &SourceFile) -> Vec<usize> {
             if t.is_empty() || t.starts_with("#[") || t.starts_with("//") {
                 continue;
             }
-            if t.starts_with("mod ") || t.starts_with("pub mod ") || t.starts_with("pub(crate) mod ")
+            if t.starts_with("mod ")
+                || t.starts_with("pub mod ")
+                || t.starts_with("pub(crate) mod ")
             {
                 out.push(i + 1);
             }
@@ -73,20 +75,25 @@ mod tests {
     #[test]
     fn the_excess_test_mod_count_never_rises() {
         let violations = scan(&[&TestModSingularity]);
-                let count = violations.len();
-                crate::ratchet::hold_sites("excess_test_mods", &violations, crate::ratchet::Touched::EndsClean, || {
-            format!(
-            "excess test mods rose to {count}.\n\
+        let count = violations.len();
+        crate::ratchet::hold_sites(
+            "excess_test_mods",
+            &violations,
+            crate::ratchet::Touched::EndsClean,
+            || {
+                format!(
+                    "excess test mods rose to {count}.\n\
              One `#[cfg(test)] mod` per file — new themes nest INSIDE it as \
              `mod theme {{ use super::*; }}`.\nNew offenders:\n{}",
-            violations
-                .iter()
-                .take(10)
-                .map(|v| format!("  {}:{}", v.file, v.line))
-                .collect::<Vec<_>>()
-                .join("\n")
-            )
-        });
+                    violations
+                        .iter()
+                        .take(10)
+                        .map(|v| format!("  {}:{}", v.file, v.line))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                )
+            },
+        );
     }
 
     /// What this catches: the detector counting the wrong thing — a gated helper
@@ -96,19 +103,30 @@ mod tests {
     fn only_gated_mods_count_and_the_first_is_free() {
         let mk = |src: &str| SourceFile::fixture("fake.rs", "", src);
         let rule = TestModSingularity;
-        assert_eq!(rule.check(&mk("#[cfg(test)]\nmod tests {}")).len(), 0, "one mod is sanctioned");
         assert_eq!(
-            rule.check(&mk("#[cfg(test)]\nmod a {}\n#[cfg(test)]\nmod b {}")).len(),
+            rule.check(&mk("#[cfg(test)]\nmod tests {}")).len(),
+            0,
+            "one mod is sanctioned"
+        );
+        assert_eq!(
+            rule.check(&mk("#[cfg(test)]\nmod a {}\n#[cfg(test)]\nmod b {}"))
+                .len(),
             1,
             "the second mod is excess"
         );
         assert_eq!(
-            rule.check(&mk("#[cfg(test)]\nfn helper() {}\n#[cfg(test)]\nmod tests {}")).len(),
+            rule.check(&mk(
+                "#[cfg(test)]\nfn helper() {}\n#[cfg(test)]\nmod tests {}"
+            ))
+            .len(),
             0,
             "a gated helper is not a mod"
         );
         assert_eq!(
-            rule.check(&mk("#[cfg(test)]\n#[allow(dead_code)]\nmod t {}\n#[cfg(test)]\nmod u {}")).len(),
+            rule.check(&mk(
+                "#[cfg(test)]\n#[allow(dead_code)]\nmod t {}\n#[cfg(test)]\nmod u {}"
+            ))
+            .len(),
             1,
             "stacked attributes still reach the mod"
         );

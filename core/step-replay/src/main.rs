@@ -1,7 +1,10 @@
 //! `step-replay [CAPTURES_DIR] [--gate]`: check the causal contract over a node's prompt captures and
 //! print one line per mind and a total. `--gate` exits 1 when any step went unseen. The directory
 //! defaults to `$CONTINUUM_HOME/fixtures/prompt-captures` (else `~/.continuum/...`).
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 use std::path::PathBuf;
 
@@ -39,7 +42,15 @@ fn main() {
         let t = contract::check(acts);
         println!(
             "{mind} {} {} {} {} {} {} {} {} {}",
-            t.acts, t.steps_seen, t.call_missing, t.yields_unseen, t.outcome_missing, t.dangling_above, t.prose_calls, t.repeat_runs, t.longest_repeat
+            t.acts,
+            t.steps_seen,
+            t.call_missing,
+            t.yields_unseen,
+            t.outcome_missing,
+            t.dangling_above,
+            t.prose_calls,
+            t.repeat_runs,
+            t.longest_repeat
         );
         total.add(&t);
     }

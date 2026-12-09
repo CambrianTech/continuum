@@ -8,9 +8,9 @@
 
 use std::sync::Arc;
 
-use continuum_sage::component::{Component, Ctx, Running, Wiring};
 use continuum_flow::dataflow::{Event, OwnerId};
 use continuum_flow::Qos;
+use continuum_sage::component::{Component, Ctx, Running, Wiring};
 use uuid::Uuid;
 
 use crate::cognition::room::feed::{self, Arrival, Fed};
@@ -52,12 +52,20 @@ impl Component for HelpArm {
         if line.room_id.as_uuid() != self.room {
             return;
         }
-        let Ok(said) = crate::cognition::conversation::room_event::room_content_from_event(line) else { return };
+        let Ok(said) = crate::cognition::conversation::room_event::room_content_from_event(line)
+        else {
+            return;
+        };
         if said.sender == self.examinee {
             return;
         }
         let who = airc_core::shown_id::shown_form(said.sender);
-        self.memory.record_dispatch_event(Uuid::new_v4(), &format!("voice:{who}"), &said.text, DispatchStatus::Done);
+        self.memory.record_dispatch_event(
+            Uuid::new_v4(),
+            &format!("voice:{who}"),
+            &said.text,
+            DispatchStatus::Done,
+        );
         continuum_base::probe!(
             class = "eval.help.voice_folded",
             room = %self.room,
@@ -71,5 +79,14 @@ impl Component for HelpArm {
 /// [`Running`] is dropped.
 pub(super) fn listen(room: Uuid, examinee: Uuid, memory: Arc<WorkingMemory>) -> Running<HelpArm> {
     let epoch = continuum_base::time::EpochMs::now().millis();
-    continuum_sage::component::start(HelpArm { room, examinee, memory }, feed::node_bus(), OwnerId(examinee), epoch)
+    continuum_sage::component::start(
+        HelpArm {
+            room,
+            examinee,
+            memory,
+        },
+        feed::node_bus(),
+        OwnerId(examinee),
+        epoch,
+    )
 }

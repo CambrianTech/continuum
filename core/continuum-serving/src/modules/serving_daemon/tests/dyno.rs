@@ -22,7 +22,9 @@ fn day() -> Recorded {
 fn no_launch_sizes_from_a_reading_taken_while_the_old_engine_is_wired() {
     let launch_pool = super::super::launch::launch_pool;
     let day = day();
-    let footprint = day.qwen36_on_m5().expect("test: the recorded weights are nonzero");
+    let footprint = day
+        .qwen36_on_m5()
+        .expect("test: the recorded weights are nonzero");
     let (cold_boot, sequences) = (day.cold_boot.value, day.m5_sequences.value);
     let reading = cold_boot.reading;
     let PreviousEngine::StillAttributed { wired_bytes } = reading.previous_engine else {
@@ -41,9 +43,16 @@ fn no_launch_sizes_from_a_reading_taken_while_the_old_engine_is_wired() {
         1,
         sequences,
         day.qwen36_trained_window.value,
-        super::super::launch::Seated { need: 0, proven: None },
+        super::super::launch::Seated {
+            need: 0,
+            proven: None,
+        },
     );
-    assert_eq!(pool, u64::from(cold_boot.launched_pool), "test: today's launch, reproduced (-c 125,640)");
+    assert_eq!(
+        pool,
+        u64::from(cold_boot.launched_pool),
+        "test: today's launch, reproduced (-c 125,640)"
+    );
     assert_eq!(
         pool, 0,
         "a launch of {pool} tokens was sized from a reading (usable {} B, credited {} B) taken while the \
@@ -97,14 +106,28 @@ mod boot_during_memory_settle {
     const GROWN_WINDOW: u32 = 134_690;
 
     fn m5() -> ModelFootprint {
-        let mut fp = crate::inference::planning::serving_plan::footprint::footprint_from_parts("ggml-org/Qwen3.6-35B-A3B-GGUF", 20_690_000_000, TRAINED, true, None)
-            .expect("test: a footprint from the weights");
+        let mut fp = crate::inference::planning::serving_plan::footprint::footprint_from_parts(
+            "ggml-org/Qwen3.6-35B-A3B-GGUF",
+            20_690_000_000,
+            TRAINED,
+            true,
+            None,
+        )
+        .expect("test: a footprint from the weights");
         fp.kv_per_token = 8_317;
         fp
     }
 
     fn compressed(bytes: u64) -> HostMemoryReading {
-        HostMemoryReading { free_bytes: 0, reclaimable_bytes: 0, compressed_bytes: bytes, swapped_in_bytes: 0, swapped_out_bytes: 0, free_target_bytes: 0, pressure: None }
+        HostMemoryReading {
+            free_bytes: 0,
+            reclaimable_bytes: 0,
+            compressed_bytes: bytes,
+            swapped_in_bytes: 0,
+            swapped_out_bytes: 0,
+            free_target_bytes: 0,
+            pressure: None,
+        }
     }
 
     // what this catches: the recorded boot, reproduced. The boot's demand held no resident (need 0),
@@ -112,9 +135,27 @@ mod boot_during_memory_settle {
     // -c 2045, a pool no remembered mind's need fits in.
     #[test]
     fn before_a_boot_with_no_residents_launches_at_the_floor() {
-        let pool = launch_pool(Some(&m5()), SETTLING, MIN_SERVE_CTX, 1, SEQUENCES, TRAINED, Seated { need: 0, proven: None });
-        assert_eq!(pool, u64::from(MIN_SERVE_CTX), "today's launch, reproduced (-c 2045)");
-        assert!(NEEDS.iter().all(|&need| need > pool), "every mind dark: no need fits the pool");
+        let pool = launch_pool(
+            Some(&m5()),
+            SETTLING,
+            MIN_SERVE_CTX,
+            1,
+            SEQUENCES,
+            TRAINED,
+            Seated {
+                need: 0,
+                proven: None,
+            },
+        );
+        assert_eq!(
+            pool,
+            u64::from(MIN_SERVE_CTX),
+            "today's launch, reproduced (-c 2045)"
+        );
+        assert!(
+            NEEDS.iter().all(|&need| need > pool),
+            "every mind dark: no need fits the pool"
+        );
     }
 
     // what this catches: the fix. With the remembered residents in the demand, a launch below their
@@ -125,20 +166,71 @@ mod boot_during_memory_settle {
     fn after_the_boot_waits_for_the_settle_and_launches_what_the_minds_need() {
         let fp = m5();
         let need: u64 = NEEDS.iter().sum();
-        let returning = HostSettle::default().observe(Some(&compressed(34 * GIB))).observe(Some(&compressed(30 * GIB)));
-        let at_t0 = launch_pool(Some(&fp), SETTLING, MIN_SERVE_CTX, 1, SEQUENCES, TRAINED, Seated { need, proven: None });
-        assert!(matches!(launch_gate(returning, at_t0, need), LaunchGate::AwaitSettle { .. }), "no launch below the need while memory comes back: {at_t0}");
+        let returning = HostSettle::default()
+            .observe(Some(&compressed(34 * GIB)))
+            .observe(Some(&compressed(30 * GIB)));
+        let at_t0 = launch_pool(
+            Some(&fp),
+            SETTLING,
+            MIN_SERVE_CTX,
+            1,
+            SEQUENCES,
+            TRAINED,
+            Seated { need, proven: None },
+        );
+        assert!(
+            matches!(
+                launch_gate(returning, at_t0, need),
+                LaunchGate::AwaitSettle { .. }
+            ),
+            "no launch below the need while memory comes back: {at_t0}"
+        );
 
         let proven = 247_040;
-        let at_t0_proven = launch_pool(Some(&fp), SETTLING, MIN_SERVE_CTX, 1, SEQUENCES, TRAINED, Seated { need, proven: Some(proven) });
-        assert_eq!(at_t0_proven, proven, "a gap reading launches at the pool this model ran at, never the transient fit");
-        assert!(NEEDS.iter().all(|&n| n <= at_t0_proven), "every remembered need fits the proven pool");
+        let at_t0_proven = launch_pool(
+            Some(&fp),
+            SETTLING,
+            MIN_SERVE_CTX,
+            1,
+            SEQUENCES,
+            TRAINED,
+            Seated {
+                need,
+                proven: Some(proven),
+            },
+        );
+        assert_eq!(
+            at_t0_proven, proven,
+            "a gap reading launches at the pool this model ran at, never the transient fit"
+        );
+        assert!(
+            NEEDS.iter().all(|&n| n <= at_t0_proven),
+            "every remembered need fits the proven pool"
+        );
 
         let settled = returning.observe(Some(&compressed(30 * GIB)));
-        let at_t15 = launch_pool(Some(&fp), SETTLED, GROWN_WINDOW, 2, SEQUENCES, TRAINED, Seated { need, proven: None });
-        assert_eq!(launch_gate(settled, at_t15, need), LaunchGate::Launch, "a settled host launches");
-        assert!(at_t15 >= 2 * u64::from(GROWN_WINDOW), "the settled plan's pool: {at_t15}");
-        assert!(NEEDS.iter().all(|&n| n <= at_t15), "every remembered need fits the launch: {at_t15}");
+        let at_t15 = launch_pool(
+            Some(&fp),
+            SETTLED,
+            GROWN_WINDOW,
+            2,
+            SEQUENCES,
+            TRAINED,
+            Seated { need, proven: None },
+        );
+        assert_eq!(
+            launch_gate(settled, at_t15, need),
+            LaunchGate::Launch,
+            "a settled host launches"
+        );
+        assert!(
+            at_t15 >= 2 * u64::from(GROWN_WINDOW),
+            "the settled plan's pool: {at_t15}"
+        );
+        assert!(
+            NEEDS.iter().all(|&n| n <= at_t15),
+            "every remembered need fits the launch: {at_t15}"
+        );
     }
 }
 
@@ -151,7 +243,9 @@ mod boot_during_memory_settle {
 // demand (`launch_pool`), the minds' need (`host_fit::need_with_growth`) and host fit
 // (`host_fit::pool_fit`).
 mod the_pool_fits_the_host {
-    use super::super::super::host_fit::{need_with_growth, pool_fit, Bound, HostRoom, MindClaim, PoolFit, Rooms};
+    use super::super::super::host_fit::{
+        need_with_growth, pool_fit, Bound, HostRoom, MindClaim, PoolFit, Rooms,
+    };
     use super::super::super::launch::{launch_pool, Seated};
     use crate::inference::planning::serving_plan::ModelFootprint;
     use continuum_host::host_memory::{HostMemoryReading, OsMemoryPressure};
@@ -164,8 +258,14 @@ mod the_pool_fits_the_host {
     const CACHE_MIB: u64 = 8_717;
 
     fn m5_measured() -> ModelFootprint {
-        let mut fp = crate::inference::planning::serving_plan::footprint::footprint_from_parts("ggml-org/Qwen3.6-35B-A3B-GGUF", 20_690_000_000, TRAINED, true, None)
-            .expect("test: a footprint from the weights");
+        let mut fp = crate::inference::planning::serving_plan::footprint::footprint_from_parts(
+            "ggml-org/Qwen3.6-35B-A3B-GGUF",
+            20_690_000_000,
+            TRAINED,
+            true,
+            None,
+        )
+        .expect("test: a footprint from the weights");
         fp.kv_per_token = 15_163;
         fp
     }
@@ -186,12 +286,28 @@ mod the_pool_fits_the_host {
     /// What the engine holds at `pool` by the plan's own cost (weights, the prompt cache, each
     /// sequence's compute floor and the measured per-token cost with its compute rate).
     fn engine_bytes(fp: &ModelFootprint, pool: u64) -> u64 {
-        let per_token = fp.kv_per_token + fp.kv_per_token / crate::inference::planning::serving_plan::PREFILL_COMPUTE_KV_DIVISOR;
-        fp.weights_bytes + CACHE_MIB * MIB + u64::from(SEQUENCES) * fp.compute_buffer_per_lane() + pool * per_token
+        let per_token = fp.kv_per_token
+            + fp.kv_per_token
+                / crate::inference::planning::serving_plan::PREFILL_COMPUTE_KV_DIVISOR;
+        fp.weights_bytes
+            + CACHE_MIB * MIB
+            + u64::from(SEQUENCES) * fp.compute_buffer_per_lane()
+            + pool * per_token
     }
 
     fn demand(fp: &ModelFootprint) -> u64 {
-        launch_pool(Some(fp), 25_592_004_608, 207_691, 3, SEQUENCES, TRAINED, Seated { need: NEED, proven: None })
+        launch_pool(
+            Some(fp),
+            25_592_004_608,
+            207_691,
+            3,
+            SEQUENCES,
+            TRAINED,
+            Seated {
+                need: NEED,
+                proven: None,
+            },
+        )
     }
 
     // what this catches: the recorded launch, reproduced. The demand is the plan's 3 x 207,691,
@@ -202,10 +318,19 @@ mod the_pool_fits_the_host {
         let fp = m5_measured();
         let pool = demand(&fp);
         assert_eq!(pool, 3 * 207_691, "the plan's pool, launched whole");
-        assert_eq!(pool / u64::from(SEQUENCES) * u64::from(SEQUENCES), 623_070, "-c 623070");
+        assert_eq!(
+            pool / u64::from(SEQUENCES) * u64::from(SEQUENCES),
+            623_070,
+            "-c 623070"
+        );
         let (reading, swap) = boot();
         let room = HostRoom::of(&reading, swap, 0);
-        assert!(engine_bytes(&fp, pool) > room.bytes(), "the engine at 623k ({} B) is past the host's room ({} B)", engine_bytes(&fp, pool), room.bytes());
+        assert!(
+            engine_bytes(&fp, pool) > room.bytes(),
+            "the engine at 623k ({} B) is past the host's room ({} B)",
+            engine_bytes(&fp, pool),
+            room.bytes()
+        );
     }
 
     // what this catches: the fix. The pool is the residents' need with the grants' growth margin,
@@ -219,27 +344,115 @@ mod the_pool_fits_the_host {
         let fp = m5_measured();
         let (reading, swap) = boot();
         let room = HostRoom::of(&reading, swap, 0);
-        let host = |room| Rooms { host: Some(room), device: None };
+        let host = |room| Rooms {
+            host: Some(room),
+            device: None,
+        };
         // The probe recorded the four held needs' sum (382,706); split evenly here.
         let claims = [95_676, 95_676, 95_676, 95_678].map(|need| MindClaim::Held { need });
-        let need = need_with_growth(&claims, SEQUENCES, TRAINED).expect("test: four residents claim");
-        assert_eq!(need, 478_382 + u64::from(crate::inference::planning::MIN_SERVE_CTX), "the grants' 1.25 over 382,706, plus the scratch sequence");
-        let fit = pool_fit(need, Some(&fp), host(room), CACHE_MIB * MIB, SEQUENCES, TRAINED);
-        assert_eq!(fit, PoolFit::Fits { demand: need, fit: 566_990 }, "the room would hold 566,990: never filled");
+        let need =
+            need_with_growth(&claims, SEQUENCES, TRAINED).expect("test: four residents claim");
+        assert_eq!(
+            need,
+            478_382 + u64::from(crate::inference::planning::MIN_SERVE_CTX),
+            "the grants' 1.25 over 382,706, plus the scratch sequence"
+        );
+        let fit = pool_fit(
+            need,
+            Some(&fp),
+            host(room),
+            CACHE_MIB * MIB,
+            SEQUENCES,
+            TRAINED,
+        );
+        assert_eq!(
+            fit,
+            PoolFit::Fits {
+                demand: need,
+                fit: 566_990
+            },
+            "the room would hold 566,990: never filled"
+        );
         let pool = fit.pool(SEQUENCES, crate::inference::planning::MIN_SERVE_CTX);
         assert_eq!(pool, 480_430);
         let freed = demand(&fp) - pool;
         assert_eq!(freed, 142_643);
-        assert_eq!(freed * fp.kv_per_token, 2_162_895_809, "bytes the launch no longer holds at the measured per-token cost");
-        assert_eq!(room.bytes() - engine_bytes(&fp, pool), 1_640_613_306, "left beside the engine for the core, the embedder and the OS");
+        assert_eq!(
+            freed * fp.kv_per_token,
+            2_162_895_809,
+            "bytes the launch no longer holds at the measured per-token cost"
+        );
+        assert_eq!(
+            room.bytes() - engine_bytes(&fp, pool),
+            1_640_613_306,
+            "left beside the engine for the core, the embedder and the OS"
+        );
 
-        let starved = HostRoom::of(&HostMemoryReading { free_bytes: 32_000 * MIB, ..reading }, swap, 0);
-        let bounded = pool_fit(need, Some(&fp), host(starved), CACHE_MIB * MIB, SEQUENCES, TRAINED);
-        assert!(matches!(bounded, PoolFit::Bounded { by: Bound::Host(_), .. }), "need past the room: the room bounds it: {bounded:?}");
+        let starved = HostRoom::of(
+            &HostMemoryReading {
+                free_bytes: 32_000 * MIB,
+                ..reading
+            },
+            swap,
+            0,
+        );
+        let bounded = pool_fit(
+            need,
+            Some(&fp),
+            host(starved),
+            CACHE_MIB * MIB,
+            SEQUENCES,
+            TRAINED,
+        );
+        assert!(
+            matches!(
+                bounded,
+                PoolFit::Bounded {
+                    by: Bound::Host(_),
+                    ..
+                }
+            ),
+            "need past the room: the room bounds it: {bounded:?}"
+        );
         // The engine it replaces returns its measured anonymous bytes (24,969,922,712 B).
-        let replacing = HostRoom::of(&HostMemoryReading { free_bytes: 32_000 * MIB, ..reading }, swap, 24_969_922_712);
-        assert!(matches!(pool_fit(need, Some(&fp), host(replacing), CACHE_MIB * MIB, SEQUENCES, TRAINED), PoolFit::Fits { .. }), "a replaced engine's bytes come back");
-        assert_eq!(pool_fit(need, Some(&fp), Rooms { host: None, device: None }, CACHE_MIB * MIB, SEQUENCES, TRAINED).pool(SEQUENCES, crate::inference::planning::MIN_SERVE_CTX), need, "no reading: never a dark node");
+        let replacing = HostRoom::of(
+            &HostMemoryReading {
+                free_bytes: 32_000 * MIB,
+                ..reading
+            },
+            swap,
+            24_969_922_712,
+        );
+        assert!(
+            matches!(
+                pool_fit(
+                    need,
+                    Some(&fp),
+                    host(replacing),
+                    CACHE_MIB * MIB,
+                    SEQUENCES,
+                    TRAINED
+                ),
+                PoolFit::Fits { .. }
+            ),
+            "a replaced engine's bytes come back"
+        );
+        assert_eq!(
+            pool_fit(
+                need,
+                Some(&fp),
+                Rooms {
+                    host: None,
+                    device: None
+                },
+                CACHE_MIB * MIB,
+                SEQUENCES,
+                TRAINED
+            )
+            .pool(SEQUENCES, crate::inference::planning::MIN_SERVE_CTX),
+            need,
+            "no reading: never a dark node"
+        );
     }
 }
 
@@ -262,8 +475,14 @@ mod boot_counts_the_device_room {
     const TRAINED: u32 = 262_144;
 
     fn m5_measured() -> ModelFootprint {
-        let mut fp = crate::inference::planning::serving_plan::footprint::footprint_from_parts("ggml-org/Qwen3.6-35B-A3B-GGUF", 20_690_000_000, TRAINED, true, None)
-            .expect("test: a footprint from the weights");
+        let mut fp = crate::inference::planning::serving_plan::footprint::footprint_from_parts(
+            "ggml-org/Qwen3.6-35B-A3B-GGUF",
+            20_690_000_000,
+            TRAINED,
+            true,
+            None,
+        )
+        .expect("test: a footprint from the weights");
         fp.kv_per_token = 13_520;
         fp
     }
@@ -283,9 +502,26 @@ mod boot_counts_the_device_room {
     // floor), and nothing kept the embed lane's floor out of the pool.
     #[test]
     fn before_the_boot_has_no_device_room_to_read() {
-        assert_eq!(boot_board().budget_for_replacing("serving", ResourceKind::Vram), 0);
-        let fit = pool_fit(661_410, Some(&m5_measured()), Rooms { host: None, device: None }, 0, SEQUENCES, TRAINED);
-        assert_eq!(fit, PoolFit::Unmeasured { demand: 661_410 }, "no room read: the need launched unchecked");
+        assert_eq!(
+            boot_board().budget_for_replacing("serving", ResourceKind::Vram),
+            0
+        );
+        let fit = pool_fit(
+            661_410,
+            Some(&m5_measured()),
+            Rooms {
+                host: None,
+                device: None,
+            },
+            0,
+            SEQUENCES,
+            TRAINED,
+        );
+        assert_eq!(
+            fit,
+            PoolFit::Unmeasured { demand: 661_410 },
+            "no room read: the need launched unchecked"
+        );
     }
 
     // what this catches: the fix. At the boot the device room is computed from the other consumers'
@@ -299,11 +535,46 @@ mod boot_counts_the_device_room {
         let fp = m5_measured();
         let room = boot_board().room_beside_others("serving", ResourceKind::Vram);
         assert_eq!(room, DEVICE - EMBED_FLOOR);
-        let fit = pool_fit(661_410, Some(&fp), Rooms { host: None, device: Some(room) }, 0, SEQUENCES, TRAINED);
-        assert_eq!(fit, PoolFit::Fits { demand: 661_410, fit: 1_310_720 });
+        let fit = pool_fit(
+            661_410,
+            Some(&fp),
+            Rooms {
+                host: None,
+                device: Some(room),
+            },
+            0,
+            SEQUENCES,
+            TRAINED,
+        );
+        assert_eq!(
+            fit,
+            PoolFit::Fits {
+                demand: 661_410,
+                fit: 1_310_720
+            }
+        );
         let crowded = DEVICE - 30_000_000_000;
-        let bounded = pool_fit(661_410, Some(&fp), Rooms { host: None, device: Some(crowded) }, 0, SEQUENCES, TRAINED);
-        assert!(matches!(bounded, PoolFit::Bounded { by: Bound::Device { .. }, .. }), "a device the need does not fit bounds it: {bounded:?}");
+        let bounded = pool_fit(
+            661_410,
+            Some(&fp),
+            Rooms {
+                host: None,
+                device: Some(crowded),
+            },
+            0,
+            SEQUENCES,
+            TRAINED,
+        );
+        assert!(
+            matches!(
+                bounded,
+                PoolFit::Bounded {
+                    by: Bound::Device { .. },
+                    ..
+                }
+            ),
+            "a device the need does not fit bounds it: {bounded:?}"
+        );
     }
 }
 
@@ -314,7 +585,9 @@ mod boot_counts_the_device_room {
 // fired zero times. Driven through the monitor's own deficit (`HostDeficit`) and the cache's own
 // reporter (`PromptCacheShedder`), as the monitor composes them each poll.
 mod standing_starvation {
-    use crate::modules::serving_prompt_cache::tests::{poll, rig, FakeEngineCache, M5_GRANT_MIB, MIB};
+    use crate::modules::serving_prompt_cache::tests::{
+        poll, rig, FakeEngineCache, M5_GRANT_MIB, MIB,
+    };
     use crate::system_resources::memory_pressure::{HeldAtPriority, HostDeficit};
     use crate::system_resources::MemoryPriority;
     use continuum_host::host_memory::{HostMemoryReading, OsMemoryPressure};
@@ -349,9 +622,21 @@ mod standing_starvation {
     #[test]
     fn before_the_counters_read_the_starved_host_as_clean() {
         let (first, second) = (starved(), starved());
-        assert_eq!(first.shortfall_bytes(), 0, "0.4 GB free is above the 64 MB target");
-        assert_eq!((first.compressed_bytes, first.swapped_out_bytes), (second.compressed_bytes, second.swapped_out_bytes), "nothing grows");
-        assert_eq!(first.pressure, Some(OsMemoryPressure::Critical), "the kernel's verdict is the only signal left");
+        assert_eq!(
+            first.shortfall_bytes(),
+            0,
+            "0.4 GB free is above the 64 MB target"
+        );
+        assert_eq!(
+            (first.compressed_bytes, first.swapped_out_bytes),
+            (second.compressed_bytes, second.swapped_out_bytes),
+            "nothing grows"
+        );
+        assert_eq!(
+            first.pressure,
+            Some(OsMemoryPressure::Critical),
+            "the kernel's verdict is the only signal left"
+        );
     }
 
     // what this catches: the fix, end to end. The deficit is what the OS displaced since it last read
@@ -362,31 +647,73 @@ mod standing_starvation {
     #[tokio::test]
     async fn after_the_cache_is_asked_first_and_raised_within_the_measured_room() {
         let mut host = HostDeficit::default();
-        assert_eq!(host.observe(Some(&reading(20 * GB, 3 * GB, OsMemoryPressure::Normal)), GB).owed_bytes(), 0, "boot: OS normal, baseline 4 GB");
+        assert_eq!(
+            host.observe(
+                Some(&reading(20 * GB, 3 * GB, OsMemoryPressure::Normal)),
+                GB
+            )
+            .owed_bytes(),
+            0,
+            "boot: OS normal, baseline 4 GB"
+        );
         let displaced = 2_565_898 * 16_384 + SWAP_USED;
         for _ in 0..3 {
-            assert_eq!(host.observe(Some(&starved()), SWAP_USED).owed_bytes(), displaced - 4 * GB, "flat starvation stays owed");
+            assert_eq!(
+                host.observe(Some(&starved()), SWAP_USED).owed_bytes(),
+                displaced - 4 * GB,
+                "flat starvation stays owed"
+            );
         }
         let deficit = host.observe(Some(&starved()), SWAP_USED).owed_bytes();
 
         let cache = FakeEngineCache::full(M5_GRANT_MIB);
         let (shedder, _serving, pressure) = rig(cache.clone(), M5_GRANT_MIB);
-        let minds = [HeldAtPriority { priority: MemoryPriority::Interactive, bytes: 2 * GB }];
+        let minds = [HeldAtPriority {
+            priority: MemoryPriority::Interactive,
+            bytes: 2 * GB,
+        }];
         let snapshot = poll(&shedder, deficit, &minds, (48 * GB, 64 * GB));
         let cache_bytes = u64::from(M5_GRANT_MIB) * MIB;
-        assert_eq!(snapshot.deficit_at(MemoryPriority::Interactive), deficit - cache_bytes, "the cache is charged before the minds");
+        assert_eq!(
+            snapshot.deficit_at(MemoryPriority::Interactive),
+            deficit - cache_bytes,
+            "the cache is charged before the minds"
+        );
         pressure.send_replace(snapshot);
-        shedder.shed_now().expect("test: the lever is asked").await.expect("test: the step ran");
-        assert_eq!(cache.asked(), vec![1], "a deficit past the whole cache lowers it to the route's floor");
+        shedder
+            .shed_now()
+            .expect("test: the lever is asked")
+            .await
+            .expect("test: the step ran");
+        assert_eq!(
+            cache.asked(),
+            vec![1],
+            "a deficit past the whole cache lowers it to the route's floor"
+        );
 
-        let calm = host.observe(Some(&reading(20 * GB, 30 * GB, OsMemoryPressure::Normal)), SWAP_USED);
-        let room = calm.headroom().expect("test: 20 GB free, the OS read pressure at 0.4 GB");
+        let calm = host.observe(
+            Some(&reading(20 * GB, 30 * GB, OsMemoryPressure::Normal)),
+            SWAP_USED,
+        );
+        let room = calm
+            .headroom()
+            .expect("test: 20 GB free, the OS read pressure at 0.4 GB");
         assert_eq!(room.get(), 20 * GB - 400_000_000);
         pressure.send_replace(poll(&shedder, 0, &minds, (40 * GB, 64 * GB)));
-        let (step, claimed) = shedder.take_again_now(room).expect("test: the cache is raised");
+        let (step, claimed) = shedder
+            .take_again_now(room)
+            .expect("test: the cache is raised");
         step.await.expect("test: the step ran");
-        assert_eq!(cache.asked(), vec![1, u64::from(M5_GRANT_MIB)], "the room holds the whole grant: back to --cache-ram 16525");
-        assert_eq!(claimed, (u64::from(M5_GRANT_MIB) - 1) * MIB, "and it claims what it may now fill");
+        assert_eq!(
+            cache.asked(),
+            vec![1, u64::from(M5_GRANT_MIB)],
+            "the room holds the whole grant: back to --cache-ram 16525"
+        );
+        assert_eq!(
+            claimed,
+            (u64::from(M5_GRANT_MIB) - 1) * MIB,
+            "and it claims what it may now fill"
+        );
     }
 }
 
@@ -408,13 +735,24 @@ mod take_again_flap {
     const QUIET_RAM: (u64, u64) = (0, 64 * GB);
 
     fn reading(available: u64, pressure: OsMemoryPressure) -> HostMemoryReading {
-        HostMemoryReading { free_bytes: available, reclaimable_bytes: 0, compressed_bytes: 15 * GB, swapped_in_bytes: 0, swapped_out_bytes: 0, free_target_bytes: 62 * MB, pressure: Some(pressure) }
+        HostMemoryReading {
+            free_bytes: available,
+            reclaimable_bytes: 0,
+            compressed_bytes: 15 * GB,
+            swapped_in_bytes: 0,
+            swapped_out_bytes: 0,
+            free_target_bytes: 62 * MB,
+            pressure: Some(pressure),
+        }
     }
 
     /// The pressured polls: the receipts' available range.
     fn episode(host: &mut HostDeficit) {
         for available in [4_914 * MB, 5_979 * MB, 5_798 * MB] {
-            assert!(matches!(host.observe(Some(&reading(available, OsMemoryPressure::Warn)), 0), HostDeficitReading::Owed(_)));
+            assert!(matches!(
+                host.observe(Some(&reading(available, OsMemoryPressure::Warn)), 0),
+                HostDeficitReading::Owed(_)
+            ));
         }
     }
 
@@ -427,10 +765,20 @@ mod take_again_flap {
         episode(&mut host);
         for _ in 0..2 {
             let calm = host.observe(Some(&reading(5_500 * MB, OsMemoryPressure::Normal)), 0);
-            assert!(matches!(calm, HostDeficitReading::Calm { .. }), "the OS reads normal");
-            assert_eq!(calm.headroom(), None, "but 5.5 GB is inside the 4.9-6.0 GB it read pressure at");
+            assert!(
+                matches!(calm, HostDeficitReading::Calm { .. }),
+                "the OS reads normal"
+            );
+            assert_eq!(
+                calm.headroom(),
+                None,
+                "but 5.5 GB is inside the 4.9-6.0 GB it read pressure at"
+            );
         }
-        assert!(u64::from(GRANT_MIB) * MIB > 5_979 * MB - 5_500 * MB, "the old one-jump raise: 8,717 MiB into no room");
+        assert!(
+            u64::from(GRANT_MIB) * MIB > 5_979 * MB - 5_500 * MB,
+            "the old one-jump raise: 8,717 MiB into no room"
+        );
     }
 
     // what this catches: the fix. Lowered to 1 MiB, then calm polls: inside the pressure range
@@ -444,27 +792,53 @@ mod take_again_flap {
         let (shedder, _serving, pressure) = rig(cache.clone(), GRANT_MIB);
         episode(&mut host);
         pressure.send_replace(poll(&shedder, 26_471_432_192, &[], QUIET_RAM));
-        shedder.shed_now().expect("test: the lever is asked").await.expect("test: the step ran");
-        assert_eq!(cache.asked(), vec![1], "lowered to the route's floor by the recorded 26,471,432,192 B target");
+        shedder
+            .shed_now()
+            .expect("test: the lever is asked")
+            .await
+            .expect("test: the step ran");
+        assert_eq!(
+            cache.asked(),
+            vec![1],
+            "lowered to the route's floor by the recorded 26,471,432,192 B target"
+        );
 
         let brief = host.observe(Some(&reading(5_500 * MB, OsMemoryPressure::Normal)), 0);
-        assert!(brief.headroom().is_none(), "no room: the monitor offers nothing");
+        assert!(
+            brief.headroom().is_none(),
+            "no room: the monitor offers nothing"
+        );
 
         let calm = host.observe(Some(&reading(8 * GB, OsMemoryPressure::Normal)), 0);
         let room = calm.headroom().expect("test: room above the episode");
         assert_eq!(room.get(), 8 * GB - 5_979 * MB);
         pressure.send_replace(poll(&shedder, 0, &[], QUIET_RAM));
-        let (step, claimed) = shedder.take_again_now(room).expect("test: raised within the room");
+        let (step, claimed) = shedder
+            .take_again_now(room)
+            .expect("test: raised within the room");
         step.await.expect("test: the step ran");
         assert!(claimed <= room.get(), "never past the room: {claimed}");
         let raised = 1 + ((room.get() - MIB) >> 20);
         assert_eq!(cache.asked(), vec![1, raised]);
-        assert!(raised < u64::from(GRANT_MIB), "a step, never the whole grant at once");
-        assert!(shedder.take_again_now(room).is_none(), "the same room again: what it was given is unfilled");
+        assert!(
+            raised < u64::from(GRANT_MIB),
+            "a step, never the whole grant at once"
+        );
+        assert!(
+            shedder.take_again_now(room).is_none(),
+            "the same room again: what it was given is unfilled"
+        );
 
         let pressed = host.observe(Some(&reading(5 * GB, OsMemoryPressure::Warn)), 0);
-        assert!(matches!(pressed, HostDeficitReading::Owed(_)) && pressed.headroom().is_none(), "pressure: nothing offered, the deficit is owed");
-        assert_eq!(cache.asked(), vec![1, raised], "monotone: no raise past the room, no re-entry by the cache");
+        assert!(
+            matches!(pressed, HostDeficitReading::Owed(_)) && pressed.headroom().is_none(),
+            "pressure: nothing offered, the deficit is owed"
+        );
+        assert_eq!(
+            cache.asked(),
+            vec![1, raised],
+            "monotone: no raise past the room, no re-entry by the cache"
+        );
     }
 }
 

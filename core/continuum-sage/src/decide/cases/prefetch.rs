@@ -75,7 +75,8 @@ impl Situation {
             Action::Now => until.unwrap_or(Duration::ZERO), // unwrap_or: an unpredicted need is now
             Action::AtNeed => Duration::ZERO,
             Action::Margin(k) => {
-                let lead = copy.unwrap_or(Duration::ZERO) + spread.unwrap_or(Duration::ZERO) * u32::from(k); // unwrap_or: an unmeasured part adds nothing yet
+                let lead = copy.unwrap_or(Duration::ZERO)
+                    + spread.unwrap_or(Duration::ZERO) * u32::from(k); // unwrap_or: an unmeasured part adds nothing yet
                 until.map_or(lead, |until| lead.min(until)) // map_or: an unpredicted need bounds nothing
             }
         }
@@ -110,7 +111,15 @@ impl UseCase for Prefetch {
     }
 
     fn empty() -> Situation {
-        Situation { bytes: 0, copy: Measured::Unmeasured, until: Measured::Unmeasured, spread: Measured::Unmeasured, room: 0, capacity: NonZeroU64::MIN, bound: Duration::ZERO }
+        Situation {
+            bytes: 0,
+            copy: Measured::Unmeasured,
+            until: Measured::Unmeasured,
+            spread: Measured::Unmeasured,
+            room: 0,
+            capacity: NonZeroU64::MIN,
+            bound: Duration::ZERO,
+        }
     }
 }
 
@@ -145,7 +154,10 @@ impl Featured<FEATURES, TARGETS> for Prefetch {
     }
 
     fn measured(outcome: &Outcome) -> Option<[f64; TARGETS]> {
-        Some([-against(outcome.late, outcome.bound), against(outcome.wasted, outcome.bound) * share(outcome.bytes, outcome.capacity)])
+        Some([
+            -against(outcome.late, outcome.bound),
+            against(outcome.wasted, outcome.bound) * share(outcome.bytes, outcome.capacity),
+        ])
     }
 }
 
@@ -161,7 +173,11 @@ pub fn algorithms() -> Result<super::super::Algorithms<Prefetch>, super::super::
     super::super::Algorithms::default()
         .register("baseline", || Box::new(super::super::Baseline))? // cold: built once, when the Streamer's owner is
         .register("at-need", || Box::new(AtNeed))? // cold: built once
-        .register(super::super::linear_ucb::NAME, || Box::new(super::super::LinearUcb::<Prefetch, FEATURES, TARGETS>::new(DECISIONS))) // cold: built once
+        .register(super::super::linear_ucb::NAME, || {
+            Box::new(super::super::LinearUcb::<Prefetch, FEATURES, TARGETS>::new(
+                DECISIONS,
+            ))
+        }) // cold: built once
 }
 
 /// Never prefetch: a parked mind's move starts when the lane brings her in (today's fork, a synchronous copy).
@@ -170,7 +186,10 @@ pub struct AtNeed;
 
 impl super::super::Policy<Prefetch> for AtNeed {
     fn id(&self) -> super::super::PolicyId {
-        super::super::PolicyId { name: "at-need", parameters: 0 }
+        super::super::PolicyId {
+            name: "at-need",
+            parameters: 0,
+        }
     }
 
     fn choose(&mut self, _: &Situation, admissible: &[Action]) -> super::super::Choice {

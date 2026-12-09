@@ -121,10 +121,15 @@ pub(super) fn registered_action_matches(
                 .unwrap_or(Path::new(""))
 }
 
-pub(super) async fn pin_verified_bootstrap(root: &Path, cooperative: bool) -> Result<Vec<File>, String> {
+pub(super) async fn pin_verified_bootstrap(
+    root: &Path,
+    cooperative: bool,
+) -> Result<Vec<File>, String> {
     use crate::installed_release;
-    let core = super::super::super::super::task_report(super::super::super::super::CORE_TASK).await?;
-    let deploy = super::super::super::super::task_report(super::super::super::super::DEPLOY_TASK).await?;
+    let core =
+        super::super::super::super::task_report(super::super::super::super::CORE_TASK).await?;
+    let deploy =
+        super::super::super::super::task_report(super::super::super::super::DEPLOY_TASK).await?;
     let sid = super::super::super::super::caller_sid().await?;
     let envelope = installed_release::envelope(&core.description)?
         .ok_or("maintenance requires a protected supervisor; finish the supported installer transition first")?;
@@ -134,7 +139,10 @@ pub(super) async fn pin_verified_bootstrap(root: &Path, cooperative: bool) -> Re
     if !registered_action_matches(&core, &envelope, "core", &sid)
         || !registered_action_matches(&deploy, &envelope, "deploy", &sid)
     {
-        return Err("registered supervisor actions differ from protected authority; no task was disabled".into());
+        return Err(
+            "registered supervisor actions differ from protected authority; no task was disabled"
+                .into(),
+        );
     }
     let directory = Path::new(&envelope.bootstrap)
         .parent()
@@ -192,7 +200,8 @@ pub(super) async fn pin_verified_bootstrap(root: &Path, cooperative: bool) -> Re
     // Recheck actual registrations after the capability probe. The caller's
     // snapshot identity check also binds these observations to mutation.
     if super::super::super::super::task_report(super::super::super::super::CORE_TASK).await? != core
-        || super::super::super::super::task_report(super::super::super::super::DEPLOY_TASK).await? != deploy
+        || super::super::super::super::task_report(super::super::super::super::DEPLOY_TASK).await?
+            != deploy
     {
         return Err("supervisor registration changed during capability verification".into());
     }
@@ -230,13 +239,12 @@ pub(super) async fn set_enabled(
     let now = read_tasks().await?;
     snapshot.check_identity(&now)?;
     if snapshot.tasks.iter().zip(&now).any(|(saved, now)| {
-        let expected =
-            restore && saved.enabled && (!core_only || saved.name == super::super::super::super::CORE_TASK);
+        let expected = restore
+            && saved.enabled
+            && (!core_only || saved.name == super::super::super::super::CORE_TASK);
         now.enabled != expected || (expected == saved.enabled && now.xml != saved.xml)
     }) {
-        return Err(
-            "scheduler enabled/XML verification failed; recovery evidence retained".into(),
-        );
+        return Err("scheduler enabled/XML verification failed; recovery evidence retained".into());
     }
     Ok(())
 }

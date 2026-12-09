@@ -36,16 +36,28 @@ impl Shape for HotPathCopies {
     }
 
     fn sites(&self, unit: &Unit) -> Vec<Site> {
-        if unit.text.target != Target::Library || !unit.lines.iter().any(|line| line.trim_start().starts_with(MARKER)) {
+        if unit.text.target != Target::Library
+            || !unit
+                .lines
+                .iter()
+                .any(|line| line.trim_start().starts_with(MARKER))
+        {
             return Vec::new();
         }
         let code = &unit.code;
-        let cold = |line: usize| unit.lines.get(line.wrapping_sub(1)).is_some_and(|text| text.contains(COLD));
+        let cold = |line: usize| {
+            unit.lines
+                .get(line.wrapping_sub(1))
+                .is_some_and(|text| text.contains(COLD))
+        };
         let mut out = Vec::new();
         for at in 0..code.len() {
             let what = site(code, at);
             if let Some(what) = what.filter(|_| !cold(code[at].line)) {
-                out.push(Site { line: code[at].line, what });
+                out.push(Site {
+                    line: code[at].line,
+                    what,
+                });
             }
         }
         out
@@ -56,13 +68,28 @@ impl Shape for HotPathCopies {
 fn site(code: &[crate::lexer::tokens::Token], at: usize) -> Option<&'static str> {
     let token = &code[at];
     let next = |n: usize| code.get(at + n);
-    let method = |name: &str| token.is('.') && next(1).is_some_and(|t| t.is_ident(name)) && next(2).is_some_and(|t| t.is('('));
-    let path = |ty: &str, item: &str| token.is_ident(ty) && next(1).is_some_and(|t| t.is(':')) && next(2).is_some_and(|t| t.is(':')) && next(3).is_some_and(|t| t.is_ident(item));
+    let method = |name: &str| {
+        token.is('.')
+            && next(1).is_some_and(|t| t.is_ident(name))
+            && next(2).is_some_and(|t| t.is('('))
+    };
+    let path = |ty: &str, item: &str| {
+        token.is_ident(ty)
+            && next(1).is_some_and(|t| t.is(':'))
+            && next(2).is_some_and(|t| t.is(':'))
+            && next(3).is_some_and(|t| t.is_ident(item))
+    };
     let mac = |name: &str| token.is_ident(name) && next(1).is_some_and(|t| t.is('!'));
-    if ["clone", "to_vec", "to_owned", "to_string", "collect"].iter().any(|name| method(name)) {
+    if ["clone", "to_vec", "to_owned", "to_string", "collect"]
+        .iter()
+        .any(|name| method(name))
+    {
         return Some(COPY);
     }
-    if mac("format") || token.is_ident("serde_json") || (token.is_ident("String") && next(1).is_some_and(|t| t.is(':'))) {
+    if mac("format")
+        || token.is_ident("serde_json")
+        || (token.is_ident("String") && next(1).is_some_and(|t| t.is(':')))
+    {
         return Some(TEXT);
     }
     if mac("vec") || path("Vec", "new") || path("Vec", "with_capacity") || path("Box", "new") {
@@ -77,8 +104,18 @@ mod tests {
     use crate::shapes::{measure, CrateDir, Half, Text};
 
     fn found(src: &str) -> Vec<&'static str> {
-        let text = Text { repo: "core/x/src/a.rs".into(), krate: CrateDir("x".into()), half: Half::Production, target: Target::Library, text: src.into() };
-        HotPathCopies.sites(&Unit::of(&text)).into_iter().map(|site| site.what).collect()
+        let text = Text {
+            repo: "core/x/src/a.rs".into(),
+            krate: CrateDir("x".into()),
+            half: Half::Production,
+            target: Target::Library,
+            text: src.into(),
+        };
+        HotPathCopies
+            .sites(&Unit::of(&text))
+            .into_iter()
+            .map(|site| site.what)
+            .collect()
     }
 
     // what this catches: a copy, text or an allocation in a file that declared itself a hot path; and
@@ -86,8 +123,15 @@ mod tests {
     #[test]
     fn a_hot_file_has_no_unjustified_copy_text_or_allocation() {
         let hot = "//! hot-path: every step\nfn f(a: &[i32]) {\n    let b = a.to_vec();\n    let s = format!(\"{a:?}\");\n    let v = Vec::new();\n    let h = std::sync::Arc::clone(&x);\n    let w = Vec::with_capacity(8); // cold: once at start\n}\n";
-        assert_eq!(found(hot), [COPY, TEXT, ALLOCATION], "to_vec, format!, Vec::new; Arc::clone is a handle; the cold line is justified");
-        assert!(found("fn f(a: &[i32]) { let b = a.to_vec(); }").is_empty(), "a file that is not hot is not judged");
+        assert_eq!(
+            found(hot),
+            [COPY, TEXT, ALLOCATION],
+            "to_vec, format!, Vec::new; Arc::clone is a handle; the cold line is justified"
+        );
+        assert!(
+            found("fn f(a: &[i32]) { let b = a.to_vec(); }").is_empty(),
+            "a file that is not hot is not judged"
+        );
     }
 
     // what this catches: any unjustified copy, text or allocation in a file marked hot.

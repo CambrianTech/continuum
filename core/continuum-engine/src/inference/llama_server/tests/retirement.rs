@@ -112,8 +112,9 @@ async fn retiring_page_owner_requires_observed_child_exit() {
             alias: "relative".into(),
             path: PathBuf::from(relative_root.path().file_name().unwrap()).join("adapter.gguf"),
         });
-        let original =
-            process.bin_pin.replace(program.to_string_lossy().into_owned());
+        let original = process
+            .bin_pin
+            .replace(program.to_string_lossy().into_owned());
         let admitted = std::sync::atomic::AtomicBool::new(false);
         std::fs::write(engine.join("engine-install.pending"), b"interrupted copy").unwrap();
         let incomplete = process
@@ -185,7 +186,11 @@ async fn retiring_page_owner_requires_observed_child_exit() {
             &invocation,
             Some(prepared),
             &process.engine_bin().unwrap(),
-            ObservedGeometry { context_window: 11008, lanes: 4, pool_tokens: 11008 * 4 },
+            ObservedGeometry {
+                context_window: 11008,
+                lanes: 4,
+                pool_tokens: 11008 * 4,
+            },
         );
         drop(engine_install);
         let captured = process.owned_serving_target().unwrap();
@@ -271,7 +276,18 @@ async fn retiring_page_owner_requires_observed_child_exit() {
         true,
     );
     let launched = invocation.clone();
-    process.record_verified_target(&generation, &launch_target, &invocation, None, &process.engine_bin().unwrap(), ObservedGeometry { context_window: 11008, lanes: 4, pool_tokens: 11008 * 4 });
+    process.record_verified_target(
+        &generation,
+        &launch_target,
+        &invocation,
+        None,
+        &process.engine_bin().unwrap(),
+        ObservedGeometry {
+            context_window: 11008,
+            lanes: 4,
+            pool_tokens: 11008 * 4,
+        },
+    );
     // A later resolved choice cannot mutate the already verified generation.
     invocation.args.push("--different-future-policy".into());
     let recorded = process
@@ -314,7 +330,16 @@ async fn retiring_page_owner_requires_observed_child_exit() {
     let gate = crate::inference::serving_lifecycle::LifecycleGate::unowned(true);
     let operation = gate.try_operation().expect("test: a fresh gate is free");
     assert_eq!(
-        ensure_model_serving_if_current(&control, &drifted, false, crate::inference::llama_server::Reconciling { current: &admit, operation: &operation }).await,
+        ensure_model_serving_if_current(
+            &control,
+            &drifted,
+            false,
+            crate::inference::llama_server::Reconciling {
+                current: &admit,
+                operation: &operation
+            }
+        )
+        .await,
         EnsureOutcome::AlreadyServing
     );
     assert_eq!(
@@ -455,7 +480,10 @@ async fn retiring_page_owner_requires_observed_child_exit() {
         Some(1)
     );
     assert!(!old.exists(), "the emptied legacy dir is removed");
-    assert!(current.join("page").is_file(), "its page moved into the model's dir, never deleted");
+    assert!(
+        current.join("page").is_file(),
+        "its page moved into the model's dir, never deleted"
+    );
     assert_eq!(held(), 0, "observed child exit releases its grant");
     #[cfg(windows)]
     std::fs::write(
@@ -638,7 +666,6 @@ async fn retiring_page_owner_requires_observed_child_exit() {
     assert!(futures::poll!(&mut unspawned).is_pending());
     drop(unspawned);
     assert_eq!(held(), 0, "no child exists before OS spawn");
-
 }
 
 // what this catches: a retired child's exit reached only by polling a collector on a cadence.
@@ -663,8 +690,16 @@ async fn the_reaper_announces_a_retired_childs_exit_after_releasing_its_custody(
         vec![],
         crate::resources::DaemonConfig::default(),
     );
-    let held = || resources.board().leases.iter().map(|l| l.bytes).sum::<u64>();
-    let mut command = tokio::process::Command::new(std::env::current_exe().expect("test executable"));
+    let held = || {
+        resources
+            .board()
+            .leases
+            .iter()
+            .map(|l| l.bytes)
+            .sum::<u64>()
+    };
+    let mut command =
+        tokio::process::Command::new(std::env::current_exe().expect("test executable"));
     command
         .args([
             "--exact",
@@ -693,7 +728,9 @@ async fn the_reaper_announces_a_retired_childs_exit_after_releasing_its_custody(
     );
     let endpoint = crate::inference::slots::directory().endpoint(&process.root);
     let transition = endpoint.transition().await;
-    let generation = transition.start_generation().expect("fixture engine generation");
+    let generation = transition
+        .start_generation()
+        .expect("fixture engine generation");
     process.install_child(child, generation, None, None);
     drop(transition);
     let identity = process.owned_engine().expect("owned identity");
@@ -702,13 +739,25 @@ async fn the_reaper_announces_a_retired_childs_exit_after_releasing_its_custody(
         .retire_owned_engine_with(&identity, |_| Ok(()))
         .await
         .expect("retirement owned");
-    let mut exit = Box::pin(process.engine_exit(&receipt).expect("owned exit").confirmed());
-    assert!(futures::poll!(&mut exit).is_pending(), "the child lives: no exit yet");
+    let mut exit = Box::pin(
+        process
+            .engine_exit(&receipt)
+            .expect("owned exit")
+            .confirmed(),
+    );
+    assert!(
+        futures::poll!(&mut exit).is_pending(),
+        "the child lives: no exit yet"
+    );
     assert_eq!(held(), 6_000, "a live child keeps its lease");
     drop(input);
     tokio::time::timeout(std::time::Duration::from_secs(60), exit)
         .await
         .expect("last-resort guard: the fixture exits once its input closes")
         .expect("the reaper announces the exit");
-    assert_eq!(held(), 0, "the lease was returned before the exit was announced");
+    assert_eq!(
+        held(),
+        0,
+        "the lease was returned before the exit was announced"
+    );
 }

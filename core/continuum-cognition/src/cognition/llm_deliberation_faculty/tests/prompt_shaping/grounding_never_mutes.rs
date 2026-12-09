@@ -53,7 +53,10 @@ fn an_unaffordable_standing_source_does_not_fault_the_turn() {
     // Collapse, never vanish (Aiko on the M5, 2026-11-07: "assembled context suppressed: zero
     // token budget"): the standing grounding reaches her at a level that fits.
     let text: String = view.messages.iter().map(|m| m.content_text()).collect();
-    assert!(text.contains("[room-roster]") || text.contains("[room-wall]"), "her standing grounding reaches her reduced, not dropped");
+    assert!(
+        text.contains("[room-roster]") || text.contains("[room-wall]"),
+        "her standing grounding reaches her reduced, not dropped"
+    );
 }
 
 // what this catches: a reduction that cannot state its own magnitude (the saturating-subtract
@@ -72,11 +75,24 @@ fn the_grounding_consumer_keeps_its_want_whatever_level_it_is_shown_at() {
         )
         .standing_grounding(),
     );
-    let offer = super::super::super::prompt::grounding::GroundingOffer::of(&ws, &|tokens| tokens as u32);
+    let offer =
+        super::super::super::prompt::grounding::GroundingOffer::of(&ws, &|tokens| tokens as u32);
     let whole = LlmDeliberationFaculty::assembled_context_cost(&ws) as u32;
     assert!(whole > 0, "the fixture must actually want something");
-    assert!(offer.leveled.want() >= whole, "the WANT survives every reduction: {} of {whole}", offer.leveled.want());
+    assert!(
+        offer.leveled.want() >= whole,
+        "the WANT survives every reduction: {} of {whole}",
+        offer.leveled.want()
+    );
     let reduced = offer.leveled.reduce(whole / 4);
-    assert!(reduced.cost <= whole / 4, "a smaller budget is met by a smaller level: {} for {}", reduced.cost, whole / 4);
-    assert!(reduced.cost > 0, "a level that still carries content, not nothing");
+    assert!(
+        reduced.cost <= whole / 4,
+        "a smaller budget is met by a smaller level: {} for {}",
+        reduced.cost,
+        whole / 4
+    );
+    assert!(
+        reduced.cost > 0,
+        "a level that still carries content, not nothing"
+    );
 }

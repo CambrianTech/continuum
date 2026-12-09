@@ -24,8 +24,15 @@ impl Rendered {
     /// of this geometry: the measure sizes a seat by it and a step checks its lesson against it.
     pub fn rows(&self) -> Option<continuum_persona_engine::residency::LessonRows> {
         let whole = self.tokens.len().checked_add(1)?;
-        let rows = |count: usize| u32::try_from(count).ok().and_then(std::num::NonZeroU32::new);
-        continuum_persona_engine::residency::LessonRows::new(rows(whole.saturating_sub(self.reply_from))?, rows(whole)?)
+        let rows = |count: usize| {
+            u32::try_from(count)
+                .ok()
+                .and_then(std::num::NonZeroU32::new)
+        };
+        continuum_persona_engine::residency::LessonRows::new(
+            rows(whole.saturating_sub(self.reply_from))?,
+            rows(whole)?,
+        )
     }
 }
 
@@ -52,12 +59,15 @@ pub fn render(
     render: impl Fn(&serde_json::Value) -> Result<String, LessonRefusal>,
     tokenize: impl Fn(&str) -> Result<Vec<i32>, LessonRefusal>,
 ) -> Result<Rendered, LessonRefusal> {
-    let Some((reply, context)) = lesson.messages.split_last() else { return Err(LessonRefusal::NoReply) };
+    let Some((reply, context)) = lesson.messages.split_last() else {
+        return Err(LessonRefusal::NoReply);
+    };
     if reply["role"] != "assistant" {
         return Err(LessonRefusal::NoReply);
     }
     let request = |messages: &[serde_json::Value], generation: bool| {
-        let mut request = serde_json::json!({ "messages": messages, "add_generation_prompt": generation });
+        let mut request =
+            serde_json::json!({ "messages": messages, "add_generation_prompt": generation });
         if let Some(tools) = &lesson.tools {
             request["tools"] = tools.clone();
         }
@@ -97,13 +107,30 @@ pub fn render_within(
         return Ok(rendered);
     }
     // Her framing, the newest input and her reply stay whole: only the turns between them collapse.
-    let first = usize::from(lesson.messages.first().is_some_and(|m| m["role"] == "system"));
+    let first = usize::from(
+        lesson
+            .messages
+            .first()
+            .is_some_and(|m| m["role"] == "system"),
+    );
     let newest = lesson.messages.len().saturating_sub(2);
     // (index, content, role) of each turn that may collapse: a turn without text content stays whole
     let older: Vec<(usize, &str, &str)> = (first..newest)
-        .filter_map(|i| Some((i, lesson.messages[i]["content"].as_str()?, lesson.messages[i]["role"].as_str()?)))
+        .filter_map(|i| {
+            Some((
+                i,
+                lesson.messages[i]["content"].as_str()?,
+                lesson.messages[i]["role"].as_str()?,
+            ))
+        })
         .collect();
-    let cost = |text: &str| tokenize(text).and_then(|tokens| u32::try_from(tokens.len()).map_err(|_| LessonRefusal::Template("a level of more tokens than a seat can count".into())));
+    let cost = |text: &str| {
+        tokenize(text).and_then(|tokens| {
+            u32::try_from(tokens.len()).map_err(|_| {
+                LessonRefusal::Template("a level of more tokens than a seat can count".into())
+            })
+        })
+    };
     let mut items = Vec::with_capacity(older.len());
     let mut shown = Vec::with_capacity(older.len());
     for &(_, text, role) in &older {
@@ -112,7 +139,9 @@ pub fn render_within(
         if let Some(summary) = summarize(text, Shape::Output) {
             smaller.push((cost(&summary)?, Some(summary)));
         }
-        let marker = format!("[{whole} tokens of an earlier {role} message, collapsed to fit what she can learn]");
+        let marker = format!(
+            "[{whole} tokens of an earlier {role} message, collapsed to fit what she can learn]"
+        );
         smaller.push((cost(&marker)?, Some(marker)));
         let (rungs, tags) = Rungs::kept(whole, None, smaller);
         items.push(rungs);
@@ -122,7 +151,9 @@ pub fn render_within(
     let mut target = leveled.want();
     let at_limit = leveled.at_limit();
     loop {
-        let Some(got) = rendered.rows() else { return Ok(rendered) }; // no rows a seat can hold: the step refuses it
+        let Some(got) = rendered.rows() else {
+            return Ok(rendered);
+        }; // no rows a seat can hold: the step refuses it
         let over = got.whole().get().saturating_sub(rows.get());
         target = target.saturating_sub(over); // at least one: a lesson within its rows returned above
         let choice = leveled.reduce(target);
@@ -132,7 +163,14 @@ pub fn render_within(
                 messages[i]["content"] = serde_json::Value::String(text.clone());
             }
         }
-        rendered = render(&Lesson { messages, tools: lesson.tools.clone() }, &template, &tokenize)?;
+        rendered = render(
+            &Lesson {
+                messages,
+                tools: lesson.tools.clone(),
+            },
+            &template,
+            &tokenize,
+        )?;
         if fits(&rendered) || choice == at_limit {
             return Ok(rendered);
         }
@@ -147,11 +185,17 @@ mod tests {
     /// A template that joins each message as `<role>content</role>`, and opens an assistant turn
     /// when asked for a generation prompt.
     fn template(request: &serde_json::Value) -> Result<String, LessonRefusal> {
-        let Some(messages) = request["messages"].as_array() else { return Err(LessonRefusal::Template("no messages".into())) };
+        let Some(messages) = request["messages"].as_array() else {
+            return Err(LessonRefusal::Template("no messages".into()));
+        };
         let mut out = String::new();
         for message in messages {
-            let (Some(role), Some(content)) = (message["role"].as_str(), message["content"].as_str()) else {
-                return Err(LessonRefusal::Template("a message without a role or content".into()));
+            let (Some(role), Some(content)) =
+                (message["role"].as_str(), message["content"].as_str())
+            else {
+                return Err(LessonRefusal::Template(
+                    "a message without a role or content".into(),
+                ));
             };
             out.push_str(&format!("<{role}>{content}</{role}>"));
         }
@@ -168,7 +212,10 @@ mod tests {
 
     /// The text of `tokens`, one character per token.
     fn text(tokens: &[i32]) -> String {
-        tokens.iter().filter_map(|&t| u32::try_from(t).ok().and_then(char::from_u32)).collect()
+        tokens
+            .iter()
+            .filter_map(|&t| u32::try_from(t).ok().and_then(char::from_u32))
+            .collect()
     }
 
     // what this catches: labels that cover her prompt (the trainer would teach her what she was told)
@@ -176,19 +223,31 @@ mod tests {
     #[test]
     fn the_reply_begins_where_her_context_and_its_generation_prompt_end() {
         let lesson = Lesson {
-            messages: vec![serde_json::json!({"role": "user", "content": "capital?"}), serde_json::json!({"role": "assistant", "content": "Topeka"})],
+            messages: vec![
+                serde_json::json!({"role": "user", "content": "capital?"}),
+                serde_json::json!({"role": "assistant", "content": "Topeka"}),
+            ],
             tools: None,
         };
         let rendered = render(&lesson, template, chars).expect("test: renders");
         let reply = text(&rendered.tokens[rendered.reply_from..]);
-        assert_eq!(reply, "Topeka</assistant>", "the reply and its end, never her context or the generation prompt");
+        assert_eq!(
+            reply, "Topeka</assistant>",
+            "the reply and its end, never her context or the generation prompt"
+        );
     }
 
     // what this catches: a lesson whose last message is not hers trained as if it were.
     #[test]
     fn a_lesson_that_does_not_end_in_her_reply_is_refused() {
-        let lesson = Lesson { messages: vec![serde_json::json!({"role": "user", "content": "capital?"})], tools: None };
-        assert!(matches!(render(&lesson, template, chars), Err(LessonRefusal::NoReply)));
+        let lesson = Lesson {
+            messages: vec![serde_json::json!({"role": "user", "content": "capital?"})],
+            tools: None,
+        };
+        assert!(matches!(
+            render(&lesson, template, chars),
+            Err(LessonRefusal::NoReply)
+        ));
     }
 
     fn turn(role: &str, content: &str) -> serde_json::Value {
@@ -204,11 +263,17 @@ mod tests {
         }
         messages.push(turn("user", "capital?"));
         messages.push(turn("assistant", "Topeka"));
-        Lesson { messages, tools: None }
+        Lesson {
+            messages,
+            tools: None,
+        }
     }
 
     fn rows(count: usize) -> std::num::NonZeroU32 {
-        u32::try_from(count).ok().and_then(std::num::NonZeroU32::new).expect("test: a nonzero row count")
+        u32::try_from(count)
+            .ok()
+            .and_then(std::num::NonZeroU32::new)
+            .expect("test: a nonzero row count")
     }
 
     // what this catches: a lesson that fits changed anyway (a collapse that ran with nothing over,
@@ -217,7 +282,8 @@ mod tests {
     fn a_lesson_that_fits_is_rendered_whole() {
         let lesson = long_lesson(2);
         let whole = render(&lesson, template, chars).expect("test: renders");
-        let within = render_within(&lesson, rows(whole.tokens.len() + 1), template, chars).expect("test: renders within");
+        let within = render_within(&lesson, rows(whole.tokens.len() + 1), template, chars)
+            .expect("test: renders within");
         assert_eq!(within, whole);
     }
 
@@ -230,13 +296,33 @@ mod tests {
         let whole = render(&lesson, template, chars).expect("test: renders");
         let budget = rows(whole.tokens.len() / 2);
         let within = render_within(&lesson, budget, template, chars).expect("test: renders within");
-        assert!(within.rows().is_some_and(|got| got.whole() <= budget), "fits: {} tokens for {budget} rows", within.tokens.len());
+        assert!(
+            within.rows().is_some_and(|got| got.whole() <= budget),
+            "fits: {} tokens for {budget} rows",
+            within.tokens.len()
+        );
         let rendered = text(&within.tokens);
-        assert!(rendered.starts_with("<system>be brief</system>"), "her framing whole");
-        assert!(rendered.contains("<user>capital?</user>"), "the newest input whole");
-        assert_eq!(text(&within.tokens[within.reply_from..]), "Topeka</assistant>", "her reply is exactly what is trained");
-        assert!(rendered.contains("output 5 line 39"), "the newest older turn whole while older ones collapse");
-        assert!(!rendered.contains("output 0 line 20"), "the oldest turn collapsed first");
+        assert!(
+            rendered.starts_with("<system>be brief</system>"),
+            "her framing whole"
+        );
+        assert!(
+            rendered.contains("<user>capital?</user>"),
+            "the newest input whole"
+        );
+        assert_eq!(
+            text(&within.tokens[within.reply_from..]),
+            "Topeka</assistant>",
+            "her reply is exactly what is trained"
+        );
+        assert!(
+            rendered.contains("output 5 line 39"),
+            "the newest older turn whole while older ones collapse"
+        );
+        assert!(
+            !rendered.contains("output 0 line 20"),
+            "the oldest turn collapsed first"
+        );
     }
 
     // what this catches: a lesson that cannot fit with every older turn at its marker looping or
@@ -244,8 +330,16 @@ mod tests {
     #[test]
     fn a_lesson_that_cannot_fit_returns_at_its_least() {
         let lesson = long_lesson(3);
-        let within = render_within(&lesson, rows(8), template, chars).expect("test: renders within");
-        assert!(within.rows().is_some_and(|got| got.whole().get() > 8), "still past: the caller answers TooLong");
-        assert_eq!(text(&within.tokens).matches("collapsed to fit").count(), 3, "every older turn at its marker");
+        let within =
+            render_within(&lesson, rows(8), template, chars).expect("test: renders within");
+        assert!(
+            within.rows().is_some_and(|got| got.whole().get() > 8),
+            "still past: the caller answers TooLong"
+        );
+        assert_eq!(
+            text(&within.tokens).matches("collapsed to fit").count(),
+            3,
+            "every older turn at its marker"
+        );
     }
 }

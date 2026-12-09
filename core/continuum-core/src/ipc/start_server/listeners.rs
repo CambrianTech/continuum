@@ -21,9 +21,13 @@ pub(super) fn bind_ipc_listener(
         ms = phase_started.elapsed().as_millis() as u64,
         "pre-bind phase"
     );
-    let bind_host = std::env::var("CONTINUUM_CORE_BIND").unwrap_or_else(|_| "127.0.0.1".to_string()); // unwrap_or_else: unset = loopback only, the endpoint's documented default
+    let bind_host =
+        std::env::var("CONTINUUM_CORE_BIND").unwrap_or_else(|_| "127.0.0.1".to_string()); // unwrap_or_else: unset = loopback only, the endpoint's documented default
     let tcp_addr = format!("{bind_host}:{}", endpoint_paths::core_tcp_port());
-    let endpoint = continuum_host::core_ipc::Endpoint { socket_path: std::path::Path::new(socket_path), tcp_addr: &tcp_addr };
+    let endpoint = continuum_host::core_ipc::Endpoint {
+        socket_path: std::path::Path::new(socket_path),
+        tcp_addr: &tcp_addr,
+    };
     let bind_started = std::time::Instant::now();
     let listener = continuum_host::core_ipc::Listener::bind(&endpoint)?;
     continuum_base::probe!(
@@ -32,7 +36,12 @@ pub(super) fn bind_ipc_listener(
         ms = bind_started.elapsed().as_millis() as u64,
         "the bind call itself: the endpoint exists after this"
     );
-    log_info!("ipc", "server", "IPC endpoint bound: {}", listener.describe());
+    log_info!(
+        "ipc",
+        "server",
+        "IPC endpoint bound: {}",
+        listener.describe()
+    );
     Ok(listener)
 }
 

@@ -44,7 +44,8 @@ pub(super) async fn await_wake(
     // lose the next wake to a self-cycle again (random branch choice) — a yield
     // storm (Lorcan: 12 yields in 5 min, measured 2026-09-04) that ended only
     // when the event arm happened to win.
-    let pending_before_wake = crate::cognition::directed_pending::observe(ctx.identity.peer_id.as_uuid());
+    let pending_before_wake =
+        crate::cognition::directed_pending::observe(ctx.identity.peer_id.as_uuid());
     // An input deferred with no capacity owner is retried now, at her first wake since its
     // last attempt: the wake that brought her here is the event.
     if mind.woke_since_retry {

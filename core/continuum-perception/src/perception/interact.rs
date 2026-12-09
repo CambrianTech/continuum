@@ -34,27 +34,46 @@ use super::{ObserveResult, ObserveViewport};
 /// observation returns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/perception/PerceptionAction.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/perception/PerceptionAction.ts"
+)]
 pub enum PerceptionAction {
     // Click the first element matching `selector`.
-    Click { selector: String },
+    Click {
+        selector: String,
+    },
     // Fill the first element matching `selector` with `text` (replacing its value).
-    Type { selector: String, text: String },
+    Type {
+        selector: String,
+        text: String,
+    },
     // Press a key (`Enter`, `Tab`, `Escape`, `ArrowDown`, ...).
-    Press { key: String },
+    Press {
+        key: String,
+    },
     // Hover the first element matching `selector`.
-    Hover { selector: String },
+    Hover {
+        selector: String,
+    },
     // Navigate the session's page to `url`.
-    Goto { url: String },
+    Goto {
+        url: String,
+    },
     /// Replace the session's CSS patch without reopening the page; empty CSS clears it.
-    HotPatchCss { css: String },
+    HotPatchCss {
+        css: String,
+    },
 }
 
 /// What `perception/interact` takes: a new session (`target`) or an existing one
 /// (`session`), then the steps to take.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/perception/InteractParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/perception/InteractParams.ts"
+)]
 pub struct InteractParams {
     /// The session to continue, from an earlier call's result. Omit to open a new one at
     /// `target`. With neither, a verified caller continues their last live session.
@@ -85,7 +104,10 @@ pub struct InteractParams {
 /// delta of the actions. BARE (not enveloped), like observe.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/perception/InteractResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/perception/InteractResult.ts"
+)]
 pub struct InteractResult {
     /// The page after the actions. Flattened: `success`/`url`/`title`/`image`/`structure`/
     /// `error` sit at the top level, exactly as an observe result does.
@@ -106,7 +128,10 @@ pub struct InteractResult {
 /// What `perception/session-close` takes.
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/perception/SessionCloseParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/perception/SessionCloseParams.ts"
+)]
 pub struct SessionCloseParams {
     /// The session handle an interact returned.
     pub session: String,
@@ -115,7 +140,10 @@ pub struct SessionCloseParams {
 /// What `perception/session-close` returns. BARE, like observe.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/perception/SessionCloseResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/perception/SessionCloseResult.ts"
+)]
 pub struct SessionCloseResult {
     /// The call itself succeeded.
     pub success: bool,
@@ -136,7 +164,8 @@ impl crate::sdk_codegen::CommandSpec for InteractCommand {
     const NAME: &'static str = "perception/interact";
     const ACCESS_LEVEL: crate::sdk_codegen::AccessLevel = crate::sdk_codegen::AccessLevel::AiSafe;
     const NATIVE: bool = true; // the DRIVE half of the loop, offered beside perception/observe
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::OnDemand;
     const DESCRIPTION: &'static str =
         "Drive a live web page and see each result. Open with `target` URL; reuse the returned \
          `session` for later `actions`: click, type, press, hover, goto, hotPatchCss. \
@@ -149,7 +178,6 @@ impl crate::sdk_codegen::CommandSpec for InteractCommand {
     fn params_schema() -> Result<serde_json::Value, serde_json::Error> {
         crate::sdk_codegen::input_schema::<Self::Params>()
     }
-
 }
 
 crate::register_command!(InteractCommand);
@@ -170,7 +198,6 @@ impl crate::sdk_codegen::CommandSpec for SessionCloseCommand {
     fn params_schema() -> Result<serde_json::Value, serde_json::Error> {
         crate::sdk_codegen::input_schema::<Self::Params>()
     }
-
 }
 
 crate::register_command!(SessionCloseCommand);
@@ -186,21 +213,45 @@ mod tests {
     #[test]
     fn actions_are_tagged_with_the_dom_action_kinds() {
         let actions = vec![
-            PerceptionAction::Click { selector: "#approve".into() },
-            PerceptionAction::Type { selector: "input[name=q]".into(), text: "rust".into() },
-            PerceptionAction::Press { key: "Enter".into() },
-            PerceptionAction::Hover { selector: "nav".into() },
-            PerceptionAction::Goto { url: "http://localhost:31004/gates".into() },
-            PerceptionAction::HotPatchCss { css: "body{background:purple}".into() },
+            PerceptionAction::Click {
+                selector: "#approve".into(),
+            },
+            PerceptionAction::Type {
+                selector: "input[name=q]".into(),
+                text: "rust".into(),
+            },
+            PerceptionAction::Press {
+                key: "Enter".into(),
+            },
+            PerceptionAction::Hover {
+                selector: "nav".into(),
+            },
+            PerceptionAction::Goto {
+                url: "http://localhost:31004/gates".into(),
+            },
+            PerceptionAction::HotPatchCss {
+                css: "body{background:purple}".into(),
+            },
         ];
         let json = serde_json::to_value(&actions).expect("actions serialize");
-        let kinds: Vec<&str> = json.as_array().expect("array").iter().map(|a| a["kind"].as_str().expect("kind")).collect();
-        assert_eq!(kinds, ["click", "type", "press", "hover", "goto", "hotPatchCss"]);
+        let kinds: Vec<&str> = json
+            .as_array()
+            .expect("array")
+            .iter()
+            .map(|a| a["kind"].as_str().expect("kind"))
+            .collect();
+        assert_eq!(
+            kinds,
+            ["click", "type", "press", "hover", "goto", "hotPatchCss"]
+        );
         assert_eq!(json[1]["text"], serde_json::json!("rust"));
         let back: Vec<PerceptionAction> = serde_json::from_value(json).expect("actions round-trip");
         assert_eq!(back, actions);
         assert!(
-            serde_json::from_value::<PerceptionAction>(serde_json::json!({"kind": "drag", "selector": "x"})).is_err(),
+            serde_json::from_value::<PerceptionAction>(
+                serde_json::json!({"kind": "drag", "selector": "x"})
+            )
+            .is_err(),
             "an unknown step is refused, never guessed"
         );
     }
@@ -219,7 +270,11 @@ mod tests {
                 error: None,
             },
             session: Some("s-1".into()),
-            delta: Some(HotEditDelta { pixels_changed: 10, total_pixels: 100, ratio: 0.1 }),
+            delta: Some(HotEditDelta {
+                pixels_changed: 10,
+                total_pixels: 100,
+                ratio: 0.1,
+            }),
         };
         let json = serde_json::to_value(&result).expect("serialize");
         assert!(json.get("observation").is_none(), "flattened, got {json}");
@@ -227,8 +282,12 @@ mod tests {
         assert_eq!(json["session"], serde_json::json!("s-1"));
         assert_eq!(json["delta"]["pixelsChanged"], serde_json::json!(10));
         let params: InteractParams =
-            serde_json::from_value(serde_json::json!({"target": "http://localhost:31004/"})).expect("params");
-        assert!(params.actions.is_empty() && params.session.is_none(), "a first call needs only a target");
+            serde_json::from_value(serde_json::json!({"target": "http://localhost:31004/"}))
+                .expect("params");
+        assert!(
+            params.actions.is_empty() && params.session.is_none(),
+            "a first call needs only a target"
+        );
     }
 
     // what this catches: the drive verb not reaching the persona (not AiSafe, not native, or
@@ -240,10 +299,20 @@ mod tests {
         // surface is cognition's projection of each descriptor's `native` flag, asserted here at
         // its source (perception cut, card 2f5b275b).
         let registry = command_registry();
-        for (name, native) in [("perception/interact", true), ("perception/session-close", false)] {
-            let d = registry.iter().find(|d| d.name == name).unwrap_or_else(|| panic!("{name} registered"));
+        for (name, native) in [
+            ("perception/interact", true),
+            ("perception/session-close", false),
+        ] {
+            let d = registry
+                .iter()
+                .find(|d| d.name == name)
+                .unwrap_or_else(|| panic!("{name} registered"));
             assert_eq!(d.access_level, AccessLevel::AiSafe, "{name}");
-            assert_eq!(d.wire, WireShape::Provided, "{name} is served by an eye-node");
+            assert_eq!(
+                d.wire,
+                WireShape::Provided,
+                "{name} is served by an eye-node"
+            );
             assert_eq!(d.native, native, "{name} native={native}");
         }
     }

@@ -1,11 +1,11 @@
 use super::*;
 
-mod hosted_apis;
 mod docker_runner;
+mod hosted_apis;
+mod in_process;
+mod llama_server_catalog;
 mod llama_server_coders;
 mod llama_server_frontier;
-mod llama_server_catalog;
-mod in_process;
 
 pub fn models() -> Vec<Model> {
     let mut all = Vec::new();

@@ -15,28 +15,30 @@
 //! as a `decide::Policy` use case, and its consumers, come next on this contract.
 
 mod claim;
+mod component;
 mod composite;
+mod core;
 mod flex;
 mod holding;
-mod levels;
-mod component;
-mod core;
 mod ledger;
+mod levels;
 mod quantity;
 mod recording;
 mod resident;
 
 pub use claim::{Claim, ClaimId, Generation, Need, Owner};
 pub use component::{key_of, Act, AskId, Asks, Domain, Placer, Shortfall, Status};
-pub use core::{Back, PlacerCore, SplitAsk, TakeAsk};
-pub use ledger::{Accounts, Answer, Ledger, NeverNow, Refusal, ShrinkTo, Untaken};
 pub use composite::{Composite, Priority};
+pub use core::{Back, PlacerCore, SplitAsk, TakeAsk};
 pub use flex::{Flex, Flexbox, Landed, Share, Shared};
 pub use holding::{Answered, Asked, Holding, Landing, Receipt, Ticket};
+pub use ledger::{Accounts, Answer, Ledger, NeverNow, Refusal, ShrinkTo, Untaken};
 pub use levels::{Facts, Fixed, Moved, Resize, ResizeTo, Resizing};
 pub use quantity::{Bytes, Quantity, Slots, Tokens};
 pub use recording::{replay, Partial, Recorded, Recording};
-pub use resident::{Cost, Given, GrowGrant, Report, Requires, Resident, Row, Sharing, ShrinkAsk, Varies, Way, Ways};
+pub use resident::{
+    Cost, Given, GrowGrant, Report, Requires, Resident, Row, Sharing, ShrinkAsk, Varies, Way, Ways,
+};
 
 #[cfg(test)]
 mod tests;

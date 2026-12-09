@@ -62,7 +62,10 @@ use crate::command::{AircCommandRequest, AircCommandResponse};
 /// it back verbatim and never interprets it. `u64` is mapped to a TS `number`
 /// (correlation ids never approach 2^53 on a single connection).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/transport/WsClientMessage.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/transport/WsClientMessage.ts"
+)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WsClientMessage {
     /// Dispatch a command; reply arrives as [`WsServerMessage::Response`]
@@ -142,7 +145,10 @@ impl WsClientMessage {
 /// is a `serde_json::Value` (only `PartialEq`). `PartialEq` is what the tests
 /// and any dedup need; `Eq` was never load-bearing here.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/transport/WsServerMessage.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/transport/WsServerMessage.ts"
+)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WsServerMessage {
     /// The reply to a [`WsClientMessage::Command`] carrying the same `id`.
@@ -243,7 +249,10 @@ mod tests {
         };
         let wire = serde_json::to_string(&msg).expect("serialize");
         assert!(wire.contains("\"type\":\"command\""), "outer tag: {wire}");
-        assert!(wire.contains("\"path\":\"data/list\""), "nested request: {wire}");
+        assert!(
+            wire.contains("\"path\":\"data/list\""),
+            "nested request: {wire}"
+        );
         let back: WsClientMessage = serde_json::from_str(&wire).expect("deserialize");
         assert_eq!(back, msg);
     }
@@ -256,7 +265,10 @@ mod tests {
         let msg = WsServerMessage::response(7, AircCommandResponse::ok(json!({"n": 3})));
         let wire = serde_json::to_string(&msg).expect("serialize");
         assert!(wire.contains("\"type\":\"response\""), "outer tag: {wire}");
-        assert!(wire.contains("\"status\":\"ok\""), "nested status tag: {wire}");
+        assert!(
+            wire.contains("\"status\":\"ok\""),
+            "nested status tag: {wire}"
+        );
         let back: WsServerMessage = serde_json::from_str(&wire).expect("deserialize");
         assert_eq!(back, msg);
     }
@@ -277,9 +289,18 @@ mod tests {
             false,
         );
         let wire = serde_json::to_string(&msg).expect("serialize");
-        assert!(wire.contains("\"type\":\"stream_delta\""), "outer tag: {wire}");
-        assert!(wire.contains("\"sender_id\":\"peer-asha\""), "sender flat: {wire}");
-        assert!(wire.contains("\"token\":\"Hello\""), "token present: {wire}");
+        assert!(
+            wire.contains("\"type\":\"stream_delta\""),
+            "outer tag: {wire}"
+        );
+        assert!(
+            wire.contains("\"sender_id\":\"peer-asha\""),
+            "sender flat: {wire}"
+        );
+        assert!(
+            wire.contains("\"token\":\"Hello\""),
+            "token present: {wire}"
+        );
         let back: WsServerMessage = serde_json::from_str(&wire).expect("deserialize");
         assert_eq!(back, msg);
     }
@@ -301,8 +322,14 @@ mod tests {
             }],
         };
         let wire = serde_json::to_string(&msg).expect("serialize");
-        assert!(wire.contains("\"type\":\"subscribe\""), "flat outer tag: {wire}");
-        assert!(wire.contains("\"kinds\":[\"chat\"]"), "kinds at top level: {wire}");
+        assert!(
+            wire.contains("\"type\":\"subscribe\""),
+            "flat outer tag: {wire}"
+        );
+        assert!(
+            wire.contains("\"kinds\":[\"chat\"]"),
+            "kinds at top level: {wire}"
+        );
         let back: WsClientMessage = serde_json::from_str(&wire).expect("deserialize");
         assert_eq!(back, msg);
 
@@ -379,7 +406,10 @@ mod tests {
         let msg = WsServerMessage::state(env);
         let wire = serde_json::to_string(&msg).expect("serialize");
         assert!(wire.contains("\"type\":\"state\""), "outer tag: {wire}");
-        assert!(wire.contains("\"kind\":\"chat\""), "envelope kind survives: {wire}");
+        assert!(
+            wire.contains("\"kind\":\"chat\""),
+            "envelope kind survives: {wire}"
+        );
         let back: WsServerMessage = serde_json::from_str(&wire).expect("deserialize");
         assert_eq!(back, msg);
     }

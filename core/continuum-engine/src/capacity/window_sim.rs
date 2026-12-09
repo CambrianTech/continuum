@@ -200,7 +200,12 @@ pub fn m5_needs_past_the_equal_share() -> WindowScenario {
     const ARIS: MindId = 2;
     const ATLAS: MindId = 3;
     const BENCHY: MindId = 4;
-    let e = |at_ms, mind, need, in_flight| DemandEvent { at_ms, mind, need, in_flight };
+    let e = |at_ms, mind, need, in_flight| DemandEvent {
+        at_ms,
+        mind,
+        need,
+        in_flight,
+    };
     WindowScenario {
         name: "m5-needs-past-the-equal-share",
         pool_tokens: 661_504,
@@ -224,16 +229,36 @@ mod tests {
     fn unequal_needs_on_a_shared_pool_get_unequal_grants_and_the_equal_share_cuts_them() {
         let scenario = m5_needs_past_the_equal_share();
         let before = run(&scenario, &mut EqualSplit { slots: 5 });
-        assert!(before.unmet_when_fits > 0, "the equal share cuts a need the pool holds: {before:?}");
-        assert!(run(&scenario, &mut DemandFollowing).kept(), "demand-following grants every need");
+        assert!(
+            before.unmet_when_fits > 0,
+            "the equal share cuts a need the pool holds: {before:?}"
+        );
+        assert!(
+            run(&scenario, &mut DemandFollowing).kept(),
+            "demand-following grants every need"
+        );
         let demands: Vec<Demand> = scenario
             .events
             .iter()
-            .map(|e| Demand { mind: e.mind, need: e.need, target: e.need, wish: e.need, in_flight: e.in_flight, settled: true, ceiling: 262_144 })
+            .map(|e| Demand {
+                mind: e.mind,
+                need: e.need,
+                target: e.need,
+                wish: e.need,
+                in_flight: e.in_flight,
+                settled: true,
+                ceiling: 262_144,
+            })
             .collect();
         let grants = DemandFollowing.grant(&demands, &BTreeMap::new(), scenario.pool_tokens);
-        assert_eq!(grants, BTreeMap::from([(1, 143_100), (2, 105_547), (3, 135_619), (4, 148_818)]), "each her own need");
-        assert!(grants.values().map(|&g| u64::from(g)).sum::<u64>() <= u64::from(scenario.pool_tokens));
+        assert_eq!(
+            grants,
+            BTreeMap::from([(1, 143_100), (2, 105_547), (3, 135_619), (4, 148_818)]),
+            "each her own need"
+        );
+        assert!(
+            grants.values().map(|&g| u64::from(g)).sum::<u64>() <= u64::from(scenario.pool_tokens)
+        );
     }
 
     // what this catches: the equal split the engine runs today passing as adequate. On the M5's
@@ -261,11 +286,20 @@ mod tests {
     // because her demand fell mid-turn; the grant she is using holds until the turn ends.
     #[test]
     fn a_turn_in_flight_keeps_its_grant_when_her_demand_falls_and_everything_fits() {
-        let e = |at_ms, mind, need, in_flight| DemandEvent { at_ms, mind, need, in_flight };
+        let e = |at_ms, mind, need, in_flight| DemandEvent {
+            at_ms,
+            mind,
+            need,
+            in_flight,
+        };
         let scenario = WindowScenario {
             name: "falling-demand-in-flight",
             pool_tokens: 100_000,
-            events: vec![e(0, 1, tokens!(60_000), true), e(1, 1, tokens!(30_000), true), e(2, 2, tokens!(20_000), false)],
+            events: vec![
+                e(0, 1, tokens!(60_000), true),
+                e(1, 1, tokens!(30_000), true),
+                e(2, 2, tokens!(20_000), false),
+            ],
         };
         let run = run(&scenario, &mut DemandFollowing);
         assert!(run.kept(), "{run:?}");
@@ -276,11 +310,20 @@ mod tests {
     // fits 100k, the floors do not, so the neighbour's 40k is the pool's limit, not a breach.
     #[test]
     fn fits_and_slack_count_a_turn_in_flight_at_what_it_holds() {
-        let e = |at_ms, mind, need, in_flight| DemandEvent { at_ms, mind, need, in_flight };
+        let e = |at_ms, mind, need, in_flight| DemandEvent {
+            at_ms,
+            mind,
+            need,
+            in_flight,
+        };
         let scenario = WindowScenario {
             name: "held-floor-beside-a-big-neighbour",
             pool_tokens: 100_000,
-            events: vec![e(0, 1, tokens!(60_000), true), e(1, 1, tokens!(30_000), true), e(2, 2, tokens!(50_000), false)],
+            events: vec![
+                e(0, 1, tokens!(60_000), true),
+                e(1, 1, tokens!(30_000), true),
+                e(2, 2, tokens!(50_000), false),
+            ],
         };
         let run = run(&scenario, &mut DemandFollowing);
         assert!(run.kept(), "{run:?}");

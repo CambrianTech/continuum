@@ -167,7 +167,10 @@ enum Grounding {
     /// Always grounds, always on the loop.
     Required(Arc<dyn crate::cognition::rag_budget::CriticalSource>),
     /// May be empty; scheduled by its deferrability.
-    Optional { source: Arc<dyn RagSource>, deferrability: Deferrability },
+    Optional {
+        source: Arc<dyn RagSource>,
+        deferrability: Deferrability,
+    },
 }
 
 /// Builder for a REQUIRED grounding. There is no `defer_tolerant`: a required source runs on the
@@ -232,7 +235,9 @@ impl GroundingSource {
     /// that always grounds, and it runs on the loop every tick.
     ///
     /// [`CriticalSource`]: crate::cognition::rag_budget::CriticalSource
-    pub fn critical(source: Arc<dyn crate::cognition::rag_budget::CriticalSource>) -> RequiredGrounding {
+    pub fn critical(
+        source: Arc<dyn crate::cognition::rag_budget::CriticalSource>,
+    ) -> RequiredGrounding {
         RequiredGrounding(Self {
             grounding: Grounding::Required(source),
             policy: SaliencePolicy::StandingFraming,
@@ -254,7 +259,10 @@ impl GroundingSource {
 
     fn optional(source: Arc<dyn RagSource>, policy: SaliencePolicy) -> OptionalGrounding {
         OptionalGrounding(Self {
-            grounding: Grounding::Optional { source, deferrability: Deferrability::Synchronous },
+            grounding: Grounding::Optional {
+                source,
+                deferrability: Deferrability::Synchronous,
+            },
             policy,
             requires_hands: false,
             volatile_content: false,
@@ -287,7 +295,10 @@ impl GroundingSource {
 
     /// Rewrap an OPTIONAL source in place (a fork's pinned, cached workspace map). A required
     /// source is never rewrapped: its guarantee belongs to the source assembly was given.
-    pub(crate) fn rewrap_optional(&mut self, rewrap: impl FnOnce(Arc<dyn RagSource>) -> Arc<dyn RagSource>) {
+    pub(crate) fn rewrap_optional(
+        &mut self,
+        rewrap: impl FnOnce(Arc<dyn RagSource>) -> Arc<dyn RagSource>,
+    ) {
         if let Grounding::Optional { source, .. } = &mut self.grounding {
             *source = rewrap(Arc::clone(source));
         }
@@ -382,7 +393,8 @@ pub(super) fn assemble_workspace_cycle(
     // so a message is embedded ONCE and shared across every persona (never 14× for
     // 14 personas). `None` (harnesses) falls back to the lexical bootstrap, which
     // works on any machine with no model. Relevance > recency either way.
-    let embedder = cfg.embedder.unwrap_or_else(|| { // JUSTIFIED: a harness supplies no embedder and gets the lexical bootstrap, which runs on any machine (comment above)
+    let embedder = cfg.embedder.unwrap_or_else(|| {
+        // JUSTIFIED: a harness supplies no embedder and gets the lexical bootstrap, which runs on any machine (comment above)
         Arc::new(CachingEmbeddingProvider::new(Arc::new(
             LexicalEmbedder::new(),
         )))
@@ -416,7 +428,9 @@ pub(super) fn assemble_workspace_cycle(
         let persona = cfg.persona_id;
         persisted.wm.price_evicted_wholes(|handle| {
             let path = crate::cognition::result_store::resolve(persona, handle).ok()?;
-            std::fs::read_to_string(path).ok().map(|body| body.trim().chars().count())
+            std::fs::read_to_string(path)
+                .ok()
+                .map(|body| body.trim().chars().count())
         });
         // The previous life's handoff re-seeds this one: her ledger and card are known at
         // the NEXT seam too, without a wall read (card 49b5e806).
@@ -502,7 +516,8 @@ pub(super) fn assemble_workspace_cycle(
     // view's one allocation decides what she sees (FLOW-IMPLEMENTATION-PLAN §2d).
     for g in cfg.grounding_sources {
         let (source, policy, volatile, deferrability) = g.into_parts();
-        let faculty = RagSourceFaculty::new(cfg.persona_id, source, policy).with_volatile_content(volatile);
+        let faculty =
+            RagSourceFaculty::new(cfg.persona_id, source, policy).with_volatile_content(volatile);
         match deferrability {
             Deferrability::DeferTolerant if cfg.defer_grounding => {
                 faculties.push(Arc::new(DeferredFaculty::spawn(Arc::new(faculty))));
@@ -561,7 +576,11 @@ pub(super) fn assemble_workspace_cycle(
                 ws.rehydrate(cfg.persona_id);
                 ws
             });
-    let mut deliberation = if cfg.forked { deliberation.forked() } else { deliberation };
+    let mut deliberation = if cfg.forked {
+        deliberation.forked()
+    } else {
+        deliberation
+    };
     // A fork copies the living config but never marks her rooms read: it acts beside her.
     if let Some(receipt) = cfg.read_receipt.clone().filter(|_| !cfg.forked) {
         deliberation = deliberation.with_read_receipt(receipt);
@@ -588,8 +607,12 @@ pub(super) fn assemble_workspace_cycle(
     // joins every request without a singular workspace call ID.
     let capture_session = Uuid::new_v4();
     if capture == Capture::Recorded {
-        let sink = super::super::prompt_capture::FramePromptCaptureSink::new(cfg.persona_id, continuum_capture::capture_writer::Delivery::Node);
-        deliberation = deliberation.with_prompt_capture(Arc::new(sink.with_session(capture_session)));
+        let sink = super::super::prompt_capture::FramePromptCaptureSink::new(
+            cfg.persona_id,
+            continuum_capture::capture_writer::Delivery::Node,
+        );
+        deliberation =
+            deliberation.with_prompt_capture(Arc::new(sink.with_session(capture_session)));
     }
 
     faculties.push(Arc::new(deliberation));
@@ -640,8 +663,9 @@ pub(super) fn assemble_workspace_cycle(
     let cycle = if capture == Capture::Withheld {
         cycle
     } else {
-        match super::super::workspace_capture::JsonlWorkspaceCaptureSink::open_for_persona(cfg.persona_id)
-        {
+        match super::super::workspace_capture::JsonlWorkspaceCaptureSink::open_for_persona(
+            cfg.persona_id,
+        ) {
             Ok(sink) => cycle.with_capture(Arc::new(sink.with_session(capture_session))),
             Err(e) => {
                 tracing::warn!(
@@ -728,9 +752,10 @@ pub(super) fn repoint_workspace_map_if_pinned(
     for g in cfg.grounding_sources.iter_mut() {
         if g.source_id() == "workspace-map" {
             // The map source is persona's (its layout readers); the slot builds it at `root`.
-            let Some(pinned) =
-                crate::cognition::extensions::pinned_workspace_map(*persona_id, std::path::Path::new(root))
-            else {
+            let Some(pinned) = crate::cognition::extensions::pinned_workspace_map(
+                *persona_id,
+                std::path::Path::new(root),
+            ) else {
                 continue;
             };
             // Event-invalidated cache (#398): eval forks compose SYNCHRONOUSLY

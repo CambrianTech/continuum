@@ -63,7 +63,9 @@ pub struct MediaFrame {
 /// type; frame cells are keyed per result type, so that is a wiring bug: surface it as
 /// the cell's own typed `Err` rather than a panic.
 fn type_clash<T>(key: &str) -> Arc<Result<T, String>> {
-    Arc::new(Err(format!("shared-compute cell '{key}' holds a different type")))
+    Arc::new(Err(format!(
+        "shared-compute cell '{key}' holds a different type"
+    )))
 }
 
 impl MediaFrame {
@@ -371,8 +373,11 @@ mod tests {
     impl FrameDescriber for CountingDescriber {
         async fn describe(&self, source: &[u8], mime: &str) -> Result<String, String> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            assert_eq!(image::guess_format(source).unwrap().to_mime_type(), mime,
-                "description request MIME must identify the bytes actually sent");
+            assert_eq!(
+                image::guess_format(source).unwrap().to_mime_type(),
+                mime,
+                "description request MIME must identify the bytes actually sent"
+            );
             Ok(format!("a {mime} image of {} bytes", source.len()))
         }
     }
@@ -393,7 +398,8 @@ mod tests {
         // its source MIME made the actual vision request internally inconsistent.
         let mut jpeg = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgb8(30, 30)
-            .write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+            .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+            .unwrap();
         let frame = MediaFrame::from_bytes(jpeg.into_inner());
 
         let first = frame.description(&compute, &describer, "image/jpeg").await;

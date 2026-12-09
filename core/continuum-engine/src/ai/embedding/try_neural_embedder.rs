@@ -77,7 +77,9 @@ pub(super) fn rung1_cell() -> &'static tokio::sync::Mutex<Rung1State> {
 /// The ONE shared in-process embedder (rung 1), or `None` if it isn't available
 /// right now. See [`Rung1State`] for the memo/single-flight/cooldown contract.
 /// Returns the provider and the resolved GGUF id (for the caller's probe line).
-pub(super) async fn shared_in_process_embedder(model: &str) -> Option<(Arc<dyn EmbeddingProvider>, String)> {
+pub(super) async fn shared_in_process_embedder(
+    model: &str,
+) -> Option<(Arc<dyn EmbeddingProvider>, String)> {
     // Holding the async lock across the load IS the single-flight: concurrent
     // resolvers queue here and find `provider` populated when they wake.
     let mut state = rung1_cell().lock().await;

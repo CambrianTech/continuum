@@ -22,8 +22,8 @@
 //! Persistence lives in airc per-(persona,room) state (#89); this is the in-memory
 //! primitive + its honoring semantics, which are not blocked on that store.
 
-use serde::{Deserialize, Serialize};
 use dashmap::DashMap;
+use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, OnceLock};
 use uuid::Uuid;
 
@@ -325,7 +325,9 @@ pub struct FocusRegistry {
 
 impl FocusRegistry {
     pub fn new() -> Self {
-        Self { states: DashMap::new() }
+        Self {
+            states: DashMap::new(),
+        }
     }
 
     /// Resolve (get-or-create) the persona's focus handle. Idempotent: the first
@@ -342,7 +344,9 @@ impl FocusRegistry {
 
     /// Peek the handle without creating one — `None` if she has never touched focus.
     pub fn get(&self, persona_id: &Uuid) -> Option<Arc<Mutex<FocusState>>> {
-        self.states.get(persona_id).map(|entry| Arc::clone(entry.value()))
+        self.states
+            .get(persona_id)
+            .map(|entry| Arc::clone(entry.value()))
     }
 }
 

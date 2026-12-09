@@ -49,7 +49,11 @@ pub(super) async fn count_outcome_once<T: Transport>(
 ) {
     let outcome = state.outcome();
     let id = key(review_id, outcome);
-    let row = CountedCreditOutcome { id, review_id, state };
+    let row = CountedCreditOutcome {
+        id,
+        review_id,
+        state,
+    };
     let written = match create(id.to_string(), &row) {
         Ok(op) => write_batch(conn, persona_name, vec![op]).await,
         Err(error) => Err(error),
@@ -81,8 +85,17 @@ mod tests {
     #[test]
     fn one_key_per_review_and_outcome_stable_across_replays() {
         let review = Uuid::from_u128(7);
-        assert_eq!(key(review, CreditOutcome::FailedReview), key(review, CreditOutcome::FailedReview));
-        assert_ne!(key(review, CreditOutcome::FailedReview), key(review, CreditOutcome::Accepted));
-        assert_ne!(key(review, CreditOutcome::Accepted), key(Uuid::from_u128(8), CreditOutcome::Accepted));
+        assert_eq!(
+            key(review, CreditOutcome::FailedReview),
+            key(review, CreditOutcome::FailedReview)
+        );
+        assert_ne!(
+            key(review, CreditOutcome::FailedReview),
+            key(review, CreditOutcome::Accepted)
+        );
+        assert_ne!(
+            key(review, CreditOutcome::Accepted),
+            key(Uuid::from_u128(8), CreditOutcome::Accepted)
+        );
     }
 }

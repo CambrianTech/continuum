@@ -20,7 +20,10 @@ use crate::sdk_codegen::{CommandError, ProjectsOutcome, ToolVerdict};
 /// What to do with the rebase.
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/code/GitRebaseParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GitRebaseParams.ts"
+)]
 pub enum GitRebaseParams {
     /// Replay your branch onto `onto` (e.g. `origin/canary`; `code/git/fetch` it first).
     Start { onto: String },
@@ -35,7 +38,10 @@ pub enum GitRebaseParams {
 /// Where the rebase stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "state", rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/code/GitRebaseResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GitRebaseResult.ts"
+)]
 pub enum GitRebaseResult {
     /// Done: the branch now ends at `head`. Push it (`code/git/push`, force needed for a rewritten
     /// branch: `branch: "+<branch>"`) and `work/submit` again.
@@ -74,10 +80,16 @@ crate::action_command! {
 }
 
 /// The rebase step `p` asks for in `root`, made by `actor`.
-pub async fn rebase(root: &Path, actor: &GitActor, p: &GitRebaseParams) -> Result<GitRebaseResult, CommandError> {
+pub async fn rebase(
+    root: &Path,
+    actor: &GitActor,
+    p: &GitRebaseParams,
+) -> Result<GitRebaseResult, CommandError> {
     let args: Vec<&str> = match p {
         GitRebaseParams::Start { onto } if onto.trim().is_empty() => {
-            return Err(CommandError::Invalid("`onto` names the base to rebase onto, e.g. origin/canary".into()))
+            return Err(CommandError::Invalid(
+                "`onto` names the base to rebase onto, e.g. origin/canary".into(),
+            ))
         }
         GitRebaseParams::Start { onto } => vec!["rebase", onto.as_str()],
         GitRebaseParams::Continue => vec!["rebase", "--continue"],
@@ -86,17 +98,22 @@ pub async fn rebase(root: &Path, actor: &GitActor, p: &GitRebaseParams) -> Resul
     };
     let before = head(root).await?;
     // No editor in a headless core: a continue keeps each commit's message as it was.
-    let ran = git_bridge::run_git_input(root, Some(actor), &args, &[("GIT_EDITOR", "true")], None).await;
+    let ran =
+        git_bridge::run_git_input(root, Some(actor), &args, &[("GIT_EDITOR", "true")], None).await;
     let conflicts = conflicted(root).await?;
     match ran {
-        Ok(_) if matches!(p, GitRebaseParams::Abort) => Ok(GitRebaseResult::Aborted { head: head(root).await? }),
+        Ok(_) if matches!(p, GitRebaseParams::Abort) => Ok(GitRebaseResult::Aborted {
+            head: head(root).await?,
+        }),
         Ok(_) => {
             let after = head(root).await?;
-            Ok(if after == before && matches!(p, GitRebaseParams::Start { .. }) {
-                GitRebaseResult::UpToDate { head: after }
-            } else {
-                GitRebaseResult::Rebased { head: after }
-            })
+            Ok(
+                if after == before && matches!(p, GitRebaseParams::Start { .. }) {
+                    GitRebaseResult::UpToDate { head: after }
+                } else {
+                    GitRebaseResult::Rebased { head: after }
+                },
+            )
         }
         Err(_) if !conflicts.is_empty() => Ok(GitRebaseResult::Conflicts { files: conflicts }),
         Err(error) => Err(CommandError::Internal(error.to_string())),
@@ -108,7 +125,9 @@ mod tests {
     use super::*;
 
     async fn git(root: &Path, args: &[&str]) -> String {
-        git_bridge::run_git_as(root, &tester(), args).await.unwrap_or_else(|e| panic!("git {args:?}: {e}"))
+        git_bridge::run_git_as(root, &tester(), args)
+            .await
+            .unwrap_or_else(|e| panic!("git {args:?}: {e}"))
     }
 
     fn tester() -> GitActor {
@@ -142,18 +161,51 @@ mod tests {
         let dir = stale_branch("upstream\n", "hers\n").await;
         let root = dir.path();
         let her = tester();
-        let stopped = rebase(root, &her, &GitRebaseParams::Start { onto: "main".into() }).await.unwrap();
-        assert_eq!(stopped, GitRebaseResult::Conflicts { files: vec!["f.txt".into()] });
+        let stopped = rebase(
+            root,
+            &her,
+            &GitRebaseParams::Start {
+                onto: "main".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            stopped,
+            GitRebaseResult::Conflicts {
+                files: vec!["f.txt".into()]
+            }
+        );
         std::fs::write(root.join("f.txt"), "upstream and hers\n").unwrap();
         git(root, &["add", "f.txt"]).await;
-        let done = rebase(root, &her, &GitRebaseParams::Continue).await.unwrap();
-        let GitRebaseResult::Rebased { head } = done else { panic!("expected a rebased branch, got {done:?}") };
+        let done = rebase(root, &her, &GitRebaseParams::Continue)
+            .await
+            .unwrap();
+        let GitRebaseResult::Rebased { head } = done else {
+            panic!("expected a rebased branch, got {done:?}")
+        };
         let main = git(root, &["rev-parse", "main"]).await;
-        assert_eq!(git(root, &["rev-parse", &format!("{head}~1")]).await, main, "her change sits on the moved base");
-        let who = git(root, &["log", "-1", "--format=%cn|%ce"]).await;
-        assert_eq!(who.trim(), format!("{}|{}", her.name(), her.email()), "the rewritten commit is committed by her");
         assert_eq!(
-            rebase(root, &her, &GitRebaseParams::Start { onto: "main".into() }).await.unwrap(),
+            git(root, &["rev-parse", &format!("{head}~1")]).await,
+            main,
+            "her change sits on the moved base"
+        );
+        let who = git(root, &["log", "-1", "--format=%cn|%ce"]).await;
+        assert_eq!(
+            who.trim(),
+            format!("{}|{}", her.name(), her.email()),
+            "the rewritten commit is committed by her"
+        );
+        assert_eq!(
+            rebase(
+                root,
+                &her,
+                &GitRebaseParams::Start {
+                    onto: "main".into()
+                }
+            )
+            .await
+            .unwrap(),
             GitRebaseResult::UpToDate { head },
             "on top already: nothing moves"
         );
@@ -167,8 +219,27 @@ mod tests {
         let root = dir.path();
         let her = tester();
         let before = git(root, &["rev-parse", "HEAD"]).await;
-        assert!(matches!(rebase(root, &her, &GitRebaseParams::Start { onto: "main".into() }).await.unwrap(), GitRebaseResult::Conflicts { .. }));
-        assert_eq!(rebase(root, &her, &GitRebaseParams::Abort).await.unwrap(), GitRebaseResult::Aborted { head: before.trim().to_string() });
-        assert!(matches!(rebase(root, &her, &GitRebaseParams::Start { onto: " ".into() }).await, Err(CommandError::Invalid(_))));
+        assert!(matches!(
+            rebase(
+                root,
+                &her,
+                &GitRebaseParams::Start {
+                    onto: "main".into()
+                }
+            )
+            .await
+            .unwrap(),
+            GitRebaseResult::Conflicts { .. }
+        ));
+        assert_eq!(
+            rebase(root, &her, &GitRebaseParams::Abort).await.unwrap(),
+            GitRebaseResult::Aborted {
+                head: before.trim().to_string()
+            }
+        );
+        assert!(matches!(
+            rebase(root, &her, &GitRebaseParams::Start { onto: " ".into() }).await,
+            Err(CommandError::Invalid(_))
+        ));
     }
 }

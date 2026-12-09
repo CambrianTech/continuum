@@ -13,7 +13,10 @@ use crate::modules::code::CodeState;
 use crate::sdk_codegen::CommandError;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GitFetchParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GitFetchParams.ts"
+)]
 pub struct GitFetchParams {
     /// Remote name. Omit for `origin`.
     #[serde(default)]
@@ -26,7 +29,10 @@ pub struct GitFetchParams {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GitFetchResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GitFetchResult.ts"
+)]
 pub struct GitFetchResult {
     /// The remote fetched from.
     pub remote: String,

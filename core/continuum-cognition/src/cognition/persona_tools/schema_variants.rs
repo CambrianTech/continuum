@@ -103,7 +103,9 @@ impl UnsupportedVariants {
     pub(super) fn reason(self) -> &'static str {
         match self {
             Self::NotAnObject => "a oneOf branch is not a typed object",
-            Self::PropertiesBesideVariants => "the schema has properties of its own beside its oneOf",
+            Self::PropertiesBesideVariants => {
+                "the schema has properties of its own beside its oneOf"
+            }
             Self::NoVariants => "the oneOf is empty",
         }
     }
@@ -119,7 +121,11 @@ pub(super) fn merged_object_variants(schema: &Value) -> VariantsMerge {
     }
     let variants: Option<Vec<ObjectVariant>> = one_of
         .iter()
-        .map(|branch| ObjectVariant::deserialize(branch).ok().filter(|v| v.kind == OBJECT_TYPE))
+        .map(|branch| {
+            ObjectVariant::deserialize(branch)
+                .ok()
+                .filter(|v| v.kind == OBJECT_TYPE)
+        })
         .collect();
     let Some(variants) = variants else {
         return VariantsMerge::Unsupported(UnsupportedVariants::NotAnObject);
@@ -130,7 +136,10 @@ pub(super) fn merged_object_variants(schema: &Value) -> VariantsMerge {
     let tag = discriminator(&variants);
     let mut properties = Map::new();
     for name in property_names(&variants) {
-        let declarations: Vec<&Value> = variants.iter().filter_map(|v| v.properties.get(name)).collect();
+        let declarations: Vec<&Value> = variants
+            .iter()
+            .filter_map(|v| v.properties.get(name))
+            .collect();
         let merged = match tag.as_deref() == Some(name) {
             true => tag_enum(&declarations),
             false => any_of_distinct(&declarations),
@@ -140,13 +149,20 @@ pub(super) fn merged_object_variants(schema: &Value) -> VariantsMerge {
     let required = first
         .required
         .iter()
-        .filter(|name| variants.iter().all(|variant| variant.required.contains(name)))
+        .filter(|name| {
+            variants
+                .iter()
+                .all(|variant| variant.required.contains(name))
+        })
         .cloned()
         .collect();
     if let Some(tag) = tag {
         describe_variants(&mut properties, &tag, &variants);
     }
-    VariantsMerge::Merged(MergedObject { properties: Value::Object(properties), required })
+    VariantsMerge::Merged(MergedObject {
+        properties: Value::Object(properties),
+        required,
+    })
 }
 
 /// Every property any variant declares, in first-seen order.
@@ -172,13 +188,18 @@ fn any_of_distinct(declarations: &[&Value]) -> Value {
         return (*only).clone();
     }
     let mut any_of = Map::new();
-    any_of.insert(ANY_OF_KEYWORD.into(), Value::Array(distinct.into_iter().cloned().collect()));
+    any_of.insert(
+        ANY_OF_KEYWORD.into(),
+        Value::Array(distinct.into_iter().cloned().collect()),
+    );
     Value::Object(any_of)
 }
 
 /// The tag's declarations (each the same schema but for its one enum value) as one enum of every value.
 fn tag_enum(declarations: &[&Value]) -> Value {
-    let mut decoded = declarations.iter().filter_map(|d| PropertySchema::decode(d));
+    let mut decoded = declarations
+        .iter()
+        .filter_map(|d| PropertySchema::decode(d));
     let Some(mut merged) = decoded.next() else {
         return any_of_distinct(declarations);
     };
@@ -201,10 +222,16 @@ fn discriminator(variants: &[ObjectVariant]) -> Option<String> {
         .find(|name| {
             let decoded: Option<Vec<PropertySchema>> = variants
                 .iter()
-                .map(|v| v.properties.get(name.as_str()).and_then(PropertySchema::decode))
+                .map(|v| {
+                    v.properties
+                        .get(name.as_str())
+                        .and_then(PropertySchema::decode)
+                })
                 .collect();
             decoded.is_some_and(|decoded| {
-                decoded.iter().all(|d| d.values.as_ref().is_some_and(|values| values.len() == 1))
+                decoded
+                    .iter()
+                    .all(|d| d.values.as_ref().is_some_and(|values| values.len() == 1))
                     && decoded.iter().all(|d| d.rest == decoded[0].rest)
             })
         })
@@ -216,7 +243,11 @@ fn describe_variants(properties: &mut Map<String, Value>, tag: &str, variants: &
     let lines: Vec<String> = variants
         .iter()
         .filter_map(|variant| {
-            let values = variant.properties.get(tag).and_then(PropertySchema::decode)?.values?;
+            let values = variant
+                .properties
+                .get(tag)
+                .and_then(PropertySchema::decode)?
+                .values?;
             let Some(Value::String(value)) = values.into_iter().next() else {
                 return None;
             };
@@ -270,8 +301,12 @@ mod tests {
     // (`from` is required by `start` alone: conditional, so optional in the merge).
     #[test]
     fn a_derived_tagged_enum_reaches_the_model_as_one_callable_object() {
-        let schema = serde_json::to_value(schemars::schema_for!(DerivedMerge)).expect("test: schema"); // test: the derived schema as published
-        let MergedObject { properties, required } = merged(&schema);
+        let schema =
+            serde_json::to_value(schemars::schema_for!(DerivedMerge)).expect("test: schema"); // test: the derived schema as published
+        let MergedObject {
+            properties,
+            required,
+        } = merged(&schema);
 
         #[derive(Deserialize)]
         struct Merged {
@@ -284,9 +319,17 @@ mod tests {
             kind: String,
         }
         let merged = Merged::deserialize(&properties).expect("action and from are offered");
-        assert_eq!(merged.action.values, ["start", "continue", "abort"], "every variant's action is callable");
+        assert_eq!(
+            merged.action.values,
+            ["start", "continue", "abort"],
+            "every variant's action is callable"
+        );
         assert_eq!(merged.from.kind, "string");
-        assert!(merged.action.description.starts_with("start: Merge `from`"), "{}", merged.action.description);
+        assert!(
+            merged.action.description.starts_with("start: Merge `from`"),
+            "{}",
+            merged.action.description
+        );
         assert!(merged.action.description.contains("abort: Undo the merge."));
         assert_eq!(required, ["action"], "only what every variant requires");
     }
@@ -301,7 +344,10 @@ mod tests {
                 {"type":"object","required":["kind","size"],"properties":{"kind":{"type":"string","enum":["b"]},"size":{"type":"integer","minimum":1},"at":{"$ref":"#/definitions/Area"}}}]}"##,
         )
         .expect("test: schema");
-        let MergedObject { properties, required } = merged(&schema);
+        let MergedObject {
+            properties,
+            required,
+        } = merged(&schema);
 
         #[derive(Deserialize)]
         struct AnyOf {
@@ -314,11 +360,28 @@ mod tests {
             at: AnyOf,
         }
         let merged = Merged::deserialize(&properties).expect("size and at are offered as anyOf");
-        let size_declarations: Value = serde_json::from_str(r#"[{"type":"string"},{"type":"integer","minimum":1}]"#).expect("test: json");
-        let at_declarations: Value = serde_json::from_str(r##"[{"$ref":"#/definitions/Point"},{"$ref":"#/definitions/Area"}]"##).expect("test: json");
-        assert_eq!(Value::Array(merged.size.any_of), size_declarations, "both size types accepted");
-        assert_eq!(Value::Array(merged.at.any_of), at_declarations, "both refs accepted");
-        assert_eq!(required, ["kind", "size"], "required by every variant stays required");
+        let size_declarations: Value =
+            serde_json::from_str(r#"[{"type":"string"},{"type":"integer","minimum":1}]"#)
+                .expect("test: json");
+        let at_declarations: Value = serde_json::from_str(
+            r##"[{"$ref":"#/definitions/Point"},{"$ref":"#/definitions/Area"}]"##,
+        )
+        .expect("test: json");
+        assert_eq!(
+            Value::Array(merged.size.any_of),
+            size_declarations,
+            "both size types accepted"
+        );
+        assert_eq!(
+            Value::Array(merged.at.any_of),
+            at_declarations,
+            "both refs accepted"
+        );
+        assert_eq!(
+            required,
+            ["kind", "size"],
+            "required by every variant stays required"
+        );
     }
 
     // what this catches: a oneOf the merge cannot express silently becoming an empty object.
@@ -330,17 +393,29 @@ mod tests {
             other => panic!("expected a refusal, got {other:?}"),
         };
         assert_eq!(
-            refused(parse(r##"{"oneOf":[{"$ref":"#/definitions/A"},{"type":"object","properties":{}}]}"##)),
+            refused(parse(
+                r##"{"oneOf":[{"$ref":"#/definitions/A"},{"type":"object","properties":{}}]}"##
+            )),
             UnsupportedVariants::NotAnObject
         );
-        assert_eq!(refused(parse(r#"{"oneOf":[{"type":"string"}]}"#)), UnsupportedVariants::NotAnObject);
         assert_eq!(
-            refused(parse(r#"{"properties":{"x":{"type":"string"}},"oneOf":[{"type":"object"}]}"#)),
+            refused(parse(r#"{"oneOf":[{"type":"string"}]}"#)),
+            UnsupportedVariants::NotAnObject
+        );
+        assert_eq!(
+            refused(parse(
+                r#"{"properties":{"x":{"type":"string"}},"oneOf":[{"type":"object"}]}"#
+            )),
             UnsupportedVariants::PropertiesBesideVariants
         );
-        assert_eq!(refused(parse(r#"{"oneOf":[]}"#)), UnsupportedVariants::NoVariants);
+        assert_eq!(
+            refused(parse(r#"{"oneOf":[]}"#)),
+            UnsupportedVariants::NoVariants
+        );
         assert!(matches!(
-            merged_object_variants(&parse(r#"{"type":"object","properties":{"x":{"type":"string"}}}"#)),
+            merged_object_variants(&parse(
+                r#"{"type":"object","properties":{"x":{"type":"string"}}}"#
+            )),
             VariantsMerge::NotVariants
         ));
     }

@@ -217,7 +217,10 @@ mod tests {
             let golden = std::fs::read(&golden_path).unwrap_or_else(|e| {
                 panic!("golden {name} unreadable ({e}) — regenerate with UPDATE_GOLDEN=1")
             });
-            assert_eq!(emitted, golden, "{name}: wire drifted from the committed golden");
+            assert_eq!(
+                emitted, golden,
+                "{name}: wire drifted from the committed golden"
+            );
         }
     }
 
@@ -289,7 +292,10 @@ mod tests {
         let back: PlanFileDocument = serde_json::from_str(old).expect("old wire parses");
         assert_eq!(back.resident_tier, None);
         let plain_json = serde_json::to_string(&PlanFileDocument::new(1, 1, vec![])).expect("ser");
-        assert!(!plain_json.contains("resident_tier"), "absent must not serialize");
+        assert!(
+            !plain_json.contains("resident_tier"),
+            "absent must not serialize"
+        );
     }
 
     /// what this catches (precision-hint extension, 2026-08-01): a

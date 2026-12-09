@@ -40,14 +40,19 @@ pub struct LearningEngine {
 impl LearningEngine {
     /// The engine process `process` (its `root_url` is where it serves).
     pub fn of(process: crate::inference::engine_residency::EngineIncarnation) -> Self {
-        Self { root: process.root_url(), client: reqwest::Client::new(), process }
+        Self {
+            root: process.root_url(),
+            client: reqwest::Client::new(),
+            process,
+        }
     }
 
     /// A fake engine serving on `port` inside this (test) process, which is its incarnation. `None`
     /// when this process's start time cannot be read.
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn serving_here(port: u16) -> Option<Self> {
-        crate::inference::engine_residency::EngineIncarnation::of(std::process::id(), port).map(Self::of)
+        crate::inference::engine_residency::EngineIncarnation::of(std::process::id(), port)
+            .map(Self::of)
     }
 
     /// The physical process this engine is.
@@ -176,7 +181,10 @@ pub(super) struct LedgerReply<R> {
 
 impl<R> LedgerReply<R> {
     pub(super) fn registered(self) -> Registered<R> {
-        Registered { refused: self.refusal.refused(), ledger: self.snapshot }
+        Registered {
+            refused: self.refusal.refused(),
+            ledger: self.snapshot,
+        }
     }
 }
 
@@ -207,7 +215,9 @@ pub struct Registered<R> {
 impl LearningEngine {
     /// `GET /learn/grants`: the ledger as it stands.
     pub async fn learn_ledger(&self) -> Result<LedgerAnswer<LedgerSnapshot>, LlamaServerError> {
-        let reply = self.ledger_request::<GrantRefusal>(self.client.get(format!("{}/learn/grants", self.root))).await?;
+        let reply = self
+            .ledger_request::<GrantRefusal>(self.client.get(format!("{}/learn/grants", self.root)))
+            .await?;
         Ok(reply.map(|reply| reply.snapshot))
     }
 
@@ -227,12 +237,21 @@ impl LearningEngine {
             404 | 405 => return Ok(LedgerAnswer::NoLedger),
             status => {
                 let text = resp.text().await.unwrap_or_default(); // unwrap_or_default: the status alone still names the failure
-                return Err(LlamaServerError::Unreachable(format!("learning ledger status {status}: {text}")));
+                return Err(LlamaServerError::Unreachable(format!(
+                    "learning ledger status {status}: {text}"
+                )));
             }
         }
-        let bytes = resp.bytes().await.map_err(|e| LlamaServerError::Unreachable(e.to_string()))?;
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| LlamaServerError::Unreachable(e.to_string()))?;
         serde_json::from_slice(&bytes) // engine HTTP wire: the ledger reply
             .map(LedgerAnswer::Ledger)
-            .map_err(|e| LlamaServerError::Unreachable(format!("the learning ledger answered no ledger: {e}")))
+            .map_err(|e| {
+                LlamaServerError::Unreachable(format!(
+                    "the learning ledger answered no ledger: {e}"
+                ))
+            })
     }
 }

@@ -3,10 +3,10 @@
 //! Multi-participant audio mixing with mix-minus support.
 //! Each participant hears everyone except themselves.
 
-use continuum_base::audio_constants::AUDIO_FRAME_SIZE;
 use crate::live::audio::vad::{ProductionVAD, VADError};
 use crate::runtime::handle::Handle;
 use crate::{clog_debug, clog_info, clog_warn};
+use continuum_base::audio_constants::AUDIO_FRAME_SIZE;
 use std::collections::HashMap;
 
 /// Audio test utilities for generating synthetic audio
@@ -38,7 +38,6 @@ pub mod test_utils {
             .map(|_| rng.gen_range(-16384i16..16384i16))
             .collect()
     }
-
 
     /// Detect dominant frequency using zero-crossing rate (simple method)
     pub fn detect_frequency_approx(samples: &[i16], sample_rate: u32) -> f32 {
@@ -368,7 +367,6 @@ impl ParticipantStream {
             &self.audio_frame[..self.frame_len]
         }
     }
-
 }
 
 /// Result of pushing audio to mixer - includes participant info if transcription ready

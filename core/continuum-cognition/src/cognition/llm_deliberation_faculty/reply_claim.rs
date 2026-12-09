@@ -53,7 +53,9 @@ pub fn reply_claim(
     time_term: Option<u32>,
 ) -> continuum_context::flex::FlexClaim {
     let floor = match kind {
-        TurnKind::Act => super::super::working_set::ActRoom::of(need).needed().map_or(0, |room| room), // map_or: unmeasured reserves nothing in her name
+        TurnKind::Act => super::super::working_set::ActRoom::of(need)
+            .needed()
+            .map_or(0, |room| room), // map_or: unmeasured reserves nothing in her name
         // The least room a reply begins in, the engine's one free cell: her measured need is her
         // want, which the allocation grows toward by priority, so a seat smaller than her answer
         // still serves the part it holds (a floor of her whole answer refused it outright).
@@ -70,7 +72,13 @@ pub fn reply_claim(
         TurnKind::Act => at_least.saturating_mul(2),
         TurnKind::Pass => at_least,
     };
-    let tested = match (need.and_then(|n| n.reasoning_at_least.map(|at_least| upward(at_least).saturating_add(n.answer_room()))), time_term) {
+    let tested = match (
+        need.and_then(|n| {
+            n.reasoning_at_least
+                .map(|at_least| upward(at_least).saturating_add(n.answer_room()))
+        }),
+        time_term,
+    ) {
         (Some(upward), Some(ceiling)) => upward.min(ceiling),
         _ => 0,
     };

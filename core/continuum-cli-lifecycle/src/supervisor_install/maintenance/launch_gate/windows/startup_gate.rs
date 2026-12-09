@@ -44,7 +44,9 @@ impl StartupPermit {
                 _evidence: None,
             }),
             Ok(_) => Err("scheduler maintenance recovery is pending; deploy launch refused".into()),
-            Err(e) => Err(format!("cannot establish maintenance state before deploy launch: {e}")),
+            Err(e) => Err(format!(
+                "cannot establish maintenance state before deploy launch: {e}"
+            )),
         }
     }
     pub async fn acquire(root: &Path) -> Result<Self, String> {
@@ -57,9 +59,7 @@ impl StartupPermit {
             Ok(_) => {
                 let (file, snapshot) = read_snapshot(root)?;
                 if snapshot.legacy.as_ref().map(|p| p.phase) != Some(LegacyPhase::Restoring) {
-                    return Err(
-                        "scheduler maintenance recovery is pending; startup refused".into()
-                    );
+                    return Err("scheduler maintenance recovery is pending; startup refused".into());
                 }
                 check_restoring_startup(&snapshot, &read_tasks().await?)?;
                 let purpose = snapshot

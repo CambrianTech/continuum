@@ -7,9 +7,19 @@ use crate::source::{Item, Source};
 
 /// A fixture occurrence at `key`: its id from the key, its cause unrecorded (these tests are about
 /// levels and starts, not chains).
-pub(crate) fn item(key: impl Into<String>, full: String, summary: Option<String>, pointer: Option<String>) -> Item<String> {
+pub(crate) fn item(
+    key: impl Into<String>,
+    full: String,
+    summary: Option<String>,
+    pointer: Option<String>,
+) -> Item<String> {
     let key = key.into();
-    let mut item = Item::whole(ElementId::of(&[key.as_bytes()]), Cause::Unrecorded, key, full);
+    let mut item = Item::whole(
+        ElementId::of(&[key.as_bytes()]),
+        Cause::Unrecorded,
+        key,
+        full,
+    );
     item.summary = summary;
     item.pointer = pointer;
     item
@@ -29,17 +39,30 @@ pub(crate) struct Fake {
 
 impl Fake {
     pub fn new(name: &'static str, priority: u8) -> Self {
-        Self { name, priority, items: Vec::new(), retired: Vec::new(), shaped: false, states: false }
+        Self {
+            name,
+            priority,
+            items: Vec::new(),
+            retired: Vec::new(),
+            shaped: false,
+            states: false,
+        }
     }
 
     /// The same source whose items carry their summary level.
     pub fn shaped(name: &'static str, priority: u8) -> Self {
-        Self { shaped: true, ..Self::new(name, priority) }
+        Self {
+            shaped: true,
+            ..Self::new(name, priority)
+        }
     }
 
     /// The same source whose items are states (`Source::states`).
     pub fn states(name: &'static str, priority: u8) -> Self {
-        Self { states: true, ..Self::new(name, priority) }
+        Self {
+            states: true,
+            ..Self::new(name, priority)
+        }
     }
 
     pub fn drop_item(&mut self, key: &str) {
@@ -65,8 +88,17 @@ impl Source<String> for Fake {
         self.items
             .iter()
             .map(|(key, text)| {
-                let summary = if self.shaped { summarize(text, Shape::Output) } else { None };
-                item(key.clone(), text.clone(), summary, Some(format!("[{key}: {} chars, reopen by key]", text.len())))
+                let summary = if self.shaped {
+                    summarize(text, Shape::Output)
+                } else {
+                    None
+                };
+                item(
+                    key.clone(),
+                    text.clone(),
+                    summary,
+                    Some(format!("[{key}: {} chars, reopen by key]", text.len())),
+                )
             })
             .collect()
     }

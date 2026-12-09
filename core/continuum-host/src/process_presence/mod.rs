@@ -32,7 +32,15 @@ mod tests {
     // as present, would release a live owner's resources or hold a dead one's forever.
     #[test]
     fn the_kernel_knows_this_process_and_not_an_unused_pid() {
-        assert_eq!(kernel_says(std::process::id()), Presence::Present, "this process runs");
-        assert_eq!(kernel_says(u32::MAX >> 2), Presence::Absent, "no process has this pid");
+        assert_eq!(
+            kernel_says(std::process::id()),
+            Presence::Present,
+            "this process runs"
+        );
+        assert_eq!(
+            kernel_says(u32::MAX >> 2),
+            Presence::Absent,
+            "no process has this pid"
+        );
     }
 }

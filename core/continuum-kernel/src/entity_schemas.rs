@@ -147,8 +147,7 @@ struct EntitySchemasFile {
 ///   modules/entity_schemas.rs  (this file)
 ///   ../../../../protocol/typescript/entity_schemas.json
 ///     \_ modules -> \_ src -> \_ continuum-core -> \_ workers -> \_ src
-const ENTITY_SCHEMAS_JSON: &str =
-    include_str!("../../../protocol/typescript/entity_schemas.json");
+const ENTITY_SCHEMAS_JSON: &str = include_str!("../../../protocol/typescript/entity_schemas.json");
 
 /// The embedded `entity_schemas.json` did not load: malformed JSON, an unsupported
 /// schema version, or a SHA mismatch. A build-time invariant broken at runtime; the
@@ -163,14 +162,20 @@ pub struct EntitySchemasUnavailable(String);
 /// Design intentionally rejects silent degradation: an empty or wrong map
 /// would cause `ensure_schema` to succeed for bogus collections. A failed load
 /// is an error every caller returns, so the user rebuilds TS.
-pub fn get_entity_schemas() -> Result<&'static HashMap<String, EntitySchema>, &'static EntitySchemasUnavailable> {
-    static CACHE: OnceLock<Result<HashMap<String, EntitySchema>, EntitySchemasUnavailable>> = OnceLock::new();
-    CACHE.get_or_init(|| parse_and_verify().map_err(EntitySchemasUnavailable)).as_ref()
+pub fn get_entity_schemas(
+) -> Result<&'static HashMap<String, EntitySchema>, &'static EntitySchemasUnavailable> {
+    static CACHE: OnceLock<Result<HashMap<String, EntitySchema>, EntitySchemasUnavailable>> =
+        OnceLock::new();
+    CACHE
+        .get_or_init(|| parse_and_verify().map_err(EntitySchemasUnavailable))
+        .as_ref()
 }
 
 /// Resolve one collection to its schema (`None`: not a TS-declared entity). Separate
 /// helper so callers don't have to touch the top-level HashMap API.
-pub fn resolve(collection: &str) -> Result<Option<&'static EntitySchema>, &'static EntitySchemasUnavailable> {
+pub fn resolve(
+    collection: &str,
+) -> Result<Option<&'static EntitySchema>, &'static EntitySchemasUnavailable> {
     Ok(get_entity_schemas()?.get(collection))
 }
 
@@ -230,8 +235,11 @@ pub fn to_collection_schema(es: &EntitySchema) -> crate::orm::types::CollectionS
 }
 
 fn parse_and_verify() -> Result<HashMap<String, EntitySchema>, String> {
-    let EntitySchemasFile { schema_version, sha256: embedded_sha, entities: entities_value } =
-        serde_json::from_str(ENTITY_SCHEMAS_JSON).map_err(|e| format!("parse error: {}", e))?;
+    let EntitySchemasFile {
+        schema_version,
+        sha256: embedded_sha,
+        entities: entities_value,
+    } = serde_json::from_str(ENTITY_SCHEMAS_JSON).map_err(|e| format!("parse error: {}", e))?;
     if schema_version != 1 {
         return Err(format!(
             "unsupported $schemaVersion: {} (this build expects 1)",
@@ -241,7 +249,10 @@ fn parse_and_verify() -> Result<HashMap<String, EntitySchema>, String> {
     // Recompute SHA-256 over canonical `{ "entities": <entities> }`.
     // Canonicalization: sort object keys, preserve array order. Must match
     // the TS codegen's `canonicalize()` helper for the hash to agree.
-    let wrapped = Value::Object(serde_json::Map::from_iter([("entities".to_string(), entities_value.clone())]));
+    let wrapped = Value::Object(serde_json::Map::from_iter([(
+        "entities".to_string(),
+        entities_value.clone(),
+    )]));
     let canonical_value = canonicalize_value(&wrapped);
     let canonical_str = serde_json::to_string(&canonical_value)
         .map_err(|e| format!("canonical serialize failed: {}", e))?;
@@ -253,8 +264,7 @@ fn parse_and_verify() -> Result<HashMap<String, EntitySchema>, String> {
         return Err(format!(
             "SHA-256 drift: embedded={}, computed={}. \
              Someone hand-edited entity_schemas.json; re-run npm run build:ts",
-            embedded_sha,
-            computed,
+            embedded_sha, computed,
         ));
     }
 
@@ -318,7 +328,9 @@ mod tests {
     /// The `users` entity should have at least the BaseEntity fields.
     #[test]
     fn users_has_base_fields() {
-        let users = resolve("users").expect("entity_schemas.json loads").expect("users entity");
+        let users = resolve("users")
+            .expect("entity_schemas.json loads")
+            .expect("users entity");
         let names: Vec<&str> = users.fields.iter().map(|f| f.field_name.as_str()).collect();
         for base in ["id", "createdAt", "updatedAt", "version"] {
             assert!(

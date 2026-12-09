@@ -82,7 +82,9 @@ impl Eq for Unread {}
 impl std::fmt::Display for Unread {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Unread::NoRuntime => f.write_str("she has no airc runtime on this core to read the room through"),
+            Unread::NoRuntime => {
+                f.write_str("she has no airc runtime on this core to read the room through")
+            }
             Unread::Airc(error) => write!(f, "airc refused the room's page: {error}"),
         }
     }
@@ -118,7 +120,10 @@ impl Line {
 impl RoomThread {
     /// A room's thread before anything was heard in it.
     pub fn new(room: Uuid) -> Self {
-        Self { room, ..Self::default() }
+        Self {
+            room,
+            ..Self::default()
+        }
     }
 
     /// The lines it holds, oldest first in room order.
@@ -147,7 +152,12 @@ impl RoomThread {
             if items.iter().any(|item| item.event() == line.event()) {
                 continue;
             }
-            items.push(Item { record: line.record, sender: line.sender, text: line.text, applied });
+            items.push(Item {
+                record: line.record,
+                sender: line.sender,
+                text: line.text,
+                applied,
+            });
         }
         if items.len() == before {
             return None;
@@ -157,19 +167,37 @@ impl RoomThread {
         items.sort_by_key(|item| (item.record.lamport, item.event()));
         let surplus = items.len().saturating_sub(needs);
         items.drain(..surplus);
-        Some(Self { room: self.room, revision: applied, seed: self.seed.clone(), gapped: self.gapped, items })
+        Some(Self {
+            room: self.room,
+            revision: applied,
+            seed: self.seed.clone(),
+            gapped: self.gapped,
+            items,
+        })
     }
 
     /// The next revision after a read of the room's page: a page that read closes any gap; one that
     /// did not leaves the gap as it was.
     pub fn seeded(&self, seed: Seed) -> Self {
         let gapped = self.gapped && seed != Seed::Read;
-        Self { room: self.room, revision: self.revision + 1, seed, gapped, items: self.items.clone() }
+        Self {
+            room: self.room,
+            revision: self.revision + 1,
+            seed,
+            gapped,
+            items: self.items.clone(),
+        }
     }
 
     /// The next revision after she missed room events: it may lack lines until the room is read again.
     pub fn gapped(&self) -> Self {
-        Self { room: self.room, revision: self.revision + 1, seed: self.seed.clone(), gapped: true, items: self.items.clone() }
+        Self {
+            room: self.room,
+            revision: self.revision + 1,
+            seed: self.seed.clone(),
+            gapped: true,
+            items: self.items.clone(),
+        }
     }
 }
 
@@ -177,7 +205,9 @@ impl RoomThread {
 /// that build a thread, so none hand-rolls an airc event).
 #[cfg(any(test, feature = "test-fixtures"))]
 pub fn said(room: Uuid, n: u128, lamport: u64, sender: Uuid, text: &str) -> Line {
-    use airc_core::{Body, ClientId, EventId, Headers, MentionTarget, PeerId, RoomId, TranscriptKind};
+    use airc_core::{
+        Body, ClientId, EventId, Headers, MentionTarget, PeerId, RoomId, TranscriptKind,
+    };
     let room = RoomId::from_uuid(room);
     let record = TranscriptEvent {
         event_id: EventId::from_uuid(Uuid::from_u128(n)),
@@ -194,7 +224,11 @@ pub fn said(room: Uuid, n: u128, lamport: u64, sender: Uuid, text: &str) -> Line
         receipt: None,
         metadata: serde_json::Value::Null,
     };
-    Line { record: Arc::new(record), sender, text: text.to_string() }
+    Line {
+        record: Arc::new(record),
+        sender,
+        text: text.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -202,7 +236,13 @@ mod tests {
     use super::*;
 
     fn line(n: u128, lamport: u64, sender: u128) -> Line {
-        said(Uuid::from_u128(9), n, lamport, Uuid::from_u128(sender), &format!("line {n}"))
+        said(
+            Uuid::from_u128(9),
+            n,
+            lamport,
+            Uuid::from_u128(sender),
+            &format!("line {n}"),
+        )
     }
 
     // what this catches: a line taken twice when the seed page and the live feed both carry it, a
@@ -215,8 +255,15 @@ mod tests {
         let seeded = live.with([line(1, 10, 2), line(2, 20, 1)], 32).unwrap();
         let events: Vec<Uuid> = seeded.items().iter().map(Item::event).collect();
         assert_eq!(events, [Uuid::from_u128(1), Uuid::from_u128(2)]);
-        assert_eq!((seeded.items()[0].applied, seeded.items()[1].applied), (2, 1), "each line keeps the revision that applied it");
-        assert!(seeded.with([line(1, 10, 2)], 32).is_none(), "nothing new is no revision");
+        assert_eq!(
+            (seeded.items()[0].applied, seeded.items()[1].applied),
+            (2, 1),
+            "each line keeps the revision that applied it"
+        );
+        assert!(
+            seeded.with([line(1, 10, 2)], 32).is_none(),
+            "nothing new is no revision"
+        );
     }
 
     // what this catches: Codex on the thread design: a backlog of newer arrivals before her turn is
@@ -224,12 +271,17 @@ mod tests {
     // ask whether its trigger is still held rather than assume it.
     #[test]
     fn thirty_three_newer_lines_push_the_trigger_out_of_a_thread_of_thirty_two() {
-        let mut thread = RoomThread::new(Uuid::from_u128(9)).with([line(100, 1, 1)], 32).unwrap();
+        let mut thread = RoomThread::new(Uuid::from_u128(9))
+            .with([line(100, 1, 1)], 32)
+            .unwrap();
         assert!(thread.holds(Uuid::from_u128(100)));
         for n in 0..33 {
             thread = thread.with([line(n, 2 + n as u64, 2)], 32).unwrap();
         }
-        assert!(!thread.holds(Uuid::from_u128(100)), "the trigger is outside the window");
+        assert!(
+            !thread.holds(Uuid::from_u128(100)),
+            "the trigger is outside the window"
+        );
         assert_eq!(thread.items().len(), 32);
         assert_eq!(thread.revision, 34);
     }

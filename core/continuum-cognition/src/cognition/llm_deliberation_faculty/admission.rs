@@ -11,7 +11,11 @@ pub(super) enum GenerationAdmission {
 
 impl GenerationAdmission {
     /// Run the admitted call carrying her need into the engine for the call's lifetime.
-    pub(super) async fn run<F: std::future::Future>(self, urgency: continuum_sage::component::Urgency, call: F) -> F::Output {
+    pub(super) async fn run<F: std::future::Future>(
+        self,
+        urgency: continuum_sage::component::Urgency,
+        call: F,
+    ) -> F::Output {
         let call = crate::inference::need::with_urgency(urgency, call);
         match self {
             Self::AdapterOwned => call.await,
@@ -58,7 +62,11 @@ impl LlmDeliberationFaculty {
             let class = deliberation_slot_class(request.purpose.as_deref(), ws.attention);
             crate::cognition::admission_clock::stage(
                 "deliberation.measured_hold",
-                crate::inference::measured_hold::defer_while_held(class, Some(self.persona_id), request.purpose.as_deref()),
+                crate::inference::measured_hold::defer_while_held(
+                    class,
+                    Some(self.persona_id),
+                    request.purpose.as_deref(),
+                ),
             )
             .await;
         }
@@ -116,9 +124,15 @@ impl LlmDeliberationFaculty {
         let lane_wait_started = std::time::Instant::now();
         // Her need (object model 5.7) decides her lane class until lanes go (book 11.4 row 4).
         let priority = match self.urgency_of(ws) {
-            continuum_sage::component::Urgency::Urgent => crate::inference::resource_admission::LanePriority::Directed,
-            continuum_sage::component::Urgency::Want => crate::inference::resource_admission::LanePriority::Work,
-            continuum_sage::component::Urgency::Content => crate::inference::resource_admission::LanePriority::Ambient,
+            continuum_sage::component::Urgency::Urgent => {
+                crate::inference::resource_admission::LanePriority::Directed
+            }
+            continuum_sage::component::Urgency::Want => {
+                crate::inference::resource_admission::LanePriority::Work
+            }
+            continuum_sage::component::Urgency::Content => {
+                crate::inference::resource_admission::LanePriority::Ambient
+            }
         };
         let expected = match priority {
             crate::inference::resource_admission::LanePriority::Work => expected_turn,
@@ -131,20 +145,23 @@ impl LlmDeliberationFaculty {
             priority,
             expected,
         );
-        let admission = crate::cognition::admission_clock::stage("deliberation.lane", crate::cognition::admission_clock::waiting(
-            wait,
-            observe_wait(acquire, tokio::time::sleep(lane_bound), || {
-                continuum_base::probe!(
-                    class = "delib.gate.wait_estimate_exceeded",
-                    persona = %self.persona_name,
-                    waited_secs = lane_wait_started.elapsed().as_secs(),
-                    bound_secs = lane_bound.as_secs(),
-                    bound_source = lane_bound_source.as_str(),
-                    lanes_available = crate::inference::resource_admission::serving_lane_permits_available() as u64,
-                    "lane wait exceeded its estimate; retaining the same admission request and queue position"
-                );
-            }),
-        ));
+        let admission = crate::cognition::admission_clock::stage(
+            "deliberation.lane",
+            crate::cognition::admission_clock::waiting(
+                wait,
+                observe_wait(acquire, tokio::time::sleep(lane_bound), || {
+                    continuum_base::probe!(
+                        class = "delib.gate.wait_estimate_exceeded",
+                        persona = %self.persona_name,
+                        waited_secs = lane_wait_started.elapsed().as_secs(),
+                        bound_secs = lane_bound.as_secs(),
+                        bound_source = lane_bound_source.as_str(),
+                        lanes_available = crate::inference::resource_admission::serving_lane_permits_available() as u64,
+                        "lane wait exceeded its estimate; retaining the same admission request and queue position"
+                    );
+                }),
+            ),
+        );
         let _lane = if ws.attention.requires_priority() {
             admission.await
         } else {

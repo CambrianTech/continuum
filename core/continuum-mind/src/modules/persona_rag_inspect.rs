@@ -377,11 +377,20 @@ pub(crate) async fn inspect_persona(
     let window = match params.context_window {
         Some(window) => window,
         None => match crate::inference::llama_server::current_serving().served_context_window {
-            0 => return Err(format!("{COMMAND_RAG_INSPECT}: no window is served yet; pass context_window")),
+            0 => {
+                return Err(format!(
+                    "{COMMAND_RAG_INSPECT}: no window is served yet; pass context_window"
+                ))
+            }
             served => served,
         },
     };
-    let mut request = RagInspectionRequest::for_window(resolution.persona_id, params.persona.clone(), now_ms, window);
+    let mut request = RagInspectionRequest::for_window(
+        resolution.persona_id,
+        params.persona.clone(),
+        now_ms,
+        window,
+    );
     if let Some(fetch) = params.airc_fetch_limit {
         request.airc_fetch_limit = fetch as usize;
     }
@@ -406,7 +415,10 @@ pub(crate) async fn inspect_persona(
 mod tests {
     /// A test names its window, as any caller with no served window must (nothing is served here).
     fn windowed() -> RagInspectParams {
-        RagInspectParams { context_window: Some(8_192), ..Default::default() }
+        RagInspectParams {
+            context_window: Some(8_192),
+            ..Default::default()
+        }
     }
 
     // what this catches: an inspection run on an assumed window when nothing is served and the
@@ -414,15 +426,21 @@ mod tests {
     #[tokio::test]
     async fn no_served_window_and_none_named_refuses() {
         let m = module_with(vec![make_event(Some("hi"), 1, 990_000)]);
-        let refusal = inspect_persona(&m.resolver, RagInspectParams { persona: "Pax".to_string(), ..Default::default() })
-            .await
-            .expect_err("no window to inspect against");
+        let refusal = inspect_persona(
+            &m.resolver,
+            RagInspectParams {
+                persona: "Pax".to_string(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("no window to inspect against");
         assert!(refusal.contains("pass context_window"), "{refusal}");
     }
 
     use super::*;
-    use crate::commands::persona::rag_inspect::PersonaRagInspect;
     use crate::cognition::conversation::transcript_reader::AircTranscriptReader;
+    use crate::commands::persona::rag_inspect::PersonaRagInspect;
     use crate::sdk_codegen::{ActionCommand, Ctx};
     use airc_core::{
         Body, ClientId, EventId, Headers, MentionTarget, PeerId, RoomId, TranscriptEvent,
@@ -535,7 +553,16 @@ mod tests {
     // and age optional (absent, never null), so an item without them must leave the keys out.
     #[test]
     fn an_item_without_peer_lamport_or_age_omits_the_keys() {
-        let item = RagInspectItem { index: 0, tokens: 1, content: "x".into(), peer_id_shown: None, lamport: None, age_s: None, has_summary: false, has_pointer: false };
+        let item = RagInspectItem {
+            index: 0,
+            tokens: 1,
+            content: "x".into(),
+            peer_id_shown: None,
+            lamport: None,
+            age_s: None,
+            has_summary: false,
+            has_pointer: false,
+        };
         let wire = serde_json::to_value(&item).unwrap();
         for key in ["peerIdShown", "lamport", "ageS"] {
             assert!(wire.get(key).is_none(), "{key} is absent, not null: {wire}");

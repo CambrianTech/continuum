@@ -14,7 +14,10 @@ pub struct Outbox<T> {
 
 impl<T> Outbox<T> {
     pub fn new(input: StageInput<T>) -> Self {
-        Self { input, backlog: VecDeque::new() }
+        Self {
+            input,
+            backlog: VecDeque::new(),
+        }
     }
 
     /// Hand `item` over without waiting; behind anything already waiting here.

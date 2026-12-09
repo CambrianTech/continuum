@@ -15,13 +15,18 @@ use continuum_grounding::room_thread::Line;
 /// handle, its text rendered by the one media-aware room renderer, so an attachment-only turn is a
 /// line and a captioned one keeps its attachment notice.
 pub fn line(event: &TranscriptEvent) -> Option<Line> {
-    let (sender, text) = crate::cognition::conversation::room_event::room_turn_from_event(event).ok()?;
+    let (sender, text) =
+        crate::cognition::conversation::room_event::room_turn_from_event(event).ok()?;
     if text.trim().is_empty() {
         return None;
     }
     // One copy at intake, out of the feed's or the page's event; shared by handle from here.
     let record = event.clone();
-    Some(Line { record: Arc::new(record), sender, text })
+    Some(Line {
+        record: Arc::new(record),
+        sender,
+        text,
+    })
 }
 
 #[cfg(test)]
@@ -56,15 +61,24 @@ mod tests {
     fn an_attachment_is_a_line_and_stays_held_on_later_turns() {
         let (room, sender) = (Uuid::from_u128(7), Uuid::from_u128(8));
         let bare = attached(&said(room, 1, 1, sender, "x").record, None);
-        let captioned = attached(&said(room, 2, 2, sender, "x").record, Some("the deploy page"));
+        let captioned = attached(
+            &said(room, 2, 2, sender, "x").record,
+            Some("the deploy page"),
+        );
         let lines: Vec<Line> = [&bare, &captioned].into_iter().filter_map(line).collect();
         assert_eq!(lines.len(), 2, "an attachment-only turn is a line");
         assert!(lines[0].text.contains("1 media attachment(s)"));
         assert!(lines[1].text.starts_with("the deploy page") && lines[1].text.contains("1 Image"));
-        let thread = RoomThread::new(room).with(lines, 8).expect("first lines apply");
-        let later = thread.with([said(room, 3, 3, sender, "next")], 8).expect("a later turn applies");
+        let thread = RoomThread::new(room)
+            .with(lines, 8)
+            .expect("first lines apply");
+        let later = thread
+            .with([said(room, 3, 3, sender, "next")], 8)
+            .expect("a later turn applies");
         for event in [&bare, &captioned] {
-            let held = later.item(event.event_id.as_uuid()).expect("held on the later turn, so its receipt resolves");
+            let held = later
+                .item(event.event_id.as_uuid())
+                .expect("held on the later turn, so its receipt resolves");
             assert!(held.text.contains("media attachment"));
         }
     }

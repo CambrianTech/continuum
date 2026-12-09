@@ -18,7 +18,9 @@ pub(super) fn resolve_core_artifact() -> Result<PathBuf, String> {
         }
         return Err(format!("CONTINUUM_CORE_BIN={explicit} is not a file"));
     }
-    let target = continuum_core::paths::cargo::target_dir(&std::env::current_dir().map_err(|error| error.to_string())?)?;
+    let target = continuum_core::paths::cargo::target_dir(
+        &std::env::current_dir().map_err(|error| error.to_string())?,
+    )?;
     let payload = continuum_core::paths::payload_root(&continuum_core::paths::continuum_home()?)?;
     let candidates = core_artifact_candidates(&target, &payload);
     candidates
@@ -70,7 +72,11 @@ pub(super) fn core_artifact_candidates(target: &Path, payload: &Path) -> Vec<Pat
 /// build inherits this PATH.
 pub(super) fn runtime_library_dirs(root: &std::path::Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
-    for relative in ["tools/cmake/bin", "tools/llvm/bin", "tools/poppler/Library/bin"] {
+    for relative in [
+        "tools/cmake/bin",
+        "tools/llvm/bin",
+        "tools/poppler/Library/bin",
+    ] {
         let bin = root.join(relative);
         if bin.is_dir() {
             dirs.push(bin);
@@ -98,9 +104,9 @@ pub(super) fn declared_cuda_runtime_dir(root: &std::path::Path) -> Option<PathBu
         if !name.starts_with("cuda-") || !tree.is_dir() {
             continue;
         }
-        let linkable = ["Library/lib/x64", "lib/x64"]
-            .iter()
-            .any(|sub| tree.join(sub).join("cuda.lib").is_file() && tree.join(sub).join("curand.lib").is_file());
+        let linkable = ["Library/lib/x64", "lib/x64"].iter().any(|sub| {
+            tree.join(sub).join("cuda.lib").is_file() && tree.join(sub).join("curand.lib").is_file()
+        });
         let runtime = ["Library/bin", "bin"].iter().find_map(|sub| {
             let dir = tree.join(sub);
             let major = std::fs::read_dir(&dir).ok()?.flatten().find_map(|f| {
@@ -117,7 +123,11 @@ pub(super) fn declared_cuda_runtime_dir(root: &std::path::Path) -> Option<PathBu
             continue; // no runtime: nothing here a process can load
         };
         let dlls = std::fs::read_dir(&dir)
-            .map(|d| d.flatten().filter(|f| f.path().extension().is_some_and(|x| x == "dll")).count())
+            .map(|d| {
+                d.flatten()
+                    .filter(|f| f.path().extension().is_some_and(|x| x == "dll"))
+                    .count()
+            })
             .unwrap_or(0); // unwrap_or: just listed; an unreadable dir ranks as having none
         let rank = (linkable, major, dlls, name);
         if best.as_ref().is_none_or(|(b, _)| rank > *b) {
@@ -171,11 +181,30 @@ pub(super) fn installed_runtime_command(
     socket: &str,
 ) -> std::process::Command {
     let mut command = std::process::Command::new(shell);
-    command.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "RemoteSigned", "-File", &release.launcher,
-        "-ExecutablePath", &release.cli, "-CorePath"]);
-    command.arg(artifact).args(["-SocketPath", socket, "-EnginePath", &release.engine,
-        "-LogDirectory", &release.log_directory]);
-    if let Some(root) = &release.eye_root { command.args(["-EyeRoot", root]); }
+    command.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-ExecutionPolicy",
+        "RemoteSigned",
+        "-File",
+        &release.launcher,
+        "-ExecutablePath",
+        &release.cli,
+        "-CorePath",
+    ]);
+    command.arg(artifact).args([
+        "-SocketPath",
+        socket,
+        "-EnginePath",
+        &release.engine,
+        "-LogDirectory",
+        &release.log_directory,
+    ]);
+    if let Some(root) = &release.eye_root {
+        command.args(["-EyeRoot", root]);
+    }
     command
 }
 

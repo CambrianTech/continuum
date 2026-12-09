@@ -31,4 +31,3 @@ pub(crate) fn default_lora() -> LoRAHyperparams {
         top_layers: None,
     }
 }
-

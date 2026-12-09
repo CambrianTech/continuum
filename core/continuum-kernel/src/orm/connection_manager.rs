@@ -93,7 +93,10 @@ impl ManagedPool {
     fn now_nanos() -> u64 {
         static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
         // u64 nanoseconds cover 584 years of process uptime.
-        ORIGIN.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+        ORIGIN
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_nanos() as u64
     }
 }
 

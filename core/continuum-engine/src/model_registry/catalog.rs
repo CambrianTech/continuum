@@ -6,8 +6,8 @@
 
 use super::registry::{Registry, RegistryError};
 use super::types::{
-    Arch, AuthKind, Capability, Model, ModelSampling, ModelServingPrefs, MultiPartyChatStrategy, Provider,
-    ProviderCapabilities, ProviderKind, ToolProtocol,
+    Arch, AuthKind, Capability, Model, ModelSampling, ModelServingPrefs, MultiPartyChatStrategy,
+    Provider, ProviderCapabilities, ProviderKind, ToolProtocol,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;

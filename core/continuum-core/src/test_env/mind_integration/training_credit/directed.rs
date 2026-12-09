@@ -2,13 +2,13 @@
 //! From `cognition::act_observe` (its credit scenarios): a directed drive's credit, staged
 //! through the real data runtime, survives a partial cancellation and an atomic retry.
 use super::*;
-use std::sync::Mutex;
 use crate::ai::types::ToolCall;
 use crate::cognition::act_observe::test_support::{admission, body_with_wm, ScriptedExecutor};
 use crate::cognition::act_observe::*;
 use crate::cognition::working_memory::WorkingMemory;
 use crate::cognition::workspace::{SalienceArbiter, TurnFraming};
 use crate::cognition::workspace_cycle::WorkspaceCycle;
+use std::sync::Mutex;
 
 // what this catches:41f4e3ef — a directed drive must persist real receipt-linked
 // progress before settlement; cancellation/rollback cannot lose the last whole
@@ -19,12 +19,10 @@ async fn directed_credit_survives_partial_cancellation_and_atomic_retry() {
     use crate::ai::types::{
         FinishReason, TextGenerationRequest, TextGenerationResponse, UsageMetrics,
     };
-    use crate::cognition::llm_deliberation_faculty::LlmDeliberationFaculty;
     use crate::cognition::conversation::scripted_conversation::ScriptedConversation;
     use crate::cognition::conversation::PersonaConversation;
-    use crate::persona::training_producer::{
-        CapturedCredit, StagedCredit, StagedCreditGeneration,
-    };
+    use crate::cognition::llm_deliberation_faculty::LlmDeliberationFaculty;
+    use crate::persona::training_producer::{CapturedCredit, StagedCredit, StagedCreditGeneration};
 
     let home = tempfile::tempdir().unwrap();
     let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
@@ -83,13 +81,8 @@ async fn directed_credit_survives_partial_cancellation_and_atomic_retry() {
                 definitions: None,
             },
         }]);
-    let cycle = WorkspaceCycle::new(
-        vec![
-            Arc::new(faculty),
-        ],
-        Arc::new(SalienceArbiter),
-    )
-    .with_acting(body);
+    let cycle =
+        WorkspaceCycle::new(vec![Arc::new(faculty)], Arc::new(SalienceArbiter)).with_acting(body);
     let card = Uuid::new_v4();
     let mut capture = turn_capture(
         persona,
@@ -117,10 +110,23 @@ async fn directed_credit_survives_partial_cancellation_and_atomic_retry() {
         _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => panic!("fifth act never reached its pause"),
     }
     // Her staged credit, read back through the ORM like every other reader.
-    let longterm: Arc<dyn crate::orm::StorageAdapter> = Arc::new(crate::orm::SqliteAdapter::open(&home.path().join(".continuum/personas/capture-owner/data/longterm.db")).await.expect("open her longterm store"));
-    let staged = crate::orm::OrmStore::<StagedCredit>::new(Arc::clone(&longterm)).await.expect("staged credit store");
+    let longterm: Arc<dyn crate::orm::StorageAdapter> = Arc::new(
+        crate::orm::SqliteAdapter::open(
+            &home
+                .path()
+                .join(".continuum/personas/capture-owner/data/longterm.db"),
+        )
+        .await
+        .expect("open her longterm store"),
+    );
+    let staged = crate::orm::OrmStore::<StagedCredit>::new(Arc::clone(&longterm))
+        .await
+        .expect("staged credit store");
     let read = || async {
-        let mut rows = staged.find_eq("cardId", card.to_string()).await.expect("read staged credit");
+        let mut rows = staged
+            .find_eq("cardId", card.to_string())
+            .await
+            .expect("read staged credit");
         assert_eq!(rows.len(), 1, "one staged credit row per card");
         rows.remove(0).1
     };
@@ -211,8 +217,17 @@ async fn directed_credit_survives_partial_cancellation_and_atomic_retry() {
         finished.id,
         "identical retry reuses its revision identity"
     );
-    let generations = crate::orm::OrmStore::<StagedCreditGeneration>::new(Arc::clone(&longterm)).await.expect("generation store");
-    assert_eq!(generations.find_all().await.expect("read generations").len(), 5);
+    let generations = crate::orm::OrmStore::<StagedCreditGeneration>::new(Arc::clone(&longterm))
+        .await
+        .expect("generation store");
+    assert_eq!(
+        generations
+            .find_all()
+            .await
+            .expect("read generations")
+            .len(),
+        5
+    );
     drop(capture);
     let other_card = Uuid::new_v4();
     let mut other = turn_capture(
@@ -231,5 +246,8 @@ async fn directed_credit_survives_partial_cancellation_and_atomic_retry() {
         finished.id,
         "same Persona's next turn cannot replace this card"
     );
-    assert_eq!(staged.find_all().await.expect("read staged credits").len(), 2);
+    assert_eq!(
+        staged.find_all().await.expect("read staged credits").len(),
+        2
+    );
 }

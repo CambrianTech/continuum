@@ -41,7 +41,10 @@ impl FramingOffer {
             .iter()
             .zip(rungs.iter().skip(1))
             .zip(self.leveled.items().iter().skip(1))
-            .filter(|((&i, &rung), item)| rung == 0 && (item.costs().len() > 1 || self.holds_expanded(&self.lines[i].category)))
+            .filter(|((&i, &rung), item)| {
+                rung == 0
+                    && (item.costs().len() > 1 || self.holds_expanded(&self.lines[i].category))
+            })
             .map(|((&i, _), _)| self.lines[i].category.clone())
             .collect()
     }
@@ -49,7 +52,9 @@ impl FramingOffer {
     /// Whether her head holds `category` expanded; with no held menu (an epoch's start) every
     /// category is.
     fn holds_expanded(&self, category: &str) -> bool {
-        self.held_menu.as_ref().is_none_or(|held| held.contains(category))
+        self.held_menu
+            .as_ref()
+            .is_none_or(|held| held.contains(category))
     }
 
     /// The rungs `expanded` is, one per item: what her head holds.
@@ -57,9 +62,16 @@ impl FramingOffer {
         // The category items follow the whole item, in importance order; a category whose collapse
         // is no smaller than its expansion has one rung, its expansion.
         std::iter::once(0)
-            .chain(self.importance.iter().zip(self.leveled.items().iter().skip(1)).map(|(&i, rungs)| {
-                usize::from(!expanded.contains(&self.lines[i].category) && rungs.costs().len() > 1)
-            }))
+            .chain(
+                self.importance
+                    .iter()
+                    .zip(self.leveled.items().iter().skip(1))
+                    .map(|(&i, rungs)| {
+                        usize::from(
+                            !expanded.contains(&self.lines[i].category) && rungs.costs().len() > 1,
+                        )
+                    }),
+            )
             .collect()
     }
 }
@@ -76,15 +88,28 @@ impl LlmDeliberationFaculty {
         held: Option<&BTreeSet<String>>,
         charge: &dyn Fn(usize) -> u32,
     ) -> FramingOffer {
-        let lines = if self.tools.is_empty() { Vec::new() } else { menu_lines(&self.tools) };
+        let lines = if self.tools.is_empty() {
+            Vec::new()
+        } else {
+            menu_lines(&self.tools)
+        };
         let whole = self.expanded_categories(ws);
-        let system = self.compose_system_split(&whole, ws.directed_at_self(), ws.self_initiated, ws.now_ms, holds_live_work).stable;
+        let system = self
+            .compose_system_split(
+                &whole,
+                ws.directed_at_self(),
+                ws.self_initiated,
+                ws.now_ms,
+                holds_live_work,
+            )
+            .stable;
         // The whole is exact: what the menu's expanded lines cost apart is taken from the whole's
         // own measured cost, so every category expanded prices the system message exactly. A
         // collapsed line is priced one token above its own rounding, so a reduction never
         // under-counts what renders (the whole's cost rounds down, each line's up).
         let line_cost = |text: &str| text.len().div_ceil(GUARD_CHARS_PER_TOKEN);
-        let rest = Self::framing_cost(&system).saturating_sub(lines.iter().map(|line| line_cost(&line.expanded)).sum());
+        let rest = Self::framing_cost(&system)
+            .saturating_sub(lines.iter().map(|line| line_cost(&line.expanded)).sum());
         let mut importance: Vec<usize> = (0..lines.len()).collect();
         let covered = |line: &MenuLine| line.verbs.iter().all(|verb| sent.contains(verb));
         importance.sort_by_key(|&i| (u8::from(!covered(&lines[i])), i));
@@ -92,7 +117,13 @@ impl LlmDeliberationFaculty {
         for &i in &importance {
             items.push(lines[i].levels(charge));
         }
-        let mut offer = FramingOffer { lines, importance, leveled: Leveled::new(items), held: None, held_menu: held.cloned() };
+        let mut offer = FramingOffer {
+            lines,
+            importance,
+            leveled: Leveled::new(items),
+            held: None,
+            held_menu: held.cloned(),
+        };
         offer.held = held.map(|expanded| offer.rungs_of(expanded));
         offer
     }
@@ -104,17 +135,33 @@ mod tests {
 
     /// A faculty whose menu has three categories of eight verbs each.
     fn faculty() -> LlmDeliberationFaculty {
-        let names: Vec<String> = ["code", "work", "chat"].iter().flat_map(|cat| ["read", "edit", "write", "search", "status", "list", "send", "submit"].iter().map(move |verb| format!("{cat}/{verb}"))).collect();
+        let names: Vec<String> = ["code", "work", "chat"]
+            .iter()
+            .flat_map(|cat| {
+                [
+                    "read", "edit", "write", "search", "status", "list", "send", "submit",
+                ]
+                .iter()
+                .map(move |verb| format!("{cat}/{verb}"))
+            })
+            .collect();
         let tools: Vec<crate::ai::types::NativeToolSpec> = names
             .iter()
             .map(|name| crate::ai::types::NativeToolSpec {
                 name: name.clone(),
                 description: format!("{name}: does what its name says"),
-                input_schema: crate::ai::types::ToolInputSchema { schema_type: "object".into(), properties: serde_json::json!({}), required: None, definitions: None },
+                input_schema: crate::ai::types::ToolInputSchema {
+                    schema_type: "object".into(),
+                    properties: serde_json::json!({}),
+                    required: None,
+                    definitions: None,
+                },
             })
             .collect();
-        let adapter: std::sync::Arc<dyn crate::ai::adapter::AIProviderAdapter> = std::sync::Arc::new(crate::ai::heuristic_adapter::HeuristicInferenceAdapter::new());
-        LlmDeliberationFaculty::new(uuid::Uuid::new_v4(), "Asha", "You are Asha.", adapter).with_tools(tools)
+        let adapter: std::sync::Arc<dyn crate::ai::adapter::AIProviderAdapter> =
+            std::sync::Arc::new(crate::ai::heuristic_adapter::HeuristicInferenceAdapter::new());
+        LlmDeliberationFaculty::new(uuid::Uuid::new_v4(), "Asha", "You are Asha.", adapter)
+            .with_tools(tools)
     }
 
     // what this catches: framing treated as one irreducible block (Aiko on the M5, 2026-11-07:
@@ -129,16 +176,30 @@ mod tests {
         let charge = |tokens: usize| tokens as u32;
         let offer = faculty.framing_offer(&ws, false, &[], None, &charge);
         assert!(offer.leveled.items().len() > 1, "a menu with categories");
-        assert!(offer.leveled.hard_limit() < offer.leveled.want(), "categories collapse below the whole");
+        assert!(
+            offer.leveled.hard_limit() < offer.leveled.want(),
+            "categories collapse below the whole"
+        );
         let all = offer.leveled.reduce(offer.leveled.want());
         let expanded = offer.expanded(&all.rungs);
-        assert_eq!(expanded, faculty.expanded_categories(&ws), "the whole is every category expanded");
+        assert_eq!(
+            expanded,
+            faculty.expanded_categories(&ws),
+            "the whole is every category expanded"
+        );
         assert_eq!(offer.rungs_of(&expanded), all.rungs);
         let floor = offer.leveled.at_limit();
         let collapsed = offer.expanded(&floor.rungs);
-        let system = faculty.compose_system_split(&collapsed, false, false, None, false).stable;
-        assert!(LlmDeliberationFaculty::framing_cost(&system) as u32 <= floor.cost, "the parts never under-count what renders");
-        let whole_system = faculty.compose_system_split(&expanded, false, false, None, false).stable;
+        let system = faculty
+            .compose_system_split(&collapsed, false, false, None, false)
+            .stable;
+        assert!(
+            LlmDeliberationFaculty::framing_cost(&system) as u32 <= floor.cost,
+            "the parts never under-count what renders"
+        );
+        let whole_system = faculty
+            .compose_system_split(&expanded, false, false, None, false)
+            .stable;
         assert!(LlmDeliberationFaculty::framing_cost(&whole_system) as u32 <= all.cost);
     }
 
@@ -154,7 +215,11 @@ mod tests {
             let charge = move |tokens: usize| (tokens as u64 * measured).div_ceil(estimated) as u32;
             let offer = faculty.framing_offer(&ws, false, &[], Some(&held), &charge);
             let rungs = offer.held.clone().expect("test: her head holds a menu");
-            assert_eq!(offer.expanded(&rungs), held, "density {measured}/{estimated}: the held menu renders as held");
+            assert_eq!(
+                offer.expanded(&rungs),
+                held,
+                "density {measured}/{estimated}: the held menu renders as held"
+            );
         }
     }
 
@@ -164,24 +229,43 @@ mod tests {
     // coalesce it; a_held_menu_survives_levels_that_charge_the_same covers that case).
     #[test]
     fn a_held_menu_renders_the_same_whatever_the_calibration() {
-        let line = crate::cognition::persona_tools::menu_lines(&[crate::ai::types::NativeToolSpec {
-            name: "plasticity/analyze".into(),
-            description: String::new(),
-            input_schema: crate::ai::types::ToolInputSchema { schema_type: "object".into(), properties: serde_json::json!({}), required: None, definitions: None },
-        }])
-        .remove(0);
+        let line =
+            crate::cognition::persona_tools::menu_lines(&[crate::ai::types::NativeToolSpec {
+                name: "plasticity/analyze".into(),
+                description: String::new(),
+                input_schema: crate::ai::types::ToolInputSchema {
+                    schema_type: "object".into(),
+                    properties: serde_json::json!({}),
+                    required: None,
+                    definitions: None,
+                },
+            }])
+            .remove(0);
         let line = MenuLine {
             expanded: "plasticity: analyze, compact, compress, pipeline, topology\n".into(),
             collapsed: "plasticity (5 \u{2014} commands/list --filter plasticity)\n".into(),
             ..line
         };
-        let at = |measured: u64, estimated: u64| move |tokens: usize| (tokens as u64 * measured).div_ceil(estimated) as u32;
+        let at = |measured: u64, estimated: u64| {
+            move |tokens: usize| (tokens as u64 * measured).div_ceil(estimated) as u32
+        };
         let (raw, measured) = (at(1, 1), at(14_659, 16_305));
         let before = line.levels(&raw);
         let after = line.levels(&measured);
-        assert_eq!(before.costs().len(), 2, "its collapse is smaller text: a level");
-        assert_eq!(after.costs().len(), before.costs().len(), "at the measured 0.899 its collapse is still a level");
+        assert_eq!(
+            before.costs().len(),
+            2,
+            "its collapse is smaller text: a level"
+        );
+        assert_eq!(
+            after.costs().len(),
+            before.costs().len(),
+            "at the measured 0.899 its collapse is still a level"
+        );
         let collapsed_text = line.collapsed.len().div_ceil(GUARD_CHARS_PER_TOKEN);
-        assert!(after.costs()[1] >= measured(collapsed_text), "a collapse never prices below its own text");
+        assert!(
+            after.costs()[1] >= measured(collapsed_text),
+            "a collapse never prices below its own text"
+        );
     }
 }

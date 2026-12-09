@@ -16,8 +16,8 @@
 //! So a non-additive store gains no column here, but an index over columns it holds can still be built
 //! (Fable on #6301).
 
-use rusqlite::Connection;
 use continuum_base::time::EpochMs;
+use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
 use super::naming;
@@ -40,25 +40,52 @@ impl Generation {
             // foreign key (Fable on #6301: a unique or foreign-key change is a new declaration)
             .map(|(column, field)| {
                 let foreign = match &field.foreign_key {
-                    Some(fk) => format!("{}.{}/{:?}/{:?}", fk.collection, fk.field, fk.on_delete, fk.on_update),
+                    Some(fk) => format!(
+                        "{}.{}/{:?}/{:?}",
+                        fk.collection, fk.field, fk.on_delete, fk.on_update
+                    ),
                     None => "-".to_owned(),
                 };
-                format!("{column}:{}:{}:{}:{foreign}", super::sql_column_type(&field.field_type), !field.nullable, field.unique)
+                format!(
+                    "{column}:{}:{}:{}:{foreign}",
+                    super::sql_column_type(&field.field_type),
+                    !field.nullable,
+                    field.unique
+                )
             })
             .collect();
         columns.sort();
         let mut indexes: Vec<String> = schema
             .indexes
             .iter()
-            .map(|index| format!("{}:{}:{}", naming::to_snake_case(&index.name), index.fields.join(","), index.unique))
-            .chain(schema.fields.iter().filter(|field| field.indexed).map(|field| format!("indexed:{}", naming::to_snake_case(&field.name))))
+            .map(|index| {
+                format!(
+                    "{}:{}:{}",
+                    naming::to_snake_case(&index.name),
+                    index.fields.join(","),
+                    index.unique
+                )
+            })
+            .chain(
+                schema
+                    .fields
+                    .iter()
+                    .filter(|field| field.indexed)
+                    .map(|field| format!("indexed:{}", naming::to_snake_case(&field.name))),
+            )
             .collect();
         indexes.sort();
         let mut hasher = Sha256::new();
         hasher.update(columns.join("\n").as_bytes());
         hasher.update(b"\n--\n");
         hasher.update(indexes.join("\n").as_bytes());
-        Self(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+        Self(
+            hasher
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        )
     }
 }
 
@@ -78,19 +105,35 @@ pub enum Opened {
 #[derive(Debug, thiserror::Error)]
 pub enum Migrate {
     #[error("migrating {collection}: {source}")]
-    Sql { collection: String, #[source] source: rusqlite::Error },
+    Sql {
+        collection: String,
+        #[source]
+        source: rusqlite::Error,
+    },
     #[error("creating {collection}: {error}")]
     Create { collection: String, error: String },
     #[error("index {index} on {collection}: {error}")]
-    Index { collection: String, index: String, error: String },
+    Index {
+        collection: String,
+        index: String,
+        error: String,
+    },
     #[error("{collection} after its migration still stands {standing:?}: {items:?}")]
-    NotApplied { collection: String, standing: Standing, items: Vec<PlanItem> },
+    NotApplied {
+        collection: String,
+        standing: Standing,
+        items: Vec<PlanItem>,
+    },
 }
 
 /// The generation the store records for `collection`, if any.
-pub fn recorded(conn: &Connection, collection: &str) -> Result<Option<Generation>, rusqlite::Error> {
+pub fn recorded(
+    conn: &Connection,
+    collection: &str,
+) -> Result<Option<Generation>, rusqlite::Error> {
     ensure_record_table(conn)?;
-    let mut stmt = conn.prepare("SELECT generation FROM orm_schema_generations WHERE collection = ?1")?;
+    let mut stmt =
+        conn.prepare("SELECT generation FROM orm_schema_generations WHERE collection = ?1")?;
     let mut rows = stmt.query([collection])?;
     match rows.next()? {
         Some(row) => Ok(Some(Generation(row.get(0)?))),
@@ -104,8 +147,13 @@ fn ensure_record_table(conn: &Connection) -> Result<(), rusqlite::Error> {
     )
 }
 
-fn write_record(conn: &Connection, schema: &CollectionSchema, now: EpochMs) -> Result<(), rusqlite::Error> {
-    let now_ms = i64::try_from(now.millis()).map_err(|overflow| rusqlite::Error::ToSqlConversionFailure(Box::new(overflow)))?;
+fn write_record(
+    conn: &Connection,
+    schema: &CollectionSchema,
+    now: EpochMs,
+) -> Result<(), rusqlite::Error> {
+    let now_ms = i64::try_from(now.millis())
+        .map_err(|overflow| rusqlite::Error::ToSqlConversionFailure(Box::new(overflow)))?;
     conn.execute(
         "INSERT INTO orm_schema_generations (collection, generation, migrated_at_ms) VALUES (?1, ?2, ?3) \
          ON CONFLICT(collection) DO UPDATE SET generation = excluded.generation, migrated_at_ms = excluded.migrated_at_ms",
@@ -115,8 +163,16 @@ fn write_record(conn: &Connection, schema: &CollectionSchema, now: EpochMs) -> R
 }
 
 /// Open `schema`'s collection on `conn` by its `plan` (the store as it stood: `schema_plan::record`).
-pub(super) fn open(conn: &Connection, schema: &CollectionSchema, plan: &CollectionPlan, now: EpochMs) -> Result<Opened, Migrate> {
-    let sql = |source| Migrate::Sql { collection: schema.collection.clone(), source };
+pub(super) fn open(
+    conn: &Connection,
+    schema: &CollectionSchema,
+    plan: &CollectionPlan,
+    now: EpochMs,
+) -> Result<Opened, Migrate> {
+    let sql = |source| Migrate::Sql {
+        collection: schema.collection.clone(),
+        source,
+    };
     match plan.standing() {
         Standing::Current => {
             if recorded(conn, &schema.collection).map_err(sql)?.is_none() {
@@ -134,26 +190,51 @@ pub(super) fn open(conn: &Connection, schema: &CollectionSchema, plan: &Collecti
             tx.commit().map_err(sql)?;
             let after = plan_now(conn, schema);
             match after.standing() {
-                Standing::Current | Standing::Newer => Ok(Opened::Migrated { items: plan.items.len() }),
-                standing => Err(Migrate::NotApplied { collection: schema.collection.clone(), standing, items: after.items }),
+                Standing::Current | Standing::Newer => Ok(Opened::Migrated {
+                    items: plan.items.len(),
+                }),
+                standing => Err(Migrate::NotApplied {
+                    collection: schema.collection.clone(),
+                    standing,
+                    items: after.items,
+                }),
             }
         }
     }
 }
 
 /// The plan's additions, in its order: the table (with its indexes) or each nullable column, then each index.
-fn apply(conn: &Connection, schema: &CollectionSchema, plan: &CollectionPlan) -> Result<(), Migrate> {
-    let sql = |source| Migrate::Sql { collection: schema.collection.clone(), source };
+fn apply(
+    conn: &Connection,
+    schema: &CollectionSchema,
+    plan: &CollectionPlan,
+) -> Result<(), Migrate> {
+    let sql = |source| Migrate::Sql {
+        collection: schema.collection.clone(),
+        source,
+    };
     for item in &plan.items {
         match item {
             PlanItem::CreateTable => {
                 let created = super::do_ensure_schema(conn, schema);
                 if let Some(error) = created.error {
-                    return Err(Migrate::Create { collection: schema.collection.clone(), error });
+                    return Err(Migrate::Create {
+                        collection: schema.collection.clone(),
+                        error,
+                    });
                 }
             }
-            PlanItem::AddColumn { column, field_type, required: false } => {
-                conn.execute_batch(&format!("ALTER TABLE \"{}\" ADD COLUMN \"{column}\" {}", plan.table, super::sql_column_type(field_type))).map_err(sql)?;
+            PlanItem::AddColumn {
+                column,
+                field_type,
+                required: false,
+            } => {
+                conn.execute_batch(&format!(
+                    "ALTER TABLE \"{}\" ADD COLUMN \"{column}\" {}",
+                    plan.table,
+                    super::sql_column_type(field_type)
+                ))
+                .map_err(sql)?;
             }
             // a required column is Breaking and never reaches here; drift and undeclared columns are reported only
             PlanItem::AddColumn { required: true, .. }
@@ -165,10 +246,18 @@ fn apply(conn: &Connection, schema: &CollectionSchema, plan: &CollectionPlan) ->
             | PlanItem::AddIndex { .. } => {}
         }
     }
-    if plan.items.iter().any(|item| matches!(item, PlanItem::AddIndex { .. })) {
+    if plan
+        .items
+        .iter()
+        .any(|item| matches!(item, PlanItem::AddIndex { .. }))
+    {
         let pass = super::ensure_indexes::do_ensure_indexes(conn, schema);
         if let Some(failed) = pass.failed.first() {
-            return Err(Migrate::Index { collection: failed.collection.clone(), index: failed.index.clone(), error: failed.error.clone() });
+            return Err(Migrate::Index {
+                collection: failed.collection.clone(),
+                index: failed.index.clone(),
+                error: failed.error.clone(),
+            });
         }
     }
     Ok(())
@@ -181,15 +270,31 @@ mod tests {
     use crate::orm::types::{FieldType, SchemaField, SchemaIndex};
 
     fn field(name: &str, field_type: FieldType, nullable: bool) -> SchemaField {
-        SchemaField { name: name.into(), field_type, indexed: false, unique: false, nullable, max_length: None, foreign_key: None }
+        SchemaField {
+            name: name.into(),
+            field_type,
+            indexed: false,
+            unique: false,
+            nullable,
+            max_length: None,
+            foreign_key: None,
+        }
     }
 
     /// The collection as this build declares it: `carriedFrom` is new and nullable, `example_count` is not declared.
     fn submissions() -> CollectionSchema {
         CollectionSchema {
             collection: "training_trigger_submissions".into(),
-            fields: vec![field("sequence", FieldType::Number, false), field("isPending", FieldType::Boolean, false), field("carriedFrom", FieldType::Uuid, true)],
-            indexes: vec![SchemaIndex { name: "idx_training_submission_pending".into(), fields: vec!["isPending".into(), "sequence".into()], unique: false }],
+            fields: vec![
+                field("sequence", FieldType::Number, false),
+                field("isPending", FieldType::Boolean, false),
+                field("carriedFrom", FieldType::Uuid, true),
+            ],
+            indexes: vec![SchemaIndex {
+                name: "idx_training_submission_pending".into(),
+                fields: vec!["isPending".into(), "sequence".into()],
+                unique: false,
+            }],
         }
     }
 
@@ -215,12 +320,22 @@ mod tests {
 
     /// Every row's every column, by id: what a migration must keep.
     fn every_value(conn: &Connection) -> Vec<(String, Vec<rusqlite::types::Value>)> {
-        let mut stmt = conn.prepare("SELECT * FROM training_trigger_submissions ORDER BY id").expect("test: read the rows");
+        let mut stmt = conn
+            .prepare("SELECT * FROM training_trigger_submissions ORDER BY id")
+            .expect("test: read the rows");
         let width = stmt.column_count();
         let rows = stmt
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, (0..width).map(|at| row.get::<_, rusqlite::types::Value>(at)).collect::<Result<Vec<_>, _>>()?)))
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    (0..width)
+                        .map(|at| row.get::<_, rusqlite::types::Value>(at))
+                        .collect::<Result<Vec<_>, _>>()?,
+                ))
+            })
             .expect("test: query the rows");
-        rows.collect::<Result<Vec<_>, _>>().expect("test: every row")
+        rows.collect::<Result<Vec<_>, _>>()
+            .expect("test: every row")
     }
 
     fn open_now(conn: &Connection, schema: &CollectionSchema) -> Result<Opened, Migrate> {
@@ -236,16 +351,34 @@ mod tests {
     fn an_additive_migration_keeps_every_value_by_id_and_records_its_generation() {
         let conn = the_5090s_shape(1_319);
         let before = every_value(&conn);
-        assert_eq!(open_now(&conn, &submissions()).expect("test: it migrates"), Opened::Migrated { items: 3 });
+        assert_eq!(
+            open_now(&conn, &submissions()).expect("test: it migrates"),
+            Opened::Migrated { items: 3 }
+        );
         let after = every_value(&conn);
         assert_eq!(after.len(), before.len());
         for ((id, was), (same_id, now)) in before.iter().zip(&after) {
             assert_eq!(id, same_id);
-            assert_eq!(&now[..was.len()], &was[..], "row {id} kept every column it had");
-            assert_eq!(now[was.len()..], [rusqlite::types::Value::Null], "row {id}: the added column arrives NULL");
+            assert_eq!(
+                &now[..was.len()],
+                &was[..],
+                "row {id} kept every column it had"
+            );
+            assert_eq!(
+                now[was.len()..],
+                [rusqlite::types::Value::Null],
+                "row {id}: the added column arrives NULL"
+            );
         }
-        assert_eq!(recorded(&conn, "training_trigger_submissions").expect("test: read the record"), Some(Generation::of(&submissions())));
-        assert_eq!(plan_now(&conn, &submissions()).standing(), Standing::Newer, "read back: only the newer writer's column is left over");
+        assert_eq!(
+            recorded(&conn, "training_trigger_submissions").expect("test: read the record"),
+            Some(Generation::of(&submissions()))
+        );
+        assert_eq!(
+            plan_now(&conn, &submissions()).standing(),
+            Standing::Newer,
+            "read back: only the newer writer's column is left over"
+        );
     }
 
     // what this catches (rule 6, Codex): a restart between a migration and its generation record leaving one
@@ -256,8 +389,15 @@ mod tests {
         conn.execute_batch("CREATE TABLE orm_schema_generations (collection TEXT PRIMARY KEY, generation TEXT NOT NULL CHECK (0), migrated_at_ms INTEGER NOT NULL)")
             .expect("test: a record table that refuses every write");
         let before = every_value(&conn);
-        assert!(matches!(open_now(&conn, &submissions()), Err(Migrate::Sql { .. })), "the record failed, so the migration did");
-        assert_eq!(every_value(&conn), before, "nothing the migration did is left behind");
+        assert!(
+            matches!(open_now(&conn, &submissions()), Err(Migrate::Sql { .. })),
+            "the record failed, so the migration did"
+        );
+        assert_eq!(
+            every_value(&conn),
+            before,
+            "nothing the migration did is left behind"
+        );
         assert!(plan_now(&conn, &submissions()).items.iter().any(|item| matches!(item, PlanItem::AddColumn { column, .. } if column == "carried_from")), "the column is still to add");
     }
 
@@ -266,12 +406,19 @@ mod tests {
     #[test]
     fn a_newer_store_is_served_and_its_record_left_as_the_newer_writer_wrote_it() {
         let conn = the_5090s_shape(5);
-        conn.execute_batch("ALTER TABLE training_trigger_submissions ADD COLUMN carried_from TEXT").expect("test: the newer writer's column");
+        conn.execute_batch("ALTER TABLE training_trigger_submissions ADD COLUMN carried_from TEXT")
+            .expect("test: the newer writer's column");
         conn.execute_batch("CREATE INDEX idx_training_submission_pending ON training_trigger_submissions (is_pending, sequence)").expect("test: its index");
         ensure_record_table(&conn).expect("test: the record table");
         conn.execute("INSERT INTO orm_schema_generations VALUES ('training_trigger_submissions', 'the-newer-build', 7)", []).expect("test: its record");
-        assert_eq!(open_now(&conn, &submissions()).expect("test: it opens"), Opened::Newer);
-        assert_eq!(recorded(&conn, "training_trigger_submissions").expect("test: read the record"), Some(Generation("the-newer-build".into())));
+        assert_eq!(
+            open_now(&conn, &submissions()).expect("test: it opens"),
+            Opened::Newer
+        );
+        assert_eq!(
+            recorded(&conn, "training_trigger_submissions").expect("test: read the record"),
+            Some(Generation("the-newer-build".into()))
+        );
     }
 
     // what this catches: a generation that changes with the order fields are listed in, so two builds that
@@ -283,10 +430,18 @@ mod tests {
         assert_eq!(Generation::of(&reordered), Generation::of(&submissions()));
         let mut changed = submissions();
         changed.fields[2].nullable = false;
-        assert_ne!(Generation::of(&changed), Generation::of(&submissions()), "a column made required is a new generation");
+        assert_ne!(
+            Generation::of(&changed),
+            Generation::of(&submissions()),
+            "a column made required is a new generation"
+        );
         let mut unique = submissions();
         unique.fields[2].unique = true;
-        assert_ne!(Generation::of(&unique), Generation::of(&submissions()), "a column made unique is a new generation (Fable on #6301)");
+        assert_ne!(
+            Generation::of(&unique),
+            Generation::of(&submissions()),
+            "a column made unique is a new generation (Fable on #6301)"
+        );
         let mut referenced = submissions();
         referenced.fields[2].foreign_key = Some(crate::orm::types::ForeignKeyRef {
             collection: "genome_layers".into(),
@@ -294,6 +449,10 @@ mod tests {
             on_delete: crate::orm::types::CascadeRule::default(),
             on_update: crate::orm::types::CascadeRule::default(),
         });
-        assert_ne!(Generation::of(&referenced), Generation::of(&submissions()), "a column given a foreign key is a new generation");
+        assert_ne!(
+            Generation::of(&referenced),
+            Generation::of(&submissions()),
+            "a column given a foreign key is a new generation"
+        );
     }
 }

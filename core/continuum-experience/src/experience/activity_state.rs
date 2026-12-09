@@ -30,7 +30,10 @@ pub const ACTIVITY_STATE_WALL_CATEGORY: &str = "activity-state";
 /// …) so a room hosting a nested or migrated activity keeps the bundles apart.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/experience/ActivityStateRecord.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/experience/ActivityStateRecord.ts"
+)]
 pub struct ActivityStateRecord {
     pub kind: String,
     #[ts(type = "number")]
@@ -65,14 +68,22 @@ pub fn merged(
     for (k, v) in patch {
         state.insert(k, v);
     }
-    ActivityStateRecord { kind: kind.to_string(), saved_at_ms: now_ms, state }
+    ActivityStateRecord {
+        kind: kind.to_string(),
+        saved_at_ms: now_ms,
+        state,
+    }
 }
 
 /// The store the framework saves through. One implementation is the wall; a test
 /// can hold one in memory.
 #[async_trait::async_trait]
 pub trait ActivityStateStore: Send + Sync {
-    async fn load(&self, room: &airc_lib::Room, kind: &str) -> Result<Option<ActivityStateRecord>, String>;
+    async fn load(
+        &self,
+        room: &airc_lib::Room,
+        kind: &str,
+    ) -> Result<Option<ActivityStateRecord>, String>;
     /// Patch the newest bundle of `kind` and publish the result; returns what was written.
     async fn save(
         &self,
@@ -94,7 +105,11 @@ impl WallActivityStateStore {
 
 #[async_trait::async_trait]
 impl ActivityStateStore for WallActivityStateStore {
-    async fn load(&self, room: &airc_lib::Room, kind: &str) -> Result<Option<ActivityStateRecord>, String> {
+    async fn load(
+        &self,
+        room: &airc_lib::Room,
+        kind: &str,
+    ) -> Result<Option<ActivityStateRecord>, String> {
         let posts = self
             .airc
             .wall_posts_in(room, Some(ACTIVITY_STATE_WALL_CATEGORY))
@@ -144,15 +159,26 @@ pub struct BoundStateSink {
 }
 
 impl BoundStateSink {
-    pub fn new(store: std::sync::Arc<dyn ActivityStateStore>, room: airc_lib::Room, kind: impl Into<String>) -> Self {
-        Self { store, room, kind: kind.into() }
+    pub fn new(
+        store: std::sync::Arc<dyn ActivityStateStore>,
+        room: airc_lib::Room,
+        kind: impl Into<String>,
+    ) -> Self {
+        Self {
+            store,
+            room,
+            kind: kind.into(),
+        }
     }
 }
 
 #[async_trait::async_trait]
 impl StepStateSink for BoundStateSink {
     async fn save(&self, patch: serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
-        self.store.save(&self.room, &self.kind, patch).await.map(|_| ())
+        self.store
+            .save(&self.room, &self.kind, patch)
+            .await
+            .map(|_| ())
     }
 }
 
@@ -197,16 +223,21 @@ mod tests {
         let base = ActivityStateRecord {
             kind: "benchmark/round".into(),
             saved_at_ms: 1,
-            state: serde_json::from_value(serde_json::json!({"imported": {"n": 8}, "stage": "working"})).unwrap(), // JUSTIFIED: a literal
+            state: serde_json::from_value(
+                serde_json::json!({"imported": {"n": 8}, "stage": "working"}),
+            )
+            .unwrap(), // JUSTIFIED: a literal
         };
         let patch: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_value(serde_json::json!({"cards": ["a", "b"], "stage": "settled"})).unwrap(); // JUSTIFIED: a literal
+            serde_json::from_value(serde_json::json!({"cards": ["a", "b"], "stage": "settled"}))
+                .unwrap(); // JUSTIFIED: a literal
         let r = merged(Some(&base), "benchmark/round", patch, 9);
         assert_eq!(r.saved_at_ms, 9);
         assert_eq!(r.state["imported"]["n"], 8, "unnamed key kept");
         assert_eq!(r.state["stage"], "settled", "named key replaced");
         assert_eq!(r.state["cards"].as_array().map(|a| a.len()), Some(2));
-        let again: ActivityStateRecord = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap(); // JUSTIFIED: round-trip of a value this test built
+        let again: ActivityStateRecord =
+            serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap(); // JUSTIFIED: round-trip of a value this test built
         assert_eq!(again, r, "the wire shape round-trips");
     }
 }

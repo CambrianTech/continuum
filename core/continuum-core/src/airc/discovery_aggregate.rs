@@ -441,41 +441,82 @@ mod discovery_failure_mapping_tests {
 
         // No recovery: the budget is spent and the verdict stands (unchanged behavior).
         let none = effective_elapsed(t0, None, spent);
-        assert!(!should_retry(&restarting, none, DISCOVERY_PATIENCE), "spent budget, nothing started");
+        assert!(
+            !should_retry(&restarting, none, DISCOVERY_PATIENCE),
+            "spent budget, nothing started"
+        );
 
         // A daemon started just before the verdict: the budget runs from THERE, so the
         // loop keeps probing instead of refusing the daemon it just started.
         let daemon_at = spent - Duration::from_millis(1);
         let after = effective_elapsed(t0, Some(daemon_at), spent);
-        assert!(after < Duration::from_secs(1), "measured from the daemon's start, got {after:?}");
-        assert!(should_retry(&restarting, after, DISCOVERY_PATIENCE), "a started daemon is waited for");
+        assert!(
+            after < Duration::from_secs(1),
+            "measured from the daemon's start, got {after:?}"
+        );
+        assert!(
+            should_retry(&restarting, after, DISCOVERY_PATIENCE),
+            "a started daemon is waited for"
+        );
 
         // Still bounded: once the daemon's own window is spent, the verdict settles.
-        let long = effective_elapsed(t0, Some(daemon_at), daemon_at + DISCOVERY_PATIENCE + Duration::from_secs(1));
-        assert!(!should_retry(&restarting, long, DISCOVERY_PATIENCE), "the reset is once, not forever");
+        let long = effective_elapsed(
+            t0,
+            Some(daemon_at),
+            daemon_at + DISCOVERY_PATIENCE + Duration::from_secs(1),
+        );
+        assert!(
+            !should_retry(&restarting, long, DISCOVERY_PATIENCE),
+            "the reset is once, not forever"
+        );
 
         // A recovery from BEFORE this loop cannot extend this loop's budget.
         let older = effective_elapsed(t0, Some(t0 - Duration::from_secs(300)), spent);
-        assert_eq!(older, spent.saturating_duration_since(t0), "an older start is ignored");
+        assert_eq!(
+            older,
+            spent.saturating_duration_since(t0),
+            "an older start is ignored"
+        );
 
         // Review of #4386: a daemon that keeps dying re-runs recovery on every retry, so
         // DAEMON_STARTED_AT moves forward each time. The origin freezes at the FIRST start
         // newer than the loop, so a second, later start cannot extend the budget.
         let first = frozen_reset_origin(None, t0, Some(daemon_at));
-        assert_eq!(first, Some(daemon_at), "the first start in this pass sets the origin");
+        assert_eq!(
+            first,
+            Some(daemon_at),
+            "the first start in this pass sets the origin"
+        );
         let second_start = daemon_at + DISCOVERY_PATIENCE;
         let still = frozen_reset_origin(first, t0, Some(second_start));
-        assert_eq!(still, Some(daemon_at), "a later start never moves a frozen origin");
+        assert_eq!(
+            still,
+            Some(daemon_at),
+            "a later start never moves a frozen origin"
+        );
         let end = daemon_at + DISCOVERY_PATIENCE + Duration::from_secs(1);
         assert!(
-            !should_retry(&restarting, effective_elapsed(t0, still, end), DISCOVERY_PATIENCE),
+            !should_retry(
+                &restarting,
+                effective_elapsed(t0, still, end),
+                DISCOVERY_PATIENCE
+            ),
             "with a daemon dying and restarting, the budget still expires once"
         );
-        assert_eq!(frozen_reset_origin(None, t0, Some(t0 - Duration::from_secs(5))), None, "an older start is ignored");
+        assert_eq!(
+            frozen_reset_origin(None, t0, Some(t0 - Duration::from_secs(5))),
+            None,
+            "an older start is ignored"
+        );
 
         // A failure waiting cannot fix is still refused on the first probe.
-        let fatal = AircDiscovery::Unreachable { reason: DiscoveryFailure::AutoInstallDisabled };
-        assert!(!should_retry(&fatal, Duration::ZERO, DISCOVERY_PATIENCE), "not transient");
+        let fatal = AircDiscovery::Unreachable {
+            reason: DiscoveryFailure::AutoInstallDisabled,
+        };
+        assert!(
+            !should_retry(&fatal, Duration::ZERO, DISCOVERY_PATIENCE),
+            "not transient"
+        );
     }
 
     /// `stale_socket_from_status_err` MUST construct a `StaleSocket`
@@ -523,12 +564,27 @@ mod discovery_failure_mapping_tests {
             reason: DiscoveryFailure::StaleSocket(PathBuf::from("/tmp/x.sock"), "gone".into()),
             partial: PartialDiscovery::default(),
         };
-        assert!(should_retry(&restarting, Duration::from_secs(1), DISCOVERY_PATIENCE));
-        assert!(!should_retry(&restarting, DISCOVERY_PATIENCE, DISCOVERY_PATIENCE));
-        let disabled = AircDiscovery::Unreachable { reason: DiscoveryFailure::AutoInstallDisabled };
-        assert!(!should_retry(&disabled, Duration::from_secs(1), DISCOVERY_PATIENCE));
-        let broken = AircDiscovery::Unreachable { reason: DiscoveryFailure::InstallFailed("x".into()) };
+        assert!(should_retry(
+            &restarting,
+            Duration::from_secs(1),
+            DISCOVERY_PATIENCE
+        ));
+        assert!(!should_retry(
+            &restarting,
+            DISCOVERY_PATIENCE,
+            DISCOVERY_PATIENCE
+        ));
+        let disabled = AircDiscovery::Unreachable {
+            reason: DiscoveryFailure::AutoInstallDisabled,
+        };
+        assert!(!should_retry(
+            &disabled,
+            Duration::from_secs(1),
+            DISCOVERY_PATIENCE
+        ));
+        let broken = AircDiscovery::Unreachable {
+            reason: DiscoveryFailure::InstallFailed("x".into()),
+        };
         assert!(!is_transient(&broken));
     }
-
 }

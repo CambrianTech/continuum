@@ -135,7 +135,11 @@ fn a_plan_fills_the_modes_fraction_and_nothing_flat() {
     for live in [20_000_000_000u64, 40_300_000_000, 120_000_000_000] {
         for mode in [PowerMode::Eco, PowerMode::Comfort, PowerMode::Performance] {
             let expected = (live as f64 * mode.serving_fraction()) as u64;
-            assert_eq!(plan_fill(live, mode.serving_fraction()), expected, "{live} {mode:?}");
+            assert_eq!(
+                plan_fill(live, mode.serving_fraction()),
+                expected,
+                "{live} {mode:?}"
+            );
         }
     }
 }

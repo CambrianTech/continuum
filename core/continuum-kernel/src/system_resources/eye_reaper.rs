@@ -61,7 +61,9 @@ impl Reapable {
 }
 
 fn is_automation_browser(command: &str) -> bool {
-    AUTOMATION_PROFILE_MARKERS.iter().any(|m| command.contains(m))
+    AUTOMATION_PROFILE_MARKERS
+        .iter()
+        .any(|m| command.contains(m))
 }
 
 /// The `--user-data-dir=` path of an automation browser, when it is one of ours.
@@ -156,7 +158,8 @@ fn ps_rows(timeout: Duration) -> Result<Vec<PsRow>, PsFailed> {
 /// root. Belt and braces: the marker already implies it, and a `rm -rf` deserves both.
 fn is_removable_profile(dir: &Path) -> bool {
     let s = dir.to_string_lossy();
-    is_automation_browser(&s) && (s.contains("/T/") || s.starts_with("/tmp") || s.contains("/var/folders/"))
+    is_automation_browser(&s)
+        && (s.contains("/T/") || s.starts_with("/tmp") || s.contains("/var/folders/"))
 }
 
 /// Reap. Returns the counts for the boot receipt; never fails the boot.
@@ -210,7 +213,11 @@ mod tests {
     use super::*;
 
     fn row(pid: u32, ppid: u32, command: &str) -> PsRow {
-        PsRow { pid, ppid, command: command.to_string() }
+        PsRow {
+            pid,
+            ppid,
+            command: command.to_string(),
+        }
     }
 
     // what this catches: the reaper killing a browser a LIVE eye is using, or a person's
@@ -227,11 +234,17 @@ mod tests {
             row(1, 0, "/sbin/launchd"),
         ];
         let found = reapable_from(&rows, 999);
-        assert_eq!(found.browsers, vec![100], "only the ORPHANED automation browser");
+        assert_eq!(
+            found.browsers,
+            vec![100],
+            "only the ORPHANED automation browser"
+        );
         assert_eq!(found.eye_nodes, vec![103], "the previous generation's eye");
         assert_eq!(
             found.profiles,
-            vec![PathBuf::from("/var/folders/63/x/T/playwright_chromiumdev_profile-mSvwLY")],
+            vec![PathBuf::from(
+                "/var/folders/63/x/T/playwright_chromiumdev_profile-mSvwLY"
+            )],
             "only the reaped browser's profile"
         );
         // A live eye's browser, a person's Chrome, a person's Opera and launchd all survive.
@@ -244,7 +257,11 @@ mod tests {
     #[test]
     fn this_process_and_launchd_are_never_reaped() {
         let rows = vec![
-            row(42, 1, "continuum-core-server --profile playwright_chromiumdev_profile-x"),
+            row(
+                42,
+                1,
+                "continuum-core-server --profile playwright_chromiumdev_profile-x",
+            ),
             row(1, 0, "/sbin/launchd playwright_chromiumdev_profile-x"),
         ];
         let found = reapable_from(&rows, 42);
@@ -259,8 +276,15 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].pid, 100);
         assert_eq!(rows[0].ppid, 1);
-        assert!(is_removable_profile(Path::new("/var/folders/a/T/playwright_chromiumdev_profile-Z")));
-        assert!(!is_removable_profile(Path::new("/Users/someone/Development/continuum")));
-        assert!(!is_removable_profile(Path::new("/Users/someone/playwright_chromiumdev_profile-Z")), "our marker outside a temp root is still not a rm -rf target");
+        assert!(is_removable_profile(Path::new(
+            "/var/folders/a/T/playwright_chromiumdev_profile-Z"
+        )));
+        assert!(!is_removable_profile(Path::new(
+            "/Users/someone/Development/continuum"
+        )));
+        assert!(
+            !is_removable_profile(Path::new("/Users/someone/playwright_chromiumdev_profile-Z")),
+            "our marker outside a temp root is still not a rm -rf target"
+        );
     }
 }

@@ -20,11 +20,18 @@ impl LlamaServerControl for LlamaServerProcess {
         LlamaServerProcess::launched_prompt_cache_mib(self)
     }
 
-    async fn set_prompt_cache_limit(&self, limit_mib: std::num::NonZeroU64) -> Result<super::PromptCacheLimit, LlamaServerError> {
-        super::prompt_cache_limit::post_prompt_cache_limit(&self.client, &self.root, limit_mib).await
+    async fn set_prompt_cache_limit(
+        &self,
+        limit_mib: std::num::NonZeroU64,
+    ) -> Result<super::PromptCacheLimit, LlamaServerError> {
+        super::prompt_cache_limit::post_prompt_cache_limit(&self.client, &self.root, limit_mib)
+            .await
     }
 
-    async fn finish_pending_readiness(&self, current: &ServingLifecycleCheck<'_>) -> Result<(), LlamaServerError> {
+    async fn finish_pending_readiness(
+        &self,
+        current: &ServingLifecycleCheck<'_>,
+    ) -> Result<(), LlamaServerError> {
         self.publish_retained_engine(current).await
     }
 
@@ -68,8 +75,12 @@ impl LlamaServerControl for LlamaServerProcess {
         Ok(id)
     }
 
-    async fn active_adapters(&self, target: &ServingTarget) -> Result<Vec<String>, LlamaServerError> {
-        let poisoned = |_| LlamaServerError::Unreachable("the served adapter record is poisoned".into());
+    async fn active_adapters(
+        &self,
+        target: &ServingTarget,
+    ) -> Result<Vec<String>, LlamaServerError> {
+        let poisoned =
+            |_| LlamaServerError::Unreachable("the served adapter record is poisoned".into());
         if let Some(known) = self.served_adapters.lock().map_err(poisoned)?.clone() {
             return Ok(known); // the set this process launched or converged it to
         }
@@ -122,7 +133,9 @@ impl LlamaServerControl for LlamaServerProcess {
             })
     }
 
-    async fn served_geometry(&self) -> Result<crate::inference::weight_residency::ContextGeometry, LlamaServerError> {
+    async fn served_geometry(
+        &self,
+    ) -> Result<crate::inference::weight_residency::ContextGeometry, LlamaServerError> {
         let body = self.props_json().await?;
         crate::inference::weight_residency::ContextGeometry::from_props(&body)
             .filter(|geometry| geometry.pool_tokens().is_some())
@@ -250,7 +263,13 @@ impl LlamaServerControl for LlamaServerProcess {
         // tick, wiping a resident's slot each time (M5, 2026-10-25). With no free seat the
         // lane's own `/slots` answering is the proof, and the residents' deliveries carry it.
         let slots_url = format!("{}/slots", self.root);
-        let slots = match self.client.get(&slots_url).timeout(PROBE_TIMEOUT).send().await {
+        let slots = match self
+            .client
+            .get(&slots_url)
+            .timeout(PROBE_TIMEOUT)
+            .send()
+            .await
+        {
             Ok(resp) if resp.status().is_success() => resp.json::<serde_json::Value>().await.ok(),
             _ => None,
         };
@@ -353,7 +372,10 @@ impl LlamaServerControl for LlamaServerProcess {
     }
 
     fn owns_child(&self) -> bool {
-        self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some() // unwrap_or_else: a poisoned lock still holds the child handle; whether one exists is a plain read
+        self.child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some() // unwrap_or_else: a poisoned lock still holds the child handle; whether one exists is a plain read
     }
 
     async fn record_observed_placement(&self) {
@@ -373,7 +395,9 @@ impl LlamaServerControl for LlamaServerProcess {
         crate::inference::lane_registry::live_incarnation().filter(|lane| lane.port == port)
     }
 
-    async fn served_template_overhead(&self) -> Option<Vec<super::template_overhead::TemplateSample>> {
+    async fn served_template_overhead(
+        &self,
+    ) -> Option<Vec<super::template_overhead::TemplateSample>> {
         super::template_overhead::measure(&self.client, &self.root).await
     }
 
@@ -468,7 +492,10 @@ impl LlamaServerControl for LlamaServerProcess {
         // Canonical reclaim is for an adopted/orphan lane, not a second signal
         // followed by pidfile deletion before our owned child has reported exit.
         let reclaimed = if self.is_live_lane && !had_own_child {
-            Some(format!("{:?}", crate::inference::lane_pidfile::reclaim(port).await))
+            Some(format!(
+                "{:?}",
+                crate::inference::lane_pidfile::reclaim(port).await
+            ))
         } else {
             None
         };
@@ -512,7 +539,9 @@ impl LlamaServerControl for LlamaServerProcess {
             .prepared
             .as_ref()
             .ok_or_else(|| LlamaServerError::Spawn("original launch was not captured".into()))?;
-        prepared.validate_restoration(&self.root, &prepared.engine_program).await
+        prepared
+            .validate_restoration(&self.root, &prepared.engine_program)
+            .await
     }
 
     async fn restore_owned_launch(

@@ -6,14 +6,16 @@
 
 mod provided_provider {
     use crate::runtime::provided_provider::is_provided_command;
+    use crate::runtime::CommandInterceptor;
     use crate::runtime::InterceptorOutcome;
+    use crate::runtime::{
+        CommandResult, ProvidedCommandInterceptor, ProvidedCommandProvider, ProviderRegistry,
+    };
+    use async_trait::async_trait;
     use serde_json::json;
+    use serde_json::Value;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
-    use async_trait::async_trait;
-    use serde_json::Value;
-    use crate::runtime::CommandInterceptor;
-    use crate::runtime::{CommandResult, ProviderRegistry, ProvidedCommandInterceptor, ProvidedCommandProvider};
 
     /// A canned in-core eye-node: records how many times it was asked, and
     /// echoes a fixed observation. Stands in for the real Node adapter so the
@@ -276,8 +278,14 @@ mod conformance {
     // refused edit ticked). Run where every crate's commands link: the whole native surface.
     #[test]
     fn every_native_tool_projects_its_outcome() {
-        let natives = crate::sdk_codegen::command_registry().into_iter().filter(|d| d.native).count();
-        assert!(natives >= 20, "only {natives} native tools in the registry: the filter is broken");
+        let natives = crate::sdk_codegen::command_registry()
+            .into_iter()
+            .filter(|d| d.native)
+            .count();
+        assert!(
+            natives >= 20,
+            "only {natives} native tools in the registry: the filter is broken"
+        );
         let missing = crate::sdk_codegen::natives_without_an_outcome();
         assert!(
             missing.is_empty(),
@@ -371,8 +379,11 @@ mod sdk_tests {
     fn every_registered_command_descriptor_builds() {
         // The registry records every offender (and leaves it out), so a failure names ALL
         // of them, not just the first.
-        let offenders: Vec<String> =
-            command_registry_defects().iter().chain(event_registry_defects()).map(ToString::to_string).collect();
+        let offenders: Vec<String> = command_registry_defects()
+            .iter()
+            .chain(event_registry_defects())
+            .map(ToString::to_string)
+            .collect();
         assert!(
             offenders.is_empty(),
             "{} command(s) cannot be described — wrap inline-primitive Params/Result in a named struct:\n{}",
@@ -600,12 +611,34 @@ mod sdk_tests {
 
         // A provided adapter must expose its real input contract to model tools,
         // not merely have a correct TypeScript name (live regression: PR #4626).
-        let screenshot = registry.iter().find(|d| d.name == "interface/screenshot").unwrap();
-        let properties = screenshot.params_schema["properties"].as_object().expect("capture parameters must be discoverable");
-        for field in ["querySelector", "format", "quality", "width", "height", "scale", "destination", "filename"] {
-            assert!(properties.contains_key(field), "missing screenshot input: {field}");
+        let screenshot = registry
+            .iter()
+            .find(|d| d.name == "interface/screenshot")
+            .unwrap();
+        let properties = screenshot.params_schema["properties"]
+            .as_object()
+            .expect("capture parameters must be discoverable");
+        for field in [
+            "querySelector",
+            "format",
+            "quality",
+            "width",
+            "height",
+            "scale",
+            "destination",
+            "filename",
+        ] {
+            assert!(
+                properties.contains_key(field),
+                "missing screenshot input: {field}"
+            );
         }
-        assert!(screenshot.params_schema["required"].as_array().is_none_or(|fields| fields.is_empty()), "whole-surface capture still accepts no arguments");
+        assert!(
+            screenshot.params_schema["required"]
+                .as_array()
+                .is_none_or(|fields| fields.is_empty()),
+            "whole-surface capture still accepts no arguments"
+        );
 
         // Provided adapter command — bare both sides.
         assert!(
@@ -656,4 +689,3 @@ mod sdk_tests {
         );
     }
 }
-

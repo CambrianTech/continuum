@@ -14,18 +14,15 @@ use uuid::Uuid;
 
 /// Where this node keeps its persona genomes (and their job directories).
 pub fn genome_root() -> Option<PathBuf> {
-    crate::paths::ContinuumLayout::home().ok().map(|layout| layout.genome())
+    crate::paths::ContinuumLayout::home()
+        .ok()
+        .map(|layout| layout.genome())
 }
 
 /// A job's directory under a genome root: THE one layout of persona/trait/job. The trait
 /// keeps alphanumerics and `-` (the rule every job directory on disk was written with);
 /// anything else, `/` included, becomes `_`.
-pub fn job_dir_under(
-    root: &Path,
-    persona_name: &str,
-    trait_kind: &str,
-    local_id: Uuid,
-) -> PathBuf {
+pub fn job_dir_under(root: &Path, persona_name: &str, trait_kind: &str, local_id: Uuid) -> PathBuf {
     let trait_segment: String = trait_kind
         .chars()
         .map(|c| {
@@ -43,11 +40,7 @@ pub fn job_dir_under(
 
 /// Where a job's directory lives when its request named no `local_artifact_dir`, from the
 /// fields a ledger keeps (persona, trait, job id).
-pub fn default_job_dir(
-    persona_name: &str,
-    trait_kind: &str,
-    local_id: Uuid,
-) -> Option<PathBuf> {
+pub fn default_job_dir(persona_name: &str, trait_kind: &str, local_id: Uuid) -> Option<PathBuf> {
     Some(job_dir_under(
         &genome_root()?,
         persona_name,
@@ -64,15 +57,19 @@ pub fn default_job_dir(
 pub fn publish_job_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
     use std::io::Write;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let (staged, placed) = (dir.join(format!(".{name}.{}.partial", Uuid::new_v4())), dir.join(name));
-    let written = std::fs::File::create(&staged).and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()));
+    let (staged, placed) = (
+        dir.join(format!(".{name}.{}.partial", Uuid::new_v4())),
+        dir.join(name),
+    );
+    let written = std::fs::File::create(&staged)
+        .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()));
     let outcome = written.and_then(|()| continuum_host::durable::publish_new(&staged, &placed));
     let _ = std::fs::remove_file(&staged); // the staging name is never the record: gone whether the publish moved it or not
     match outcome {
         Ok(()) => Ok(None),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            std::fs::read(&placed).map(Some).map_err(|e| format!("{}: {e}", placed.display()))
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => std::fs::read(&placed)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", placed.display())),
         Err(e) => Err(format!("{}: {e}", placed.display())),
     }
 }
@@ -81,9 +78,15 @@ pub fn publish_job_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<Option<V
 /// for an owner that keeps only the job's id (a leased job's handle names its attempt, not its
 /// persona or trait). `Ok(None)` when no `<persona>/<trait>/<local_id>/` holds it; an error when
 /// two do, since which one is meant cannot be told.
-pub fn find_job_dir_under(root: &Path, local_id: Uuid, anchor: &str) -> Result<Option<PathBuf>, String> {
+pub fn find_job_dir_under(
+    root: &Path,
+    local_id: Uuid,
+    anchor: &str,
+) -> Result<Option<PathBuf>, String> {
     let id = local_id.to_string();
-    let Ok(personas) = std::fs::read_dir(root) else { return Ok(None) };
+    let Ok(personas) = std::fs::read_dir(root) else {
+        return Ok(None);
+    };
     let mut found: Vec<PathBuf> = personas
         .flatten()
         .filter_map(|persona| std::fs::read_dir(persona.path()).ok())
@@ -92,7 +95,10 @@ pub fn find_job_dir_under(root: &Path, local_id: Uuid, anchor: &str) -> Result<O
         .collect();
     match found.len() {
         0 | 1 => Ok(found.pop()),
-        _ => Err(format!("job {local_id} has {} directories holding {anchor}: {found:?}", found.len())),
+        _ => Err(format!(
+            "job {local_id} has {} directories holding {anchor}: {found:?}",
+            found.len()
+        )),
     }
 }
 
@@ -104,10 +110,21 @@ pub fn find_job_dir_under(root: &Path, local_id: Uuid, anchor: &str) -> Result<O
 /// that failed (Codex on #5548). A root or a branch that is absent, or an entry that is not a
 /// directory, is not an error.
 pub fn job_dirs_strict(root: &Path, local_id: Uuid) -> Result<Vec<PathBuf>, String> {
-    let absent = |e: &std::io::Error| matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory);
+    let absent = |e: &std::io::Error| {
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        )
+    };
     let list = |dir: &Path| -> Result<Vec<PathBuf>, String> {
         match std::fs::read_dir(dir) {
-            Ok(entries) => entries.map(|entry| entry.map(|e| e.path()).map_err(|e| format!("{}: {e}", dir.display()))).collect(),
+            Ok(entries) => entries
+                .map(|entry| {
+                    entry
+                        .map(|e| e.path())
+                        .map_err(|e| format!("{}: {e}", dir.display()))
+                })
+                .collect(),
             Err(e) if absent(&e) => Ok(Vec::new()),
             Err(e) => Err(format!("{}: {e}", dir.display())),
         }
@@ -213,13 +230,35 @@ mod tests {
         let dir = job_dir_under(root.path(), "kimi", "code-review", id);
         assert_eq!(find_job_dir_under(root.path(), id, "lease.json"), Ok(None));
         assert_eq!(publish_job_file(&dir, "lease.json", b"first"), Ok(None));
-        assert_eq!(publish_job_file(&dir, "lease.json", b"second"), Ok(Some(b"first".to_vec())), "never rewritten");
-        assert_eq!(std::fs::read(dir.join("lease.json")).expect("read"), b"first"); // JUSTIFIED: test asserts the bytes
-        assert!(std::fs::read_dir(&dir).expect("dir").flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".partial")), "nothing staged is left");
-        assert_eq!(find_job_dir_under(root.path(), id, "lease.json"), Ok(Some(dir.clone())));
-        assert_eq!(find_job_dir_under(root.path(), Uuid::new_v4(), "lease.json"), Ok(None));
+        assert_eq!(
+            publish_job_file(&dir, "lease.json", b"second"),
+            Ok(Some(b"first".to_vec())),
+            "never rewritten"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("lease.json")).expect("read"),
+            b"first"
+        ); // JUSTIFIED: test asserts the bytes
+        assert!(
+            std::fs::read_dir(&dir)
+                .expect("dir")
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().ends_with(".partial")),
+            "nothing staged is left"
+        );
+        assert_eq!(
+            find_job_dir_under(root.path(), id, "lease.json"),
+            Ok(Some(dir.clone()))
+        );
+        assert_eq!(
+            find_job_dir_under(root.path(), Uuid::new_v4(), "lease.json"),
+            Ok(None)
+        );
         let other = job_dir_under(root.path(), "sahar", "code-review", id);
         assert_eq!(publish_job_file(&other, "lease.json", b"first"), Ok(None));
-        assert!(find_job_dir_under(root.path(), id, "lease.json").is_err(), "two directories of one id are ambiguous");
+        assert!(
+            find_job_dir_under(root.path(), id, "lease.json").is_err(),
+            "two directories of one id are ambiguous"
+        );
     }
 }

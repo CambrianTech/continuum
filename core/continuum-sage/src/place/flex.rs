@@ -76,9 +76,17 @@ impl Flexbox {
         let order = &mut self.order;
         order.clear();
         order.extend(0..claims.len());
-        order.sort_by(|&a, &b| claims[b].priority.cmp(&claims[a].priority).then_with(|| tie(a, b)));
+        order.sort_by(|&a, &b| {
+            claims[b]
+                .priority
+                .cmp(&claims[a].priority)
+                .then_with(|| tie(a, b))
+        });
         shares.clear();
-        shares.extend(claims.iter().map(|_| Share { amount: Q::of(0), landed: Landed::Dropped }));
+        shares.extend(claims.iter().map(|_| Share {
+            amount: Q::of(0),
+            landed: Landed::Dropped,
+        }));
         let held = &mut self.held; // indexed by input
         held.clear();
         held.resize(claims.len(), 0);
@@ -109,7 +117,10 @@ impl Flexbox {
                 continue;
             }
             let (min, max) = (claims[i].min.units(), claims[i].max.units());
-            let granted = min.saturating_sub(held[i]).min(remaining).min(max.saturating_sub(held[i]));
+            let granted = min
+                .saturating_sub(held[i])
+                .min(remaining)
+                .min(max.saturating_sub(held[i]));
             held[i] += granted;
             remaining -= granted;
             if held[i] >= min {
@@ -121,7 +132,12 @@ impl Flexbox {
         let active = &mut self.active;
         loop {
             active.clear();
-            active.extend(order.iter().copied().filter(|&i| growing(shares[i].landed) && held[i] < claims[i].max.units()));
+            active.extend(
+                order
+                    .iter()
+                    .copied()
+                    .filter(|&i| growing(shares[i].landed) && held[i] < claims[i].max.units()),
+            );
             if active.is_empty() || remaining == 0 {
                 break;
             }
@@ -131,8 +147,11 @@ impl Flexbox {
             }
             let mut moved = 0u64;
             for &i in active.iter() {
-                let part = u128::from(remaining) * u128::from(claims[i].priority) / u128::from(weights);
-                let grant = u64::try_from(part).unwrap_or(remaining).min(claims[i].max.units() - held[i]); // unwrap_or: a share is at most `remaining` (priority over the weights it is part of), the bound it already keeps
+                let part =
+                    u128::from(remaining) * u128::from(claims[i].priority) / u128::from(weights);
+                let grant = u64::try_from(part)
+                    .unwrap_or(remaining)
+                    .min(claims[i].max.units() - held[i]); // unwrap_or: a share is at most `remaining` (priority over the weights it is part of), the bound it already keeps
                 held[i] += grant;
                 moved += grant;
             }
@@ -149,6 +168,9 @@ impl Flexbox {
         for (share, &amount) in shares.iter_mut().zip(held.iter()) {
             share.amount = Q::of(amount);
         }
-        Shared { unallocated: Q::of(remaining), escalation_needed }
+        Shared {
+            unallocated: Q::of(remaining),
+            escalation_needed,
+        }
     }
 }

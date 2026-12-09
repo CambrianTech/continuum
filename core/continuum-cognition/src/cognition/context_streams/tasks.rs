@@ -13,13 +13,21 @@ use crate::cognition::working_memory::{DispatchStatus, WorkingMemory};
 /// The one mapping from a task's state to the occurrence her view renders and a render receipt
 /// names: a task's terminal state is its own occurrence, so acknowledging an end never matches the
 /// running line that came before it. The task ledger (#5585) calls this to read a receipt.
-pub(crate) fn task_element(persona: uuid::Uuid, task: uuid::Uuid, status: &DispatchStatus) -> ElementId {
+pub(crate) fn task_element(
+    persona: uuid::Uuid,
+    task: uuid::Uuid,
+    status: &DispatchStatus,
+) -> ElementId {
     let state = match status {
         DispatchStatus::Running => 0u8,
         DispatchStatus::Done => 1,
         DispatchStatus::Failed => 2,
     };
-    element(persona, Producer::Task, &[task.as_bytes().as_slice(), &[state]].concat())
+    element(
+        persona,
+        Producer::Task,
+        &[task.as_bytes().as_slice(), &[state]].concat(),
+    )
 }
 
 pub(crate) struct Tasks<'a> {
@@ -54,12 +62,25 @@ impl Source<ContextMessage> for Tasks<'_> {
                 DispatchStatus::Done => "ok",
                 DispatchStatus::Failed => "failed",
             };
-            let line = format!("{word} task {} {label}", airc_core::shown_id::shown_form(task));
-            let whole = if output.is_empty() { line.clone() } else { format!("{line}\n{output}") };
-            let summary = summarize(&output, Shape::Output).map(|level| ContextMessage::user(format!("{line}\n{level}")));
-            Item::whole(task_element(self.persona, task, &status), Cause::Root(Origin::ActivityStart), task.to_string(), ContextMessage::user(whole))
-                .with_summary(summary)
-                .with_pointer(ContextMessage::user(line))
+            let line = format!(
+                "{word} task {} {label}",
+                airc_core::shown_id::shown_form(task)
+            );
+            let whole = if output.is_empty() {
+                line.clone()
+            } else {
+                format!("{line}\n{output}")
+            };
+            let summary = summarize(&output, Shape::Output)
+                .map(|level| ContextMessage::user(format!("{line}\n{level}")));
+            Item::whole(
+                task_element(self.persona, task, &status),
+                Cause::Root(Origin::ActivityStart),
+                task.to_string(),
+                ContextMessage::user(whole),
+            )
+            .with_summary(summary)
+            .with_pointer(ContextMessage::user(line))
         }));
         items
     }
@@ -68,7 +89,11 @@ impl Source<ContextMessage> for Tasks<'_> {
     /// the floor stays one line however much work she sent away.
     fn fold(&self, folded: &[Item<ContextMessage>]) -> Option<ContextMessage> {
         let tasks = folded.iter().filter(|item| item.key() != "banner").count();
-        (tasks > 0).then(|| ContextMessage::user(format!("[tasks: {tasks} earlier tasks folded; each delivers its end to me]")))
+        (tasks > 0).then(|| {
+            ContextMessage::user(format!(
+                "[tasks: {tasks} earlier tasks folded; each delivers its end to me]"
+            ))
+        })
     }
 }
 
@@ -86,15 +111,44 @@ mod tests {
         let persona = uuid::Uuid::from_u128(7);
         let task = uuid::Uuid::from_u128(42);
         memory.record_dispatch_event(task, "bash: cargo test", "running", DispatchStatus::Running);
-        let running = Tasks { memory: &memory, persona }.items();
-        let log: String = (1..=400).map(|n| format!("test case {n} ... ok\n")).collect();
-        memory.record_dispatch_event(task, "bash: cargo test", &format!("exit 101\n{log}error: 1 failed"), DispatchStatus::Failed);
-        let ended = Tasks { memory: &memory, persona }.items();
-        assert_ne!(running[1].id(), ended[1].id(), "the end is its own occurrence");
-        assert_eq!(ended[1].id(), task_element(persona, task, &DispatchStatus::Failed), "the one mapping names it");
+        let running = Tasks {
+            memory: &memory,
+            persona,
+        }
+        .items();
+        let log: String = (1..=400)
+            .map(|n| format!("test case {n} ... ok\n"))
+            .collect();
+        memory.record_dispatch_event(
+            task,
+            "bash: cargo test",
+            &format!("exit 101\n{log}error: 1 failed"),
+            DispatchStatus::Failed,
+        );
+        let ended = Tasks {
+            memory: &memory,
+            persona,
+        }
+        .items();
+        assert_ne!(
+            running[1].id(),
+            ended[1].id(),
+            "the end is its own occurrence"
+        );
+        assert_eq!(
+            ended[1].id(),
+            task_element(persona, task, &DispatchStatus::Failed),
+            "the one mapping names it"
+        );
         let starts_failed = |m: &ContextMessage| m.text().starts_with("failed task ");
         assert!(starts_failed(ended[1].full()));
-        assert!(ended[1].summary().is_some_and(starts_failed), "the summary keeps line 1");
-        assert!(ended[1].pointer().is_some_and(starts_failed), "the pointer is line 1");
+        assert!(
+            ended[1].summary().is_some_and(starts_failed),
+            "the summary keeps line 1"
+        );
+        assert!(
+            ended[1].pointer().is_some_and(starts_failed),
+            "the pointer is line 1"
+        );
     }
 }

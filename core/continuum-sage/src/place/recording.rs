@@ -31,7 +31,11 @@ pub struct Recording<P, Q> {
 impl<P, Q> Recording<P, Q> {
     /// A ring of `capacity` entries; a capacity of 0 records nothing.
     pub fn new(capacity: usize) -> Self {
-        Self { capacity, first: 0, entries: VecDeque::with_capacity(capacity) }
+        Self {
+            capacity,
+            first: 0,
+            entries: VecDeque::with_capacity(capacity),
+        }
     }
 
     pub(super) fn record(&mut self, entry: Recorded<P, Q>) {
@@ -57,9 +61,13 @@ impl<P, Q> Recording<P, Q> {
 
 /// Replay `recording` into a fresh core: each act applied and settled as the field did, each claim spending what
 /// the field's spent. Refused when entries rolled off the ring, since the state before them is not in it.
-pub fn replay<D: Domain>(recording: &Recording<D::Place, D::Quantity>) -> Result<PlacerCore<D>, Partial> {
+pub fn replay<D: Domain>(
+    recording: &Recording<D::Place, D::Quantity>,
+) -> Result<PlacerCore<D>, Partial> {
     if !recording.whole() {
-        return Err(Partial { first: recording.first });
+        return Err(Partial {
+            first: recording.first,
+        });
     }
     let mut core = PlacerCore::default();
     for entry in &recording.entries {

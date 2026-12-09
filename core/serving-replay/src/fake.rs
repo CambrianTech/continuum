@@ -63,14 +63,22 @@ impl SlotEngine for FakeEngine {
         let text = self.seats[seat as usize].clone();
         let tokens = text.chars().count() as u64;
         self.pages.insert(page.to_owned(), text);
-        Ok(SavedPage { tokens, bytes: tokens * 2, ms: 1.0 })
+        Ok(SavedPage {
+            tokens,
+            bytes: tokens * 2,
+            ms: 1.0,
+        })
     }
 
     fn restore(&mut self, seat: u32, page: &str) -> Result<RestoredPage, TargetError> {
         if self.refuse_restore.iter().any(|p| p == page) {
             return Err(TargetError(format!("restore of {page} refused")));
         }
-        let text = self.pages.get(page).cloned().ok_or_else(|| TargetError(format!("no page {page}")))?;
+        let text = self
+            .pages
+            .get(page)
+            .cloned()
+            .ok_or_else(|| TargetError(format!("no page {page}")))?;
         let tokens = text.chars().count() as u64;
         self.seats[seat as usize] = text;
         Ok(RestoredPage { tokens, ms: 0.5 })
@@ -86,7 +94,11 @@ impl SlotEngine for FakeEngine {
         self.acts += 1;
         let prompt = Self::render(request);
         let held = &self.seats[seat as usize];
-        let cached = held.chars().zip(prompt.chars()).take_while(|(a, b)| a == b).count() as u64;
+        let cached = held
+            .chars()
+            .zip(prompt.chars())
+            .take_while(|(a, b)| a == b)
+            .count() as u64;
         let total = prompt.chars().count() as u64;
         self.seats[seat as usize] = prompt;
         Ok(ActOutcome {
@@ -100,6 +112,11 @@ impl SlotEngine for FakeEngine {
     }
 
     fn stats(&mut self) -> EngineStats {
-        EngineStats { engine: "fake".into(), seats: self.seats.len() as u32, relaunches: Some(self.relaunches), argv: vec![] }
+        EngineStats {
+            engine: "fake".into(),
+            seats: self.seats.len() as u32,
+            relaunches: Some(self.relaunches),
+            argv: vec![],
+        }
     }
 }

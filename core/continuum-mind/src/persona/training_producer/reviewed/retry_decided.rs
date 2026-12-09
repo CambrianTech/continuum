@@ -17,13 +17,17 @@ pub async fn retry_decided<T: Transport>(
     persona_id: Uuid,
     id: Uuid,
 ) -> Result<ReviewedCredit, CreditBindingError> {
-    let Some(binding) = read_one::<_, WorkCreditBinding>(conn, persona_name, &id.to_string()).await? else {
+    let Some(binding) =
+        read_one::<_, WorkCreditBinding>(conn, persona_name, &id.to_string()).await?
+    else {
         return Ok(ReviewedCredit::pending(ReviewedCreditState::Unbound));
     };
     if binding.persona_id != persona_id {
         return Err(CreditBindingError::WrongSelection);
     }
-    let Some(decision) = read_one::<_, CreditReviewDecision>(conn, persona_name, &id.to_string()).await? else {
+    let Some(decision) =
+        read_one::<_, CreditReviewDecision>(conn, persona_name, &id.to_string()).await?
+    else {
         return Ok(ReviewedCredit::pending(ReviewedCreditState::AwaitingReview));
     };
     let mut result = credit_status(conn, persona_name, id).await?;
@@ -32,7 +36,17 @@ pub async fn retry_decided<T: Transport>(
     }
     result.state = ReviewedCreditState::AwaitingAcceptance;
     let review_id = decision.review.review_id;
-    settle_passed(conn, persona_name, persona_id, id, &binding, &decision.review, review_id, result).await
+    settle_passed(
+        conn,
+        persona_name,
+        persona_id,
+        id,
+        &binding,
+        &decision.review,
+        review_id,
+        result,
+    )
+    .await
 }
 
 /// One bounded page of her decision ids, in id order after `after`, read from each row's key
@@ -58,7 +72,11 @@ pub async fn decided_page<T: Transport>(
         .await?;
     let listed: crate::orm::list_result::DataListResult = serde_json::from_value(value)?; // Decode the data/list command envelope once at the storage boundary.
     let full = listed.items.len() == page;
-    let ids = listed.items.iter().filter_map(|item| item["id"].as_str().map(str::to_string)).collect();
+    let ids = listed
+        .items
+        .iter()
+        .filter_map(|item| item["id"].as_str().map(str::to_string))
+        .collect();
     Ok((ids, full))
 }
 
@@ -68,7 +86,9 @@ pub async fn owed_acceptance<T: Transport>(
     persona_name: &str,
     id: &str,
 ) -> Result<Option<Uuid>, ClientError> {
-    let submission = Uuid::parse_str(id).map_err(|e| ClientError::Transport(format!("decision key {id} is not a submission id: {e}")))?;
+    let submission = Uuid::parse_str(id).map_err(|e| {
+        ClientError::Transport(format!("decision key {id} is not a submission id: {e}"))
+    })?;
     let accepted = read_one::<_, CreditReviewAcceptance>(conn, persona_name, id).await?;
     Ok(accepted.is_none().then_some(submission))
 }

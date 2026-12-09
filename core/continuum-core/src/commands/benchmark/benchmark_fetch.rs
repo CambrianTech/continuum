@@ -209,7 +209,8 @@ impl ActionCommand for BenchmarkFetch {
         const ROWS_PER_PAGE: u64 = 100;
         let estimated = u64::from(spec.tasks) * EST_BYTES_PER_ROW;
         let page_bytes = ROWS_PER_PAGE * EST_BYTES_PER_ROW;
-        let plan = crate::cognition::measurement_staging::plan_against_governor(estimated, page_bytes);
+        let plan =
+            crate::cognition::measurement_staging::plan_against_governor(estimated, page_bytes);
         if let Some(why) = plan.explain_refusal() {
             continuum_base::probe!(
                 class = "benchmark.staging.refused",
@@ -225,7 +226,10 @@ impl ActionCommand for BenchmarkFetch {
         // whole point of streaming, and reporting the suite would have the governor evicting a
         // peer to make room for bytes staging is never going to hold.
         staging.hold(plan.peak_bytes());
-        let streaming = matches!(plan, crate::cognition::measurement_staging::StagingPlan::Streamed { .. });
+        let streaming = matches!(
+            plan,
+            crate::cognition::measurement_staging::StagingPlan::Streamed { .. }
+        );
         continuum_base::probe!(
             class = "benchmark.staging.plan",
             benchmark = spec.name,
@@ -242,11 +246,8 @@ impl ActionCommand for BenchmarkFetch {
         let (row_count, tasks, adapter_note) = if streaming {
             let mut projected = 0usize;
             let mut failure: Option<String> = None;
-            let streamed = crate::cognition::swe_bench::stream_hf_rows(
-                dataset,
-                &config,
-                &split,
-                |row| {
+            let streamed =
+                crate::cognition::swe_bench::stream_hf_rows(dataset, &config, &split, |row| {
                     if failure.is_some() {
                         return Ok(());
                     }
@@ -261,10 +262,9 @@ impl ActionCommand for BenchmarkFetch {
                         Err(e) => failure = Some(e),
                     }
                     Ok(())
-                },
-            )
-            .await
-            .map_err(CommandError::Internal)?;
+                })
+                .await
+                .map_err(CommandError::Internal)?;
             match failure {
                 Some(e) => (streamed, None, Some(e)),
                 None => (streamed, Some(projected), None),
@@ -320,6 +320,5 @@ impl ActionCommand for BenchmarkFetch {
         })
     }
 }
-
 
 crate::register_stateless_command!(BenchmarkFetch);

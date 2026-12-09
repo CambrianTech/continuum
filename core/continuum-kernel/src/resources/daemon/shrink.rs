@@ -10,8 +10,8 @@
 use std::sync::Arc;
 
 use super::super::consumer::{ReclaimOutcome, ReclaimStatus};
-use super::super::ledger::{Elastic, ShrinkDue};
 use super::super::lease::LeaseError;
+use super::super::ledger::{Elastic, ShrinkDue};
 use super::{LeaseGuard, ResourceDaemon};
 
 /// The holder of an elastic lease: asked to give back, answering at once.
@@ -27,9 +27,18 @@ impl ResourceDaemon {
     /// core says each shrink once, so a holder registered after the section released could miss it: a tick in
     /// that gap would collect it, find no holder and drop it, and nothing would ask again (Fable and Codex on
     /// #6287 at 6083030588). Here no tick can run between the two.
-    pub fn hold_elastic(&self, guard: &LeaseGuard, elastic: Elastic, holder: Arc<dyn ShrinkHolder>) -> Result<(), LeaseError> {
+    pub fn hold_elastic(
+        &self,
+        guard: &LeaseGuard,
+        elastic: Elastic,
+        holder: Arc<dyn ShrinkHolder>,
+    ) -> Result<(), LeaseError> {
         let mut governor = self.governor.lock();
-        let ask = governor.ask_of(guard.lease_id()).ok_or_else(|| LeaseError::MissingLease { lease_id: guard.lease_id().to_owned() })?;
+        let ask = governor
+            .ask_of(guard.lease_id())
+            .ok_or_else(|| LeaseError::MissingLease {
+                lease_id: guard.lease_id().to_owned(),
+            })?;
         self.holders.lock().insert(ask, holder);
         if let Err(missing) = governor.make_elastic(guard.lease_id(), elastic) {
             self.holders.lock().remove(&ask); // not elastic after all: nothing may be asked of it
@@ -48,7 +57,9 @@ impl ResourceDaemon {
         {
             let mut governor = self.governor.lock();
             governor.shrinks_due(&mut due);
-            self.holders.lock().retain(|ask, _| governor.holds_ask(*ask));
+            self.holders
+                .lock()
+                .retain(|ask, _| governor.holds_ask(*ask));
         }
         for ask in due {
             let Some(holder) = self.holders.lock().get(&ask.ask).cloned() else {
@@ -66,7 +77,9 @@ impl ResourceDaemon {
             let applied = if refused {
                 governor.refused(&ask.lease_id) // it keeps all it holds; the gap goes to the elastic leases left
             } else {
-                governor.apply_reclaim_outcome(&ask.lease_id, &answer).map(|_remaining| ())
+                governor
+                    .apply_reclaim_outcome(&ask.lease_id, &answer)
+                    .map(|_remaining| ())
             };
             if let Err(gone) = applied {
                 continuum_base::probe!(class = "resources.shrink.stale", lease = %ask.lease_id, error = ?gone, "a given-back lease was already gone");

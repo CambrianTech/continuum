@@ -22,13 +22,18 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/identity/WhoamiParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/identity/WhoamiParams.ts"
+)]
 pub struct WhoamiParams {}
 
 #[derive(Debug, Clone, Serialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/identity/WhoamiResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/identity/WhoamiResult.ts"
+)]
 #[serde(rename_all = "camelCase")]
 pub struct WhoamiResult {
     /// The caller's DURABLE identity uuid — the one id this human/persona is

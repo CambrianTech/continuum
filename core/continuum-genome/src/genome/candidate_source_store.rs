@@ -23,8 +23,8 @@ use super::recall::ResidencyHint;
 use super::recall_impl::{CandidateArtifact, CandidateSource};
 use super::recall_trait::{CapabilityQuery, RecallContext};
 use super::tier::TierRole;
-use crate::inference::page_ref::{ArtifactId, PageKind};
 use crate::ai::embedding::{cosine_similarity, EmbeddingProvider};
+use crate::inference::page_ref::{ArtifactId, PageKind};
 
 /// One local genome layer as the recall source sees it — content-addressed
 /// identity + the text that describes what it's for (its card/domain/keywords),
@@ -84,7 +84,12 @@ pub fn stable_local_id(name: &str) -> ArtifactId {
 pub fn manifest_local_id(adapter: &crate::genome::adapter_manifest::TrainedAdapter) -> ArtifactId {
     let path = adapter.path.to_string_lossy();
     // Length-prefix the base so separators inside either component cannot collide.
-    stable_local_id(&format!("manifest:{}:{}{}", adapter.base_model_id.len(), adapter.base_model_id, path))
+    stable_local_id(&format!(
+        "manifest:{}:{}{}",
+        adapter.base_model_id.len(),
+        adapter.base_model_id,
+        path
+    ))
 }
 
 impl GenomeStoreCandidateSource {
@@ -197,7 +202,9 @@ mod tests {
     #[test]
     fn manifest_identity_separates_artifacts_and_bases_not_aliases() {
         let mut a = crate::genome::adapter_manifest::TrainedAdapter {
-            alias: "code".into(), path: "/genes/one.gguf".into(), base_model_id: "base-a".into(),
+            alias: "code".into(),
+            path: "/genes/one.gguf".into(),
+            base_model_id: "base-a".into(),
         };
         let original = manifest_local_id(&a);
         a.alias = "renamed".into();
@@ -228,22 +235,19 @@ mod tests {
     #[tokio::test]
     async fn a_minted_signature_outranks_match_text_and_wrong_space_falls_back() {
         let embedder: Arc<dyn EmbeddingProvider> = Arc::new(LexicalEmbedder::default());
-        let corpus: Vec<String> =
-            vec!["parse tokens into an ast".into(), "lex the source stream".into()];
+        let corpus: Vec<String> = vec![
+            "parse tokens into an ast".into(),
+            "lex the source stream".into(),
+        ];
         let corpus_ref = crate::genome::corpus_ref::CorpusRef {
             name: "parser-corpus".into(),
             content_hash: "sha256:00".into(),
             size_bytes: 1,
             source_url: None,
         };
-        let sig = crate::genome::signature::GeneSignature::mint(
-            &corpus,
-            corpus_ref,
-            &embedder,
-            0,
-        )
-        .await
-        .expect("mint");
+        let sig = crate::genome::signature::GeneSignature::mint(&corpus, corpus_ref, &embedder, 0)
+            .await
+            .expect("mint");
 
         // Signed layer: match_text is unrelated noise — the signature must carry it.
         let mut signed = layer("completely unrelated cooking recipes");

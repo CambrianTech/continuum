@@ -71,7 +71,9 @@ impl EpochMs {
     /// A `SystemTime` from the same wall clock (a file's mtime, say), or
     /// [`ClockBeforeEpoch`] when it is before 1970.
     pub fn of(time: SystemTime) -> Result<Self, ClockBeforeEpoch> {
-        let since = time.duration_since(UNIX_EPOCH).map_err(|_| ClockBeforeEpoch)?;
+        let since = time
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| ClockBeforeEpoch)?;
         // u64 milliseconds last until the year 584,556,019.
         Ok(EpochMs(since.as_millis() as u64))
     }
@@ -113,9 +115,21 @@ mod tests {
         let first = EpochMs::now();
         let second = EpochMs::read().expect("the test host's clock is after 1970");
         assert!(second >= first);
-        assert!(first.millis() > 1_700_000_000_000, "a real wall clock, not the pre-1970 epoch read");
-        assert_eq!(first.since(second).millis(), 0, "a later 'earlier' is zero, not a wrap");
-        assert_eq!(EpochMs::from_millis(5_000).since(EpochMs::from_millis(2_000)).millis(), 3_000);
+        assert!(
+            first.millis() > 1_700_000_000_000,
+            "a real wall clock, not the pre-1970 epoch read"
+        );
+        assert_eq!(
+            first.since(second).millis(),
+            0,
+            "a later 'earlier' is zero, not a wrap"
+        );
+        assert_eq!(
+            EpochMs::from_millis(5_000)
+                .since(EpochMs::from_millis(2_000))
+                .millis(),
+            3_000
+        );
     }
 
     // what this catches: the hand-rolled calendar math this replaced (two copies of a
@@ -123,8 +137,18 @@ mod tests {
     // from a real RFC 3339 date.
     #[test]
     fn rfc3339_is_a_real_utc_date_with_milliseconds() {
-        assert_eq!(EpochMs::from_millis(0).rfc3339(), "1970-01-01T00:00:00.000Z");
-        assert_eq!(EpochMs::from_millis(951_782_400_123).rfc3339(), "2000-02-29T00:00:00.123Z", "a leap day");
-        assert_eq!(EpochMs::from_millis(1_791_840_496_906).rfc3339(), "2026-10-12T21:28:16.906Z");
+        assert_eq!(
+            EpochMs::from_millis(0).rfc3339(),
+            "1970-01-01T00:00:00.000Z"
+        );
+        assert_eq!(
+            EpochMs::from_millis(951_782_400_123).rfc3339(),
+            "2000-02-29T00:00:00.123Z",
+            "a leap day"
+        );
+        assert_eq!(
+            EpochMs::from_millis(1_791_840_496_906).rfc3339(),
+            "2026-10-12T21:28:16.906Z"
+        );
     }
 }

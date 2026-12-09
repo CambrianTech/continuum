@@ -30,9 +30,19 @@ pub struct ShrinkDue {
 impl ResourceLeaseLedger {
     /// Mark `lease_id` elastic: the law may ask it to give back down to `elastic.floor`.
     pub fn make_elastic(&mut self, lease_id: &str, elastic: Elastic) -> Result<(), LeaseError> {
-        let held = self.leases.get(lease_id).ok_or_else(|| LeaseError::MissingLease { lease_id: lease_id.to_owned() })?;
+        let held = self
+            .leases
+            .get(lease_id)
+            .ok_or_else(|| LeaseError::MissingLease {
+                lease_id: lease_id.to_owned(),
+            })?;
         let (ask, kind) = (held.ask(), held.meta.kind);
-        self.core.apply(&Act::Elastic { ask, place: kind, floor: Bytes(elastic.floor), priority: elastic.priority });
+        self.core.apply(&Act::Elastic {
+            ask,
+            place: kind,
+            floor: Bytes(elastic.floor),
+            priority: elastic.priority,
+        });
         self.tell();
         Ok(())
     }
@@ -41,9 +51,19 @@ impl ResourceLeaseLedger {
     /// fixed holding (its floor all it holds, the top priority), until its holder marks it elastic again. The
     /// next settle shares the gap among the elastic leases left (Fable on #6287 at d8fbe6bc5c).
     pub fn refused(&mut self, lease_id: &str) -> Result<(), LeaseError> {
-        let held = self.leases.get(lease_id).ok_or_else(|| LeaseError::MissingLease { lease_id: lease_id.to_owned() })?;
+        let held = self
+            .leases
+            .get(lease_id)
+            .ok_or_else(|| LeaseError::MissingLease {
+                lease_id: lease_id.to_owned(),
+            })?;
         let (ask, kind, bytes) = (held.ask(), held.meta.kind, self.held_bytes(held));
-        self.core.apply(&Act::Elastic { ask, place: kind, floor: Bytes(bytes), priority: u8::MAX });
+        self.core.apply(&Act::Elastic {
+            ask,
+            place: kind,
+            floor: Bytes(bytes),
+            priority: u8::MAX,
+        });
         self.tell();
         Ok(())
     }
@@ -56,9 +76,20 @@ impl ResourceLeaseLedger {
         self.core.changed(&mut changed);
         for (owner, Asks(entries)) in changed {
             for (seq, status) in entries {
-                let Status::Shrink { place, to } = status else { continue };
-                if let Some((lease_id, held)) = self.leases.by_ask(continuum_sage::place::AskId { owner, seq }) {
-                    out.push(ShrinkDue { ask: held.ask(), lease_id: lease_id.clone(), kind: place, held: self.held_bytes(held), to: to.0 });
+                let Status::Shrink { place, to } = status else {
+                    continue;
+                };
+                if let Some((lease_id, held)) = self
+                    .leases
+                    .by_ask(continuum_sage::place::AskId { owner, seq })
+                {
+                    out.push(ShrinkDue {
+                        ask: held.ask(),
+                        lease_id: lease_id.clone(),
+                        kind: place,
+                        held: self.held_bytes(held),
+                        to: to.0,
+                    });
                 }
             }
         }

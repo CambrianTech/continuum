@@ -94,8 +94,8 @@ pub fn compute_state(
     now: u64,
     idle_since_ms: Option<u64>,
 ) -> ActivityState {
-    let directed_recent =
-        last_directed_ms > 0 && now.saturating_sub(last_directed_ms) < DIRECTED_LINGER.as_millis() as u64;
+    let directed_recent = last_directed_ms > 0
+        && now.saturating_sub(last_directed_ms) < DIRECTED_LINGER.as_millis() as u64;
     if hold_active || inflight > 0 || directed_recent {
         return ActivityState::Active;
     }
@@ -170,12 +170,10 @@ pub fn spawn_activity_gate() {
             let prev = gate().tx.borrow().state;
             // Thread the hysteresis memory: the instant inputs read active,
             // idle memory resets; the first idle instant starts the clock.
-            let instant_active = hold_active
-                || inflight > 0
-                || {
-                    let ld = LAST_DIRECTED_MS.load(Ordering::Acquire);
-                    ld > 0 && now.saturating_sub(ld) < DIRECTED_LINGER.as_millis() as u64
-                };
+            let instant_active = hold_active || inflight > 0 || {
+                let ld = LAST_DIRECTED_MS.load(Ordering::Acquire);
+                ld > 0 && now.saturating_sub(ld) < DIRECTED_LINGER.as_millis() as u64
+            };
             if instant_active {
                 idle_since = None;
             } else if idle_since.is_none() {
@@ -211,18 +209,22 @@ pub fn spawn_activity_gate() {
     });
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
 
     #[test]
     fn boredom_arises_slowly_and_dies_instantly() {
         let t0 = 1_000_000u64;
         // any engagement → Active, regardless of idle memory
-        assert_eq!(compute_state(true, 0, 0, t0, Some(0)), ActivityState::Active);
-        assert_eq!(compute_state(false, 2, 0, t0, Some(0)), ActivityState::Active);
+        assert_eq!(
+            compute_state(true, 0, 0, t0, Some(0)),
+            ActivityState::Active
+        );
+        assert_eq!(
+            compute_state(false, 2, 0, t0, Some(0)),
+            ActivityState::Active
+        );
         // directed linger: a turn 10s ago is still engagement
         assert_eq!(
             compute_state(false, 0, t0 - 10_000, t0, Some(0)),

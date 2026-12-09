@@ -26,7 +26,9 @@ use serde_json::{json, Value};
 
 use crate::capacity::gossip::{global_ledger, CapacityOffer, PUBLISH_INTERVAL_MS};
 use crate::resources::{ResourceDaemon, ResourceKind};
-use crate::runtime::{CommandExecutor, CommandResult, LateBound, ModuleConfig, ModulePriority, ServiceModule};
+use crate::runtime::{
+    CommandExecutor, CommandResult, LateBound, ModuleConfig, ModulePriority, ServiceModule,
+};
 use airc_core::RoomId;
 
 pub struct GridCapacityModule {
@@ -186,7 +188,10 @@ pub(crate) fn offer_from_board(
         // The seat's own admission truth, not roster arithmetic: lanes minus everything in
         // flight on them, local and leased-in alike, minus the slots it has GRANTED to
         // spillers that have not arrived yet (card c84d885a, S1) — one owner for the number.
-        free_slots_live: crate::persona::placement_reservation::free_slots_live_now(serving.lanes, at_ms),
+        free_slots_live: crate::persona::placement_reservation::free_slots_live_now(
+            serving.lanes,
+            at_ms,
+        ),
         lane_wait_p50_ms: crate::inference::resource_admission::leased_in_wait_p50_ms().0,
         lane_wait_samples: crate::inference::resource_admission::leased_in_wait_p50_ms().1,
         // One seat's width, by the same owner as this node's own row (`LanePlan::serving`), so local and
@@ -194,10 +199,11 @@ pub(crate) fn offer_from_board(
         served_context_window: crate::capacity::window_grant::current_seat().wire_tokens(),
         // This seat's measured speed for what it serves, so peers can ORDER placement by it
         // (card 86fef3c3); unmeasured beacons 0.
-        decode_tps_milli: serving
-            .active_model
-            .as_deref()
-            .map_or(0, |model| crate::capacity::gossip::beacon_decode_milli(&crate::inference::decode_knee::rate_for(model))),
+        decode_tps_milli: serving.active_model.as_deref().map_or(0, |model| {
+            crate::capacity::gossip::beacon_decode_milli(&crate::inference::decode_knee::rate_for(
+                model,
+            ))
+        }),
         // The affirmative capability list — one emission source (card 8bd75362, doctrine #3941):
         // a gate checks membership here and refuses on absence; an older core advertises
         // nothing (serde default), so typed absence is safe by construction.
@@ -216,13 +222,35 @@ mod tests {
     fn a_ram_only_board_offers_cpu_capacity_and_an_empty_board_offers_nothing() {
         use crate::resources::{KindLedger, LeaseBoard};
         let ram_only = LeaseBoard {
-            kinds: vec![KindLedger { kind: ResourceKind::Ram, capacity_bytes: 16 << 30, granted_bytes: 0, available_bytes: 8 << 30, measured_bytes: 0, physical_used_bytes: 0, external_bytes: 0, fixed_bytes: 0, ceiling_bytes: 0, lease_count: 0 }],
+            kinds: vec![KindLedger {
+                kind: ResourceKind::Ram,
+                capacity_bytes: 16 << 30,
+                granted_bytes: 0,
+                available_bytes: 8 << 30,
+                measured_bytes: 0,
+                physical_used_bytes: 0,
+                external_bytes: 0,
+                fixed_bytes: 0,
+                ceiling_bytes: 0,
+                lease_count: 0,
+            }],
             leases: Vec::new(),
             attributions: Vec::new(),
         };
         let o = offer_from_board(&ram_only, 7).expect("RAM alone is a capacity"); // JUSTIFIED: the invariant under test
         assert_eq!(o.gpu_total_bytes, 0);
         assert_eq!(o.system_ram_free_bytes, 8 << 30);
-        assert!(offer_from_board(&LeaseBoard { kinds: Vec::new(), leases: Vec::new(), attributions: Vec::new() }, 7).is_none(), "nothing governed = no offer");
+        assert!(
+            offer_from_board(
+                &LeaseBoard {
+                    kinds: Vec::new(),
+                    leases: Vec::new(),
+                    attributions: Vec::new()
+                },
+                7
+            )
+            .is_none(),
+            "nothing governed = no offer"
+        );
     }
 }

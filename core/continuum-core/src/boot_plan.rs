@@ -106,7 +106,10 @@ fn step_adopt_lanes() -> Outcome {
         }
         lines.push(format!("pid {pid}: {evidence}"));
     }
-    Outcome::Ok(format!("{adopted} adopted, {reaped} reaped [{}]", lines.join("; ")))
+    Outcome::Ok(format!(
+        "{adopted} adopted, {reaped} reaped [{}]",
+        lines.join("; ")
+    ))
 }
 
 /// The airc transport daemon — the one service whose absence makes the whole
@@ -115,8 +118,12 @@ fn step_airc_daemon() -> Outcome {
     use crate::airc::daemon_supervisor::{spawn, Spawned};
     match spawn() {
         Spawned::Answering => Outcome::Ok("daemon answering".into()),
-        Spawned::Issued(route) => Outcome::Ok(format!("daemon start issued through {route}; discovery waits for it to answer")),
-        Spawned::BinaryAbsent => Outcome::Skipped("airc binary absent — transportless box (CI/fresh)".into()),
+        Spawned::Issued(route) => Outcome::Ok(format!(
+            "daemon start issued through {route}; discovery waits for it to answer"
+        )),
+        Spawned::BinaryAbsent => {
+            Outcome::Skipped("airc binary absent — transportless box (CI/fresh)".into())
+        }
         Spawned::NoHome => Outcome::Failed(
             "cannot spawn airc daemon: neither USERPROFILE nor HOME is set, so the \
              machine-account scope is unresolvable — a daemon spawned from the repo CWD \
@@ -186,13 +193,16 @@ fn step_eye_node_beside(repo_root: &std::path::Path) -> Outcome {
         .and_then(|path| std::fs::canonicalize(path).ok())
     {
         Some(node) => node,
-        None => return Outcome::Skipped("eye-node needs a resolvable node executable on PATH".into()),
+        None => {
+            return Outcome::Skipped("eye-node needs a resolvable node executable on PATH".into())
+        }
     };
     let command = eye_node_command(repo_root, &endpoint, &node);
     match spawn_eye_logged(command, &log) {
         Ok(pid) => Outcome::Ok(format!(
             "eye-node spawned pid {} for {endpoint}; registration pending; log {}",
-            pid, log_path.display()
+            pid,
+            log_path.display()
         )),
         Err(e) => Outcome::Skipped(format!("eye-node launch for {endpoint} failed: {e}")),
     }
@@ -200,7 +210,11 @@ fn step_eye_node_beside(repo_root: &std::path::Path) -> Outcome {
 
 /// Pass the core's endpoint authority to the worker. Invoke the installed JS entry
 /// through node directly: npx is a .cmd shim on Windows and may fetch packages.
-fn eye_node_command(repo_root: &std::path::Path, endpoint: &str, node: &std::path::Path) -> std::process::Command {
+fn eye_node_command(
+    repo_root: &std::path::Path,
+    endpoint: &str,
+    node: &std::path::Path,
+) -> std::process::Command {
     let mut command = std::process::Command::new(node);
     command
         .arg(repo_root.join("node_modules/tsx/dist/cli.mjs"))
@@ -221,9 +235,15 @@ pub fn start_service_eye(
     if !root.is_absolute() {
         return Err("browser asset root must be absolute".into());
     }
-    for relative in ["apps/eye-node/src/index.ts", "node_modules/tsx/dist/cli.mjs"] {
+    for relative in [
+        "apps/eye-node/src/index.ts",
+        "node_modules/tsx/dist/cli.mjs",
+    ] {
         if !root.join(relative).is_file() {
-            return Err(format!("browser asset missing: {}", root.join(relative).display()));
+            return Err(format!(
+                "browser asset missing: {}",
+                root.join(relative).display()
+            ));
         }
     }
     let node = continuum_base::shell_portable::locate_executable("node")
@@ -231,7 +251,8 @@ pub fn start_service_eye(
         .ok_or("browser worker needs Node on the service PATH")?;
     let log_path = std::path::PathBuf::from(crate::ipc::endpoint_paths::core_start_logfile())
         .with_file_name("continuum-eye-node.log");
-    let log = std::fs::File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
+    let log =
+        std::fs::File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
     let mut command = eye_node_command(root, endpoint, &node);
     command.env("CONTINUUM_EYE_STDIN_LIFELINE", "1");
     continuum_cli_lifecycle::windows_launch::spawn_owned_logged(&command, &log, &log, 0x0800_0000)
@@ -244,13 +265,21 @@ fn spawn_eye_logged(command: std::process::Command, log: &std::fs::File) -> std:
         // Reuse the restricted-handle launcher: std Command would let this long-lived
         // child inherit unrelated CLI-host pipes and keep their EOF open (#9bc0fc5e).
         continuum_cli_lifecycle::windows_launch::spawn_logged(
-            &command, log, log, 0x0800_0000, // CREATE_NO_WINDOW
-        ).map(|child| child.id())
+            &command,
+            log,
+            log,
+            0x0800_0000, // CREATE_NO_WINDOW
+        )
+        .map(|child| child.id())
     }
     #[cfg(not(windows))]
     {
         let mut command = command;
-        command.stdout(log.try_clone()?).stderr(log.try_clone()?).spawn().map(|child| child.id())
+        command
+            .stdout(log.try_clone()?)
+            .stderr(log.try_clone()?)
+            .spawn()
+            .map(|child| child.id())
     }
 }
 
@@ -302,9 +331,13 @@ pub fn run_beside_phase(receipt: &mut BootReceipt, repo_root: Option<&std::path:
                 // The installed service owns the Node/browser tree. A second
                 // beside worker would compete for provider registrations and
                 // survive independently of that owner. Never reap its children.
-                receipt.push("eye-node-beside", t, Outcome::Skipped(
-                    "Windows browser worker belongs to service-host; no detached launch".into()
-                ));
+                receipt.push(
+                    "eye-node-beside",
+                    t,
+                    Outcome::Skipped(
+                        "Windows browser worker belongs to service-host; no detached launch".into(),
+                    ),
+                );
             } else {
                 receipt.push("reap-eyes", t, step_reap_eyes());
                 let t = Instant::now();
@@ -357,12 +390,20 @@ mod tests {
         let node = root.join("node executable");
         let command = eye_node_command(&root, endpoint, &node);
         assert_eq!(command.get_program(), node.as_os_str());
-        assert_eq!(command.get_current_dir(), Some(root.join("apps/eye-node").as_path()));
-        assert_eq!(command.get_args().collect::<Vec<_>>(), vec![
-            root.join("node_modules/tsx/dist/cli.mjs").as_os_str(),
-            root.join("apps/eye-node/src/index.ts").as_os_str(),
-        ]);
-        assert!(command.get_envs().any(|(key, value)|
-            key == "CONTINUUM_CORE_SOCKET" && value == Some(std::ffi::OsStr::new(endpoint))));
+        assert_eq!(
+            command.get_current_dir(),
+            Some(root.join("apps/eye-node").as_path())
+        );
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            vec![
+                root.join("node_modules/tsx/dist/cli.mjs").as_os_str(),
+                root.join("apps/eye-node/src/index.ts").as_os_str(),
+            ]
+        );
+        assert!(command
+            .get_envs()
+            .any(|(key, value)| key == "CONTINUUM_CORE_SOCKET"
+                && value == Some(std::ffi::OsStr::new(endpoint))));
     }
 }

@@ -34,11 +34,11 @@
 //! does not yet catch a node that lies about its size.
 
 use super::node::{GridNode, NodeCapability};
-use crate::routing::trust_level::TrustLevel;
 use super::registry::NodeRegistry;
 use crate::capacity::eligibility::{
     eligible, Capability, CapabilitySet, Offer, Requirement, WorkShape,
 };
+use crate::routing::trust_level::TrustLevel;
 
 /// Params key by which a caller declares the floor a job cannot run below.
 ///
@@ -530,7 +530,9 @@ mod tests {
                     assert_eq!(node.node_id, "10.0.0.3");
                     assert_eq!(reason, "no local GPU");
                 }
-                RouteDecision::Local | RouteDecision::Refused(_) => panic!("undeclared jobs must route as they always did"),
+                RouteDecision::Local | RouteDecision::Refused(_) => {
+                    panic!("undeclared jobs must route as they always did")
+                }
             }
         }
 
@@ -667,28 +669,60 @@ mod tests {
             RouteDecision::Local | RouteDecision::Refused(_) => panic!("Expected remote routing"),
         }
         // An explicit destination must never turn into local execution on failure.
-        for invalid in [serde_json::Value::Null, serde_json::json!(7), serde_json::json!(""), serde_json::json!("  ")] {
+        for invalid in [
+            serde_json::Value::Null,
+            serde_json::json!(7),
+            serde_json::json!(""),
+            serde_json::json!("  "),
+        ] {
             assert!(matches!(
-                router.route("genome/train", &serde_json::json!({"nodeId": invalid}), &registry),
+                router.route(
+                    "genome/train",
+                    &serde_json::json!({"nodeId": invalid}),
+                    &registry
+                ),
                 RouteDecision::Refused(RouteRefusal::InvalidNodeId)
             ));
         }
         assert!(matches!(
-            router.route("genome/train", &serde_json::json!({"nodeId": "missing"}), &registry),
+            router.route(
+                "genome/train",
+                &serde_json::json!({"nodeId": "missing"}),
+                &registry
+            ),
             RouteDecision::Refused(RouteRefusal::UnknownNode(_))
         ));
-        registry.set_trust("100.1.2.3", TrustLevel::Blocked).expect("existing fixture node");
+        registry
+            .set_trust("100.1.2.3", TrustLevel::Blocked)
+            .expect("existing fixture node");
         assert!(matches!(
-            router.route("genome/train", &serde_json::json!({"nodeId": "100.1.2.3"}), &registry),
+            router.route(
+                "genome/train",
+                &serde_json::json!({"nodeId": "100.1.2.3"}),
+                &registry
+            ),
             RouteDecision::Refused(RouteRefusal::UntrustedNode(_))
         ));
         for trust in [TrustLevel::Blocked, TrustLevel::Trusted] {
-            registry.set_trust("100.1.2.3", trust).expect("existing fixture node");
-            for command in [super::super::commands::TRUST, super::super::commands::SEND, super::super::commands::ROUTE] {
-                assert!(matches!(
-                    router.route(command, &serde_json::json!({"nodeId": "100.1.2.3"}), &registry),
-                    RouteDecision::Local
-                ), "control operands stay local for both dry-run and dispatch");
+            registry
+                .set_trust("100.1.2.3", trust)
+                .expect("existing fixture node");
+            for command in [
+                super::super::commands::TRUST,
+                super::super::commands::SEND,
+                super::super::commands::ROUTE,
+            ] {
+                assert!(
+                    matches!(
+                        router.route(
+                            command,
+                            &serde_json::json!({"nodeId": "100.1.2.3"}),
+                            &registry
+                        ),
+                        RouteDecision::Local
+                    ),
+                    "control operands stay local for both dry-run and dispatch"
+                );
             }
         }
     }

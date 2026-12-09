@@ -48,7 +48,6 @@ impl ViewPlacement {
     pub(in super::super) fn len(&self) -> usize {
         self.len
     }
-
 }
 
 impl LlmDeliberationFaculty {
@@ -68,7 +67,11 @@ impl LlmDeliberationFaculty {
     /// (a stored body at its measured size), at the source's priority. There is no separate
     /// history claim for the view, so the allocation that weighs her reply also decides, once, how
     /// much of her context she reads, in the very prices the start keeps within.
-    pub(in super::super) fn view_claims(&self, streams: &Streams, cost: AllocationEstimate) -> Vec<continuum_context::allocation::ViewClaim> {
+    pub(in super::super) fn view_claims(
+        &self,
+        streams: &Streams,
+        cost: AllocationEstimate,
+    ) -> Vec<continuum_context::allocation::ViewClaim> {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
@@ -87,22 +90,28 @@ impl LlmDeliberationFaculty {
                 // cannot hold it turns the epoch over, never refuses her turn.
                 let held = claim.floor.max(claim.held);
                 continuum_context::allocation::ViewClaim {
-                claim: continuum_context::flex::FlexClaim {
-                    source_id: format!("{VIEW_CLAIM}{}", claim.source),
-                    priority: claim.weight(),
-                    floor_tokens: Self::clamp_u32(claim.floor),
-                    min_tokens: Self::clamp_u32(held),
-                    max_tokens: Self::clamp_u32(claim.full.max(claim.held)),
-                    required: source.required(),
-                },
-                consumer: source.consumer(),
-                // Her conversation's turn that arrived during this act, at this act's price.
-                arrived: if claim.source == crate::cognition::context_streams::conversation::NAME {
-                    streams.conversation.arrived().map_or(0, |message| Self::clamp_u32(cost.block(&message))) // map_or: no turn arrived during this act
-                } else {
-                    0
-                },
-            }
+                    claim: continuum_context::flex::FlexClaim {
+                        source_id: format!("{VIEW_CLAIM}{}", claim.source),
+                        priority: claim.weight(),
+                        floor_tokens: Self::clamp_u32(claim.floor),
+                        min_tokens: Self::clamp_u32(held),
+                        max_tokens: Self::clamp_u32(claim.full.max(claim.held)),
+                        required: source.required(),
+                    },
+                    consumer: source.consumer(),
+                    // Her conversation's turn that arrived during this act, at this act's price.
+                    arrived: if claim.source
+                        == crate::cognition::context_streams::conversation::NAME
+                    {
+                        streams
+                            .conversation
+                            .arrived()
+                            .map_or(0, |message| Self::clamp_u32(cost.block(&message)))
+                    // map_or: no turn arrived during this act
+                    } else {
+                        0
+                    },
+                }
             })
             .collect()
     }
@@ -111,11 +120,18 @@ impl LlmDeliberationFaculty {
     /// allocation's tokens): added to her view as rendered, it is what she holds at full detail
     /// (`View::collapsed_growth`). Her demand is measured from that, never from a render her last
     /// grant collapsed. No view yet collapsed nothing.
-    pub(in super::super) fn view_collapsed_growth(&self, streams: &Streams, cost: AllocationEstimate) -> usize {
+    pub(in super::super) fn view_collapsed_growth(
+        &self,
+        streams: &Streams,
+        cost: AllocationEstimate,
+    ) -> usize {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
-        self.context_view.lock().as_ref().map_or(0, |view| view.collapsed_growth(&cost, &sources)) // map_or: no view yet collapsed nothing
+        self.context_view
+            .lock()
+            .as_ref()
+            .map_or(0, |view| view.collapsed_growth(&cost, &sources)) // map_or: no view yet collapsed nothing
     }
 
     /// Keep her view within what the window's one allocation granted its sources, plus `room`
@@ -149,7 +165,8 @@ impl LlmDeliberationFaculty {
         // A start the plan did not fund (`StartRefused`) is carried out typed: the view's closure
         // contract answers grants only, so the cause is held here and returned in place of the
         // mismatch the empty answer raises.
-        let refused: std::cell::Cell<Option<continuum_context::allocation::StartRefused>> = std::cell::Cell::new(None);
+        let refused: std::cell::Cell<Option<continuum_context::allocation::StartRefused>> =
+            std::cell::Cell::new(None);
         let typed = |mismatch: continuum_context::view::GrantMismatch| match refused.take() {
             Some(start) => ViewSizing::Start(start),
             None => ViewSizing::Mismatch(mismatch),
@@ -171,8 +188,10 @@ impl LlmDeliberationFaculty {
             .lock()
             .as_ref()
             .map_or((None, 0), |view| (view.appended_per_act(), view.chars())); // map_or: no view yet, nothing appended
-        // One act's measured appends, priced at this view's own tokens per character.
-        let next_act_tokens = appended_per_act.map(|chars| (chars as u64 * view_tokens as u64).div_ceil(view_chars.max(1) as u64) as usize);
+                                                                                // One act's measured appends, priced at this view's own tokens per character.
+        let next_act_tokens = appended_per_act.map(|chars| {
+            (chars as u64 * view_tokens as u64).div_ceil(view_chars.max(1) as u64) as usize
+        });
         // An allocator that answered for the wrong number of sources refuses the turn: the held
         // view stays as state, but a prompt built on a broken contract is never sent (Codex on #5564).
         // A start is sized from the same one plan as if the reply held its whole want
@@ -180,19 +199,32 @@ impl LlmDeliberationFaculty {
         // this act keeps, restores or turns over is judged against what this act was granted.
         // A start funds her head's next epoch from its room only while every required floor still
         // fits beside it; else the head keeps its levels and the start keeps its room.
-        let required_floors: usize = act.plan.allocations.iter().filter(|a| a.required && a.source_id.starts_with(VIEW_CLAIM)).map(|a| a.requested_floor as usize).sum();
+        let required_floors: usize = act
+            .plan
+            .allocations
+            .iter()
+            .filter(|a| a.required && a.source_id.starts_with(VIEW_CLAIM))
+            .map(|a| a.requested_floor as usize)
+            .sum();
         let room_all = act.start_room() as usize;
         let funds_head = room_all >= head_growth.saturating_add(required_floors);
-        let start_room = if funds_head { room_all - head_growth } else { room_all };
-        let sized = |claims: &[Claim]| match start_grants(claims, &act.plan, start_room, next_act_tokens) {
-            Ok(grants) => grants,
-            Err(start) => {
-                refused.set(Some(start));
-                Vec::new()
-            }
+        let start_room = if funds_head {
+            room_all - head_growth
+        } else {
+            room_all
         };
-        let due = turnover_due(view_tokens, granted + room, next_act_tokens, || self.view_would_restore(cost, &prompt.streams, &sized))
-            .map_err(&typed)?;
+        let sized =
+            |claims: &[Claim]| match start_grants(claims, &act.plan, start_room, next_act_tokens) {
+                Ok(grants) => grants,
+                Err(start) => {
+                    refused.set(Some(start));
+                    Vec::new()
+                }
+            };
+        let due = turnover_due(view_tokens, granted + room, next_act_tokens, || {
+            self.view_would_restore(cost, &prompt.streams, &sized)
+        })
+        .map_err(&typed)?;
         if due == Turnover::Keep {
             return kept();
         }
@@ -231,7 +263,9 @@ impl LlmDeliberationFaculty {
         // (`budget_fault` / `capacity_error`, view.rs), never sent without it.
         // (`escalation_needed` is only probed; it refuses nothing.)
         let shed = act.shed_view_sources();
-        let started = self.turn_over_view_with(cost, &prompt.streams, &shed, &sized).map_err(&typed)?;
+        let started = self
+            .turn_over_view_with(cost, &prompt.streams, &shed, &sized)
+            .map_err(&typed)?;
         prompt.grounding_at = started.len();
         prompt.history.splice(0..view.len, started);
         // Her view re-prefills from here, so a gene set the composer proposed rides this start
@@ -257,7 +291,9 @@ impl LlmDeliberationFaculty {
         // re-prefills only her view; adopting a new head there recomputed everything (Benchy, the
         // M5, 2026-11-10 21:52Z: her tools changed at a turnover, 0 of 25,228 tokens cached). New
         // verbs ride her tail until then.
-        Ok(ViewFitted { head_funded: funds_head && view.started })
+        Ok(ViewFitted {
+            head_funded: funds_head && view.started,
+        })
     }
 
     /// Append this act's changes to her view and return its messages, and whether this act
@@ -294,7 +330,12 @@ impl LlmDeliberationFaculty {
             );
         } else {
             let whole = |claims: &[Claim]| claims.iter().map(|claim| claim.full).collect();
-            match View::start(&AllocationEstimate::uncalibrated(), Vec::new(), &sources, whole) {
+            match View::start(
+                &AllocationEstimate::uncalibrated(),
+                Vec::new(),
+                &sources,
+                whole,
+            ) {
                 Ok((view, _)) => {
                     let view = held.insert(view);
                     self.tool_head_turned_over();
@@ -321,7 +362,12 @@ impl LlmDeliberationFaculty {
     /// Redo this act's append to her view within `budget_tokens`, every block priced by her view's
     /// allocation estimate (`cost`), the unit of the budget (the caller re-checks the result in tokens). `None`
     /// when there is no unsent act to redo.
-    fn admit_view(&self, cost: AllocationEstimate, streams: &Streams, budget_tokens: usize) -> Option<Vec<ChatMessage>> {
+    fn admit_view(
+        &self,
+        cost: AllocationEstimate,
+        streams: &Streams,
+        budget_tokens: usize,
+    ) -> Option<Vec<ChatMessage>> {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
@@ -349,10 +395,20 @@ impl LlmDeliberationFaculty {
             let tail = &prompt.streams.tail;
             let result = tail.result();
             let level = |item: &continuum_context::source::Item<ContextMessage>| {
-                if paged && Some(item.id()) == result { continuum_context::level::Level::Page } else { continuum_context::level::Level::Full }
+                if paged && Some(item.id()) == result {
+                    continuum_context::level::Level::Page
+                } else {
+                    continuum_context::level::Level::Full
+                }
             };
             let memory = self.working_memory.as_deref();
-            let actions = memory.map(|memory| crate::cognition::context_streams::actions::Actions { memory, persona: self.persona_id });
+            let actions =
+                memory.map(
+                    |memory| crate::cognition::context_streams::actions::Actions {
+                        memory,
+                        persona: self.persona_id,
+                    },
+                );
             // Her earlier acts are what a repeat points at; with no memory she has none.
             let none = crate::cognition::context_streams::tail::Tail::default();
             let history: &dyn Source<ContextMessage> = match &actions {
@@ -370,12 +426,20 @@ impl LlmDeliberationFaculty {
 
     /// Her working-context `block` as her view judges it (an identical block she already holds is
     /// not sent again): the item to send ahead of her framing, or nothing.
-    pub(in super::super) fn judge_context(&self, block: String) -> Vec<continuum_context::view::Judged<ContextMessage>> {
-        let context = crate::cognition::context_streams::tail::Tail::context(self.persona_id, block);
+    pub(in super::super) fn judge_context(
+        &self,
+        block: String,
+    ) -> Vec<continuum_context::view::Judged<ContextMessage>> {
+        let context =
+            crate::cognition::context_streams::tail::Tail::context(self.persona_id, block);
         let none = crate::cognition::context_streams::tail::Tail::default();
         match self.context_view.lock().as_ref() {
-            Some(view) => view.judge_tail(&context, &none, |_| continuum_context::level::Level::Full),
-            None => continuum_context::view::Judged::unheld(&context, |_| continuum_context::level::Level::Full),
+            Some(view) => {
+                view.judge_tail(&context, &none, |_| continuum_context::level::Level::Full)
+            }
+            None => continuum_context::view::Judged::unheld(&context, |_| {
+                continuum_context::level::Level::Full
+            }),
         }
     }
 
@@ -386,7 +450,11 @@ impl LlmDeliberationFaculty {
     /// (`DeliberationPromptView::resumes_at`); then nothing may rewind this act ([`View::sent`]).
     /// Her result's attachments are never held: the next act shows it as text.
     pub(in super::super) fn view_served(&self, view: &DeliberationPromptView) {
-        let sent: Vec<_> = view.sent_tail().into_iter().map(|(item, _)| item.clone()).collect();
+        let sent: Vec<_> = view
+            .sent_tail()
+            .into_iter()
+            .map(|(item, _)| item.clone())
+            .collect();
         let memory = self.working_memory.as_deref();
         let mut held = self.context_view.lock();
         let Some(context) = held.as_mut() else {
@@ -410,11 +478,18 @@ impl LlmDeliberationFaculty {
 
     /// Whether her view, started now under `allocate`'s grants in `cost`, would show her more than
     /// it holds.
-    fn view_would_restore(&self, cost: AllocationEstimate, streams: &Streams, allocate: impl FnOnce(&[Claim]) -> Vec<usize>) -> Result<bool, continuum_context::view::GrantMismatch> {
+    fn view_would_restore(
+        &self,
+        cost: AllocationEstimate,
+        streams: &Streams,
+        allocate: impl FnOnce(&[Claim]) -> Vec<usize>,
+    ) -> Result<bool, continuum_context::view::GrantMismatch> {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
-        self.context_view.lock().as_ref().map_or(Ok(false), |view| view.start_would_restore(&cost, &sources, allocate)) // map_or: no view yet holds nothing to restore
+        self.context_view.lock().as_ref().map_or(Ok(false), |view| {
+            view.start_would_restore(&cost, &sources, allocate)
+        }) // map_or: no view yet holds nothing to restore
     }
 
     /// Start a new epoch of her view under `allocate`'s grants, each kept as `cost` prices what it
@@ -430,7 +505,9 @@ impl LlmDeliberationFaculty {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id));
         let (withheld, sources): (Vec<_>, Vec<_>) =
-            Self::view_sources(streams, memory_streams.as_ref()).into_iter().partition(|source| shed.contains(&source.name()));
+            Self::view_sources(streams, memory_streams.as_ref())
+                .into_iter()
+                .partition(|source| shed.contains(&source.name()));
         let mut held = self.context_view.lock();
         let started = if let Some(view) = held.as_mut() {
             view.turn_over(&cost, Vec::new(), &sources, allocate)
@@ -499,7 +576,12 @@ impl LlmDeliberationFaculty {
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
         let whole = |claims: &[Claim]| claims.iter().map(|claim| claim.full).collect();
-        match View::start(&AllocationEstimate::uncalibrated(), Vec::new(), &sources, whole) {
+        match View::start(
+            &AllocationEstimate::uncalibrated(),
+            Vec::new(),
+            &sources,
+            whole,
+        ) {
             Ok((view, _)) => Self::render(Some(&view)),
             Err(mismatch) => {
                 continuum_base::probe!(
@@ -529,8 +611,11 @@ impl LlmDeliberationFaculty {
         streams: &'a Streams,
         memory: Option<&'a MemoryStreams<'a>>,
     ) -> Vec<&'a dyn Source<ContextMessage>> {
-        let mut sources: Vec<&dyn Source<ContextMessage>> =
-            streams.blocks.iter().map(|block| block as &dyn Source<ContextMessage>).collect();
+        let mut sources: Vec<&dyn Source<ContextMessage>> = streams
+            .blocks
+            .iter()
+            .map(|block| block as &dyn Source<ContextMessage>)
+            .collect();
         sources.push(&streams.held);
         sources.extend(memory.map(|m| &m.actions as &dyn Source<ContextMessage>));
         sources.push(&streams.conversation);
@@ -548,7 +633,9 @@ impl LlmDeliberationFaculty {
     }
 
     fn render(view: Option<&View<ContextMessage>>) -> Vec<ChatMessage> {
-        view.map_or_else(Vec::new, |view| view.render().map(ContextMessage::to_chat).collect()) // map_or_else: no view yet renders nothing
+        view.map_or_else(Vec::new, |view| {
+            view.render().map(ContextMessage::to_chat).collect()
+        }) // map_or_else: no view yet renders nothing
     }
 
     fn clamp_u32(chars: usize) -> u32 {
@@ -618,7 +705,11 @@ pub(in super::super) fn turnover_due<E>(
     if next_act_tokens.is_none_or(|tokens| tokens <= room_left) {
         return Ok(Turnover::Keep);
     }
-    Ok(if would_restore()? { Turnover::Restore } else { Turnover::Keep })
+    Ok(if would_restore()? {
+        Turnover::Restore
+    } else {
+        Turnover::Keep
+    })
 }
 
 #[cfg(test)]
@@ -670,7 +761,11 @@ pub(in super::super) fn start_grants(
 ) -> Result<Vec<usize>, continuum_context::allocation::StartRefused> {
     let grants: Vec<Option<&continuum_context::flex::SourceAllocation>> = claims
         .iter()
-        .map(|claim| plan.allocations.iter().find(|a| a.source_id == format!("{VIEW_CLAIM}{}", claim.source)))
+        .map(|claim| {
+            plan.allocations
+                .iter()
+                .find(|a| a.source_id == format!("{VIEW_CLAIM}{}", claim.source))
+        })
         .collect();
     let lowest = claims.iter().map(|claim| claim.priority).min().unwrap_or(0); // unwrap_or: no claims means nothing to grant
     let grounding: usize = claims
@@ -719,17 +814,32 @@ pub(in super::super) fn start_grants(
         .zip(&grants)
         .map(|(claim, grant)| {
             let (floor, max, required, newest) = grant.map_or((0, 0, false, 0), |a| {
-                let newest = if claim.priority == lowest { LlmDeliberationFaculty::clamp_u32(claim.newest) } else { 0 };
+                let newest = if claim.priority == lowest {
+                    LlmDeliberationFaculty::clamp_u32(claim.newest)
+                } else {
+                    0
+                };
                 (a.requested_floor, a.allocated_tokens, a.required, newest)
             }); // map_or: a source the window granted nothing starts collapsed
-            continuum_context::allocation::StartSource { priority: claim.priority, fixed: claim.priority > lowest, required, floor, grant: max, newest }
+            continuum_context::allocation::StartSource {
+                priority: claim.priority,
+                fixed: claim.priority > lowest,
+                required,
+                floor,
+                grant: max,
+                newest,
+            }
         })
         .collect();
     // The start holds the required floors when the room the plan gave it can (raised toward them,
     // never past `available`: required means refuse if underfunded, never mint budget, Codex on
     // #5779). An underfunded floor or required floors past the room are the typed `StartRefused`,
     // carried to the turn's capacity refusal by the caller.
-    let required_floors: usize = sources.iter().filter(|s| s.required).map(|s| s.floor as usize).sum();
+    let required_floors: usize = sources
+        .iter()
+        .filter(|s| s.required)
+        .map(|s| s.floor as usize)
+        .sum();
     let share = |growing: usize, sources: &[continuum_context::allocation::StartSource]| {
         let start = (grounding + growing).max(required_floors).min(available);
         continuum_context::allocation::start_shares(LlmDeliberationFaculty::clamp_u32(start), sources).inspect_err(|refused| {
@@ -746,10 +856,17 @@ pub(in super::super) fn start_grants(
     // How deep the start collapses, from her measured re-reads and growth
     // (`continuum_context::depth`): each growing source's share where the measurement decides it,
     // the half above where it does not. Every size is already in the allocation's tokens.
-    let growing_at: Vec<usize> = (0..claims.len()).filter(|&index| claims[index].priority == lowest && grants[index].is_some()).collect();
-    let weighed: Vec<continuum_context::depth::Growing<'_>> = growing_at.iter().map(|&index| claims[index].growing(shares[index] as usize)).collect();
+    let growing_at: Vec<usize> = (0..claims.len())
+        .filter(|&index| claims[index].priority == lowest && grants[index].is_some())
+        .collect();
+    let weighed: Vec<continuum_context::depth::Growing<'_>> = growing_at
+        .iter()
+        .map(|&index| claims[index].growing(shares[index] as usize))
+        .collect();
     let room = continuum_context::depth::Room { growable, per_act };
-    if let continuum_context::depth::Depth::Chosen(chosen) = continuum_context::depth::choose(room, &weighed) {
+    if let continuum_context::depth::Depth::Chosen(chosen) =
+        continuum_context::depth::choose(room, &weighed)
+    {
         // The growing start is what the lowered grants hold, never the depth's own sum: that sum
         // prices her newest item rounded, so it can fall a token under it.
         let mut start = 0usize;
@@ -801,7 +918,10 @@ pub(in super::super) fn start_grants(
 /// floor or her newest item whole (the depth prices that item rounded, `StartSource::newest` ceiled;
 /// goal 7), and never above the grant the plan gave it.
 fn depth_grant(chosen_share: usize, source: &continuum_context::allocation::StartSource) -> u32 {
-    LlmDeliberationFaculty::clamp_u32(chosen_share).max(source.floor).max(source.newest).min(source.grant)
+    LlmDeliberationFaculty::clamp_u32(chosen_share)
+        .max(source.floor)
+        .max(source.newest)
+        .min(source.grant)
 }
 
 #[cfg(test)]

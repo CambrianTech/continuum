@@ -56,7 +56,11 @@ impl FileEngine {
     /// away). Symlink-escape on EXISTING paths is caught by PathSecurity's
     /// canonicalize check ([`validate_read`]); this is the floor for maybe-missing
     /// paths.
-    pub(super) fn secure_join(&self, root: &Path, relative: &str) -> Result<PathBuf, FileEngineError> {
+    pub(super) fn secure_join(
+        &self,
+        root: &Path,
+        relative: &str,
+    ) -> Result<PathBuf, FileEngineError> {
         let blocked = || {
             FileEngineError::Security(PathSecurityError::TraversalBlocked {
                 path: relative.to_string(),
@@ -75,7 +79,10 @@ impl FileEngine {
     /// Resolve a workspace-relative path for INTROSPECTION queries (`exists`,
     /// `list_dir`, `glob_match`) where the path is allowed to NOT exist yet.
     /// Thin wrapper over [`secure_join`] against the workspace root.
-    pub(super) fn validate_introspect_path(&self, relative: &str) -> Result<PathBuf, FileEngineError> {
+    pub(super) fn validate_introspect_path(
+        &self,
+        relative: &str,
+    ) -> Result<PathBuf, FileEngineError> {
         self.secure_join(self.security.workspace_root(), relative)
     }
 

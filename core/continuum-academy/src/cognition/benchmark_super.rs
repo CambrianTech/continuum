@@ -69,12 +69,17 @@ fn b64(s: &str) -> String {
 /// Extract the notebook-cell contents from the row's `pre_execute_cells` (a list of
 /// JSON-encoded `{content: ...}` strings) into one runnable prior-work script.
 pub fn prior_work_script(pre_execute_cells: &[serde_json::Value]) -> String {
-    let mut out = String::from("# Prior work from the task's masked scaffold — run/adapt as needed.\n");
+    let mut out =
+        String::from("# Prior work from the task's masked scaffold — run/adapt as needed.\n");
     for (i, cell) in pre_execute_cells.iter().enumerate() {
         let content = cell
             .as_str()
             .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-            .and_then(|v| v.get("content").and_then(|c| c.as_str()).map(str::to_string))
+            .and_then(|v| {
+                v.get("content")
+                    .and_then(|c| c.as_str())
+                    .map(str::to_string)
+            })
             .unwrap_or_else(|| cell.to_string()); // a cell that is not the {content} shape is kept RAW — she sees the original bytes, never a silently dropped step
         out.push_str(&format!("\n# --- cell {} ---\n{}\n", i + 1, content));
     }
@@ -206,11 +211,20 @@ mod tests {
     #[test]
     fn wiring_is_consistent_and_the_oracle_subset_is_declared() {
         let t = to_eval_task(0, &row()).unwrap();
-        assert_eq!(t.solution_file.as_deref(), Some("super/colbert_cpu/answer.json"));
+        assert_eq!(
+            t.solution_file.as_deref(),
+            Some("super/colbert_cpu/answer.json")
+        );
         assert!(t.prompt.contains("super/colbert_cpu/answer.json"));
         assert!(t.dod_shell.as_deref().unwrap().contains("grade.py"));
-        assert!(HARNESS_PY.contains("float_epsilon=1e-2"), "upstream epsilon verbatim");
-        assert!(HARNESS_PY.contains("LANDMARKS: not-evaluated"), "the deferred half must announce itself");
+        assert!(
+            HARNESS_PY.contains("float_epsilon=1e-2"),
+            "upstream epsilon verbatim"
+        );
+        assert!(
+            HARNESS_PY.contains("LANDMARKS: not-evaluated"),
+            "the deferred half must announce itself"
+        );
         // Prior-work cells decode into a runnable script, cell content extracted.
         let cells = row()["pre_execute_cells"].as_array().unwrap().clone();
         let script = prior_work_script(&cells);

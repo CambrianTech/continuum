@@ -104,7 +104,11 @@ impl ActionCommand for WorkCreate {
 pub(super) async fn held_repo(airc: &Airc) -> Result<Option<RepoId>, CommandError> {
     let held = crate::persona::work_board::board_index::board_held_by(airc)
         .await
-        .map_err(|e| CommandError::Internal(format!("work/create: could not read the cards you hold: {e}")))?;
+        .map_err(|e| {
+            CommandError::Internal(format!(
+                "work/create: could not read the cards you hold: {e}"
+            ))
+        })?;
     Ok(crate::persona::work_focus::focus_actionable_card(held.iter()).map(|c| c.repo.clone()))
 }
 
@@ -112,19 +116,34 @@ pub(super) async fn held_repo(airc: &Airc) -> Result<Option<RepoId>, CommandErro
 /// (project.json), bound at `activity/spawn`. `Ok(None)` = the room is not a project or
 /// declares none (an org room like cambriantech has no binding at all, and that is right:
 /// an org is not one repo). A read failure is a read failure.
-pub(super) async fn room_repo(airc: &Airc, room: &airc_lib::Room) -> Result<Option<RepoId>, CommandError> {
+pub(super) async fn room_repo(
+    airc: &Airc,
+    room: &airc_lib::Room,
+) -> Result<Option<RepoId>, CommandError> {
     let posts = airc
         .wall_posts_in(room, Some(crate::experience::binding::RECIPE_WALL_CATEGORY))
         .await
-        .map_err(|e| CommandError::Internal(format!("work/create: could not read the room's recipe binding: {e}")))?;
-    let binding = crate::experience::binding::project_binding(&posts)
-        .map_err(|e| CommandError::Internal(format!("work/create: the room's recipe binding is unreadable: {e}")))?;
-    let Some(repo) = binding.as_ref().and_then(|b| b.declared_repo().map(str::to_string)) else {
+        .map_err(|e| {
+            CommandError::Internal(format!(
+                "work/create: could not read the room's recipe binding: {e}"
+            ))
+        })?;
+    let binding = crate::experience::binding::project_binding(&posts).map_err(|e| {
+        CommandError::Internal(format!(
+            "work/create: the room's recipe binding is unreadable: {e}"
+        ))
+    })?;
+    let Some(repo) = binding
+        .as_ref()
+        .and_then(|b| b.declared_repo().map(str::to_string))
+    else {
         return Ok(None);
     };
-    RepoId::new(repo.clone())
-        .map(Some)
-        .map_err(|e| CommandError::Internal(format!("work/create: the room declares repo {repo:?}, which is not a repo key: {e:?}")))
+    RepoId::new(repo.clone()).map(Some).map_err(|e| {
+        CommandError::Internal(format!(
+            "work/create: the room declares repo {repo:?}, which is not a repo key: {e:?}"
+        ))
+    })
 }
 
 /// The distinct repos of every card she holds, in any state, for the refusal's hint.
@@ -142,7 +161,10 @@ pub(super) async fn repos_she_holds(airc: &Airc) -> Vec<String> {
 /// The words when nothing supplies a repo: her one argument first, with an example
 /// she can copy; the room's option second; the org-room fact last.
 pub(crate) fn repo_refusal(room: &str, repos_she_holds: &[String]) -> String {
-    let example = repos_she_holds.first().map(String::as_str).unwrap_or("owner/name"); // unwrap_or: she holds no card, so the example names the repo shape
+    let example = repos_she_holds
+        .first()
+        .map(String::as_str)
+        .unwrap_or("owner/name"); // unwrap_or: she holds no card, so the example names the repo shape
     let seen = if repos_she_holds.is_empty() {
         String::new()
     } else {

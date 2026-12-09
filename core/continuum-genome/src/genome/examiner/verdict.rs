@@ -49,7 +49,9 @@ pub enum NllEvidence {
         unrelated_with: f64,
         unrelated_without: f64,
     },
-    Unmeasured { why: String },
+    Unmeasured {
+        why: String,
+    },
 }
 
 /// One sitting of the acceptance test.
@@ -105,7 +107,13 @@ pub fn p_gene_better(with_gene: ArmTally, without_gene: ArmTally) -> f64 {
     let (ab, bb) = (with_gene.passed + 1, failed(with_gene) + 1);
     let (aa, ba) = (without_gene.passed + 1, failed(without_gene) + 1);
     (0..ab)
-        .map(|i| (ln_beta(aa + i, ba + bb) - f64::from(bb + i).ln() - ln_beta(1 + i, bb) - ln_beta(aa, ba)).exp())
+        .map(|i| {
+            (ln_beta(aa + i, ba + bb)
+                - f64::from(bb + i).ln()
+                - ln_beta(1 + i, bb)
+                - ln_beta(aa, ba))
+            .exp()
+        })
         .sum::<f64>()
         .clamp(0.0, 1.0)
 }
@@ -114,9 +122,14 @@ pub fn p_gene_better(with_gene: ArmTally, without_gene: ArmTally) -> f64 {
 /// [`UNRELATED_TASKS_TOLERATED`] unrelated task, and does not raise her unrelated NLL.
 pub fn decide(s: &ExamSitting) -> ExamVerdict {
     let p_better = p_gene_better(s.unseen.with_gene, s.unseen.without_gene);
-    let unrelated_delta = i64::from(s.unrelated.with_gene.passed) - i64::from(s.unrelated.without_gene.passed);
+    let unrelated_delta =
+        i64::from(s.unrelated.with_gene.passed) - i64::from(s.unrelated.without_gene.passed);
     let unrelated_nll_no_worse = match &s.nll {
-        NllEvidence::Measured { unrelated_with, unrelated_without, .. } => Some(unrelated_with <= unrelated_without),
+        NllEvidence::Measured {
+            unrelated_with,
+            unrelated_without,
+            ..
+        } => Some(unrelated_with <= unrelated_without),
         NllEvidence::Unmeasured { .. } => None,
     };
     let numbers = format!(
@@ -138,9 +151,18 @@ pub fn decide(s: &ExamSitting) -> ExamVerdict {
         },
     );
     let refusals: Vec<&str> = [
-        (p_better < ADMIT_AT, "not shown better on unseen related tasks"),
-        (unrelated_delta < -UNRELATED_TASKS_TOLERATED, "costs her unrelated work"),
-        (unrelated_nll_no_worse == Some(false), "raises her unrelated NLL"),
+        (
+            p_better < ADMIT_AT,
+            "not shown better on unseen related tasks",
+        ),
+        (
+            unrelated_delta < -UNRELATED_TASKS_TOLERATED,
+            "costs her unrelated work",
+        ),
+        (
+            unrelated_nll_no_worse == Some(false),
+            "raises her unrelated NLL",
+        ),
     ]
     .into_iter()
     .filter_map(|(failed, why)| failed.then_some(why))
@@ -151,5 +173,11 @@ pub fn decide(s: &ExamSitting) -> ExamVerdict {
     } else {
         format!("rejected, {}: {numbers}", refusals.join("; "))
     };
-    ExamVerdict { admit, p_better, unrelated_delta, unrelated_nll_no_worse, reason }
+    ExamVerdict {
+        admit,
+        p_better,
+        unrelated_delta,
+        unrelated_nll_no_worse,
+        reason,
+    }
 }

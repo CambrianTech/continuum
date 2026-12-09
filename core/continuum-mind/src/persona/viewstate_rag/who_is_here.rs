@@ -49,16 +49,15 @@ impl CriticalSource for WhoIsHere {
         let mut others = delivery.items;
         let mine = match others.iter().position(|item| item.key == me) {
             Some(at) => others.remove(at),
-            None => rag_items(
-                vec![member_unit(
-                    self.me,
-                    &self.my_name,
-                    continuum_positron::SenderKind::Agent,
-                    None,
-                    ctx.persona_id,
-                    None,
-                )])
-                .remove(0),
+            None => rag_items(vec![member_unit(
+                self.me,
+                &self.my_name,
+                continuum_positron::SenderKind::Agent,
+                None,
+                ctx.persona_id,
+                None,
+            )])
+            .remove(0),
         };
         // Others unknown (no shared rows outside her private room) is partial, never "only you".
         let room = ctx.airc_room.as_ref().map(|r| r.as_uuid());

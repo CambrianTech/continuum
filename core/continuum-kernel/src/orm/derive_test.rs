@@ -395,7 +395,10 @@ async fn round_trip_through_orm_store() {
     // sqlite reader's boolean list, or because its declared type was looked up under
     // the snake column name instead of the field's camel one (cancel_requested in
     // recipe_runs, 2026-10-13; a one-word name would pass either way).
-    assert!(loaded.review_approved, "a declared bool round-trips whatever its name");
+    assert!(
+        loaded.review_approved,
+        "a declared bool round-trips whatever its name"
+    );
     assert_eq!(loaded.tags, vec!["alpha", "beta"]);
     assert_eq!(loaded.description.as_deref(), Some("optional present"));
     assert!(loaded.expires_at_ms.is_none());
@@ -566,7 +569,11 @@ fn systemtime_infers_as_date() {
 #[test]
 fn peer_id_infers_as_uuid() {
     let schema = TypeInferenceProbe::collection_schema();
-    let holder = schema.fields.iter().find(|f| f.name == "holder").expect("holder field present");
+    let holder = schema
+        .fields
+        .iter()
+        .find(|f| f.name == "holder")
+        .expect("holder field present");
     assert_eq!(holder.field_type, FieldType::Uuid);
 }
 
@@ -668,29 +675,72 @@ fn type_inference_probe_registers_cleanly() {
 #[tokio::test]
 async fn an_evolved_optional_number_round_trips_exactly_and_bad_text_fails() {
     let (adapter, _tmp) = fresh_adapter().await;
-    let v1 = OrmStore::<EvolvingV1>::new(adapter.clone()).await.expect("v1 creates the table");
-    let first = EvolvingV1 { base: BaseEntity::for_new_record(), name: "before".into() };
-    v1.save(Uuid::parse_str(&first.base.id).unwrap(), &first).await.expect("v1 save");
+    let v1 = OrmStore::<EvolvingV1>::new(adapter.clone())
+        .await
+        .expect("v1 creates the table");
+    let first = EvolvingV1 {
+        base: BaseEntity::for_new_record(),
+        name: "before".into(),
+    };
+    v1.save(Uuid::parse_str(&first.base.id).unwrap(), &first)
+        .await
+        .expect("v1 save");
 
-    let v2 = OrmStore::<EvolvingV2>::new(adapter.clone()).await.expect("v2 over the same table");
-    let unset = EvolvingV2 { base: BaseEntity::for_new_record(), name: "unset".into(), rejected_at_ms: None };
-    v2.save(Uuid::parse_str(&unset.base.id).unwrap(), &unset).await.expect("the first write evolves the column");
+    let v2 = OrmStore::<EvolvingV2>::new(adapter.clone())
+        .await
+        .expect("v2 over the same table");
+    let unset = EvolvingV2 {
+        base: BaseEntity::for_new_record(),
+        name: "unset".into(),
+        rejected_at_ms: None,
+    };
+    v2.save(Uuid::parse_str(&unset.base.id).unwrap(), &unset)
+        .await
+        .expect("the first write evolves the column");
     let at: u64 = 1_791_893_847_734;
-    let marked = EvolvingV2 { base: BaseEntity::for_new_record(), name: "marked".into(), rejected_at_ms: Some(at) };
+    let marked = EvolvingV2 {
+        base: BaseEntity::for_new_record(),
+        name: "marked".into(),
+        rejected_at_ms: Some(at),
+    };
     let marked_id = Uuid::parse_str(&marked.base.id).unwrap();
-    v2.save(marked_id, &marked).await.expect("v2 save with the mark");
-    let loaded = v2.find_by_id(marked_id).await.expect("decodes").expect("present");
-    assert_eq!(loaded.rejected_at_ms, Some(at), "the integer reads back exactly");
+    v2.save(marked_id, &marked)
+        .await
+        .expect("v2 save with the mark");
+    let loaded = v2
+        .find_by_id(marked_id)
+        .await
+        .expect("decodes")
+        .expect("present");
+    assert_eq!(
+        loaded.rejected_at_ms,
+        Some(at),
+        "the integer reads back exactly"
+    );
 
-    let text = OrmStore::<EvolvingText>::new(adapter.clone()).await.expect("a text writer");
-    let bad = EvolvingText { base: BaseEntity::for_new_record(), name: "bad".into(), rejected_at_ms: Some("not-a-number".into()) };
+    let text = OrmStore::<EvolvingText>::new(adapter.clone())
+        .await
+        .expect("a text writer");
+    let bad = EvolvingText {
+        base: BaseEntity::for_new_record(),
+        name: "bad".into(),
+        rejected_at_ms: Some("not-a-number".into()),
+    };
     let bad_id = Uuid::parse_str(&bad.base.id).unwrap();
     text.save(bad_id, &bad).await.expect("text writer save");
-    let v2 = OrmStore::<EvolvingV2>::new(adapter).await.expect("v2 declares its types again");
-    let err = v2.find_by_id(bad_id).await.expect_err("a declared number holding text fails");
+    let v2 = OrmStore::<EvolvingV2>::new(adapter)
+        .await
+        .expect("v2 declares its types again");
+    let err = v2
+        .find_by_id(bad_id)
+        .await
+        .expect_err("a declared number holding text fails");
     // The decoder's own refusal, not serde's: without the declared decode, serde refuses
     // the string too, and this assertion must not pass on that.
-    assert!(format!("{err:?}").contains("declared number holding"), "{err:?}");
+    assert!(
+        format!("{err:?}").contains("declared number holding"),
+        "{err:?}"
+    );
 }
 
 // what this catches (Codex root, review of the fix above): the repair of rows ALREADY
@@ -701,7 +751,9 @@ async fn an_evolved_optional_number_round_trips_exactly_and_bad_text_fails() {
 #[tokio::test]
 async fn numbers_stored_as_text_in_a_legacy_column_decode_exactly_or_fail() {
     let (adapter, _tmp) = fresh_adapter().await;
-    let writer = OrmStore::<LegacyTextWriter>::new(adapter.clone()).await.expect("text columns");
+    let writer = OrmStore::<LegacyTextWriter>::new(adapter.clone())
+        .await
+        .expect("text columns");
     let write = |marked: &str, ratio: Option<&str>| LegacyTextWriter {
         base: BaseEntity::for_new_record(),
         marked_at_ms: Some(marked.to_string()),
@@ -710,16 +762,43 @@ async fn numbers_stored_as_text_in_a_legacy_column_decode_exactly_or_fail() {
     let past_2_53 = write("9007199254740993", Some("12.5"));
     let max = write(&u64::MAX.to_string(), None);
     let over = write("18446744073709551616", None);
-    let ids: Vec<Uuid> = [&past_2_53, &max, &over].iter().map(|r| Uuid::parse_str(&r.base.id).unwrap()).collect();
+    let ids: Vec<Uuid> = [&past_2_53, &max, &over]
+        .iter()
+        .map(|r| Uuid::parse_str(&r.base.id).unwrap())
+        .collect();
     for (id, row) in ids.iter().zip([&past_2_53, &max, &over]) {
         writer.save(*id, row).await.expect("legacy text write");
     }
-    let reader = OrmStore::<LegacyNumberReader>::new(adapter).await.expect("numbers declared over text");
-    let first = reader.find_by_id(ids[0]).await.expect("decodes").expect("present");
-    assert_eq!(first.marked_at_ms, Some(9_007_199_254_740_993), "above 2^53, exact");
+    let reader = OrmStore::<LegacyNumberReader>::new(adapter)
+        .await
+        .expect("numbers declared over text");
+    let first = reader
+        .find_by_id(ids[0])
+        .await
+        .expect("decodes")
+        .expect("present");
+    assert_eq!(
+        first.marked_at_ms,
+        Some(9_007_199_254_740_993),
+        "above 2^53, exact"
+    );
     assert_eq!(first.ratio, Some(12.5), "a genuine fraction is a float");
-    let second = reader.find_by_id(ids[1]).await.expect("decodes").expect("present");
-    assert_eq!(second.marked_at_ms, Some(u64::MAX), "the u64 boundary, exact");
-    let err = reader.find_by_id(ids[2]).await.expect_err("one past u64::MAX is not a u64");
-    assert!(format!("{err:?}").contains("declared number holding"), "refused by the decoder, not rounded: {err:?}");
+    let second = reader
+        .find_by_id(ids[1])
+        .await
+        .expect("decodes")
+        .expect("present");
+    assert_eq!(
+        second.marked_at_ms,
+        Some(u64::MAX),
+        "the u64 boundary, exact"
+    );
+    let err = reader
+        .find_by_id(ids[2])
+        .await
+        .expect_err("one past u64::MAX is not a u64");
+    assert!(
+        format!("{err:?}").contains("declared number holding"),
+        "refused by the decoder, not rounded: {err:?}"
+    );
 }

@@ -55,7 +55,9 @@ impl Shape for WaitsThatDecideFlow {
         let code = &unit.code;
         let mut out = Vec::new();
         for at in 0..code.len() {
-            let Some(what) = wait_at(code, at) else { continue };
+            let Some(what) = wait_at(code, at) else {
+                continue;
+            };
             let line = code[at].line;
             if !marker_with_reason(&unit.lines, line - 1, EVENT_EXEMPT) {
                 out.push(Site { line, what });
@@ -72,16 +74,21 @@ fn wait_at(code: &[Token], at: usize) -> Option<&'static str> {
         return None;
     }
     let prev = at.checked_sub(1).map(|p| &code[p]);
-    let called = code.get(at + 1).is_some_and(|n| n.is('(')) && !prev.is_some_and(|p| p.is_ident("fn"));
+    let called =
+        code.get(at + 1).is_some_and(|n| n.is('(')) && !prev.is_some_and(|p| p.is_ident("fn"));
     let method = prev.is_some_and(|p| p.is('.'));
     match t.text {
         "sleep" | "sleep_until" if called => Some(SLEEP),
         "interval" | "interval_at" if called && !method => Some(INTERVAL),
         // A builder's `.timeout(d)` configures a request's own deadline; the free `timeout(d, f)`
         // and the channel's `.recv_timeout(d)` are the waits.
-        "timeout" | "timeout_at" if called && !method => (!fails_on_elapse(code, at)).then_some(TIMEOUT),
+        "timeout" | "timeout_at" if called && !method => {
+            (!fails_on_elapse(code, at)).then_some(TIMEOUT)
+        }
         "recv_timeout" if called => (!fails_on_elapse(code, at)).then_some(TIMEOUT),
-        "tick_interval" => (code.get(at + 1).is_some_and(|n| n.is(':')) && code.get(at + 2).is_some_and(|n| n.is_ident("Some"))).then_some(TICK),
+        "tick_interval" => (code.get(at + 1).is_some_and(|n| n.is(':'))
+            && code.get(at + 2).is_some_and(|n| n.is_ident("Some")))
+        .then_some(TICK),
         "const" | "static" => duration_typed(code, at).then_some(DURATION_CONST),
         _ => None,
     }
@@ -93,13 +100,22 @@ fn duration_typed(code: &[Token], at: usize) -> bool {
     if code.get(i).is_some_and(|t| t.is_ident("mut")) {
         i += 1;
     }
-    if !code.get(i).is_some_and(|t| t.kind == Kind::Ident) || !code.get(i + 1).is_some_and(|t| t.is(':')) {
+    if !code.get(i).is_some_and(|t| t.kind == Kind::Ident)
+        || !code.get(i + 1).is_some_and(|t| t.is(':'))
+    {
         return false;
     }
     let ty_start = i + 2;
-    let Some(eq) = code[ty_start..].iter().position(|t| t.is('=') || t.is(';')).map(|n| ty_start + n) else { return false };
+    let Some(eq) = code[ty_start..]
+        .iter()
+        .position(|t| t.is('=') || t.is(';'))
+        .map(|n| ty_start + n)
+    else {
+        return false;
+    };
     let ty = &code[ty_start..eq];
-    ty.last().is_some_and(|t| t.is_ident("Duration")) && ty.iter().all(|t| t.kind == Kind::Ident || t.is(':'))
+    ty.last().is_some_and(|t| t.is_ident("Duration"))
+        && ty.iter().all(|t| t.kind == Kind::Ident || t.is(':'))
 }
 
 /// Whether the timeout called at `at` fails when it elapses: propagated or panicked on in its own
@@ -113,20 +129,28 @@ fn fails_on_elapse(code: &[Token], at: usize) -> bool {
     let statement = statement_keyword(code, at);
     let Some(open) = terminator else { return false };
     match statement {
-        Some(Keyword::Match) if code[open].is('{') => match_err_arm(code, open).is_some_and(|arm| is_error_path(code, arm)),
+        Some(Keyword::Match) if code[open].is('{') => {
+            match_err_arm(code, open).is_some_and(|arm| is_error_path(code, arm))
+        }
         Some(Keyword::If) if code[open].is('{') => {
             let then_close = matching_close(code, open);
             // `if let Err(_) = timeout(..)` or `if timeout(..).is_err()`: the then-block is the
             // elapsed side; otherwise the else-block is.
             // unwrap_or_default: a reversed range (an unclosed group) reads as empty
-            let tests_err = code.get(statement_start(code, at)..end).unwrap_or_default().iter().any(|t| t.is_ident("Err") || t.is_ident("is_err"));
+            let tests_err = code
+                .get(statement_start(code, at)..end)
+                .unwrap_or_default()
+                .iter()
+                .any(|t| t.is_ident("Err") || t.is_ident("is_err"));
             if tests_err {
                 is_error_path(code, open..then_close)
             } else {
                 else_block(code, then_close + 1).is_some_and(|block| is_error_path(code, block))
             }
         }
-        Some(Keyword::Let) => else_block(code, open).is_some_and(|block| is_error_path(code, block)),
+        Some(Keyword::Let) => {
+            else_block(code, open).is_some_and(|block| is_error_path(code, block))
+        }
         _ => false,
     }
 }
@@ -176,7 +200,11 @@ fn statement_start(code: &[Token], at: usize) -> usize {
         if prev.is(';') || prev.is('{') || prev.is('}') {
             break;
         }
-        i = if prev.is(')') || prev.is(']') { matching_open(code, i - 1).unwrap_or(i - 1) } else { i - 1 }; // unwrap_or: an unmatched close is its own group
+        i = if prev.is(')') || prev.is(']') {
+            matching_open(code, i - 1).unwrap_or(i - 1)
+        } else {
+            i - 1
+        }; // unwrap_or: an unmatched close is its own group
     }
     i
 }
@@ -193,7 +221,11 @@ fn expression_end(code: &[Token], from: usize) -> (usize, Option<usize>) {
         if t.is(';') || t.is(',') || t.is(')') || t.is(']') || t.is('}') {
             return (at, None);
         }
-        at = if t.is('(') || t.is('[') { matching_close(code, at) + 1 } else { at + 1 };
+        at = if t.is('(') || t.is('[') {
+            matching_close(code, at) + 1
+        } else {
+            at + 1
+        };
     }
     (at, None)
 }
@@ -217,7 +249,9 @@ fn match_err_arm(code: &[Token], open: usize) -> Option<Range<usize>> {
         } else {
             None
         };
-        if let Some(arrow) = pattern_end.filter(|&p| code.get(p).is_some_and(|n| n.is('=')) && code.get(p + 1).is_some_and(|n| n.is('>'))) {
+        if let Some(arrow) = pattern_end.filter(|&p| {
+            code.get(p).is_some_and(|n| n.is('=')) && code.get(p + 1).is_some_and(|n| n.is('>'))
+        }) {
             let body = arm_body(code, arrow + 2, close);
             if t.is_ident("Err") {
                 return Some(body);
@@ -236,7 +270,11 @@ fn arm_body(code: &[Token], from: usize, block_close: usize) -> Range<usize> {
     }
     let mut at = from;
     while at < block_close && !code[at].is(',') {
-        at = if code[at].is('(') || code[at].is('[') || code[at].is('{') { matching_close(code, at) + 1 } else { at + 1 };
+        at = if code[at].is('(') || code[at].is('[') || code[at].is('{') {
+            matching_close(code, at) + 1
+        } else {
+            at + 1
+        };
     }
     from..at
 }
@@ -253,7 +291,19 @@ fn else_block(code: &[Token], at: usize) -> Option<Range<usize>> {
 fn is_error_path(code: &[Token], range: Range<usize>) -> bool {
     // unwrap_or_default: a reversed range (an unclosed group) reads as empty
     code.get(range).unwrap_or_default().iter().any(|t| {
-        t.is('?') || (t.kind == Kind::Ident && matches!(t.text, "Err" | "panic" | "bail" | "unreachable" | "anyhow" | "expect" | "unwrap" | "todo"))
+        t.is('?')
+            || (t.kind == Kind::Ident
+                && matches!(
+                    t.text,
+                    "Err"
+                        | "panic"
+                        | "bail"
+                        | "unreachable"
+                        | "anyhow"
+                        | "expect"
+                        | "unwrap"
+                        | "todo"
+                ))
     })
 }
 
@@ -264,9 +314,23 @@ mod tests {
     use crate::shapes::{CrateDir, Half, Target, Text};
 
     fn found(src: &str) -> Vec<&'static str> {
-        let text = Text { repo: "core/x/src/a.rs".into(), krate: CrateDir("x".into()), half: Half::Production, target: Target::Library, text: src.into() };
-        let unit = Unit { text: &text, code: tokenize(&text.text).code, lines: text.text.lines().collect() };
-        WaitsThatDecideFlow.sites(&unit).into_iter().map(|s| s.what).collect()
+        let text = Text {
+            repo: "core/x/src/a.rs".into(),
+            krate: CrateDir("x".into()),
+            half: Half::Production,
+            target: Target::Library,
+            text: src.into(),
+        };
+        let unit = Unit {
+            text: &text,
+            code: tokenize(&text.text).code,
+            lines: text.text.lines().collect(),
+        };
+        WaitsThatDecideFlow
+            .sites(&unit)
+            .into_iter()
+            .map(|s| s.what)
+            .collect()
     }
 
     // what this catches: a new wait anywhere in the core, production or test. Fix it by waiting on
@@ -279,34 +343,88 @@ mod tests {
     // what this catches: the predicate missing a wait it exists for, across lines.
     #[test]
     fn every_wait_shape_is_a_site() {
-        assert_eq!(found("async fn f() { tokio::time::sleep(Duration::from_millis(50)).await; }"), [SLEEP]);
+        assert_eq!(
+            found("async fn f() { tokio::time::sleep(Duration::from_millis(50)).await; }"),
+            [SLEEP]
+        );
         assert_eq!(found("fn f() { std::thread::sleep(KILL_POLL); }"), [SLEEP]);
-        assert_eq!(found("let mut tick = tokio::time::interval(CATCH_UP_EVERY);"), [INTERVAL]);
-        assert_eq!(found("ModuleConfig { tick_interval: Some(Duration::from_secs(5)), ..d }"), [TICK]);
-        assert_eq!(found("const READY_POLL: std::time::Duration = Duration::from_millis(100);"), [DURATION_CONST]);
-        assert_eq!(found("pub(crate) static SETTLE: Duration = Duration::ZERO;"), [DURATION_CONST]);
-        assert_eq!(found("match timeout(d, rx.recv()).await { Ok(v) => v, Err(_) => continue }"), [TIMEOUT]);
-        assert_eq!(found("if let Ok(v) = timeout(d, f).await { use_it(v) }"), [TIMEOUT], "no else: the elapsed case carries on");
-        assert_eq!(found("let r = timeout(d, f).await;"), [TIMEOUT], "bound: its Err side is out of sight");
-        assert_eq!(found("let v = timeout(d, f).await.unwrap_or_else(|_| fallback());"), [TIMEOUT]);
-        assert_eq!(found("while rx.recv_timeout(d).is_err() { retry(); }"), [TIMEOUT]);
+        assert_eq!(
+            found("let mut tick = tokio::time::interval(CATCH_UP_EVERY);"),
+            [INTERVAL]
+        );
+        assert_eq!(
+            found("ModuleConfig { tick_interval: Some(Duration::from_secs(5)), ..d }"),
+            [TICK]
+        );
+        assert_eq!(
+            found("const READY_POLL: std::time::Duration = Duration::from_millis(100);"),
+            [DURATION_CONST]
+        );
+        assert_eq!(
+            found("pub(crate) static SETTLE: Duration = Duration::ZERO;"),
+            [DURATION_CONST]
+        );
+        assert_eq!(
+            found("match timeout(d, rx.recv()).await { Ok(v) => v, Err(_) => continue }"),
+            [TIMEOUT]
+        );
+        assert_eq!(
+            found("if let Ok(v) = timeout(d, f).await { use_it(v) }"),
+            [TIMEOUT],
+            "no else: the elapsed case carries on"
+        );
+        assert_eq!(
+            found("let r = timeout(d, f).await;"),
+            [TIMEOUT],
+            "bound: its Err side is out of sight"
+        );
+        assert_eq!(
+            found("let v = timeout(d, f).await.unwrap_or_else(|_| fallback());"),
+            [TIMEOUT]
+        );
+        assert_eq!(
+            found("while rx.recv_timeout(d).is_err() { retry(); }"),
+            [TIMEOUT]
+        );
     }
 
     // what this catches: the rule flagging the error path rule 10 allows, or a reasoned exemption,
     // or a word that only looks like a wait, which would make the count noise.
     #[test]
     fn failing_timeouts_exemptions_and_lookalikes_are_not_sites() {
-        assert!(found("let v = timeout(d, f).await?;").is_empty(), "propagated");
-        assert!(found("let v = timeout(d, f).await.map_err(|_| E::Hung)?;").is_empty(), "propagated typed");
-        assert!(found("let v = timeout(d, f).await.expect(\"the event\");").is_empty(), "a test's last-resort guard");
-        assert!(found("match timeout(d, f).await { Ok(v) => v, Err(_) => return Err(E::Hung) }").is_empty());
+        assert!(
+            found("let v = timeout(d, f).await?;").is_empty(),
+            "propagated"
+        );
+        assert!(
+            found("let v = timeout(d, f).await.map_err(|_| E::Hung)?;").is_empty(),
+            "propagated typed"
+        );
+        assert!(
+            found("let v = timeout(d, f).await.expect(\"the event\");").is_empty(),
+            "a test's last-resort guard"
+        );
+        assert!(
+            found("match timeout(d, f).await { Ok(v) => v, Err(_) => return Err(E::Hung) }")
+                .is_empty()
+        );
         assert!(found("let Ok(v) = timeout(d, f).await else { return Err(E::Hung) };").is_empty());
         assert!(found("if timeout(d, f).await.is_err() { bail!(\"hung\") }").is_empty());
         assert!(found("// event-exempt: the GitHub API may never answer; the reset is watched first\nlet v = timeout(d, f).await;").is_empty());
-        assert_eq!(found("let v = timeout(d, f).await; // event-exempt: short"), [TIMEOUT], "a reason under the bar is none");
-        assert!(found("let c = Client::builder().timeout(d).build();").is_empty(), "a request's own deadline setting");
+        assert_eq!(
+            found("let v = timeout(d, f).await; // event-exempt: short"),
+            [TIMEOUT],
+            "a reason under the bar is none"
+        );
+        assert!(
+            found("let c = Client::builder().timeout(d).build();").is_empty(),
+            "a request's own deadline setting"
+        );
         assert!(found("fn sleep(&self) {}").is_empty(), "a definition");
-        assert!(found("let s = \"sleep(1)\"; // sleep(2)").is_empty(), "text");
+        assert!(
+            found("let s = \"sleep(1)\"; // sleep(2)").is_empty(),
+            "text"
+        );
         assert!(found("const LIMIT: usize = 3;").is_empty());
     }
 }

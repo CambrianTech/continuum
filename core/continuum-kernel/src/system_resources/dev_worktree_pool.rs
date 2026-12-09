@@ -60,7 +60,10 @@ fn candidates(root: &Path) -> Vec<(PathBuf, SystemTime)> {
         .filter(|entry| entry.path().is_dir())
         .map(|entry| {
             let path = entry.path();
-            let touched = entry.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH); // unwrap_or: an unreadable time sorts first, and the idle check below still guards it
+            let touched = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH); // unwrap_or: an unreadable time sorts first, and the idle check below still guards it
             (path, touched)
         })
         .collect();
@@ -75,7 +78,9 @@ pub(super) fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let dir = dir.to_str()?; // a non-UTF-8 path is never judged safe to remove
     let mut all = vec!["-C", dir];
     all.extend_from_slice(args);
-    super::bounded_command::probe("git", &all, GIT_BOUND).stdout_if_ok().map(|out| out.trim().to_owned())
+    super::bounded_command::probe("git", &all, GIT_BOUND)
+        .stdout_if_ok()
+        .map(|out| out.trim().to_owned())
 }
 
 /// Every alternates file in the repository whose git dir is `common`: the main repo's submodule stores
@@ -85,7 +90,9 @@ fn alternates_files(common: &Path) -> Vec<PathBuf> {
         if depth == 0 {
             return;
         }
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.ends_with("objects/info/alternates") {
@@ -107,19 +114,39 @@ fn alternates_files(common: &Path) -> Vec<PathBuf> {
 type Lenders = std::collections::HashMap<PathBuf, Vec<PathBuf>>;
 
 /// Whether removing `worktree` is safe now, by git's facts; `Ok(admin dir)` when it is.
-fn removable(worktree: &Path, now: SystemTime, touched: SystemTime, lenders: &mut Lenders) -> Result<PathBuf, Kept> {
-    if now.duration_since(touched).unwrap_or_default() < IDLE { // unwrap_or_default: a time in the future is recent
+fn removable(
+    worktree: &Path,
+    now: SystemTime,
+    touched: SystemTime,
+    lenders: &mut Lenders,
+) -> Result<PathBuf, Kept> {
+    if now.duration_since(touched).unwrap_or_default() < IDLE {
+        // unwrap_or_default: a time in the future is recent
         return Err(Kept::Recent);
     }
-    let admin = git(worktree, &["rev-parse", "--absolute-git-dir"]).map(PathBuf::from).ok_or(Kept::NotAWorktree)?;
-    let common = git(worktree, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).map(PathBuf::from).ok_or(Kept::NotAWorktree)?;
+    let admin = git(worktree, &["rev-parse", "--absolute-git-dir"])
+        .map(PathBuf::from)
+        .ok_or(Kept::NotAWorktree)?;
+    let common = git(
+        worktree,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .map(PathBuf::from)
+    .ok_or(Kept::NotAWorktree)?;
     if admin == common {
         return Err(Kept::NotAWorktree); // a main checkout, never a pool's to remove
     }
-    if !git(worktree, &["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| s.is_empty()) {
+    if !git(worktree, &["status", "--porcelain", "--untracked-files=no"])
+        .is_some_and(|s| s.is_empty())
+    {
         return Err(Kept::Dirty);
     }
-    if !git(worktree, &["for-each-ref", "--contains", "HEAD", "refs/remotes"]).is_some_and(|s| !s.is_empty()) {
+    if !git(
+        worktree,
+        &["for-each-ref", "--contains", "HEAD", "refs/remotes"],
+    )
+    .is_some_and(|s| !s.is_empty())
+    {
         return Err(Kept::Unpushed);
     }
     let files = match lenders.entry(common) {
@@ -134,7 +161,9 @@ fn removable(worktree: &Path, now: SystemTime, touched: SystemTime, lenders: &mu
             continue; // its own stores borrowing elsewhere is no hazard
         }
         let lends = match std::fs::read_to_string(file) {
-            Ok(text) => text.lines().any(|line| Path::new(line.trim()).starts_with(&admin)),
+            Ok(text) => text
+                .lines()
+                .any(|line| Path::new(line.trim()).starts_with(&admin)),
             // Unreadable, it may name this worktree's store: keep it rather than break a borrower.
             Err(error) => {
                 continuum_base::probe!(class = "disk.worktrees.alternates_unreadable", file = %file.display(), error = %error, "an alternates file could not be read; the worktree it may borrow from is kept");
@@ -175,7 +204,13 @@ impl ResourcePool for DevWorktreePool {
                 break;
             }
             let kept = match removable(&worktree, now, touched, &mut lenders) {
-                Ok(_) => match (super::disk_reporters::dir_size_bytes(&worktree), git(&worktree, &["worktree", "remove", &worktree.to_string_lossy()])) {
+                Ok(_) => match (
+                    super::disk_reporters::dir_size_bytes(&worktree),
+                    git(
+                        &worktree,
+                        &["worktree", "remove", &worktree.to_string_lossy()],
+                    ),
+                ) {
                     (bytes, Some(_)) => {
                         freed = freed.saturating_add(bytes);
                         continuum_base::probe!(class = "disk.worktrees.removed", worktree = %worktree.display(), bytes, "a finished, clean, pushed worktree nobody borrows from was removed");
@@ -202,7 +237,14 @@ mod tests {
     use super::*;
 
     fn run(dir: &Path, args: &[&str]) {
-        let ok = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().expect("git runs").status.success(); // expect: the test needs git
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("git runs")
+            .status
+            .success(); // expect: the test needs git
         assert!(ok, "git {args:?}");
     }
 
@@ -214,34 +256,105 @@ mod tests {
         let tmp = tempfile::tempdir().expect("temp dir");
         let origin = tmp.path().join("origin.git");
         let main = tmp.path().join("main");
-        run(tmp.path(), &["init", "-q", "--bare", origin.to_str().unwrap()]);
-        run(tmp.path(), &["clone", "-q", origin.to_str().unwrap(), main.to_str().unwrap()]);
-        run(&main, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]);
+        run(
+            tmp.path(),
+            &["init", "-q", "--bare", origin.to_str().unwrap()],
+        );
+        run(
+            tmp.path(),
+            &[
+                "clone",
+                "-q",
+                origin.to_str().unwrap(),
+                main.to_str().unwrap(),
+            ],
+        );
+        run(
+            &main,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "one",
+            ],
+        );
         run(&main, &["push", "-q", "origin", "HEAD:main"]);
         let wt = |name: &str| {
             let path = tmp.path().join("worktrees").join(name);
-            run(&main, &["worktree", "add", "-q", "--detach", path.to_str().unwrap(), "HEAD"]);
+            run(
+                &main,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "--detach",
+                    path.to_str().unwrap(),
+                    "HEAD",
+                ],
+            );
             path
         };
         let old = SystemTime::now() - IDLE - Duration::from_secs(60);
-        let (done, dirty, unpushed, lender) = (wt("done"), wt("dirty"), wt("unpushed"), wt("lender"));
+        let (done, dirty, unpushed, lender) =
+            (wt("done"), wt("dirty"), wt("unpushed"), wt("lender"));
 
-        let admin = removable(&done, SystemTime::now(), old, &mut Lenders::new()).expect("a finished worktree is removable");
+        let admin = removable(&done, SystemTime::now(), old, &mut Lenders::new())
+            .expect("a finished worktree is removable");
         assert!(admin.ends_with("worktrees/done"));
-        assert_eq!(removable(&done, SystemTime::now(), SystemTime::now(), &mut Lenders::new()), Err(Kept::Recent));
+        assert_eq!(
+            removable(
+                &done,
+                SystemTime::now(),
+                SystemTime::now(),
+                &mut Lenders::new()
+            ),
+            Err(Kept::Recent)
+        );
 
         std::fs::write(dirty.join("tracked.txt"), "a").expect("write");
         run(&dirty, &["add", "tracked.txt"]);
-        assert_eq!(removable(&dirty, SystemTime::now(), old, &mut Lenders::new()), Err(Kept::Dirty));
+        assert_eq!(
+            removable(&dirty, SystemTime::now(), old, &mut Lenders::new()),
+            Err(Kept::Dirty)
+        );
 
-        run(&unpushed, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "local"]);
-        assert_eq!(removable(&unpushed, SystemTime::now(), old, &mut Lenders::new()), Err(Kept::Unpushed));
+        run(
+            &unpushed,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "local",
+            ],
+        );
+        assert_eq!(
+            removable(&unpushed, SystemTime::now(), old, &mut Lenders::new()),
+            Err(Kept::Unpushed)
+        );
 
         // Another store borrows from the lender's (a submodule store chained into it).
-        let lender_admin = PathBuf::from(git(&lender, &["rev-parse", "--absolute-git-dir"]).expect("admin dir"));
+        let lender_admin =
+            PathBuf::from(git(&lender, &["rev-parse", "--absolute-git-dir"]).expect("admin dir"));
         let borrower = main.join(".git/modules/sub/objects/info");
         std::fs::create_dir_all(&borrower).expect("dirs");
-        std::fs::write(borrower.join("alternates"), format!("{}\n", lender_admin.join("modules/sub/objects").display())).expect("write");
-        assert!(matches!(removable(&lender, SystemTime::now(), old, &mut Lenders::new()), Err(Kept::BorrowedFrom(_))));
+        std::fs::write(
+            borrower.join("alternates"),
+            format!("{}\n", lender_admin.join("modules/sub/objects").display()),
+        )
+        .expect("write");
+        assert!(matches!(
+            removable(&lender, SystemTime::now(), old, &mut Lenders::new()),
+            Err(Kept::BorrowedFrom(_))
+        ));
     }
 }

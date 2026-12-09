@@ -41,22 +41,36 @@ const SEATBELT_WRITABLE_DEVICES: [(&str, &str); 5] = [
 /// hers (Cormac on #4882: a first draft denied `~/.airc` and re-granted only her citizen
 /// dir after it, refusing her own card worktree under `~/.airc/worktrees`).
 pub fn seatbelt_profile(home: &Path, list: &AllowList) -> String {
-    let mut out = String::from("(version 1)\n(allow default)\n(deny file-write* (subpath \"/\"))\n");
+    let mut out =
+        String::from("(version 1)\n(allow default)\n(deny file-write* (subpath \"/\"))\n");
     for (filter, device) in SEATBELT_WRITABLE_DEVICES {
         out.push_str(&format!("(allow file-write* ({filter} \"{device}\"))\n"));
     }
     let rule = |out: &mut String, verdict: &str, ops: &[&str], root: &Path| {
         for op in ops {
-            out.push_str(&format!("({verdict} {op} (subpath \"{}\"))\n", sbpl_string(root)));
+            out.push_str(&format!(
+                "({verdict} {op} (subpath \"{}\"))\n",
+                sbpl_string(root)
+            ));
         }
     };
     rule(&mut out, "deny", &SEATBELT_OPS, home);
-    out.push_str(&format!("(allow file-read-metadata (literal \"{}\"))\n", sbpl_string(home)));
+    out.push_str(&format!(
+        "(allow file-read-metadata (literal \"{}\"))\n",
+        sbpl_string(home)
+    ));
     // Path lookup needs the ancestors of a granted root; subpath grants cover
     // descendants, the ancestors get metadata only.
     for root in list.read.iter().chain(list.write.iter()) {
-        for ancestor in root.ancestors().skip(1).take_while(|a| a.starts_with(home) && *a != home) {
-            out.push_str(&format!("(allow file-read-metadata (literal \"{}\"))\n", sbpl_string(ancestor)));
+        for ancestor in root
+            .ancestors()
+            .skip(1)
+            .take_while(|a| a.starts_with(home) && *a != home)
+        {
+            out.push_str(&format!(
+                "(allow file-read-metadata (literal \"{}\"))\n",
+                sbpl_string(ancestor)
+            ));
         }
     }
     for root in &list.read {
@@ -68,7 +82,10 @@ pub fn seatbelt_profile(home: &Path, list: &AllowList) -> String {
     // A directory a carve-out was cut from is listable itself (`literal`, not `subpath`):
     // nothing beneath it is granted by this rule.
     for dir in &list.listable {
-        out.push_str(&format!("(allow file-read* (literal \"{}\"))\n", sbpl_string(dir)));
+        out.push_str(&format!(
+            "(allow file-read* (literal \"{}\"))\n",
+            sbpl_string(dir)
+        ));
     }
     deny_credentials(&mut out, list);
     out
@@ -76,14 +93,26 @@ pub fn seatbelt_profile(home: &Path, list: &AllowList) -> String {
 
 /// Escape a literal path fragment for an SBPL `#"..."` regex.
 fn regex_escape(fragment: &str) -> String {
-    fragment.chars().flat_map(|c| if ".^$*+?()[]{}|\\".contains(c) { vec!['\\', c] } else { vec![c] }).collect()
+    fragment
+        .chars()
+        .flat_map(|c| {
+            if ".^$*+?()[]{}|\\".contains(c) {
+                vec!['\\', c]
+            } else {
+                vec![c]
+            }
+        })
+        .collect()
 }
 
 /// The carve-outs and scope keys, last: within an operation the last match wins.
 fn deny_credentials(out: &mut String, list: &AllowList) {
     for root in &list.deny {
         for op in SEATBELT_OPS {
-            out.push_str(&format!("(deny {op} (subpath \"{}\"))\n", sbpl_string(root)));
+            out.push_str(&format!(
+                "(deny {op} (subpath \"{}\"))\n",
+                sbpl_string(root)
+            ));
         }
     }
     // A scope's signing key wherever the scope sits (`<repo>/.airc/identity.key`).
@@ -96,5 +125,8 @@ fn deny_credentials(out: &mut String, list: &AllowList) {
 }
 
 fn sbpl_string(p: &Path) -> String {
-    p.display().to_string().replace('\\', "\\\\").replace('"', "\\\"")
+    p.display()
+        .to_string()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
 }

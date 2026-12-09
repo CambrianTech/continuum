@@ -92,10 +92,19 @@ pub struct ServingOperation {
 }
 impl ServingOperation {
     fn acquire(state: &Arc<GateState>) -> Option<Self> {
-        state.held.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).ok()?;
-        state.started_ms.store(EpochMs::now().millis(), Ordering::Release);
-        state.step.store(ReconcileStep::None as u8, Ordering::Release);
-        Some(Self { state: Arc::clone(state) })
+        state
+            .held
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()?;
+        state
+            .started_ms
+            .store(EpochMs::now().millis(), Ordering::Release);
+        state
+            .step
+            .store(ReconcileStep::None as u8, Ordering::Release);
+        Some(Self {
+            state: Arc::clone(state),
+        })
     }
     /// Name the await this operation is entering.
     pub fn step(&self, step: ReconcileStep) {
@@ -104,11 +113,15 @@ impl ServingOperation {
 }
 impl Drop for ServingOperation {
     fn drop(&mut self) {
-        self.state.step.store(ReconcileStep::None as u8, Ordering::Release);
+        self.state
+            .step
+            .store(ReconcileStep::None as u8, Ordering::Release);
         self.state.started_ms.store(0, Ordering::Release);
         self.state.held.store(false, Ordering::Release);
         // After the flag clears: a waiter woken by this generation reads the gate free.
-        self.state.released.send_modify(|generation| *generation += 1);
+        self.state
+            .released
+            .send_modify(|generation| *generation += 1);
     }
 }
 
@@ -129,7 +142,9 @@ pub enum HandoffCloseOutcome {
     Busy,
     /// Another handoff, whose owner runs (or cannot be verified gone), holds it closed: nothing
     /// changed; it is that handoff's to reopen.
-    Taken { owner: crate::inference::engine_residency::ProcessIncarnation },
+    Taken {
+        owner: crate::inference::engine_residency::ProcessIncarnation,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,7 +202,11 @@ pub(crate) static LIFECYCLE_GATE: OnceLock<LifecycleGate> = OnceLock::new();
 impl LifecycleGate {
     /// A serving daemon's gate, free; `settled` is its planner's "first plan published".
     pub fn new(settled: Arc<AtomicBool>) -> Self {
-        Self { state: GateState::new(), settled, handoff: Arc::new(parking_lot::Mutex::new(None)) }
+        Self {
+            state: GateState::new(),
+            settled,
+            handoff: Arc::new(parking_lot::Mutex::new(None)),
+        }
     }
     /// Take the gate for one serving operation, or `None` while another holds it.
     pub fn try_operation(&self) -> Option<ServingOperation> {
@@ -262,7 +281,10 @@ impl LifecycleGate {
         // read UNDER the gate: a close is set only while holding it, so an admission either
         // decided before the close (and its hold is published) or sees it here
         let mut handoff = self.handoff.lock();
-        match handoff::verdict(handoff.as_ref(), crate::inference::engine_residency::probe_process) {
+        match handoff::verdict(
+            handoff.as_ref(),
+            crate::inference::engine_residency::probe_process,
+        ) {
             handoff::CloseVerdict::Open => {}
             handoff::CloseVerdict::Closed => return Err(GateRefusal::Handoff),
             handoff::CloseVerdict::OwnerGone => {
@@ -282,14 +304,23 @@ impl LifecycleGate {
     /// another live (or unverifiable) owner holds is never replaced, or its handoff would proceed
     /// to the stop with admission reopened by the other (Codex on #5553); only a verified-dead
     /// owner's close is replaced.
-    pub fn close_for_handoff(&self, owner: crate::inference::engine_residency::ProcessIncarnation) -> HandoffCloseOutcome {
+    pub fn close_for_handoff(
+        &self,
+        owner: crate::inference::engine_residency::ProcessIncarnation,
+    ) -> HandoffCloseOutcome {
         let Some(operation) = self.try_operation() else {
             return HandoffCloseOutcome::Busy;
         };
         let mut handoff = self.handoff.lock();
         if let Some(standing) = handoff.as_ref() {
-            if handoff::verdict(Some(standing), crate::inference::engine_residency::probe_process) == handoff::CloseVerdict::Closed {
-                return HandoffCloseOutcome::Taken { owner: standing.owner };
+            if handoff::verdict(
+                Some(standing),
+                crate::inference::engine_residency::probe_process,
+            ) == handoff::CloseVerdict::Closed
+            {
+                return HandoffCloseOutcome::Taken {
+                    owner: standing.owner,
+                };
             }
         }
         let token = uuid::Uuid::new_v4();
@@ -326,18 +357,37 @@ mod tests {
     #[test]
     fn a_handoff_close_refuses_admission_until_its_own_token_reopens_it() {
         let gate = LifecycleGate::unowned(true);
-        let me = crate::inference::engine_residency::ProcessIncarnation::of(std::process::id()).expect("test: this process's start time is readable");
+        let me = crate::inference::engine_residency::ProcessIncarnation::of(std::process::id())
+            .expect("test: this process's start time is readable");
         assert!(gate.hold_for_admission().is_ok(), "open: admits");
-        let HandoffCloseOutcome::Closed { token } = gate.close_for_handoff(me) else { panic!("test: a free gate closes") };
-        assert_eq!(gate.hold_for_admission().err(), Some(GateRefusal::Handoff), "closed by a live owner: waits");
-        assert!(!gate.reopen_after_handoff(uuid::Uuid::from_u128(7)), "a stale token reopens nothing");
+        let HandoffCloseOutcome::Closed { token } = gate.close_for_handoff(me) else {
+            panic!("test: a free gate closes")
+        };
+        assert_eq!(
+            gate.hold_for_admission().err(),
+            Some(GateRefusal::Handoff),
+            "closed by a live owner: waits"
+        );
+        assert!(
+            !gate.reopen_after_handoff(uuid::Uuid::from_u128(7)),
+            "a stale token reopens nothing"
+        );
         assert_eq!(gate.hold_for_admission().err(), Some(GateRefusal::Handoff));
         assert!(gate.reopen_after_handoff(token));
         assert!(gate.hold_for_admission().is_ok(), "reopened: admits");
-        let deciding = gate.hold_for_admission().expect("an admission holds the gate");
-        assert_eq!(gate.close_for_handoff(me), HandoffCloseOutcome::Busy, "a close waits for the admission deciding now");
+        let deciding = gate
+            .hold_for_admission()
+            .expect("an admission holds the gate");
+        assert_eq!(
+            gate.close_for_handoff(me),
+            HandoffCloseOutcome::Busy,
+            "a close waits for the admission deciding now"
+        );
         drop(deciding);
-        assert!(matches!(gate.close_for_handoff(me), HandoffCloseOutcome::Closed { .. }));
+        assert!(matches!(
+            gate.close_for_handoff(me),
+            HandoffCloseOutcome::Closed { .. }
+        ));
     }
 
     // what this catches (card 0f52dd80): an owner waiting for the engine to be free (a deploy
@@ -358,7 +408,10 @@ mod tests {
             .expect("test: the gate is alive");
         assert!(!gate.is_held(), "woken by the release, the gate reads free");
         let late = gate.subscribe_release();
-        assert!(!gate.is_held() && !late.has_changed().expect("test: alive"), "subscribed after: free, nothing pending");
+        assert!(
+            !gate.is_held() && !late.has_changed().expect("test: alive"),
+            "subscribed after: free, nothing pending"
+        );
         let again = gate.try_operation().expect("test: reacquired");
         assert!(gate.is_held(), "a reacquire after the release reads held");
         drop(again);
@@ -375,16 +428,44 @@ mod tests {
     #[test]
     fn a_second_handoff_never_releases_a_live_owners_close() {
         let gate = LifecycleGate::unowned(true);
-        let a = crate::inference::engine_residency::ProcessIncarnation::of(std::process::id()).expect("test: this process's start time is readable");
-        let HandoffCloseOutcome::Closed { token: a_token } = gate.close_for_handoff(a) else { panic!("test: A closes") };
-        let b = crate::inference::engine_residency::ProcessIncarnation { pid: a.pid, started_s: a.started_s }; // another handoff from a live process
-        assert_eq!(gate.close_for_handoff(b), HandoffCloseOutcome::Taken { owner: a }, "B cannot take A's close");
-        assert!(!gate.reopen_after_handoff(uuid::Uuid::from_u128(0xb)), "nor reopen it");
-        assert_eq!(gate.hold_for_admission().err(), Some(GateRefusal::Handoff), "A's exclusion stands");
+        let a = crate::inference::engine_residency::ProcessIncarnation::of(std::process::id())
+            .expect("test: this process's start time is readable");
+        let HandoffCloseOutcome::Closed { token: a_token } = gate.close_for_handoff(a) else {
+            panic!("test: A closes")
+        };
+        let b = crate::inference::engine_residency::ProcessIncarnation {
+            pid: a.pid,
+            started_s: a.started_s,
+        }; // another handoff from a live process
+        assert_eq!(
+            gate.close_for_handoff(b),
+            HandoffCloseOutcome::Taken { owner: a },
+            "B cannot take A's close"
+        );
+        assert!(
+            !gate.reopen_after_handoff(uuid::Uuid::from_u128(0xb)),
+            "nor reopen it"
+        );
+        assert_eq!(
+            gate.hold_for_admission().err(),
+            Some(GateRefusal::Handoff),
+            "A's exclusion stands"
+        );
         assert!(gate.reopen_after_handoff(a_token));
         // a close whose owner is verified gone (pid 0 is never a process) is replaced
-        *gate.handoff.lock() = Some(HandoffClose { token: uuid::Uuid::from_u128(1), owner: crate::inference::engine_residency::ProcessIncarnation { pid: 0, started_s: 1 } });
-        assert!(matches!(gate.close_for_handoff(b), HandoffCloseOutcome::Closed { .. }), "a dead owner's close is replaced");
+        *gate.handoff.lock() = Some(HandoffClose {
+            token: uuid::Uuid::from_u128(1),
+            owner: crate::inference::engine_residency::ProcessIncarnation {
+                pid: 0,
+                started_s: 1,
+            },
+        });
+        assert!(
+            matches!(
+                gate.close_for_handoff(b),
+                HandoffCloseOutcome::Closed { .. }
+            ),
+            "a dead owner's close is replaced"
+        );
     }
 }
-

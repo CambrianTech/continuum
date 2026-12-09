@@ -86,11 +86,17 @@ pub struct Unit<'a> {
 
 impl<'a> Unit<'a> {
     pub fn of(text: &'a Text) -> Self {
-        Self { text, code: tokenize(&text.text).code, lines: text.text.lines().collect() }
+        Self {
+            text,
+            code: tokenize(&text.text).code,
+            lines: text.text.lines().collect(),
+        }
     }
 
     fn source(&self, line: usize) -> &str {
-        self.lines.get(line.wrapping_sub(1)).map_or("", |l| l.trim()) // map_or: a token's line is always inside its text
+        self.lines
+            .get(line.wrapping_sub(1))
+            .map_or("", |l| l.trim()) // map_or: a token's line is always inside its text
     }
 }
 
@@ -125,13 +131,35 @@ pub fn hold(mut shape: impl Shape) {
     // The positive control: a rule over the whole core that finds nothing has a broken predicate
     // or an empty corpus, never a clean core. When a rule truly reaches zero it moves to
     // `ratchet::zero`, which holds a gone shape at zero.
-    assert!(!(production.is_empty() && tests.is_empty()), "{name} found no site in any core crate: its predicate or its corpus is broken");
+    assert!(
+        !(production.is_empty() && tests.is_empty()),
+        "{name} found no site in any core crate: its predicate or its corpus is broken"
+    );
     let advice = |sites: &[Violation]| {
-        let shown = sites.iter().take(SITES_SHOWN).map(|v| format!("  {}:{}  {}", v.file, v.line, v.source)).collect::<Vec<_>>();
-        format!("{what_instead}\nFirst {} of {} (not necessarily new):\n{}", shown.len(), sites.len(), shown.join("\n"))
+        let shown = sites
+            .iter()
+            .take(SITES_SHOWN)
+            .map(|v| format!("  {}:{}  {}", v.file, v.line, v.source))
+            .collect::<Vec<_>>();
+        format!(
+            "{what_instead}\nFirst {} of {} (not necessarily new):\n{}",
+            shown.len(),
+            sites.len(),
+            shown.join("\n")
+        )
     };
-    hold_sites(name, &production, Touched::HeldOnly(HeldOnly::SweptByCrate), || advice(&production));
-    hold_sites(&format!("{name}{IN_TESTS}"), &tests, Touched::HeldOnly(HeldOnly::SweptByCrate), || advice(&tests));
+    hold_sites(
+        name,
+        &production,
+        Touched::HeldOnly(HeldOnly::SweptByCrate),
+        || advice(&production),
+    );
+    hold_sites(
+        &format!("{name}{IN_TESTS}"),
+        &tests,
+        Touched::HeldOnly(HeldOnly::SweptByCrate),
+        || advice(&tests),
+    );
 }
 
 /// How many sites a failure prints: where a sweep starts, not the whole list.
@@ -171,7 +199,11 @@ pub fn measure<S: Shape>(shape: &mut S) -> (Vec<Violation>, Vec<Violation>) {
 /// Every core crate's code, read once per run (the five rules share it).
 fn corpus() -> Result<&'static [Text], PolicyError> {
     static CORPUS: OnceLock<Result<Vec<Text>, PolicyError>> = OnceLock::new();
-    CORPUS.get_or_init(read_corpus).as_ref().map(Vec::as_slice).map_err(Clone::clone)
+    CORPUS
+        .get_or_init(read_corpus)
+        .as_ref()
+        .map(Vec::as_slice)
+        .map_err(Clone::clone)
 }
 
 fn read_corpus() -> Result<Vec<Text>, PolicyError> {
@@ -184,16 +216,41 @@ fn read_corpus() -> Result<Vec<Text>, PolicyError> {
             if file.rel.contains("vendored/") {
                 continue;
             }
-            let target = if file.rel.starts_with("bin/") || file.rel == "main.rs" { Target::Program } else { Target::Library };
+            let target = if file.rel.starts_with("bin/") || file.rel == "main.rs" {
+                Target::Program
+            } else {
+                Target::Library
+            };
             let test = test_half(&file);
-            out.push(Text { repo: file.repo.clone(), krate: krate.clone(), half: Half::Test, target, text: test });
-            out.push(Text { repo: file.repo, krate: krate.clone(), half: Half::Production, target, text: file.production });
+            out.push(Text {
+                repo: file.repo.clone(),
+                krate: krate.clone(),
+                half: Half::Test,
+                target,
+                text: test,
+            });
+            out.push(Text {
+                repo: file.repo,
+                krate: krate.clone(),
+                half: Half::Production,
+                target,
+                text: file.production,
+            });
         }
         for file in collect_files(&checkout, &format!("core/{}/tests", member.dir)) {
-            out.push(Text { repo: file.repo, krate: krate.clone(), half: Half::Test, target: Target::Program, text: file.raw });
+            out.push(Text {
+                repo: file.repo,
+                krate: krate.clone(),
+                half: Half::Test,
+                target: Target::Program,
+                text: file.raw,
+            });
         }
     }
-    assert!(!out.is_empty(), "no core crate has any source: the scan would count nothing and pass");
+    assert!(
+        !out.is_empty(),
+        "no core crate has any source: the scan would count nothing and pass"
+    );
     Ok(out)
 }
 
@@ -223,8 +280,16 @@ mod tests {
         let raw = "fn live() {}\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n";
         let file = SourceFile::fixture("x.rs", &crate::lexer::production_half(raw), raw);
         let test = test_half(&file);
-        assert_eq!(test.lines().nth(3), Some("    fn t() {}"), "the test line keeps its number");
-        assert_eq!(test.lines().next(), Some(""), "a production line is blank in the test half");
+        assert_eq!(
+            test.lines().nth(3),
+            Some("    fn t() {}"),
+            "the test line keeps its number"
+        );
+        assert_eq!(
+            test.lines().next(),
+            Some(""),
+            "a production line is blank in the test half"
+        );
         assert!(!file.production.contains("fn t()"));
     }
 }

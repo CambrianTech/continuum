@@ -141,10 +141,7 @@ pub fn register_card_gender(identity: &str, gender: AvatarGender) {
 
 /// A local persona's card left the registry.
 pub fn forget_card_gender(identity: &str) {
-    if let Some(m) = CARD_GENDER
-        .lock()
-        .as_mut()
-    {
+    if let Some(m) = CARD_GENDER.lock().as_mut() {
         m.remove(identity);
     }
 }

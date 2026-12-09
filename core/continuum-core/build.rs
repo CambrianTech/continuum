@@ -111,7 +111,8 @@ fn git_watch_paths() -> Vec<std::path::PathBuf> {
     // No git at all (a source tarball, a vendored or packaged build) means there is
     // nothing to watch. Returning empty is correct; inventing a path we cannot verify
     // is precisely the failure being fixed.
-    let Some(git_dir) = git_output(&["rev-parse", "--absolute-git-dir"]).map(std::path::PathBuf::from)
+    let Some(git_dir) =
+        git_output(&["rev-parse", "--absolute-git-dir"]).map(std::path::PathBuf::from)
     else {
         return Vec::new();
     };

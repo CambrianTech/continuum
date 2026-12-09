@@ -8,9 +8,11 @@
 //!
 //! One ChannelQueue per ActivityDomain. The CNS iterates channels in priority order.
 
-use continuum_base::time::EpochMs;
 use crate::cognition::conversation::channel_items::{ChatQueueItem, TaskQueueItem};
-use crate::cognition::conversation::channel_types::{ActivityDomain, ChannelStatus, CoherentUnit, QueueItemBehavior};
+use crate::cognition::conversation::channel_types::{
+    ActivityDomain, ChannelStatus, CoherentUnit, QueueItemBehavior,
+};
+use continuum_base::time::EpochMs;
 use std::sync::Arc;
 use tracing::debug;
 
@@ -482,9 +484,9 @@ impl ChannelQueue {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::cognition::conversation::channel_items::*;
     use crate::cognition::conversation::types::SenderType;
-    use super::*;
     use uuid::Uuid;
 
     fn make_chat_queue() -> ChannelQueue {

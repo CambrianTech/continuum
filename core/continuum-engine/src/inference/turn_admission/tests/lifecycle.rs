@@ -38,27 +38,44 @@ pub(super) struct SaveHold {
 
 /// The tokens a slot's or page's "mind:tokens" holds.
 fn held_tokens(held: &str) -> u64 {
-    held.rsplit(':').next().and_then(|t| t.parse().ok()).unwrap_or(0) // unwrap_or: an empty slot holds no cells
+    held.rsplit(':')
+        .next()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(0) // unwrap_or: an empty slot holds no cells
 }
 
 impl SaveHold {
     /// Why the engine refuses restoring `page` into `slot` now, if it does.
     fn refusal(&self, slots: &HashMap<u32, String>, slot: u32, page: &str) -> Option<String> {
-        if let Some(scripted) = self.scripted.lock().expect("test: fixture mutex").pop_front() {
+        if let Some(scripted) = self
+            .scripted
+            .lock()
+            .expect("test: fixture mutex")
+            .pop_front()
+        {
             return Some(scripted);
         }
         let cells = (*self.cells.lock().expect("test: fixture mutex"))?;
         let tokens = held_tokens(page);
         if tokens > cells {
-            return Some(crate::capacity::dyno::recorded::exceeds_pool_refusal(tokens, cells));
+            return Some(crate::capacity::dyno::recorded::exceeds_pool_refusal(
+                tokens, cells,
+            ));
         }
-        let beside: u64 = slots.iter().filter(|(s, _)| **s != slot).map(|(_, held)| held_tokens(held)).sum();
-        (beside + tokens > cells).then(|| crate::capacity::dyno::recorded::free_cells_refusal(tokens))
+        let beside: u64 = slots
+            .iter()
+            .filter(|(s, _)| **s != slot)
+            .map(|(_, held)| held_tokens(held))
+            .sum();
+        (beside + tokens > cells)
+            .then(|| crate::capacity::dyno::recorded::free_cells_refusal(tokens))
     }
 }
 
 /// A fake engine whose saves and restores move slot contents through `dir`.
-pub(super) async fn fake_engine(dir: std::path::PathBuf) -> (String, Slots, Arc<SaveHold>, tokio::task::JoinHandle<()>) {
+pub(super) async fn fake_engine(
+    dir: std::path::PathBuf,
+) -> (String, Slots, Arc<SaveHold>, tokio::task::JoinHandle<()>) {
     let slots: Slots = Arc::default();
     let hold: Arc<SaveHold> = Arc::default();
     async fn page(
@@ -68,7 +85,11 @@ pub(super) async fn fake_engine(dir: std::path::PathBuf) -> (String, Slots, Arc<
         Json(body): Json<serde_json::Value>,
     ) -> axum::response::Response {
         use axum::response::IntoResponse;
-        let file = dir.join(body["filename"].as_str().expect("test: a page names its file"));
+        let file = dir.join(
+            body["filename"]
+                .as_str()
+                .expect("test: a page names its file"),
+        );
         let action = query.get("action").map(String::as_str).unwrap_or("restore"); // unwrap_or: the fixture reads a bare request as a restore
         if action == "save" && hold.held.load(std::sync::atomic::Ordering::Acquire) {
             hold.arrived.notify_one();
@@ -76,36 +97,52 @@ pub(super) async fn fake_engine(dir: std::path::PathBuf) -> (String, Slots, Arc<
         }
         let mut slots = slots.lock().expect("test: fixture mutex");
         match action {
-            "save-size" => Json(json!({"id_slot": slot, "filename": body["filename"], "projected_bytes": 100})).into_response(),
+            "save-size" => {
+                Json(json!({"id_slot": slot, "filename": body["filename"], "projected_bytes": 100}))
+                    .into_response()
+            }
             "save" => {
                 let held = slots.get(&slot).cloned().unwrap_or_default(); // unwrap_or_default: an empty slot saves an empty page
                 std::fs::write(&file, held).expect("test: page write");
-                Json(json!({"id_slot": slot, "filename": body["filename"], "n_saved": 10})).into_response()
+                Json(json!({"id_slot": slot, "filename": body["filename"], "n_saved": 10}))
+                    .into_response()
             }
             _ => {
-                hold.restores.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let page = std::fs::read_to_string(&file).expect("test: a restore reads a saved page");
+                hold.restores
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let page =
+                    std::fs::read_to_string(&file).expect("test: a restore reads a saved page");
                 if let Some(message) = hold.refusal(&slots, slot, &page) {
-                    hold.refused.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    hold.refused
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     // The engine's 400 shape (`kv_page_action` classifies it as a terminal refusal).
                     let error = json!({"error": {"code": 400, "type": "invalid_request_error", "message": message}});
                     return (axum::http::StatusCode::BAD_REQUEST, Json(error)).into_response();
                 }
                 slots.insert(slot, page);
-                Json(json!({"id_slot": slot, "filename": body["filename"], "n_restored": 10})).into_response()
+                Json(json!({"id_slot": slot, "filename": body["filename"], "n_restored": 10}))
+                    .into_response()
             }
         }
     }
     let app = Router::new()
-        .route("/props", axum::routing::get(|| async { Json(json!({"total_slots": 2})) }))
+        .route(
+            "/props",
+            axum::routing::get(|| async { Json(json!({"total_slots": 2})) }),
+        )
         .route("/slots/{slot}", post(page))
         .with_state((dir, slots.clone(), hold.clone()));
     // The endpoint directory outlives this server; a recycled TCP port is not
     // the same fixture engine and must not inherit its retirement state.
     let namespace = format!("/{}", Uuid::new_v4());
     let app = Router::new().nest(&namespace, app);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: bind");
-    let root = format!("http://{}{namespace}", listener.local_addr().expect("test: addr"));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test: bind");
+    let root = format!(
+        "http://{}{namespace}",
+        listener.local_addr().expect("test: addr")
+    );
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
@@ -113,7 +150,10 @@ pub(super) async fn fake_engine(dir: std::path::PathBuf) -> (String, Slots, Arc<
 }
 
 /// One core: a ready generation on `root` whose page contract names `dir`.
-pub(super) async fn boot(root: &str, dir: &std::path::Path) -> (Arc<crate::inference::slots::EndpointSlots>, Arc<KvSlotPool>) {
+pub(super) async fn boot(
+    root: &str,
+    dir: &std::path::Path,
+) -> (Arc<crate::inference::slots::EndpointSlots>, Arc<KvSlotPool>) {
     let endpoint = crate::inference::slots::directory().endpoint(root);
     let contract = crate::inference::slots::KvPageContract {
         model_id: "fixture".into(),
@@ -124,18 +164,34 @@ pub(super) async fn boot(root: &str, dir: &std::path::Path) -> (Arc<crate::infer
         slots: 2,
         cache_type: Some("q8_0".into()),
         flash_attn: Some(true),
-        revisions: Some(vec![("fixture.gguf".into(), 73, std::time::SystemTime::UNIX_EPOCH)]),
+        revisions: Some(vec![(
+            "fixture.gguf".into(),
+            73,
+            std::time::SystemTime::UNIX_EPOCH,
+        )]),
     };
     let transition = endpoint.transition().await;
     let generation = transition.start_generation().expect("test: generation");
-    transition.ready(root, &generation, contract).expect("test: ready");
+    transition
+        .ready(root, &generation, contract)
+        .expect("test: ready");
     drop(transition);
-    let pool = endpoint.admit().await.expect("test: ready pool").pool.expect("test: managed pool");
+    let pool = endpoint
+        .admit()
+        .await
+        .expect("test: ready pool")
+        .pool
+        .expect("test: managed pool");
     // The adapter's probe negotiates page writes before any turn; this fixture speaks the
     // legacy paging protocol.
     assert!(
         crate::inference::slots::directory()
-            .negotiate_page_admission(root, &pool, crate::inference::slots::directory().page_discovery_generation(root), None)
+            .negotiate_page_admission(
+                root,
+                &pool,
+                crate::inference::slots::directory().page_discovery_generation(root),
+                None
+            )
             .await,
         "test: page admission negotiated"
     );
@@ -143,14 +199,34 @@ pub(super) async fn boot(root: &str, dir: &std::path::Path) -> (Arc<crate::infer
 }
 
 /// One act of `mind`: admitted (paging as the pool decides), then her slot holds `tokens`.
-pub(super) async fn act(lanes: &crate::inference::slots::DecodeBound, pool: &Arc<KvSlotPool>, client: &reqwest::Client, root: &str, slots: &Slots, mind: u128, tokens: u64) -> PageIn {
+pub(super) async fn act(
+    lanes: &crate::inference::slots::DecodeBound,
+    pool: &Arc<KvSlotPool>,
+    client: &reqwest::Client,
+    root: &str,
+    slots: &Slots,
+    mind: u128,
+    tokens: u64,
+) -> PageIn {
     let key = PageKey::mind(Uuid::from_u128(mind)).expect("test: non-nil id");
-    let mut turn = admit_turn(lanes, crate::inference::slots::SlotClass::Turn, Some(key), Some(pool.clone()), client, root, tokens, std::time::Duration::ZERO)
-        .await
-        .expect("test: admitted");
+    let mut turn = admit_turn(
+        lanes,
+        crate::inference::slots::SlotClass::Turn,
+        Some(key),
+        Some(pool.clone()),
+        client,
+        root,
+        tokens,
+        std::time::Duration::ZERO,
+    )
+    .await
+    .expect("test: admitted");
     let slot = turn.slot().expect("test: a mind's act holds a slot");
     let resumed = turn.page_in();
-    slots.lock().expect("test: fixture mutex").insert(slot, format!("{mind}:{tokens}"));
+    slots
+        .lock()
+        .expect("test: fixture mutex")
+        .insert(slot, format!("{mind}:{tokens}"));
     turn.generation_completed();
     resumed
 }
@@ -171,8 +247,16 @@ async fn every_mind_resumes_where_she_left_off_across_a_stop_and_a_boot() {
         act(&lanes, &pool_a, &client, &root_a, &slots_a, mind, tokens).await;
     }
     // Mind 3 was paged out at 300; minds 1 and 2 are resident at 150 and 250.
-    let stopped = crate::inference::slots::page_io::checkpoint_endpoint(&client, &root_a, &endpoint_a, || {}).await;
-    assert!(matches!(stopped, crate::inference::slots::page_io::OwnedStopCheckpoint::Saved { .. }), "test: the stop saves every resident: {stopped:?}");
+    let stopped =
+        crate::inference::slots::page_io::checkpoint_endpoint(&client, &root_a, &endpoint_a, || {})
+            .await;
+    assert!(
+        matches!(
+            stopped,
+            crate::inference::slots::page_io::OwnedStopCheckpoint::Saved { .. }
+        ),
+        "test: the stop saves every resident: {stopped:?}"
+    );
     server_a.abort();
 
     // Core B: a new engine, an empty slot set, the same page directory.
@@ -180,13 +264,34 @@ async fn every_mind_resumes_where_she_left_off_across_a_stop_and_a_boot() {
     let (_endpoint_b, pool_b) = boot(&root_b, dir.path()).await;
     for (mind, last) in [(1u128, 150u64), (2, 250), (3, 300)] {
         let key = PageKey::mind(Uuid::from_u128(mind)).expect("test: non-nil id");
-        let mut turn = admit_turn(&lanes, crate::inference::slots::SlotClass::Turn, Some(key), Some(pool_b.clone()), &client, &root_b, last, std::time::Duration::ZERO)
-            .await
-            .expect("test: admitted after the boot");
-        assert_eq!(turn.page_in(), PageIn::Restored, "mind {mind} restores from her page, never cold");
+        let mut turn = admit_turn(
+            &lanes,
+            crate::inference::slots::SlotClass::Turn,
+            Some(key),
+            Some(pool_b.clone()),
+            &client,
+            &root_b,
+            last,
+            std::time::Duration::ZERO,
+        )
+        .await
+        .expect("test: admitted after the boot");
+        assert_eq!(
+            turn.page_in(),
+            PageIn::Restored,
+            "mind {mind} restores from her page, never cold"
+        );
         let slot = turn.slot().expect("test: a slot");
-        let held = slots_b.lock().expect("test: fixture mutex").get(&slot).cloned();
-        assert_eq!(held, Some(format!("{mind}:{last}")), "mind {mind} resumes where she left off");
+        let held = slots_b
+            .lock()
+            .expect("test: fixture mutex")
+            .get(&slot)
+            .cloned();
+        assert_eq!(
+            held,
+            Some(format!("{mind}:{last}")),
+            "mind {mind} resumes where she left off"
+        );
         turn.generation_completed();
     }
     server_b.abort();
@@ -211,16 +316,36 @@ async fn a_mind_whose_act_the_stop_cut_is_saved_and_restores_after_the_boot() {
     }
     // Mind 1's next act is sent, the engine prefills part of it, and the stop cuts it.
     let cut = PageKey::mind(Uuid::from_u128(1)).expect("test: non-nil id");
-    let mut turn = admit_turn(&lanes, crate::inference::slots::SlotClass::Turn, Some(cut), Some(pool_a.clone()), &client, &root_a, 180, std::time::Duration::ZERO)
-        .await
-        .expect("test: her next act admitted");
+    let mut turn = admit_turn(
+        &lanes,
+        crate::inference::slots::SlotClass::Turn,
+        Some(cut),
+        Some(pool_a.clone()),
+        &client,
+        &root_a,
+        180,
+        std::time::Duration::ZERO,
+    )
+    .await
+    .expect("test: her next act admitted");
     let slot = turn.slot().expect("test: her slot");
     turn.dispatching();
-    slots_a.lock().expect("test: fixture mutex").insert(slot, "1:180".to_owned());
+    slots_a
+        .lock()
+        .expect("test: fixture mutex")
+        .insert(slot, "1:180".to_owned());
     drop(turn); // condemned by the stop: no completion
 
-    let stopped = crate::inference::slots::page_io::checkpoint_endpoint(&client, &root_a, &endpoint_a, || {}).await;
-    assert!(matches!(stopped, crate::inference::slots::page_io::OwnedStopCheckpoint::Saved { .. }), "test: the stop saves: {stopped:?}");
+    let stopped =
+        crate::inference::slots::page_io::checkpoint_endpoint(&client, &root_a, &endpoint_a, || {})
+            .await;
+    assert!(
+        matches!(
+            stopped,
+            crate::inference::slots::page_io::OwnedStopCheckpoint::Saved { .. }
+        ),
+        "test: the stop saves: {stopped:?}"
+    );
     server_a.abort();
 
     // Engine B (another process, as after a fork-pin change; the page format names no build) and a
@@ -229,13 +354,34 @@ async fn a_mind_whose_act_the_stop_cut_is_saved_and_restores_after_the_boot() {
     let (_endpoint_b, pool_b) = boot(&root_b, dir.path()).await;
     for (mind, held_at_stop) in [(1u128, "1:180"), (2, "2:200")] {
         let key = PageKey::mind(Uuid::from_u128(mind)).expect("test: non-nil id");
-        let mut turn = admit_turn(&lanes, crate::inference::slots::SlotClass::Turn, Some(key), Some(pool_b.clone()), &client, &root_b, 300, std::time::Duration::ZERO)
-            .await
-            .expect("test: admitted after the boot");
-        assert_eq!(turn.page_in(), PageIn::Restored, "mind {mind} restores, never cold");
+        let mut turn = admit_turn(
+            &lanes,
+            crate::inference::slots::SlotClass::Turn,
+            Some(key),
+            Some(pool_b.clone()),
+            &client,
+            &root_b,
+            300,
+            std::time::Duration::ZERO,
+        )
+        .await
+        .expect("test: admitted after the boot");
+        assert_eq!(
+            turn.page_in(),
+            PageIn::Restored,
+            "mind {mind} restores, never cold"
+        );
         let slot = turn.slot().expect("test: a slot");
-        let held = slots_b.lock().expect("test: fixture mutex").get(&slot).cloned();
-        assert_eq!(held.as_deref(), Some(held_at_stop), "mind {mind} resumes what her slot held at the stop");
+        let held = slots_b
+            .lock()
+            .expect("test: fixture mutex")
+            .get(&slot)
+            .cloned();
+        assert_eq!(
+            held.as_deref(),
+            Some(held_at_stop),
+            "mind {mind} resumes what her slot held at the stop"
+        );
         turn.generation_completed();
     }
     server_b.abort();
@@ -243,17 +389,37 @@ async fn a_mind_whose_act_the_stop_cut_is_saved_and_restores_after_the_boot() {
 
 /// Two minds resident on a fresh two-slot engine (no scratch slot), so a transient
 /// borrow must detach and save one: mind 1, the cheaper page at 100 tokens.
-async fn two_residents(dir: &std::path::Path) -> (String, Slots, Arc<SaveHold>, Arc<KvSlotPool>, crate::inference::slots::DecodeBound, tokio::task::JoinHandle<()>) {
+async fn two_residents(
+    dir: &std::path::Path,
+) -> (
+    String,
+    Slots,
+    Arc<SaveHold>,
+    Arc<KvSlotPool>,
+    crate::inference::slots::DecodeBound,
+    tokio::task::JoinHandle<()>,
+) {
     let client = reqwest::Client::new();
     let lanes = crate::inference::slots::DecodeBound::with_permits(2);
     let (root, slots, hold, server) = fake_engine(dir.to_path_buf()).await;
     let (_endpoint, pool) = boot(&root, dir).await;
-    assert!(pool.scratch_slot().is_none(), "test: two slots reserve no scratch slot");
+    assert!(
+        pool.scratch_slot().is_none(),
+        "test: two slots reserve no scratch slot"
+    );
     for (mind, tokens) in [(1, 100), (2, 200)] {
         act(&lanes, &pool, &client, &root, &slots, mind, tokens).await;
     }
-    let borrowed = slots.lock().expect("test: fixture mutex").get(&pool.transient_slot()).cloned();
-    assert_eq!(borrowed.as_deref(), Some("1:100"), "test: a borrow takes mind 1's slot, the cheaper page");
+    let borrowed = slots
+        .lock()
+        .expect("test: fixture mutex")
+        .get(&pool.transient_slot())
+        .cloned();
+    assert_eq!(
+        borrowed.as_deref(),
+        Some("1:100"),
+        "test: a borrow takes mind 1's slot, the cheaper page"
+    );
     (root, slots, hold, pool, lanes, server)
 }
 
@@ -266,11 +432,14 @@ async fn a_transient_borrow_after_the_stop_closes_page_io_is_refused_and_leaves_
     let dir = tempfile::tempdir().expect("test: page dir");
     let client = reqwest::Client::new();
     let (root, slots, _hold, pool, lanes, server) = two_residents(dir.path()).await;
-    let gate: &'static crate::runtime::admission_gate::AdmissionGate =
-        Box::leak(Box::new(crate::runtime::admission_gate::AdmissionGate::new()));
+    let gate: &'static crate::runtime::admission_gate::AdmissionGate = Box::leak(Box::new(
+        crate::runtime::admission_gate::AdmissionGate::new(),
+    ));
     gate.close();
 
-    let refused = admit_transient_through(&client, &root, None, gate).await.err();
+    let refused = admit_transient_through(&client, &root, None, gate)
+        .await
+        .err();
     assert_eq!(
         refused,
         Some(crate::inference::slots::page_io::PageIoClosed.to_string()),
@@ -294,8 +463,9 @@ async fn a_transient_save_started_before_the_close_holds_the_stop_until_its_ledg
     let dir = tempfile::tempdir().expect("test: page dir");
     let client = reqwest::Client::new();
     let (root, slots, hold, pool, lanes, server) = two_residents(dir.path()).await;
-    let gate: &'static crate::runtime::admission_gate::AdmissionGate =
-        Box::leak(Box::new(crate::runtime::admission_gate::AdmissionGate::new()));
+    let gate: &'static crate::runtime::admission_gate::AdmissionGate = Box::leak(Box::new(
+        crate::runtime::admission_gate::AdmissionGate::new(),
+    ));
 
     hold.held.store(true, std::sync::atomic::Ordering::Release);
     let borrow = tokio::spawn({
@@ -307,18 +477,27 @@ async fn a_transient_save_started_before_the_close_holds_the_stop_until_its_ledg
 
     let settling = crate::inference::slots::page_io::settle(gate);
     tokio::pin!(settling);
-    assert!(futures::poll!(&mut settling).is_pending(), "the stop waits for the started save");
+    assert!(
+        futures::poll!(&mut settling).is_pending(),
+        "the stop waits for the started save"
+    );
     assert_eq!(gate.in_flight(), 1, "the save holds its page permit");
     assert!(gate.admit().is_none(), "the stop closed page IO");
 
     hold.release.notify_one();
     let settled = settling.await;
-    assert_eq!(settled.in_flight_at_close, 1, "the stop waited for the one started save");
+    assert_eq!(
+        settled.in_flight_at_close, 1,
+        "the stop waited for the one started save"
+    );
     let borrowed = borrow
         .await
         .expect("test: borrow task")
         .expect("a borrow admitted before the close completes");
-    assert!(borrowed.saved_evictee, "the evicted resident's save was confirmed");
+    assert!(
+        borrowed.saved_evictee,
+        "the evicted resident's save was confirmed"
+    );
     drop(borrowed);
     assert_eq!(
         act(&lanes, &pool, &client, &root, &slots, 1, 120).await,

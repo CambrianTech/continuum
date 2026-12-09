@@ -28,7 +28,10 @@ use crate::sdk_codegen::CommandError;
 /// had to hand-type their own uuid to say hello — the exact "chat should be
 /// easy and common" gap (caught live 2026-08-31, spawn→invite→ask flow).
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/chat/ChatSendWireParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/chat/ChatSendWireParams.ts"
+)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSendWireParams {
     /// Destination room (already-resolved UUID; name lookup is `room/join`'s world).
@@ -208,8 +211,13 @@ async fn publish_as_sender(
 ) -> Result<(), String> {
     if params.media.is_empty() {
         return crate::persona::airc_citizen::publish_text_in_room(
-            airc, params.room_id, &params.text,
-        ).await.map(|_| ()).map_err(|e| e.to_string());
+            airc,
+            params.room_id,
+            &params.text,
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string());
     }
     let envelope: crate::routing::airc_realtime::AircRealtimeEnvelope = serde_json::from_value(
         crate::cognition::conversation::room_event::chat_transcript_envelope(
@@ -217,13 +225,17 @@ async fn publish_as_sender(
             &params.transcript_line(),
             EpochMs::now().millis(),
         ),
-    ).map_err(|e| format!("chat transcript envelope invalid: {e}"))?;
+    )
+    .map_err(|e| format!("chat transcript envelope invalid: {e}"))?;
     airc.publish(
         crate::persona::airc_citizen::publish_target_for(params.room_id),
         airc_protocol::FrameKind::Message,
         crate::routing::airc_realtime_wire::body_for_envelope(&envelope)?,
         crate::routing::airc_realtime_wire::headers_for_envelope(&envelope),
-    ).await.map(|_| ()).map_err(|e| e.to_string())
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -240,16 +252,26 @@ mod tests {
     // anyone but itself is refused before anything is stored or published.
     #[tokio::test]
     async fn an_authenticated_caller_cannot_speak_as_someone_else() {
-        let command = ChatSend { executor_slot: Arc::new(crate::chat::ChatSlot::new()) };
+        let command = ChatSend {
+            executor_slot: Arc::new(crate::chat::ChatSlot::new()),
+        };
         let caller = crate::identity::PeerId::from_uuid(Uuid::new_v4());
         let ctx = crate::sdk_codegen::Ctx {
             caller: Some(crate::routing::CallerIdentity::airc(caller)),
             ..Default::default()
         };
         let joel = Uuid::new_v4();
-        let params = ChatSendWireParams { room_id: Uuid::new_v4(), sender_id: Some(joel), text: "hi".into(), reply_to_id: None };
+        let params = ChatSendWireParams {
+            room_id: Uuid::new_v4(),
+            sender_id: Some(joel),
+            text: "hi".into(),
+            reply_to_id: None,
+        };
         let refused = command.run(&ctx, params).await;
-        assert!(matches!(refused, Err(CommandError::Denied(_))), "speaking as someone else is refused: {refused:?}");
+        assert!(
+            matches!(refused, Err(CommandError::Denied(_))),
+            "speaking as someone else is refused: {refused:?}"
+        );
     }
 
     #[test]

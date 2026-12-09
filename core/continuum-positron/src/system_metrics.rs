@@ -27,7 +27,10 @@ use ts_rs::TS;
 /// so every renderer draws without unit math; `current` is the human/persona
 /// string ("58%", "25.3/32G") the legend and the RAG line share.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/positron/MetricSeriesView.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/positron/MetricSeriesView.ts"
+)]
 pub struct MetricSeriesView {
     /// Short uppercase-able label ("cpu", "mem", "gpu").
     pub label: String,
@@ -41,7 +44,10 @@ pub struct MetricSeriesView {
 
 /// The node's live resource view — what the SYS gauge draws.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/positron/SystemMetricsViewState.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/positron/SystemMetricsViewState.ts"
+)]
 pub struct SystemMetricsViewState {
     /// The series, in display order (cpu, mem, gpu…). A resource the node
     /// doesn't have (no GPU) is ABSENT, never a fabricated flat line.
@@ -80,8 +86,11 @@ mod tests {
     #[test]
     fn kind_is_stable_and_empty_series_is_honest() {
         use positron_core::ViewState;
-        let view =
-            SystemMetricsViewState { series: Vec::new(), sample_interval_ms: 2000, node: None };
+        let view = SystemMetricsViewState {
+            series: Vec::new(),
+            sample_interval_ms: 2000,
+            node: None,
+        };
         assert_eq!(view.kind(), SystemMetricsViewState::KIND);
         assert_eq!(view.kind(), "system-metrics");
         assert!(view.series.is_empty());

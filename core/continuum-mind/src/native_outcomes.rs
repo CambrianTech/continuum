@@ -7,13 +7,16 @@
 //! failure as data reads its own result.
 
 use crate::activity::{
-    ActivityArchive, ActivityInvite, ActivityInviteResult, ActivityProtect, ActivityRecipes, ActivitySpawn,
+    ActivityArchive, ActivityInvite, ActivityInviteResult, ActivityProtect, ActivityRecipes,
+    ActivitySpawn,
 };
 use crate::commands::focus::{continue_::FocusContinue, mute::FocusMute, nudge::FocusNudge};
 use crate::room::{RoomJoin, RoomLeave, RoomList, RoomMembers};
 use crate::sdk_codegen::{ProjectsOutcome, ToolVerdict};
 use crate::work::submission::{WorkReview, WorkSubmission, WorkSubmit};
-use crate::work::{WorkClaim, WorkCreate, WorkGet, WorkHeartbeat, WorkList, WorkNote, WorkRelease, WorkState};
+use crate::work::{
+    WorkClaim, WorkCreate, WorkGet, WorkHeartbeat, WorkList, WorkNote, WorkRelease, WorkState,
+};
 
 /// An invite fails only when nobody it named joined: one that joined some reports the rest
 /// in `failed`, and is the invite done.

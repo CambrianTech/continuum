@@ -14,21 +14,32 @@ pub(super) fn confine(
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args);
     let abi = ABI::V2;
-    let read: Vec<PathBuf> = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt", "/proc", "/dev", "/sys", "/var", "/run", "/nix"]
-        .iter()
-        .map(PathBuf::from)
-        .filter(|p| p.exists())
-        .chain(list.read.iter().cloned())
-        .collect();
+    let read: Vec<PathBuf> = [
+        "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt", "/proc", "/dev", "/sys", "/var",
+        "/run", "/nix",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .filter(|p| p.exists())
+    .chain(list.read.iter().cloned())
+    .collect();
     let write: Vec<PathBuf> = list.write.clone();
     // A directory a carve-out was cut from: its entries may be LISTED, never read or
     // written through this rule (landlock rules are recursive, so ReadDir only).
     let listable: Vec<PathBuf> = list.listable.clone();
     // landlock is allow-only: the deny roots are simply never granted (the read roots
     // were enumerated beneath them), so nothing here reads `list.deny`.
-    let compatible = Ruleset::default().handle_access(AccessFs::from_all(abi)).is_ok();
+    let compatible = Ruleset::default()
+        .handle_access(AccessFs::from_all(abi))
+        .is_ok();
     if !compatible {
-        return (cmd, Enforcement::Unavailable { reason: "landlock: this kernel does not offer the filesystem ABI (needs 5.13+)".into() });
+        return (
+            cmd,
+            Enforcement::Unavailable {
+                reason: "landlock: this kernel does not offer the filesystem ABI (needs 5.13+)"
+                    .into(),
+            },
+        );
     }
     // SAFETY: the closure runs in the forked child before exec; it only builds and
     // applies a landlock ruleset (no allocation-sensitive state shared with the parent
@@ -40,9 +51,15 @@ pub(super) fn confine(
                 .map_err(std::io::Error::other)?
                 .create()
                 .map_err(std::io::Error::other)?
-                .add_rules(landlock::path_beneath_rules(&read, AccessFs::from_read(abi)))
+                .add_rules(landlock::path_beneath_rules(
+                    &read,
+                    AccessFs::from_read(abi),
+                ))
                 .map_err(std::io::Error::other)?
-                .add_rules(landlock::path_beneath_rules(&write, AccessFs::from_all(abi)))
+                .add_rules(landlock::path_beneath_rules(
+                    &write,
+                    AccessFs::from_all(abi),
+                ))
                 .map_err(std::io::Error::other)?
                 .add_rules(landlock::path_beneath_rules(&listable, AccessFs::ReadDir))
                 .map_err(std::io::Error::other)?;
@@ -50,5 +67,10 @@ pub(super) fn confine(
             Ok(())
         });
     }
-    (cmd, Enforcement::Enforced { mechanism: "landlock" })
+    (
+        cmd,
+        Enforcement::Enforced {
+            mechanism: "landlock",
+        },
+    )
 }

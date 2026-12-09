@@ -186,7 +186,6 @@ impl JsonlWorkspaceCaptureSink {
         self.session_id = session_id;
         self
     }
-
 }
 
 impl WorkspaceCaptureSink for JsonlWorkspaceCaptureSink {
@@ -421,14 +420,33 @@ mod tests {
             sink.record(&tick);
         }
         let older = dir.join(format!("{persona}.jsonl.1"));
-        let names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-        assert_eq!(names.len(), 2, "the live file and one generation, nothing else: {names:?}");
-        let line_max = std::fs::read_to_string(&live).unwrap().lines().map(str::len).max().unwrap() as u64 + 1;
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names.len(),
+            2,
+            "the live file and one generation, nothing else: {names:?}"
+        );
+        let line_max = std::fs::read_to_string(&live)
+            .unwrap()
+            .lines()
+            .map(str::len)
+            .max()
+            .unwrap() as u64
+            + 1;
         for file in [&live, &older] {
             let body = std::fs::read_to_string(file).unwrap();
-            assert!(body.len() as u64 <= cap + line_max, "{} holds {} bytes, over the cap", file.display(), body.len());
+            assert!(
+                body.len() as u64 <= cap + line_max,
+                "{} holds {} bytes, over the cap",
+                file.display(),
+                body.len()
+            );
             for line in body.lines() {
-                serde_json::from_str::<serde_json::Value>(line).expect("every line is a whole record");
+                serde_json::from_str::<serde_json::Value>(line)
+                    .expect("every line is a whole record");
             }
         }
         let _ = std::fs::remove_dir_all(&dir);

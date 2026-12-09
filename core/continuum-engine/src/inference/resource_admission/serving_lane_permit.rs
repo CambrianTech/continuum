@@ -33,8 +33,14 @@ pub(super) struct BudgetPermit {
 }
 
 impl BudgetPermit {
-    pub(super) fn new(permit: tokio::sync::OwnedSemaphorePermit, released: &'static tokio::sync::Notify) -> Self {
-        Self { _permit: permit, _wake: WakeOnDrop(released) }
+    pub(super) fn new(
+        permit: tokio::sync::OwnedSemaphorePermit,
+        released: &'static tokio::sync::Notify,
+    ) -> Self {
+        Self {
+            _permit: permit,
+            _wake: WakeOnDrop(released),
+        }
     }
 }
 

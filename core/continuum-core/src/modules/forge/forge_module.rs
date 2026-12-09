@@ -174,7 +174,9 @@ pub(super) fn synthesize_stub_artifact(
     recipe: &ForgeRecipe,
     hardware_node: Option<&str>,
 ) -> Result<ForgeArtifact, String> {
-    let now_ms = continuum_base::time::EpochMs::read().map_err(|e| format!("system time before epoch: {e}"))?.millis();
+    let now_ms = continuum_base::time::EpochMs::read()
+        .map_err(|e| format!("system time before epoch: {e}"))?
+        .millis();
 
     // Derive an identifiable stub hash from the recipe id (first 16 hex
     // chars). Real Phase 5 hash will be sha256 of the populated alloy
@@ -454,7 +456,9 @@ pub(super) fn run_train_native_mlx(
     p: ForgeTrainParams,
     bus: Option<Arc<MessageBus>>,
 ) -> Result<CommandResult, String> {
-    use crate::genome::fine_tuning::mlx_train::{run_mlx_train, MlxBasePrep, MlxTrainEnv, MlxTrainSpec};
+    use crate::genome::fine_tuning::mlx_train::{
+        run_mlx_train, MlxBasePrep, MlxTrainEnv, MlxTrainSpec,
+    };
 
     // --- train base: explicit + asserted to equal the served weights ---
     let base_model_dir = p

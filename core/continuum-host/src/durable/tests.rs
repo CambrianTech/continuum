@@ -21,8 +21,14 @@ fn replace_replaces_on_this_platform_and_a_real_error_is_not_retried() {
     assert_eq!(std::fs::read(&fresh).unwrap(), b"first");
 
     let started = std::time::Instant::now();
-    assert!(replace(&from, &fresh).is_err(), "a missing source is an error");
-    assert!(started.elapsed() < IN_USE_FIRST_WAIT, "and it is not retried");
+    assert!(
+        replace(&from, &fresh).is_err(),
+        "a missing source is an error"
+    );
+    assert!(
+        started.elapsed() < IN_USE_FIRST_WAIT,
+        "and it is not retried"
+    );
 }
 
 // what this catches: an immutable publication refuses an occupied address, even while a reader
@@ -36,7 +42,10 @@ fn publish_new_refuses_an_occupied_address_and_a_failed_fence_is_an_error() {
     std::fs::write(&taken, b"first").unwrap();
     let reader = File::open(&taken).unwrap();
     std::fs::write(&from, b"different").unwrap();
-    assert_eq!(publish_new(&from, &taken).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(
+        publish_new(&from, &taken).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
     let mut original = [0; 5];
     crate::positioned::read_exact_at(&reader, &mut original, 0).unwrap();
     assert_eq!(&original, b"first");
@@ -45,7 +54,11 @@ fn publish_new_refuses_an_occupied_address_and_a_failed_fence_is_an_error() {
     publish_new(&from, &free).unwrap();
     assert_eq!(std::fs::read(&free).unwrap(), b"different");
 
-    let file = OpenOptions::new().read(true).write(true).open(&free).unwrap();
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&free)
+        .unwrap();
     fault_injection::with_failed_fence(|| assert!(fence(&file, &free).is_err()));
     fence(&file, &free).unwrap();
 }
@@ -57,27 +70,47 @@ fn publish_new_refuses_an_occupied_address_and_a_failed_fence_is_an_error() {
 #[test]
 fn staging_never_outlives_its_write_and_never_refuses_a_leftover_name() {
     let base = tempfile::tempdir().expect("tempdir");
-    let dir = cap_std::fs::Dir::open_ambient_dir(base.path(), cap_std::ambient_authority()).expect("dir");
+    let dir =
+        cap_std::fs::Dir::open_ambient_dir(base.path(), cap_std::ambient_authority()).expect("dir");
     let next = staging::peek_seq();
     for seq in next..next + 64 {
-        std::fs::write(base.path().join(format!(".{}-{seq}.staging", std::process::id())), b"crash").expect("plant");
+        std::fs::write(
+            base.path()
+                .join(format!(".{}-{seq}.staging", std::process::id())),
+            b"crash",
+        )
+        .expect("plant");
     }
     let planted = std::fs::read_dir(base.path()).expect("dir").count();
     drop(Staging::new(&dir).expect("a leftover name is skipped"));
-    assert_eq!(std::fs::read_dir(base.path()).expect("dir").count(), planted, "dropped unplaced: removed");
+    assert_eq!(
+        std::fs::read_dir(base.path()).expect("dir").count(),
+        planted,
+        "dropped unplaced: removed"
+    );
     let dest = std::path::Path::new("blob");
     let mut first = Staging::new(&dir).expect("staging");
     first.write_all(b"one").expect("write");
     first.publish_new(dest).expect("publish");
     let mut second = Staging::new(&dir).expect("staging");
     second.write_all(b"two").expect("write");
-    assert_eq!(second.publish_new(dest).expect_err("taken").kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(
+        second.publish_new(dest).expect_err("taken").kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
     fence_existing(&dir, dest).expect("fence the existing name");
     let mut third = Staging::new(&dir).expect("staging");
     third.write_all(b"three").expect("write");
     third.replace(dest).expect("replace");
-    assert_eq!(std::fs::read(base.path().join("blob")).expect("read"), b"three");
-    assert_eq!(std::fs::read_dir(base.path()).expect("dir").count(), planted + 1, "only the placed file was added");
+    assert_eq!(
+        std::fs::read(base.path().join("blob")).expect("read"),
+        b"three"
+    );
+    assert_eq!(
+        std::fs::read_dir(base.path()).expect("dir").count(),
+        planted + 1,
+        "only the placed file was added"
+    );
 }
 
 // what this catches: two holders of one lock at once.
@@ -86,7 +119,10 @@ fn a_held_lock_refuses_a_second_holder() {
     let base = tempfile::tempdir().expect("tempdir");
     let path = base.path().join(".x.lock");
     let held = lock_path(&path, false).expect("first");
-    assert_eq!(lock_path(&path, false).err().map(|e| e.kind()), Some(std::io::ErrorKind::WouldBlock));
+    assert_eq!(
+        lock_path(&path, false).err().map(|e| e.kind()),
+        Some(std::io::ErrorKind::WouldBlock)
+    );
     drop(held);
     // Waiting, not try: a child another test is spawning shares the lock's open description
     // between fork and exec (O_CLOEXEC releases it at exec), so "free" is "free once that ends".
@@ -106,15 +142,33 @@ fn write_replace_keeping_keeps_the_mode_and_writes_through_a_link() {
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     write_replace_keeping(&script, b"new").unwrap();
     assert_eq!(std::fs::read(&script).unwrap(), b"new");
-    assert_eq!(std::fs::metadata(&script).unwrap().permissions().mode() & 0o777, 0o755, "still executable");
+    assert_eq!(
+        std::fs::metadata(&script).unwrap().permissions().mode() & 0o777,
+        0o755,
+        "still executable"
+    );
 
     let link = dir.path().join("link.sh");
     std::os::unix::fs::symlink(&script, &link).unwrap();
     write_replace_keeping(&link, b"through").unwrap();
-    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link stays a link");
-    assert_eq!(std::fs::read(&script).unwrap(), b"through", "the bytes land on its target");
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the link stays a link"
+    );
+    assert_eq!(
+        std::fs::read(&script).unwrap(),
+        b"through",
+        "the bytes land on its target"
+    );
 
     let fresh = dir.path().join("fresh.txt");
     write_replace_keeping(&fresh, b"first").unwrap();
-    assert_eq!(std::fs::read(&fresh).unwrap(), b"first", "a file that does not exist yet is created");
+    assert_eq!(
+        std::fs::read(&fresh).unwrap(),
+        b"first",
+        "a file that does not exist yet is created"
+    );
 }

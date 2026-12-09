@@ -13,7 +13,10 @@
 
 use crate::code::{FileEngine, ShellSession};
 use crate::log_info;
-use crate::runtime::{CommandExecutor, CommandResult, LateBound, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
+use crate::runtime::{
+    CommandExecutor, CommandResult, LateBound, ModuleConfig, ModuleContext, ModulePriority,
+    ServiceModule,
+};
 use async_trait::async_trait;
 use dashmap::DashMap;
 use serde_json::Value;
@@ -60,7 +63,10 @@ impl CodeState {
     /// The trust the executor's policy resolves for `caller`. `None` (an unbound executor,
     /// or a policy that cannot resolve) is LEAST privilege: callers treat it as no grant,
     /// never as the owner.
-    pub fn caller_trust(&self, caller: Option<&crate::routing::CallerIdentity>) -> Option<crate::routing::trust_level::TrustLevel> {
+    pub fn caller_trust(
+        &self,
+        caller: Option<&crate::routing::CallerIdentity>,
+    ) -> Option<crate::routing::trust_level::TrustLevel> {
         self.executor.get().and_then(|e| e.caller_trust(caller))
     }
 
@@ -76,16 +82,28 @@ impl CodeState {
     /// killed by the execution's own task, deepest first); what survives is kept on the
     /// execution and re-checked here. A process that double-forked away from the shell is not a
     /// descendant and is not reached.
-    pub fn begin_release(&self, who: &str) -> Vec<std::sync::Arc<std::sync::Mutex<crate::code::shell_session::ExecutionState>>> {
+    pub fn begin_release(
+        &self,
+        who: &str,
+    ) -> Vec<std::sync::Arc<std::sync::Mutex<crate::code::shell_session::ExecutionState>>> {
         let mut pending = Vec::new();
         if let Some(shell) = self.shell_sessions.get(who) {
             let ids: Vec<String> = shell.execution_ids().map(str::to_string).collect();
             for id in ids {
-                let Ok(state) = shell.get_execution_state(&id) else { continue };
+                let Ok(state) = shell.get_execution_state(&id) else {
+                    continue;
+                };
                 // Ended means the shell was reaped AND nothing it started is known to survive.
                 let (running, ended) = match state.lock() {
-                    Ok(s) => (s.status == crate::code::shell_types::ShellExecutionStatus::Running, s.process_ended && s.unconfirmed_descendants.is_empty()),
-                    Err(p) => (p.get_ref().status == crate::code::shell_types::ShellExecutionStatus::Running, p.get_ref().process_ended && p.get_ref().unconfirmed_descendants.is_empty()), // poisoned: read the last state
+                    Ok(s) => (
+                        s.status == crate::code::shell_types::ShellExecutionStatus::Running,
+                        s.process_ended && s.unconfirmed_descendants.is_empty(),
+                    ),
+                    Err(p) => (
+                        p.get_ref().status
+                            == crate::code::shell_types::ShellExecutionStatus::Running,
+                        p.get_ref().process_ended && p.get_ref().unconfirmed_descendants.is_empty(),
+                    ), // poisoned: read the last state
                 };
                 if ended {
                     continue;
@@ -125,7 +143,12 @@ impl CodeState {
             .shell_sessions
             .iter()
             .filter(|entry| hers(entry.key()))
-            .map(|entry| (entry.key().clone(), entry.value().execution_ids().map(str::to_string).collect()))
+            .map(|entry| {
+                (
+                    entry.key().clone(),
+                    entry.value().execution_ids().map(str::to_string).collect(),
+                )
+            })
             .collect();
         if sessions.is_empty() {
             return Err(ExecutionLookup::NoSession);
@@ -146,10 +169,9 @@ impl CodeState {
             .find(|(_, ids)| ids.iter().any(|e| *e == id))
             .map(|(key, _)| key.clone())
             .ok_or_else(|| ExecutionLookup::Unresolved(format!("shell execution {id} vanished")))?;
-        let shell = self
-            .shell_sessions
-            .get(&holder)
-            .ok_or_else(|| ExecutionLookup::Unresolved(format!("shell execution {id}'s hands were released")))?;
+        let shell = self.shell_sessions.get(&holder).ok_or_else(|| {
+            ExecutionLookup::Unresolved(format!("shell execution {id}'s hands were released"))
+        })?;
         f(&shell, &id).map_err(ExecutionLookup::Failed)
     }
 }
@@ -229,7 +251,9 @@ impl ServiceModule for CodeModule {
         objs.extend(crate::commands::code::cargo::command_objects(
             self.state.clone(),
         ));
-        objs.push(Arc::new(crate::commands::code::run::CodeRun { state: self.state.clone() }));
+        objs.push(Arc::new(crate::commands::code::run::CodeRun {
+            state: self.state.clone(),
+        }));
         objs
     }
 
@@ -260,40 +284,102 @@ mod tests {
         use crate::identity::hands_context::HandsContext;
         let rt = tokio::runtime::Handle::current();
         let root = tempfile::tempdir().unwrap();
-        let state = CodeState::new(Arc::new(DashMap::new()), Arc::new(DashMap::new()), rt.clone(), Arc::new(crate::test_acting::TestActing));
+        let state = CodeState::new(
+            Arc::new(DashMap::new()),
+            Arc::new(DashMap::new()),
+            rt.clone(),
+            Arc::new(crate::test_acting::TestActing),
+        );
         let home = HandsKey::new("kimi".into(), None);
         let mut shell = ShellSession::new("s0", "kimi", root.path()).expect("session");
-        let exec = shell.execute("sleep 30", Some(60_000), &rt).expect("a long command starts");
+        let exec = shell
+            .execute("sleep 30", Some(60_000), &rt)
+            .expect("a long command starts");
         state.shell_sessions.insert(home.map_key(), shell);
 
         let running = |s: &ShellSession, id: &str| s.get_execution_state(id);
-        let by_full = state.with_execution(&home, &exec, running).expect("reachable by its handle");
-        assert_eq!(by_full.lock().unwrap().status, crate::code::shell_types::ShellExecutionStatus::Running);
-        assert!(state.with_execution(&home, &exec[..8], running).is_ok(), "a unique prefix resolves");
+        let by_full = state
+            .with_execution(&home, &exec, running)
+            .expect("reachable by its handle");
+        assert_eq!(
+            by_full.lock().unwrap().status,
+            crate::code::shell_types::ShellExecutionStatus::Running
+        );
+        assert!(
+            state.with_execution(&home, &exec[..8], running).is_ok(),
+            "a unique prefix resolves"
+        );
         let mara = HandsKey::new("mara".into(), None);
-        assert!(matches!(state.with_execution(&mara, &exec, running), Err(ExecutionLookup::NoSession)), "another caller never reaches her command");
+        assert!(
+            matches!(
+                state.with_execution(&mara, &exec, running),
+                Err(ExecutionLookup::NoSession)
+            ),
+            "another caller never reaches her command"
+        );
 
         // A command in her claim A's hands, polled from claim B: still hers.
-        let claim_a = HandsKey::new("kimi".into(), Some(HandsContext::for_claim(uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4())));
-        let claim_b = HandsKey::new("kimi".into(), Some(HandsContext::for_claim(uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4())));
+        let claim_a = HandsKey::new(
+            "kimi".into(),
+            Some(HandsContext::for_claim(
+                uuid::Uuid::new_v4(),
+                uuid::Uuid::new_v4(),
+                uuid::Uuid::new_v4(),
+            )),
+        );
+        let claim_b = HandsKey::new(
+            "kimi".into(),
+            Some(HandsContext::for_claim(
+                uuid::Uuid::new_v4(),
+                uuid::Uuid::new_v4(),
+                uuid::Uuid::new_v4(),
+            )),
+        );
         let mut a_shell = ShellSession::new("sa", "kimi", root.path()).expect("session");
-        let a_exec = a_shell.execute("sleep 30", Some(60_000), &rt).expect("a command in claim A");
+        let a_exec = a_shell
+            .execute("sleep 30", Some(60_000), &rt)
+            .expect("a command in claim A");
         state.shell_sessions.insert(claim_a.map_key(), a_shell);
-        state.shell_sessions.insert(claim_b.map_key(), ShellSession::new("sb", "kimi", root.path()).expect("session"));
-        assert!(state.with_execution(&claim_b, &a_exec, running).is_ok(), "claim A's handle is reachable while she works claim B");
-        assert!(matches!(state.with_execution(&HandsKey::new("kim".into(), None), &a_exec, running), Err(ExecutionLookup::NoSession)), "a caller-id prefix is not her");
+        state.shell_sessions.insert(
+            claim_b.map_key(),
+            ShellSession::new("sb", "kimi", root.path()).expect("session"),
+        );
+        assert!(
+            state.with_execution(&claim_b, &a_exec, running).is_ok(),
+            "claim A's handle is reachable while she works claim B"
+        );
+        assert!(
+            matches!(
+                state.with_execution(&HandsKey::new("kim".into(), None), &a_exec, running),
+                Err(ExecutionLookup::NoSession)
+            ),
+            "a caller-id prefix is not her"
+        );
 
         // An isolated eval reaches only itself, and nothing of hers reaches into it.
         let eval = HandsKey::new("kimi".into(), Some(HandsContext::fresh()));
         let mut e_shell = ShellSession::new("se", "kimi", root.path()).expect("session");
-        let e_exec = e_shell.execute("sleep 30", Some(60_000), &rt).expect("a command in the eval");
+        let e_exec = e_shell
+            .execute("sleep 30", Some(60_000), &rt)
+            .expect("a command in the eval");
         state.shell_sessions.insert(eval.map_key(), e_shell);
-        assert!(state.with_execution(&eval, &exec, running).is_err(), "an eval never reaches her live command");
-        assert!(state.with_execution(&home, &e_exec, running).is_err(), "her live hands never reach into an eval");
-        assert!(state.with_execution(&eval, &e_exec, running).is_ok(), "the eval reaches its own");
+        assert!(
+            state.with_execution(&eval, &exec, running).is_err(),
+            "an eval never reaches her live command"
+        );
+        assert!(
+            state.with_execution(&home, &e_exec, running).is_err(),
+            "her live hands never reach into an eval"
+        );
+        assert!(
+            state.with_execution(&eval, &e_exec, running).is_ok(),
+            "the eval reaches its own"
+        );
 
         for (hands, id) in [(&eval, &e_exec), (&home, &a_exec), (&home, &exec)] {
-            state.with_execution(hands, id, |s, id| s.kill(id)).expect("clean up the test commands");
+            state
+                .with_execution(hands, id, |s, id| s.kill(id))
+                .expect("clean up the test commands");
         }
     }
 
@@ -306,22 +392,43 @@ mod tests {
         crate::system_resources::disk_reporters::prepare_writer_fixture().await;
         let rt = tokio::runtime::Handle::current();
         let root = tempfile::tempdir().unwrap();
-        let state = CodeState::new(Arc::new(DashMap::new()), Arc::new(DashMap::new()), rt.clone(), Arc::new(crate::test_acting::TestActing));
+        let state = CodeState::new(
+            Arc::new(DashMap::new()),
+            Arc::new(DashMap::new()),
+            rt.clone(),
+            Arc::new(crate::test_acting::TestActing),
+        );
         let who = "kimi#context";
         let mut shell = ShellSession::new("s0", who, root.path()).expect("session");
-        let running = shell.execute("sleep 30", Some(60_000), &rt).expect("a command starts");
-        let killed = shell.execute("sleep 30", Some(60_000), &rt).expect("a command starts");
+        let running = shell
+            .execute("sleep 30", Some(60_000), &rt)
+            .expect("a command starts");
+        let killed = shell
+            .execute("sleep 30", Some(60_000), &rt)
+            .expect("a command starts");
         // Killed, and on this single-threaded test runtime its task can't have reaped it yet.
         shell.kill(&killed).expect("kill");
         state.shell_sessions.insert(who.into(), shell);
 
         let pending = state.begin_release(who);
-        assert_eq!(pending.len(), 2, "the running execution AND the killed-but-unreaped one are both waited out");
-        assert!(state.shell_sessions.contains_key(who), "nothing is dropped before termination is confirmed");
+        assert_eq!(
+            pending.len(),
+            2,
+            "the running execution AND the killed-but-unreaped one are both waited out"
+        );
+        assert!(
+            state.shell_sessions.contains_key(who),
+            "nothing is dropped before termination is confirmed"
+        );
         let shell = state.shell_sessions.get(who).expect("still there");
         for id in [&running, &killed] {
             assert_eq!(
-                shell.get_execution_state(id).unwrap().lock().unwrap().status,
+                shell
+                    .get_execution_state(id)
+                    .unwrap()
+                    .lock()
+                    .unwrap()
+                    .status,
                 crate::code::shell_types::ShellExecutionStatus::Killed,
                 "every execution not proven ended is killed"
             );
@@ -330,13 +437,22 @@ mod tests {
 
         for exec in &pending {
             while !exec.lock().unwrap().process_ended {
-                assert!(exec.lock().unwrap().process_end_error.is_none(), "a direct child's reap succeeds");
+                assert!(
+                    exec.lock().unwrap().process_end_error.is_none(),
+                    "a direct child's reap succeeds"
+                );
                 tokio::time::sleep(continuum_process::KILL_POLL).await;
             }
         }
-        assert!(state.begin_release(who).is_empty(), "once reaped, nothing is left to wait out");
+        assert!(
+            state.begin_release(who).is_empty(),
+            "once reaped, nothing is left to wait out"
+        );
         state.finish_release(who);
-        assert!(!state.shell_sessions.contains_key(who), "a confirmed release drops the context's shell");
+        assert!(
+            !state.shell_sessions.contains_key(who),
+            "a confirmed release drops the context's shell"
+        );
     }
 
     fn module() -> CodeModule {

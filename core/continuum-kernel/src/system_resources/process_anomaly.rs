@@ -29,7 +29,11 @@ pub fn parse_ps_rss(out: &str) -> Vec<ResidentProcess> {
                 return None;
             }
             let name = comm.rsplit('/').next().unwrap_or(&comm).to_string(); // unwrap_or: rsplit always yields at least the whole string
-            Some(ResidentProcess { name, pid, rss_bytes: rss_kib * 1024 })
+            Some(ResidentProcess {
+                name,
+                pid,
+                rss_bytes: rss_kib * 1024,
+            })
         })
         .collect()
 }
@@ -63,7 +67,10 @@ impl std::fmt::Display for PsReadFailed {
 /// paths), so ps blocked on a full pipe, never exited, the 2 s bound killed it, and the
 /// monitor named nothing while fseventsd sat at 21 GB (2026-09-08 03:3xZ, batch13).
 /// `output()` drains stdout while waiting; the timeout wraps the whole call.
-pub fn residents_above(floor_bytes: u64, timeout: Duration) -> Result<Vec<ResidentProcess>, PsReadFailed> {
+pub fn residents_above(
+    floor_bytes: u64,
+    timeout: Duration,
+) -> Result<Vec<ResidentProcess>, PsReadFailed> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let out = Command::new("ps")
@@ -101,7 +108,11 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].name, "fseventsd");
         assert_eq!(rows[0].pid, 340);
-        assert_eq!(rows[0].rss_bytes / (1024 * 1024 * 1024), 26, "KiB → bytes: 26 GB, not 26 TB");
+        assert_eq!(
+            rows[0].rss_bytes / (1024 * 1024 * 1024),
+            26,
+            "KiB → bytes: 26 GB, not 26 TB"
+        );
         assert_eq!(rows[1].name, "llama-server");
     }
 
@@ -113,7 +124,10 @@ mod tests {
     fn the_real_ps_read_names_this_process() {
         let rows = residents_above(0, Duration::from_secs(5)).expect("ps must run on this box"); // expect: the test's premise
         let me = std::process::id();
-        assert!(rows.iter().any(|r| r.pid == me), "ps read returned {} rows, none is pid {me}", rows.len());
+        assert!(
+            rows.iter().any(|r| r.pid == me),
+            "ps read returned {} rows, none is pid {me}",
+            rows.len()
+        );
     }
-
 }

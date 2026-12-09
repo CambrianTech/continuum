@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 // Regression: core adoption has no Child/generation, but its physical residents
 // must still be saved. A failed save must not authorize retirement or fake warmth.
 #[tokio::test]
-async fn adopted_checkpoint_uses_its_ledger_and_classifies_save_completion() -> Result<(), Box<dyn std::error::Error>> {
+async fn adopted_checkpoint_uses_its_ledger_and_classifies_save_completion(
+) -> Result<(), Box<dyn std::error::Error>> {
     for behavior in 0..4 {
         let calls = Arc::new(AtomicUsize::new(0));
         let save_started = Arc::new(tokio::sync::Notify::new());
@@ -42,8 +43,10 @@ async fn adopted_checkpoint_uses_its_ledger_and_classifies_save_completion() -> 
         let pool = directory().ensure_pool(&root, 3);
         let endpoint = directory().endpoint(&root);
         let process = crate::inference::engine_residency::EngineIncarnation::of(
-            std::process::id(), address.port(),
-        ).ok_or("fixture process identity unavailable")?;
+            std::process::id(),
+            address.port(),
+        )
+        .ok_or("fixture process identity unavailable")?;
         let pages = tempfile::tempdir()?;
         assert_eq!(
             adopt_engine_ledger(&pool, pages.path(), process.pid, process.started_s),
@@ -56,14 +59,33 @@ async fn adopted_checkpoint_uses_its_ledger_and_classifies_save_completion() -> 
         let client = reqwest::Client::new();
         let mut wrong_process = process;
         wrong_process.started_s += 1;
-        assert!(transition.checkpoint_adopted_before_replacement(
-            &client, &root, AdoptedCheckpoint { incarnation: wrong_process, intent: AdoptedCheckpointIntent::Replace }, &|| true,
-        ).await.is_err());
-        assert_eq!(calls.load(Ordering::SeqCst), 0, "wrong ledger identity sends no save");
+        assert!(transition
+            .checkpoint_adopted_before_replacement(
+                &client,
+                &root,
+                AdoptedCheckpoint {
+                    incarnation: wrong_process,
+                    intent: AdoptedCheckpointIntent::Replace
+                },
+                &|| true,
+            )
+            .await
+            .is_err());
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "wrong ledger identity sends no save"
+        );
         let saved = if behavior == 3 {
             {
                 let save = transition.checkpoint_adopted_before_replacement(
-                    &client, &root, AdoptedCheckpoint { incarnation: process, intent: AdoptedCheckpointIntent::Replace }, &|| true,
+                    &client,
+                    &root,
+                    AdoptedCheckpoint {
+                        incarnation: process,
+                        intent: AdoptedCheckpointIntent::Replace,
+                    },
+                    &|| true,
                 );
                 tokio::pin!(save);
                 tokio::select! {
@@ -74,14 +96,32 @@ async fn adopted_checkpoint_uses_its_ledger_and_classifies_save_completion() -> 
                 // Drop the pending HTTP save while its physical completion is unknown.
             }
             false
-        } else { transition.checkpoint_adopted_before_replacement(
-            &client, &root, AdoptedCheckpoint { incarnation: process, intent: AdoptedCheckpointIntent::Replace }, &|| true,
-        ).await.is_ok() };
+        } else {
+            transition
+                .checkpoint_adopted_before_replacement(
+                    &client,
+                    &root,
+                    AdoptedCheckpoint {
+                        incarnation: process,
+                        intent: AdoptedCheckpointIntent::Replace,
+                    },
+                    &|| true,
+                )
+                .await
+                .is_ok()
+        };
         assert_eq!(saved, behavior == 0);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(endpoint.is_ready(), behavior == 1, "only terminal refusal resumes");
+        assert_eq!(
+            endpoint.is_ready(),
+            behavior == 1,
+            "only terminal refusal resumes"
+        );
         assert_eq!(endpoint.paging_recovery_required(), behavior >= 2);
-        assert!(transition.previous_generation().is_none(), "adoption invents no Child ownership");
+        assert!(
+            transition.previous_generation().is_none(),
+            "adoption invents no Child ownership"
+        );
         pool.take_resident(0);
         assert_eq!(pool.plan_paging(0, key).restore, behavior == 0);
         drop(transition);
@@ -96,36 +136,71 @@ async fn adopted_checkpoint_uses_its_ledger_and_classifies_save_completion() -> 
 // endpoint refused with no known pool reopens and admits a turn; one already closed when the
 // writer took it stays closed.
 #[tokio::test]
-async fn a_refused_adopted_replacement_hands_the_endpoint_back_as_found() -> Result<(), Box<dyn std::error::Error>> {
+async fn a_refused_adopted_replacement_hands_the_endpoint_back_as_found(
+) -> Result<(), Box<dyn std::error::Error>> {
     let root = format!("test://refused-handback-{}", Uuid::new_v4());
     let endpoint = directory().endpoint(&root);
-    assert!(endpoint.is_ready(), "an adopted engine's endpoint starts open");
+    assert!(
+        endpoint.is_ready(),
+        "an adopted engine's endpoint starts open"
+    );
     // The launch path's conditional writer, which reads what it takes over under the guard.
-    let mut transition = endpoint.transition_if(&|| true).await.map_err(|()| "transition refused")?;
+    let mut transition = endpoint
+        .transition_if(&|| true)
+        .await
+        .map_err(|()| "transition refused")?;
     assert!(!endpoint.is_ready(), "the replacement's writer closed it");
     let process = crate::inference::engine_residency::EngineIncarnation::of(std::process::id(), 1)
         .ok_or("fixture process identity unavailable")?;
     let refused = transition
-        .checkpoint_adopted_before_replacement(&reqwest::Client::new(), &root, AdoptedCheckpoint { incarnation: process, intent: AdoptedCheckpointIntent::Replace }, &|| true)
+        .checkpoint_adopted_before_replacement(
+            &reqwest::Client::new(),
+            &root,
+            AdoptedCheckpoint {
+                incarnation: process,
+                intent: AdoptedCheckpointIntent::Replace,
+            },
+            &|| true,
+        )
         .await;
     // Unprobed, it discovers first; nothing answers this root, so the miss is the refusal's source.
     assert!(
-        matches!(refused, Err(AdoptedCheckpointRefusal::UnknownPool(PoolDiscoveryMiss::Transport { .. }))),
+        matches!(
+            refused,
+            Err(AdoptedCheckpointRefusal::UnknownPool(
+                PoolDiscoveryMiss::Transport { .. }
+            ))
+        ),
         "an adopted endpoint whose discovery finds no pool refuses as UnknownPool: {refused:?}"
     );
-    assert!(transition.hand_back_unchanged(), "nothing changed: handed back open");
+    assert!(
+        transition.hand_back_unchanged(),
+        "nothing changed: handed back open"
+    );
     drop(transition);
     assert!(endpoint.is_ready());
-    assert!(endpoint.admit().await.is_ok(), "a resident's turn is admitted again");
+    assert!(
+        endpoint.admit().await.is_ok(),
+        "a resident's turn is admitted again"
+    );
 
     // From an OPEN endpoint, the unconditional writer still never hands back: it closed
     // readiness before it held the guard, so it does not know what it took over.
     let unconditional = endpoint.transition().await;
-    assert!(!unconditional.hand_back_unchanged(), "the unconditional writer never hands back");
+    assert!(
+        !unconditional.hand_back_unchanged(),
+        "the unconditional writer never hands back"
+    );
     drop(unconditional); // and leaves the endpoint closed
     assert!(!endpoint.is_ready());
-    let found_closed = endpoint.transition_if(&|| true).await.map_err(|()| "transition refused")?;
-    assert!(!found_closed.hand_back_unchanged(), "closed when found stays closed");
+    let found_closed = endpoint
+        .transition_if(&|| true)
+        .await
+        .map_err(|()| "transition refused")?;
+    assert!(
+        !found_closed.hand_back_unchanged(),
+        "closed when found stays closed"
+    );
     drop(found_closed);
     assert!(!endpoint.is_ready());
     Ok(())
@@ -135,17 +210,27 @@ async fn a_refused_adopted_replacement_hands_the_endpoint_back_as_found() -> Res
 // be checkpointed (refused and handed back, and never asked again: the M5 2026-11-03 04:22Z
 // stayed on fixed slots), or treating a pool with no verified ledger as ready.
 #[test]
-fn an_adopted_replacement_is_ready_only_once_its_pool_and_ledger_are_known() -> Result<(), Box<dyn std::error::Error>> {
+fn an_adopted_replacement_is_ready_only_once_its_pool_and_ledger_are_known(
+) -> Result<(), Box<dyn std::error::Error>> {
     let root = format!("test://adopted-ready-{}", Uuid::new_v4());
-    assert!(!directory().adopted_replacement_ready(&root), "no pool known yet");
+    assert!(
+        !directory().adopted_replacement_ready(&root),
+        "no pool known yet"
+    );
     let pool = directory().ensure_pool(&root, 3);
-    assert!(!directory().adopted_replacement_ready(&root), "a pool without a verified ledger");
+    assert!(
+        !directory().adopted_replacement_ready(&root),
+        "a pool without a verified ledger"
+    );
     let process = crate::inference::engine_residency::EngineIncarnation::of(std::process::id(), 1)
         .ok_or("fixture process identity unavailable")?;
     let pages = tempfile::tempdir()?;
     // A fresh adoption has no prior pages, and installs an empty ledger stamped with the engine.
     let _ = adopt_engine_ledger(&pool, pages.path(), process.pid, process.started_s);
-    assert!(directory().adopted_replacement_ready(&root), "pool and ledger known: a checkpoint can run");
+    assert!(
+        directory().adopted_replacement_ready(&root),
+        "pool and ledger known: a checkpoint can run"
+    );
     Ok(())
 }
 
@@ -155,7 +240,8 @@ fn an_adopted_replacement_is_ready_only_once_its_pool_and_ledger_are_known() -> 
 // the run's one growth relaunch (every window stayed ~24k). An Unprobed adopted endpoint now
 // discovers its pool before the checkpoint; only a real miss refuses, carrying its typed cause.
 #[tokio::test]
-async fn an_unprobed_adopted_endpoint_discovers_its_pool_before_the_checkpoint() -> Result<(), Box<dyn std::error::Error>> {
+async fn an_unprobed_adopted_endpoint_discovers_its_pool_before_the_checkpoint(
+) -> Result<(), Box<dyn std::error::Error>> {
     let props_ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let props_calls = Arc::new(AtomicUsize::new(0));
     let saves = Arc::new(AtomicUsize::new(0));
@@ -187,24 +273,49 @@ async fn an_unprobed_adopted_endpoint_discovers_its_pool_before_the_checkpoint()
     let root = format!("http://{address}");
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
     let client = reqwest::Client::new();
-    let process = crate::inference::engine_residency::EngineIncarnation::of(std::process::id(), address.port())
-        .ok_or("fixture process identity unavailable")?;
-    assert!(matches!(directory().get(&root), Probed::NotAsked), "adopted and never probed");
+    let process = crate::inference::engine_residency::EngineIncarnation::of(
+        std::process::id(),
+        address.port(),
+    )
+    .ok_or("fixture process identity unavailable")?;
+    assert!(
+        matches!(directory().get(&root), Probed::NotAsked),
+        "adopted and never probed"
+    );
 
     // A loading engine is a real unknown: the refusal names it, and nothing latches.
-    let loading = directory().adopted_checkpoint_pool(&client, &root, process).await;
+    let loading = directory()
+        .adopted_checkpoint_pool(&client, &root, process)
+        .await;
     assert!(
-        matches!(loading, Err(AdoptedCheckpointRefusal::UnknownPool(PoolDiscoveryMiss::NotReady { status: 503 }))),
-        "{:?}", loading.as_ref().err()
+        matches!(
+            loading,
+            Err(AdoptedCheckpointRefusal::UnknownPool(
+                PoolDiscoveryMiss::NotReady { status: 503 }
+            ))
+        ),
+        "{:?}",
+        loading.as_ref().err()
     );
-    assert!(matches!(directory().get(&root), Probed::NotAsked), "a transient props status never latches");
+    assert!(
+        matches!(directory().get(&root), Probed::NotAsked),
+        "a transient props status never latches"
+    );
 
     // Answering props, the pre-flight discovers the pool instead of refusing UnknownPool. The live
     // lane record is not this fixture, so no ledger is adopted: the next refusal is the ledger's.
     props_ready.store(true, Ordering::SeqCst);
-    let discovered = directory().adopted_checkpoint_pool(&client, &root, process).await;
-    assert!(matches!(discovered, Err(AdoptedCheckpointRefusal::UnverifiedLedger)), "{:?}", discovered.as_ref().err());
-    let Probed::Known(pool) = directory().get(&root) else { return Err("discovery installed no pool".into()) };
+    let discovered = directory()
+        .adopted_checkpoint_pool(&client, &root, process)
+        .await;
+    assert!(
+        matches!(discovered, Err(AdoptedCheckpointRefusal::UnverifiedLedger)),
+        "{:?}",
+        discovered.as_ref().err()
+    );
+    let Probed::Known(pool) = directory().get(&root) else {
+        return Err("discovery installed no pool".into());
+    };
     assert_eq!(pool.n_slots(), 3, "the pool props reports");
     assert_eq!(props_calls.load(Ordering::SeqCst), 2);
 
@@ -214,9 +325,27 @@ async fn an_unprobed_adopted_endpoint_discovers_its_pool_before_the_checkpoint()
     let key = PageKey::mind(Uuid::new_v4()).ok_or("fixture mind key unavailable")?;
     pool.plan_paging(0, key);
     let mut transition = directory().endpoint(&root).transition().await;
-    transition.checkpoint_adopted_before_replacement(&client, &root, AdoptedCheckpoint { incarnation: process, intent: AdoptedCheckpointIntent::Replace }, &|| true).await?;
-    assert_eq!(saves.load(Ordering::SeqCst), 1, "the resident was saved before the replacement");
-    assert_eq!(props_calls.load(Ordering::SeqCst), 2, "a discovered pool is not probed again");
+    transition
+        .checkpoint_adopted_before_replacement(
+            &client,
+            &root,
+            AdoptedCheckpoint {
+                incarnation: process,
+                intent: AdoptedCheckpointIntent::Replace,
+            },
+            &|| true,
+        )
+        .await?;
+    assert_eq!(
+        saves.load(Ordering::SeqCst),
+        1,
+        "the resident was saved before the replacement"
+    );
+    assert_eq!(
+        props_calls.load(Ordering::SeqCst),
+        2,
+        "a discovered pool is not probed again"
+    );
     drop(transition);
     server.abort();
     Ok(())
@@ -228,40 +357,85 @@ async fn an_unprobed_adopted_endpoint_discovers_its_pool_before_the_checkpoint()
 // stays suspended because the node is stopping. A malformed reply proves nothing about what the
 // engine did, so both stay closed (quarantined custody), and the stop reports the KV as held.
 #[tokio::test]
-async fn a_refused_save_reopens_a_replacement_but_never_a_stop() -> Result<(), Box<dyn std::error::Error>> {
+async fn a_refused_save_reopens_a_replacement_but_never_a_stop(
+) -> Result<(), Box<dyn std::error::Error>> {
     let typed = serde_json::json!({"error": {"code": 400, "type": "invalid_request_error", "message": "slot save refused"}});
     let malformed = serde_json::json!({"error": "refused"});
     for (reply, typed_refusal) in [(typed, true), (malformed, false)] {
-        for intent in [AdoptedCheckpointIntent::Replace, AdoptedCheckpointIntent::Stop] {
+        for intent in [
+            AdoptedCheckpointIntent::Replace,
+            AdoptedCheckpointIntent::Stop,
+        ] {
             let reply = reply.clone();
             let app = Router::new()
-                .route("/props", axum::routing::get(|| async { Json(serde_json::json!({"total_slots": 2})) }))
-                .route("/slots/{slot}", post(move || {
-                    let reply = reply.clone();
-                    async move { (StatusCode::BAD_REQUEST, Json(reply)) }
-                }));
+                .route(
+                    "/props",
+                    axum::routing::get(|| async { Json(serde_json::json!({"total_slots": 2})) }),
+                )
+                .route(
+                    "/slots/{slot}",
+                    post(move || {
+                        let reply = reply.clone();
+                        async move { (StatusCode::BAD_REQUEST, Json(reply)) }
+                    }),
+                );
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
             let address = listener.local_addr()?;
             let root = format!("http://{address}");
             let server = tokio::spawn(async move { axum::serve(listener, app).await });
             let client = reqwest::Client::new();
-            let process = crate::inference::engine_residency::EngineIncarnation::of(std::process::id(), address.port())
-                .ok_or("fixture process identity unavailable")?;
-            let _discovered = directory().adopted_checkpoint_pool(&client, &root, process).await;
-            let Probed::Known(pool) = directory().get(&root) else { panic!("discovery installed no pool at {root}") };
+            let process = crate::inference::engine_residency::EngineIncarnation::of(
+                std::process::id(),
+                address.port(),
+            )
+            .ok_or("fixture process identity unavailable")?;
+            let _discovered = directory()
+                .adopted_checkpoint_pool(&client, &root, process)
+                .await;
+            let Probed::Known(pool) = directory().get(&root) else {
+                panic!("discovery installed no pool at {root}")
+            };
             let pages = tempfile::tempdir()?;
             // An empty page directory holds no ledger to carry: the pool is adopted fresh.
             let adopted = adopt_engine_ledger(&pool, pages.path(), process.pid, process.started_s);
-            assert!(matches!(adopted, Ok(_) | Err(AdoptRefusal::NoLedger)), "fixture ledger: {adopted:?}");
-            pool.plan_paging(0, PageKey::mind(Uuid::new_v4()).ok_or("fixture mind key unavailable")?);
+            assert!(
+                matches!(adopted, Ok(_) | Err(AdoptRefusal::NoLedger)),
+                "fixture ledger: {adopted:?}"
+            );
+            pool.plan_paging(
+                0,
+                PageKey::mind(Uuid::new_v4()).ok_or("fixture mind key unavailable")?,
+            );
             let endpoint = directory().endpoint(&root);
             let mut transition = endpoint.transition().await;
-            let refused = transition.checkpoint_adopted_before_replacement(&client, &root, AdoptedCheckpoint { incarnation: process, intent }, &|| true).await;
-            assert!(matches!(refused, Err(AdoptedCheckpointRefusal::Save { .. })), "{intent:?}: the save itself refused, nothing earlier: {refused:?}");
+            let refused = transition
+                .checkpoint_adopted_before_replacement(
+                    &client,
+                    &root,
+                    AdoptedCheckpoint {
+                        incarnation: process,
+                        intent,
+                    },
+                    &|| true,
+                )
+                .await;
+            assert!(
+                matches!(refused, Err(AdoptedCheckpointRefusal::Save { .. })),
+                "{intent:?}: the save itself refused, nothing earlier: {refused:?}"
+            );
             match (typed_refusal, intent) {
-                (true, AdoptedCheckpointIntent::Replace) => assert!(endpoint.is_ready(), "a typed refusal hands the untouched engine back to a replacement"),
-                (true, AdoptedCheckpointIntent::Stop) => assert!(!endpoint.is_ready(), "a stop stays suspended after a typed refusal"),
-                (false, _) => assert!(!endpoint.is_ready(), "{intent:?}: a malformed reply proves nothing, so custody stays closed"),
+                (true, AdoptedCheckpointIntent::Replace) => assert!(
+                    endpoint.is_ready(),
+                    "a typed refusal hands the untouched engine back to a replacement"
+                ),
+                (true, AdoptedCheckpointIntent::Stop) => assert!(
+                    !endpoint.is_ready(),
+                    "a stop stays suspended after a typed refusal"
+                ),
+                (false, _) => assert!(
+                    !endpoint.is_ready(),
+                    "{intent:?}: a malformed reply proves nothing, so custody stays closed"
+                ),
             }
             drop(transition);
             server.abort();
@@ -275,7 +449,8 @@ async fn a_refused_save_reopens_a_replacement_but_never_a_stop() -> Result<(), B
 // its residents. With the Stop intent the adopted checkpoint saves every resident a slot holds, and
 // the endpoint stays suspended afterwards: the node is stopping.
 #[tokio::test]
-async fn a_stop_saves_every_resident_of_an_adopted_engine_and_stays_suspended() -> Result<(), Box<dyn std::error::Error>> {
+async fn a_stop_saves_every_resident_of_an_adopted_engine_and_stays_suspended(
+) -> Result<(), Box<dyn std::error::Error>> {
     // Each save the engine received: the slot and the page file it was asked to write.
     let saves = Arc::new(parking_lot::Mutex::new(Vec::<(u32, String)>::new()));
     let app = Router::new()
@@ -295,13 +470,23 @@ async fn a_stop_saves_every_resident_of_an_adopted_engine_and_stays_suspended() 
     let root = format!("http://{address}");
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
     let client = reqwest::Client::new();
-    let process = crate::inference::engine_residency::EngineIncarnation::of(std::process::id(), address.port())
-        .ok_or("fixture process identity unavailable")?;
-    let _discovered = directory().adopted_checkpoint_pool(&client, &root, process).await;
-    let Probed::Known(pool) = directory().get(&root) else { panic!("discovery installed no pool at {root}") };
+    let process = crate::inference::engine_residency::EngineIncarnation::of(
+        std::process::id(),
+        address.port(),
+    )
+    .ok_or("fixture process identity unavailable")?;
+    let _discovered = directory()
+        .adopted_checkpoint_pool(&client, &root, process)
+        .await;
+    let Probed::Known(pool) = directory().get(&root) else {
+        panic!("discovery installed no pool at {root}")
+    };
     let pages = tempfile::tempdir()?;
     let adopted = adopt_engine_ledger(&pool, pages.path(), process.pid, process.started_s);
-    assert!(matches!(adopted, Ok(_) | Err(AdoptRefusal::NoLedger)), "fixture ledger: {adopted:?}");
+    assert!(
+        matches!(adopted, Ok(_) | Err(AdoptRefusal::NoLedger)),
+        "fixture ledger: {adopted:?}"
+    );
     let first = PageKey::mind(Uuid::new_v4()).ok_or("fixture mind key unavailable")?;
     let second = PageKey::mind(Uuid::new_v4()).ok_or("fixture mind key unavailable")?;
     pool.plan_paging(0, first);
@@ -309,15 +494,33 @@ async fn a_stop_saves_every_resident_of_an_adopted_engine_and_stays_suspended() 
     let endpoint = directory().endpoint(&root);
     let mut transition = endpoint.transition().await;
     let saved = transition
-        .checkpoint_adopted_before_replacement(&client, &root, AdoptedCheckpoint { incarnation: process, intent: AdoptedCheckpointIntent::Stop }, &|| true)
+        .checkpoint_adopted_before_replacement(
+            &client,
+            &root,
+            AdoptedCheckpoint {
+                incarnation: process,
+                intent: AdoptedCheckpointIntent::Stop,
+            },
+            &|| true,
+        )
         .await;
     assert!(saved.is_ok(), "every resident saved: {saved:?}");
     let mut received = saves.lock().clone();
     received.sort();
-    assert_eq!(received.iter().map(|(slot, _)| *slot).collect::<Vec<_>>(), vec![0, 1], "each resident's own slot was saved once: {received:?}");
-    assert_ne!(received[0].1, received[1].1, "each resident to her own page file: {received:?}");
+    assert_eq!(
+        received.iter().map(|(slot, _)| *slot).collect::<Vec<_>>(),
+        vec![0, 1],
+        "each resident's own slot was saved once: {received:?}"
+    );
+    assert_ne!(
+        received[0].1, received[1].1,
+        "each resident to her own page file: {received:?}"
+    );
     drop(transition);
-    assert!(!endpoint.is_ready(), "the stopping node's endpoint stays suspended after the checkpoint's writer is gone");
+    assert!(
+        !endpoint.is_ready(),
+        "the stopping node's endpoint stays suspended after the checkpoint's writer is gone"
+    );
     server.abort();
     Ok(())
 }

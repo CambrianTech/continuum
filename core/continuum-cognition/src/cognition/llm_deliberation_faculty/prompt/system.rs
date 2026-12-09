@@ -1,5 +1,5 @@
-use super::*;
 use super::grounding::{Body, GroundingOffer, GroundingPiece};
+use super::*;
 
 impl LlmDeliberationFaculty {
     /// What ALL the grounding offered this turn would cost if every contribution were shown whole:
@@ -19,12 +19,29 @@ impl LlmDeliberationFaculty {
     /// first (`grounding.rs`). What the act's one allocation does with its grounding claim, for a
     /// caller holding only a budget.
     #[cfg(test)]
-    pub(in super::super) fn render_assembled_context_within(&self, ws: &Workspace, budget_tokens: usize, composition: ContextComposition) -> String {
+    pub(in super::super) fn render_assembled_context_within(
+        &self,
+        ws: &Workspace,
+        budget_tokens: usize,
+        composition: ContextComposition,
+    ) -> String {
         let offer = GroundingOffer::of(ws, &|tokens| tokens as u32);
         let budget = (budget_tokens + Self::working_context_header_cost()) as u32;
         let choice = offer.leveled.reduce(budget);
-        let rungs = if choice.cost <= budget { choice.rungs } else { Vec::new() };
-        self.render_grounding(ws, offer, &rungs, ContextComposition { ctx_floor: budget_tokens, ..composition })
+        let rungs = if choice.cost <= budget {
+            choice.rungs
+        } else {
+            Vec::new()
+        };
+        self.render_grounding(
+            ws,
+            offer,
+            &rungs,
+            ContextComposition {
+                ctx_floor: budget_tokens,
+                ..composition
+            },
+        )
     }
 
     /// Render the assembled context (the phase-1 winners that hold the workspace and did not ride
@@ -32,12 +49,35 @@ impl LlmDeliberationFaculty {
     /// the offer's order; none when the grounding left the turn), into the body of the
     /// working-context message, which rides the fresh tail after her view, never the system
     /// message.
-    pub(in super::super) fn render_grounding(&self, ws: &Workspace, offer: GroundingOffer<'_>, rungs: &[usize], composition: ContextComposition) -> String {
-        let ContextComposition { context_window, framing_tokens, conversation_tokens, ctx_floor, after_framing, tool_tokens, surface_reason } = composition;
+    pub(in super::super) fn render_grounding(
+        &self,
+        ws: &Workspace,
+        offer: GroundingOffer<'_>,
+        rungs: &[usize],
+        composition: ContextComposition,
+    ) -> String {
+        let ContextComposition {
+            context_window,
+            framing_tokens,
+            conversation_tokens,
+            ctx_floor,
+            after_framing,
+            tool_tokens,
+            surface_reason,
+        } = composition;
         // Offered trailing content before fitting, not an additional claimant: its retained
         // portion is already in conversation_tokens.
-        let offered_trailing_tokens: usize = ws.broadcast.iter().filter(|c| c.decision.is_none() && c.trailing).map(|c| estimate_guard_tokens(&c.content)).sum();
-        let received = ws.broadcast.iter().filter(|c| c.decision.is_none() && !c.trailing).count();
+        let offered_trailing_tokens: usize = ws
+            .broadcast
+            .iter()
+            .filter(|c| c.decision.is_none() && c.trailing)
+            .map(|c| estimate_guard_tokens(&c.content))
+            .sum();
+        let received = ws
+            .broadcast
+            .iter()
+            .filter(|c| c.decision.is_none() && !c.trailing)
+            .count();
         let pieces = offer.rendered(rungs);
         let level = |piece: &GroundingPiece<'_>| match &piece.body {
             Body::Whole => "whole".to_string(),
@@ -109,13 +149,8 @@ impl LlmDeliberationFaculty {
         // Whole-string form (stable ++ trailing), byte-identical to the pre-split output.
         // Kept for the many framing-shape tests that assert against the composed whole; the
         // LIVE prompt path calls `compose_system_split` and places the two parts separately.
-        let c = self.compose_system_split(
-            expanded,
-            directed,
-            self_initiated,
-            now_ms,
-            holds_live_work,
-        );
+        let c =
+            self.compose_system_split(expanded, directed, self_initiated, now_ms, holds_live_work);
         let mut s = c.stable;
         s.push_str(&c.trailing);
         s

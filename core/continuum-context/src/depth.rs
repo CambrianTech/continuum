@@ -37,7 +37,11 @@ pub struct Collapsible {
 /// clock that measured it (its recorded birth, never its position: a source idle for acts or
 /// batching several items in one would sample the wrong bucket); `Unmeasured` where nothing
 /// measured that age.
-pub(crate) fn collapsible<T: crate::epoch::Block>(items: &[crate::source::Item<T>], rereads: &crate::rereads::Rereads, cost: &dyn crate::cost::Estimate<T>) -> Vec<Collapsible> {
+pub(crate) fn collapsible<T: crate::epoch::Block>(
+    items: &[crate::source::Item<T>],
+    rereads: &crate::rereads::Rereads,
+    cost: &dyn crate::cost::Estimate<T>,
+) -> Vec<Collapsible> {
     items
         .iter()
         .rev()
@@ -48,7 +52,12 @@ pub(crate) fn collapsible<T: crate::epoch::Block>(items: &[crate::source::Item<T
             let whole = crate::cost::whole(item, cost);
             let pointer = item.pointer().map_or(0, |pointer| cost.block(pointer)); // map_or: an item that leaves when collapsed costs nothing as a pointer
             let age = rereads.age(item.id());
-            (whole > pointer).then(|| Collapsible { whole, saves: whole - pointer, age, hazard: rereads.hazard(age) })
+            (whole > pointer).then(|| Collapsible {
+                whole,
+                saves: whole - pointer,
+                age,
+                hazard: rereads.hazard(age),
+            })
         })
         .collect()
 }
@@ -110,7 +119,10 @@ pub fn choose(room: Room, growing: &[Growing<'_>]) -> Depth {
     let Some(g) = room.per_act.filter(|g| *g > 0).map(|g| g as f64) else {
         return Depth::Unmeasured;
     };
-    let mut measured: Vec<bool> = growing.iter().map(|source| source.instrumented && !source.collapsible.is_empty()).collect();
+    let mut measured: Vec<bool> = growing
+        .iter()
+        .map(|source| source.instrumented && !source.collapsible.is_empty())
+        .collect();
     // A source whose walk reaches an age nobody was exposed at while it still keeps items is not
     // decided by the measurement: it keeps the caller's share, and the rest are walked again.
     loop {
@@ -132,10 +144,22 @@ fn walk(w: f64, g: f64, growing: &[Growing<'_>], measured: &[bool]) -> Result<Ch
     let base: Vec<f64> = growing
         .iter()
         .zip(measured)
-        .map(|(source, measured)| if *measured { source.base as f64 } else { source.share as f64 })
+        .map(|(source, measured)| {
+            if *measured {
+                source.base as f64
+            } else {
+                source.share as f64
+            }
+        })
         .collect();
     let mut s: f64 = base.iter().sum();
-    let miss = |s: f64| if s < w { g * (s - kept_log).max(0.0) / (w - s) } else { f64::INFINITY };
+    let miss = |s: f64| {
+        if s < w {
+            g * (s - kept_log).max(0.0) / (w - s)
+        } else {
+            f64::INFINITY
+        }
+    };
     let mut candidates: Vec<(usize, Collapsible)> = growing
         .iter()
         .enumerate()
@@ -145,12 +169,15 @@ fn walk(w: f64, g: f64, growing: &[Growing<'_>], measured: &[bool]) -> Result<Ch
     candidates.sort_by_key(|(index, item)| (item.age, *index));
     let mut extra = vec![0.0; growing.len()];
     let mut closed = vec![false; growing.len()];
-    let (mut collapsed, mut kept, mut rereads, mut observed, mut reread) = (0usize, 0usize, 0.0f64, 0.0f64, 0.0f64);
+    let (mut collapsed, mut kept, mut rereads, mut observed, mut reread) =
+        (0usize, 0usize, 0.0f64, 0.0f64, 0.0f64);
     for (index, item) in candidates {
         let (whole, saves) = (item.whole as f64, item.saves as f64);
         let hazard = item.hazard.per_act();
         let keep = !closed[index] && s + saves + g <= w && {
-            let Some(hazard) = hazard else { return Err(index) };
+            let Some(hazard) = hazard else {
+                return Err(index);
+            };
             let saving = miss(s + saves) - miss(s);
             let cost = hazard * whole * (1.0 + (s - kept_log).max(0.0) / (w - s));
             cost > saving
@@ -168,8 +195,22 @@ fn walk(w: f64, g: f64, growing: &[Growing<'_>], measured: &[bool]) -> Result<Ch
             reread += hazard.unwrap_or(0.0) * whole; // unwrap_or: as above
         }
     }
-    let shares: Vec<usize> = base.iter().zip(&extra).map(|(base, extra)| (base + extra).round() as usize).collect();
-    Ok(Chosen { start: shares.iter().sum(), shares, measured: measured.to_vec(), collapsed, kept, miss_per_act: miss(s), rereads_per_act: rereads, rereads_observed_per_act: observed, reread_per_act: reread })
+    let shares: Vec<usize> = base
+        .iter()
+        .zip(&extra)
+        .map(|(base, extra)| (base + extra).round() as usize)
+        .collect();
+    Ok(Chosen {
+        start: shares.iter().sum(),
+        shares,
+        measured: measured.to_vec(),
+        collapsed,
+        kept,
+        miss_per_act: miss(s),
+        rereads_per_act: rereads,
+        rereads_observed_per_act: observed,
+        reread_per_act: reread,
+    })
 }
 
 #[cfg(test)]
@@ -179,15 +220,32 @@ mod tests {
 
     /// An instrumented source at a 1,000-char floor with its 2,000-char newest item.
     fn source(collapsible: &[Collapsible], share: usize) -> Growing<'_> {
-        Growing { share, base: 3_000, logged: 0, instrumented: true, collapsible }
+        Growing {
+            share,
+            base: 3_000,
+            logged: 0,
+            instrumented: true,
+            collapsible,
+        }
     }
 
     fn item(age: u64, whole: usize, events: f64, exposure: f64) -> Collapsible {
-        Collapsible { whole, saves: whole - 100, age, hazard: Hazard::Measured { tally: Tally { exposure, events }, prior: 1.0 } }
+        Collapsible {
+            whole,
+            saves: whole - 100,
+            age,
+            hazard: Hazard::Measured {
+                tally: Tally { exposure, events },
+                prior: 1.0,
+            },
+        }
     }
 
     fn room() -> Room {
-        Room { growable: 60_000, per_act: Some(2_000) }
+        Room {
+            growable: 60_000,
+            per_act: Some(2_000),
+        }
     }
 
     // what this catches: the miss-only depth that collapses everything older than her newest. An
@@ -196,13 +254,19 @@ mod tests {
     // one she never asks for again is collapsed.
     #[test]
     fn a_recently_referenced_item_she_re_reads_stays_whole_and_an_old_one_collapses() {
-        let items = [item(1, 8_000, 250.0, 1_000.0), item(40, 8_000, 0.0, 5_000.0)];
+        let items = [
+            item(1, 8_000, 250.0, 1_000.0),
+            item(40, 8_000, 0.0, 5_000.0),
+        ];
         let Depth::Chosen(chosen) = choose(room(), &[source(&items, 30_000)]) else {
             panic!("measured");
         };
         assert_eq!((chosen.kept, chosen.collapsed), (1, 1));
         assert_eq!(chosen.shares, vec![1_000 + 2_000 + 7_900]);
-        assert!(chosen.rereads_per_act < 1e-3, "the collapsed one is rarely asked for again");
+        assert!(
+            chosen.rereads_per_act < 1e-3,
+            "the collapsed one is rarely asked for again"
+        );
         // Measured rarely re-read, the recent one collapses too: the depth follows her.
         let rare = [item(1, 8_000, 0.0, 1_000.0), item(40, 8_000, 0.0, 5_000.0)];
         let Depth::Chosen(chosen) = choose(room(), &[source(&rare, 30_000)]) else {
@@ -216,18 +280,47 @@ mod tests {
     // caller's rule in place; an unmeasured age past where the walk already collapses does not.
     #[test]
     fn unmeasured_keeps_the_callers_share() {
-        let unmeasured = [Collapsible { whole: 5_000, saves: 4_900, age: 2, hazard: Hazard::Unmeasured }];
-        assert_eq!(choose(room(), &[source(&unmeasured, 30_000)]), Depth::Unmeasured);
+        let unmeasured = [Collapsible {
+            whole: 5_000,
+            saves: 4_900,
+            age: 2,
+            hazard: Hazard::Unmeasured,
+        }];
+        assert_eq!(
+            choose(room(), &[source(&unmeasured, 30_000)]),
+            Depth::Unmeasured
+        );
         let measured = [item(3, 5_000, 0.0, 100.0)];
-        assert_eq!(choose(Room { per_act: None, ..room() }, &[source(&measured, 30_000)]), Depth::Unmeasured);
+        assert_eq!(
+            choose(
+                Room {
+                    per_act: None,
+                    ..room()
+                },
+                &[source(&measured, 30_000)]
+            ),
+            Depth::Unmeasured
+        );
         let turns = [item(1, 5_000, 0.0, 100.0)];
-        let conversation = Growing { instrumented: false, ..source(&turns, 12_000) };
-        let Depth::Chosen(chosen) = choose(room(), &[source(&measured, 30_000), conversation]) else {
+        let conversation = Growing {
+            instrumented: false,
+            ..source(&turns, 12_000)
+        };
+        let Depth::Chosen(chosen) = choose(room(), &[source(&measured, 30_000), conversation])
+        else {
             panic!("one source measured");
         };
         assert_eq!(chosen.measured, vec![true, false]);
         assert_eq!(chosen.shares[1], 12_000, "the conversation keeps its share");
-        let past = [item(1, 5_000, 0.0, 1_000.0), Collapsible { whole: 5_000, saves: 4_900, age: 300, hazard: Hazard::Unmeasured }];
+        let past = [
+            item(1, 5_000, 0.0, 1_000.0),
+            Collapsible {
+                whole: 5_000,
+                saves: 4_900,
+                age: 300,
+                hazard: Hazard::Unmeasured,
+            },
+        ];
         let Depth::Chosen(chosen) = choose(room(), &[source(&past, 30_000)]) else {
             panic!("the walk collapses before the unmeasured age");
         };

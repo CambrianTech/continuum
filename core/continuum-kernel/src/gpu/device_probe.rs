@@ -174,7 +174,11 @@ impl<P: GpuDeviceProbe> MonitoredGpu<P> {
         if let Some(free) = sample.free_bytes {
             // the frame holds this tick's own process reading or none, never an older tick's beside a newer free
             let ours = crate::resources::Reading::from(sample.process_bytes);
-            *self.frame.lock() = Some(GpuFrame { free, ours, observed: started });
+            *self.frame.lock() = Some(GpuFrame {
+                free,
+                ours,
+                observed: started,
+            });
         }
         if let Some(proc_bytes) = sample.process_bytes {
             self.process_bytes.store(proc_bytes, Ordering::Relaxed);
@@ -188,7 +192,8 @@ impl<P: GpuDeviceProbe> MonitoredGpu<P> {
                 .store((temp * 1000.0) as i32, Ordering::Relaxed);
         }
         if let Some(power) = sample.power_watts {
-            self.power_mw.store((power * 1000.0) as i32, Ordering::Relaxed);
+            self.power_mw
+                .store((power * 1000.0) as i32, Ordering::Relaxed);
         }
     }
 
@@ -376,11 +381,29 @@ mod tests {
     fn the_free_reading_carries_its_probe_start_and_a_failed_probe_keeps_both() {
         let m = monitor_with(64, vec![]);
         let started = crate::resources::Observed::from_nanos(7);
-        m.absorb_observed(GpuSample { free_bytes: Some(16), process_bytes: Some(4), ..Default::default() }, started);
-        let frame = GpuFrame { free: 16, ours: crate::resources::Reading::Measured(4), observed: started };
+        m.absorb_observed(
+            GpuSample {
+                free_bytes: Some(16),
+                process_bytes: Some(4),
+                ..Default::default()
+            },
+            started,
+        );
+        let frame = GpuFrame {
+            free: 16,
+            ours: crate::resources::Reading::Measured(4),
+            observed: started,
+        };
         assert_eq!(m.frame(), Some(frame));
-        m.absorb_observed(GpuSample::default(), crate::resources::Observed::from_nanos(9));
-        assert_eq!(m.frame(), Some(frame), "a probe that measured nothing moves no term of the frame");
+        m.absorb_observed(
+            GpuSample::default(),
+            crate::resources::Observed::from_nanos(9),
+        );
+        assert_eq!(
+            m.frame(),
+            Some(frame),
+            "a probe that measured nothing moves no term of the frame"
+        );
     }
 
     /// What this catches (card c964c4c3; Codex on step 1 part 3: one sample epoch per place): a tick that read
@@ -389,10 +412,30 @@ mod tests {
     #[test]
     fn a_tick_without_process_bytes_frames_ours_unavailable_never_the_last_value() {
         let m = monitor_with(64, vec![]);
-        m.absorb_observed(GpuSample { free_bytes: Some(16), process_bytes: Some(4), ..Default::default() }, crate::resources::Observed::from_nanos(7));
+        m.absorb_observed(
+            GpuSample {
+                free_bytes: Some(16),
+                process_bytes: Some(4),
+                ..Default::default()
+            },
+            crate::resources::Observed::from_nanos(7),
+        );
         let later = crate::resources::Observed::from_nanos(9);
-        m.absorb_observed(GpuSample { free_bytes: Some(12), ..Default::default() }, later);
-        assert_eq!(m.frame(), Some(GpuFrame { free: 12, ours: crate::resources::Reading::Unavailable, observed: later }));
+        m.absorb_observed(
+            GpuSample {
+                free_bytes: Some(12),
+                ..Default::default()
+            },
+            later,
+        );
+        assert_eq!(
+            m.frame(),
+            Some(GpuFrame {
+                free: 12,
+                ours: crate::resources::Reading::Unavailable,
+                observed: later
+            })
+        );
     }
 
     /// What this catches: a failed read overwriting a good reading — the second half

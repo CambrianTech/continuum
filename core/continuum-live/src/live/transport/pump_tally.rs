@@ -33,7 +33,13 @@ pub struct PumpSummary {
 
 impl PumpTally {
     pub fn new(period: Duration) -> Self {
-        Self { frames: 0, bytes: 0, max_us: 0, since: Instant::now(), period }
+        Self {
+            frames: 0,
+            bytes: 0,
+            max_us: 0,
+            since: Instant::now(),
+            period,
+        }
     }
 
     /// Record one frame. Returns the period's summary when it is time to emit

@@ -25,15 +25,15 @@ pub(super) struct PreparedLocalLaunch {
     pub(super) expected_geometry: Option<(u32, u32)>,
 }
 
-
-pub(super) fn unsupported_launch_environment(managed: &[(String, Option<std::ffi::OsString>)]) -> bool {
+pub(super) fn unsupported_launch_environment(
+    managed: &[(String, Option<std::ffi::OsString>)],
+) -> bool {
     std::env::vars_os().any(|(key, _)| {
         let key = key.to_string_lossy().to_ascii_uppercase();
         (key.starts_with("LLAMA_") || key.starts_with("GGML_"))
             && !managed.iter().any(|(known, _)| known == &key)
     })
 }
-
 
 impl PreparedLocalLaunch {
     pub(super) fn verify_geometry(&self, context: u32, lanes: u32) -> Result<(), LlamaServerError> {

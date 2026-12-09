@@ -39,7 +39,10 @@ pub(super) fn verify_and_begin_initialize(
     // A module whose command wiring the registry refused (a duplicate name, a constructor
     // without its descriptor) refuses boot here, before any module initializes or any
     // client is told the catalogue.
-    runtime.registry().check_wiring().map_err(std::io::Error::other)?;
+    runtime
+        .registry()
+        .check_wiring()
+        .map_err(std::io::Error::other)?;
     if let Err(e) = runtime.verify_registration(discovery, boot_mode) {
         log_error!("ipc", "server", "{}", e);
         return Err(std::io::Error::other(e));
@@ -53,14 +56,19 @@ pub(super) fn verify_and_begin_initialize(
     // The init deadline derives from the slowest healthy init this node recorded on its last boot
     // (`state/module-init.json`, rewritten by this boot); with no record it is the typed backstop.
     let home = crate::paths::continuum_home().map_err(|e| {
-        std::io::Error::other(format!("the continuum home must resolve before modules initialize: {e}"))
+        std::io::Error::other(format!(
+            "the continuum home must resolve before modules initialize: {e}"
+        ))
     })?;
     let plan = InitPlan::from_record(InitRecordStore::under_home(&home));
     let settle = {
         let _rt_guard = rt_handle.enter();
         runtime.begin_initialize(plan)
     };
-    Ok(InitializeStarted { phase_started: std::time::Instant::now(), settle: Box::pin(settle) })
+    Ok(InitializeStarted {
+        phase_started: std::time::Instant::now(),
+        settle: Box::pin(settle),
+    })
 }
 
 /// Boot phase 18, spawned after the bind: wait for every module's first verdict, then start the

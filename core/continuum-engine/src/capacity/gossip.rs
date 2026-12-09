@@ -508,12 +508,26 @@ mod tests {
     fn a_seats_own_decode_rate_travels_and_a_borrowed_one_does_not() {
         use crate::inference::decode_knee::{MeasuredRate, RateSource};
         let rate = |tps, source| MeasuredRate { tps, source };
-        assert_eq!(beacon_decode_milli(&rate(Some(62.46), RateSource::Fresh)), 62_460);
-        assert_eq!(beacon_decode_milli(&rate(Some(56.57), RateSource::Stale)), 56_570);
-        assert_eq!(beacon_decode_milli(&rate(Some(9.0), RateSource::Conservative)), 0, "another model's rate is a guess");
+        assert_eq!(
+            beacon_decode_milli(&rate(Some(62.46), RateSource::Fresh)),
+            62_460
+        );
+        assert_eq!(
+            beacon_decode_milli(&rate(Some(56.57), RateSource::Stale)),
+            56_570
+        );
+        assert_eq!(
+            beacon_decode_milli(&rate(Some(9.0), RateSource::Conservative)),
+            0,
+            "another model's rate is a guess"
+        );
         assert_eq!(beacon_decode_milli(&MeasuredRate::UNKNOWN), 0);
         assert_eq!(decode_tps_of(62_460), Some(62.46));
-        assert_eq!(decode_tps_of(0), None, "0 reads as unmeasured, never as a stopped seat");
+        assert_eq!(
+            decode_tps_of(0),
+            None,
+            "0 reads as unmeasured, never as a stopped seat"
+        );
     }
 
     // what this catches: a beacon from an older core (no served fields) still parses,
@@ -564,12 +578,12 @@ mod tests {
             gpu_free_bytes_live: free_gb * GB,
             system_ram_free_bytes: 16 * GB,
             at_ms,
-                    build: 0,
-                    build_number: 0,
-                    served_model: None,
-                    lanes: 0,
-                    residents: 0,
-                    free_slots_live: 0,
+            build: 0,
+            build_number: 0,
+            served_model: None,
+            lanes: 0,
+            residents: 0,
+            free_slots_live: 0,
             lane_wait_p50_ms: 0,
             lane_wait_samples: 0,
             served_context_window: 0,
@@ -606,20 +620,39 @@ mod tests {
         ledger.hear(me_as_scope_b, mine, 1_000);
         ledger.hear(other, theirs, 1_000);
         ledger.hear(older, offer(8, 1_000), 1_000);
-        assert_eq!(ledger.heard_count(), 4, "own rows still land — the verification stays");
+        assert_eq!(
+            ledger.heard_count(),
+            4,
+            "own rows still land — the verification stays"
+        );
         let snap = ledger.snapshot(Uuid::nil(), local(), 2_000);
         let seen: Vec<Uuid> = snap.peers.iter().map(|p| p.peer.as_uuid()).collect();
-        assert_eq!(seen, vec![other, older], "neither of my scope ids is a seat: {seen:?}");
-        let foreign: Vec<Uuid> = ledger.foreign_offers_with_age().into_iter().map(|(p, _, _)| p).collect();
+        assert_eq!(
+            seen,
+            vec![other, older],
+            "neither of my scope ids is a seat: {seen:?}"
+        );
+        let foreign: Vec<Uuid> = ledger
+            .foreign_offers_with_age()
+            .into_iter()
+            .map(|(p, _, _)| p)
+            .collect();
         assert_eq!(foreign.len(), 2);
         assert!(!foreign.contains(&me_as_scope_a) && !foreign.contains(&me_as_scope_b));
         assert!(
             ledger.hears_self_as(me_as_scope_a) && ledger.hears_self_as(me_as_scope_b),
             "every id the grid hears me under is mine"
         );
-        assert!(!ledger.hears_self_as(other) && !ledger.hears_self_as(older), "a stranger's row is not me");
+        assert!(
+            !ledger.hears_self_as(other) && !ledger.hears_self_as(older),
+            "a stranger's row is not me"
+        );
         let elsewhere = ledger.residents_elsewhere(None, 2_000);
-        assert_eq!((elsewhere.peers, elsewhere.residents), (1, 2), "only the other node's residents are elsewhere");
+        assert_eq!(
+            (elsewhere.peers, elsewhere.residents),
+            (1, 2),
+            "only the other node's residents are elsewhere"
+        );
     }
 
     fn local() -> DeviceCapacity {
@@ -745,7 +778,14 @@ mod tests {
         );
         ledger.hear(lanes_only, with(0, now), now);
         let heard = ledger.residents_elsewhere(Some(me), now);
-        assert_eq!(heard, RosterHeard { peers: 1, residents: 16, newest_heard_at_ms: now - 5_000 });
+        assert_eq!(
+            heard,
+            RosterHeard {
+                peers: 1,
+                residents: 16,
+                newest_heard_at_ms: now - 5_000
+            }
+        );
         assert_eq!(
             ledger.residents_elsewhere(Some(me), now + FRESHNESS_WINDOW_MS + 1),
             RosterHeard::default(),
@@ -768,9 +808,20 @@ mod tests {
         assert!(ledger.hear(peer, fresh, now), "first reading is new");
         let mut replayed = offer(1, now - 3 * 24 * 3600 * 1000);
         replayed.build_number = 5446;
-        assert!(!ledger.hear(peer, replayed, now + 1), "older stamp: dropped");
-        let held = ledger.heard_offers().into_iter().find(|(p, _)| *p == peer).unwrap().1;
-        assert_eq!((held.build_number, held.gpu_free_bytes_live), (5571, 16 * GB));
+        assert!(
+            !ledger.hear(peer, replayed, now + 1),
+            "older stamp: dropped"
+        );
+        let held = ledger
+            .heard_offers()
+            .into_iter()
+            .find(|(p, _)| *p == peer)
+            .unwrap()
+            .1;
+        assert_eq!(
+            (held.build_number, held.gpu_free_bytes_live),
+            (5571, 16 * GB)
+        );
         // Equal stamp (a re-sent frame) and an unstamped older core both fold.
         let mut resent = offer(8, now);
         resent.build_number = 5571;
@@ -778,8 +829,16 @@ mod tests {
         let mut unstamped = offer(4, 0);
         unstamped.build_number = 5572;
         ledger.hear(peer, unstamped, now + 3);
-        let held = ledger.heard_offers().into_iter().find(|(p, _)| *p == peer).unwrap().1;
-        assert_eq!(held.build_number, 5572, "an unstamped beacon cannot be ordered: not refused");
+        let held = ledger
+            .heard_offers()
+            .into_iter()
+            .find(|(p, _)| *p == peer)
+            .unwrap()
+            .1;
+        assert_eq!(
+            held.build_number, 5572,
+            "an unstamped beacon cannot be ordered: not refused"
+        );
         assert!(!replays_an_older_reading(0, 5) && !replays_an_older_reading(5, 0));
         assert!(!replays_an_older_reading(5, 5));
         assert!(replays_an_older_reading(6, 5));
@@ -794,7 +853,9 @@ mod tests {
         let mut o = offer(8, 1_000); // existing helper: all fields set, capabilities empty
         assert_eq!(
             capability_decision(&o, CapabilityId::ServedWindowStamp),
-            CapabilityDecision::Refuse { required: CapabilityId::ServedWindowStamp },
+            CapabilityDecision::Refuse {
+                required: CapabilityId::ServedWindowStamp
+            },
             "an empty advertisement refuses everything (the pre-capability wire shape)"
         );
         o.capabilities.push(CapabilityId::ServedWindowStamp);
@@ -810,13 +871,16 @@ mod tests {
         o.capabilities.push(CapabilityId::LaneWaitReporting);
         assert_eq!(
             capability_decision(&o, CapabilityId::ServedWindowStamp),
-            CapabilityDecision::Refuse { required: CapabilityId::ServedWindowStamp },
+            CapabilityDecision::Refuse {
+                required: CapabilityId::ServedWindowStamp
+            },
             "exact-name membership, not 'has any capability'"
         );
     }
 
     #[test]
-    fn pre_capability_beacon_deserializes_empty_and_refuses_everything() -> Result<(), serde_json::Error> {
+    fn pre_capability_beacon_deserializes_empty_and_refuses_everything(
+    ) -> Result<(), serde_json::Error> {
         // Wire shape of a core that predates the field: NO "capabilities" key at all. The
         // four required fields are exactly what an older beacon carries (the idiom already
         // used by an_older_beacon_without_served_fields_still_parses).
@@ -825,13 +889,19 @@ mod tests {
             "systemRamFreeBytes": 0u64, "atMs": 0u64
         });
         let o: CapacityOffer = serde_json::from_value(json)?; // #[serde(default)] -> empty
-        assert!(o.capabilities.is_empty(), "typed absence: the key is missing, not false");
+        assert!(
+            o.capabilities.is_empty(),
+            "typed absence: the key is missing, not false"
+        );
         for required in [
             CapabilityId::ServedWindowStamp,
             CapabilityId::LaneWaitReporting,
             CapabilityId::PlacementReservationGrant,
         ] {
-            assert_eq!(capability_decision(&o, required), CapabilityDecision::Refuse { required });
+            assert_eq!(
+                capability_decision(&o, required),
+                CapabilityDecision::Refuse { required }
+            );
         }
 
         Ok(())
@@ -847,13 +917,21 @@ mod tests {
             "capabilities": ["served_window_stamp", "some_future_capability"]
         });
         let o: CapacityOffer = serde_json::from_value(json)?;
-        assert!(o.capabilities.contains(&CapabilityId::Unknown), "the unknown name folded");
+        assert!(
+            o.capabilities.contains(&CapabilityId::Unknown),
+            "the unknown name folded"
+        );
         // The known id still grants its own gate...
-        assert_eq!(capability_decision(&o, CapabilityId::ServedWindowStamp), CapabilityDecision::Allow);
+        assert_eq!(
+            capability_decision(&o, CapabilityId::ServedWindowStamp),
+            CapabilityDecision::Allow
+        );
         // ...and the Unknown fold cannot stand in for anything else.
         assert_eq!(
             capability_decision(&o, CapabilityId::LaneWaitReporting),
-            CapabilityDecision::Refuse { required: CapabilityId::LaneWaitReporting }
+            CapabilityDecision::Refuse {
+                required: CapabilityId::LaneWaitReporting
+            }
         );
         // ...nor be REQUIRED at all: no beacon can truthfully advertise the parse-only fold, so a gate may never demand it (API correction, ca4758d2).
         assert_eq!(
@@ -869,7 +947,7 @@ mod tests {
     fn build_number_cannot_authorize() {
         // Fully-stamped, absurdly high-build offer with an EMPTY capability set is still refused.
         let mut o = offer(8, 1_000);
-        o.build = u64::MAX;      // stamp the version fields to absurd heights...
+        o.build = u64::MAX; // stamp the version fields to absurd heights...
         o.build_number = u64::MAX;
         assert!(o.capabilities.is_empty()); // ...with nothing advertised.
         for required in [
@@ -877,12 +955,16 @@ mod tests {
             CapabilityId::LaneWaitReporting,
             CapabilityId::PlacementReservationGrant,
         ] {
-            assert_eq!(capability_decision(&o, required), CapabilityDecision::Refuse { required });
+            assert_eq!(
+                capability_decision(&o, required),
+                CapabilityDecision::Refuse { required }
+            );
         }
     }
 
     #[test]
-    fn advertised_names_serialize_as_stable_snake_case_and_never_unknown() -> Result<(), serde_json::Error> {
+    fn advertised_names_serialize_as_stable_snake_case_and_never_unknown(
+    ) -> Result<(), serde_json::Error> {
         // The reviewer's wire-compatibility ask: the names this build advertises travel as
         // stable snake_case, and the emission source can never carry a parse-only fold.
         let wire = serde_json::to_string(&this_build_capabilities())?;
@@ -890,7 +972,10 @@ mod tests {
             wire,
             "[\"served_window_stamp\",\"lane_wait_reporting\",\"placement_reservation_grant\",\"remote_generate_cancel\",\"remote_think_budget\"]"
         );
-        assert!(!this_build_capabilities().contains(&CapabilityId::Unknown), "emission never advertises Unknown");
+        assert!(
+            !this_build_capabilities().contains(&CapabilityId::Unknown),
+            "emission never advertises Unknown"
+        );
 
         Ok(())
     }

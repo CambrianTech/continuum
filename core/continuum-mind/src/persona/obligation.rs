@@ -69,20 +69,42 @@ pub enum RecordedEffect {
 impl From<&crate::cognition::workspace::Effect> for RecordedEffect {
     fn from(effect: &crate::cognition::workspace::Effect) -> Self {
         match effect {
-            crate::cognition::workspace::Effect::ToolBatch { calls } => Self::ToolBatch { calls: calls.clone() },
+            crate::cognition::workspace::Effect::ToolBatch { calls } => Self::ToolBatch {
+                calls: calls.clone(),
+            },
             crate::cognition::workspace::Effect::Speech => Self::Speech,
         }
     }
 }
 
 impl PersonaObligation {
-    pub fn admitted(persona_id: Uuid, room_id: Uuid, trigger: &IncomingMessage, wake_engram: Option<Uuid>, now_ms: u64) -> Self {
-        Self::admitted_as(Uuid::new_v4(), persona_id, room_id, trigger, wake_engram, now_ms)
+    pub fn admitted(
+        persona_id: Uuid,
+        room_id: Uuid,
+        trigger: &IncomingMessage,
+        wake_engram: Option<Uuid>,
+        now_ms: u64,
+    ) -> Self {
+        Self::admitted_as(
+            Uuid::new_v4(),
+            persona_id,
+            room_id,
+            trigger,
+            wake_engram,
+            now_ms,
+        )
     }
 
     /// The same row under a turn id already minted: a retry reconciles THIS id, never a new one,
     /// so a create that committed unseen cannot be left open beside a second row (Codex on #5492).
-    pub fn admitted_as(id: Uuid, persona_id: Uuid, room_id: Uuid, trigger: &IncomingMessage, wake_engram: Option<Uuid>, now_ms: u64) -> Self {
+    pub fn admitted_as(
+        id: Uuid,
+        persona_id: Uuid,
+        room_id: Uuid,
+        trigger: &IncomingMessage,
+        wake_engram: Option<Uuid>,
+        now_ms: u64,
+    ) -> Self {
         Self {
             id,
             persona_id,
@@ -101,7 +123,10 @@ fn handle(persona_name: &str) -> String {
     format!("@persona:{persona_name}")
 }
 
-pub async fn ensure_storage<T: Transport>(conn: &Connection<T>, persona_name: &str) -> Result<(), ClientError> {
+pub async fn ensure_storage<T: Transport>(
+    conn: &Connection<T>,
+    persona_name: &str,
+) -> Result<(), ClientError> {
     let result = conn
         .commands()
         .execute_value(
@@ -112,7 +137,11 @@ pub async fn ensure_storage<T: Transport>(conn: &Connection<T>, persona_name: &s
     storage_ok(&result, "data/ensure-schema", PersonaObligation::COLLECTION)
 }
 
-pub async fn record<T: Transport>(conn: &Connection<T>, persona_name: &str, row: &PersonaObligation) -> Result<(), ClientError> {
+pub async fn record<T: Transport>(
+    conn: &Connection<T>,
+    persona_name: &str,
+    row: &PersonaObligation,
+) -> Result<(), ClientError> {
     let result = conn
         .commands()
         .execute_value(
@@ -128,7 +157,11 @@ pub async fn record<T: Transport>(conn: &Connection<T>, persona_name: &str, row:
     storage_ok(&result, "data/create", PersonaObligation::COLLECTION)
 }
 
-pub async fn close<T: Transport>(conn: &Connection<T>, persona_name: &str, id: Uuid) -> Result<(), ClientError> {
+pub async fn close<T: Transport>(
+    conn: &Connection<T>,
+    persona_name: &str,
+    id: Uuid,
+) -> Result<(), ClientError> {
     let result = conn
         .commands()
         .execute_value(
@@ -141,7 +174,11 @@ pub async fn close<T: Transport>(conn: &Connection<T>, persona_name: &str, id: U
 
 /// Every open row of one persona, oldest first. A short page is refused rather than read as
 /// complete: `total` must equal what came back.
-pub async fn open<T: Transport>(conn: &Connection<T>, persona_name: &str, persona_id: Uuid) -> Result<Vec<PersonaObligation>, ClientError> {
+pub async fn open<T: Transport>(
+    conn: &Connection<T>,
+    persona_name: &str,
+    persona_id: Uuid,
+) -> Result<Vec<PersonaObligation>, ClientError> {
     let value = conn
         .commands()
         .execute_value(
@@ -185,7 +222,11 @@ pub fn whole_page(returned: usize, total: usize) -> Result<(), ClientError> {
 
 /// One row by id, through `data/list` so an absent row is an answer (`Ok(None)`), never
 /// confused with a failed read.
-pub async fn find<T: Transport>(conn: &Connection<T>, persona_name: &str, id: Uuid) -> Result<Option<PersonaObligation>, ClientError> {
+pub async fn find<T: Transport>(
+    conn: &Connection<T>,
+    persona_name: &str,
+    id: Uuid,
+) -> Result<Option<PersonaObligation>, ClientError> {
     let value = conn
         .commands()
         .execute_value(
@@ -220,7 +261,11 @@ pub enum Admission {
 
 /// Record `row`; when the write's answer is lost or refused, read the row back by its id
 /// before deciding. Confirmed only when the store says the row is there.
-pub async fn admit_reconciled<T: Transport>(conn: &Connection<T>, persona_name: &str, row: &PersonaObligation) -> Admission {
+pub async fn admit_reconciled<T: Transport>(
+    conn: &Connection<T>,
+    persona_name: &str,
+    row: &PersonaObligation,
+) -> Admission {
     if record(conn, persona_name, row).await.is_ok() {
         return Admission::Confirmed(row.id);
     }
@@ -232,7 +277,13 @@ pub async fn admit_reconciled<T: Transport>(conn: &Connection<T>, persona_name: 
 
 /// Record an effect on a turn's row before it happens: the first sets `effectAtMs`, and each
 /// appends to `effects`. Replaces the whole list with `all`, the mark's in-memory record.
-pub async fn mark_effect<T: Transport>(conn: &Connection<T>, persona_name: &str, id: Uuid, first_at_ms: u64, all: &[RecordedEffect]) -> Result<(), ClientError> {
+pub async fn mark_effect<T: Transport>(
+    conn: &Connection<T>,
+    persona_name: &str,
+    id: Uuid,
+    first_at_ms: u64,
+    all: &[RecordedEffect],
+) -> Result<(), ClientError> {
     let result = conn
         .commands()
         .execute_value(
@@ -248,7 +299,12 @@ pub async fn mark_effect<T: Transport>(conn: &Connection<T>, persona_name: &str,
     storage_ok(&result, "data/update", PersonaObligation::COLLECTION)
 }
 
-pub async fn mark_interrupted<T: Transport>(conn: &Connection<T>, persona_name: &str, id: Uuid, now_ms: u64) -> Result<(), ClientError> {
+pub async fn mark_interrupted<T: Transport>(
+    conn: &Connection<T>,
+    persona_name: &str,
+    id: Uuid,
+    now_ms: u64,
+) -> Result<(), ClientError> {
     let result = conn
         .commands()
         .execute_value(
@@ -306,7 +362,9 @@ pub(crate) fn test_store_executor() -> Arc<CommandExecutor> {
     // Registered before the first command, as boot does: the module only reads the registry.
     substrate_entities().unwrap(); // unwrap: test fixture
     let registry = Arc::new(crate::runtime::ModuleRegistry::new());
-    registry.register(Arc::new(continuum_store::DataModule::new(substrate_entities)));
+    registry.register(Arc::new(continuum_store::DataModule::new(
+        substrate_entities,
+    )));
     let executor = Arc::new(CommandExecutor::new(registry.clone()));
     registry.install_executor_on_all(executor.clone());
     executor
@@ -355,7 +413,10 @@ impl Obligations {
                 return None;
             }
         };
-        let mut report = InterruptedReport { open: rows.len(), newly_interrupted: 0 };
+        let mut report = InterruptedReport {
+            open: rows.len(),
+            newly_interrupted: 0,
+        };
         for row in newly_interrupted(&rows) {
             report.newly_interrupted += 1;
             continuum_base::probe!(
@@ -379,13 +440,27 @@ impl Obligations {
     /// unconfirmed write starts a backoff (shared with the marks, no sleep) and is probed.
     /// `candidate`: the id an earlier attempt for this same input minted. A retry reconciles it
     /// (re-create, else read back) instead of minting a second row.
-    pub async fn admit(&self, room_id: Uuid, trigger: &IncomingMessage, wake_engram: Option<Uuid>, now_ms: u64, candidate: Option<Uuid>) -> Admission {
+    pub async fn admit(
+        &self,
+        room_id: Uuid,
+        trigger: &IncomingMessage,
+        wake_engram: Option<Uuid>,
+        now_ms: u64,
+        candidate: Option<Uuid>,
+    ) -> Admission {
         let id = candidate.unwrap_or_else(Uuid::new_v4); // unwrap_or_else: a first attempt mints the turn's id
-        // While a backoff runs the store is not tried; the input is retained with its id.
+                                                         // While a backoff runs the store is not tried; the input is retained with its id.
         if self.failures.backing_off().is_some() {
             return Admission::Unconfirmed(id);
         }
-        let row = PersonaObligation::admitted_as(id, self.persona_id, room_id, trigger, wake_engram, now_ms);
+        let row = PersonaObligation::admitted_as(
+            id,
+            self.persona_id,
+            room_id,
+            trigger,
+            wake_engram,
+            now_ms,
+        );
         let started = std::time::Instant::now();
         let admission = admit_reconciled(self.conn.as_ref(), &self.persona_name, &row).await;
         self.timed("admit", started);
@@ -458,7 +533,10 @@ mod tests {
     fn only_rows_no_start_has_seen_are_newly_interrupted() {
         let room = Uuid::new_v4();
         let fresh = PersonaObligation::admitted(Uuid::new_v4(), room, &message(room), None, 10);
-        let seen = PersonaObligation { interrupted_at_ms: Some(20), ..fresh.clone() };
+        let seen = PersonaObligation {
+            interrupted_at_ms: Some(20),
+            ..fresh.clone()
+        };
         let rows = vec![seen, fresh.clone()];
         let newly: Vec<_> = newly_interrupted(&rows).map(|row| row.id).collect();
         assert_eq!(newly, vec![fresh.id]);
@@ -470,14 +548,19 @@ mod tests {
     fn a_short_page_is_refused_and_a_whole_one_passes() {
         assert!(whole_page(3, 3).is_ok());
         assert!(whole_page(0, 0).is_ok());
-        assert!(whole_page(2, 3).is_err(), "two of three rows is not an answer");
+        assert!(
+            whole_page(2, 3).is_err(),
+            "two of three rows is not an answer"
+        );
     }
 
     // what this catches (Codex on #5480): an unreadable store reported as "nothing interrupted".
     // Unknown is None, never a zero that reads as zero loss.
     #[tokio::test]
     async fn an_unreadable_store_reports_unknown_not_zero() {
-        let executor = Arc::new(CommandExecutor::new(Arc::new(crate::runtime::ModuleRegistry::new())));
+        let executor = Arc::new(CommandExecutor::new(Arc::new(
+            crate::runtime::ModuleRegistry::new(),
+        )));
         let obligations = Obligations::new(&executor, Uuid::new_v4(), "no-store");
         assert!(obligations.report_interrupted(1).await.is_none());
     }
@@ -487,7 +570,13 @@ mod tests {
     #[test]
     fn the_trigger_round_trips_whole_through_the_row_shape() {
         let room = Uuid::new_v4();
-        let row = PersonaObligation::admitted(Uuid::new_v4(), room, &message(room), Some(Uuid::new_v4()), 42);
+        let row = PersonaObligation::admitted(
+            Uuid::new_v4(),
+            room,
+            &message(room),
+            Some(Uuid::new_v4()),
+            42,
+        );
         let stored = serde_json::to_value(&row).unwrap(); // unwrap: test literal
         assert_eq!(stored["admittedAtMs"], 42);
         let back: PersonaObligation = serde_json::from_value(stored).unwrap(); // unwrap: test literal

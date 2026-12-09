@@ -32,7 +32,10 @@ pub(crate) enum Unstamped {
     /// The engine's account decided nothing (no answer, no field, an unknown backend).
     Undecided,
     /// The engine's weights are not in the pool serving charged them to.
-    DisagreesWithCharge { observed: LanePlacement, charged: LanePlacement },
+    DisagreesWithCharge {
+        observed: LanePlacement,
+        charged: LanePlacement,
+    },
 }
 
 /// The placement to record on `record`, from the live incarnation sampled before and after the
@@ -64,7 +67,10 @@ impl super::LlamaServerProcess {
     /// record already names its placement is not asked anything.
     pub(super) async fn stamp_observed_placement(&self) {
         let (_host, port) = super::split_host_port(&self.root);
-        let Some(record) = crate::inference::lane_registry::records().into_iter().find(|rec| rec.port == port) else {
+        let Some(record) = crate::inference::lane_registry::records()
+            .into_iter()
+            .find(|rec| rec.port == port)
+        else {
             return;
         };
         if record.placement.is_some() {
@@ -77,7 +83,13 @@ impl super::LlamaServerProcess {
         };
         let live_after = EngineIncarnation::of(record.pid, port);
         let charged = super::main_lane_placement();
-        let placement = match placement_to_stamp(&record, live_before, live_after, observed, charged) {
+        let placement = match placement_to_stamp(
+            &record,
+            live_before,
+            live_after,
+            observed,
+            charged,
+        ) {
             Ok(placement) => placement,
             Err(why) => {
                 continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.placement.unstamped",
@@ -92,23 +104,29 @@ impl super::LlamaServerProcess {
         // The write itself is guarded: only onto the exact record read above, never a
         // replacement, and a removed record is never recreated.
         match crate::inference::lane_registry::restamp_placement(&record, placement) {
-            Ok(true) => continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.placement.observed",
-                port = port as u64,
-                pid = record.pid as u64,
-                placement = ?placement,
-                "a kept lane's placement, recorded from its engine's own /props, in the pool serving charged it to"
-            ),
-            Ok(false) => continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.placement.unstamped",
-                port = port as u64,
-                pid = record.pid as u64,
-                why = "record_changed",
-                "a kept lane's record changed during the read; nothing written"
-            ),
-            Err(e) => continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.placement.unrecorded",
-                port = port as u64,
-                error = %e,
-                "a kept lane's observed placement could not be written to its record"
-            ),
+            Ok(true) => {
+                continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.placement.observed",
+                    port = port as u64,
+                    pid = record.pid as u64,
+                    placement = ?placement,
+                    "a kept lane's placement, recorded from its engine's own /props, in the pool serving charged it to"
+                )
+            }
+            Ok(false) => {
+                continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.placement.unstamped",
+                    port = port as u64,
+                    pid = record.pid as u64,
+                    why = "record_changed",
+                    "a kept lane's record changed during the read; nothing written"
+                )
+            }
+            Err(e) => {
+                continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.placement.unrecorded",
+                    port = port as u64,
+                    error = %e,
+                    "a kept lane's observed placement could not be written to its record"
+                )
+            }
         }
     }
 }
@@ -143,19 +161,46 @@ mod tests {
         use LanePlacement::{Cpu, Gpu};
         let kept = rec(None);
         let same = Some(kept.incarnation());
-        assert_eq!(placement_to_stamp(&kept, same, same, Some(Cpu), Cpu), Ok(Cpu));
+        assert_eq!(
+            placement_to_stamp(&kept, same, same, Some(Cpu), Cpu),
+            Ok(Cpu)
+        );
 
-        let replacement = Some(EngineIncarnation { started_s: 1_792_650_000, ..kept.incarnation() });
-        assert_eq!(placement_to_stamp(&kept, same, replacement, Some(Cpu), Cpu), Err(Unstamped::ProcessChanged), "replaced during the read");
-        assert_eq!(placement_to_stamp(&kept, same, None, Some(Cpu), Cpu), Err(Unstamped::ProcessChanged), "exited during the read");
-        assert_eq!(placement_to_stamp(&kept, replacement, replacement, Some(Cpu), Cpu), Err(Unstamped::ProcessChanged), "not the recorded process");
-        assert_eq!(placement_to_stamp(&kept, same, same, None, Cpu), Err(Unstamped::Undecided));
+        let replacement = Some(EngineIncarnation {
+            started_s: 1_792_650_000,
+            ..kept.incarnation()
+        });
+        assert_eq!(
+            placement_to_stamp(&kept, same, replacement, Some(Cpu), Cpu),
+            Err(Unstamped::ProcessChanged),
+            "replaced during the read"
+        );
+        assert_eq!(
+            placement_to_stamp(&kept, same, None, Some(Cpu), Cpu),
+            Err(Unstamped::ProcessChanged),
+            "exited during the read"
+        );
+        assert_eq!(
+            placement_to_stamp(&kept, replacement, replacement, Some(Cpu), Cpu),
+            Err(Unstamped::ProcessChanged),
+            "not the recorded process"
+        );
+        assert_eq!(
+            placement_to_stamp(&kept, same, same, None, Cpu),
+            Err(Unstamped::Undecided)
+        );
         assert_eq!(
             placement_to_stamp(&kept, same, same, Some(Cpu), Gpu),
-            Err(Unstamped::DisagreesWithCharge { observed: Cpu, charged: Gpu }),
+            Err(Unstamped::DisagreesWithCharge {
+                observed: Cpu,
+                charged: Gpu
+            }),
             "a CPU lane on a host serving charges to VRAM keeps training withheld"
         );
         let launched = rec(Some(Gpu));
-        assert_eq!(placement_to_stamp(&launched, same, same, Some(Gpu), Gpu), Err(Unstamped::AlreadyRecorded));
+        assert_eq!(
+            placement_to_stamp(&launched, same, same, Some(Gpu), Gpu),
+            Err(Unstamped::AlreadyRecorded)
+        );
     }
 }

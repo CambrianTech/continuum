@@ -291,7 +291,10 @@ mod tests {
         // while a genuine Pass below remains terminal.
         let mut deferred = outcome_with(Decision::pass(), None);
         deferred.deferred_before_dispatch = true;
-        assert!(matches!(SettleStep::from_settled(deferred).0, SettleStep::DeferredBeforeDispatch));
+        assert!(matches!(
+            SettleStep::from_settled(deferred).0,
+            SettleStep::DeferredBeforeDispatch
+        ));
         // Speak → Spoke (the prose reaches the room).
         let (step, m, _) = SettleStep::from_settled(outcome_with(
             Decision::Speak {
@@ -317,7 +320,9 @@ mod tests {
             Decision::Act {
                 calls: vec![],
                 intent: "kept gathering".into(),
-                origin: crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+                origin: crate::ai::types::CallOrigin::Generated(
+                    crate::ai::types::GenerationEnd::Finished,
+                ),
             },
             None,
         ));

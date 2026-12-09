@@ -35,7 +35,10 @@ impl Capacity {
         if prompt_tokens < self.0 {
             Ok(())
         } else {
-            Err(Infeasible { prompt_tokens, capacity: self.0 })
+            Err(Infeasible {
+                prompt_tokens,
+                capacity: self.0,
+            })
         }
     }
 
@@ -56,10 +59,25 @@ mod tests {
     #[test]
     fn a_turn_starts_when_her_prompt_fits_and_her_reply_ends_at_the_context() {
         let context = Capacity::new(122_368);
-        assert_eq!(context.admit(122_367), Ok(()), "one position left for her reply is enough to start");
-        assert_eq!(context.admit(122_368), Err(Infeasible { prompt_tokens: 122_368, capacity: 122_368 }), "no room to reply at all");
+        assert_eq!(
+            context.admit(122_367),
+            Ok(()),
+            "one position left for her reply is enough to start"
+        );
+        assert_eq!(
+            context.admit(122_368),
+            Err(Infeasible {
+                prompt_tokens: 122_368,
+                capacity: 122_368
+            }),
+            "no room to reply at all"
+        );
         let at = |count: usize| Pos::try_from(count).map(|pos| context.holds(pos));
         assert_eq!(at(122_367), Ok(true), "the last position is hers");
-        assert_eq!(at(122_368), Ok(false), "past it, her turn ends as capacity reached");
+        assert_eq!(
+            at(122_368),
+            Ok(false),
+            "past it, her turn ends as capacity reached"
+        );
     }
 }

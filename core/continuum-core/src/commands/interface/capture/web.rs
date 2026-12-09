@@ -89,7 +89,11 @@ pub(crate) fn locate_browser() -> Option<std::path::PathBuf> {
     // (`continuum_host::browser_install`: Windows had none in the shared list, so it
     // fell straight through to None); then the shared list.
     let installed = continuum_host::browser_install::install_candidates();
-    let candidates: Vec<&str> = installed.iter().map(String::as_str).chain(BROWSER_CANDIDATES.iter().copied()).collect();
+    let candidates: Vec<&str> = installed
+        .iter()
+        .map(String::as_str)
+        .chain(BROWSER_CANDIDATES.iter().copied())
+        .collect();
     find_binary(Some(BROWSER_BIN_ENV), &candidates)
 }
 
@@ -222,7 +226,10 @@ mod tests {
         // The miss, given directly: never by clearing the process PATH, which made every test that
         // spawns a process in parallel fail (canary dc7647c1d: git NotFound; card 4f7d54ee).
         let avail = availability_for(None);
-        assert!(matches!(availability_for(Some(std::path::PathBuf::from("/a/browser"))), Availability::Ready));
+        assert!(matches!(
+            availability_for(Some(std::path::PathBuf::from("/a/browser"))),
+            Availability::Ready
+        ));
 
         assert_eq!(WebShot.target(), "web");
         match avail {
@@ -235,5 +242,4 @@ mod tests {
             Availability::Ready => {}
         }
     }
-
 }

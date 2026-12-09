@@ -140,9 +140,7 @@ impl ServingDaemonModule {
     /// window discards that interval itself (a task counter going backwards, or a read gap
     /// past `MAX_READ_GAP_MS`), so a sample never spans an engine replacement.
     pub(super) fn spawn_prefill_knee_read(&self) -> Option<JoinHandle<()>> {
-        if self.lifecycle.is_held()
-            || self.prefill_knee_reading.swap(true, Ordering::AcqRel)
-        {
+        if self.lifecycle.is_held() || self.prefill_knee_reading.swap(true, Ordering::AcqRel) {
             return None;
         }
         let server = self.server.clone();
@@ -255,9 +253,7 @@ impl ServingDaemonModule {
         // the same engine and task progress must remain unchanged over the interval.
         // The M5's verified 34-minute freeze motivated this; its cause is unproven.
         let frozen_age = (self.decode_age)();
-        if !frozen_age.is_some_and(|age| age >= FROZEN_ENGINE_MS)
-            || self.lifecycle.is_held()
-        {
+        if !frozen_age.is_some_and(|age| age >= FROZEN_ENGINE_MS) || self.lifecycle.is_held() {
             *self.frozen_slots.lock() = None;
         }
         if let Some(since) = frozen_age {

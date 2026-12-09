@@ -8,15 +8,13 @@ use super::components::*;
 /// Animate emotional expressions on entities with EmotionAnimation + MorphTargets.
 pub(in crate::live::video::bevy_renderer) fn animate_expression(
     time: Res<Time>,
-    mut query: Query<
-        (
-            &mut EmotionAnimation,
-            &MorphTargets,
-            &MorphMeshLink,
-            Has<Speaking>,
-            Has<SpeechClip>,
-        ),
-    >,
+    mut query: Query<(
+        &mut EmotionAnimation,
+        &MorphTargets,
+        &MorphMeshLink,
+        Has<Speaking>,
+        Has<SpeechClip>,
+    )>,
     mut morph_weights: Query<&mut MorphWeights>,
 ) {
     let dt = time.delta_secs();

@@ -12,15 +12,26 @@ use crate::cognition::working_set::{EmissionStop, WorkingSetRegistry};
 fn measured(persona: Uuid, reasoning: u32, answer: u32) -> WorkingSetRegistry {
     let reg = WorkingSetRegistry::new();
     for tick in 1..=3 {
-        reg.record_emission_in_memory(persona, reasoning + answer, reasoning, EmissionStop::Landed, tick);
+        reg.record_emission_in_memory(
+            persona,
+            reasoning + answer,
+            reasoning,
+            EmissionStop::Landed,
+            tick,
+        );
     }
     reg
 }
 
 /// An adapter that admits by the engine's exact count, answering PASS `n` times.
 fn counted_adapter(n: usize) -> Arc<ScriptedAdapter> {
-    let responses = (0..n).map(|_| make_response(FinishReason::Stop, "PASS", None)).collect();
-    Arc::new(ScriptedAdapter { counts_exactly: true, ..ScriptedAdapter::new(responses) })
+    let responses = (0..n)
+        .map(|_| make_response(FinishReason::Stop, "PASS", None))
+        .collect();
+    Arc::new(ScriptedAdapter {
+        counts_exactly: true,
+        ..ScriptedAdapter::new(responses)
+    })
 }
 
 // what this catches: the live numbers, at the pricing seam. An estimate of 46,317 the engine counted
@@ -36,20 +47,53 @@ fn the_live_cut_caps_become_her_measured_room_behind_the_engines_count() {
         .expect("a measured reply");
     // The old path sent `.max(reserve)`, 80 tokens past a prompt priced over the window: now that
     // is a typed refusal (re-render), never a cap past the bound.
-    let old = request_allowance(TurnKind::Act, true, clipped_grant, window, price.charge(estimate));
-    assert!(old.is_err(), "at the raw estimate the room is below her grant: refused, not 80 tokens past it");
+    let old = request_allowance(
+        TurnKind::Act,
+        true,
+        clipped_grant,
+        window,
+        price.charge(estimate),
+    );
+    assert!(
+        old.is_err(),
+        "at the raw estimate the room is below her grant: refused, not 80 tokens past it"
+    );
     let counted_price = price.behind(PromptAdmission::EngineCounted);
-    let new = request_allowance(TurnKind::Act, true, clipped_grant, window, counted_price.charge(estimate)).expect("room");
-    assert_eq!(new, window - counted - 1, "the engine's count leaves the room");
+    let new = request_allowance(
+        TurnKind::Act,
+        true,
+        clipped_grant,
+        window,
+        counted_price.charge(estimate),
+    )
+    .expect("room");
+    assert_eq!(
+        new,
+        window - counted - 1,
+        "the engine's count leaves the room"
+    );
     // A grant smaller than the slot (Atlas: leased 40,282 on a 148,822 slot): her window is the
     // smaller of the two, so the cap is bounded by the grant, never by the slot.
     let (leased, slot, prompt) = (40_282u32, 148_822u32, 30_000usize);
-    let bounded = request_allowance(TurnKind::Act, true, 434, leased.min(slot), prompt).expect("room");
+    let bounded =
+        request_allowance(TurnKind::Act, true, 434, leased.min(slot), prompt).expect("room");
     assert_eq!(bounded, leased - prompt as u32 - 1);
-    assert!(prompt as u32 + bounded < leased, "prompt plus cap strictly inside her grant");
-    let need = crate::cognition::working_set::OutputNeed { reasoning: 338, answer: 96, turns: 3, reasoning_at_least: None, answer_at_least: None };
+    assert!(
+        prompt as u32 + bounded < leased,
+        "prompt plus cap strictly inside her grant"
+    );
+    let need = crate::cognition::working_set::OutputNeed {
+        reasoning: 338,
+        answer: 96,
+        turns: 3,
+        reasoning_at_least: None,
+        answer_at_least: None,
+    };
     let claim = reply_claim(TurnKind::Act, Some(need), 0, true, false, None);
-    assert_eq!(claim.floor_tokens, 434, "her floor is think plus answer, never the answer alone");
+    assert_eq!(
+        claim.floor_tokens, 434,
+        "her floor is think plus answer, never the answer alone"
+    );
     assert!(new >= claim.floor_tokens);
     assert_eq!(
         reply_claim(TurnKind::Act, None, 0, true, false, None).floor_tokens,
@@ -83,27 +127,68 @@ async fn an_act_carries_her_measured_room_the_guard_and_its_receipt() {
     let _ = faculty.contribute(&ws).await.expect("a verdict");
     let view = faculty.prompt_view(&ws);
     let mut receipts = Vec::new();
-    let contribution = faculty.contribute_with_receipts(&ws, &mut receipts).await.expect("a verdict");
-    assert!(contribution.fault.is_none() && contribution.capacity_refusal.is_none(), "{:?}", contribution.fault);
+    let contribution = faculty
+        .contribute_with_receipts(&ws, &mut receipts)
+        .await
+        .expect("a verdict");
+    assert!(
+        contribution.fault.is_none() && contribution.capacity_refusal.is_none(),
+        "{:?}",
+        contribution.fault
+    );
     let seen = adapter.seen.lock().unwrap();
     let request = seen.last().expect("sent");
     let cap = request.max_tokens.expect("bounded");
     assert!(cap >= 434, "her measured think plus answer: {cap}");
-    assert!(cap >= view.completion_reserve, "never below the reply's grant");
-    let terms = *adapter.terms_seen.lock().unwrap().last().expect("dispatched under terms"); // JUSTIFIED: test fixture lock, never poisoned
-    // what this catches: a think budget sized from her past thinks, which cut her thought and forced
-    // her to act mid-thought (the M5, 2026-11-09: median 536 tokens). No budget is sent: she thinks
-    // until she is done, inside her room.
-    assert_eq!(terms.think, crate::ai::types::Think::ModelDefault, "her thinking is never budgeted for her");
-    let admission = terms.admission.expect("every request carries the admission it was rendered under");
-    assert_eq!((admission.window, admission.priced), (window, PromptAdmission::EngineCounted), "priced below the estimate only behind the engine's count");
-    let allocation = receipts.last().and_then(|r| r.allocation.as_ref()).expect("the receipt names its allocation");
-    assert_eq!(allocation.revision, env!("CONTINUUM_BUILD_GIT_SHA"), "the build that sized it");
-    let room = allocation.output_room.as_ref().expect("an act's output room rides its receipt");
-    assert_eq!((room.cap, room.need, room.reasoning_budget), (cap, Some(434), None));
+    assert!(
+        cap >= view.completion_reserve,
+        "never below the reply's grant"
+    );
+    let terms = *adapter
+        .terms_seen
+        .lock()
+        .unwrap()
+        .last()
+        .expect("dispatched under terms"); // JUSTIFIED: test fixture lock, never poisoned
+                                           // what this catches: a think budget sized from her past thinks, which cut her thought and forced
+                                           // her to act mid-thought (the M5, 2026-11-09: median 536 tokens). No budget is sent: she thinks
+                                           // until she is done, inside her room.
+    assert_eq!(
+        terms.think,
+        crate::ai::types::Think::ModelDefault,
+        "her thinking is never budgeted for her"
+    );
+    let admission = terms
+        .admission
+        .expect("every request carries the admission it was rendered under");
+    assert_eq!(
+        (admission.window, admission.priced),
+        (window, PromptAdmission::EngineCounted),
+        "priced below the estimate only behind the engine's count"
+    );
+    let allocation = receipts
+        .last()
+        .and_then(|r| r.allocation.as_ref())
+        .expect("the receipt names its allocation");
+    assert_eq!(
+        allocation.revision,
+        env!("CONTINUUM_BUILD_GIT_SHA"),
+        "the build that sized it"
+    );
+    let room = allocation
+        .output_room
+        .as_ref()
+        .expect("an act's output room rides its receipt");
+    assert_eq!(
+        (room.cap, room.need, room.reasoning_budget),
+        (cap, Some(434), None)
+    );
     assert_eq!(room.model, request.model.clone().unwrap_or_default()); // unwrap_or_default: test fixture, the model the request named
     assert_eq!(room.admission, PromptAdmission::EngineCounted);
-    assert!(room.density_measured as u64 * 100 <= room.density_estimated * 84, "priced at her measured density: {room:?}");
+    assert!(
+        room.density_measured as u64 * 100 <= room.density_estimated * 84,
+        "priced at her measured density: {room:?}"
+    );
 }
 
 // what this catches: the traced path when her need does not fit. A measured need (reasoning 30,000
@@ -127,24 +212,59 @@ async fn a_need_past_her_window_is_refused_recorded_and_waits_for_the_governor()
     let ws = writing_workspace(crate::identity::ActivityRoom::mint(), 4, true);
     for attempt in 0..2 {
         let contribution = faculty.contribute(&ws).await.expect("a typed refusal");
-        let refusal = contribution.capacity_refusal.as_ref().expect("refused for capacity, never sent");
-        let short = refusal.output_room.clone().expect("typed as her output room, never read from the numbers"); // JUSTIFIED: test fixture
-        assert!(short.needed >= 32_000 && short.window == window, "attempt {attempt}: {short:?}");
-        assert_eq!(adapter.call_count(), 0, "attempt {attempt}: no request on an insufficient window");
-        assert_eq!(faculty.turn_window(), window, "recording a need grants nothing by itself");
+        let refusal = contribution
+            .capacity_refusal
+            .as_ref()
+            .expect("refused for capacity, never sent");
+        let short = refusal
+            .output_room
+            .clone()
+            .expect("typed as her output room, never read from the numbers"); // JUSTIFIED: test fixture
+        assert!(
+            short.needed >= 32_000 && short.window == window,
+            "attempt {attempt}: {short:?}"
+        );
+        assert_eq!(
+            adapter.call_count(),
+            0,
+            "attempt {attempt}: no request on an insufficient window"
+        );
+        assert_eq!(
+            faculty.turn_window(),
+            window,
+            "recording a need grants nothing by itself"
+        );
     }
-    let floor = reg.demand_of(persona).and_then(|d| d.floor_tokens).expect("her floor recorded");
-    assert!(floor >= 32_000, "required floors plus her measured think and answer: {floor}");
+    let floor = reg
+        .demand_of(persona)
+        .and_then(|d| d.floor_tokens)
+        .expect("her floor recorded");
+    assert!(
+        floor >= 32_000,
+        "required floors plus her measured think and answer: {floor}"
+    );
     let requirement = crate::cognition::working_set::requirements_for(&[persona], &reg).remove(0);
-    let need = requirement.measure.observed_need().expect("the governor reads her need").value().get();
-    assert!(need >= 32_000, "the governor's input carries her measured need: {need}");
+    let need = requirement
+        .measure
+        .observed_need()
+        .expect("the governor reads her need")
+        .value()
+        .get();
+    assert!(
+        need >= 32_000,
+        "the governor's input carries her measured need: {need}"
+    );
     // The governor's grant (a window that holds her need) is what lets the act go.
     let granted = LlmDeliberationFaculty::new(persona, "Aris", "You are Aris.", adapter.clone())
         .with_context_window(65_536)
         .with_tools(vec![read_tool()])
         .with_working_set(reg.clone());
     let contribution = granted.contribute(&ws).await.expect("a verdict");
-    assert!(contribution.capacity_refusal.is_none() && contribution.fault.is_none(), "{:?}", contribution.fault);
+    assert!(
+        contribution.capacity_refusal.is_none() && contribution.fault.is_none(),
+        "{:?}",
+        contribution.fault
+    );
     let cap = adapter.seen.lock().unwrap()[0].max_tokens.expect("bounded");
     assert!(cap >= 32_000, "sent with room for her measured need: {cap}");
 }
@@ -161,27 +281,43 @@ async fn a_denser_prompt_than_her_samples_is_recapped_once_from_the_engines_coun
     let (window, persona) = (40_960u32, Uuid::new_v4());
     let reg = measured(persona, 338, 96);
     let adapter = counted_adapter(2);
-    let faculty = LlmDeliberationFaculty::new(persona, "Benchy", "You are Benchy.", adapter.clone())
-        .with_context_window(window)
-        .with_tools(vec![read_tool()])
-        .with_working_set(reg);
+    let faculty =
+        LlmDeliberationFaculty::new(persona, "Benchy", "You are Benchy.", adapter.clone())
+            .with_context_window(window)
+            .with_tools(vec![read_tool()])
+            .with_working_set(reg);
     let ws = writing_workspace(crate::identity::ActivityRoom::mint(), 40, true);
     let estimate = faculty.prompt_view(&ws).estimated_prompt_tokens;
     let mut prose = make_response(FinishReason::Stop, "PASS", None);
     prose.usage.input_tokens = (estimate * 83 / 100) as u32;
     adapter.responses.lock().unwrap().push_front(prose);
-    let _ = faculty.contribute(&ws).await.expect("the prose act measured her density");
+    let _ = faculty
+        .contribute(&ws)
+        .await
+        .expect("the prose act measured her density");
     // The next prompt is dense: the engine counts it at its whole estimate.
     *adapter.on_request.lock().unwrap() = Some(Box::new(move |request| {
         let exact = (LlmDeliberationFaculty::framing_cost(request.system_prompt.as_deref().unwrap_or_default()) // unwrap_or_default: test fixture, no system prompt costs none
             + PromptCalibration::default().estimate_all(&request.messages)
-            + request.tools.as_deref().map_or(0, crate::cognition::tool_surface::tool_surface_tokens_of)) as u32; // map_or: no tools, no schemas
-        (exact + request.max_tokens? >= window).then_some(InferenceError::ContextExceeded { requested: exact, available: window })
+            + request.tools.as_deref().map_or(0, crate::cognition::tool_surface::tool_surface_tokens_of))
+            as u32; // map_or: no tools, no schemas
+        (exact + request.max_tokens? >= window).then_some(InferenceError::ContextExceeded {
+            requested: exact,
+            available: window,
+        })
     }));
     let contribution = faculty.contribute(&ws).await.expect("a verdict");
-    assert!(contribution.fault.is_none() && contribution.capacity_refusal.is_none(), "{:?}", contribution.fault);
+    assert!(
+        contribution.fault.is_none() && contribution.capacity_refusal.is_none(),
+        "{:?}",
+        contribution.fault
+    );
     let seen = adapter.seen.lock().unwrap();
-    assert_eq!(seen.len(), 3, "the prose act, the dense act refused at its count, and one resend");
+    assert_eq!(
+        seen.len(),
+        3,
+        "the prose act, the dense act refused at its count, and one resend"
+    );
     let (refused, resent) = (&seen[1], &seen[2]);
     assert_eq!(
         serde_json::to_value(&refused.messages).unwrap(),
@@ -190,9 +326,17 @@ async fn a_denser_prompt_than_her_samples_is_recapped_once_from_the_engines_coun
     );
     let exact = (LlmDeliberationFaculty::framing_cost(resent.system_prompt.as_deref().unwrap_or_default()) // unwrap_or_default: test fixture
         + PromptCalibration::default().estimate_all(&resent.messages)
-        + resent.tools.as_deref().map_or(0, crate::cognition::tool_surface::tool_surface_tokens_of)) as u32; // map_or: no tools, no schemas
-    assert_eq!(resent.max_tokens, Some(window - exact - 1), "recapped from the engine's exact count");
-    assert!(resent.max_tokens.unwrap() >= 434, "still past her measured need");
+        + resent.tools.as_deref().map_or(0, crate::cognition::tool_surface::tool_surface_tokens_of))
+        as u32; // map_or: no tools, no schemas
+    assert_eq!(
+        resent.max_tokens,
+        Some(window - exact - 1),
+        "recapped from the engine's exact count"
+    );
+    assert!(
+        resent.max_tokens.unwrap() >= 434,
+        "still past her measured need"
+    );
 }
 
 // what this catches: a served-model change. Her density ring is keyed by the model the engine
@@ -205,7 +349,11 @@ fn a_served_model_change_resets_her_density() {
     assert_eq!(prose.samples(), 1);
     let (other, price, _) = prose.observe(10_000, 10_000, "model-b").expect("measured");
     assert_eq!(other.samples(), 1, "a new served model starts a fresh ring");
-    assert_eq!(price.behind(PromptAdmission::EngineCounted).charge(10_000), 10_000, "priced at the new model's own count");
+    assert_eq!(
+        price.behind(PromptAdmission::EngineCounted).charge(10_000),
+        10_000,
+        "priced at the new model's own count"
+    );
 }
 
 // what this catches: Atlas on the M5 (0b2854327, 01:25Z): rendered against 148,838, her grant
@@ -224,25 +372,40 @@ async fn a_grant_that_shrinks_before_dispatch_re_renders_her_turn_against_it() {
         .rejections
         .lock()
         .unwrap() // JUSTIFIED: test fixture lock, never poisoned
-        .push_back(InferenceError::GrantChanged { rendered, current: Some(current) });
+        .push_back(InferenceError::GrantChanged {
+            rendered,
+            current: Some(current),
+        });
     let faculty = LlmDeliberationFaculty::new(persona, "Atlas", "You are Atlas.", adapter.clone())
         .with_context_window(rendered)
         .with_tools(vec![read_tool()])
         .with_working_set(measured(persona, 338, 96));
     let ws = writing_workspace(crate::identity::ActivityRoom::mint(), 200, true);
     let contribution = faculty.contribute(&ws).await.expect("a verdict");
-    assert!(contribution.fault.is_none() && contribution.capacity_refusal.is_none(), "{:?}", contribution.fault);
+    assert!(
+        contribution.fault.is_none() && contribution.capacity_refusal.is_none(),
+        "{:?}",
+        contribution.fault
+    );
     let seen = adapter.seen.lock().unwrap(); // JUSTIFIED: test fixture lock, never poisoned
     assert_eq!(seen.len(), 2, "the refused dispatch and one re-render");
     let fresh = &seen[1];
     let terms = adapter.terms_seen.lock().unwrap().clone(); // JUSTIFIED: test fixture lock, never poisoned
     assert_eq!(terms[0].admission.map(|a| a.window), Some(rendered));
-    let admission = terms[1].admission.expect("the re-render carries its admission");
-    assert_eq!(admission.window, current, "rendered against the grant she has now");
+    let admission = terms[1]
+        .admission
+        .expect("the re-render carries its admission");
+    assert_eq!(
+        admission.window, current,
+        "rendered against the grant she has now"
+    );
     let prompt = LlmDeliberationFaculty::framing_cost(fresh.system_prompt.as_deref().unwrap_or_default()) // unwrap_or_default: test fixture
         + PromptCalibration::default().estimate_all(&fresh.messages)
         + fresh.tools.as_deref().map_or(0, crate::cognition::tool_surface::tool_surface_tokens_of); // map_or: no tools, no schemas
-    assert!(prompt + fresh.max_tokens.unwrap_or_default() as usize <= current as usize, "inside her current grant: {prompt}"); // unwrap_or_default: test fixture
+    assert!(
+        prompt + fresh.max_tokens.unwrap_or_default() as usize <= current as usize,
+        "inside her current grant: {prompt}"
+    ); // unwrap_or_default: test fixture
     drop(seen);
     // Moved again before the next dispatch: refused for capacity and parked, never a third render.
     for grant in [Some(12_000), Some(8_192)] {
@@ -250,11 +413,21 @@ async fn a_grant_that_shrinks_before_dispatch_re_renders_her_turn_against_it() {
             .rejections
             .lock()
             .unwrap() // JUSTIFIED: test fixture lock, never poisoned
-            .push_back(InferenceError::GrantChanged { rendered: current, current: grant }); // the engine reports what it saw: re-rendered at 12,000, then moved again
+            .push_back(InferenceError::GrantChanged {
+                rendered: current,
+                current: grant,
+            }); // the engine reports what it saw: re-rendered at 12,000, then moved again
     }
     let parked = faculty.contribute(&ws).await.expect("a typed refusal");
-    assert!(parked.capacity_refusal.is_some(), "her grant moved twice: she waits for it to settle");
-    assert_eq!(adapter.call_count(), 4, "two refused dispatches, no third render");
+    assert!(
+        parked.capacity_refusal.is_some(),
+        "her grant moved twice: she waits for it to settle"
+    );
+    assert_eq!(
+        adapter.call_count(),
+        4,
+        "two refused dispatches, no third render"
+    );
 }
 
 // what this catches: a prompt that consumes her reply's reserve sent anyway with a cap past the
@@ -269,16 +442,23 @@ async fn a_prompt_that_eats_the_reserve_is_re_rendered_or_refused_never_sent_pas
     let (window, persona) = (40_960u32, Uuid::new_v4());
     let adapter = counted_adapter(2);
     let mut once = true;
-    *adapter.on_request.lock().unwrap() = Some(Box::new(move |_request| { // JUSTIFIED: test fixture lock, never poisoned
+    *adapter.on_request.lock().unwrap() = Some(Box::new(move |_request| {
+        // JUSTIFIED: test fixture lock, never poisoned
         // The engine counts the prompt at all but 200 tokens of the window: below her 434 reserve.
-        std::mem::take(&mut once).then_some(InferenceError::ContextExceeded { requested: window - 200, available: window })
+        std::mem::take(&mut once).then_some(InferenceError::ContextExceeded {
+            requested: window - 200,
+            available: window,
+        })
     }));
     let faculty = LlmDeliberationFaculty::new(persona, "Aris", "You are Aris.", adapter.clone())
         .with_context_window(window)
         .with_tools(vec![read_tool()])
         .with_working_set(measured(persona, 338, 96));
     let ws = writing_workspace(crate::identity::ActivityRoom::mint(), 200, true);
-    let _ = faculty.contribute(&ws).await.expect("a verdict or a typed refusal");
+    let _ = faculty
+        .contribute(&ws)
+        .await
+        .expect("a verdict or a typed refusal");
     let seen = adapter.seen.lock().unwrap(); // JUSTIFIED: test fixture lock, never poisoned
     let first = &seen[0];
     for resent in seen.iter().skip(1) {
@@ -286,7 +466,10 @@ async fn a_prompt_that_eats_the_reserve_is_re_rendered_or_refused_never_sent_pas
             + PromptCalibration::default().estimate_all(&resent.messages)
             + resent.tools.as_deref().map_or(0, crate::cognition::tool_surface::tool_surface_tokens_of); // map_or: no tools, no schemas
         let cap = resent.max_tokens.unwrap_or_default(); // unwrap_or_default: test fixture
-        assert!(prompt + (cap as usize) < window as usize, "inside the window: {prompt} + {cap}");
+        assert!(
+            prompt + (cap as usize) < window as usize,
+            "inside the window: {prompt} + {cap}"
+        );
         assert!(cap >= 434, "never below her reserve: {cap}");
         assert_ne!(
             serde_json::to_value(&resent.messages).unwrap(), // JUSTIFIED: test fixture, serializable messages
@@ -304,11 +487,22 @@ async fn a_prompt_that_eats_the_reserve_is_re_rendered_or_refused_never_sent_pas
 #[test]
 fn every_turn_she_has_hands_for_is_an_act() {
     let adapter = || -> Arc<dyn AIProviderAdapter> { Arc::new(HeuristicInferenceAdapter::new()) };
-    let with_hands = LlmDeliberationFaculty::new(Uuid::new_v4(), "Atlas", "You are Atlas.", adapter())
-        .with_context_window(65_536)
-        .with_tools(vec![read_tool()]);
+    let with_hands =
+        LlmDeliberationFaculty::new(Uuid::new_v4(), "Atlas", "You are Atlas.", adapter())
+            .with_context_window(65_536)
+            .with_tools(vec![read_tool()]);
     let message = writing_workspace(crate::identity::ActivityRoom::mint(), 4, false);
-    assert_eq!(with_hands.turn_kind(&message), TurnKind::Act, "a message turn, no card, no deliverable: still hers to act in");
-    let no_hands = LlmDeliberationFaculty::new(Uuid::new_v4(), "Atlas", "You are Atlas.", adapter()).with_context_window(65_536);
-    assert_eq!(no_hands.turn_kind(&message), TurnKind::Pass, "a mind with no hands can only speak");
+    assert_eq!(
+        with_hands.turn_kind(&message),
+        TurnKind::Act,
+        "a message turn, no card, no deliverable: still hers to act in"
+    );
+    let no_hands =
+        LlmDeliberationFaculty::new(Uuid::new_v4(), "Atlas", "You are Atlas.", adapter())
+            .with_context_window(65_536);
+    assert_eq!(
+        no_hands.turn_kind(&message),
+        TurnKind::Pass,
+        "a mind with no hands can only speak"
+    );
 }

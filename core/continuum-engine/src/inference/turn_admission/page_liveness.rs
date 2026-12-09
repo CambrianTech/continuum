@@ -48,7 +48,14 @@ where
     P: FnMut() -> PF,
     PF: Future<Output = EngineProbe>,
 {
-    crate::inference::llama_server::wait_while_engine_progresses(work, bounds, QUIET_ENGINE_CHECKPOINTS, progress, on_busy).await
+    crate::inference::llama_server::wait_while_engine_progresses(
+        work,
+        bounds,
+        QUIET_ENGINE_CHECKPOINTS,
+        progress,
+        on_busy,
+    )
+    .await
 }
 
 /// Where a switch reads its engine's CPU: `None` when there is no process this node can read
@@ -59,13 +66,16 @@ pub(super) type CpuSource = Box<dyn FnMut() -> Option<CpuSample> + Send>;
 /// place of the live lane's process (the role `ProcessTable::of` plays for the table's owners).
 /// Keyed by root, so concurrent tests on their own ports never see each other's engine.
 #[cfg(test)]
-static WATCHED_FOR_TEST: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<String, fn() -> Option<CpuSample>>>> =
-    std::sync::LazyLock::new(Default::default);
+static WATCHED_FOR_TEST: std::sync::LazyLock<
+    parking_lot::Mutex<std::collections::HashMap<String, fn() -> Option<CpuSample>>>,
+> = std::sync::LazyLock::new(Default::default);
 
 /// Read `read` as the engine process's CPU for every switch on `root`.
 #[cfg(test)]
 pub(super) fn watch_for_test(root: &str, read: fn() -> Option<CpuSample>) {
-    WATCHED_FOR_TEST.lock().insert(root.trim_end_matches('/').to_owned(), read);
+    WATCHED_FOR_TEST
+        .lock()
+        .insert(root.trim_end_matches('/').to_owned(), read);
 }
 
 /// Where a switch learns that the serving daemon condemned its engine (decided to replace it).
@@ -137,7 +147,11 @@ impl PageLiveness {
         Self {
             cpu: parking_lot::Mutex::new(cpu),
             condemnation,
-            seen: parking_lot::Mutex::new(Seen { cpu: CpuEvidence::Unread, verdict: None, anchor: None }),
+            seen: parking_lot::Mutex::new(Seen {
+                cpu: CpuEvidence::Unread,
+                verdict: None,
+                anchor: None,
+            }),
         }
     }
 
@@ -150,7 +164,11 @@ impl PageLiveness {
     /// as adoption fences it); HTTP alone for any other endpoint. Condemned by the daemon's watch.
     pub(super) fn for_root(root: &str) -> Self {
         #[cfg(test)]
-        if let Some(read) = WATCHED_FOR_TEST.lock().get(root.trim_end_matches('/')).copied() {
+        if let Some(read) = WATCHED_FOR_TEST
+            .lock()
+            .get(root.trim_end_matches('/'))
+            .copied()
+        {
             return Self::new(Box::new(read), Condemnation::Never);
         }
         let lane = crate::inference::lane_registry::live_incarnation()
@@ -158,7 +176,10 @@ impl PageLiveness {
             .filter(|lane| format!("http://127.0.0.1:{}", lane.port) == root.trim_end_matches('/'));
         match lane {
             Some(lane) => {
-                let mut watch = CpuWatch::new(ProcessIdentity { pid: lane.pid, start_time: lane.started_s });
+                let mut watch = CpuWatch::new(ProcessIdentity {
+                    pid: lane.pid,
+                    start_time: lane.started_s,
+                });
                 Self::new(Box::new(move || Some(watch.sample())), Condemnation::Daemon)
             }
             None => Self::new(Box::new(|| None), Condemnation::Daemon),
@@ -185,7 +206,9 @@ impl PageLiveness {
         let cpu = match sample {
             None | Some(CpuSample::Alive { spent: None }) => CpuEvidence::Unread,
             Some(CpuSample::Gone) => CpuEvidence::Gone,
-            Some(CpuSample::Alive { spent: Some(spent) }) if !spent.is_zero() => CpuEvidence::Spent(spent),
+            Some(CpuSample::Alive { spent: Some(spent) }) if !spent.is_zero() => {
+                CpuEvidence::Spent(spent)
+            }
             Some(CpuSample::Alive { spent: Some(_) }) => CpuEvidence::Flat,
         };
         let mut seen = self.seen.lock();
@@ -222,7 +245,9 @@ impl PageLiveness {
     fn unresolved(&self) -> Option<std::time::Duration> {
         let seen = self.seen.lock();
         match (seen.cpu, seen.verdict) {
-            (CpuEvidence::Spent(spent), Some(EngineProbe::Progress(_) | EngineProbe::Busy)) => Some(spent),
+            (CpuEvidence::Spent(spent), Some(EngineProbe::Progress(_) | EngineProbe::Busy)) => {
+                Some(spent)
+            }
             _ => None,
         }
     }
@@ -242,7 +267,10 @@ pub(super) enum Receipt<T> {
     Stopped,
     /// Its bound passed while the engine's process kept spending CPU: neither a receipt nor a dead
     /// engine. The request is handed back still in flight, never cancelled under the engine.
-    Unresolved { cpu_spent: std::time::Duration, pending: Pending<T> },
+    Unresolved {
+        cpu_spent: std::time::Duration,
+        pending: Pending<T>,
+    },
 }
 
 /// Await `work` while the engine progresses, by `/slots` when it answers and by its process's CPU
@@ -271,7 +299,10 @@ where
     match answered {
         Some(reply) => Receipt::Answered(reply),
         None => match liveness.unresolved() {
-            Some(cpu_spent) => Receipt::Unresolved { cpu_spent, pending: work },
+            Some(cpu_spent) => Receipt::Unresolved {
+                cpu_spent,
+                pending: work,
+            },
             None => Receipt::Stopped,
         },
     }

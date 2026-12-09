@@ -43,7 +43,11 @@ mod gpu_base {
         let offenders: Vec<String> = crate::test_env::source_tree::crate_sources()
             .into_iter()
             .filter(|f| f.code().contains(NEEDLE))
-            .filter(|f| !SANCTIONED.iter().any(|(sanctioned, _)| f.rel == *sanctioned))
+            .filter(|f| {
+                !SANCTIONED
+                    .iter()
+                    .any(|(sanctioned, _)| f.rel == *sanctioned)
+            })
             .map(|f| f.rel)
             .collect();
 
@@ -75,7 +79,8 @@ mod memory_holders {
             .map(|h| h.id)
             .collect();
         assert!(declared.contains(&crate::modules::serving_consumer::SERVING_CONSUMER_ID));
-        assert!(declared.contains(&continuum_live::consumers::perception_consumer::PERCEPTION_CONSUMER_ID));
+        assert!(declared
+            .contains(&continuum_live::consumers::perception_consumer::PERCEPTION_CONSUMER_ID));
         assert!(declared.contains(&crate::cognition::measurement_staging::CONSUMER_ID));
         // `embed` has a constant but is deliberately NOT declared (#225) — if someone
         // registers it as a consumer, this assertion is the reminder to move its row.
@@ -110,10 +115,12 @@ mod module_registry {
             );
         }
 
-        registry.register(std::sync::Arc::new(crate::modules::work_seams::work_module(
-            crate::persona::PersonaAircRuntimeRegistry::new(),
-            std::sync::Arc::new(crate::memory::DeterministicEmbeddingProvider),
-        )));
+        registry.register(std::sync::Arc::new(
+            crate::modules::work_seams::work_module(
+                crate::persona::PersonaAircRuntimeRegistry::new(),
+                std::sync::Arc::new(crate::memory::DeterministicEmbeddingProvider),
+            ),
+        ));
         registry.register(std::sync::Arc::new(crate::modules::room::RoomModule::new(
             crate::persona::PersonaAircRuntimeRegistry::new(),
         )));
@@ -138,8 +145,8 @@ mod module_registry {
 
 /// The executor against the real ping module, grid policy and airc interceptor.
 mod command_executor {
-    use crate::runtime::{CommandExecutor, CommandResult, ModuleRegistry};
     use crate::inference::airc_remote::interceptor::AircInterceptor;
+    use crate::runtime::{CommandExecutor, CommandResult, ModuleRegistry};
     use async_trait::async_trait;
     use serde_json::Value;
     use std::sync::Arc;
@@ -154,7 +161,9 @@ mod command_executor {
     #[tokio::test]
     async fn ping_dispatches_through_executor_via_typed_object_path() {
         let registry = Arc::new(ModuleRegistry::new());
-        registry.register(Arc::new(crate::modules::health::HealthModule::new(registry.readiness())));
+        registry.register(Arc::new(crate::modules::health::HealthModule::new(
+            registry.readiness(),
+        )));
         let executor = CommandExecutor::new(registry);
 
         let result = executor
@@ -183,8 +192,8 @@ mod command_executor {
     // escalating — the guarantee the COMMAND-ORGANIZATION doc claims.
     #[tokio::test]
     async fn composing_handler_propagates_ctx_caller_no_escalation() {
-        use crate::routing::{CallerIdentity};
-        use crate::modules::grid::{GridTrustAuthPolicy};
+        use crate::modules::grid::GridTrustAuthPolicy;
+        use crate::routing::CallerIdentity;
         use crate::sdk_codegen::{ActionCommand, CommandError, Ctx};
 
         #[derive(
@@ -336,7 +345,9 @@ mod runtime_interceptors {
             .interceptor_chain()
             .write()
             .unwrap_or_else(|e| e.into_inner()) // unwrap_or_else: test lock
-            .push(Arc::new(crate::inference::airc_remote::interceptor::AircInterceptor::new()));
+            .push(Arc::new(
+                crate::inference::airc_remote::interceptor::AircInterceptor::new(),
+            ));
         let out = runtime
             .route_command(
                 "ai/generate",
@@ -373,8 +384,12 @@ mod tracing_install {
             default_filter: "warn".to_string(),
             log_dir: None,
         };
-        let first = install_probe_tracing(config.clone(), crate::modules::logger_clog_sink::LoggerQueueSink);
-        let second = install_probe_tracing(config, crate::modules::logger_clog_sink::LoggerQueueSink);
+        let first = install_probe_tracing(
+            config.clone(),
+            crate::modules::logger_clog_sink::LoggerQueueSink,
+        );
+        let second =
+            install_probe_tracing(config, crate::modules::logger_clog_sink::LoggerQueueSink);
         assert!(first.is_ok(), "first install must succeed");
         assert!(second.is_ok(), "second install must no-op cleanly");
         assert!(first.unwrap().probe_log_path.is_none());
@@ -400,7 +415,8 @@ mod tracing_install {
             default_filter: "warn".to_string(),
             log_dir: None,
         };
-        let result = install_probe_tracing(config, crate::modules::logger_clog_sink::LoggerQueueSink);
+        let result =
+            install_probe_tracing(config, crate::modules::logger_clog_sink::LoggerQueueSink);
         // Can't `{:?}` the Ok branch — ProbeInstall holds a
         // WorkerGuard which isn't Debug. Match the variant
         // explicitly instead so the assertion error is still
@@ -480,7 +496,7 @@ mod outcome_projection {
             stdout: None,
             stderr: None,
             exit_code: None,
-                    next: None,
+            next: None,
         };
         let value = serde_json::to_value(&running).expect("serializes");
         let (verdict, handle) = project_result("code/shell", &value);
@@ -509,7 +525,7 @@ mod outcome_projection {
                 stdout: None,
                 stderr: Some("boom".into()),
                 exit_code: Some(2),
-                    next: None,
+                next: None,
             })
             .expect("serializes");
             assert_eq!(
@@ -533,8 +549,7 @@ mod outcome_projection {
     /// refuse to claim anything.
     #[test]
     fn a_registered_projector_that_cannot_decode_says_so_instead_of_succeeding() {
-        let (verdict, handle) =
-            project_result("code/run", &serde_json::json!({"unrelated": true}));
+        let (verdict, handle) = project_result("code/run", &serde_json::json!({"unrelated": true}));
         assert_eq!(verdict, ActVerdict::Undecodable);
         assert_ne!(
             verdict,
@@ -610,7 +625,11 @@ mod vdd_projection {
             errors: 0,
             latencies: (1..=50).map(Duration::from_millis).collect(),
         };
-        let rec = crate::vdd::record::StandardVddRecord::from_bench(&bench, "greeter-hello-bench", "test-sha");
+        let rec = crate::vdd::record::StandardVddRecord::from_bench(
+            &bench,
+            "greeter-hello-bench",
+            "test-sha",
+        );
         assert_eq!(rec.command, "greet/hello");
         assert_eq!(rec.status, crate::vdd::record::HarnessStatus::Pass);
         assert!(rec.execution_ms.is_some(), "p50 recorded as execution_ms");

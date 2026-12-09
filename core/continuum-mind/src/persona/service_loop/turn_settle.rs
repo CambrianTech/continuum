@@ -64,12 +64,7 @@ pub(super) async fn finish_spoken_turn(
     // Into the room the trigger arrived in (A.6 `turn_room`), which is the
     // same room whose context this turn reasoned over — never her ambient
     // default, or she answers one room's question to a different audience.
-    let say_result = publish_own_speech(
-        conversation,
-        turn_room,
-        &response_text,
-    )
-    .await;
+    let say_result = publish_own_speech(conversation, turn_room, &response_text).await;
     phase_timings.say_ms = say_started.elapsed().as_millis() as u64;
     // Her reply is out; the card's commit and push follow it, before the act question below
     // touches the same checkout.

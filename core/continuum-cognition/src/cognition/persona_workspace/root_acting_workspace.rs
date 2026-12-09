@@ -41,7 +41,11 @@ pub async fn root_acting_workspace(
         refuse_inert_edits,
     )
     .await?;
-    note_acting_root_in(hands.persona_id, hands.context, Some(std::path::PathBuf::from(root)));
+    note_acting_root_in(
+        hands.persona_id,
+        hands.context,
+        Some(std::path::PathBuf::from(root)),
+    );
     if let Some(body) = cycle.acting() {
         body.working_memory.set_scope(Some(root.to_string()));
     }
@@ -56,7 +60,10 @@ pub async fn root_acting_workspace(
 
 /// Forget where an acting context stood: what a context's release on drop (the abnormal-exit
 /// fallback) does once its release CONFIRMED, so no bookkeeping outlives it.
-pub(crate) fn forget_acting_context(persona_id: Uuid, context: crate::identity::hands_context::HandsContext) {
+pub(crate) fn forget_acting_context(
+    persona_id: Uuid,
+    context: crate::identity::hands_context::HandsContext,
+) {
     note_acting_root_in(persona_id, Some(context), None);
 }
 
@@ -70,7 +77,10 @@ pub struct ContextNotClosed {
 
 impl ContextNotClosed {
     pub(super) fn unknown(message: String) -> Self {
-        Self { message, unconfirmed: None }
+        Self {
+            message,
+            unconfirmed: None,
+        }
     }
 }
 
@@ -101,11 +111,16 @@ pub async fn close_acting_context(hands: &ActingHands) -> Result<(), ContextNotC
     // work admitted to them): it closes them to new work, waits out what is admitted, then
     // ends what still runs (Astra on #5026). Its typed result decides; nothing is clipped.
     let core = hands.executor.command_executor().ok_or_else(|| {
-        ContextNotClosed::unknown(format!("closing acting context {}: these hands have no core to release through", context.id()))
+        ContextNotClosed::unknown(format!(
+            "closing acting context {}: these hands have no core to release through",
+            context.id()
+        ))
     })?;
-    let releasing = crate::routing::CallerIdentity::local_persona(crate::identity::PeerId::from_uuid(hands.persona_id))
-        .in_hands(context)
-        .releasing_hands();
+    let releasing = crate::routing::CallerIdentity::local_persona(
+        crate::identity::PeerId::from_uuid(hands.persona_id),
+    )
+    .in_hands(context)
+    .releasing_hands();
     let release: crate::code::hands::ReleaseHandsResult = match core
         .execute_with_caller("code/release-hands", serde_json::json!({}), Some(releasing))
         .await
@@ -169,24 +184,37 @@ impl PersonaWorkspaceRegistry {
     /// private turns at the next turn boundary. `None` when she has no live cycle or template.
     pub fn mind_cycle(&self, persona_id: &Uuid) -> Option<Arc<WorkspaceCycle>> {
         let live = self.get(persona_id)?;
-        let cached = self.mind_cycles.lock().get(persona_id).map(|entry| Arc::clone(&entry.cycle));
+        let cached = self
+            .mind_cycles
+            .lock()
+            .get(persona_id)
+            .map(|entry| Arc::clone(&entry.cycle));
         let mind = match cached {
             Some(mind) => mind,
             None => {
                 let _assembly = self.assembly.lock();
                 // Bound to its own statement: a guard in an `if let` scrutinee would live into
                 // the `else` and deadlock on the insert below (non-reentrant lock).
-                let built_meanwhile = self.mind_cycles.lock().get(persona_id).map(|entry| Arc::clone(&entry.cycle));
+                let built_meanwhile = self
+                    .mind_cycles
+                    .lock()
+                    .get(persona_id)
+                    .map(|entry| Arc::clone(&entry.cycle));
                 if let Some(mind) = built_meanwhile {
                     mind
                 } else {
                     let mut cfg = self.templates.lock().get(persona_id)?.clone();
                     cfg.defer_recall = false;
-                    let (cycle, working_memory) = assemble_workspace_cycle(cfg, None, Capture::Withheld);
+                    let (cycle, working_memory) =
+                        assemble_workspace_cycle(cfg, None, Capture::Withheld);
                     let cycle = Arc::new(cycle);
-                    self.mind_cycles
-                        .lock()
-                        .insert(*persona_id, ResidentWorkspace { cycle: Arc::clone(&cycle), working_memory });
+                    self.mind_cycles.lock().insert(
+                        *persona_id,
+                        ResidentWorkspace {
+                            cycle: Arc::clone(&cycle),
+                            working_memory,
+                        },
+                    );
                     cycle
                 }
             }
@@ -294,9 +322,12 @@ impl PersonaWorkspaceRegistry {
         bind_archive(persona_id, &working_memory);
         // A resident keeps her learned tool head in her own store; a fork never does.
         if let Some(store) = template.admission.tool_heads() {
-            working_memory
-                .tool_head()
-                .attach(crate::cognition::tool_head::entity::ToolHeadStore::new(Arc::clone(store), persona_id));
+            working_memory.tool_head().attach(
+                crate::cognition::tool_head::entity::ToolHeadStore::new(
+                    Arc::clone(store),
+                    persona_id,
+                ),
+            );
         }
         let cycle = Arc::new(cycle);
         // cycles THEN templates (the one canonical lock order).
@@ -331,9 +362,12 @@ impl PersonaWorkspaceRegistry {
         bind_archive(persona_id, &working_memory);
         // A resident keeps her learned tool head in her own store; a fork never does.
         if let Some(store) = template.admission.tool_heads() {
-            working_memory
-                .tool_head()
-                .attach(crate::cognition::tool_head::entity::ToolHeadStore::new(Arc::clone(store), persona_id));
+            working_memory.tool_head().attach(
+                crate::cognition::tool_head::entity::ToolHeadStore::new(
+                    Arc::clone(store),
+                    persona_id,
+                ),
+            );
         }
         let cycle = Arc::new(cycle);
         // cycles THEN templates (the one canonical lock order).
@@ -379,7 +413,10 @@ impl PersonaWorkspaceRegistry {
 
     // Only called under checkpoint_stopped. The cycle lookup lock is released
     // before snapshot/serialization/IO, keeping room turns and roster reads free.
-    pub(super) fn write_volatile_all(&self, reason: SaveReason) -> Vec<(Uuid, std::io::Result<()>)> {
+    pub(super) fn write_volatile_all(
+        &self,
+        reason: SaveReason,
+    ) -> Vec<(Uuid, std::io::Result<()>)> {
         // ONE staged-read budget for the whole seam, shared by every resident, so the save
         // phase is bounded by the phase and not by resident count; a periodic write has none.
         let staged_deadline = matches!(reason, SaveReason::Seam)
@@ -469,7 +506,8 @@ impl PersonaWorkspaceRegistry {
                     handles
                         .into_iter()
                         .map(|(id, handle)| {
-                            handle.join().unwrap_or_else(|_| { // unwrap_or_else: a resident's save thread panicked — her record is the one thing lost, named; the seam goes on
+                            handle.join().unwrap_or_else(|_| {
+                                // unwrap_or_else: a resident's save thread panicked — her record is the one thing lost, named; the seam goes on
                                 (
                                     id,
                                     Err(std::io::Error::other(

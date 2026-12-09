@@ -15,7 +15,9 @@ pub fn continuum_home() -> Result<PathBuf, String> {
 /// The continuum home with one step between an explicit `$CONTINUUM_HOME` and the
 /// `~/.continuum` default: the kernel's per-process test home, so a test binary never reaches
 /// the operator's state. A retired `$CONTINUUM_ROOT` naming another tree is refused either way.
-pub fn continuum_home_with(before_default: impl FnOnce() -> Option<PathBuf>) -> Result<PathBuf, String> {
+pub fn continuum_home_with(
+    before_default: impl FnOnce() -> Option<PathBuf>,
+) -> Result<PathBuf, String> {
     let home = set(std::env::var_os("CONTINUUM_HOME"))
         .map(PathBuf::from)
         .or_else(before_default)
@@ -59,8 +61,12 @@ mod tests {
     #[test]
     fn a_retired_root_that_names_another_tree_is_refused() {
         let home = Path::new("/home/op/.continuum");
-        let refusal = retired_root(Some(OsStr::new("/srv/continuum")), home).expect_err("another tree"); // JUSTIFIED: test asserts the refusal
-        assert!(refusal.contains("CONTINUUM_HOME=/srv/continuum"), "{refusal}");
+        let refusal =
+            retired_root(Some(OsStr::new("/srv/continuum")), home).expect_err("another tree"); // JUSTIFIED: test asserts the refusal
+        assert!(
+            refusal.contains("CONTINUUM_HOME=/srv/continuum"),
+            "{refusal}"
+        );
         assert_eq!(retired_root(Some(home.as_os_str()), home), Ok(()));
         assert_eq!(retired_root(None, home), Ok(()));
     }
@@ -77,11 +83,20 @@ mod tests {
     fn config_env_and_secrets_follow_an_explicit_home() {
         if let Some(home) = std::env::var_os(CHILD) {
             let home = PathBuf::from(home);
-            assert_eq!(crate::config_env::config_path(), Some(home.join("config.env")));
+            assert_eq!(
+                crate::config_env::config_path(),
+                Some(home.join("config.env"))
+            );
             if home.join("config.env").exists() {
-                assert_eq!(crate::secrets::get_secret("CONTINUUM_F04A437F_TEST_API_KEY"), Some("from-scratch"));
+                assert_eq!(
+                    crate::secrets::get_secret("CONTINUUM_F04A437F_TEST_API_KEY"),
+                    Some("from-scratch")
+                );
             } else {
-                assert!(crate::config_env::read_all().is_empty(), "an empty home applies nothing");
+                assert!(
+                    crate::config_env::read_all().is_empty(),
+                    "an empty home applies nothing"
+                );
             }
             // Proof the child ran these assertions: a filter that matched no test would pass empty.
             std::fs::write(home.join("child-ran"), "").expect("scratch home is writable"); // expect: test-only scratch dir
@@ -90,19 +105,34 @@ mod tests {
         for with_config in [true, false] {
             let scratch = tempfile::tempdir().expect("temp dir is creatable"); // expect: test-only, the OS temp dir is writable
             if with_config {
-                std::fs::write(scratch.path().join("config.env"), "CONTINUUM_F04A437F_TEST_API_KEY=\"from-scratch\"\n")
-                    .expect("scratch config.env is writable"); // expect: test-only scratch dir
+                std::fs::write(
+                    scratch.path().join("config.env"),
+                    "CONTINUUM_F04A437F_TEST_API_KEY=\"from-scratch\"\n",
+                )
+                .expect("scratch config.env is writable"); // expect: test-only scratch dir
             }
-            let status = std::process::Command::new(std::env::current_exe().expect("the test binary has a path")) // expect: test-only
-                .args(["home::tests::config_env_and_secrets_follow_an_explicit_home", "--exact", "--nocapture"])
-                .env("CONTINUUM_HOME", scratch.path())
-                .env(CHILD, scratch.path())
-                .env_remove("CONTINUUM_ROOT")
-                .env_remove("CONTINUUM_F04A437F_TEST_API_KEY")
-                .status()
-                .expect("the child test runs"); // expect: test-only
-            assert!(status.success(), "child assertions failed (with_config={with_config})");
-            assert!(scratch.path().join("child-ran").exists(), "the child ran no test (with_config={with_config})");
+            let status = std::process::Command::new(
+                std::env::current_exe().expect("the test binary has a path"),
+            ) // expect: test-only
+            .args([
+                "home::tests::config_env_and_secrets_follow_an_explicit_home",
+                "--exact",
+                "--nocapture",
+            ])
+            .env("CONTINUUM_HOME", scratch.path())
+            .env(CHILD, scratch.path())
+            .env_remove("CONTINUUM_ROOT")
+            .env_remove("CONTINUUM_F04A437F_TEST_API_KEY")
+            .status()
+            .expect("the child test runs"); // expect: test-only
+            assert!(
+                status.success(),
+                "child assertions failed (with_config={with_config})"
+            );
+            assert!(
+                scratch.path().join("child-ran").exists(),
+                "the child ran no test (with_config={with_config})"
+            );
         }
     }
 

@@ -125,7 +125,6 @@ impl EcacheBudget {
             max_bytes: available_bytes,
         })
     }
-
 }
 
 #[derive(Debug, Clone)]

@@ -27,7 +27,10 @@ use super::SystemQuery;
 /// A process-instance binding, not a grant: all three handoff verbs are Privileged.
 /// A recycled PID or a replacement listener cannot accept the old core's handoff.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/system/ShutdownTarget.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/system/ShutdownTarget.ts"
+)]
 pub struct ShutdownTarget {
     pub pid: u32,
     pub instance: String,
@@ -41,7 +44,10 @@ fn shutdown_target() -> &'static ShutdownTarget {
     })
 }
 
-fn validate_target(target: &ShutdownTarget, current: &ShutdownTarget) -> Result<(), crate::sdk_codegen::CommandError> {
+fn validate_target(
+    target: &ShutdownTarget,
+    current: &ShutdownTarget,
+) -> Result<(), crate::sdk_codegen::CommandError> {
     if target != current {
         return Err(crate::sdk_codegen::CommandError::Invalid(
             "shutdown target changed; nothing was drained or committed by this request".into(),
@@ -53,21 +59,33 @@ fn validate_target(target: &ShutdownTarget, current: &ShutdownTarget) -> Result<
 /// The CLI echoes the receipt it has already received. Commit cannot race ahead of
 /// save/join, or acknowledge a different shutdown operation.
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/system/ShutdownCommitParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/system/ShutdownCommitParams.ts"
+)]
 pub struct ShutdownCommitParams {
     pub target: ShutdownTarget,
     pub receipt_sha256: String,
 }
 
-pub fn shutdown_receipt_digest(receipt: &ShutdownReceipt) -> Result<String, crate::sdk_codegen::CommandError> {
+pub fn shutdown_receipt_digest(
+    receipt: &ShutdownReceipt,
+) -> Result<String, crate::sdk_codegen::CommandError> {
     use sha2::Digest;
-    let bytes = serde_json::to_vec(receipt).map_err(|e| crate::sdk_codegen::CommandError::Internal(e.to_string()))?; // Canonical receipt bytes hashed by both sides of lifecycle IPC.
+    let bytes = serde_json::to_vec(receipt)
+        .map_err(|e| crate::sdk_codegen::CommandError::Internal(e.to_string()))?; // Canonical receipt bytes hashed by both sides of lifecycle IPC.
     Ok(format!("{:x}", sha2::Sha256::digest(bytes)))
 }
 
-fn validate_commit(params: &ShutdownCommitParams, current: &ShutdownTarget, receipt: Option<&ShutdownReceipt>) -> Result<(), crate::sdk_codegen::CommandError> {
+fn validate_commit(
+    params: &ShutdownCommitParams,
+    current: &ShutdownTarget,
+    receipt: Option<&ShutdownReceipt>,
+) -> Result<(), crate::sdk_codegen::CommandError> {
     validate_target(&params.target, current)?;
-    if receipt.map(shutdown_receipt_digest).transpose()?.as_deref() != Some(params.receipt_sha256.as_str()) {
+    if receipt.map(shutdown_receipt_digest).transpose()?.as_deref()
+        != Some(params.receipt_sha256.as_str())
+    {
         return Err(crate::sdk_codegen::CommandError::Invalid(
             "shutdown commit requires the completed save receipt from this process".into(),
         ));
@@ -209,8 +227,15 @@ mod tests {
             SystemShutdown::ACCESS,
             crate::sdk_codegen::AccessLevel::Privileged
         ));
-        for access in [SystemShutdownTarget::ACCESS, SystemShutdownDrain::ACCESS, SystemShutdownCommit::ACCESS] {
-            assert!(matches!(access, crate::sdk_codegen::AccessLevel::Privileged));
+        for access in [
+            SystemShutdownTarget::ACCESS,
+            SystemShutdownDrain::ACCESS,
+            SystemShutdownCommit::ACCESS,
+        ] {
+            assert!(matches!(
+                access,
+                crate::sdk_codegen::AccessLevel::Privileged
+            ));
         }
     }
 
@@ -218,9 +243,19 @@ mod tests {
     // before the existing shutdown owner has finished saving and joining.
     #[test]
     fn commit_requires_same_instance_and_completed_received_receipt() {
-        let current = ShutdownTarget { pid: 42, instance: "first".into() };
-        let receipt = ShutdownReceipt { modules: vec![], total_ms: 19, custody: vec![] };
-        let mut params = ShutdownCommitParams { target: current.clone(), receipt_sha256: shutdown_receipt_digest(&receipt).unwrap() };
+        let current = ShutdownTarget {
+            pid: 42,
+            instance: "first".into(),
+        };
+        let receipt = ShutdownReceipt {
+            modules: vec![],
+            total_ms: 19,
+            custody: vec![],
+        };
+        let mut params = ShutdownCommitParams {
+            target: current.clone(),
+            receipt_sha256: shutdown_receipt_digest(&receipt).unwrap(),
+        };
         assert!(validate_commit(&params, &current, None).is_err());
         assert!(validate_commit(&params, &current, Some(&receipt)).is_ok());
         params.target.instance = "previous process with same pid".into();
@@ -239,14 +274,25 @@ mod tests {
     async fn acknowledged_commit_exits_only_after_receipt() {
         const CHILD: &str = "CONTINUUM_TEST_SHUTDOWN_COMMIT_CHILD";
         if std::env::var_os(CHILD).as_deref() == Some(std::ffi::OsStr::new("1")) {
-            crate::runtime::install_signal_shutdown(std::sync::Arc::new(crate::runtime::Runtime::new()));
+            crate::runtime::install_signal_shutdown(std::sync::Arc::new(
+                crate::runtime::Runtime::new(),
+            ));
             let ctx = Ctx::default();
-            let target = SystemShutdownTarget.run(&ctx, SystemQuery {}).await.unwrap();
-            let stale = ShutdownTarget { pid: target.pid, instance: "old instance".into() };
+            let target = SystemShutdownTarget
+                .run(&ctx, SystemQuery {})
+                .await
+                .unwrap();
+            let stale = ShutdownTarget {
+                pid: target.pid,
+                instance: "old instance".into(),
+            };
             assert!(SystemShutdownDrain.run(&ctx, stale).await.is_err());
             assert!(crate::runtime::shutdown_receipt().is_none());
             let result = SystemShutdownDrain.run(&ctx, target.clone()).await.unwrap();
-            let params = ShutdownCommitParams { target, receipt_sha256: shutdown_receipt_digest(&result.receipt).unwrap() };
+            let params = ShutdownCommitParams {
+                target,
+                receipt_sha256: shutdown_receipt_digest(&result.receipt).unwrap(),
+            };
             use std::io::Write;
             println!("received-completed-shutdown-receipt");
             std::io::stdout().flush().unwrap();
@@ -254,14 +300,28 @@ mod tests {
             panic!("commit returned instead of exiting");
         }
         let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
-        command.args(["--exact", "commands::system::shutdown::tests::acknowledged_commit_exits_only_after_receipt", "--nocapture"])
-            .env(CHILD, "1").kill_on_drop(true);
+        command
+            .args([
+                "--exact",
+                "commands::system::shutdown::tests::acknowledged_commit_exits_only_after_receipt",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .kill_on_drop(true);
         #[cfg(windows)]
         command.creation_flags(0x08000000);
         let output = tokio::time::timeout(std::time::Duration::from_secs(20), command.output())
-            .await.expect("shutdown test child must exit within its deadline").unwrap();
-        assert!(output.status.success(), "child failed: {}", String::from_utf8_lossy(&output.stderr));
-        assert!(String::from_utf8_lossy(&output.stdout).contains("received-completed-shutdown-receipt"));
+            .await
+            .expect("shutdown test child must exit within its deadline")
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "child failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("received-completed-shutdown-receipt")
+        );
     }
 
     // what this catches: a core with no runtime answering "stopped cleanly". The caller
@@ -282,7 +342,9 @@ mod tests {
             // this into `Invalid` (a caller error) would be a real behaviour change the
             // test should catch rather than paper over with a substring match.
             let crate::sdk_codegen::CommandError::Internal(msg) = err else {
-                panic!("a core that cannot stop gracefully is an Internal failure, not a caller error");
+                panic!(
+                    "a core that cannot stop gracefully is an Internal failure, not a caller error"
+                );
             };
             assert!(
                 msg.contains("durable"),

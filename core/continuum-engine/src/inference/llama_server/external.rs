@@ -14,7 +14,6 @@ pub fn external_serving_pin() -> Option<String> {
     (!root.is_empty()).then(|| root.to_string())
 }
 
-
 /// Read the resident model id an external endpoint reports at `/v1/models`,
 /// accepting BOTH the canonical OpenAI shape (`data[].id`) and the
 /// llama.cpp/Ollama-compat shape some builds answer (`models[].model|name` — a
@@ -44,8 +43,10 @@ pub(super) async fn external_health_ok(root: &str, client: &reqwest::Client) -> 
     )
 }
 
-
-pub(super) async fn external_active_model(v1_url: &str, client: &reqwest::Client) -> Option<String> {
+pub(super) async fn external_active_model(
+    v1_url: &str,
+    client: &reqwest::Client,
+) -> Option<String> {
     let url = format!("{v1_url}/models");
     let body: serde_json::Value = client
         .get(&url)
@@ -74,7 +75,6 @@ pub(super) async fn external_active_model(v1_url: &str, client: &reqwest::Client
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
 }
-
 
 /// Probe a pinned EXTERNAL OpenAI-compatible endpoint for decode-readiness and,
 /// on success, synthesize the ready [`ServingSnapshot`] persona hosting binds
@@ -168,5 +168,3 @@ pub async fn probe_external_serving(timeout: Duration) -> Option<ServingSnapshot
         vision_model: None,
     })
 }
-
-

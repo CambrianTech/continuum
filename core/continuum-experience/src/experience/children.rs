@@ -79,17 +79,31 @@ mod tests {
             suite: Some("swe-bench-verified".into()),
             spawned_at_ms: 10,
         };
-        let chat = RoomChildRecord { suite: None, room_id: uuid::Uuid::from_u128(3), ..bench.clone() };
-        let older = RoomChildRecord { spawned_at_ms: 5, name: "stale".into(), ..bench.clone() };
+        let chat = RoomChildRecord {
+            suite: None,
+            room_id: uuid::Uuid::from_u128(3),
+            ..bench.clone()
+        };
+        let older = RoomChildRecord {
+            spawned_at_ms: 5,
+            name: "stale".into(),
+            ..bench.clone()
+        };
         let posts = vec![
-            post(&serde_json::to_string(&older).unwrap()),   // unwrap: test literal
-            post(&serde_json::to_string(&bench).unwrap()),   // unwrap: test literal
+            post(&serde_json::to_string(&older).unwrap()), // unwrap: test literal
+            post(&serde_json::to_string(&bench).unwrap()), // unwrap: test literal
             post("not json"),
-            post(&serde_json::to_string(&chat).unwrap()),     // unwrap: test literal
+            post(&serde_json::to_string(&chat).unwrap()), // unwrap: test literal
         ];
         let children = project_children(&posts);
         assert_eq!(children.len(), 2, "{children:?}");
-        let r1 = children.iter().find(|c| c.room_id == uuid::Uuid::from_u128(1)).expect("r1 present"); // expect: test asserts presence
-        assert_eq!(r1.name, "bench-swe-bench-verified-1", "the newest record wins");
+        let r1 = children
+            .iter()
+            .find(|c| c.room_id == uuid::Uuid::from_u128(1))
+            .expect("r1 present"); // expect: test asserts presence
+        assert_eq!(
+            r1.name, "bench-swe-bench-verified-1",
+            "the newest record wins"
+        );
     }
 }

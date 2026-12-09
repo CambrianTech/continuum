@@ -123,7 +123,8 @@ impl BenchRound {
 /// The live rounds, keyed by round (= room) id. Sync `Mutex`, never held across an
 /// await. A round is REMOVED the moment it completes, so the map only ever holds
 /// in-flight rounds.
-static ROUNDS: LazyLock<Mutex<HashMap<Uuid, BenchRound>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static ROUNDS: LazyLock<Mutex<HashMap<Uuid, BenchRound>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub(super) fn rounds() -> std::sync::MutexGuard<'static, HashMap<Uuid, BenchRound>> {
     ROUNDS.lock().unwrap_or_else(|p| p.into_inner()) // poisoned lock = read the last state; every touch is a short pure mutation
@@ -134,7 +135,7 @@ pub fn open_round(round_id: Uuid, benchmark: &str) {
     rounds()
         .entry(round_id)
         .or_insert_with(|| BenchRound::new(round_id, benchmark, &[]));
-        }
+}
 
 /// Add a card to an open round. Unknown round = no-op.
 pub fn add_card(round_id: Uuid, card_id: Uuid) {
@@ -188,7 +189,7 @@ pub fn team_for_room(room: Uuid) -> Option<CardActivity> {
         .flat_map(|r| r.card_activities.values())
         .find(|act| act.solve_room == room)
         .cloned()
-    }
+}
 
 /// Every card, across live rounds, that carries `instance`.
 pub fn cards_for_instance(instance: &str) -> Vec<Uuid> {
@@ -206,7 +207,10 @@ pub fn cards_for_instance(instance: &str) -> Vec<Uuid> {
 
 /// Record WHAT a card tests.
 pub fn record_card_instance(card_id: Uuid, instance: &str) {
-    if let Some(round) = rounds().values_mut().find(|r| r.cards.contains_key(&card_id)) {
+    if let Some(round) = rounds()
+        .values_mut()
+        .find(|r| r.cards.contains_key(&card_id))
+    {
         round.card_instances.insert(card_id, instance.to_string());
     }
 }

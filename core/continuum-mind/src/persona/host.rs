@@ -33,15 +33,17 @@
 //! concern: one struct, one entry point, one typed result. IPC boot
 //! shrinks to ~10 lines that construct + call the supervisor.
 
-use continuum_base::time::EpochMs;
+use crate::cognition::conversation::PersonaConversation;
+use crate::experience::role::RoleId;
 use crate::persona::airc_persona_conversation::AircPersonaConversation;
 use crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry;
 use crate::persona::identity_provider::PersonaIdentityProvider;
-use crate::experience::role::RoleId;
-use crate::cognition::conversation::PersonaConversation;
 use crate::persona::service_loop::{serve_persona_loop, ServeOptions, ServeOutcome};
 use crate::persona::spawner_module::{bootstrap_planned, PersonaSpawnerModule};
-use crate::persona::supervisor::{materialize_adapters, HostedPersona, PersonaAdapterFactory, PersonaContext, SupervisorError};
+use crate::persona::supervisor::{
+    materialize_adapters, HostedPersona, PersonaAdapterFactory, PersonaContext, SupervisorError,
+};
+use continuum_base::time::EpochMs;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::task::JoinHandle;
@@ -106,10 +108,14 @@ pub async fn spawn_persona_service(
     let persona_id = ctx.identity.peer_id.as_uuid();
     Ok(rt_handle.spawn(async move {
         use futures::FutureExt;
-        let outcome =
-            std::panic::AssertUnwindSafe(serve_persona_loop(&ctx, &mut conversation, opts, obligations))
-                .catch_unwind()
-                .await;
+        let outcome = std::panic::AssertUnwindSafe(serve_persona_loop(
+            &ctx,
+            &mut conversation,
+            opts,
+            obligations,
+        ))
+        .catch_unwind()
+        .await;
         match outcome {
             Ok(Err(reason)) => {
                 continuum_base::probe!(
@@ -227,9 +233,7 @@ impl PersonaSpawnSupervisor {
     /// [`Self::spawn_all`].
     pub fn new(
         spawner: PersonaSpawnerModule,
-        instance_manager: Arc<
-            crate::persona::instance_manager::PersonaInstanceManagerModule,
-        >,
+        instance_manager: Arc<crate::persona::instance_manager::PersonaInstanceManagerModule>,
         factory: Arc<dyn PersonaAdapterFactory>,
         tier_id: impl Into<String>,
         model_registry: &'static crate::model_registry::Registry,
@@ -260,14 +264,20 @@ impl PersonaSpawnSupervisor {
     /// Follow the LIVE serving plan (called on every reconciler pass): the roster
     /// seats at most the served lane count, so a swap to a bigger model with fewer
     /// lanes shrinks the roster instead of starving it.
-    pub fn refresh_serving(&mut self, snapshot: Option<&crate::inference::llama_server::ServingSnapshot>) -> bool {
+    pub fn refresh_serving(
+        &mut self,
+        snapshot: Option<&crate::inference::llama_server::ServingSnapshot>,
+    ) -> bool {
         self.spawner.set_serving(snapshot)
     }
 
     /// Follow the GRID ALLOCATION's roster for this node (card 10bba591), told each
     /// reconciler pass like the plan: the seats the allocation counts here bound the
     /// draw once the allocator has published; `None` keeps the warm-slot prior.
-    pub fn refresh_grid_roster(&mut self, roster: Option<crate::cognition::grid_allocation::GridRoster>) {
+    pub fn refresh_grid_roster(
+        &mut self,
+        roster: Option<crate::cognition::grid_allocation::GridRoster>,
+    ) {
         self.spawner.set_grid_roster(roster);
     }
 
@@ -325,8 +335,7 @@ impl PersonaSpawnSupervisor {
                 // A resident that was live before this pass is never partial: drain the
                 // difference, name the count honestly, and leave the exhausted provider
                 // as the failure it is.
-                let orphans_to_drain =
-                    partially_registered(&live_at_entry, &self.registry.ids());
+                let orphans_to_drain = partially_registered(&live_at_entry, &self.registry.ids());
                 let orphans = orphans_to_drain.len();
                 for orphan_id in orphans_to_drain {
                     let _ = self.registry.shutdown_slot(orphan_id).await;
@@ -425,7 +434,10 @@ impl PersonaSpawnSupervisor {
     fn note_slot_failure(&self, persona_id: Uuid, reason: &str) {
         let now = EpochMs::now().millis();
         let mut map = self.slot_backoff.lock().unwrap_or_else(|e| e.into_inner()); // Preserve the recorded retry deadlines after lock poisoning.
-        let entry = map.entry(persona_id).or_insert(SlotBackoff { attempts: 0, until_ms: 0 });
+        let entry = map.entry(persona_id).or_insert(SlotBackoff {
+            attempts: 0,
+            until_ms: 0,
+        });
         entry.attempts = entry.attempts.saturating_add(1);
         let delay = backoff_delay(entry.attempts);
         entry.until_ms = now.saturating_add(delay.as_millis() as u64);
@@ -610,10 +622,9 @@ impl PersonaSpawnSupervisor {
             .map(
                 |(rt, profile)| crate::persona::spawner_module::MaterializedPersonaPlan {
                     role: desired.role,
-                    instance:
-                        crate::persona::instance_manager::PersonaInstanceInfo::from_runtime(
-                            rt,
-                        ),
+                    instance: crate::persona::instance_manager::PersonaInstanceInfo::from_runtime(
+                        rt,
+                    ),
                     profile,
                 },
             )
@@ -662,8 +673,12 @@ impl PersonaSpawnSupervisor {
             },
             move |pid| {
                 Some(Arc::new(
-                    crate::cognition::tool_executor::CommandToolExecutor::for_persona(tool_exec_source.clone(), pid),
-                ) as Arc<dyn crate::cognition::tool_executor::ToolExecutor>)
+                    crate::cognition::tool_executor::CommandToolExecutor::for_persona(
+                        tool_exec_source.clone(),
+                        pid,
+                    ),
+                )
+                    as Arc<dyn crate::cognition::tool_executor::ToolExecutor>)
             },
         )
         .await;
@@ -672,7 +687,8 @@ impl PersonaSpawnSupervisor {
             match result {
                 Ok(ctx) => {
                     self.clear_slot_failure(ctx.identity.peer_id.as_uuid());
-                    self.spawn_and_attach(slot_idx, ctx, &tool_command_executor, summary).await
+                    self.spawn_and_attach(slot_idx, ctx, &tool_command_executor, summary)
+                        .await
                 }
                 Err(err) => {
                     let (slot_index, role) = supervisor_error_facts(&err);
@@ -732,8 +748,9 @@ impl PersonaSpawnSupervisor {
             .registry
             .quiesced_flag(persona_id)
             .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))); // An unregistered service starts with a clear quiescence flag.
-        // Her obligation store (card 920619c5), on the same wired executor her hands use.
-        let obligations = crate::persona::obligation::Obligations::new(executor, persona_id, &agent_name);
+                                                                                                // Her obligation store (card 920619c5), on the same wired executor her hands use.
+        let obligations =
+            crate::persona::obligation::Obligations::new(executor, persona_id, &agent_name);
         let handle = match spawn_persona_service(
             ctx,
             ServeOptions {
@@ -817,7 +834,11 @@ pub(crate) struct SlotBackoff {
 pub(crate) fn backoff_delay(attempts: u32) -> std::time::Duration {
     // derived-or-floor: cap retries at the existing ten-minute service backoff even after repeated failures.
     const MAX_RETRY_DELAY_SECS: u64 = 600;
-    let seconds = if attempts > 9 { MAX_RETRY_DELAY_SECS } else { 2u64 << attempts.saturating_sub(1) };
+    let seconds = if attempts > 9 {
+        MAX_RETRY_DELAY_SECS
+    } else {
+        2u64 << attempts.saturating_sub(1)
+    };
     std::time::Duration::from_secs(seconds)
 }
 

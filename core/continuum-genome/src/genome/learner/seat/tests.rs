@@ -20,25 +20,51 @@ fn ledger_of(engine: &str, refusal: &str) -> serde_json::Value {
 
 fn authority() -> Authority {
     let resources = crate::resources::ResourceDaemon::start(
-        vec![Arc::new(crate::resources::MockCapacitySource::new(crate::resources::ResourceKind::Vram, 10_000_000))],
+        vec![Arc::new(crate::resources::MockCapacitySource::new(
+            crate::resources::ResourceKind::Vram,
+            10_000_000,
+        ))],
         vec![],
         crate::resources::DaemonConfig::default(),
     );
-    Authority { resources, serving: crate::inference::serving_lifecycle::LifecycleGate::unowned(true), custody: crate::genome::learner::custody::Custody::isolated() }
+    Authority {
+        resources,
+        serving: crate::inference::serving_lifecycle::LifecycleGate::unowned(true),
+        custody: crate::genome::learner::custody::Custody::isolated(),
+    }
 }
 
 /// Seat her gene as the gene catalog does: inside a serving operation the test holds on the authority's
 /// gate, bound to the engine identity the fake ledger reports. The custody rules under test are the
 /// residency's, which every seat shares.
 async fn seat_her(authority: &Authority, engine: LearningEngine) -> Result<Seat, SeatRefusal> {
-    let operation = authority.serving.try_operation().expect("test: a fresh gate is free");
+    let operation = authority
+        .serving
+        .try_operation()
+        .expect("test: a fresh gate is free");
     let bound = LedgerEngine::fixture(ENGINE);
-    seat_gene(authority, GeneLoad { operation: &operation, engine, bound: &bound, consumer: "learning:her", name: "her-gene.gguf" }).await
+    seat_gene(
+        authority,
+        GeneLoad {
+            operation: &operation,
+            engine,
+            bound: &bound,
+            consumer: "learning:her",
+            name: "her-gene.gguf",
+        },
+    )
+    .await
 }
 
 /// A fake engine that plans `WEIGHTS` of VRAM, answers residency registration with `residency`,
 /// and records what each route received.
-async fn engine(residency: &'static str) -> (LearningEngine, Arc<Mutex<Vec<serde_json::Value>>>, tokio::task::JoinHandle<std::io::Result<()>>) {
+async fn engine(
+    residency: &'static str,
+) -> (
+    LearningEngine,
+    Arc<Mutex<Vec<serde_json::Value>>>,
+    tokio::task::JoinHandle<std::io::Result<()>>,
+) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let (fresh_seen, residency_seen) = (Arc::clone(&seen), Arc::clone(&seen));
     let app = axum::Router::new()
@@ -67,13 +93,22 @@ async fn engine(residency: &'static str) -> (LearningEngine, Arc<Mutex<Vec<serde
             }),
         )
         .route("/learn/residency/release", axum::routing::post(|| async { axum::Json(ledger("none")) }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: bind");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test: bind");
     let port = listener.local_addr().expect("test: addr").port();
-    (LearningEngine::serving_here(port).expect("test: this process's start time is readable"), seen, tokio::spawn(async move { axum::serve(listener, app).await }))
+    (
+        LearningEngine::serving_here(port).expect("test: this process's start time is readable"),
+        seen,
+        tokio::spawn(async move { axum::serve(listener, app).await }),
+    )
 }
 
 fn leased(authority: &Authority) -> u64 {
-    10_000_000 - authority.resources.available_for("an observer", crate::resources::ResourceKind::Vram)
+    10_000_000
+        - authority
+            .resources
+            .available_for("an observer", crate::resources::ResourceKind::Vram)
 }
 
 // what this catches: a shadow loaded on memory nobody leased, or leased at a guessed size. The lease
@@ -84,12 +119,22 @@ async fn a_shadow_is_seated_on_exactly_the_measured_lease() {
     let authority = authority();
     let (engine, seen, server) = engine("none").await;
     let seat = seat_her(&authority, engine).await.expect("test: seated");
-    assert_eq!((seat.shadow.id, leased(&authority)), (3, WEIGHTS), "the shadow's measured bytes are leased, no more");
+    assert_eq!(
+        (seat.shadow.id, leased(&authority)),
+        (3, WEIGHTS),
+        "the shadow's measured bytes are leased, no more"
+    );
     let calls = seen.lock().unwrap_or_else(|p| p.into_inner()).clone(); // test-owned lock
     assert_eq!(calls[0]["dry_run"], true, "measured first");
-    assert_eq!(calls[1]["leases"][0]["bytes"], WEIGHTS, "the residency names the lease");
+    assert_eq!(
+        calls[1]["leases"][0]["bytes"], WEIGHTS,
+        "the residency names the lease"
+    );
     assert_eq!(calls[1]["rows"][0]["kind"], "weights");
-    assert_eq!(calls[2]["residency"], calls[1]["id"], "the shadow is written inside that residency");
+    assert_eq!(
+        calls[2]["residency"], calls[1]["id"],
+        "the shadow is written inside that residency"
+    );
     server.abort();
 }
 
@@ -100,26 +145,58 @@ async fn a_shadow_is_seated_on_exactly_the_measured_lease() {
 #[tokio::test]
 async fn a_seat_short_of_memory_answers_at_once_holding_nothing_and_seats_once_capacity_returns() {
     use crate::inference::training_admission::TrainingWait;
-    let source = Arc::new(crate::resources::MockCapacitySource::new(crate::resources::ResourceKind::Vram, WEIGHTS - 1));
-    let resources = crate::resources::ResourceDaemon::start(vec![Arc::clone(&source) as Arc<dyn crate::resources::CapacitySource>], vec![], crate::resources::DaemonConfig::default());
-    let authority = Authority { resources, serving: crate::inference::serving_lifecycle::LifecycleGate::unowned(true), custody: crate::genome::learner::custody::Custody::isolated() };
+    let source = Arc::new(crate::resources::MockCapacitySource::new(
+        crate::resources::ResourceKind::Vram,
+        WEIGHTS - 1,
+    ));
+    let resources = crate::resources::ResourceDaemon::start(
+        vec![Arc::clone(&source) as Arc<dyn crate::resources::CapacitySource>],
+        vec![],
+        crate::resources::DaemonConfig::default(),
+    );
+    let authority = Authority {
+        resources,
+        serving: crate::inference::serving_lifecycle::LifecycleGate::unowned(true),
+        custody: crate::genome::learner::custody::Custody::isolated(),
+    };
     let (engine, _seen, server) = engine("none").await;
     let mut changes = authority.resources.subscribe();
     changes.borrow_and_update();
-    let short = tokio::time::timeout(std::time::Duration::from_secs(5), seat_her(&authority, engine.clone()))
-        .await
-        .expect("test: a short seat answers, it never waits")
-        .err()
-        .expect("test: short of memory");
-    let SeatRefusal::AwaitingMemory(wait) = short else { panic!("test: awaiting memory, got {short}") };
-    assert!(matches!(wait, TrainingWait::Capacity { needed: WEIGHTS, .. }), "{wait}");
-    let free = || authority.resources.available_for("an observer", crate::resources::ResourceKind::Vram);
+    let short = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        seat_her(&authority, engine.clone()),
+    )
+    .await
+    .expect("test: a short seat answers, it never waits")
+    .err()
+    .expect("test: short of memory");
+    let SeatRefusal::AwaitingMemory(wait) = short else {
+        panic!("test: awaiting memory, got {short}")
+    };
+    assert!(
+        matches!(
+            wait,
+            TrainingWait::Capacity {
+                needed: WEIGHTS,
+                ..
+            }
+        ),
+        "{wait}"
+    );
+    let free = || {
+        authority
+            .resources
+            .available_for("an observer", crate::resources::ResourceKind::Vram)
+    };
     assert_eq!(free(), WEIGHTS - 1, "nothing is held while it waits");
     source.set_ceiling(10_000_000);
     // the learner's next pass, once the authority has published the capacity it needs (#5925)
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while free() < WEIGHTS {
-            changes.changed().await.expect("test: the authority is open");
+            changes
+                .changed()
+                .await
+                .expect("test: the authority is open");
         }
     })
     .await
@@ -128,7 +205,11 @@ async fn a_seat_short_of_memory_answers_at_once_holding_nothing_and_seats_once_c
         Ok(seated) => seated,
         Err(other) => panic!("test: seated once capacity returned, got {other}"),
     };
-    assert_eq!((seated.shadow.id, 10_000_000 - free()), (3, WEIGHTS), "exactly the measured bytes, once capacity returned");
+    assert_eq!(
+        (seated.shadow.id, 10_000_000 - free()),
+        (3, WEIGHTS),
+        "exactly the measured bytes, once capacity returned"
+    );
     server.abort();
 }
 
@@ -138,23 +219,41 @@ async fn a_seat_short_of_memory_answers_at_once_holding_nothing_and_seats_once_c
 async fn a_refused_residency_releases_its_lease() {
     let authority = authority();
     let (engine, seen, server) = engine("stale_engine").await;
-    let refused = seat_her(&authority, engine).await.err().expect("test: refused");
-    assert!(matches!(refused, SeatRefusal::Unmirrored(crate::inference::llama_server::ResidencyRefusal::StaleEngine)), "{refused}");
+    let refused = seat_her(&authority, engine)
+        .await
+        .err()
+        .expect("test: refused");
+    assert!(
+        matches!(
+            refused,
+            SeatRefusal::Unmirrored(crate::inference::llama_server::ResidencyRefusal::StaleEngine)
+        ),
+        "{refused}"
+    );
     assert_eq!(leased(&authority), 0, "nothing stays leased");
-    assert_eq!(seen.lock().unwrap_or_else(|p| p.into_inner()).len(), 2, "nothing was written after the refusal"); // test-owned lock
+    assert_eq!(
+        seen.lock().unwrap_or_else(|p| p.into_inner()).len(),
+        2,
+        "nothing was written after the refusal"
+    ); // test-owned lock
     server.abort();
 }
 
 /// A fake engine that plans `WEIGHTS`, registers residencies, loses the shadow's load reply (a 504
 /// after the write may or may not have happened), shows no adapter bound in its ledger, and answers
 /// a residency release with `release`.
-async fn engine_losing_the_load(release: &'static str) -> (LearningEngine, tokio::task::JoinHandle<std::io::Result<()>>) {
+async fn engine_losing_the_load(
+    release: &'static str,
+) -> (LearningEngine, tokio::task::JoinHandle<std::io::Result<()>>) {
     engine_relaunched_after_the_load(ENGINE, release).await
 }
 
 /// The same, except that after the lost load the address answers as incarnation `after` (a
 /// relaunch on the same port when `after` is not `ENGINE`).
-async fn engine_relaunched_after_the_load(after: &'static str, release: &'static str) -> (LearningEngine, tokio::task::JoinHandle<std::io::Result<()>>) {
+async fn engine_relaunched_after_the_load(
+    after: &'static str,
+    release: &'static str,
+) -> (LearningEngine, tokio::task::JoinHandle<std::io::Result<()>>) {
     let app = axum::Router::new()
         .route(
             "/lora-adapters/load",
@@ -169,9 +268,14 @@ async fn engine_relaunched_after_the_load(after: &'static str, release: &'static
         .route("/learn/residency", axum::routing::post(|| async { axum::Json(ledger("none")) }))
         .route("/learn/grants", axum::routing::get(move || async move { axum::Json(ledger_of(after, "none")) }))
         .route("/learn/residency/release", axum::routing::post(move || async move { axum::Json(ledger_of(after, release)) }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: bind");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test: bind");
     let port = listener.local_addr().expect("test: addr").port();
-    (LearningEngine::serving_here(port).expect("test: this process's start time is readable"), tokio::spawn(async move { axum::serve(listener, app).await }))
+    (
+        LearningEngine::serving_here(port).expect("test: this process's start time is readable"),
+        tokio::spawn(async move { axum::serve(listener, app).await }),
+    )
 }
 
 // what this catches: a lost load reply read as proof that nothing loaded (Codex's audit of fed5f3f64).
@@ -181,10 +285,21 @@ async fn engine_relaunched_after_the_load(after: &'static str, release: &'static
 async fn a_lost_load_keeps_its_lease_until_the_engine_confirms_the_release() {
     let authority = authority();
     let (engine, server) = engine_losing_the_load("busy").await;
-    let refused = seat_her(&authority, engine).await.err().expect("test: refused");
+    let refused = seat_her(&authority, engine)
+        .await
+        .err()
+        .expect("test: refused");
     assert!(matches!(refused, SeatRefusal::Unloaded(_)), "{refused}");
-    assert_eq!((leased(&authority), authority.custody.held()), (WEIGHTS, (1, 1)), "held in custody, orphaned");
-    assert_eq!(authority.custody.settle_orphans().await, 1, "still unconfirmed, still held");
+    assert_eq!(
+        (leased(&authority), authority.custody.held()),
+        (WEIGHTS, (1, 1)),
+        "held in custody, orphaned"
+    );
+    assert_eq!(
+        authority.custody.settle_orphans().await,
+        1,
+        "still unconfirmed, still held"
+    );
     assert_eq!(leased(&authority), WEIGHTS);
     server.abort();
 }
@@ -195,9 +310,16 @@ async fn a_lost_load_keeps_its_lease_until_the_engine_confirms_the_release() {
 async fn a_lost_load_the_engine_confirms_empty_releases_its_lease() {
     let authority = authority();
     let (engine, server) = engine_losing_the_load("none").await;
-    let refused = seat_her(&authority, engine).await.err().expect("test: refused");
+    let refused = seat_her(&authority, engine)
+        .await
+        .err()
+        .expect("test: refused");
     assert!(matches!(refused, SeatRefusal::Unloaded(_)), "{refused}");
-    assert_eq!((leased(&authority), authority.custody.held()), (0, (0, 0)), "a confirmed-empty residency holds nothing");
+    assert_eq!(
+        (leased(&authority), authority.custody.held()),
+        (0, (0, 0)),
+        "a confirmed-empty residency holds nothing"
+    );
     server.abort();
 }
 
@@ -207,11 +329,24 @@ async fn a_lost_load_the_engine_confirms_empty_releases_its_lease() {
 #[tokio::test]
 async fn another_incarnation_at_the_address_proves_nothing_about_the_old_memory() {
     let authority = authority();
-    let (engine, server) = engine_relaunched_after_the_load("0b5e55ed0b5e55ed0b5e55ed0b5e55ed", "unknown_residency").await;
-    let refused = seat_her(&authority, engine).await.err().expect("test: refused");
+    let (engine, server) =
+        engine_relaunched_after_the_load("0b5e55ed0b5e55ed0b5e55ed0b5e55ed", "unknown_residency")
+            .await;
+    let refused = seat_her(&authority, engine)
+        .await
+        .err()
+        .expect("test: refused");
     assert!(matches!(refused, SeatRefusal::Unloaded(_)), "{refused}");
-    assert_eq!((leased(&authority), authority.custody.held()), (WEIGHTS, (1, 1)), "held: the admitted process is alive");
-    assert_eq!(authority.custody.settle_orphans().await, 1, "still unproven");
+    assert_eq!(
+        (leased(&authority), authority.custody.held()),
+        (WEIGHTS, (1, 1)),
+        "held: the admitted process is alive"
+    );
+    assert_eq!(
+        authority.custody.settle_orphans().await,
+        1,
+        "still unproven"
+    );
     server.abort();
 }
 
@@ -221,9 +356,16 @@ async fn another_incarnation_at_the_address_proves_nothing_about_the_old_memory(
 async fn a_release_refused_as_stale_keeps_its_lease() {
     let authority = authority();
     let (engine, server) = engine_losing_the_load("stale_engine").await;
-    let refused = seat_her(&authority, engine).await.err().expect("test: refused");
+    let refused = seat_her(&authority, engine)
+        .await
+        .err()
+        .expect("test: refused");
     assert!(matches!(refused, SeatRefusal::Unloaded(_)), "{refused}");
-    assert_eq!((leased(&authority), authority.custody.held()), (WEIGHTS, (1, 1)), "held: nothing was released");
+    assert_eq!(
+        (leased(&authority), authority.custody.held()),
+        (WEIGHTS, (1, 1)),
+        "held: nothing was released"
+    );
     server.abort();
 }
 
@@ -285,14 +427,34 @@ async fn a_cancelled_seat_leaves_its_lease_in_custody_until_settled() {
             }),
         )
         .route("/learn/residency/release", axum::routing::post(|| async { axum::Json(ledger("none")) }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: bind");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test: bind");
     let port = listener.local_addr().expect("test: addr").port();
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
-    let cancelled = tokio::time::timeout(std::time::Duration::from_millis(500), seat_her(&authority, LearningEngine::serving_here(port).expect("test: this process's start time is readable"))).await;
-    assert!(cancelled.is_err(), "test: the caller stopped waiting mid-load");
-    assert_eq!((leased(&authority), authority.custody.held()), (WEIGHTS, (1, 1)), "the lease outlives the dropped future");
+    let cancelled = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        seat_her(
+            &authority,
+            LearningEngine::serving_here(port)
+                .expect("test: this process's start time is readable"),
+        ),
+    )
+    .await;
+    assert!(
+        cancelled.is_err(),
+        "test: the caller stopped waiting mid-load"
+    );
+    assert_eq!(
+        (leased(&authority), authority.custody.held()),
+        (WEIGHTS, (1, 1)),
+        "the lease outlives the dropped future"
+    );
     assert_eq!(authority.custody.settle_orphans().await, 0, "settled");
-    assert!(*unloaded.lock().unwrap_or_else(|p| p.into_inner()), "the bound shadow was unloaded before the release"); // test-owned lock
+    assert!(
+        *unloaded.lock().unwrap_or_else(|p| p.into_inner()),
+        "the bound shadow was unloaded before the release"
+    ); // test-owned lock
     assert_eq!((leased(&authority), authority.custody.held()), (0, (0, 0)));
     server.abort();
 }
@@ -305,12 +467,37 @@ async fn a_cancelled_seat_leaves_its_lease_in_custody_until_settled() {
 #[tokio::test]
 async fn held_workspace_is_evidence_never_a_second_lease() {
     use crate::inference::learning::{MemoryRole, MemoryRow};
-    let row = |role: MemoryRole, bytes: u64| MemoryRow { device: "CUDA0".into(), buffer_type: "CUDA0".into(), role, bytes, host: false };
+    let row = |role: MemoryRole, bytes: u64| MemoryRow {
+        device: "CUDA0".into(),
+        buffer_type: "CUDA0".into(),
+        role,
+        bytes,
+        host: false,
+    };
     let authority = authority();
-    let measured = vec![row(MemoryRole::OptimizerStatic, 2_000), row(MemoryRole::SharedComputeRequired, 1_000), row(MemoryRole::SharedComputeHeld, 500)];
-    let memory = lease_memory(&authority, "test:learning", measured).expect("test: 10 MB of VRAM covers 3,000 B");
-    assert_eq!(leased(&authority), 3_000, "the optimizer and the required workspace, never the held workspace");
-    assert_eq!(memory.held, vec![row(MemoryRole::SharedComputeHeld, 500)], "the held row is kept for diagnostics");
-    assert!(memory.rows.iter().all(|r| r.role != MemoryRole::SharedComputeHeld));
-    assert!(memory.view().is_ok(), "the real adapter accepts exactly the leased rows");
+    let measured = vec![
+        row(MemoryRole::OptimizerStatic, 2_000),
+        row(MemoryRole::SharedComputeRequired, 1_000),
+        row(MemoryRole::SharedComputeHeld, 500),
+    ];
+    let memory = lease_memory(&authority, "test:learning", measured)
+        .expect("test: 10 MB of VRAM covers 3,000 B");
+    assert_eq!(
+        leased(&authority),
+        3_000,
+        "the optimizer and the required workspace, never the held workspace"
+    );
+    assert_eq!(
+        memory.held,
+        vec![row(MemoryRole::SharedComputeHeld, 500)],
+        "the held row is kept for diagnostics"
+    );
+    assert!(memory
+        .rows
+        .iter()
+        .all(|r| r.role != MemoryRole::SharedComputeHeld));
+    assert!(
+        memory.view().is_ok(),
+        "the real adapter accepts exactly the leased rows"
+    );
 }

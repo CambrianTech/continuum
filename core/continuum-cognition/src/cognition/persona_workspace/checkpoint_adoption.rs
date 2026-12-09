@@ -52,7 +52,11 @@ impl DeclaredPersona {
 impl TryFrom<Uuid> for DeclaredPersona {
     type Error = NilPersona;
     fn try_from(id: Uuid) -> Result<Self, NilPersona> {
-        if id.is_nil() { Err(NilPersona) } else { Ok(Self(id)) }
+        if id.is_nil() {
+            Err(NilPersona)
+        } else {
+            Ok(Self(id))
+        }
     }
 }
 
@@ -285,7 +289,10 @@ fn exists(path: &Path) -> io::Result<bool> {
 /// Same file lock used by save, load and adoption. Callers keep the returned
 /// handle alive until their complete file operation ends. Readers wait rather
 /// than interpreting another owner's work as an absent checkpoint.
-pub(super) fn lock_checkpoint(path: &Path, wait: bool) -> io::Result<continuum_host::durable::Lock> {
+pub(super) fn lock_checkpoint(
+    path: &Path,
+    wait: bool,
+) -> io::Result<continuum_host::durable::Lock> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "checkpoint has no parent"))?;

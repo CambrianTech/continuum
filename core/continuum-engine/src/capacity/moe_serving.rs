@@ -69,7 +69,8 @@ pub fn moe_serving_context(
     margin_bytes: u64,
     relaunch_threshold: usize,
 ) -> Result<Option<MoeServingContext>, String> {
-    let mut file = File::open(gguf_path).map_err(|e| format!("open {}: {e}", gguf_path.display()))?;
+    let mut file =
+        File::open(gguf_path).map_err(|e| format!("open {}: {e}", gguf_path.display()))?;
     let ct = Content::read(&mut file).map_err(|e| format!("gguf header: {e}"))?;
     let arch = gguf_keys::architecture(&ct).ok_or_else(|| "no general.architecture".to_string())?;
 
@@ -90,12 +91,14 @@ pub fn moe_serving_context(
     // say whether its lease retains even ONE token's expert working set. A MoE
     // artifact missing the key has unreadable geometry → None (same contract as
     // the other reads here).
-    let top_k = gguf_keys::expert_used_count(&ct, &arch).ok_or_else(|| "no expert_used_count (router top-k)".to_string())?;
+    let top_k = gguf_keys::expert_used_count(&ct, &arch)
+        .ok_or_else(|| "no expert_used_count (router top-k)".to_string())?;
     // Per-expert bytes: the layer's stacked expert blob divided by its expert count. K3-class
     // geometry is uniform across MoE layers, so the first set sizes them all.
     let expert_bytes = sets[0].total_bytes() / n_experts_per_layer as u64;
     let expert_bytes_total: u64 = sets.iter().map(|s| s.total_bytes()).sum();
-    let n_layers = gguf_keys::block_count(&ct, &arch).ok_or_else(|| "no block_count".to_string())?;
+    let n_layers =
+        gguf_keys::block_count(&ct, &arch).ok_or_else(|| "no block_count".to_string())?;
 
     // Cold-start seed: the router's baked per-expert preference. Empty is fine (rides live
     // hits alone); a read error is non-fatal (same — never block serving on the seed).

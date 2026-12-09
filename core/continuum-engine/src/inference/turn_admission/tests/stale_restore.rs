@@ -36,21 +36,47 @@ async fn resident_ahead_of_her_page(dir: &std::path::Path) -> Rig {
         act(&lanes, &pool, &client, &root, &slots, mind, tokens).await;
     }
     let held = slots.lock().expect("test: fixture mutex").get(&1).cloned();
-    assert_eq!(held.as_deref(), Some("1:150"), "test: her live sequence, slot 1");
-    let page = std::fs::read_to_string(dir.join(crate::inference::slots::page_filename(&key(1)))).ok();
+    assert_eq!(
+        held.as_deref(),
+        Some("1:150"),
+        "test: her live sequence, slot 1"
+    );
+    let page =
+        std::fs::read_to_string(dir.join(crate::inference::slots::page_filename(&key(1)))).ok();
     assert_eq!(page.as_deref(), Some("1:100"), "test: her older page");
-    Rig { root, slots, hold, pool, lanes, client, server }
+    Rig {
+        root,
+        slots,
+        hold,
+        pool,
+        lanes,
+        client,
+        server,
+    }
 }
 
 impl Rig {
     async fn admit(&self, mind: u128, tokens: u64) -> TurnAdmission {
-        admit_turn(&self.lanes, crate::inference::slots::SlotClass::Turn, Some(key(mind)), Some(self.pool.clone()), &self.client, &self.root, tokens, std::time::Duration::ZERO)
-            .await
-            .expect("test: admitted")
+        admit_turn(
+            &self.lanes,
+            crate::inference::slots::SlotClass::Turn,
+            Some(key(mind)),
+            Some(self.pool.clone()),
+            &self.client,
+            &self.root,
+            tokens,
+            std::time::Duration::ZERO,
+        )
+        .await
+        .expect("test: admitted")
     }
 
     fn held(&self, turn: &TurnAdmission) -> Option<String> {
-        self.slots.lock().expect("test: fixture mutex").get(&turn.slot().expect("test: a slot")).cloned()
+        self.slots
+            .lock()
+            .expect("test: fixture mutex")
+            .get(&turn.slot().expect("test: a slot"))
+            .cloned()
     }
 }
 
@@ -58,19 +84,36 @@ impl Rig {
 // before it ever sent (a ContextExceeded refit) forgets her residency, so her retry restores her
 // older page over the live, newer sequence in her slot.
 #[tokio::test]
-async fn an_admission_that_never_sent_keeps_her_residency_and_her_retry_resumes_her_live_sequence() {
+async fn an_admission_that_never_sent_keeps_her_residency_and_her_retry_resumes_her_live_sequence()
+{
     let dir = tempfile::tempdir().expect("test: page dir");
     let rig = resident_ahead_of_her_page(dir.path()).await;
     let restores = rig.hold.restores.load(SeqCst);
 
     let refit = rig.admit(1, 160).await;
-    assert_eq!(refit.page_in(), PageIn::Resident, "test: her KV is resident");
+    assert_eq!(
+        refit.page_in(),
+        PageIn::Resident,
+        "test: her KV is resident"
+    );
     drop(refit); // refused before the POST: nothing reached the engine
 
     let retry = rig.admit(1, 160).await;
-    assert_eq!(retry.page_in(), PageIn::Resident, "her retry resumes her live sequence");
-    assert_eq!(rig.hold.restores.load(SeqCst), restores, "no restore reached the engine");
-    assert_eq!(rig.held(&retry).as_deref(), Some("1:150"), "her slot still holds her live sequence, not her older page");
+    assert_eq!(
+        retry.page_in(),
+        PageIn::Resident,
+        "her retry resumes her live sequence"
+    );
+    assert_eq!(
+        rig.hold.restores.load(SeqCst),
+        restores,
+        "no restore reached the engine"
+    );
+    assert_eq!(
+        rig.held(&retry).as_deref(),
+        Some("1:150"),
+        "her slot still holds her live sequence, not her older page"
+    );
     drop(retry);
     rig.server.abort();
 }
@@ -86,8 +129,16 @@ async fn a_restore_never_lands_over_her_newer_confirmed_sequence() {
     rig.pool.forget_resident(1, key(1)); // attribution lost; the slot untouched
 
     let retry = rig.admit(1, 160).await;
-    assert_eq!(retry.page_in(), PageIn::Resident, "her newer confirmed sequence wins over her older page");
-    assert_eq!(rig.hold.restores.load(SeqCst), restores, "no restore reached the engine");
+    assert_eq!(
+        retry.page_in(),
+        PageIn::Resident,
+        "her newer confirmed sequence wins over her older page"
+    );
+    assert_eq!(
+        rig.hold.restores.load(SeqCst),
+        restores,
+        "no restore reached the engine"
+    );
     assert_eq!(rig.held(&retry).as_deref(), Some("1:150"));
     drop(retry);
     rig.server.abort();
@@ -105,13 +156,28 @@ async fn a_sent_request_that_failed_never_claims_her_live_sequence() {
     let mut failed = rig.admit(1, 160).await;
     failed.dispatching(); // the POST went out
     let slot = failed.slot().expect("test: a slot");
-    rig.slots.lock().expect("test: fixture mutex").insert(slot, "1:40".into()); // the changed prompt truncated her slot
+    rig.slots
+        .lock()
+        .expect("test: fixture mutex")
+        .insert(slot, "1:40".into()); // the changed prompt truncated her slot
     drop(failed); // no terminal receipt
 
     let retry = rig.admit(1, 160).await;
-    assert_ne!(retry.page_in(), PageIn::Resident, "an unconfirmed slot proves no live hit");
-    assert_eq!(rig.hold.restores.load(SeqCst), restores + 1, "her confirmed page is restored");
-    assert_eq!(rig.held(&retry).as_deref(), Some("1:100"), "her page, never the truncated slot");
+    assert_ne!(
+        retry.page_in(),
+        PageIn::Resident,
+        "an unconfirmed slot proves no live hit"
+    );
+    assert_eq!(
+        rig.hold.restores.load(SeqCst),
+        restores + 1,
+        "her confirmed page is restored"
+    );
+    assert_eq!(
+        rig.held(&retry).as_deref(),
+        Some("1:100"),
+        "her page, never the truncated slot"
+    );
     drop(retry);
     rig.server.abort();
 }
@@ -127,13 +193,39 @@ async fn a_restore_older_than_her_newest_sequence_is_named_a_regression() {
     let mut failed = rig.admit(1, 160).await;
     failed.dispatching();
     drop(failed); // her attribution is gone, so the next page in her slot saves nothing of hers
-    act(&rig.lanes, &rig.pool, &rig.client, &rig.root, &rig.slots, 2, 250).await; // evicts her lease, the cheapest
-    let overwritten = rig.slots.lock().expect("test: fixture mutex").get(&1).cloned();
-    assert_eq!(overwritten.as_deref(), Some("2:250"), "test: mind 2 took her slot");
+    act(
+        &rig.lanes,
+        &rig.pool,
+        &rig.client,
+        &rig.root,
+        &rig.slots,
+        2,
+        250,
+    )
+    .await; // evicts her lease, the cheapest
+    let overwritten = rig
+        .slots
+        .lock()
+        .expect("test: fixture mutex")
+        .get(&1)
+        .cloned();
+    assert_eq!(
+        overwritten.as_deref(),
+        Some("2:250"),
+        "test: mind 2 took her slot"
+    );
 
     let back = rig.admit(1, 160).await;
-    assert_eq!(back.page_in(), PageIn::RestoredBehindLive, "her page (100) is older than her newest sequence (150)");
-    assert_eq!(rig.held(&back).as_deref(), Some("1:100"), "test: the restore landed her older page");
+    assert_eq!(
+        back.page_in(),
+        PageIn::RestoredBehindLive,
+        "her page (100) is older than her newest sequence (150)"
+    );
+    assert_eq!(
+        rig.held(&back).as_deref(),
+        Some("1:100"),
+        "test: the restore landed her older page"
+    );
     drop(back);
     rig.server.abort();
 }
@@ -144,11 +236,24 @@ async fn a_restore_older_than_her_newest_sequence_is_named_a_regression() {
 async fn a_restore_of_her_newest_sequence_is_current() {
     let dir = tempfile::tempdir().expect("test: page dir");
     let rig = resident_ahead_of_her_page(dir.path()).await;
-    act(&rig.lanes, &rig.pool, &rig.client, &rig.root, &rig.slots, 2, 250).await; // pages her out, saved at 150
+    act(
+        &rig.lanes,
+        &rig.pool,
+        &rig.client,
+        &rig.root,
+        &rig.slots,
+        2,
+        250,
+    )
+    .await; // pages her out, saved at 150
 
     let back = rig.admit(1, 160).await;
     assert_eq!(back.page_in(), PageIn::Restored);
-    assert_eq!(rig.held(&back).as_deref(), Some("1:150"), "her newest sequence, restored");
+    assert_eq!(
+        rig.held(&back).as_deref(),
+        Some("1:150"),
+        "her newest sequence, restored"
+    );
     drop(back);
     rig.server.abort();
 }

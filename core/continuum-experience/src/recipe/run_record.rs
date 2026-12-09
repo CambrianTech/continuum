@@ -19,13 +19,15 @@
 //! ([`CallerRecord`]) for receipts. It never rebuilds a [`CallerIdentity`] from
 //! the row — a resumed run is re-authorized as a live caller.
 
-use crate::orm::{adapter::StorageAdapter, entity::BaseEntity, query::QueryBuilder, Entity, OrmEntity, OrmStore};
-use std::sync::Arc;
+use crate::orm::{
+    adapter::StorageAdapter, entity::BaseEntity, query::QueryBuilder, Entity, OrmEntity, OrmStore,
+};
 use crate::recipe::types::RecipeStep;
 use crate::routing::{CallerIdentity, CallerSource};
 use crate::runtime::command_executor::DispatchOutcome;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::sync::Arc;
 use ts_rs::TS;
 use uuid::Uuid;
 
@@ -37,7 +39,9 @@ pub enum RunPhase {
     /// A task is walking the steps.
     Running,
     /// Stopped before `step`, which needs a human's yes. Nothing at or after it ran.
-    Held { step: u32 },
+    Held {
+        step: u32,
+    },
     /// An invocation's outcome is unknown, so the run stopped rather than repeat
     /// it. `invocation` names it; a hand or a reconcile settles it.
     RecoveryRequired {
@@ -49,7 +53,9 @@ pub enum RunPhase {
     /// between invocations. Nothing is uncertain; continuing is safe.
     Interrupted,
     Completed,
-    Failed { error: String },
+    Failed {
+        error: String,
+    },
     /// Cancelled at a boundary. An uncertain invocation is never "cancelled":
     /// a run cancelled while one is unknown stays `RecoveryRequired` with
     /// `cancel_requested` set.
@@ -58,14 +64,20 @@ pub enum RunPhase {
 
 impl RunPhase {
     pub fn is_terminal(&self) -> bool {
-        matches!(self, RunPhase::Completed | RunPhase::Failed { .. } | RunPhase::Cancelled)
+        matches!(
+            self,
+            RunPhase::Completed | RunPhase::Failed { .. } | RunPhase::Cancelled
+        )
     }
 }
 
 /// What one dispatch did.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "state", rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/recipe/InvocationState.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/recipe/InvocationState.ts"
+)]
 pub enum InvocationState {
     /// Written before the dispatch. A record that still says this after a crash
     /// is an invocation whose outcome nobody knows.
@@ -83,7 +95,10 @@ pub enum InvocationState {
 /// One dispatch of one step (or one `each` item), with the params it was sent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/recipe/Invocation.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/recipe/Invocation.ts"
+)]
 pub struct Invocation {
     /// Stable: derived from (run, step, item), so the same dispatch has the same
     /// id across a crash and a resume, and a reconcile can ask about it by name.
@@ -113,7 +128,10 @@ impl Invocation {
 /// never restored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/recipe/CallerRecord.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/recipe/CallerRecord.ts"
+)]
 pub struct CallerRecord {
     #[ts(type = "string")]
     pub peer_id: Uuid,
@@ -128,9 +146,14 @@ impl CallerRecord {
             CallerSource::LocalPersona => "local_persona".to_string(),
             CallerSource::Tcp => "tcp".to_string(),
             CallerSource::Ws => "ws".to_string(),
-            CallerSource::PositronObserver { observer_id } => format!("positron_observer:{observer_id}"),
+            CallerSource::PositronObserver { observer_id } => {
+                format!("positron_observer:{observer_id}")
+            }
         };
-        Self { peer_id: caller.peer_id.as_uuid(), source }
+        Self {
+            peer_id: caller.peer_id.as_uuid(),
+            source,
+        }
     }
 }
 
@@ -293,23 +316,42 @@ struct CancelField {
 
 impl RecipeRuns {
     pub async fn open(adapter: Arc<dyn StorageAdapter>) -> Result<Self, String> {
-        Ok(Self { store: OrmStore::new(adapter).await.map_err(|e| e.to_string())? })
+        Ok(Self {
+            store: OrmStore::new(adapter).await.map_err(|e| e.to_string())?,
+        })
     }
 
     pub async fn get(&self, run_id: Uuid) -> Result<Option<RecipeRunRecord>, String> {
-        self.store.find_by_id(run_id).await.map_err(|e| e.to_string())
+        self.store
+            .find_by_id(run_id)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     /// Every run not yet terminal.
     pub async fn active(&self) -> Result<Vec<RecipeRunRecord>, String> {
-        let query = QueryBuilder::new(RecipeRunRecord::COLLECTION).filter_eq("isActive", true).build();
-        let rows = self.store.find_matching(query).await.map_err(|e| e.to_string())?;
+        let query = QueryBuilder::new(RecipeRunRecord::COLLECTION)
+            .filter_eq("isActive", true)
+            .build();
+        let rows = self
+            .store
+            .find_matching(query)
+            .await
+            .map_err(|e| e.to_string())?;
         Ok(rows.into_iter().map(|(_, run)| run).collect())
     }
 
     /// Record that a run is to stop at its next boundary. Writes only the flag.
     pub async fn request_cancel(&self, run_id: Uuid) -> Result<(), String> {
-        self.store.update_fields(run_id, &CancelField { cancel_requested: true }).await.map_err(|e| e.to_string())
+        self.store
+            .update_fields(
+                run_id,
+                &CancelField {
+                    cancel_requested: true,
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())
     }
 
     /// After a cancel is recorded: a run no task is walking (held for approval, or
@@ -318,7 +360,10 @@ impl RecipeRuns {
     /// in `RecoveryRequired` stays there with the cancel recorded: its open
     /// invocation's outcome is still unknown, and cancelling cannot make it known.
     pub async fn settle_cancel_if_idle(&self, run_id: Uuid) -> Result<RecipeRunRecord, String> {
-        let mut run = self.get(run_id).await?.ok_or_else(|| format!("no recipe run {run_id}"))?;
+        let mut run = self
+            .get(run_id)
+            .await?
+            .ok_or_else(|| format!("no recipe run {run_id}"))?;
         if matches!(run.phase, RunPhase::Held { .. } | RunPhase::Interrupted) {
             run.phase = RunPhase::Cancelled;
             run.is_active = false;
@@ -339,7 +384,11 @@ impl RecipeRuns {
             if run.phase != RunPhase::Running {
                 continue;
             }
-            match run.invocations.iter().find(|inv| matches!(inv.state, InvocationState::Dispatching { .. })) {
+            match run
+                .invocations
+                .iter()
+                .find(|inv| matches!(inv.state, InvocationState::Dispatching { .. }))
+            {
                 Some(inv) => {
                     run.phase = RunPhase::RecoveryRequired {
                         invocation: inv.id,
@@ -364,7 +413,14 @@ impl RecipeRuns {
 impl RunLedger for RecipeRuns {
     async fn write(&self, run: &RecipeRunRecord) -> Result<(), String> {
         let id = run.run_id()?;
-        if run.revision <= 1 && self.store.find_by_id(id).await.map_err(|e| e.to_string())?.is_none() {
+        if run.revision <= 1
+            && self
+                .store
+                .find_by_id(id)
+                .await
+                .map_err(|e| e.to_string())?
+                .is_none()
+        {
             return self.store.save(id, run).await.map_err(|e| e.to_string());
         }
         let fields = OwnerFields {
@@ -380,10 +436,17 @@ impl RunLedger for RecipeRuns {
             steps_run: run.steps_run,
             steps_skipped: run.steps_skipped,
         };
-        self.store.update_fields(id, &fields).await.map_err(|e| e.to_string())
+        self.store
+            .update_fields(id, &fields)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     async fn cancel_requested(&self, run_id: Uuid) -> Result<bool, String> {
-        Ok(self.get(run_id).await?.map(|r| r.cancel_requested).unwrap_or(false)) // unwrap_or: a run not yet written has no cancel
+        Ok(self
+            .get(run_id)
+            .await?
+            .map(|r| r.cancel_requested)
+            .unwrap_or(false)) // unwrap_or: a run not yet written has no cancel
     }
 }

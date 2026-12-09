@@ -23,7 +23,10 @@ use crate::system_resources::citizen_workspace_pool::{CitizenWorkspacePool, Resi
 /// Input for `system/reclaim-build-residue`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/system/ReclaimBuildResidueParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/system/ReclaimBuildResidueParams.ts"
+)]
 pub struct ReclaimBuildResidueParams {
     /// Take the trees that pass every gate. Absent or false is a dry run that touches nothing.
     #[serde(default)]
@@ -33,7 +36,10 @@ pub struct ReclaimBuildResidueParams {
 /// What the reclaim decided, one line per tree.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/system/ReclaimBuildResidueResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/system/ReclaimBuildResidueResult.ts"
+)]
 pub struct ReclaimBuildResidueResult {
     pub applied: bool,
     /// Bytes freed (reclaimed trees plus swept leftovers); 0 on a dry run.

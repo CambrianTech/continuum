@@ -40,18 +40,37 @@ pub struct Arrival {
 /// perception. Pure.
 pub fn classify(event: &TranscriptEvent) -> Fed {
     match room_work_from_event(event) {
-        Ok(Some(RoomWork::Reviewed { card_id, outcome, reviewer, review })) => {
-            Fed::Board(BoardChange::Reviewed { card_id, outcome, reviewer, review })
+        Ok(Some(RoomWork::Reviewed {
+            card_id,
+            outcome,
+            reviewer,
+            review,
+        })) => Fed::Board(BoardChange::Reviewed {
+            card_id,
+            outcome,
+            reviewer,
+            review,
+        }),
+        Ok(Some(RoomWork::StateChanged { card_id, by, .. })) => {
+            Fed::Board(BoardChange::Moved { card_id, by })
         }
-        Ok(Some(RoomWork::StateChanged { card_id, by, .. })) => Fed::Board(BoardChange::Moved { card_id, by }),
-        Ok(Some(RoomWork::Claimed { card_id, owner, .. })) => Fed::Board(BoardChange::Moved { card_id, by: owner }),
-        Ok(Some(RoomWork::Submitted { card_id, publisher, .. })) => Fed::Board(BoardChange::Moved { card_id, by: publisher }),
+        Ok(Some(RoomWork::Claimed { card_id, owner, .. })) => {
+            Fed::Board(BoardChange::Moved { card_id, by: owner })
+        }
+        Ok(Some(RoomWork::Submitted {
+            card_id, publisher, ..
+        })) => Fed::Board(BoardChange::Moved {
+            card_id,
+            by: publisher,
+        }),
         Ok(Some(RoomWork::Other { kind })) => Fed::OtherWork(kind),
         Err(reason) => Fed::NotPerception(reason),
-        Ok(None) => match crate::cognition::conversation::room_event::room_content_from_event(event) {
-            Ok(_) => Fed::Speech,
-            Err(reason) => Fed::NotPerception(reason),
-        },
+        Ok(None) => {
+            match crate::cognition::conversation::room_event::room_content_from_event(event) {
+                Ok(_) => Fed::Speech,
+                Err(reason) => Fed::NotPerception(reason),
+            }
+        }
     }
 }
 
@@ -66,7 +85,12 @@ pub const FEED: TopicName = TopicName("node/feed");
 static FEED_EMITTER: OnceLock<Option<parking_lot::Mutex<Emitter<Arrival>>>> = OnceLock::new();
 
 fn feed() -> &'static Option<parking_lot::Mutex<Emitter<Arrival>>> {
-    FEED_EMITTER.get_or_init(|| continuum_sage::component::node().emitter::<Arrival>(FEED).ok().map(parking_lot::Mutex::new))
+    FEED_EMITTER.get_or_init(|| {
+        continuum_sage::component::node()
+            .emitter::<Arrival>(FEED)
+            .ok()
+            .map(parking_lot::Mutex::new)
+    })
 }
 
 /// The node's bus: topics every resident shares (the one feed).
@@ -84,7 +108,10 @@ pub async fn hear(event: ConversationEvent) {
             let fed = classify(event.event());
             feed.lock().emit(Arrival { event, fed });
         }
-        None => continuum_base::probe!(class = "mind.feed.stopped", "the one feed's topic is claimed elsewhere; no resident hears this event"),
+        None => continuum_base::probe!(
+            class = "mind.feed.stopped",
+            "the one feed's topic is claimed elsewhere; no resident hears this event"
+        ),
     }
 }
 
@@ -102,7 +129,9 @@ pub fn install_room_attacher(attacher: RoomAttacher) {
 /// Under one feed she perceives only rooms the core has attached, so every room she is in is
 /// attached (Cormac, #4731: a room she joined herself never goes silent for her).
 pub fn attach_rooms(rooms: &[uuid::Uuid]) {
-    let Some(attach) = *ROOM_ATTACHER.read() else { return }; // no transport attached in this process
+    let Some(attach) = *ROOM_ATTACHER.read() else {
+        return;
+    }; // no transport attached in this process
     for room in rooms {
         attach(airc_core::RoomId::from_uuid(*room));
     }

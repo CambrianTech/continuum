@@ -74,7 +74,9 @@ pub fn spawn(bus: Arc<MessageBus>, working_memory: Arc<WorkingMemory>) {
             if event.name != COMMAND_COMPLETED_TOPIC {
                 continue;
             }
-            let Ok(ev) = serde_json::from_value::<CommandCompletedEvent>((*event.payload).clone()) else { // typed decode needs owned; one copy at THIS consumer, not per receiver
+            let Ok(ev) = serde_json::from_value::<CommandCompletedEvent>((*event.payload).clone())
+            else {
+                // typed decode needs owned; one copy at THIS consumer, not per receiver
                 continue;
             };
             fold_completion(&working_memory, ev);
@@ -91,14 +93,27 @@ mod tests {
         let wm = WorkingMemory::new(8);
         let handle = uuid::Uuid::new_v4();
         wm.record_dispatch_event(handle, "compile", "running", DispatchStatus::Running);
-        let body = format!("{}\nFINAL: compile failed at the changed call site", "診断\n".repeat(100_000));
-        assert!(fold_completion(&wm, ev(Some(handle), true, serde_json::json!(body))));
+        let body = format!(
+            "{}\nFINAL: compile failed at the changed call site",
+            "診断\n".repeat(100_000)
+        );
+        assert!(fold_completion(
+            &wm,
+            ev(Some(handle), true, serde_json::json!(body))
+        ));
         let snapshot = wm.dispatched_snapshot();
-        let result = snapshot.iter().find(|(h, ..)| *h == handle).expect("owned dispatch retained");
+        let result = snapshot
+            .iter()
+            .find(|(h, ..)| *h == handle)
+            .expect("owned dispatch retained");
         assert_eq!(result.2, body);
         assert_eq!(result.3, DispatchStatus::Done);
         let structured = serde_json::json!({"output": body, "status": "failed"});
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&result_text(&structured)).expect("complete JSON"), structured);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&result_text(&structured))
+                .expect("complete JSON"),
+            structured
+        );
     }
 
     fn ev(

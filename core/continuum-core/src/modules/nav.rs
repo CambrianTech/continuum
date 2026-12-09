@@ -20,9 +20,9 @@ use uuid::Uuid;
 
 use crate::cognition::channel_substrate::global_channel_digest_buffer;
 use crate::cognition::conversation::transcript_reader::AircTranscriptReader;
-use crate::persona::PersonaAircRuntimeRegistry;
 use crate::ipc::positron_nav_source::{global_nav_focus, NAV_CHANGED};
 use crate::ipc::positron_source::{AircChatFocused, CHAT_FOCUSED};
+use crate::persona::PersonaAircRuntimeRegistry;
 use crate::runtime::ready_buffer::ReadyBuffer;
 use crate::runtime::{
     CommandResult, MessageBus, ModuleConfig, ModuleContext, ModulePriority, ServiceModule,

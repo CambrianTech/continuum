@@ -439,13 +439,10 @@ fn windows_teardown_preserves_only_the_verified_lane_subtree() {
     );
     // An old fixed 64-hop ancestry limit must not turn a deeper protected
     // branch into an apparently unprotected /T target.
-    let deep: std::collections::HashMap<i32, i32> =
-        (1..=80).map(|pid| (pid, pid - 1)).collect();
+    let deep: std::collections::HashMap<i32, i32> = (1..=80).map(|pid| (pid, pid - 1)).collect();
     let plan = kill_plan(&[1], &deep, &[80]);
     assert_eq!(plan.len(), 79);
-    assert!(plan
-        .iter()
-        .all(|kill| matches!(kill, KillStep::Process(_))));
+    assert!(plan.iter().all(|kill| matches!(kill, KillStep::Process(_))));
 }
 
 // what this catches (IntelMac 2026-09-21 11:20Z, card 3ef0986c): the deploy consumer
@@ -457,23 +454,40 @@ fn windows_teardown_preserves_only_the_verified_lane_subtree() {
 #[test]
 fn the_reaper_is_never_in_its_own_plan() {
     let (core, consumer, lane, eye) = (100, 200, 300, 400);
-    let parents = std::collections::HashMap::from([
-        (consumer, core),
-        (lane, core),
-        (eye, core),
-        (core, 1),
-    ]);
-    let plan = kill_plan(&[core], &parents, &keep_with_self_for_test(&[lane], consumer));
-    assert_eq!(plan.first(), Some(&KillStep::Process(core)), "the core dies alone, never as a tree");
+    let parents =
+        std::collections::HashMap::from([(consumer, core), (lane, core), (eye, core), (core, 1)]);
+    let plan = kill_plan(
+        &[core],
+        &parents,
+        &keep_with_self_for_test(&[lane], consumer),
+    );
+    assert_eq!(
+        plan.first(),
+        Some(&KillStep::Process(core)),
+        "the core dies alone, never as a tree"
+    );
     assert!(
-        !plan.iter().any(|s| matches!(s, KillStep::Tree(p) | KillStep::Process(p) if *p == consumer)),
+        !plan
+            .iter()
+            .any(|s| matches!(s, KillStep::Tree(p) | KillStep::Process(p) if *p == consumer)),
         "the reaper never appears in its own plan: {plan:?}"
     );
-    assert!(!plan.iter().any(|s| matches!(s, KillStep::Tree(p) | KillStep::Process(p) if *p == lane)), "the lane keep still holds");
-    assert!(plan.contains(&KillStep::Tree(eye)), "an unprotected sibling is still reaped: {plan:?}");
+    assert!(
+        !plan
+            .iter()
+            .any(|s| matches!(s, KillStep::Tree(p) | KillStep::Process(p) if *p == lane)),
+        "the lane keep still holds"
+    );
+    assert!(
+        plan.contains(&KillStep::Tree(eye)),
+        "an unprotected sibling is still reaped: {plan:?}"
+    );
     // The pre-fix shape, for contrast: with only the lane kept, the consumer IS in the plan.
     let unprotected = kill_plan(&[core], &parents, &[lane]);
-    assert!(unprotected.contains(&KillStep::Tree(consumer)), "without the self keep the hand is reaped: {unprotected:?}");
+    assert!(
+        unprotected.contains(&KillStep::Tree(consumer)),
+        "without the self keep the hand is reaped: {unprotected:?}"
+    );
 }
 
 /// `keep_with_self` pins the CALLER's pid, which in a test is the test binary; this
@@ -519,7 +533,11 @@ fn a_protected_child_survives_its_leaders_kill_on_unix() {
             .find_map(|_| {
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 let mut sys = System::new();
-                sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+                sys.refresh_processes_specifics(
+                    ProcessesToUpdate::All,
+                    true,
+                    ProcessRefreshKind::nothing(),
+                );
                 process_parents(&sys)
                     .into_iter()
                     .find(|(_, parent)| *parent == leader_pid)
@@ -527,11 +545,22 @@ fn a_protected_child_survives_its_leaders_kill_on_unix() {
             })
             .expect("the leader's child appears"); // test: `sleep` forks within 2.5 s
         let mut sys = System::new();
-        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
         let parents = process_parents(&sys);
         let keep: Vec<i32> = if protect { vec![child] } else { vec![] };
         let plan = kill_plan(&[leader_pid], &parents, &keep);
-        assert_eq!(plan, vec![if protect { KillStep::Process(leader_pid) } else { KillStep::Tree(leader_pid) }]);
+        assert_eq!(
+            plan,
+            vec![if protect {
+                KillStep::Process(leader_pid)
+            } else {
+                KillStep::Tree(leader_pid)
+            }]
+        );
         for step in plan {
             step.execute();
         }
@@ -541,11 +570,17 @@ fn a_protected_child_survives_its_leaders_kill_on_unix() {
     }
     let (leader, child) = group(true);
     assert!(!alive(leader), "the leader is gone");
-    assert!(alive(child), "the protected child in the leader's group survives its kill");
+    assert!(
+        alive(child),
+        "the protected child in the leader's group survives its kill"
+    );
     unsafe { libc::kill(child, libc::SIGKILL) };
     let (leader, child) = group(false);
     assert!(!alive(leader));
-    assert!(!alive(child), "nothing protected: the group goes with the leader (plain stop)");
+    assert!(
+        !alive(child),
+        "nothing protected: the group goes with the leader (plain stop)"
+    );
 }
 
 #[test]

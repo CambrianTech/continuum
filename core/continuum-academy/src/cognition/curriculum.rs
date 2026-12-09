@@ -6,9 +6,11 @@
 //! `CurriculumSynthesizer` trait and `expansion_examples` had no caller and were removed.
 
 use crate::cognition::eval::synthesize_lived_expansion;
-use crate::genome::teach::DEFAULT_TEMPERATURE;
-use crate::cognition::experience::{ErrorSalience, ExperienceRecord, ExperienceSource, SalienceDetector};
+use crate::cognition::experience::{
+    ErrorSalience, ExperienceRecord, ExperienceSource, SalienceDetector,
+};
 use crate::cognition::inference_session::resolve_model;
+use crate::genome::teach::DEFAULT_TEMPERATURE;
 use crate::sdk_codegen::CommandError;
 use serde_json::Value;
 

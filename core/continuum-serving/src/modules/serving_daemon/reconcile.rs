@@ -159,7 +159,11 @@ impl ServingDaemonModule {
         // Published either way (card a18452d6): a held engine says what holds it; a free one, or
         // one the emergency below replaces anyway, is no longer held.
         let held = occupancy.holds() && !self.server.paging_recovery_required();
-        self.publish_hold(if held { &occupancy } else { &crate::inference::engine_residency::Occupancy::Free });
+        self.publish_hold(if held {
+            &occupancy
+        } else {
+            &crate::inference::engine_residency::Occupancy::Free
+        });
         if occupancy.holds() {
             let port = (self.inherited_lane)().map(|r| r.port);
             if self.server.paging_recovery_required() {
@@ -330,16 +334,19 @@ impl ServingDaemonModule {
                         .filter(|g| g.model_id == model && g.lanes == live.lanes)
                     {
                         // Samples carry the engine's own shape: match them on it, record the share.
-                        let observed = crate::inference::resource_admission::PromptSample::geometry_median(
-                            &(self.leased_in_sent)(),
-                            endpoint.root(),
-                            &geometry,
-                        );
+                        let observed =
+                            crate::inference::resource_admission::PromptSample::geometry_median(
+                                &(self.leased_in_sent)(),
+                                endpoint.root(),
+                                &geometry,
+                            );
                         let served = crate::inference::served_window_store::ServedGeometry {
                             per_slot_window: live.served_context_window,
                             ..geometry
                         };
-                        crate::inference::served_window_store::record_reconciled(served, true, observed);
+                        crate::inference::served_window_store::record_reconciled(
+                            served, true, observed,
+                        );
                     }
                 }
                 self.acknowledge_verified_target(&live, planned.intent_revision);

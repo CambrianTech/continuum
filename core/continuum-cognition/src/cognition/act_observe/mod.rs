@@ -46,8 +46,8 @@ pub(crate) mod disk_change;
 pub use apply::{apply_act, ActChain};
 
 mod settle;
-pub use settle::{drive_to_settle_with_credit, TurnBudget, TurnCredit};
 pub use settle::{drive_to_settle, drive_to_settle_with_input, settle_step};
+pub use settle::{drive_to_settle_with_credit, TurnBudget, TurnCredit};
 
 #[cfg(test)]
 mod tests;
@@ -63,14 +63,15 @@ pub mod test_support {
     use uuid::Uuid;
 
     use crate::ai::types::ToolCall;
+    use crate::cognition::admission_state::AdmissionState;
+    use crate::cognition::recall_metadata::RecallMetadataRegistry;
     use crate::cognition::tool_executor::{
-        NativeBatchOutcome, ParsedToolBatch, ToolError, ToolExecutionContext, ToolExecutor, ToolOutcome,
+        NativeBatchOutcome, ParsedToolBatch, ToolError, ToolExecutionContext, ToolExecutor,
+        ToolOutcome,
     };
     use crate::cognition::working_memory::WorkingMemory;
     use crate::cognition::workspace::{Contribution, Decision, Faculty, FacultyId, Workspace};
     use crate::cognition::workspace_cycle::ActingBody;
-    use crate::cognition::admission_state::AdmissionState;
-    use crate::cognition::recall_metadata::RecallMetadataRegistry;
 
     pub fn admission() -> Arc<AdmissionState> {
         Arc::new(AdmissionState::new(Arc::new(RecallMetadataRegistry::new())))
@@ -145,7 +146,8 @@ pub mod test_support {
             context: &ToolExecutionContext,
         ) -> Result<NativeBatchOutcome, ToolError> {
             // A double runs only what the classifier committed, as the live executor does.
-            let calls: Vec<crate::ai::types::ToolCall> = batch.committed().map(|c| c.call().clone()).collect();
+            let calls: Vec<crate::ai::types::ToolCall> =
+                batch.committed().map(|c| c.call().clone()).collect();
             let calls = calls.as_slice();
             let act = {
                 let mut rooms = self.rooms.lock().unwrap();
@@ -215,7 +217,9 @@ pub mod test_support {
 
     // The typed act and working-memory receipts the perception predicates read.
     use crate::ai::types::ToolResult;
-    use crate::cognition::act_observe::{extract_paths, ActStatus, Observation, ToolOutput, ToolVerb};
+    use crate::cognition::act_observe::{
+        extract_paths, ActStatus, Observation, ToolOutput, ToolVerb,
+    };
     use crate::cognition::working_memory::{WmEntry, WmKind};
 
     // Build ONE typed act (call + id-correlated result + precomputed verb/paths)
@@ -240,7 +244,7 @@ pub mod test_support {
                     tool_use_id: "c".into(),
                     content: "ok".into(),
                     is_error: None,
-                custody: crate::ai::types::ResultCustody::Unsaved,
+                    custody: crate::ai::types::ResultCustody::Unsaved,
                 },
                 verb: ToolVerb::classify(name),
                 paths: extract_paths(&input),
@@ -287,7 +291,11 @@ pub mod test_support {
 
     #[async_trait]
     impl ToolExecutor for RecordingExecutor {
-        fn in_hands(&self, _persona: Uuid, _context: crate::identity::hands_context::HandsContext) -> Option<Arc<dyn ToolExecutor>> {
+        fn in_hands(
+            &self,
+            _persona: Uuid,
+            _context: crate::identity::hands_context::HandsContext,
+        ) -> Option<Arc<dyn ToolExecutor>> {
             Some(Arc::new(self.clone()))
         }
         async fn execute_native_batch(
@@ -296,7 +304,8 @@ pub mod test_support {
             context: &ToolExecutionContext,
         ) -> Result<NativeBatchOutcome, ToolError> {
             // A double runs only what the classifier committed, as the live executor does.
-            let calls: Vec<crate::ai::types::ToolCall> = batch.committed().map(|c| c.call().clone()).collect();
+            let calls: Vec<crate::ai::types::ToolCall> =
+                batch.committed().map(|c| c.call().clone()).collect();
             let calls = calls.as_slice();
             *self.seen_context.lock().unwrap() = Some(context.context_id);
             let results = calls
@@ -367,7 +376,10 @@ pub mod test_support {
         }
 
         /// Perceive her own acts the way her view gives them, from `memory`.
-        pub fn with_memory(mut self, memory: Arc<crate::cognition::working_memory::WorkingMemory>) -> Self {
+        pub fn with_memory(
+            mut self,
+            memory: Arc<crate::cognition::working_memory::WorkingMemory>,
+        ) -> Self {
             self.memory = Some(memory);
             self
         }
@@ -376,7 +388,10 @@ pub mod test_support {
     /// What a fixture deliberation perceives, as production's does: the broadcast, plus (when
     /// wired) what her view gives her from working memory, which is her settled acts' results
     /// (the actions source), the newest result riding whole after her view, and her trail.
-    pub fn perceived_with(ws: &Workspace, memory: Option<&crate::cognition::working_memory::WorkingMemory>) -> String {
+    pub fn perceived_with(
+        ws: &Workspace,
+        memory: Option<&crate::cognition::working_memory::WorkingMemory>,
+    ) -> String {
         let mut perceived = ws.perceived();
         if let Some(memory) = memory {
             let (acts, _) = memory.action_renderings();
@@ -416,8 +431,14 @@ pub mod test_support {
             true
         }
         async fn contribute(&self, ws: &Workspace) -> Option<Contribution> {
-            if self.admission_open.as_ref().is_some_and(|gate| !gate.load(std::sync::atomic::Ordering::SeqCst)) {
-                return Some(Contribution::deliberation_fault("lane starved before dispatch"));
+            if self
+                .admission_open
+                .as_ref()
+                .is_some_and(|gate| !gate.load(std::sync::atomic::Ordering::SeqCst))
+            {
+                return Some(Contribution::deliberation_fault(
+                    "lane starved before dispatch",
+                ));
             }
 
             use std::sync::atomic::Ordering;
@@ -436,7 +457,9 @@ pub mod test_support {
                     Decision::Act {
                         calls: vec![tool_call()],
                         intent: "run the code".into(),
-                        origin: crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+                        origin: crate::ai::types::CallOrigin::Generated(
+                            crate::ai::types::GenerationEnd::Finished,
+                        ),
                     },
                     0.9,
                     "reaching for hands",

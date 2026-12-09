@@ -36,11 +36,16 @@ impl Shape for StringIdentities {
     fn sites(&self, unit: &Unit) -> Vec<Site> {
         let code = &unit.code;
         let mut out = Vec::new();
-        let json = code.iter().any(|t| t.is_ident("serde_json") || t.is_ident("Value"));
+        let json = code
+            .iter()
+            .any(|t| t.is_ident("serde_json") || t.is_ident("Value"));
         if json && !is_wire(&unit.text.repo) {
             for at in 0..code.len() {
                 if json_field_by_name(code, at) {
-                    out.push(Site { line: code[at].line, what: JSON_BY_NAME });
+                    out.push(Site {
+                        line: code[at].line,
+                        what: JSON_BY_NAME,
+                    });
                 }
             }
         }
@@ -48,7 +53,10 @@ impl Shape for StringIdentities {
             for item in items(code, "struct") {
                 for field in fields(code, &item.body) {
                     if string_keyed_map(code, &field.ty) {
-                        out.push(Site { line: field.line, what: STRING_KEYED });
+                        out.push(Site {
+                            line: field.line,
+                            what: STRING_KEYED,
+                        });
                     }
                 }
             }
@@ -65,7 +73,9 @@ pub fn is_wire(repo: &str) -> bool {
     krate.ends_with("-protocol")
         || repo.split('/').any(|segment| {
             let stem = segment.strip_suffix(".rs").unwrap_or(segment); // unwrap_or: a directory has no extension
-            WIRE_SEGMENTS.iter().any(|w| stem == *w || stem.ends_with(&format!("_{w}")) || stem.starts_with(&format!("{w}_")))
+            WIRE_SEGMENTS.iter().any(|w| {
+                stem == *w || stem.ends_with(&format!("_{w}")) || stem.starts_with(&format!("{w}_"))
+            })
         })
 }
 
@@ -74,7 +84,12 @@ fn json_field_by_name(code: &[Token], at: usize) -> bool {
     code[at].is('.')
         && code.get(at + 1).is_some_and(|t| t.is_ident("get"))
         && code.get(at + 2).is_some_and(|t| t.is('('))
-        && code.get(at + 3).is_some_and(|t| t.kind == Kind::Literal && (t.text.starts_with('"') || t.text.starts_with("r#") || t.text.starts_with("r\"")))
+        && code.get(at + 3).is_some_and(|t| {
+            t.kind == Kind::Literal
+                && (t.text.starts_with('"')
+                    || t.text.starts_with("r#")
+                    || t.text.starts_with("r\""))
+        })
         && code.get(at + 4).is_some_and(|t| t.is(')'))
 }
 
@@ -83,7 +98,9 @@ fn string_keyed_map(code: &[Token], ty: &std::ops::Range<usize>) -> bool {
     (ty.start..ty.end).any(|at| {
         (code[at].is_ident("HashMap") || code[at].is_ident("BTreeMap"))
             && code.get(at + 1).is_some_and(|t| t.is('<'))
-            && generic_args(code, at + 1).first().is_some_and(|key| type_is(code, key, &["String"]))
+            && generic_args(code, at + 1)
+                .first()
+                .is_some_and(|key| type_is(code, key, &["String"]))
     })
 }
 
@@ -94,9 +111,23 @@ mod tests {
     use crate::shapes::{CrateDir, Half, Text};
 
     fn found_at(repo: &str, target: Target, src: &str) -> Vec<&'static str> {
-        let text = Text { repo: repo.into(), krate: CrateDir("x".into()), half: Half::Production, target, text: src.into() };
-        let unit = Unit { text: &text, code: tokenize(&text.text).code, lines: text.text.lines().collect() };
-        StringIdentities.sites(&unit).into_iter().map(|s| s.what).collect()
+        let text = Text {
+            repo: repo.into(),
+            krate: CrateDir("x".into()),
+            half: Half::Production,
+            target,
+            text: src.into(),
+        };
+        let unit = Unit {
+            text: &text,
+            code: tokenize(&text.text).code,
+            lines: text.text.lines().collect(),
+        };
+        StringIdentities
+            .sites(&unit)
+            .into_iter()
+            .map(|s| s.what)
+            .collect()
     }
 
     fn found(src: &str) -> Vec<&'static str> {
@@ -113,18 +144,48 @@ mod tests {
     #[test]
     fn json_reads_by_name_and_string_keyed_maps_are_sites() {
         assert_eq!(found("use serde_json::Value;\nfn f(v: &Value) { v.get(\"file_path\").and_then(|p| p.as_str()); }"), [JSON_BY_NAME]);
-        assert_eq!(found("pub struct Filter { fields: HashMap<String, FieldFilter> }"), [STRING_KEYED]);
-        assert_eq!(found("struct Live { by_peer: Arc<RwLock<BTreeMap<String, Peer>>> }"), [STRING_KEYED]);
+        assert_eq!(
+            found("pub struct Filter { fields: HashMap<String, FieldFilter> }"),
+            [STRING_KEYED]
+        );
+        assert_eq!(
+            found("struct Live { by_peer: Arc<RwLock<BTreeMap<String, Peer>>> }"),
+            [STRING_KEYED]
+        );
     }
 
     // what this catches: wire decoders, typed keys, a non-JSON lookup, or a program counted.
     #[test]
     fn wire_code_typed_keys_and_programs_are_not_sites() {
-        assert!(found_at("core/continuum-tool-protocol/src/a.rs", Target::Library, "use serde_json::Value; fn f(v: &Value) { v.get(\"x\"); }").is_empty());
-        assert!(found_at("core/x/src/ipc/decode.rs", Target::Library, "use serde_json::Value; fn f(v: &Value) { v.get(\"x\"); }").is_empty());
-        assert!(found("fn f(m: &Map) { m.get(\"x\"); }").is_empty(), "no JSON in sight");
-        assert!(found("use serde_json::Value; fn f(v: &Value) { v.get(key); }").is_empty(), "not a literal");
-        assert!(found("struct S { by_id: HashMap<RecordId, String> }").is_empty(), "a typed key");
-        assert!(found_at("core/x/src/main.rs", Target::Program, "struct Args { env: HashMap<String, String> }").is_empty());
+        assert!(found_at(
+            "core/continuum-tool-protocol/src/a.rs",
+            Target::Library,
+            "use serde_json::Value; fn f(v: &Value) { v.get(\"x\"); }"
+        )
+        .is_empty());
+        assert!(found_at(
+            "core/x/src/ipc/decode.rs",
+            Target::Library,
+            "use serde_json::Value; fn f(v: &Value) { v.get(\"x\"); }"
+        )
+        .is_empty());
+        assert!(
+            found("fn f(m: &Map) { m.get(\"x\"); }").is_empty(),
+            "no JSON in sight"
+        );
+        assert!(
+            found("use serde_json::Value; fn f(v: &Value) { v.get(key); }").is_empty(),
+            "not a literal"
+        );
+        assert!(
+            found("struct S { by_id: HashMap<RecordId, String> }").is_empty(),
+            "a typed key"
+        );
+        assert!(found_at(
+            "core/x/src/main.rs",
+            Target::Program,
+            "struct Args { env: HashMap<String, String> }"
+        )
+        .is_empty());
     }
 }

@@ -111,8 +111,14 @@ pub struct HostDeficit {
 
 impl HostDeficit {
     /// Fold one poll in. `swap_used` is the swap occupancy the monitor reads beside the reading.
-    pub fn observe(&mut self, reading: Option<&HostMemoryReading>, swap_used: u64) -> HostDeficitReading {
-        let Some((reading, pressure)) = reading.and_then(|reading| reading.pressure.map(|pressure| (reading, pressure))) else {
+    pub fn observe(
+        &mut self,
+        reading: Option<&HostMemoryReading>,
+        swap_used: u64,
+    ) -> HostDeficitReading {
+        let Some((reading, pressure)) =
+            reading.and_then(|reading| reading.pressure.map(|pressure| (reading, pressure)))
+        else {
             return HostDeficitReading::NoVerdict;
         };
         let displaced = reading.compressed_bytes.saturating_add(swap_used);
@@ -127,16 +133,28 @@ impl HostDeficit {
                 if let Some(floor) = floor {
                     self.episode = Episode::Recovered { floor };
                 }
-                let margin = floor.map_or(reading.free_target_bytes, |floor| floor.max(reading.free_target_bytes)); // map_or: no pressure seen yet, the kernel's own free target is the margin
-                HostDeficitReading::Calm { headroom: available.saturating_sub(margin) }
+                let margin = floor.map_or(reading.free_target_bytes, |floor| {
+                    floor.max(reading.free_target_bytes)
+                }); // map_or: no pressure seen yet, the kernel's own free target is the margin
+                HostDeficitReading::Calm {
+                    headroom: available.saturating_sub(margin),
+                }
             }
             OsMemoryPressure::Warn | OsMemoryPressure::Critical => {
                 self.episode = match self.episode {
-                    Episode::Pressured { floor } => Episode::Pressured { floor: floor.max(available) },
-                    Episode::Unseen | Episode::Recovered { .. } => Episode::Pressured { floor: available },
+                    Episode::Pressured { floor } => Episode::Pressured {
+                        floor: floor.max(available),
+                    },
+                    Episode::Unseen | Episode::Recovered { .. } => {
+                        Episode::Pressured { floor: available }
+                    }
                 };
-                let grown = self.baseline.map_or(displaced, |baseline| displaced.saturating_sub(baseline));
-                let owed = grown.saturating_add(reading.shortfall_bytes()).max(reading.free_target_bytes);
+                let grown = self
+                    .baseline
+                    .map_or(displaced, |baseline| displaced.saturating_sub(baseline));
+                let owed = grown
+                    .saturating_add(reading.shortfall_bytes())
+                    .max(reading.free_target_bytes);
                 // A kernel reporting a zero free target and nothing grown still reads pressure: at
                 // least one byte owed keeps the shed path running, never a calm 0.
                 HostDeficitReading::Owed(NonZeroU64::MIN.saturating_add(owed.saturating_sub(1)))
@@ -159,7 +177,11 @@ impl PressureLevel {
 /// Should the monitor call the shedders this poll? After two polls at a level (hysteresis), once
 /// at Warning and High; every poll at sustained Critical; and every poll while the host has a
 /// deficit, because each poll's shares are recomputed from what is still held and still owed.
-pub(crate) fn shed_due(level: PressureLevel, consecutive_at_level: u32, deficit_bytes: u64) -> bool {
+pub(crate) fn shed_due(
+    level: PressureLevel,
+    consecutive_at_level: u32,
+    deficit_bytes: u64,
+) -> bool {
     if deficit_bytes > 0 && consecutive_at_level >= 2 {
         return true;
     }
@@ -225,7 +247,12 @@ mod tests {
     /// The M5's free target: `vm.vm_page_free_target` 4,000 pages of 16 KiB (2026-11-13).
     const M5_FREE_TARGET: u64 = 4_000 * 16_384;
 
-    fn reading(free: u64, reclaimable: u64, compressed: u64, pressure: OsMemoryPressure) -> HostMemoryReading {
+    fn reading(
+        free: u64,
+        reclaimable: u64,
+        compressed: u64,
+        pressure: OsMemoryPressure,
+    ) -> HostMemoryReading {
         HostMemoryReading {
             free_bytes: free,
             reclaimable_bytes: reclaimable,
@@ -269,10 +296,22 @@ mod tests {
     fn the_m5_incident_has_a_deficit_and_the_reporters_shed() {
         let swap_used = 8_600 * MB;
         let mut host = HostDeficit::default();
-        assert_eq!(host.observe(Some(&reading(20 * GB, 8 * GB, 2 * GB, OsMemoryPressure::Normal)), GB).owed_bytes(), 0, "OS normal: baseline 3 GB");
+        assert_eq!(
+            host.observe(
+                Some(&reading(20 * GB, 8 * GB, 2 * GB, OsMemoryPressure::Normal)),
+                GB
+            )
+            .owed_bytes(),
+            0,
+            "OS normal: baseline 3 GB"
+        );
         let deficit = host.observe(Some(&incident()), swap_used).owed_bytes();
         let shortfall = M5_FREE_TARGET - 60 * MB;
-        assert_eq!(deficit, 34 * GB + swap_used - 3 * GB + shortfall, "displaced past the OS-normal baseline, plus the free target");
+        assert_eq!(
+            deficit,
+            34 * GB + swap_used - 3 * GB + shortfall,
+            "displaced past the OS-normal baseline, plus the free target"
+        );
 
         let mut restarted = HostDeficit::default();
         assert_eq!(
@@ -282,18 +321,35 @@ mod tests {
         );
 
         assert_eq!(PressureLevel::from_deficit(deficit), PressureLevel::Warning);
-        assert!(shed_due(PressureLevel::Warning, 2, deficit) && shed_due(PressureLevel::Warning, 9, deficit));
+        assert!(
+            shed_due(PressureLevel::Warning, 2, deficit)
+                && shed_due(PressureLevel::Warning, 9, deficit)
+        );
         let held = vec![
-            HeldAtPriority { priority: MemoryPriority::Interactive, bytes: 2 * GB },
-            HeldAtPriority { priority: MemoryPriority::Background, bytes: GB },
+            HeldAtPriority {
+                priority: MemoryPriority::Interactive,
+                bytes: 2 * GB,
+            },
+            HeldAtPriority {
+                priority: MemoryPriority::Background,
+                bytes: GB,
+            },
         ];
         let incident_snapshot = snapshot(deficit, held.clone());
-        assert_eq!(snapshot(0, held).deficit_at(MemoryPriority::Interactive), 0, "the old RAM-only figure: nothing");
+        assert_eq!(
+            snapshot(0, held).deficit_at(MemoryPriority::Interactive),
+            0,
+            "the old RAM-only figure: nothing"
+        );
         assert!(
             incident_snapshot.share_of_deficit(MemoryPriority::Interactive, 2 * GB) >= 2 * GB,
             "mind results give back all they can"
         );
-        assert_eq!(incident_snapshot.deficit_at(MemoryPriority::Realtime), 0, "only OOM stops Realtime");
+        assert_eq!(
+            incident_snapshot.deficit_at(MemoryPriority::Realtime),
+            0,
+            "only OOM stops Realtime"
+        );
     }
 
     // what this catches: standing starvation read as normal (the M5, 2026-11-13 23:40Z). The
@@ -307,17 +363,46 @@ mod tests {
         let swap_used = 14_500 * MB;
         let displaced = 2_565_898 * 16_384 + swap_used;
         let mut host = HostDeficit::default();
-        assert_eq!(host.observe(Some(&reading(20 * GB, 8 * GB, 2 * GB, OsMemoryPressure::Normal)), GB).owed_bytes(), 0, "OS normal at boot: baseline 3 GB");
+        assert_eq!(
+            host.observe(
+                Some(&reading(20 * GB, 8 * GB, 2 * GB, OsMemoryPressure::Normal)),
+                GB
+            )
+            .owed_bytes(),
+            0,
+            "OS normal at boot: baseline 3 GB"
+        );
         for poll in 0..30 {
-            let deficit = host.observe(Some(&standing_starvation()), swap_used).owed_bytes();
-            assert_eq!(deficit, displaced - 3 * GB, "poll {poll}: flat counters, still owed, the baseline never moves");
-            assert!(host.observe(Some(&standing_starvation()), swap_used).headroom().is_none());
+            let deficit = host
+                .observe(Some(&standing_starvation()), swap_used)
+                .owed_bytes();
+            assert_eq!(
+                deficit,
+                displaced - 3 * GB,
+                "poll {poll}: flat counters, still owed, the baseline never moves"
+            );
+            assert!(host
+                .observe(Some(&standing_starvation()), swap_used)
+                .headroom()
+                .is_none());
         }
 
         let mut tolerated = HostDeficit::default();
-        tolerated.observe(Some(&reading(400 * MB, 0, 2_565_898 * 16_384, OsMemoryPressure::Normal)), swap_used).owed_bytes();
+        tolerated
+            .observe(
+                Some(&reading(
+                    400 * MB,
+                    0,
+                    2_565_898 * 16_384,
+                    OsMemoryPressure::Normal,
+                )),
+                swap_used,
+            )
+            .owed_bytes();
         assert_eq!(
-            tolerated.observe(Some(&standing_starvation()), swap_used).owed_bytes(),
+            tolerated
+                .observe(Some(&standing_starvation()), swap_used)
+                .owed_bytes(),
             M5_FREE_TARGET,
             "nothing grew since the OS read normal: the kernel's own free target, never 0"
         );
@@ -331,18 +416,51 @@ mod tests {
     #[test]
     fn headroom_is_room_above_where_the_os_last_read_pressure() {
         let mut host = HostDeficit::default();
-        assert_eq!(host.observe(Some(&reading(20 * GB, 8 * GB, 2 * GB, OsMemoryPressure::Normal)), 0).headroom().map(|h| h.get()), Some(28 * GB - M5_FREE_TARGET), "no pressure seen: the free target is the margin");
+        assert_eq!(
+            host.observe(
+                Some(&reading(20 * GB, 8 * GB, 2 * GB, OsMemoryPressure::Normal)),
+                0
+            )
+            .headroom()
+            .map(|h| h.get()),
+            Some(28 * GB - M5_FREE_TARGET),
+            "no pressure seen: the free target is the margin"
+        );
         for available in [4_914 * MB, 5_979 * MB, 5_400 * MB] {
-            assert!(matches!(host.observe(Some(&reading(available, 0, 15 * GB, OsMemoryPressure::Warn)), 0), HostDeficitReading::Owed(_)));
+            assert!(matches!(
+                host.observe(
+                    Some(&reading(available, 0, 15 * GB, OsMemoryPressure::Warn)),
+                    0
+                ),
+                HostDeficitReading::Owed(_)
+            ));
         }
-        let brief = host.observe(Some(&reading(5_500 * MB, 0, 15 * GB, OsMemoryPressure::Normal)), 0);
-        assert_eq!(brief, HostDeficitReading::Calm { headroom: 0 }, "calm inside the pressure range: no room");
+        let brief = host.observe(
+            Some(&reading(5_500 * MB, 0, 15 * GB, OsMemoryPressure::Normal)),
+            0,
+        );
+        assert_eq!(
+            brief,
+            HostDeficitReading::Calm { headroom: 0 },
+            "calm inside the pressure range: no room"
+        );
         assert_eq!(brief.headroom(), None);
-        let room = host.observe(Some(&reading(9 * GB, 0, 15 * GB, OsMemoryPressure::Normal)), 0);
-        assert_eq!(room.headroom().map(|h| h.get()), Some(9 * GB - 5_979 * MB), "room above the episode's most available");
+        let room = host.observe(
+            Some(&reading(9 * GB, 0, 15 * GB, OsMemoryPressure::Normal)),
+            0,
+        );
+        assert_eq!(
+            room.headroom().map(|h| h.get()),
+            Some(9 * GB - 5_979 * MB),
+            "room above the episode's most available"
+        );
         let mut no_verdict = reading(20 * GB, 8 * GB, 2 * GB, OsMemoryPressure::Normal);
         no_verdict.pressure = None;
-        assert_eq!(host.observe(Some(&no_verdict), 0), HostDeficitReading::NoVerdict, "no verdict: no claim either way");
+        assert_eq!(
+            host.observe(Some(&no_verdict), 0),
+            HostDeficitReading::NoVerdict,
+            "no verdict: no claim either way"
+        );
         assert_eq!(host.observe(None, 0), HostDeficitReading::NoVerdict);
     }
 
@@ -353,14 +471,38 @@ mod tests {
     fn a_clean_box_has_no_deficit_and_sheds_nothing() {
         let mut host = HostDeficit::default();
         for _ in 0..5 {
-            let deficit = host.observe(Some(&reading(12 * GB, 6 * GB, 500 * MB, OsMemoryPressure::Normal)), 1_700 * MB).owed_bytes();
+            let deficit = host
+                .observe(
+                    Some(&reading(
+                        12 * GB,
+                        6 * GB,
+                        500 * MB,
+                        OsMemoryPressure::Normal,
+                    )),
+                    1_700 * MB,
+                )
+                .owed_bytes();
             assert_eq!(deficit, 0);
             assert_eq!(PressureLevel::from_deficit(deficit), PressureLevel::Normal);
             assert!(!shed_due(PressureLevel::Normal, 5, deficit));
         }
-        let clean = snapshot(0, vec![HeldAtPriority { priority: MemoryPriority::Interactive, bytes: GB }]);
-        assert_eq!(clean.share_of_deficit(MemoryPriority::Interactive, GB), 0, "75% used is under Interactive's gate");
-        assert_eq!(host.observe(None, 0).owed_bytes(), 0, "no reading is no deficit claim");
+        let clean = snapshot(
+            0,
+            vec![HeldAtPriority {
+                priority: MemoryPriority::Interactive,
+                bytes: GB,
+            }],
+        );
+        assert_eq!(
+            clean.share_of_deficit(MemoryPriority::Interactive, GB),
+            0,
+            "75% used is under Interactive's gate"
+        );
+        assert_eq!(
+            host.observe(None, 0).owed_bytes(),
+            0,
+            "no reading is no deficit claim"
+        );
     }
 
     // what this catches: every priority shedding the whole deficit at once. A lower priority
@@ -368,14 +510,27 @@ mod tests {
     #[test]
     fn lower_priorities_give_back_first() {
         let held = vec![
-            HeldAtPriority { priority: MemoryPriority::Batch, bytes: 3 * GB },
-            HeldAtPriority { priority: MemoryPriority::Background, bytes: 2 * GB },
+            HeldAtPriority {
+                priority: MemoryPriority::Batch,
+                bytes: 3 * GB,
+            },
+            HeldAtPriority {
+                priority: MemoryPriority::Background,
+                bytes: 2 * GB,
+            },
         ];
         // RAM use is nothing here, so only the host deficit decides.
-        let quiet_ram = |deficit_bytes| PressureSnapshot { available_bytes: 64 * GB, ..snapshot(deficit_bytes, held.clone()) };
+        let quiet_ram = |deficit_bytes| PressureSnapshot {
+            available_bytes: 64 * GB,
+            ..snapshot(deficit_bytes, held.clone())
+        };
         let small = quiet_ram(GB);
         assert_eq!(small.deficit_at(MemoryPriority::Batch), GB);
-        assert_eq!(small.deficit_at(MemoryPriority::Interactive), 0, "Batch covers it");
+        assert_eq!(
+            small.deficit_at(MemoryPriority::Interactive),
+            0,
+            "Batch covers it"
+        );
         let large = quiet_ram(10 * GB);
         assert_eq!(large.deficit_at(MemoryPriority::Background), 7 * GB);
         assert_eq!(large.deficit_at(MemoryPriority::Interactive), 5 * GB);
@@ -390,11 +545,21 @@ mod tests {
         let snapshot = PressureSnapshot {
             total_bytes: 1000,
             available_bytes: 300,
-            held_by_priority: vec![HeldAtPriority { priority, bytes: 400 }],
+            held_by_priority: vec![HeldAtPriority {
+                priority,
+                bytes: 400,
+            }],
             ..PressureSnapshot::default()
         };
-        assert_eq!(snapshot.deficit_at(priority), 100, "used 700 of 1000 is 100 past Background's 0.60 gate");
-        let (a, b) = (snapshot.share_of_deficit(priority, 300), snapshot.share_of_deficit(priority, 100));
+        assert_eq!(
+            snapshot.deficit_at(priority),
+            100,
+            "used 700 of 1000 is 100 past Background's 0.60 gate"
+        );
+        let (a, b) = (
+            snapshot.share_of_deficit(priority, 300),
+            snapshot.share_of_deficit(priority, 100),
+        );
         assert_eq!((a, b), (75, 25), "in proportion to what each holds");
     }
 }

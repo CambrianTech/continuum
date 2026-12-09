@@ -56,8 +56,13 @@ impl Bus {
     }
 
     /// Claim `topic`'s one writer.
-    pub fn publisher<T: Send + Sync + 'static>(&self, topic: TopicName, key: Key) -> Result<Publisher<T>, Taken> {
-        self.with_state::<T, _>(topic, key, |entry| entry.publisher.take()).ok_or(Taken(topic))
+    pub fn publisher<T: Send + Sync + 'static>(
+        &self,
+        topic: TopicName,
+        key: Key,
+    ) -> Result<Publisher<T>, Taken> {
+        self.with_state::<T, _>(topic, key, |entry| entry.publisher.take())
+            .ok_or(Taken(topic))
     }
 
     /// Where a component subscribes to every event on `topic`.
@@ -67,31 +72,53 @@ impl Bus {
 
     /// Claim `topic`'s one emitter.
     pub fn emitter<T: Send + Sync + 'static>(&self, topic: TopicName) -> Result<Emitter<T>, Taken> {
-        self.with_stream::<T, _>(topic, |entry| entry.emitter.take()).ok_or(Taken(topic))
+        self.with_stream::<T, _>(topic, |entry| entry.emitter.take())
+            .ok_or(Taken(topic))
     }
 
-    fn with_state<T: Send + Sync + 'static, R>(&self, topic: TopicName, key: Key, f: impl FnOnce(&mut StateTopic<T>) -> R) -> R {
+    fn with_state<T: Send + Sync + 'static, R>(
+        &self,
+        topic: TopicName,
+        key: Key,
+        f: impl FnOnce(&mut StateTopic<T>) -> R,
+    ) -> R {
         let mut topics = self.states.lock();
         let id = (topic, key, TypeId::of::<T>());
         // Keyed by the type's id, so an entry found is that type.
-        if let Some(entry) = topics.get_mut(&id).and_then(|entry| entry.downcast_mut::<StateTopic<T>>()) {
+        if let Some(entry) = topics
+            .get_mut(&id)
+            .and_then(|entry| entry.downcast_mut::<StateTopic<T>>())
+        {
             return f(entry);
         }
         let (publisher, reader) = state::<T>(topic);
-        let mut entry = StateTopic { reader, publisher: Some(publisher) };
+        let mut entry = StateTopic {
+            reader,
+            publisher: Some(publisher),
+        };
         let out = f(&mut entry);
         topics.insert(id, Box::new(entry));
         out
     }
 
-    fn with_stream<T: Send + Sync + 'static, R>(&self, topic: TopicName, f: impl FnOnce(&mut StreamTopic<T>) -> R) -> R {
+    fn with_stream<T: Send + Sync + 'static, R>(
+        &self,
+        topic: TopicName,
+        f: impl FnOnce(&mut StreamTopic<T>) -> R,
+    ) -> R {
         let mut topics = self.streams.lock();
         let id = (topic, Key::ONE, TypeId::of::<T>());
-        if let Some(entry) = topics.get_mut(&id).and_then(|entry| entry.downcast_mut::<StreamTopic<T>>()) {
+        if let Some(entry) = topics
+            .get_mut(&id)
+            .and_then(|entry| entry.downcast_mut::<StreamTopic<T>>())
+        {
             return f(entry);
         }
         let (emitter, subscribe) = stream::<T>(topic);
-        let mut entry = StreamTopic { subscribe, emitter: Some(emitter) };
+        let mut entry = StreamTopic {
+            subscribe,
+            emitter: Some(emitter),
+        };
         let out = f(&mut entry);
         topics.insert(id, Box::new(entry));
         out

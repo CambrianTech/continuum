@@ -88,7 +88,9 @@ pub(super) fn render_call_args(args: &serde_json::Value) -> String {
         serde_json::Value::Object(map) => map
             .iter()
             .map(|(k, v)| match v {
-                serde_json::Value::String(s) if s.contains('\n') => format!("{k}: {}", body_reference(s)),
+                serde_json::Value::String(s) if s.contains('\n') => {
+                    format!("{k}: {}", body_reference(s))
+                }
                 serde_json::Value::String(s) => format!("{k}={s}"),
                 other => format!("{k}={other}"),
             })
@@ -105,7 +107,12 @@ fn body_reference(body: &str) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     body.hash(&mut h);
-    format!("<{} lines, {} chars, #{:x}: in your call>", body.lines().count(), body.chars().count(), h.finish())
+    format!(
+        "<{} lines, {} chars, #{:x}: in your call>",
+        body.lines().count(),
+        body.chars().count(),
+        h.finish()
+    )
 }
 
 /// Collapse tool ARGS for the recall channel: a large string value (e.g. a whole file
@@ -354,9 +361,18 @@ mod tests {
         let whole_file = "x = 1\n".repeat(4000); // ~24k chars, a real source file
         let args = serde_json::json!({ "file_path": "sympy/core/basic.py", "content": whole_file });
         let rendered = render_call_args(&args);
-        assert!(rendered.contains("file_path=sympy/core/basic.py"), "the identifier is shown whole: {rendered}");
-        assert!(rendered.contains("4000 lines, 24000 chars"), "the body is named by its shape: {rendered}");
-        assert!(!rendered.contains("x = 1"), "the body she wrote is never repeated: {rendered}");
+        assert!(
+            rendered.contains("file_path=sympy/core/basic.py"),
+            "the identifier is shown whole: {rendered}"
+        );
+        assert!(
+            rendered.contains("4000 lines, 24000 chars"),
+            "the body is named by its shape: {rendered}"
+        );
+        assert!(
+            !rendered.contains("x = 1"),
+            "the body she wrote is never repeated: {rendered}"
+        );
 
         // The rule is shape, never size: a short multi-line edit is a body too (it is in her
         // call), and a long single-line value is an identifier, shown whole.
@@ -389,7 +405,10 @@ mod tests {
             "a running act must not be remembered as ok: {running}"
         );
         assert!(running.contains("running —"), "{running}");
-        assert!(running.starts_with("⋯"), "and it carries its own mark: {running}");
+        assert!(
+            running.starts_with("⋯"),
+            "and it carries its own mark: {running}"
+        );
 
         let unreadable =
             render_act_for_recall("code/run", &args, "running", ActVerdict::Undecodable, &long);
@@ -402,8 +421,13 @@ mod tests {
         // The unchanged paths stay unchanged.
         let ok = render_act_for_recall("code/read", &args, "reading", OK_V, &long);
         assert!(ok.contains("ok —"), "{ok}");
-        let unprojected =
-            render_act_for_recall("code/read", &args, "reading", ActVerdict::Unprojected, &long);
+        let unprojected = render_act_for_recall(
+            "code/read",
+            &args,
+            "reading",
+            ActVerdict::Unprojected,
+            &long,
+        );
         assert!(
             unprojected.contains("ok —"),
             "a command that never opted in is byte-for-byte as before: {unprojected}"

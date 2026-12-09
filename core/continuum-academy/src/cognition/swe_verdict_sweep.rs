@@ -31,7 +31,7 @@ pub fn record_refusal(instance: &str, reason: &str, work_mtime_ms: Option<u64>) 
     let r = Refusal {
         instance: instance.to_string(),
         reason: reason.chars().take(400).collect(),
-        at_ms: EpochMs::now().millis(),  // pre-1970 reads 0: pre-epoch clock — the marker still records the reason and the work mtime
+        at_ms: EpochMs::now().millis(), // pre-1970 reads 0: pre-epoch clock — the marker still records the reason and the work mtime
         work_mtime_ms,
     };
     let path = refusal_path(instance);
@@ -86,7 +86,10 @@ pub fn standing_refusal_for_card(title: &str) -> Option<(String, String)> {
     static PROBED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
         std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
     // Poisoned or contended: the probe is the only thing at stake, never the decision.
-    if PROBED.lock().is_ok_and(|mut seen| seen.insert(instance.clone())) {
+    if PROBED
+        .lock()
+        .is_ok_and(|mut seen| seen.insert(instance.clone()))
+    {
         continuum_base::probe!(
             class = "bench.round.pull_skipped_ungradeable",
             instance = %instance,
@@ -106,7 +109,9 @@ mod tests {
     #[test]
     fn only_a_bench_card_with_a_standing_env_refusal_is_kept_off_the_pull() {
         assert!(!refused_on_this_box("fix the widget"));
-        assert!(!refused_on_this_box("[bench swe-bench-verified] no__such-instance-0: never graded here"));
+        assert!(!refused_on_this_box(
+            "[bench swe-bench-verified] no__such-instance-0: never graded here"
+        ));
     }
 
     // what this catches (2026-09-13, seed-4): an instance this box cannot grade — pytest-7236
@@ -116,7 +121,9 @@ mod tests {
     #[test]
     fn an_env_refusal_is_told_apart_from_a_work_refusal() {
         assert!(refusal_is_env_fault("UNGRADEABLE — PASS_TO_PASS passes 0 of 40 on the PRISTINE tree: the suite does not run"));
-        assert!(refusal_is_env_fault("UNGRADEABLE — every FAIL_TO_PASS test already passes on the pristine tree ([\"a\"])"));
+        assert!(refusal_is_env_fault(
+            "UNGRADEABLE — every FAIL_TO_PASS test already passes on the pristine tree ([\"a\"])"
+        ));
         assert!(refusal_is_env_fault("psf__requests-1766's env has no runnable test harness: era-pinned pytest cannot execute"));
         assert!(refusal_is_env_fault("could not install scikit-learn__scikit-learn-14983's repo into a venv — a cached broken env"));
         assert!(!refusal_is_env_fault("no candidate patch to grade for matplotlib__matplotlib-21568 — the workspace holds no diff"));

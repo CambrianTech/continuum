@@ -26,9 +26,16 @@ use crate::sdk_codegen::CommandDescriptor;
 #[derive(Debug, Clone, Copy)]
 pub enum WrappedCall<'a> {
     /// It names the command being called: `arguments` are that call's own.
-    Same { property: &'a str, arguments: &'a Value },
+    Same {
+        property: &'a str,
+        arguments: &'a Value,
+    },
     /// It names another command: that command, with `arguments`, is the call she meant.
-    Other { property: &'a str, command: &'static CommandDescriptor, arguments: &'a Value },
+    Other {
+        property: &'a str,
+        command: &'static CommandDescriptor,
+        arguments: &'a Value,
+    },
     /// It names nothing in her hands.
     Unknown(UnknownCall<'a>),
 }
@@ -63,14 +70,29 @@ pub fn wrapped_call<'a>(
         Some(map) if map.len() == 1 => map.iter().next()?,
         _ => return None,
     };
-    let call = if property == "tool_call" { value } else { only_key(value, "tool_call")? };
+    let call = if property == "tool_call" {
+        value
+    } else {
+        only_key(value, "tool_call")?
+    };
     let call = call.as_object().filter(|c| c.len() == 2)?;
     let name = call.get("name")?.as_str()?;
     let inner = call.get("arguments").filter(|a| a.is_object())?;
     Some(match resolve(name) {
-        Some(command) if command.name == outer => WrappedCall::Same { property, arguments: inner },
-        Some(command) => WrappedCall::Other { property, command, arguments: inner },
-        None => WrappedCall::Unknown(UnknownCall { property, name, arguments: inner }),
+        Some(command) if command.name == outer => WrappedCall::Same {
+            property,
+            arguments: inner,
+        },
+        Some(command) => WrappedCall::Other {
+            property,
+            command,
+            arguments: inner,
+        },
+        None => WrappedCall::Unknown(UnknownCall {
+            property,
+            name,
+            arguments: inner,
+        }),
     })
 }
 
@@ -79,13 +101,16 @@ fn only_key<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 /// Wrapped calls accepted since boot, per (outer command, inner command, property).
-static ACCEPTED: LazyLock<DashMap<(String, &'static str, String), u64>> = LazyLock::new(DashMap::new);
+static ACCEPTED: LazyLock<DashMap<(String, &'static str, String), u64>> =
+    LazyLock::new(DashMap::new);
 
 /// Record an accepted wrapped call (it decoded as the inner command's params): the outer and inner
 /// commands, so the manual that taught the shape is fixed at its source.
 pub fn record(outer: &str, inner: &'static str, property: &str) {
     let count = {
-        let mut entry = ACCEPTED.entry((outer.to_string(), inner, property.to_string())).or_default();
+        let mut entry = ACCEPTED
+            .entry((outer.to_string(), inner, property.to_string()))
+            .or_default();
         *entry += 1;
         *entry
     };

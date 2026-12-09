@@ -3,12 +3,12 @@
 //! produces and the hands gate holds until a release confirms them, so they live in the kernel
 //! with no layer above either.
 
-
 /// This machine's host name, read once (it cannot change under a running process): the identity a
 /// node signs its lines with, never a resource's size, so it lives with the process table's other
 /// identity reads (card 72b767a4). `None` when the OS reports none, an honest unknown.
 pub fn host_name() -> Option<&'static str> {
-    static HOST_NAME: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(sysinfo::System::host_name);
+    static HOST_NAME: std::sync::LazyLock<Option<String>> =
+        std::sync::LazyLock::new(sysinfo::System::host_name);
     HOST_NAME.as_deref()
 }
 
@@ -44,7 +44,12 @@ impl TreeEnd {
     /// What no re-check can confirm: an unproven reap of the child itself, and a tree no walk
     /// read. A holder of the end keeps these until its owner decides (Codex root on #5026).
     pub fn unknown(&self) -> impl Iterator<Item = String> + '_ {
-        self.reaped.as_ref().err().cloned().into_iter().chain(self.unwalked.clone())
+        self.reaped
+            .as_ref()
+            .err()
+            .cloned()
+            .into_iter()
+            .chain(self.unwalked.clone())
     }
 }
 
@@ -53,7 +58,6 @@ impl TreeEnd {
 // and asks it every question it has. On the IntelMac (2026-11-04) the cargo-target pools built a
 // fresh table per profile rung on every 5 s broker tick: ~1.5 cores of the core for a disk
 // eviction that freed nothing (card b958bed4).
-
 
 /// One process as one read of the table saw it.
 #[derive(Debug, Clone)]
@@ -87,7 +91,10 @@ impl ProcessTable {
             .processes()
             .iter()
             .map(|(pid, process)| ProcessRow {
-                identity: ProcessIdentity { pid: pid.as_u32(), start_time: process.start_time() },
+                identity: ProcessIdentity {
+                    pid: pid.as_u32(),
+                    start_time: process.start_time(),
+                },
                 name: process.name().to_string_lossy().into_owned(),
                 exe: process
                     .exe()
@@ -114,7 +121,13 @@ impl ProcessTable {
 
     /// The executable of the first of `pids` the table holds with an image path.
     pub fn exe_of(&self, pids: &[u32]) -> Option<&Path> {
-        pids.iter().find_map(|pid| self.rows.iter().find(|row| row.identity.pid == *pid)?.exe.as_deref())
+        pids.iter().find_map(|pid| {
+            self.rows
+                .iter()
+                .find(|row| row.identity.pid == *pid)?
+                .exe
+                .as_deref()
+        })
     }
 
     /// The first compiler (`rustc`, `cargo`) running anywhere on the host, if any.
@@ -151,16 +164,24 @@ pub fn descendants(pid: u32) -> Vec<ProcessIdentity> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
     let mut sys = System::new();
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-    let mut children: std::collections::HashMap<u32, Vec<ProcessIdentity>> = std::collections::HashMap::new();
+    let mut children: std::collections::HashMap<u32, Vec<ProcessIdentity>> =
+        std::collections::HashMap::new();
     for (child, process) in sys.processes() {
         if let Some(parent) = process.parent() {
-            children.entry(parent.as_u32()).or_default().push(ProcessIdentity { pid: child.as_u32(), start_time: process.start_time() });
+            children
+                .entry(parent.as_u32())
+                .or_default()
+                .push(ProcessIdentity {
+                    pid: child.as_u32(),
+                    start_time: process.start_time(),
+                });
         }
     }
     let mut found: Vec<(usize, ProcessIdentity)> = Vec::new();
     let mut frontier = vec![(pid, 0usize)];
     while let Some((at, depth)) = frontier.pop() {
-        for &child in children.get(&at).into_iter().flatten() { // a pid with no children has no entry
+        for &child in children.get(&at).into_iter().flatten() {
+            // a pid with no children has no entry
             if found.iter().any(|(_, seen)| seen.pid == child.pid) {
                 continue; // a table read mid-fork can list a pid twice; walk it once
             }
@@ -181,12 +202,17 @@ pub fn still_present(set: &[ProcessIdentity]) -> Vec<ProcessIdentity> {
     }
     let pids: Vec<Pid> = set.iter().map(|who| Pid::from_u32(who.pid)).collect();
     let mut sys = System::new();
-    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), true, ProcessRefreshKind::nothing());
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&pids),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
     set.iter()
         .copied()
         .filter(|who| {
-            sys.process(Pid::from_u32(who.pid))
-                .is_some_and(|p| p.start_time() == who.start_time && p.status() != ProcessStatus::Zombie)
+            sys.process(Pid::from_u32(who.pid)).is_some_and(|p| {
+                p.start_time() == who.start_time && p.status() != ProcessStatus::Zombie
+            })
         })
         .collect()
 }
@@ -210,10 +236,16 @@ pub fn listed(pid: u32) -> Listed {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
     let target = Pid::from_u32(pid);
     let mut sys = System::new();
-    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[target]), true, ProcessRefreshKind::nothing());
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[target]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
     match sys.process(target) {
         Some(p) if p.status() == ProcessStatus::Zombie => Listed::Exited,
-        Some(p) => Listed::Running { start_time: p.start_time() },
+        Some(p) => Listed::Running {
+            start_time: p.start_time(),
+        },
         None => Listed::NotListed,
     }
 }
@@ -276,7 +308,11 @@ impl CpuWatch {
             CpuTime::Used(used) => Some(used),
         };
         let before = std::mem::replace(&mut self.last, now);
-        CpuSample::Alive { spent: before.zip(now).map(|(before, now)| now.saturating_sub(before)) }
+        CpuSample::Alive {
+            spent: before
+                .zip(now)
+                .map(|(before, now)| now.saturating_sub(before)),
+        }
     }
 }
 
@@ -292,8 +328,13 @@ mod tests {
             true,
             sysinfo::ProcessRefreshKind::nothing(),
         );
-        let start_time = sys.process(sysinfo::Pid::from_u32(pid)).map(sysinfo::Process::start_time);
-        ProcessIdentity { pid, start_time: start_time.expect("test: this process is in the table") }
+        let start_time = sys
+            .process(sysinfo::Pid::from_u32(pid))
+            .map(sysinfo::Process::start_time);
+        ProcessIdentity {
+            pid,
+            start_time: start_time.expect("test: this process is in the table"),
+        }
     }
 
     // what this catches (the IntelMac, 2026-11-04 16:24Z, an engine replaced while it worked; and
@@ -304,7 +345,11 @@ mod tests {
     fn a_cpu_read_is_fenced_by_pid_and_start_time() {
         let me = own_identity();
         let mut watch = CpuWatch::new(me);
-        assert_eq!(watch.sample(), CpuSample::Alive { spent: None }, "a first read has nothing to compare");
+        assert_eq!(
+            watch.sample(),
+            CpuSample::Alive { spent: None },
+            "a first read has nothing to compare"
+        );
         // Spend CPU well past the coarsest counter's resolution (Linux clock ticks).
         let spin_until = std::time::Instant::now() + std::time::Duration::from_millis(400);
         let mut spun = 0u64;
@@ -313,21 +358,42 @@ mod tests {
         }
         let readable = continuum_host::process_usage::cpu_time(me.pid).is_some();
         match watch.sample() {
-            CpuSample::Alive { spent: Some(spent) } => assert!(spent > std::time::Duration::ZERO, "a spinning process's counter advanced"),
-            CpuSample::Alive { spent: None } => assert!(!readable, "this OS reads the counter, so a second read compares"),
+            CpuSample::Alive { spent: Some(spent) } => assert!(
+                spent > std::time::Duration::ZERO,
+                "a spinning process's counter advanced"
+            ),
+            CpuSample::Alive { spent: None } => assert!(
+                !readable,
+                "this OS reads the counter, so a second read compares"
+            ),
             CpuSample::Gone => panic!("test: this process is running"),
         }
-        let reused = ProcessIdentity { pid: me.pid, start_time: me.start_time.wrapping_add(1) };
-        assert_eq!(cpu_time(reused), CpuTime::Gone, "a pid naming another process is gone");
+        let reused = ProcessIdentity {
+            pid: me.pid,
+            start_time: me.start_time.wrapping_add(1),
+        };
+        assert_eq!(
+            cpu_time(reused),
+            CpuTime::Gone,
+            "a pid naming another process is gone"
+        );
         assert_eq!(CpuWatch::new(reused).sample(), CpuSample::Gone);
         // This test binary, asked to run a test that does not exist: a child on every OS that exits at once.
-        let mut child = std::process::Command::new(std::env::current_exe().expect("test: own executable"))
-            .args(["--exact", "no_such_test"])
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .expect("test: spawn a child");
-        let exited = ProcessIdentity { pid: child.id(), start_time: 0 };
+        let mut child =
+            std::process::Command::new(std::env::current_exe().expect("test: own executable"))
+                .args(["--exact", "no_such_test"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .expect("test: spawn a child");
+        let exited = ProcessIdentity {
+            pid: child.id(),
+            start_time: 0,
+        };
         child.wait().expect("test: reap the child");
-        assert_eq!(cpu_time(exited), CpuTime::Gone, "an exited, reaped process is gone");
+        assert_eq!(
+            cpu_time(exited),
+            CpuTime::Gone,
+            "an exited, reaped process is gone"
+        );
     }
 }

@@ -44,10 +44,23 @@ impl Source<ContextMessage> for OpenViews<'_> {
         let mut items = vec![self.standing("banner", Views::banner())];
         // A view follows from the act that last read it.
         items.extend(lines.into_iter().map(|line| {
-            let id = element(self.persona, Producer::OpenView, format!("{}#{}", line.key, line.touched_seq).as_bytes());
-            let cause = Cause::Of(element(self.persona, Producer::Act, &line.touched_seq.to_be_bytes()));
-            Item::whole(id, cause, line.key, ContextMessage::user(format!("- {}", line.full)))
-                .with_pointer(ContextMessage::user(format!("- {}", line.pointer)))
+            let id = element(
+                self.persona,
+                Producer::OpenView,
+                format!("{}#{}", line.key, line.touched_seq).as_bytes(),
+            );
+            let cause = Cause::Of(element(
+                self.persona,
+                Producer::Act,
+                &line.touched_seq.to_be_bytes(),
+            ));
+            Item::whole(
+                id,
+                cause,
+                line.key,
+                ContextMessage::user(format!("- {}", line.full)),
+            )
+            .with_pointer(ContextMessage::user(format!("- {}", line.pointer)))
         }));
         items
     }
@@ -61,7 +74,8 @@ impl Source<ContextMessage> for OpenViews<'_> {
             .map(|key| {
                 let id = element(self.persona, Producer::Notice, key.as_bytes());
                 let message = ContextMessage::user(format!("- [not visible from here] {key}"));
-                Item::whole(id, Cause::Root(Origin::External), key, message.clone()).with_pointer(message)
+                Item::whole(id, Cause::Root(Origin::External), key, message.clone())
+                    .with_pointer(message)
             })
             .collect()
     }

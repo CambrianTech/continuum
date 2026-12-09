@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use super::{Delivered, Key, Component};
+use super::{Component, Delivered, Key};
 use continuum_flow::dataflow::{Emitter, InputRevision, Provenance, Publisher, RunId, TopicName};
 use continuum_flow::StageInput;
 
@@ -45,8 +45,19 @@ pub struct Ctx<P: Component> {
 }
 
 impl<P: Component> Ctx<P> {
-    pub(super) fn new(run: RunId, myself: &InputSlot<P::Input>, windows: super::wiring::Windows) -> Self {
-        Self { run, from: None, myself: myself.clone(), timers: HashMap::new(), urgency: super::Urgency::Content, windows }
+    pub(super) fn new(
+        run: RunId,
+        myself: &InputSlot<P::Input>,
+        windows: super::wiring::Windows,
+    ) -> Self {
+        Self {
+            run,
+            from: None,
+            myself: myself.clone(),
+            timers: HashMap::new(),
+            urgency: super::Urgency::Content,
+            windows,
+        }
     }
 
     /// Resize its window on `topic` (one it hears): from a measurement it just took, never a constant.
@@ -55,7 +66,9 @@ impl<P: Component> Ctx<P> {
         // held through the resize: once `Running::take_window` has the window, no resize of this
         // component's can still land on it (Codex on #6236)
         let windows = self.windows.lock();
-        let Some(window) = windows.get(&topic) else { return false };
+        let Some(window) = windows.get(&topic) else {
+            return false;
+        };
         window.resize(holds);
         true
     }
@@ -67,7 +80,10 @@ impl<P: Component> Ctx<P> {
 
     /// Who produced what is published now, from which input.
     pub fn provenance(&self) -> Provenance {
-        Provenance { by: self.run, from: self.from.into_iter().collect() }
+        Provenance {
+            by: self.run,
+            from: self.from.into_iter().collect(),
+        }
     }
 
     /// Say how much it wants to act. The engine publishes it, with its intake depth beside it,
@@ -80,16 +96,27 @@ impl<P: Component> Ctx<P> {
     /// `None` before its intake exists.
     pub(super) fn current_need(&self) -> Option<super::Need> {
         let waiting = self.myself.0.get()?.waiting();
-        Some(super::Need { urgency: self.urgency, waiting })
+        Some(super::Need {
+            urgency: self.urgency,
+            waiting,
+        })
     }
 
     /// Publish a state this component writes, stamped with its provenance.
-    pub fn publish<T: Send + Sync + 'static>(&self, publisher: &mut Publisher<T>, value: T) -> InputRevision {
+    pub fn publish<T: Send + Sync + 'static>(
+        &self,
+        publisher: &mut Publisher<T>,
+        value: T,
+    ) -> InputRevision {
         publisher.publish(value, self.provenance())
     }
 
     /// Emit an event this component writes. Never waits: each subscriber has its own window.
-    pub fn emit<T: Send + Sync + 'static>(&self, emitter: &mut Emitter<T>, value: T) -> InputRevision {
+    pub fn emit<T: Send + Sync + 'static>(
+        &self,
+        emitter: &mut Emitter<T>,
+        value: T,
+    ) -> InputRevision {
         emitter.emit(value)
     }
 
@@ -97,11 +124,17 @@ impl<P: Component> Ctx<P> {
     /// deadline it chose, kept on the node's one clock, never a poll.
     pub fn after(&mut self, key: Key, after: Duration, input: P::Input) {
         self.cancel(key);
-        let Some(myself) = self.myself.0.get().cloned() else { return };
+        let Some(myself) = self.myself.0.get().cloned() else {
+            return;
+        };
         let alarm = continuum_flow::clock::at(tokio::time::Instant::now() + after, move || {
             tokio::spawn(async move {
                 if myself.send(Delivered::act(input)).await.is_err() {
-                    continuum_base::probe!(class = "sage.component.timer_after_stop", component = P::NAME, "a component stopped before its timer fell due");
+                    continuum_base::probe!(
+                        class = "sage.component.timer_after_stop",
+                        component = P::NAME,
+                        "a component stopped before its timer fell due"
+                    );
                 }
             });
         });
@@ -112,16 +145,28 @@ impl<P: Component> Ctx<P> {
     /// this component as an input through `into`. Its handler returns at once: the component keeps
     /// hearing everything else while the work runs, and takes the result like any other input, never
     /// awaiting it inside `handle` (where its worker would be held for the work's whole length).
-    pub fn off<R: Send + 'static>(&self, work: impl FnOnce() -> R + Send + 'static, into: impl FnOnce(R) -> P::Input + Send + 'static) {
-        let Some(myself) = self.myself.0.get().cloned() else { return };
+    pub fn off<R: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> R + Send + 'static,
+        into: impl FnOnce(R) -> P::Input + Send + 'static,
+    ) {
+        let Some(myself) = self.myself.0.get().cloned() else {
+            return;
+        };
         tokio::spawn(async move {
             match tokio::task::spawn_blocking(work).await {
                 Ok(result) => {
                     if myself.send(Delivered::act(into(result))).await.is_err() {
-                        continuum_base::probe!(class = "sage.component.off_after_stop", component = P::NAME, "a component stopped before its off-worker result came back");
+                        continuum_base::probe!(
+                            class = "sage.component.off_after_stop",
+                            component = P::NAME,
+                            "a component stopped before its off-worker result came back"
+                        );
                     }
                 }
-                Err(join) => continuum_base::probe!(class = "sage.component.off_failed", component = P::NAME, why = %join, "a component's off-worker work did not finish"),
+                Err(join) => {
+                    continuum_base::probe!(class = "sage.component.off_failed", component = P::NAME, why = %join, "a component's off-worker work did not finish")
+                }
             }
         });
     }

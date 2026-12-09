@@ -44,9 +44,16 @@ pub fn mapping(path: &Path, cancelled: &dyn Fn() -> bool) -> io::Result<Vec<File
     }
     for (depth, component) in path.ancestors().enumerate() {
         if cancelled() {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "read pin cancelled"));
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "read pin cancelled",
+            ));
         }
-        let role = if depth == 0 { Component::Input } else { Component::Ancestor };
+        let role = if depth == 0 {
+            Component::Input
+        } else {
+            Component::Ancestor
+        };
         held.push(os::hold_component(component, role)?);
     }
     Ok(held)
@@ -71,11 +78,18 @@ mod tests {
         file(&input).unwrap().read_to_end(&mut text).unwrap();
         assert_eq!(text, b"gene");
         let held = mapping(&input, &|| false).unwrap();
-        let components = if FORBIDS_REPLACEMENT { input.ancestors().count() } else { 0 };
+        let components = if FORBIDS_REPLACEMENT {
+            input.ancestors().count()
+        } else {
+            0
+        };
         assert_eq!(held.len(), components);
         drop(held);
         if FORBIDS_REPLACEMENT {
-            assert_eq!(mapping(&input, &|| true).unwrap_err().kind(), io::ErrorKind::Interrupted);
+            assert_eq!(
+                mapping(&input, &|| true).unwrap_err().kind(),
+                io::ErrorKind::Interrupted
+            );
         }
     }
 }

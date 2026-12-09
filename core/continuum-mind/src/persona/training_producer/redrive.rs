@@ -12,7 +12,11 @@ use uuid::Uuid;
 /// Persona -> "another pass was requested while this one ran".
 static RUNNING: LazyLock<Mutex<HashMap<Uuid, bool>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-pub(super) fn request(persona: Uuid, name: String, runtime: Arc<crate::persona::PersonaAircRuntime>) {
+pub(super) fn request(
+    persona: Uuid,
+    name: String,
+    runtime: Arc<crate::persona::PersonaAircRuntime>,
+) {
     let Ok(mut running) = RUNNING.lock() else {
         return; // poisoned by a panicked pass: her next registration replays every review
     };
@@ -25,7 +29,9 @@ pub(super) fn request(persona: Uuid, name: String, runtime: Arc<crate::persona::
     tokio::spawn(async move {
         loop {
             super::reconcile_reviews(&name, runtime.airc()).await;
-            let Ok(mut running) = RUNNING.lock() else { return };
+            let Ok(mut running) = RUNNING.lock() else {
+                return;
+            };
             match running.get_mut(&persona) {
                 Some(again) if *again => *again = false,
                 _ => {

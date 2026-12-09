@@ -15,8 +15,7 @@ pub(super) fn register_cognition_and_memory_modules(
     serving_daemon: &Arc<crate::modules::serving_daemon::ServingDaemonModule>,
 ) -> CognitionHandles {
     // Shared state for per-persona cognition (unified: engine + inbox + rate limiter + sleep + adapters + genome)
-    let cognition_state =
-        Arc::new(CognitionState::new().with_gpu_manager(gpu_manager.clone()));
+    let cognition_state = Arc::new(CognitionState::new().with_gpu_manager(gpu_manager.clone()));
     let personas = cognition_state.personas.clone();
     runtime.register(Arc::new(CognitionModule::new(cognition_state)));
 
@@ -48,7 +47,5 @@ pub(super) fn register_cognition_and_memory_modules(
     // Phase 3: RagModule (batched RAG composition with parallel Rayon loading)
     let rag_state = Arc::new(RagState::new(memory_manager.clone()));
     runtime.register(Arc::new(RagModule::new(rag_state)));
-    CognitionHandles {
-        channel_registries,
-    }
+    CognitionHandles { channel_registries }
 }

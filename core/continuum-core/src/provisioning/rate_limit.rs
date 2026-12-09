@@ -81,7 +81,10 @@ impl RateLimit {
             .max()
             .map(|w| w.min(now_ms.saturating_add(MAX_HONORED_WAIT_MS)));
 
-        Self { wait_until_ms, remaining }
+        Self {
+            wait_until_ms,
+            remaining,
+        }
     }
 
     /// May the caller make a request at `now_ms`? False while inside an imposed wait.
@@ -94,7 +97,9 @@ impl RateLimit {
 
     /// Ms the caller must still wait at `now_ms` (0 if clear) — for a probe / a sleep.
     pub fn remaining_wait_ms(&self, now_ms: u64) -> u64 {
-        self.wait_until_ms.map(|u| u.saturating_sub(now_ms)).unwrap_or(0)
+        self.wait_until_ms
+            .map(|u| u.saturating_sub(now_ms))
+            .unwrap_or(0)
     }
 }
 
@@ -185,7 +190,14 @@ mod tests {
         assert_eq!(r.remaining_wait_ms(NOW), 30_000);
 
         // Retry-After as an HTTP-date goes through the caller's parser seam.
-        let r = RateLimit::from_headers(429, Some("Wed, 21 Oct 2026 07:28:00 GMT"), None, None, NOW, date_parser);
+        let r = RateLimit::from_headers(
+            429,
+            Some("Wed, 21 Oct 2026 07:28:00 GMT"),
+            None,
+            None,
+            NOW,
+            date_parser,
+        );
         assert_eq!(r.wait_until_ms, Some(NOW + 120_000));
 
         // Quota exhausted (remaining 0) waits until reset even on a 200.
@@ -213,7 +225,11 @@ mod tests {
         let mut t = RateLimitTracker::default();
         assert_eq!(t.wait_ms(NOW), 0, "clear before any response");
         t.observe(429, &h, NOW);
-        assert_eq!(t.wait_ms(NOW), 45_000, "the host's Retry-After drives the sleep");
+        assert_eq!(
+            t.wait_ms(NOW),
+            45_000,
+            "the host's Retry-After drives the sleep"
+        );
         assert_eq!(t.wait_ms(NOW + 45_000), 0, "clear once the window passes");
         // A healthy response with quota clears the wait.
         let mut ok = HeaderMap::new();

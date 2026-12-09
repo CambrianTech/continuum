@@ -58,23 +58,60 @@ async fn rig(dir: &std::path::Path, cells: Option<u64>) -> Rig {
     let (root, slots, hold, server) = fake_engine(dir.to_path_buf()).await;
     *hold.cells.lock().expect("test: fixture mutex") = cells;
     let (endpoint, pool) = boot(&root, dir).await;
-    Rig { root, slots, hold, endpoint, pool, server }
+    Rig {
+        root,
+        slots,
+        hold,
+        endpoint,
+        pool,
+        server,
+    }
 }
 
 impl Rig {
     /// One act of `mind`: admitted, then her slot holds `tokens`.
-    async fn act(&self, lanes: &crate::inference::slots::DecodeBound, client: &reqwest::Client, mind: u128, tokens: u64) -> PageIn {
-        act(lanes, &self.pool, client, &self.root, &self.slots, mind, tokens).await
+    async fn act(
+        &self,
+        lanes: &crate::inference::slots::DecodeBound,
+        client: &reqwest::Client,
+        mind: u128,
+        tokens: u64,
+    ) -> PageIn {
+        act(
+            lanes,
+            &self.pool,
+            client,
+            &self.root,
+            &self.slots,
+            mind,
+            tokens,
+        )
+        .await
     }
 
     /// One admission of `mind`. A warm turn generates (her slot then holds `tokens`); a cold one is
     /// dropped ungenerated, as a cancelled turn would be. Deferred when admission refuses or is
     /// still waiting after the adapter's own page-switch bound on an unmeasured node
     /// ([`kv_page_wedge_bound`]): a restore that has not resolved by then is not resolving.
-    async fn attempt(&self, lanes: &crate::inference::slots::DecodeBound, client: &reqwest::Client, mind: u128, tokens: u64) -> Attempt {
+    async fn attempt(
+        &self,
+        lanes: &crate::inference::slots::DecodeBound,
+        client: &reqwest::Client,
+        mind: u128,
+        tokens: u64,
+    ) -> Attempt {
         let admitted = tokio::time::timeout(
             crate::inference::turn_admission::kv_page_wedge_bound(0),
-            admit_turn(lanes, crate::inference::slots::SlotClass::Turn, Some(key(mind)), Some(self.pool.clone()), client, &self.root, tokens, std::time::Duration::ZERO),
+            admit_turn(
+                lanes,
+                crate::inference::slots::SlotClass::Turn,
+                Some(key(mind)),
+                Some(self.pool.clone()),
+                client,
+                &self.root,
+                tokens,
+                std::time::Duration::ZERO,
+            ),
         )
         .await;
         let Ok(Ok(mut turn)) = admitted else {
@@ -83,7 +120,10 @@ impl Rig {
         match turn.page_in() {
             PageIn::Restored | PageIn::RestoredBehindLive | PageIn::Resident => {
                 let slot = turn.slot().expect("test: a mind's turn holds a slot");
-                self.slots.lock().expect("test: fixture mutex").insert(slot, format!("{mind}:{tokens}"));
+                self.slots
+                    .lock()
+                    .expect("test: fixture mutex")
+                    .insert(slot, format!("{mind}:{tokens}"));
                 turn.generation_completed();
                 Attempt::Warm
             }
@@ -93,8 +133,20 @@ impl Rig {
 
     /// Stop the way the M5 went down between engines: the stop's checkpoint saves every resident.
     async fn checkpoint_and_stop(self, client: &reqwest::Client) {
-        let stopped = crate::inference::slots::page_io::checkpoint_endpoint(client, &self.root, &self.endpoint, || {}).await;
-        assert!(matches!(stopped, crate::inference::slots::page_io::OwnedStopCheckpoint::Saved { .. }), "test: the stop saves every resident: {stopped:?}");
+        let stopped = crate::inference::slots::page_io::checkpoint_endpoint(
+            client,
+            &self.root,
+            &self.endpoint,
+            || {},
+        )
+        .await;
+        assert!(
+            matches!(
+                stopped,
+                crate::inference::slots::page_io::OwnedStopCheckpoint::Saved { .. }
+            ),
+            "test: the stop saves every resident: {stopped:?}"
+        );
         self.server.abort();
     }
 
@@ -107,20 +159,30 @@ impl Rig {
 /// confirmed; two others resident, one holding 70,000 cells (more than the 66,552 the pool leaves
 /// her page). Her return evicts the small resident and asks the engine to restore her page,
 /// which the engine refuses: "failed to find 59144 available cells".
-async fn refused_for_free_cells(dir: &std::path::Path, lanes: &crate::inference::slots::DecodeBound, client: &reqwest::Client) -> Rig {
+async fn refused_for_free_cells(
+    dir: &std::path::Path,
+    lanes: &crate::inference::slots::DecodeBound,
+    client: &reqwest::Client,
+) -> Rig {
     let cells = free_cells();
     let rig = rig(dir, Some(cells.pool_cells)).await;
     rig.act(lanes, client, 1, cells.page_cells).await;
     rig.act(lanes, client, 2, cells.others_resident_cells).await;
     // Shape: a small third resident whose act pages Aiko out (the cheapest tail goes first).
     rig.act(lanes, client, 3, 1_000).await;
-    assert!(rig.pool.confirms(&key(1)), "test: her page was saved and confirmed");
+    assert!(
+        rig.pool.confirms(&key(1)),
+        "test: her page was saved and confirmed"
+    );
     rig
 }
 
 /// Release a resident's KV, as a verified erase or page-out would: the engine's cells come back.
 fn reclaim(slots: &Slots, mind: u128) {
-    slots.lock().expect("test: fixture mutex").retain(|_, held| !held.starts_with(&format!("{mind}:")));
+    slots
+        .lock()
+        .expect("test: fixture mutex")
+        .retain(|_, held| !held.starts_with(&format!("{mind}:")));
 }
 
 // what this catches (the M5, 2026-11-04: restore 400 "failed to find 59144 available cells" in a
@@ -133,11 +195,16 @@ fn reclaim(slots: &Slots, mind: u128) {
 async fn a_capacity_refusal_keeps_her_confirmation_across_a_restart() {
     let cells = free_cells();
     let dir = tempfile::tempdir().expect("test: page dir");
-    let (client, lanes) = (reqwest::Client::new(), crate::inference::slots::DecodeBound::with_permits(2));
+    let (client, lanes) = (
+        reqwest::Client::new(),
+        crate::inference::slots::DecodeBound::with_permits(2),
+    );
     let core_a = refused_for_free_cells(dir.path(), &lanes, &client).await;
     let outcome = core_a.attempt(&lanes, &client, 1, cells.page_cells).await;
     let refused = core_a.refused();
-    let expected = RestoreOutcome::DeferredCapacity(CapacityShortfall::FreeCells { requested: cells.page_cells });
+    let expected = RestoreOutcome::DeferredCapacity(CapacityShortfall::FreeCells {
+        requested: cells.page_cells,
+    });
     assert!(expected.keeps_confirmation());
     core_a.server.abort();
 
@@ -147,7 +214,11 @@ async fn a_capacity_refusal_keeps_her_confirmation_across_a_restart() {
         "{expected:?} keeps her confirmation across a restart; the persisted ledger lost it \
          (first core: {outcome:?}, {refused} engine refusal(s))"
     );
-    assert_eq!(core_b.attempt(&lanes, &client, 1, cells.page_cells).await, Attempt::Warm, "she restores, never cold");
+    assert_eq!(
+        core_b.attempt(&lanes, &client, 1, cells.page_cells).await,
+        Attempt::Warm,
+        "she restores, never cold"
+    );
     core_b.server.abort();
 }
 
@@ -159,12 +230,22 @@ async fn a_capacity_refusal_keeps_her_confirmation_across_a_restart() {
 async fn verified_reclamation_restores_her_without_a_cold_prefill() {
     let cells = free_cells();
     let dir = tempfile::tempdir().expect("test: page dir");
-    let (client, lanes) = (reqwest::Client::new(), crate::inference::slots::DecodeBound::with_permits(2));
+    let (client, lanes) = (
+        reqwest::Client::new(),
+        crate::inference::slots::DecodeBound::with_permits(2),
+    );
     let core = refused_for_free_cells(dir.path(), &lanes, &client).await;
     let first = core.attempt(&lanes, &client, 1, cells.page_cells).await;
-    assert!(!matches!(first, Attempt::Cold(_)), "a capacity refusal handed her a cold turn: {first:?}");
+    assert!(
+        !matches!(first, Attempt::Cold(_)),
+        "a capacity refusal handed her a cold turn: {first:?}"
+    );
     reclaim(&core.slots, 2);
-    assert_eq!(core.attempt(&lanes, &client, 1, cells.page_cells).await, Attempt::Warm, "after reclamation she restores");
+    assert_eq!(
+        core.attempt(&lanes, &client, 1, cells.page_cells).await,
+        Attempt::Warm,
+        "after reclamation she restores"
+    );
     assert!(core.pool.confirms(&key(1)));
     core.server.abort();
 }
@@ -181,7 +262,10 @@ async fn verified_reclamation_restores_her_without_a_cold_prefill() {
 async fn a_page_larger_than_the_whole_pool_stays_confirmed_and_is_never_asked_for() {
     let oversize = day().oversize.value;
     let dir = tempfile::tempdir().expect("test: page dir");
-    let (client, lanes) = (reqwest::Client::new(), crate::inference::slots::DecodeBound::with_permits(2));
+    let (client, lanes) = (
+        reqwest::Client::new(),
+        crate::inference::slots::DecodeBound::with_permits(2),
+    );
     let [first_page, second_page] = oversize.pages;
     let larger = rig(dir.path(), None).await;
     larger.act(&lanes, &client, 1, first_page).await;
@@ -189,16 +273,31 @@ async fn a_page_larger_than_the_whole_pool_stays_confirmed_and_is_never_asked_fo
     larger.checkpoint_and_stop(&client).await;
 
     let small = rig(dir.path(), Some(oversize.pool_cells)).await;
-    assert!(u64::from(oversize.launch_ctx) < first_page && first_page > oversize.pool_cells, "test: the recorded page exceeds the pool");
-    let expected = RestoreOutcome::DeferredCapacity(CapacityShortfall::ExceedsPool { tokens: first_page, pool: oversize.pool_cells });
+    assert!(
+        u64::from(oversize.launch_ctx) < first_page && first_page > oversize.pool_cells,
+        "test: the recorded page exceeds the pool"
+    );
+    let expected = RestoreOutcome::DeferredCapacity(CapacityShortfall::ExceedsPool {
+        tokens: first_page,
+        pool: oversize.pool_cells,
+    });
     let tries = [
         small.attempt(&lanes, &client, 1, first_page).await,
         small.attempt(&lanes, &client, 1, first_page).await,
     ];
     let asked = small.hold.restores.load(SeqCst);
-    assert!(tries.iter().all(|t| !matches!(t, Attempt::Cold(_))), "{expected:?} handed her a cold turn: {tries:?}");
-    assert!(small.pool.confirms(&key(1)), "{expected:?} keeps her confirmation: {tries:?}");
-    assert_eq!(asked, 0, "admission asked the engine {asked} time(s) for a page larger than its whole pool");
+    assert!(
+        tries.iter().all(|t| !matches!(t, Attempt::Cold(_))),
+        "{expected:?} handed her a cold turn: {tries:?}"
+    );
+    assert!(
+        small.pool.confirms(&key(1)),
+        "{expected:?} keeps her confirmation: {tries:?}"
+    );
+    assert_eq!(
+        asked, 0,
+        "admission asked the engine {asked} time(s) for a page larger than its whole pool"
+    );
     small.server.abort();
 }
 
@@ -210,14 +309,26 @@ async fn a_page_larger_than_the_whole_pool_stays_confirmed_and_is_never_asked_fo
 #[ignore = "ONE-ACT slice 1b: an incompatible destination keeps the artifact and its provenance"]
 async fn an_incompatible_destination_keeps_the_page_for_a_compatible_one() {
     let dir = tempfile::tempdir().expect("test: page dir");
-    let (client, lanes) = (reqwest::Client::new(), crate::inference::slots::DecodeBound::with_permits(2));
+    let (client, lanes) = (
+        reqwest::Client::new(),
+        crate::inference::slots::DecodeBound::with_permits(2),
+    );
     let core_a = rig(dir.path(), None).await;
     for (mind, tokens) in [(1, 100), (2, 200), (3, 300)] {
         core_a.act(&lanes, &client, mind, tokens).await;
     }
-    core_a.hold.scripted.lock().expect("test: fixture mutex").push_back(INCOMPATIBLE_REFUSAL.to_owned());
+    core_a
+        .hold
+        .scripted
+        .lock()
+        .expect("test: fixture mutex")
+        .push_back(INCOMPATIBLE_REFUSAL.to_owned());
     let outcome = core_a.attempt(&lanes, &client, 1, 100).await;
-    assert_eq!(core_a.pool.page_on_disk(&key(1)), Some(true), "the artifact is never deleted by a refusal");
+    assert_eq!(
+        core_a.pool.page_on_disk(&key(1)),
+        Some(true),
+        "the artifact is never deleted by a refusal"
+    );
     let kept = core_a.pool.confirms(&key(1));
     core_a.server.abort();
 
@@ -227,7 +338,11 @@ async fn an_incompatible_destination_keeps_the_page_for_a_compatible_one() {
         "{:?} keeps her provenance (kept in the refusing core: {kept}; first attempt {outcome:?})",
         RestoreOutcome::Incompatible
     );
-    assert_eq!(core_b.attempt(&lanes, &client, 1, 100).await, Attempt::Warm, "a compatible engine restores it");
+    assert_eq!(
+        core_b.attempt(&lanes, &client, 1, 100).await,
+        Attempt::Warm,
+        "a compatible engine restores it"
+    );
     core_b.server.abort();
 }
 
@@ -239,19 +354,39 @@ async fn an_incompatible_destination_keeps_the_page_for_a_compatible_one() {
 #[tokio::test]
 async fn proven_corruption_invalidates_only_the_affected_page() {
     let dir = tempfile::tempdir().expect("test: page dir");
-    let (client, lanes) = (reqwest::Client::new(), crate::inference::slots::DecodeBound::with_permits(2));
+    let (client, lanes) = (
+        reqwest::Client::new(),
+        crate::inference::slots::DecodeBound::with_permits(2),
+    );
     let core = rig(dir.path(), None).await;
     // Minds 1 and 2 are paged out by 3 and 4 (the cheapest tail goes first).
     for (mind, tokens) in [(1, 100), (2, 200), (3, 300), (4, 400)] {
         core.act(&lanes, &client, mind, tokens).await;
     }
-    assert!(core.pool.confirms(&key(1)) && core.pool.confirms(&key(2)), "test: both pages saved and confirmed");
-    core.hold.scripted.lock().expect("test: fixture mutex").push_back(CORRUPT_REFUSAL.to_owned());
+    assert!(
+        core.pool.confirms(&key(1)) && core.pool.confirms(&key(2)),
+        "test: both pages saved and confirmed"
+    );
+    core.hold
+        .scripted
+        .lock()
+        .expect("test: fixture mutex")
+        .push_back(CORRUPT_REFUSAL.to_owned());
     let corrupt = core.attempt(&lanes, &client, 1, 100).await;
     assert!(!RestoreOutcome::InvalidPage.keeps_confirmation());
-    assert!(!core.pool.confirms(&key(1)), "the corrupt page is no longer offered: {corrupt:?}");
-    assert!(core.pool.confirms(&key(2)), "another mind's page is untouched");
-    assert_eq!(core.attempt(&lanes, &client, 2, 200).await, Attempt::Warm, "and it restores");
+    assert!(
+        !core.pool.confirms(&key(1)),
+        "the corrupt page is no longer offered: {corrupt:?}"
+    );
+    assert!(
+        core.pool.confirms(&key(2)),
+        "another mind's page is untouched"
+    );
+    assert_eq!(
+        core.attempt(&lanes, &client, 2, 200).await,
+        Attempt::Warm,
+        "and it restores"
+    );
     core.server.abort();
 }
 
@@ -264,10 +399,15 @@ async fn proven_corruption_invalidates_only_the_affected_page() {
 async fn concurrent_admissions_never_double_spend_free_cells() {
     let cells = free_cells();
     let dir = tempfile::tempdir().expect("test: page dir");
-    let (client, lanes) = (reqwest::Client::new(), crate::inference::slots::DecodeBound::with_permits(2));
+    let (client, lanes) = (
+        reqwest::Client::new(),
+        crate::inference::slots::DecodeBound::with_permits(2),
+    );
     let larger = rig(dir.path(), None).await;
     larger.act(&lanes, &client, 1, cells.page_cells).await;
-    larger.act(&lanes, &client, 2, cells.others_resident_cells).await;
+    larger
+        .act(&lanes, &client, 2, cells.others_resident_cells)
+        .await;
     larger.checkpoint_and_stop(&client).await;
 
     let core = rig(dir.path(), Some(cells.pool_cells)).await;
@@ -276,10 +416,24 @@ async fn concurrent_admissions_never_double_spend_free_cells() {
         core.attempt(&lanes, &client, 2, cells.others_resident_cells),
     );
     let attempts = [one, two];
-    assert!(attempts.iter().all(|a| !matches!(a, Attempt::Cold(_))), "a mind went cold: {attempts:?}");
-    assert!(attempts.contains(&Attempt::Warm), "one of them restores: {attempts:?}");
-    assert!(core.pool.confirms(&key(1)) && core.pool.confirms(&key(2)), "both pages stay confirmed: {attempts:?}");
-    assert_eq!(core.refused(), 0, "the engine refused {} restore(s) admission should never have asked for", core.refused());
+    assert!(
+        attempts.iter().all(|a| !matches!(a, Attempt::Cold(_))),
+        "a mind went cold: {attempts:?}"
+    );
+    assert!(
+        attempts.contains(&Attempt::Warm),
+        "one of them restores: {attempts:?}"
+    );
+    assert!(
+        core.pool.confirms(&key(1)) && core.pool.confirms(&key(2)),
+        "both pages stay confirmed: {attempts:?}"
+    );
+    assert_eq!(
+        core.refused(),
+        0,
+        "the engine refused {} restore(s) admission should never have asked for",
+        core.refused()
+    );
     core.server.abort();
 }
 
@@ -298,20 +452,36 @@ fn a_timeout_and_a_late_receipt_retain_custody() {
 #[tokio::test]
 async fn a_completed_save_survives_an_interrupted_ledger_replace() {
     let dir = tempfile::tempdir().expect("test: page dir");
-    let (client, lanes) = (reqwest::Client::new(), crate::inference::slots::DecodeBound::with_permits(2));
+    let (client, lanes) = (
+        reqwest::Client::new(),
+        crate::inference::slots::DecodeBound::with_permits(2),
+    );
     let core_a = rig(dir.path(), None).await;
     for (mind, tokens) in [(1, 100), (2, 200), (3, 300)] {
         core_a.act(&lanes, &client, mind, tokens).await;
     }
-    assert!(core_a.pool.confirms(&key(1)), "test: her save completed and was confirmed");
-    let ledger = core_a.pool.ledger_path().expect("test: the pool keeps a ledger");
+    assert!(
+        core_a.pool.confirms(&key(1)),
+        "test: her save completed and was confirmed"
+    );
+    let ledger = core_a
+        .pool
+        .ledger_path()
+        .expect("test: the pool keeps a ledger");
     // The next replace's sibling, cut off mid-write (`SavedLedger::write`: write the sibling, then
     // replace), and the core gone before the rename.
-    std::fs::write(ledger.with_extension("json.tmp"), b"{\"format\":2,\"fingerprint\":\"").expect("test: torn sibling");
+    std::fs::write(
+        ledger.with_extension("json.tmp"),
+        b"{\"format\":2,\"fingerprint\":\"",
+    )
+    .expect("test: torn sibling");
     core_a.server.abort();
 
     let core_b = rig(dir.path(), None).await;
-    assert!(core_b.pool.confirms(&key(1)), "the last whole ledger carries her completed save");
+    assert!(
+        core_b.pool.confirms(&key(1)),
+        "the last whole ledger carries her completed save"
+    );
     assert_eq!(core_b.attempt(&lanes, &client, 1, 100).await, Attempt::Warm);
     core_b.server.abort();
 }

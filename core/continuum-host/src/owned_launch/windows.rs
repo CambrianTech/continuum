@@ -504,7 +504,13 @@ pub(super) fn launch(command: &mut Command, outputs: super::Outputs) -> io::Resu
             (stdout, stderr)
         }
     };
-    spawn_owned_logged(command, &stdout, &stderr, windows_sys::Win32::System::Threading::CREATE_NO_WINDOW).map(Tree)
+    spawn_owned_logged(
+        command,
+        &stdout,
+        &stderr,
+        windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
+    )
+    .map(Tree)
 }
 
 #[cfg(test)]

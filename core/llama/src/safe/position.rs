@@ -81,7 +81,15 @@ mod tests {
         assert_eq!(Pos::from_native(-1), None, "llama.cpp's empty sequence");
         assert_eq!(Pos::from_native(41).map(Pos::get), Some(41));
         assert_eq!(Pos::try_from(122_368).map(Pos::native), Ok(122_368));
-        assert_eq!(Pos::try_from(i32::MAX as usize + 1), Err(PosOutOfRange(i32::MAX as u64 + 1)));
-        assert_eq!(Pos::try_from(10).and_then(|p| p.advanced(5)).map(usize::from), Ok(15));
+        assert_eq!(
+            Pos::try_from(i32::MAX as usize + 1),
+            Err(PosOutOfRange(i32::MAX as u64 + 1))
+        );
+        assert_eq!(
+            Pos::try_from(10)
+                .and_then(|p| p.advanced(5))
+                .map(usize::from),
+            Ok(15)
+        );
     }
 }

@@ -13,6 +13,7 @@
 //! typed `Err(String)` on inference failure — PR-3 TS shim maps it to a
 //! validationErrors[] entry that preserves the failure mode.
 
+use crate::ai::adapter::{generate_text, global_registry};
 use crate::ai::{ChatMessage, MessageContent, TextGenerationRequest};
 use crate::cognition::generate_recipe::parser::{parse_recipe_from_ai_response, ParseError};
 use crate::cognition::generate_recipe::prompt::build_prompts;
@@ -20,7 +21,6 @@ use crate::cognition::generate_recipe::types::{
     RecipeDefinitionShape, RecipeGenerationRequest, RecipeGenerationResponse,
 };
 use crate::cognition::generate_recipe::validator::validate_recipe_structure;
-use crate::ai::adapter::{generate_text, global_registry};
 
 /// Default temperature for recipe generation. Mirrors TS `temperature: 0.4`
 /// at line 51 — low enough to keep the JSON well-formed, high enough to
@@ -202,7 +202,8 @@ mod tests {
         // registry_bridge gives, not a duplicated literal.
         assert_eq!(
             resolve_model_id("anthropic", None),
-            crate::ai::registry_bridge::default_model_for_provider("anthropic").ok_or_else(String::new)
+            crate::ai::registry_bridge::default_model_for_provider("anthropic")
+                .ok_or_else(String::new)
         );
         // Unknown provider = caller's config error, loud — no invented fallback.
         assert!(resolve_model_id("unknown-provider", None)

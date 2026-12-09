@@ -11,7 +11,9 @@ use std::path::Path;
 
 use continuum_persona_engine::persona::MindId;
 use continuum_persona_engine::residency::{Execute, Learns, Native, TierRefusal};
-use llama::{Finished, Label, Learner, MemoryRow, OptimizerLease, Progress, Reply, ReplyAdmission, Shadow};
+use llama::{
+    Finished, Label, Learner, MemoryRow, OptimizerLease, Progress, Reply, ReplyAdmission, Shadow,
+};
 
 use super::{refused, UnifiedTier, TIER};
 
@@ -29,7 +31,12 @@ pub struct LearnReply {
 }
 
 fn reported(mind: MindId, reason: &'static str, refusal: impl std::fmt::Display) -> TierRefusal {
-    TierRefusal { tier: TIER, mind, reason, native: Native::Reported(refusal.to_string()) }
+    TierRefusal {
+        tier: TIER,
+        mind,
+        reason,
+        native: Native::Reported(refusal.to_string()),
+    }
 }
 
 impl Learns for UnifiedTier<'_, '_> {
@@ -44,36 +51,77 @@ impl Learns for UnifiedTier<'_, '_> {
         self.settle()?;
         // Whatever the context held is replaced: her next decode applies her genes again.
         self.applied_genes = None;
-        self.ctx.set_loras(&[(shadow.adapter.as_ref(), 1.0)]).map_err(|message| reported(mind, "the engine refused the shadow", message))
+        self.ctx
+            .set_loras(&[(shadow.adapter.as_ref(), 1.0)])
+            .map_err(|message| reported(mind, "the engine refused the shadow", message))
     }
 
     fn detach(&mut self, mind: MindId) -> Result<(), TierRefusal> {
         self.settle()?;
         self.applied_genes = None;
-        self.ctx.clear_loras().map_err(|message| reported(mind, "the engine could not take the shadow off", message))
+        self.ctx
+            .clear_loras()
+            .map_err(|message| reported(mind, "the engine could not take the shadow off", message))
     }
 
-    fn measure(&mut self, mind: MindId, shadow: &Shadow, rows: continuum_persona_engine::residency::LessonRows) -> Result<(Vec<MemoryRow>, Vec<MemoryRow>), TierRefusal> {
+    fn measure(
+        &mut self,
+        mind: MindId,
+        shadow: &Shadow,
+        rows: continuum_persona_engine::residency::LessonRows,
+    ) -> Result<(Vec<MemoryRow>, Vec<MemoryRow>), TierRefusal> {
         self.settle()?;
         let mut learner = Learner::new(self.ctx);
-        let measured = learner.measure(shadow, rows.reply(), rows.whole()).map_err(|refusal| reported(mind, "the engine could not measure her shadow learning", refusal))?;
+        let measured = learner
+            .measure(shadow, rows.reply(), rows.whole())
+            .map_err(|refusal| {
+                reported(
+                    mind,
+                    "the engine could not measure her shadow learning",
+                    refusal,
+                )
+            })?;
         Ok((measured.optimizer, measured.workspace))
     }
 
-    fn save(&mut self, mind: MindId, shadow: &Shadow, into: &Path, binding: &str) -> Result<u64, TierRefusal> {
+    fn save(
+        &mut self,
+        mind: MindId,
+        shadow: &Shadow,
+        into: &Path,
+        binding: &str,
+    ) -> Result<u64, TierRefusal> {
         self.settle()?;
-        Learner::new(self.ctx).save_generation(&shadow.adapter, into, binding).map_err(|refusal| reported(mind, "the engine could not save the generation", refusal))
+        Learner::new(self.ctx)
+            .save_generation(&shadow.adapter, into, binding)
+            .map_err(|refusal| reported(mind, "the engine could not save the generation", refusal))
     }
 
-    fn retain(&mut self, shadow: &Shadow, lease: Box<dyn OptimizerLease>) -> Result<(), Box<dyn OptimizerLease>> {
+    fn retain(
+        &mut self,
+        shadow: &Shadow,
+        lease: Box<dyn OptimizerLease>,
+    ) -> Result<(), Box<dyn OptimizerLease>> {
         Learner::new(self.ctx).retain_shadow(&shadow.adapter, lease)
     }
 
-    fn release(&mut self, mind: MindId, shadow: &Shadow) -> Result<Box<dyn OptimizerLease>, TierRefusal> {
-        Learner::new(self.ctx).release_shadow(&shadow.adapter).map_err(|refusal| reported(mind, "the engine kept her shadow's optimizer", refusal))
+    fn release(
+        &mut self,
+        mind: MindId,
+        shadow: &Shadow,
+    ) -> Result<Box<dyn OptimizerLease>, TierRefusal> {
+        Learner::new(self.ctx)
+            .release_shadow(&shadow.adapter)
+            .map_err(|refusal| reported(mind, "the engine kept her shadow's optimizer", refusal))
     }
 
-    fn learn(&mut self, shadow: &Shadow, reply: &LearnReply, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool) -> Result<Finished, (TierRefusal, Box<dyn ReplyAdmission>)> {
+    fn learn(
+        &mut self,
+        shadow: &Shadow,
+        reply: &LearnReply,
+        admission: Box<dyn ReplyAdmission>,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Result<Finished, (TierRefusal, Box<dyn ReplyAdmission>)> {
         let mind = reply.mind;
         let Some(stream) = self.stream_of(mind) else {
             return Err((refused(mind, "not bound"), admission));
@@ -81,9 +129,22 @@ impl Learns for UnifiedTier<'_, '_> {
         if let Err(unsettled) = self.settle() {
             return Err((unsettled, admission));
         }
-        let native = Reply { seq: stream.seq(), n_cached: reply.n_cached, tokens: &reply.tokens, labels: &reply.labels, restore: &reply.restore };
+        let native = Reply {
+            seq: stream.seq(),
+            n_cached: reply.n_cached,
+            tokens: &reply.tokens,
+            labels: &reply.labels,
+            restore: &reply.restore,
+        };
         let mut learner = Learner::new(self.ctx);
-        let mut run = learner.begin(shadow, admission, &native).map_err(|refused| (reported(mind, "the reply did not begin", refused.refusal), refused.admission))?;
+        let mut run = learner
+            .begin(shadow, admission, &native)
+            .map_err(|refused| {
+                (
+                    reported(mind, "the reply did not begin", refused.refusal),
+                    refused.admission,
+                )
+            })?;
         loop {
             if !go_on() {
                 run.drain();

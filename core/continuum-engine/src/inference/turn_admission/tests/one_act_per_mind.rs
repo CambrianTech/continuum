@@ -16,18 +16,45 @@ async fn a_minds_concurrent_acts_run_one_after_another_in_order_and_none_is_drop
     let client = reqwest::Client::new();
     let (her, other) = (Uuid::new_v4(), Uuid::new_v4());
     let page = |persona| PageKey::mind(persona).expect("test: non-nil id");
-    let admit = |key: PageKey| admit_turn(&lanes, crate::inference::slots::SlotClass::Turn, Some(key), Some(pool.clone()), &client, root, 100, std::time::Duration::ZERO);
+    let admit = |key: PageKey| {
+        admit_turn(
+            &lanes,
+            crate::inference::slots::SlotClass::Turn,
+            Some(key),
+            Some(pool.clone()),
+            &client,
+            root,
+            100,
+            std::time::Duration::ZERO,
+        )
+    };
 
     // Each act completes its generation, so her slot stays attributed to her for the next.
-    let mut first = admit(page(her)).await.expect("test: her first act is admitted");
+    let mut first = admit(page(her))
+        .await
+        .expect("test: her first act is admitted");
     let her_slot = first.slot().expect("test: her act holds her slot");
     let finished = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let queued = |n: u32| {
-        let (lanes, pool, client, finished) = (lanes.clone(), pool.clone(), client.clone(), finished.clone());
+        let (lanes, pool, client, finished) = (
+            lanes.clone(),
+            pool.clone(),
+            client.clone(),
+            finished.clone(),
+        );
         tokio::spawn(async move {
-            let mut act = admit_turn(&lanes, crate::inference::slots::SlotClass::Turn, Some(page(her)), Some(pool), &client, root, 100, std::time::Duration::ZERO)
-                .await
-                .expect("test: a queued act is admitted, never dropped");
+            let mut act = admit_turn(
+                &lanes,
+                crate::inference::slots::SlotClass::Turn,
+                Some(page(her)),
+                Some(pool),
+                &client,
+                root,
+                100,
+                std::time::Duration::ZERO,
+            )
+            .await
+            .expect("test: a queued act is admitted, never dropped");
             finished.lock().push((n, act.slot(), act.page_in()));
             act.generation_completed();
             // Hold the act briefly so the next one could only overlap it if it were not queued.
@@ -41,8 +68,15 @@ async fn a_minds_concurrent_acts_run_one_after_another_in_order_and_none_is_drop
     for _ in 0..8 {
         tokio::task::yield_now().await;
     }
-    assert!(finished.lock().is_empty(), "a second act of her mind ran while her first was running");
-    assert_eq!(lanes.available_permits(), 1, "her queued acts hold no lane: only her running act does");
+    assert!(
+        finished.lock().is_empty(),
+        "a second act of her mind ran while her first was running"
+    );
+    assert_eq!(
+        lanes.available_permits(),
+        1,
+        "her queued acts hold no lane: only her running act does"
+    );
 
     let theirs = tokio::time::timeout(std::time::Duration::from_secs(5), admit(page(other)))
         .await
@@ -60,8 +94,16 @@ async fn a_minds_concurrent_acts_run_one_after_another_in_order_and_none_is_drop
     .await
     .expect("test: both queued acts ran once her first finished");
     let finished = finished.lock().clone();
-    assert_eq!(finished.iter().map(|(n, _, _)| *n).collect::<Vec<_>>(), vec![2, 3], "in the order they arrived");
+    assert_eq!(
+        finished.iter().map(|(n, _, _)| *n).collect::<Vec<_>>(),
+        vec![2, 3],
+        "in the order they arrived"
+    );
     for (n, slot, page_in) in finished {
-        assert_eq!((slot, page_in), (Some(her_slot), PageIn::Resident), "act {n} reused her warm slot");
+        assert_eq!(
+            (slot, page_in),
+            (Some(her_slot), PageIn::Resident),
+            "act {n} reused her warm slot"
+        );
     }
 }

@@ -75,11 +75,17 @@ pub const CALLER_PEER_FIELD: &str = "_callerPeerId";
 /// PURE: `params` with [`CALLER_PEER_FIELD`] set from the verified caller, never from the
 /// request. A non-object `params` is forwarded unchanged: there is nowhere to stamp it, and
 /// an adapter that needs the caller refuses a call without one.
-pub(crate) fn with_verified_caller(mut params: Value, caller: Option<&crate::routing::CallerIdentity>) -> Value {
+pub(crate) fn with_verified_caller(
+    mut params: Value,
+    caller: Option<&crate::routing::CallerIdentity>,
+) -> Value {
     if let Some(map) = params.as_object_mut() {
         map.remove(CALLER_PEER_FIELD);
         if let Some(caller) = caller {
-            map.insert(CALLER_PEER_FIELD.to_string(), Value::String(caller.peer_id.to_string()));
+            map.insert(
+                CALLER_PEER_FIELD.to_string(),
+                Value::String(caller.peer_id.to_string()),
+            );
         }
     }
     params
@@ -262,11 +268,20 @@ mod tests {
     fn the_forwarded_caller_is_the_verified_one_never_the_requests() {
         let kimi = crate::identity::PeerId::from_uuid(uuid::Uuid::from_u128(7));
         let spoofed = serde_json::json!({ "session": "s", CALLER_PEER_FIELD: "someone-else" });
-        let stamped = with_verified_caller(spoofed.clone(), Some(&crate::routing::CallerIdentity::airc(kimi)));
-        assert_eq!(stamped[CALLER_PEER_FIELD], serde_json::json!(kimi.to_string()));
+        let stamped = with_verified_caller(
+            spoofed.clone(),
+            Some(&crate::routing::CallerIdentity::airc(kimi)),
+        );
+        assert_eq!(
+            stamped[CALLER_PEER_FIELD],
+            serde_json::json!(kimi.to_string())
+        );
         assert_eq!(stamped["session"], serde_json::json!("s"));
         let operator = with_verified_caller(spoofed, None);
-        assert!(operator.get(CALLER_PEER_FIELD).is_none(), "no caller: nothing claimed");
+        assert!(
+            operator.get(CALLER_PEER_FIELD).is_none(),
+            "no caller: nothing claimed"
+        );
     }
     use serde_json::json;
 
@@ -289,5 +304,4 @@ mod tests {
             "a non-Provided command must Decline so the chain falls through to local dispatch"
         );
     }
-
 }

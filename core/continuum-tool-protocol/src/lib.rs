@@ -1,5 +1,8 @@
 //! Pure tool exchange syntax and shared wire types. No runtime, model, or executor dependency.
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
@@ -86,14 +89,20 @@ mod tests {
     use super::*;
 
     fn call(input: Value) -> ToolCall {
-        ToolCall { id: uuid::Uuid::new_v4().to_string(), name: "code/read".into(), input }
+        ToolCall {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "code/read".into(),
+            input,
+        }
     }
 
     // what this catches: one request encoding two ways (key order the model chose, a fresh call
     // id), which would let a repeated read pass as new; and two different requests colliding.
     #[test]
     fn equal_requests_encode_equal_whatever_their_key_order_or_id() {
-        let a = call(serde_json::json!({"path": "a.rs", "range": {"start": 1, "end": 9}, "tags": ["x", 2, null, true]}));
+        let a = call(
+            serde_json::json!({"path": "a.rs", "range": {"start": 1, "end": 9}, "tags": ["x", 2, null, true]}),
+        );
         // Built key by key in reverse order, so an insertion-ordered map (serde_json's
         // `preserve_order`, if any dependency ever enables it) fails here instead of silently
         // giving one request two identities.
@@ -110,7 +119,13 @@ mod tests {
             a.canonical_input(),
             br#"{"path":"a.rs","range":{"end":9,"start":1},"tags":["x",2,null,true]}"#.to_vec()
         );
-        assert_ne!(a.canonical_input(), call(serde_json::json!({"path": "b.rs"})).canonical_input());
-        assert_ne!(call(serde_json::json!({"p": "a\"b"})).canonical_input(), call(serde_json::json!({"p": "a", "b": ""})).canonical_input());
+        assert_ne!(
+            a.canonical_input(),
+            call(serde_json::json!({"path": "b.rs"})).canonical_input()
+        );
+        assert_ne!(
+            call(serde_json::json!({"p": "a\"b"})).canonical_input(),
+            call(serde_json::json!({"p": "a", "b": ""})).canonical_input()
+        );
     }
 }

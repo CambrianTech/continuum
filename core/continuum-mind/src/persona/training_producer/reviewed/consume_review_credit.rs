@@ -13,10 +13,26 @@ pub(super) async fn consume_review_credit<T: Transport>(
     review_id: airc_work::WorkReviewId,
     self_review: &SelfReview,
 ) -> Result<ReviewedCredit, CreditBindingError> {
-    let decided = decide_review_credit(conn, persona_name, persona_id, room_id, board, review_id, self_review).await;
+    let decided = decide_review_credit(
+        conn,
+        persona_name,
+        persona_id,
+        room_id,
+        board,
+        review_id,
+        self_review,
+    )
+    .await;
     if let Ok(credit) = &decided {
         if credit.state != ReviewedCreditState::Accepted {
-            super::counted_outcome::count_outcome_once(conn, persona_name, persona_id, review_id.as_uuid(), credit.state).await;
+            super::counted_outcome::count_outcome_once(
+                conn,
+                persona_name,
+                persona_id,
+                review_id.as_uuid(),
+                credit.state,
+            )
+            .await;
         }
     }
     decided
@@ -47,7 +63,9 @@ async fn decide_review_credit<T: Transport>(
     }
     ensure_storage(conn, persona_name).await?;
     let id = submitted.submission_id.as_uuid();
-    let binding = match read_one::<_, WorkCreditBinding>(conn, persona_name, &id.to_string()).await? {
+    let binding = match read_one::<_, WorkCreditBinding>(conn, persona_name, &id.to_string())
+        .await?
+    {
         Some(binding) => binding,
         // No binding yet: the generation publication recorded binds now, against the
         // submission as the board holds it (card fe8554d2).
@@ -61,7 +79,9 @@ async fn decide_review_credit<T: Transport>(
                     staged_card = %card,
                     "a review's issuing generation was staged as evidence for another card: settled as ineligible evidence"
                 );
-                return Ok(ReviewedCredit::pending(ReviewedCreditState::IneligibleEvidence));
+                return Ok(ReviewedCredit::pending(
+                    ReviewedCreditState::IneligibleEvidence,
+                ));
             }
             Some(Err(held)) => {
                 continuum_base::probe!(
@@ -109,11 +129,13 @@ async fn decide_review_credit<T: Transport>(
         // Her own review earns credit only where the room admits it (`SelfReview`); an
         // unreadable policy is `PolicyUnavailable`, nothing persisted, replayed at her next
         // registration.
-        airc_work::WorkReviewOutcome::Passed if review.reviewer == submitted.publisher => match self_review {
-            SelfReview::Admitted => ReviewedCreditState::AwaitingAcceptance,
-            SelfReview::NotAdmitted => ReviewedCreditState::IndependentReviewRequired,
-            SelfReview::Unknown(_) => ReviewedCreditState::PolicyUnavailable,
-        },
+        airc_work::WorkReviewOutcome::Passed if review.reviewer == submitted.publisher => {
+            match self_review {
+                SelfReview::Admitted => ReviewedCreditState::AwaitingAcceptance,
+                SelfReview::NotAdmitted => ReviewedCreditState::IndependentReviewRequired,
+                SelfReview::Unknown(_) => ReviewedCreditState::PolicyUnavailable,
+            }
+        }
         airc_work::WorkReviewOutcome::Passed => ReviewedCreditState::AwaitingAcceptance,
     };
     if result.state == ReviewedCreditState::FailedReview {
@@ -122,7 +144,17 @@ async fn decide_review_credit<T: Transport>(
     if result.state != ReviewedCreditState::AwaitingAcceptance {
         return Ok(result);
     }
-    settle_passed(conn, persona_name, persona_id, id, &binding, review, review_id, result).await
+    settle_passed(
+        conn,
+        persona_name,
+        persona_id,
+        id,
+        &binding,
+        review,
+        review_id,
+        result,
+    )
+    .await
 }
 
 /// The settlement of a credit whose review lets it pass, from its immutable binding: the
@@ -259,11 +291,24 @@ pub(super) async fn settle_passed<T: Transport>(
         review_id: review_id.as_uuid(),
         receipt,
     };
-    match write_batch(conn, persona_name, vec![create(id.to_string(), &accepted)?, clear_refusal(id)]).await {
+    match write_batch(
+        conn,
+        persona_name,
+        vec![create(id.to_string(), &accepted)?, clear_refusal(id)],
+    )
+    .await
+    {
         // Learning that actually settled: counted here, at its one write, once.
         Ok(()) => {
             let accepted = ReviewedCreditState::Accepted;
-            super::counted_outcome::count_outcome_once(conn, persona_name, persona_id, review_id.as_uuid(), accepted).await;
+            super::counted_outcome::count_outcome_once(
+                conn,
+                persona_name,
+                persona_id,
+                review_id.as_uuid(),
+                accepted,
+            )
+            .await;
         }
         Err(error) => {
             let prior =
@@ -282,7 +327,14 @@ pub(super) async fn settle_passed<T: Transport>(
             // The acceptance committed and its acknowledgement was lost (or a racing replay wrote
             // it): it settled all the same, counted once by its key (Cormac on #5810).
             let accepted = ReviewedCreditState::Accepted;
-            super::counted_outcome::count_outcome_once(conn, persona_name, persona_id, review_id.as_uuid(), accepted).await;
+            super::counted_outcome::count_outcome_once(
+                conn,
+                persona_name,
+                persona_id,
+                review_id.as_uuid(),
+                accepted,
+            )
+            .await;
         }
     }
     // No evidence deletion: binding and immutable intent remain inspectable. The
@@ -305,7 +357,9 @@ pub async fn credit_status<T: Transport>(
     let accepted = read_one::<_, CreditReviewAcceptance>(conn, persona_name, &id).await?;
     // A decided credit the trigger refused names the refusal as its destination (card 99b2773a).
     let refused = match (&accepted, &decision) {
-        (None, Some(_)) => read_one::<_, CreditSubmitRefusal>(conn, persona_name, &id).await?.map(|r| r.receipt),
+        (None, Some(_)) => read_one::<_, CreditSubmitRefusal>(conn, persona_name, &id)
+            .await?
+            .map(|r| r.receipt),
         _ => None,
     };
     if accepted.as_ref().is_some_and(|accepted| {
@@ -371,7 +425,10 @@ pub async fn read_one<T: Transport, E: OrmEntity + DeserializeOwned>(
         .transpose()
 }
 
-pub(in crate::persona::training_producer) fn create<E: OrmEntity + Serialize>(id: String, entity: &E) -> Result<BatchOperation, ClientError> {
+pub(in crate::persona::training_producer) fn create<E: OrmEntity + Serialize>(
+    id: String,
+    entity: &E,
+) -> Result<BatchOperation, ClientError> {
     Ok(BatchOperation {
         operation_type: BatchOperationType::Create,
         collection: E::COLLECTION.into(),
@@ -380,7 +437,10 @@ pub(in crate::persona::training_producer) fn create<E: OrmEntity + Serialize>(id
     })
 }
 
-pub(super) fn create_intent(row: &StagedCredit, work_submission_id: Option<Uuid>) -> BatchOperation {
+pub(super) fn create_intent(
+    row: &StagedCredit,
+    work_submission_id: Option<Uuid>,
+) -> BatchOperation {
     BatchOperation {
         operation_type: BatchOperationType::Create,
         collection: CreditTransferIntent::COLLECTION.into(),
@@ -642,8 +702,7 @@ pub(super) async fn generation_row<T: Transport>(
     for value in result.items {
         let record: crate::orm::types::DataRecord =
             serde_json::from_value(value).map_err(ClientError::from)?; // Decode the storage protocol's DataRecord envelope.
-        let link: StagedCreditGeneration =
-            record.decode().map_err(ClientError::from)?; // Decode the persisted generation-index entity from its storage record.
+        let link: StagedCreditGeneration = record.decode().map_err(ClientError::from)?; // Decode the persisted generation-index entity from its storage record.
         if link.submitted_request_id != generation {
             return Err(CreditBindingError::WrongSelection);
         }
@@ -674,7 +733,10 @@ pub(super) async fn generation_row<T: Transport>(
     }
     match (selected, elsewhere) {
         (Some(row), _) => Ok(row),
-        (None, Some(card)) => Err(CreditBindingError::StagedElsewhere { generation: generation.into(), card }),
+        (None, Some(card)) => Err(CreditBindingError::StagedElsewhere {
+            generation: generation.into(),
+            card,
+        }),
         (None, None) => Err(CreditBindingError::AmbiguousGeneration(generation.into())),
     }
 }

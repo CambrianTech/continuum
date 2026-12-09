@@ -41,7 +41,10 @@ impl Pool {
     }
 
     fn total(&self) -> u64 {
-        self.model.saturating_add(self.context).saturating_add(self.compute).saturating_add(self.output)
+        self.model
+            .saturating_add(self.context)
+            .saturating_add(self.compute)
+            .saturating_add(self.output)
     }
 }
 
@@ -56,7 +59,13 @@ pub(super) struct CoreHeld {
 
 impl CoreHeld {
     pub(super) fn new() -> Self {
-        Self { daemon: ResourceDaemon::global(), reading: Held::default(), device: Pool::default(), host: Pool::default(), claim: None }
+        Self {
+            daemon: ResourceDaemon::global(),
+            reading: Held::default(),
+            device: Pool::default(),
+            host: Pool::default(),
+            claim: None,
+        }
     }
 
     /// Read what the context holds now and, if it changed, hold exactly that. A context that cannot
@@ -70,7 +79,11 @@ impl CoreHeld {
         }
         let (mut device, mut host) = (Pool::default(), Pool::default());
         for buffer in self.reading.buffers() {
-            if buffer.buffer.is_host() { host.add(&buffer) } else { device.add(&buffer) }
+            if buffer.buffer.is_host() {
+                host.add(&buffer)
+            } else {
+                device.add(&buffer)
+            }
         }
         if (device, host) == (self.device, self.host) {
             return;
@@ -78,16 +91,37 @@ impl CoreHeld {
         // the new residency is held before the old is let go: for that instant the board counts both,
         // never neither, so no waiter is granted bytes the Core still holds
         // its weights are fixed while it serves; its KV, workspace and output are what the law may demote
-        let claim = daemon.hold_residency(CORE_CONSUMER_ID, [
-            ResidentFloor { kind: ResourceKind::Vram, resident: device.total(), headroom: 0, fixed: device.model },
-            ResidentFloor { kind: ResourceKind::Ram, resident: host.total(), headroom: 0, fixed: host.model },
-        ]);
+        let claim = daemon.hold_residency(
+            CORE_CONSUMER_ID,
+            [
+                ResidentFloor {
+                    kind: ResourceKind::Vram,
+                    resident: device.total(),
+                    headroom: 0,
+                    fixed: device.model,
+                },
+                ResidentFloor {
+                    kind: ResourceKind::Ram,
+                    resident: host.total(),
+                    headroom: 0,
+                    fixed: host.model,
+                },
+            ],
+        );
         self.claim = Some(claim);
         (self.device, self.host) = (device, host);
-        continuum_base::probe!(class = "core.held", consumer = CORE_CONSUMER_ID,
-            device_model = device.model, device_context = device.context, device_compute = device.compute, device_output = device.output,
-            host_model = host.model, host_context = host.context, host_compute = host.compute, host_output = host.output,
-            "the Core holds this, measured from its context per pool");
+        continuum_base::probe!(
+            class = "core.held",
+            consumer = CORE_CONSUMER_ID,
+            device_model = device.model,
+            device_context = device.context,
+            device_compute = device.compute,
+            device_output = device.output,
+            host_model = host.model,
+            host_context = host.context,
+            host_compute = host.compute,
+            host_output = host.output,
+            "the Core holds this, measured from its context per pool"
+        );
     }
 }
-

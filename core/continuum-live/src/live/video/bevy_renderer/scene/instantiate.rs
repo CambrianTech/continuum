@@ -268,7 +268,9 @@ impl SceneWalk<'_, '_, '_> {
                 // missing alias surfaced later as an avatar that silently never loads.
                 #[cfg(unix)]
                 let aliased = std::os::unix::fs::symlink(
-                    std::path::Path::new(&model_path).file_name().unwrap_or_default(),
+                    std::path::Path::new(&model_path)
+                        .file_name()
+                        .unwrap_or_default(),
                     &glb_path,
                 );
                 #[cfg(not(unix))]

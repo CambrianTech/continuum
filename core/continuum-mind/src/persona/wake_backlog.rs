@@ -47,13 +47,17 @@ struct RetainedInput {
 
 impl PendingInput {
     pub(crate) fn for_persona(persona: Uuid) -> Self {
-        Self { persona: Some(persona), ..Self::default() }
+        Self {
+            persona: Some(persona),
+            ..Self::default()
+        }
     }
     pub(crate) fn stop(&mut self) {
         let mut stopped = false;
         for input in &mut self.inputs {
             if let Some(refusal) = input.capacity.take() {
-                stopped |= refusal.note_transition(self.persona, input.message.room_id, "stopped", "stop");
+                stopped |=
+                    refusal.note_transition(self.persona, input.message.room_id, "stopped", "stop");
             }
         }
         for (room, refusal) in &mut self.self_refusals {
@@ -67,9 +71,17 @@ impl PendingInput {
         }
     }
     pub(crate) fn resume_input(&mut self, message: &IncomingMessage) {
-        if let Some(input) = self.inputs.iter_mut().find(|input| input.message == *message) {
-            if let Some(reason) = input.capacity.as_ref().and_then(|r| r.readiness.as_ref())
-                .and_then(|r| r.change_reason()) {
+        if let Some(input) = self
+            .inputs
+            .iter_mut()
+            .find(|input| input.message == *message)
+        {
+            if let Some(reason) = input
+                .capacity
+                .as_ref()
+                .and_then(|r| r.readiness.as_ref())
+                .and_then(|r| r.change_reason())
+            {
                 if let Some(refusal) = input.capacity.take() {
                     refusal.note_transition(self.persona, message.room_id, "resumed", reason);
                 }
@@ -104,8 +116,16 @@ impl PendingInput {
     /// After a turn that settled without finishing: when the input is still retained (a
     /// capacity refusal or a deferral), it keeps `obligation` and the row stays open; returns
     /// whether it did. A `false` means the input is done and its row may close.
-    pub(crate) fn keep_obligation(&mut self, message: &IncomingMessage, obligation: Option<Uuid>) -> bool {
-        match self.inputs.iter_mut().find(|input| input.message == *message) {
+    pub(crate) fn keep_obligation(
+        &mut self,
+        message: &IncomingMessage,
+        obligation: Option<Uuid>,
+    ) -> bool {
+        match self
+            .inputs
+            .iter_mut()
+            .find(|input| input.message == *message)
+        {
             Some(input) => {
                 input.obligation = obligation.or(input.obligation);
                 true
@@ -125,7 +145,12 @@ impl PendingInput {
         for input in &mut self.inputs {
             if input.message.room_id == message.room_id && input.message != *message {
                 if let Some(refusal) = input.capacity.take() {
-                    refusal.note_transition(self.persona, input.message.room_id, "resumed", "input");
+                    refusal.note_transition(
+                        self.persona,
+                        input.message.room_id,
+                        "resumed",
+                        "input",
+                    );
                 }
             }
         }
@@ -141,24 +166,35 @@ impl PendingInput {
     /// repeated semantic facts cannot re-arm an unchanged parked request.
     pub(crate) fn observe_work(&mut self, message: &IncomingMessage) {
         let Some(work) = &message.work else { return };
-        if matches!(work, crate::cognition::conversation::room_event::RoomWork::Other { .. }) { return; }
+        if matches!(
+            work,
+            crate::cognition::conversation::room_event::RoomWork::Other { .. }
+        ) {
+            return;
+        }
         let key = |work: &crate::cognition::conversation::room_event::RoomWork| {
             use crate::cognition::conversation::room_event::RoomWork;
             match work {
-                RoomWork::Reviewed { card_id, .. } | RoomWork::StateChanged { card_id, .. }
-                | RoomWork::Submitted { card_id, .. } | RoomWork::Claimed { card_id, .. } => Some(*card_id),
+                RoomWork::Reviewed { card_id, .. }
+                | RoomWork::StateChanged { card_id, .. }
+                | RoomWork::Submitted { card_id, .. }
+                | RoomWork::Claimed { card_id, .. } => Some(*card_id),
                 RoomWork::Other { .. } => None,
             }
         };
         let previous = self.work_witnesses.iter().position(|(room, prior)| {
-            *room == message.room_id && key(prior) == key(work)
+            *room == message.room_id
+                && key(prior) == key(work)
                 && std::mem::discriminant(prior) == std::mem::discriminant(work)
         });
         if let Some(index) = previous {
-            if self.work_witnesses[index].1 == *work { return; }
+            if self.work_witnesses[index].1 == *work {
+                return;
+            }
             self.work_witnesses.remove(index);
         }
-        self.work_witnesses.push_back((message.room_id, work.clone()));
+        self.work_witnesses
+            .push_back((message.room_id, work.clone()));
         if self.work_witnesses.len() > super::perception_region::UNPERCEIVED_CAP {
             self.work_witnesses.pop_front();
         }
@@ -167,7 +203,8 @@ impl PendingInput {
     pub(crate) fn take_ready_self(&mut self, room: Option<Uuid>) -> bool {
         let Some(room) = room else { return false };
         let ready = self.self_refusals.get(&room).is_some_and(|r| {
-            r.as_ref().map_or(true, |r| r.readiness.as_ref().is_some_and(|r| r.changed()))
+            r.as_ref()
+                .map_or(true, |r| r.readiness.as_ref().is_some_and(|r| r.changed()))
         });
         if ready {
             if let Some(Some(refusal)) = self.self_refusals.remove(&room) {
@@ -184,7 +221,9 @@ impl PendingInput {
             .self_refusals
             .iter()
             .map(|(room, refusal)| async move {
-                if let Some(refusal) = refusal { wait_capacity(refusal).await; }
+                if let Some(refusal) = refusal {
+                    wait_capacity(refusal).await;
+                }
                 *room
             })
             .collect::<FuturesUnordered<_>>();
@@ -210,7 +249,11 @@ impl PendingInput {
     /// ([`Initiative::on_beat`](crate::persona::initiative_turn::Initiative::on_beat));
     /// engagement forgets it. The cycle's start, not its end: a line that arrived while
     /// she deliberated may not be in what she passed on, so it still moves her.
-    pub(crate) fn note_initiative(&mut self, work: &crate::persona::act_question::WorkQuestionOutcome, cycle_ms: u64) {
+    pub(crate) fn note_initiative(
+        &mut self,
+        work: &crate::persona::act_question::WorkQuestionOutcome,
+        cycle_ms: u64,
+    ) {
         if work.engaged {
             self.initiative_passed_at_ms = None;
         } else if work.drove {
@@ -299,7 +342,7 @@ impl PendingInput {
             attention,
             capacity,
         });
-        }
+    }
 }
 async fn wait_capacity(refusal: &crate::cognition::workspace::CapacityRefusal) {
     match &refusal.readiness {
@@ -407,10 +450,7 @@ mod tests {
         assert_eq!(pending.message(), Some(&original));
         assert_eq!(pending.wake_engram_for(&original), engram);
         pending.payload_changed(&newer);
-        assert_eq!(
-            pending.deferred_without_owner(),
-            Some(original.clone())
-        );
+        assert_eq!(pending.deferred_without_owner(), Some(original.clone()));
         let SettleStep::CapacityRefused { error, .. } = refusal else {
             unreachable!()
         };
@@ -466,9 +506,14 @@ mod tests {
             ScriptedConversation::new().with_events(vec![Ok(Some(newer.clone()))]);
         conversation.prime().await.unwrap();
 
-
-        assert_eq!(pending.message(), Some(&original), "cancelled wake retains custody");
-        let retry = pending.deferred_without_owner().expect("a deferral with no capacity owner is retried at her next wake");
+        assert_eq!(
+            pending.message(),
+            Some(&original),
+            "cancelled wake retains custody"
+        );
+        let retry = pending
+            .deferred_without_owner()
+            .expect("a deferral with no capacity owner is retried at her next wake");
         assert_eq!(retry, original);
         assert_eq!(pending.wake_engram_for(&original), cause);
         // Presence may disappear while waiting; the admitted human opportunity
@@ -542,17 +587,39 @@ mod tests {
         let original = line(1, 1, "original directed request");
         let row = Some(Uuid::new_v4());
         let mut pending = PendingInput::default();
-        assert!(!pending.keep_obligation(&original, row), "nothing retained: the row may close");
+        assert!(
+            !pending.keep_obligation(&original, row),
+            "nothing retained: the row may close"
+        );
         let deferred = SettleStep::DeferredBeforeDispatch;
         pending.settle(&original, None, TurnAttention::HumanOpportunity, &deferred);
-        assert!(pending.keep_obligation(&original, row), "retained: the row stays open");
-        assert_eq!(pending.obligation_for(&original), row, "its retry continues the same row");
+        assert!(
+            pending.keep_obligation(&original, row),
+            "retained: the row stays open"
+        );
+        assert_eq!(
+            pending.obligation_for(&original),
+            row,
+            "its retry continues the same row"
+        );
         pending.settle(&original, None, TurnAttention::HumanOpportunity, &deferred);
-        assert!(pending.keep_obligation(&original, None), "another refusal is not completion");
-        assert_eq!(pending.obligation_for(&original), row, "a refusal never forgets the row");
-        let pass = SettleStep::Passed { reason: Some("chosen silence".into()) };
+        assert!(
+            pending.keep_obligation(&original, None),
+            "another refusal is not completion"
+        );
+        assert_eq!(
+            pending.obligation_for(&original),
+            row,
+            "a refusal never forgets the row"
+        );
+        let pass = SettleStep::Passed {
+            reason: Some("chosen silence".into()),
+        };
         pending.settle(&original, None, TurnAttention::HumanOpportunity, &pass);
-        assert!(!pending.keep_obligation(&original, row), "a terminal settle releases it to close");
+        assert!(
+            !pending.keep_obligation(&original, row),
+            "a terminal settle releases it to close"
+        );
     }
 
     // what this catches (2026-09-13): a teammate's 💭/⚙ receipt admitting a turn — every
@@ -562,11 +629,25 @@ mod tests {
     fn a_teammates_receipt_is_perceived_never_served() {
         assert!(is_receipt("💭 Let me take stock honestly. I'm Kira…"));
         assert!(is_receipt("  ⚙ code/read  ✓"));
-        assert!(!is_receipt("Kira, the fix is in sinks.py line 40 — try the mtime path"));
-        assert!(!triggers_a_turn(false, true, true), "a citizen's receipt never wakes a turn");
-        assert!(triggers_a_turn(false, true, false), "a citizen's plain line still wakes");
-        assert!(triggers_a_turn(true, false, true), "a priority line (human, mention) always wakes");
-        assert!(!triggers_a_turn(false, false, false), "an undirected agent line never wakes");
+        assert!(!is_receipt(
+            "Kira, the fix is in sinks.py line 40 — try the mtime path"
+        ));
+        assert!(
+            !triggers_a_turn(false, true, true),
+            "a citizen's receipt never wakes a turn"
+        );
+        assert!(
+            triggers_a_turn(false, true, false),
+            "a citizen's plain line still wakes"
+        );
+        assert!(
+            triggers_a_turn(true, false, true),
+            "a priority line (human, mention) always wakes"
+        );
+        assert!(
+            !triggers_a_turn(false, false, false),
+            "an undirected agent line never wakes"
+        );
     }
 
     fn line(peer: u8, lamport: u64, text: &str) -> IncomingMessage {
@@ -589,7 +670,10 @@ mod tests {
             !triggers_a_turn(false, false, false),
             "agent wall, no mention: perceived only"
         );
-        assert!(triggers_a_turn(true, false, false), "agent naming her: a turn");
+        assert!(
+            triggers_a_turn(true, false, false),
+            "agent naming her: a turn"
+        );
         assert!(
             triggers_a_turn(false, true, false),
             "citizen chatter: conversation, a turn"
@@ -602,8 +686,10 @@ mod tests {
     #[test]
     fn a_human_opportunity_wins_over_newer_citizen_chatter_without_a_mention() {
         use crate::cognition::workspace::TurnAttention;
-        let identity =
-            crate::cognition::conversation::persona_identity::PersonaIdentity::new(Uuid::new_v4(), "Kimi");
+        let identity = crate::cognition::conversation::persona_identity::PersonaIdentity::new(
+            Uuid::new_v4(),
+            "Kimi",
+        );
         let human = line(1, 3, "Joel here — which card do you hold?");
         let human_id = human.event_id;
         let receipt = line(2, 900, "💭 Let me get my bearings.");
@@ -625,15 +711,17 @@ mod tests {
     // input, even when a newer directed input arrives before the admitted retry.
     #[tokio::test]
     async fn starved_priority_input_survives_until_dispatch_without_replaying_actions() {
-        use crate::cognition::act_observe::test_support::{admission, body_with_wm, ActThenSpeak, RecordingExecutor};
+        use crate::cognition::act_observe::test_support::{
+            admission, body_with_wm, ActThenSpeak, RecordingExecutor,
+        };
         use crate::cognition::act_observe::{drive_to_settle_with_input, SettleStep};
+        use crate::cognition::conversation::scripted_conversation::ScriptedConversation;
+        use crate::cognition::conversation::{IncomingMessage, PersonaConversation};
         use crate::cognition::working_memory::WorkingMemory;
         use crate::cognition::workspace::{Burst, SalienceArbiter, TurnAttention, TurnFraming};
         use crate::cognition::workspace_cycle::WorkspaceCycle;
-        use std::sync::{Arc, Mutex};
-        use crate::cognition::conversation::scripted_conversation::ScriptedConversation;
-        use crate::cognition::conversation::{IncomingMessage, PersonaConversation};
         use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
 
         let gate = Arc::new(AtomicBool::new(false));
         let wm = Arc::new(WorkingMemory::new(8));
@@ -643,21 +731,24 @@ mod tests {
             seen_context: Arc::new(Mutex::new(None)),
             result_content: "4".into(),
         });
-        let cycle = WorkspaceCycle::new(
-            vec![
-                Arc::new(faculty),
-            ],
-            Arc::new(SalienceArbiter),
-        )
-        .with_acting(body_with_wm(exec.clone(), admission(), wm));
+        let cycle = WorkspaceCycle::new(vec![Arc::new(faculty)], Arc::new(SalienceArbiter))
+            .with_acting(body_with_wm(exec.clone(), admission(), wm));
         let original = IncomingMessage {
-            event_id: Uuid::new_v4(), lamport: 10, peer_id: Uuid::new_v4(),
-            room_id: Uuid::new_v4(), text: "Asha, inspect this exact input".into(), work: None,
-            media: vec![crate::cognition::conversation::channel_items::MediaItemRequest {
-                kind: "image".into(), mime_type: Some("image/png".into()),
-                blob_hash: Some("sha256:retained-input".into()), url: None,
-                description: Some("original attachment".into()),
-            }],
+            event_id: Uuid::new_v4(),
+            lamport: 10,
+            peer_id: Uuid::new_v4(),
+            room_id: Uuid::new_v4(),
+            text: "Asha, inspect this exact input".into(),
+            work: None,
+            media: vec![
+                crate::cognition::conversation::channel_items::MediaItemRequest {
+                    kind: "image".into(),
+                    mime_type: Some("image/png".into()),
+                    blob_hash: Some("sha256:retained-input".into()),
+                    url: None,
+                    description: Some("original attachment".into()),
+                },
+            ],
         };
         let mut newer = original.clone();
         newer.event_id = Uuid::new_v4();
@@ -671,12 +762,18 @@ mod tests {
         let framing = TurnFraming::message(TurnAttention::for_message(true, false));
         let burst = |message: &IncomingMessage| {
             Burst::raw_in(
-            crate::identity::ActivityRoom::from_uuid(message.room_id).unwrap(),
-            message.render_content(),
+                crate::identity::ActivityRoom::from_uuid(message.room_id).unwrap(),
+                message.render_content(),
             )
         };
-        let refused =
-            drive_to_settle_with_input(&cycle, burst(&original), crate::cognition::act_observe::TurnBudget::Steps(8), framing, &mut conversation).await;
+        let refused = drive_to_settle_with_input(
+            &cycle,
+            burst(&original),
+            crate::cognition::act_observe::TurnBudget::Steps(8),
+            framing,
+            &mut conversation,
+        )
+        .await;
         assert!(refused.deferred_before_dispatch);
         assert_eq!(refused.acts, 0);
         assert!(exec.seen_context.lock().unwrap().is_none());
@@ -688,11 +785,23 @@ mod tests {
 
         // A second failed admission neither consumes nor replaces the original.
         let retried = pending.message().unwrap().clone();
-        let refused_again = drive_to_settle_with_input(&cycle, burst(&retried), crate::cognition::act_observe::TurnBudget::Steps(8), framing, &mut conversation).await;
+        let refused_again = drive_to_settle_with_input(
+            &cycle,
+            burst(&retried),
+            crate::cognition::act_observe::TurnBudget::Steps(8),
+            framing,
+            &mut conversation,
+        )
+        .await;
         let (step, _, _) = SettleStep::from_settled(refused_again);
         pending.settle(&retried, cause, framing.attention, &step);
         assert_eq!(pending.message(), Some(&original));
-        assert!(conversation.perceive_ready().await.unwrap().iter().any(|m| **m == newer));
+        assert!(conversation
+            .perceive_ready()
+            .await
+            .unwrap()
+            .iter()
+            .any(|m| **m == newer));
 
         gate.store(true, Ordering::SeqCst);
         let completed = drive_to_settle_with_input(
@@ -704,13 +813,19 @@ mod tests {
         )
         .await;
         assert!(!completed.deferred_before_dispatch);
-        assert_eq!(completed.acts, 1, "only the admitted retry executes an action");
+        assert_eq!(
+            completed.acts, 1,
+            "only the admitted retry executes an action"
+        );
         assert!(completed.room_updates.iter().any(|m| **m == newer));
         assert_eq!(completed.room, original.room_id);
         let (step, _, _) = SettleStep::from_settled(completed);
         assert!(matches!(&step, SettleStep::Spoke(_)));
         pending.settle(&original, cause, framing.attention, &step);
-        assert!(pending.message().is_none(), "completed input is not replayed");
+        assert!(
+            pending.message().is_none(),
+            "completed input is not replayed"
+        );
         assert_eq!(conversation.next_message().await.unwrap(), Some(newer));
         assert!(conversation.next_message().await.unwrap().is_none());
     }

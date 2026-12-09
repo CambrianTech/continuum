@@ -21,7 +21,11 @@ impl PersonaWorkspaceRegistry {
     /// memory, the record her view's actions source numbers. Her mind cycle keeps its own
     /// record and is not consulted: its acts are not in the view that folds them. The outer
     /// error is the substrate's (no resident), the inner one her refusal.
-    pub fn act_output_handle(&self, persona: Uuid, act: ActRef) -> Result<Result<String, ActOutputRefusal>, NoResidentMind> {
+    pub fn act_output_handle(
+        &self,
+        persona: Uuid,
+        act: ActRef,
+    ) -> Result<Result<String, ActOutputRefusal>, NoResidentMind> {
         let memory = self
             .cycles
             .lock()

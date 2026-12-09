@@ -42,14 +42,16 @@ impl ActingHands {
 
     /// The same persona's hands in `context`, a context these hands don't own (a card
     /// claim's): `None` when her executor can't act in a context.
-    pub fn in_context(&self, context: crate::identity::hands_context::HandsContext) -> Option<Self> {
+    pub fn in_context(
+        &self,
+        context: crate::identity::hands_context::HandsContext,
+    ) -> Option<Self> {
         Some(Self {
             executor: self.executor.in_hands(self.persona_id, context)?,
             context: Some(context),
             ..self.clone()
         })
     }
-
 }
 
 /// Drive `code/create-workspace` through the persona's OWN identity-bearing executor —
@@ -86,7 +88,13 @@ pub async fn drive_create_workspace(
     let ws_out = hands
         .executor
         // The substrate composed this call (her workspace's setup), so no generation cut it.
-        .execute_native_batch(&crate::ai::types::CallBatch::classify([ws_call], crate::ai::types::CallOrigin::Substrate), &ws_ctx)
+        .execute_native_batch(
+            &crate::ai::types::CallBatch::classify(
+                [ws_call],
+                crate::ai::types::CallOrigin::Substrate,
+            ),
+            &ws_ctx,
+        )
         .await
         .map_err(|e| {
             crate::sdk_codegen::CommandError::Internal(format!(
@@ -116,7 +124,10 @@ pub(super) static ACTING_ROOTS: std::sync::LazyLock<
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
 /// Whose place: the persona, and which of her hands (`None` = live).
-pub(super) type ActingKey = (uuid::Uuid, Option<crate::identity::hands_context::HandsContext>);
+pub(super) type ActingKey = (
+    uuid::Uuid,
+    Option<crate::identity::hands_context::HandsContext>,
+);
 
 /// Where she stands: the checkout root, and the card whose checkout it is when
 /// a held card rooted her (None for a plain workspace_root).
@@ -131,15 +142,24 @@ pub(super) struct ActingPlace {
 /// place ever moves (card fc9e9fd7). Set by [`root_at_held_card`], cleared when that
 /// claim's hands close.
 pub(super) static FOCUS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<uuid::Uuid, crate::identity::hands_context::HandsContext>>,
+    std::sync::Mutex<
+        std::collections::HashMap<uuid::Uuid, crate::identity::hands_context::HandsContext>,
+    >,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
 pub fn focus_of(persona_id: uuid::Uuid) -> Option<crate::identity::hands_context::HandsContext> {
-    FOCUS.lock().unwrap_or_else(|e| e.into_inner()).get(&persona_id).copied() // poisoned lock = read the last state, same policy as every lock in this crate
+    FOCUS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&persona_id)
+        .copied() // poisoned lock = read the last state, same policy as every lock in this crate
 }
 
 /// Point her perception at `context` (or home). The map she perceives re-renders when it moved.
-pub fn set_focus(persona_id: uuid::Uuid, context: Option<crate::identity::hands_context::HandsContext>) {
+pub fn set_focus(
+    persona_id: uuid::Uuid,
+    context: Option<crate::identity::hands_context::HandsContext>,
+) {
     let moved = {
         let mut map = FOCUS.lock().unwrap_or_else(|e| e.into_inner()); // poisoned lock = read the last state, same policy as every lock in this crate
         let before = match context {
@@ -163,7 +183,10 @@ pub fn acting_root_of(persona_id: uuid::Uuid) -> Option<std::path::PathBuf> {
 }
 
 /// Where one set of her hands stands: her live ones (`None`) or a context's.
-pub fn acting_root_in(persona_id: uuid::Uuid, context: Option<crate::identity::hands_context::HandsContext>) -> Option<std::path::PathBuf> {
+pub fn acting_root_in(
+    persona_id: uuid::Uuid,
+    context: Option<crate::identity::hands_context::HandsContext>,
+) -> Option<std::path::PathBuf> {
     ACTING_ROOTS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -181,7 +204,10 @@ pub fn acting_card_of(persona_id: uuid::Uuid) -> Option<uuid::Uuid> {
 }
 
 /// The card one set of her hands is rooted at: her live ones (`None`) or a context's.
-pub fn acting_card_in(persona_id: uuid::Uuid, context: Option<crate::identity::hands_context::HandsContext>) -> Option<uuid::Uuid> {
+pub fn acting_card_in(
+    persona_id: uuid::Uuid,
+    context: Option<crate::identity::hands_context::HandsContext>,
+) -> Option<uuid::Uuid> {
     ACTING_ROOTS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -189,7 +215,11 @@ pub fn acting_card_in(persona_id: uuid::Uuid, context: Option<crate::identity::h
         .and_then(|p| p.card) // poisoned lock = read the last state, same policy as every lock in this crate
 }
 
-pub fn note_acting_card_in(persona_id: uuid::Uuid, context: Option<crate::identity::hands_context::HandsContext>, card: uuid::Uuid) {
+pub fn note_acting_card_in(
+    persona_id: uuid::Uuid,
+    context: Option<crate::identity::hands_context::HandsContext>,
+    card: uuid::Uuid,
+) {
     if let Some(place) = ACTING_ROOTS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -224,7 +254,8 @@ pub fn note_acting_root_in(
     }
     // The map she perceives is the place of the hands she is focused on; an eval or a fork
     // placing its own hands changes nothing she perceives.
-    let marked = context == focus_of(persona_id) && crate::cognition::grounding_invalidation::mark_workspace_map_dirty(persona_id);
+    let marked = context == focus_of(persona_id)
+        && crate::cognition::grounding_invalidation::mark_workspace_map_dirty(persona_id);
     continuum_base::probe!(
         class = "workspace.acting_root",
         persona_id = %persona_id,
@@ -248,8 +279,8 @@ pub fn claim_gone_verdict(
     now_ms: u64,
     her: uuid::Uuid,
 ) -> Option<crate::cognition::working_memory::ClaimGone> {
-    use crate::cognition::working_memory::ClaimGone;
     use crate::cognition::card_holder::{hold_of, refused_by_claim, Hold};
+    use crate::cognition::working_memory::ClaimGone;
     if refused_by_claim(card.state) {
         return Some(ClaimGone::MovedOn {
             state: crate::cognition::card_facts::state_str(&card.state),
@@ -288,7 +319,9 @@ pub async fn activity_room_for(
     let Some(card) = acting_card_in(persona_id, context) else {
         return wake_room;
     };
-    crate::cognition::extensions::room_holding_card(persona_id, card).await.unwrap_or(wake_room) // unwrap_or: no board she stands in shows the card, so the wake room is the activity
+    crate::cognition::extensions::room_holding_card(persona_id, card)
+        .await
+        .unwrap_or(wake_room) // unwrap_or: no board she stands in shows the card, so the wake room is the activity
 }
 
 /// PURE: has the claim behind `context` ENDED, by the card's own row? Closed hands never
@@ -308,19 +341,30 @@ pub fn claim_has_ended(
     her: uuid::Uuid,
 ) -> bool {
     let Some(card) = card else { return false };
-    if matches!(card.state, airc_work::model::CardState::Merged | airc_work::model::CardState::Closed) {
+    if matches!(
+        card.state,
+        airc_work::model::CardState::Merged | airc_work::model::CardState::Closed
+    ) {
         return true;
     }
     match card.claim_id {
         None => true,
-        Some(current) => crate::identity::hands_context::HandsContext::for_claim(her, card.card_id.as_uuid(), current.as_uuid()) != context,
+        Some(current) => {
+            crate::identity::hands_context::HandsContext::for_claim(
+                her,
+                card.card_id.as_uuid(),
+                current.as_uuid(),
+            ) != context
+        }
     }
 }
 
 /// Every card-claim place of `persona`'s hands: the claim context and the card it stands at.
 /// Read for closing the hands of claims that ended; her live and eval/fork places (no card
 /// claim) are not listed.
-pub fn claimed_places_of(persona: uuid::Uuid) -> Vec<(crate::identity::hands_context::HandsContext, uuid::Uuid)> {
+pub fn claimed_places_of(
+    persona: uuid::Uuid,
+) -> Vec<(crate::identity::hands_context::HandsContext, uuid::Uuid)> {
     ACTING_ROOTS
         .lock()
         .unwrap_or_else(|e| e.into_inner()) // poisoned lock = read the last state, same policy as every lock in this crate

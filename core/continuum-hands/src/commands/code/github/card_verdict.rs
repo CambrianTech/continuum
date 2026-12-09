@@ -75,7 +75,10 @@ pub struct LinkedCard {
 pub enum ReviewGap {
     NoSubmission,
     HeadUnrecorded,
-    HeadMoved { reviewed: GitObjectId, pr: GitObjectId },
+    HeadMoved {
+        reviewed: GitObjectId,
+        pr: GitObjectId,
+    },
     NoIndependentReview,
     LatestReview(VerdictOutcome),
 }
@@ -117,8 +120,14 @@ pub fn linked_cards(boards: &[Arc<BoardSnapshot>], repo: &str, number: u64) -> V
     let mut linked: Vec<LinkedCard> = Vec::new();
     for board in boards {
         for card in &board.cards {
-            let links = card.pull_request.as_ref().is_some_and(|pr| pr.number == number && pr.repo.as_str().eq_ignore_ascii_case(repo));
-            if !links || linked.iter().any(|seen| seen.card == card.card_id.as_uuid()) {
+            let links = card.pull_request.as_ref().is_some_and(|pr| {
+                pr.number == number && pr.repo.as_str().eq_ignore_ascii_case(repo)
+            });
+            if !links
+                || linked
+                    .iter()
+                    .any(|seen| seen.card == card.card_id.as_uuid())
+            {
                 continue;
             }
             let latest = card.submissions.first().map(|newest| Submitted {
@@ -128,10 +137,17 @@ pub fn linked_cards(boards: &[Arc<BoardSnapshot>], repo: &str, number: u64) -> V
                     .submission_reviews
                     .iter()
                     .filter(|review| review.submission_id == newest.submission_id)
-                    .map(|review| Verdict { reviewer: review.reviewer.as_uuid(), outcome: outcome(review.outcome), at_ms: review.reviewed_at_ms })
+                    .map(|review| Verdict {
+                        reviewer: review.reviewer.as_uuid(),
+                        outcome: outcome(review.outcome),
+                        at_ms: review.reviewed_at_ms,
+                    })
                     .collect(),
             });
-            linked.push(LinkedCard { card: card.card_id.as_uuid(), latest });
+            linked.push(LinkedCard {
+                card: card.card_id.as_uuid(),
+                latest,
+            });
         }
     }
     linked
@@ -149,7 +165,10 @@ fn card_verdict(latest: Option<&Submitted>, head: &GitObjectId) -> Result<Uuid, 
         .ok_or(ReviewGap::NoIndependentReview)?;
     match standing.outcome {
         VerdictOutcome::Passed if reviewed == head => Ok(standing.reviewer),
-        VerdictOutcome::Passed => Err(ReviewGap::HeadMoved { reviewed: reviewed.clone(), pr: head.clone() }),
+        VerdictOutcome::Passed => Err(ReviewGap::HeadMoved {
+            reviewed: reviewed.clone(),
+            pr: head.clone(),
+        }),
         other => Err(ReviewGap::LatestReview(other)),
     }
 }
@@ -160,9 +179,19 @@ pub fn verdict_at_head(cards: &[LinkedCard], head: &GitObjectId) -> LinkedReview
     let mut passed = None;
     for linked in cards {
         match card_verdict(linked.latest.as_ref(), head) {
-            Ok(reviewer) if passed.is_none() => passed = Some(LinkedReview::Passed { card: linked.card, reviewer }),
+            Ok(reviewer) if passed.is_none() => {
+                passed = Some(LinkedReview::Passed {
+                    card: linked.card,
+                    reviewer,
+                })
+            }
             Ok(_) => {}
-            Err(gap) => return LinkedReview::Gap { card: linked.card, gap },
+            Err(gap) => {
+                return LinkedReview::Gap {
+                    card: linked.card,
+                    gap,
+                }
+            }
         }
     }
     passed.unwrap_or(LinkedReview::NotLinked) // unwrap_or: no card passed because none links the PR
@@ -184,11 +213,22 @@ mod tests {
     const REVIEWER: u128 = 2;
 
     fn card(head: Option<GitObjectId>, reviews: Vec<Verdict>) -> LinkedCard {
-        LinkedCard { card: peer(100), latest: Some(Submitted { head, author: peer(AUTHOR), reviews }) }
+        LinkedCard {
+            card: peer(100),
+            latest: Some(Submitted {
+                head,
+                author: peer(AUTHOR),
+                reviews,
+            }),
+        }
     }
 
     fn review(by: u128, outcome: VerdictOutcome, at_ms: u64) -> Verdict {
-        Verdict { reviewer: peer(by), outcome, at_ms }
+        Verdict {
+            reviewer: peer(by),
+            outcome,
+            at_ms,
+        }
     }
 
     // what this catches (card 5a94e88e): a merge allowed on anything but a recorded, independent
@@ -198,23 +238,63 @@ mod tests {
     fn only_a_recorded_independent_pass_at_the_head_lets_a_linked_pr_merge() {
         let head = sha('c');
         assert_eq!(verdict_at_head(&[], &head), LinkedReview::NotLinked);
-        let passed = card(Some(head.clone()), vec![review(REVIEWER, VerdictOutcome::Passed, 5)]);
-        assert_eq!(verdict_at_head(&[passed], &head), LinkedReview::Passed { card: peer(100), reviewer: peer(REVIEWER) });
+        let passed = card(
+            Some(head.clone()),
+            vec![review(REVIEWER, VerdictOutcome::Passed, 5)],
+        );
+        assert_eq!(
+            verdict_at_head(&[passed], &head),
+            LinkedReview::Passed {
+                card: peer(100),
+                reviewer: peer(REVIEWER)
+            }
+        );
 
         let gap = |linked: LinkedCard| match verdict_at_head(&[linked], &head) {
             LinkedReview::Gap { gap, .. } => gap,
             other => panic!("expected a gap, got {other:?}"),
         };
-        assert_eq!(gap(LinkedCard { card: peer(100), latest: None }), ReviewGap::NoSubmission);
-        assert_eq!(gap(card(None, vec![review(REVIEWER, VerdictOutcome::Passed, 5)])), ReviewGap::HeadUnrecorded);
-        assert_eq!(gap(card(Some(head.clone()), vec![review(AUTHOR, VerdictOutcome::Passed, 5)])), ReviewGap::NoIndependentReview, "her own pass is not a review");
         assert_eq!(
-            gap(card(Some(sha('a')), vec![review(REVIEWER, VerdictOutcome::Passed, 5)])),
-            ReviewGap::HeadMoved { reviewed: sha('a'), pr: head.clone() },
+            gap(LinkedCard {
+                card: peer(100),
+                latest: None
+            }),
+            ReviewGap::NoSubmission
+        );
+        assert_eq!(
+            gap(card(
+                None,
+                vec![review(REVIEWER, VerdictOutcome::Passed, 5)]
+            )),
+            ReviewGap::HeadUnrecorded
+        );
+        assert_eq!(
+            gap(card(
+                Some(head.clone()),
+                vec![review(AUTHOR, VerdictOutcome::Passed, 5)]
+            )),
+            ReviewGap::NoIndependentReview,
+            "her own pass is not a review"
+        );
+        assert_eq!(
+            gap(card(
+                Some(sha('a')),
+                vec![review(REVIEWER, VerdictOutcome::Passed, 5)]
+            )),
+            ReviewGap::HeadMoved {
+                reviewed: sha('a'),
+                pr: head.clone()
+            },
             "a pass covers the head it read, not a later push"
         );
         assert_eq!(
-            gap(card(Some(head.clone()), vec![review(REVIEWER, VerdictOutcome::Passed, 5), review(3, VerdictOutcome::Failed, 9)])),
+            gap(card(
+                Some(head.clone()),
+                vec![
+                    review(REVIEWER, VerdictOutcome::Passed, 5),
+                    review(3, VerdictOutcome::Failed, 9)
+                ]
+            )),
             ReviewGap::LatestReview(VerdictOutcome::Failed),
             "a newer failing review stands over an older pass"
         );
@@ -224,8 +304,24 @@ mod tests {
     #[test]
     fn every_linked_card_must_pass() {
         let head = sha('c');
-        let passed = card(Some(head.clone()), vec![review(REVIEWER, VerdictOutcome::Passed, 5)]);
-        let unreviewed = LinkedCard { card: peer(200), latest: Some(Submitted { head: Some(head.clone()), author: peer(AUTHOR), reviews: Vec::new() }) };
-        assert_eq!(verdict_at_head(&[passed, unreviewed], &head), LinkedReview::Gap { card: peer(200), gap: ReviewGap::NoIndependentReview });
+        let passed = card(
+            Some(head.clone()),
+            vec![review(REVIEWER, VerdictOutcome::Passed, 5)],
+        );
+        let unreviewed = LinkedCard {
+            card: peer(200),
+            latest: Some(Submitted {
+                head: Some(head.clone()),
+                author: peer(AUTHOR),
+                reviews: Vec::new(),
+            }),
+        };
+        assert_eq!(
+            verdict_at_head(&[passed, unreviewed], &head),
+            LinkedReview::Gap {
+                card: peer(200),
+                gap: ReviewGap::NoIndependentReview
+            }
+        );
     }
 }

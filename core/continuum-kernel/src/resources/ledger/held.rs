@@ -70,7 +70,12 @@ impl Held {
             expires_at_ms: lease.expires_at_ms,
             reclaim_policy: lease.reclaim_policy,
         };
-        Self { meta, view: None, landed_from: None, ask }
+        Self {
+            meta,
+            view: None,
+            landed_from: None,
+            ask,
+        }
     }
 
     pub(super) fn ask(&self) -> AskId {

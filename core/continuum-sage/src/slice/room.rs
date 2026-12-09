@@ -58,28 +58,60 @@ pub struct Room<K> {
 const SMOOTHING: f64 = 0.25;
 
 fn smooth(old: Option<Duration>, sample: Duration) -> Duration {
-    old.map_or(sample, |old| old.mul_f64(1.0 - SMOOTHING) + sample.mul_f64(SMOOTHING)) // map_or: a first sample is the mean
+    old.map_or(sample, |old| {
+        old.mul_f64(1.0 - SMOOTHING) + sample.mul_f64(SMOOTHING)
+    }) // map_or: a first sample is the mean
 }
 
 impl<K: Copy + Eq + Hash + Ord> Room<K> {
     /// `capacity` bytes of KV on the device (`NonZeroU64::MAX`: room for every mind), each mind's `bytes`, and the lane's
     /// wait bound every decision reads its times against. Every mind starts resident while she fits, else parked.
-    pub fn new(capacity: NonZeroU64, minds: impl IntoIterator<Item = (K, u64)>, bound: Duration) -> Self {
+    pub fn new(
+        capacity: NonZeroU64,
+        minds: impl IntoIterator<Item = (K, u64)>,
+        bound: Duration,
+    ) -> Self {
         let mut used = 0u64;
-        let mut room = Self { capacity, minds: HashMap::new(), link_free: Duration::ZERO, bound };
+        let mut room = Self {
+            capacity,
+            minds: HashMap::new(),
+            link_free: Duration::ZERO,
+            bound,
+        };
         for (mind, bytes) in minds {
             let fits = used.saturating_add(bytes) <= capacity.get();
             if fits {
                 used = used.saturating_add(bytes);
             }
-            let at = if fits { Where::Resident { since: Duration::ZERO } } else { Where::Parked };
-            room.minds.insert(mind, Held { bytes, at, copy: None, left: None, away: None, spread: None, plan: None });
+            let at = if fits {
+                Where::Resident {
+                    since: Duration::ZERO,
+                }
+            } else {
+                Where::Parked
+            };
+            room.minds.insert(
+                mind,
+                Held {
+                    bytes,
+                    at,
+                    copy: None,
+                    left: None,
+                    away: None,
+                    spread: None,
+                    plan: None,
+                },
+            );
         }
         room
     }
 
     fn used(&self) -> u64 {
-        self.minds.values().filter(|h| !matches!(h.at, Where::Parked)).map(|h| h.bytes).sum()
+        self.minds
+            .values()
+            .filter(|h| !matches!(h.at, Where::Parked))
+            .map(|h| h.bytes)
+            .sum()
     }
 
     /// When she is predicted to be needed: her leaving plus her measured time away.
@@ -94,7 +126,14 @@ impl<K: Copy + Eq + Hash + Ord> Room<K> {
     ///
     /// A victim's open prefetch closes here with what it wasted, so the learner hears both ways: a move abandoned in
     /// flight wasted its whole copy of link time, a prefetch landed and parked unused wasted the time it sat.
-    fn make_room(&mut self, bytes: u64, keep: &[K], by: Option<Duration>, now: Duration, prefetch: &mut Decider<Prefetch>) -> bool {
+    fn make_room(
+        &mut self,
+        bytes: u64,
+        keep: &[K],
+        by: Option<Duration>,
+        now: Duration,
+        prefetch: &mut Decider<Prefetch>,
+    ) -> bool {
         loop {
             if self.used().saturating_add(bytes) <= self.capacity.get() {
                 return true;
@@ -109,7 +148,9 @@ impl<K: Copy + Eq + Hash + Ord> Room<K> {
                     _ => true, // an unpredicted need, on either side, is no reason to keep her
                 })
                 .max_by_key(|(k, need)| (need.unwrap_or(Duration::MAX), *k)); // unwrap_or: an unpredicted need is latest
-            let Some((victim, _)) = victim else { return false };
+            let Some((victim, _)) = victim else {
+                return false;
+            };
             let (capacity, bound) = (self.capacity, self.bound);
             if let Some(held) = self.minds.get_mut(&victim) {
                 let wasted = match held.at {
@@ -118,7 +159,16 @@ impl<K: Copy + Eq + Hash + Ord> Room<K> {
                     Where::Parked => Duration::ZERO,
                 };
                 if let Some((id, _)) = held.plan.take() {
-                    prefetch.outcome(id, Outcome { late: Duration::ZERO, wasted, bytes: held.bytes, capacity, bound });
+                    prefetch.outcome(
+                        id,
+                        Outcome {
+                            late: Duration::ZERO,
+                            wasted,
+                            bytes: held.bytes,
+                            capacity,
+                            bound,
+                        },
+                    );
                 }
                 held.at = Where::Parked;
             }
@@ -129,7 +179,10 @@ impl<K: Copy + Eq + Hash + Ord> Room<K> {
         let lands = now.max(self.link_free) + copy;
         self.link_free = lands;
         if let Some(held) = self.minds.get_mut(&mind) {
-            held.at = Where::Moving { started: now, lands };
+            held.at = Where::Moving {
+                started: now,
+                lands,
+            };
             held.plan = held.plan.map(|(id, _)| (id, now)); // started: its plan is spent
         }
         lands
@@ -137,12 +190,27 @@ impl<K: Copy + Eq + Hash + Ord> Room<K> {
 
     /// The lane brings `mind` in at `now`: her move's remaining wait (none if she is resident), the decision on her
     /// move closed with what it measured, and her time away learned.
-    pub fn bring_in(&mut self, mind: K, now: Duration, copy_of: impl Fn(u64) -> Duration, prefetch: &mut Decider<Prefetch>) -> Brought {
-        let Some(held) = self.minds.get_mut(&mind) else { return Brought { waited: Duration::ZERO, fetched: None } };
+    pub fn bring_in(
+        &mut self,
+        mind: K,
+        now: Duration,
+        copy_of: impl Fn(u64) -> Duration,
+        prefetch: &mut Decider<Prefetch>,
+    ) -> Brought {
+        let Some(held) = self.minds.get_mut(&mind) else {
+            return Brought {
+                waited: Duration::ZERO,
+                fetched: None,
+            };
+        };
         if let Some(left) = held.left.take() {
             let away = now.saturating_sub(left);
             if let Some(predicted) = held.away {
-                let miss = if away > predicted { away - predicted } else { predicted - away };
+                let miss = if away > predicted {
+                    away - predicted
+                } else {
+                    predicted - away
+                };
                 held.spread = Some(smooth(held.spread, miss));
             }
             held.away = Some(smooth(held.away, away));
@@ -162,10 +230,21 @@ impl<K: Copy + Eq + Hash + Ord> Room<K> {
             if let Some(copy) = fetched {
                 held.copy = Some(copy);
             }
-            held.at = Where::Resident { since: now + waited };
+            held.at = Where::Resident {
+                since: now + waited,
+            };
             if let Some((id, _)) = held.plan.take() {
                 // she served: whatever she waited is the lead's lateness, and nothing was wasted
-                prefetch.outcome(id, Outcome { late: waited, wasted: Duration::ZERO, bytes, capacity: self.capacity, bound: self.bound });
+                prefetch.outcome(
+                    id,
+                    Outcome {
+                        late: waited,
+                        wasted: Duration::ZERO,
+                        bytes,
+                        capacity: self.capacity,
+                        bound: self.bound,
+                    },
+                );
             }
         }
         Brought { waited, fetched }
@@ -180,11 +259,31 @@ impl<K: Copy + Eq + Hash + Ord> Room<K> {
 
     /// At each lane step: decide when each parked mind's move starts, and start those due, when the link and the room
     /// allow (never by parking `running`, nor a mind needed sooner).
-    pub fn tick(&mut self, now: Duration, running: Option<K>, copy_of: impl Fn(u64) -> Duration, prefetch: &mut Decider<Prefetch>) {
-        let mut parked: Vec<K> = self.minds.iter().filter(|(k, h)| matches!(h.at, Where::Parked) && Some(**k) != running).map(|(k, _)| *k).collect();
+    pub fn tick(
+        &mut self,
+        now: Duration,
+        running: Option<K>,
+        copy_of: impl Fn(u64) -> Duration,
+        prefetch: &mut Decider<Prefetch>,
+    ) {
+        let mut parked: Vec<K> = self
+            .minds
+            .iter()
+            .filter(|(k, h)| matches!(h.at, Where::Parked) && Some(**k) != running)
+            .map(|(k, _)| *k)
+            .collect();
         parked.sort_by_key(|k| (self.predicted(k).unwrap_or(Duration::MAX), *k)); // unwrap_or: an unpredicted need comes last
         for mind in parked {
-            let Some(&Held { bytes, copy: measured, spread, plan: open, .. }) = self.minds.get(&mind) else { continue };
+            let Some(&Held {
+                bytes,
+                copy: measured,
+                spread,
+                plan: open,
+                ..
+            }) = self.minds.get(&mind)
+            else {
+                continue;
+            };
             let plan = match open {
                 Some(plan) => plan,
                 None => {
@@ -199,7 +298,9 @@ impl<K: Copy + Eq + Hash + Ord> Room<K> {
                         capacity: self.capacity,
                         bound: self.bound,
                     };
-                    let Decided::Act(id, action) = prefetch.decide(&situation, &[]) else { continue };
+                    let Decided::Act(id, action) = prefetch.decide(&situation, &[]) else {
+                        continue;
+                    };
                     let lead = situation.lead(action);
                     let start = match action {
                         Action::AtNeed => Duration::MAX, // her move starts only when the lane brings her in
@@ -237,6 +338,11 @@ impl<K: Copy + Eq + Hash + Ord> Room<K> {
     /// The next moment a planned move falls due after `now`: an idle lane wakes for it, so a prefetch planned in a
     /// gap starts on time.
     pub fn next_due(&self, now: Duration) -> Option<Duration> {
-        self.minds.values().filter(|h| matches!(h.at, Where::Parked)).filter_map(|h| h.plan.map(|(_, start)| start)).filter(|start| *start > now && *start != Duration::MAX).min()
+        self.minds
+            .values()
+            .filter(|h| matches!(h.at, Where::Parked))
+            .filter_map(|h| h.plan.map(|(_, start)| start))
+            .filter(|start| *start > now && *start != Duration::MAX)
+            .min()
     }
 }

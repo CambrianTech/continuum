@@ -9,18 +9,23 @@
 //! - Nobody holds a lock while waiting or working.
 //! - [`dataflow`]: topics, latest-state snapshots, ordered event streams and artifacts, each naming the inputs, at
 //!   their revisions, it was derived from.
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 #![deny(clippy::await_holding_lock, clippy::significant_drop_in_scrutinee)]
 
+pub mod clock;
+pub mod dataflow;
 mod outbox;
 mod qos;
 mod stage;
-pub mod clock;
-pub mod dataflow;
 
 pub use outbox::Outbox;
 pub use qos::Qos;
-pub use stage::{spawn_stage, Capacity, Overflow, PushError, Stage, StageInput, StageWorker, Stopped};
+pub use stage::{
+    spawn_stage, Capacity, Overflow, PushError, Stage, StageInput, StageWorker, Stopped,
+};
 
 #[cfg(test)]
 mod tests;

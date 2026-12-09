@@ -70,7 +70,10 @@ mod tests {
         // authored activity posts to nowhere.
         let s = ExecutionState::seeded(
             serde_json::json!({"suite": "swe"}),
-            [("room".to_string(), serde_json::json!({"id": "r-1", "name": "job-search"}))],
+            [(
+                "room".to_string(),
+                serde_json::json!({"id": "r-1", "name": "job-search"}),
+            )],
         );
         assert_eq!(s.lookup("room.id").and_then(|v| v.as_str()), Some("r-1"));
         assert_eq!(s.lookup("args.suite").and_then(|v| v.as_str()), Some("swe"));

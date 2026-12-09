@@ -124,7 +124,10 @@ impl LlamaServerControl for FakeServer {
             crate::inference::llama_server::PromptCacheRefusal::RouteMissing,
         ))
     }
-    async fn active_adapters(&self, _target: &ServingTarget) -> Result<Vec<String>, LlamaServerError> {
+    async fn active_adapters(
+        &self,
+        _target: &ServingTarget,
+    ) -> Result<Vec<String>, LlamaServerError> {
         Ok(Vec::new())
     }
     async fn idle(&self) -> Result<(), LlamaServerError> {
@@ -149,9 +152,16 @@ impl LlamaServerControl for FakeServer {
         // so the reconcile publishes a READY snapshot carrying a real window.
         Ok(11008)
     }
-    async fn served_geometry(&self) -> Result<crate::inference::weight_residency::ContextGeometry, LlamaServerError> {
+    async fn served_geometry(
+        &self,
+    ) -> Result<crate::inference::weight_residency::ContextGeometry, LlamaServerError> {
         // One sequence's worth of the fixed window above: the share these tests publish.
-        Ok(crate::inference::weight_residency::ContextGeometry { allocated_tokens: 11008, max_tokens_per_sequence: 11008, sequence_capacity: 1, holding: crate::inference::weight_residency::KvHolding::Shared })
+        Ok(crate::inference::weight_residency::ContextGeometry {
+            allocated_tokens: 11008,
+            max_tokens_per_sequence: 11008,
+            sequence_capacity: 1,
+            holding: crate::inference::weight_residency::KvHolding::Shared,
+        })
     }
     async fn served_lanes(&self) -> Result<u32, LlamaServerError> {
         // 0 = "this fake's /props names no slot count", i.e. nothing to compare
@@ -232,8 +242,11 @@ pub(super) fn test_catalog() -> Arc<ModelCatalog> {
 /// The daemon's serving state on a bus of its own: the real owner, isolated from the node's bus
 /// and from every other test's daemon.
 pub(super) fn test_serving() -> crate::inference::llama_server::ServingState {
-    crate::inference::llama_server::ServingState::on(&continuum_sage::component::Bus::new(), ServingSnapshot::empty())
-        .expect("test: a fresh bus has no serving writer")
+    crate::inference::llama_server::ServingState::on(
+        &continuum_sage::component::Bus::new(),
+        ServingSnapshot::empty(),
+    )
+    .expect("test: a fresh bus has no serving writer")
 }
 
 pub(super) fn test_resource_daemon() -> Arc<ResourceDaemon> {

@@ -71,11 +71,22 @@ pub trait Learns: Execute {
 
     /// What an attached `shadow`'s optimizer, and a lesson of up to `rows`, would hold, allocating
     /// nothing: `(optimizer, workspace)`.
-    fn measure(&mut self, mind: MindId, shadow: &Self::Shadow, rows: LessonRows) -> Result<(Vec<Self::Row>, Vec<Self::Row>), TierRefusal>;
+    fn measure(
+        &mut self,
+        mind: MindId,
+        shadow: &Self::Shadow,
+        rows: LessonRows,
+    ) -> Result<(Vec<Self::Row>, Vec<Self::Row>), TierRefusal>;
 
     /// Save `shadow` as a generation in `into` (its weights and its optimizer state, bound to
     /// `binding`): the optimizer steps it holds.
-    fn save(&mut self, mind: MindId, shadow: &Self::Shadow, into: &std::path::Path, binding: &str) -> Result<u64, TierRefusal>;
+    fn save(
+        &mut self,
+        mind: MindId,
+        shadow: &Self::Shadow,
+        into: &std::path::Path,
+        binding: &str,
+    ) -> Result<u64, TierRefusal>;
 
     /// Retain `shadow` with the lease that pays for its optimizer. One already retained hands the
     /// new lease back.
@@ -88,5 +99,11 @@ pub trait Learns: Execute {
     /// Learn `reply` into `shadow` as the mind it names, asking `go_on` between chunks. Refused before any
     /// native state changed, with the admission handed back, when she is not bound here or the reply
     /// cannot begin.
-    fn learn(&mut self, shadow: &Self::Shadow, reply: &Self::Reply, admission: Self::Admission, go_on: &mut dyn FnMut() -> bool) -> Result<Self::Learned, (TierRefusal, Self::Admission)>;
+    fn learn(
+        &mut self,
+        shadow: &Self::Shadow,
+        reply: &Self::Reply,
+        admission: Self::Admission,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Result<Self::Learned, (TierRefusal, Self::Admission)>;
 }

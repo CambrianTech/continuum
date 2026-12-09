@@ -20,7 +20,9 @@ impl ActionCommand for CodeShellKill {
         p: CodeShellKillParams,
     ) -> Result<CodeShellKillResult, CommandError> {
         self.state
-            .with_execution(&hands_of(&self.state, ctx), &p.execution_id, |s, id| s.kill(id))
+            .with_execution(&hands_of(&self.state, ctx), &p.execution_id, |s, id| {
+                s.kill(id)
+            })
             .map_err(execution_lookup_error)?;
         Ok(CodeShellKillResult { killed: true })
     }
@@ -127,11 +129,14 @@ impl ActionCommand for CodeUndo {
         // the same {success, changes_undone, error} shape ad-hoc; here it's typed).
         match p.change_id {
             Some(id) => {
-                let change_uuid = uuid::Uuid::parse_str(&id)
-                    .map_err(|_| CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::not_an_id("change_id", &id, "change")))?;
-                let reverted = engine
-                    .undo(&change_uuid)
-                    .map_err(engine_err)?;
+                let change_uuid = uuid::Uuid::parse_str(&id).map_err(|_| {
+                    CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::not_an_id(
+                        "change_id",
+                        &id,
+                        "change",
+                    ))
+                })?;
+                let reverted = engine.undo(&change_uuid).map_err(engine_err)?;
                 Ok(crate::code::types::UndoResult {
                     success: true,
                     changes_undone: vec![reverted],
@@ -220,7 +225,11 @@ impl ActionCommand for CodeReleaseHands {
     type Params = CodeReleaseHandsParams;
     type Output = ReleaseHandsResult;
 
-    async fn run(&self, ctx: &Ctx, _p: CodeReleaseHandsParams) -> Result<ReleaseHandsResult, CommandError> {
+    async fn run(
+        &self,
+        ctx: &Ctx,
+        _p: CodeReleaseHandsParams,
+    ) -> Result<ReleaseHandsResult, CommandError> {
         let key = hands_of(&self.state, ctx);
         let Some(context) = key.context else {
             return Err(CommandError::Invalid(
@@ -259,7 +268,11 @@ impl ActionCommand for CodeReleaseHands {
             loop {
                 let (ended, error, pid) = match state.lock() {
                     Ok(s) => (s.process_ended, s.process_end_error.clone(), s.pid),
-                    Err(p) => (p.get_ref().process_ended, p.get_ref().process_end_error.clone(), p.get_ref().pid), // poisoned: read the last state
+                    Err(p) => (
+                        p.get_ref().process_ended,
+                        p.get_ref().process_end_error.clone(),
+                        p.get_ref().pid,
+                    ), // poisoned: read the last state
                 };
                 if let Some(why) = error {
                     pids.extend(pid);
@@ -281,15 +294,24 @@ impl ActionCommand for CodeReleaseHands {
                         Err(p) => p.get_ref().unconfirmed_descendants.clone(), // poisoned: read the last state
                     };
                     if !survivors.is_empty() {
-                        let still = tokio::task::spawn_blocking(move || continuum_process::recheck(&survivors))
+                        let still = tokio::task::spawn_blocking(move || {
+                            continuum_process::recheck(&survivors)
+                        })
                         .await
-                        .map_err(|e| CommandError::Internal(format!("release-hands: re-checking descendants failed to run: {e}")))?;
+                        .map_err(|e| {
+                            CommandError::Internal(format!(
+                                "release-hands: re-checking descendants failed to run: {e}"
+                            ))
+                        })?;
                         if let Ok(mut s) = state.lock() {
                             s.unconfirmed_descendants = still.clone();
                         }
                         if !still.is_empty() {
                             unconfirmed.extend(still.iter().map(|who| who.pid));
-                            errors.push(format!("descendants {:?} of pid {pid:?} are not confirmed gone", still.iter().map(|who| who.pid).collect::<Vec<_>>()));
+                            errors.push(format!(
+                                "descendants {:?} of pid {pid:?} are not confirmed gone",
+                                still.iter().map(|who| who.pid).collect::<Vec<_>>()
+                            ));
                         }
                     }
                     break;
@@ -303,23 +325,44 @@ impl ActionCommand for CodeReleaseHands {
             let processes = lingering.processes;
             let still = tokio::task::spawn_blocking(move || continuum_process::recheck(&processes))
                 .await
-                .map_err(|e| CommandError::Internal(format!("release-hands: re-checking its work's processes failed to run: {e}")))?;
+                .map_err(|e| {
+                    CommandError::Internal(format!(
+                        "release-hands: re-checking its work's processes failed to run: {e}"
+                    ))
+                })?;
             if !still.is_empty() {
                 unconfirmed.extend(still.iter().map(|who| who.pid));
-                errors.push(format!("processes {:?} its work started are not confirmed gone", still.iter().map(|who| who.pid).collect::<Vec<_>>()));
+                errors.push(format!(
+                    "processes {:?} its work started are not confirmed gone",
+                    still.iter().map(|who| who.pid).collect::<Vec<_>>()
+                ));
             }
             crate::identity::hands_gate::retain_processes(context, still);
         }
         // a tree no walk could read: nothing can confirm it, so the hands are held and it is named
-        errors.extend(lingering.unknown.iter().map(|why| format!("a process its work started ended unconfirmed: {why}")));
+        errors.extend(
+            lingering
+                .unknown
+                .iter()
+                .map(|why| format!("a process its work started ended unconfirmed: {why}")),
+        );
         let still_there = tokio::task::spawn_blocking(move || {
             reaped
                 .into_iter()
-                .filter(|pid| !matches!(crate::inference::engine_residency::probe_process(*pid), crate::inference::engine_residency::ProcessProbe::Absent))
+                .filter(|pid| {
+                    !matches!(
+                        crate::inference::engine_residency::probe_process(*pid),
+                        crate::inference::engine_residency::ProcessProbe::Absent
+                    )
+                })
                 .collect::<Vec<u32>>()
         })
         .await
-        .map_err(|e| CommandError::Internal(format!("release-hands: confirming the kills failed to run: {e}")))?;
+        .map_err(|e| {
+            CommandError::Internal(format!(
+                "release-hands: confirming the kills failed to run: {e}"
+            ))
+        })?;
         unconfirmed.extend(still_there);
         let released = release_confirmed(&unconfirmed, &errors);
         if released {
@@ -334,7 +377,13 @@ impl ActionCommand for CodeReleaseHands {
             released = released,
             "an acting context's executions were waited out; its engine and shells are dropped only when every one is confirmed gone"
         );
-        Ok(ReleaseHandsResult { context: context.id().to_string(), killed: pids, unconfirmed, errors, released })
+        Ok(ReleaseHandsResult {
+            context: context.id().to_string(),
+            killed: pids,
+            unconfirmed,
+            errors,
+            released,
+        })
     }
 }
 
@@ -411,7 +460,10 @@ impl ActionCommand for CodeCreateWorkspace {
         let key = &hands_of(&self.state, ctx);
         // The OWNER of a workspace refuses one for a card turn's unbound stand-in: those hands
         // exist so code tools refuse rather than act anywhere (Astra on #5026).
-        if key.context.is_some_and(|c| c.kind() == crate::identity::hands_context::ContextKind::Unbound) {
+        if key
+            .context
+            .is_some_and(|c| c.kind() == crate::identity::hands_context::ContextKind::Unbound)
+        {
             return Err(CommandError::Invalid(
                 "these are a card turn's unbound hands (its checkout couldn't be bound): they never get \
                  a workspace, so code tools can't act in them this turn"
@@ -441,7 +493,8 @@ impl ActionCommand for CodeCreateWorkspace {
         } else {
             crate::code::file_engine::WritePolicy::Warn
         };
-        let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()); // unwrap_or_else: an uncanonicalizable path compares as written
+        let canon =
+            |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()); // unwrap_or_else: an uncanonicalizable path compares as written
         match self.state.file_engines.entry(who.clone()) {
             dashmap::mapref::entry::Entry::Occupied(bound) => {
                 let at = bound.get().workspace_root();

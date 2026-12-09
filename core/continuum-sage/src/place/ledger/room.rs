@@ -54,16 +54,30 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
 
     /// Guarantee `owner` `amount` of `place` (zero withdraws the floor).
     pub fn floor(&mut self, owner: Owner, place: P, amount: Q) {
-        self.floors.retain(|floor| floor.owner != owner || floor.place != place);
+        self.floors
+            .retain(|floor| floor.owner != owner || floor.place != place);
         if amount.units() > 0 {
-            self.floors.push(Floor { owner, place, amount });
+            self.floors.push(Floor {
+                owner,
+                place,
+                amount,
+            });
         }
     }
 
     /// Replace every floor with `floors`: a guarantee not named again is withdrawn.
     pub fn floors(&mut self, floors: impl IntoIterator<Item = (Owner, P, Q)>) {
         self.floors.clear();
-        self.floors.extend(floors.into_iter().filter(|(_, _, amount)| amount.units() > 0).map(|(owner, place, amount)| Floor { owner, place, amount }));
+        self.floors.extend(
+            floors
+                .into_iter()
+                .filter(|(_, _, amount)| amount.units() > 0)
+                .map(|(owner, place, amount)| Floor {
+                    owner,
+                    place,
+                    amount,
+                }),
+        );
     }
 
     /// What `owner` could be granted on `place` now: the smaller of the place's free room and its pool's,
@@ -80,11 +94,25 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
     pub fn room_if(&self, owner: Owner, place: P, freed: &[(P, Q)]) -> Option<Q> {
         let on = |at: P| -> Option<u64> {
             let accounts = self.accounts(at)?;
-            let given = freed.iter().filter(|(on, _)| *on == at).map(|(_, amount)| amount.units()).fold(0u64, u64::saturating_add);
+            let given = freed
+                .iter()
+                .filter(|(on, _)| *on == at)
+                .map(|(_, amount)| amount.units())
+                .fold(0u64, u64::saturating_add);
             // what is given back raises the budget before what is held is taken from it: a place already
             // over its budget repays that first
-            let claimed = accounts.held.units().saturating_add(accounts.prepared.units());
-            Some(accounts.budget.units().saturating_add(given).saturating_sub(claimed).min(accounts.capacity.units()))
+            let claimed = accounts
+                .held
+                .units()
+                .saturating_add(accounts.prepared.units());
+            Some(
+                accounts
+                    .budget
+                    .units()
+                    .saturating_add(given)
+                    .saturating_sub(claimed)
+                    .min(accounts.capacity.units()),
+            )
         };
         let free = match self.pool_of(place) {
             Some(pool) => on(place)?.min(on(pool)?),
@@ -95,7 +123,12 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
             .floors
             .iter()
             .filter(|floor| floor.owner != owner && self.root(floor.place) == root)
-            .map(|floor| floor.amount.units().saturating_sub(self.holding_of(floor.owner, floor.place).units()))
+            .map(|floor| {
+                floor
+                    .amount
+                    .units()
+                    .saturating_sub(self.holding_of(floor.owner, floor.place).units())
+            })
             .fold(0u64, u64::saturating_add);
         Some(Q::of(free.saturating_sub(owed)))
     }
@@ -116,11 +149,18 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
             }
             match short.iter_mut().find(|at| at.place == place) {
                 Some(at) => at.amount = Q::of(at.amount.units().max(lack)),
-                None => short.push(Need { place, amount: Q::of(lack) }),
+                None => short.push(Need {
+                    place,
+                    amount: Q::of(lack),
+                }),
             }
         };
         for need in needs {
-            lacks(need.place, need.amount.units(), self.room_for(owner, need.place));
+            lacks(
+                need.place,
+                need.amount.units(),
+                self.room_for(owner, need.place),
+            );
         }
         for (root, wanted) in self.by_memory(needs) {
             lacks(root, wanted, self.room_for(owner, root));
@@ -137,10 +177,12 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
                 return Some((need.place, need.amount, capacity));
             }
         }
-        self.by_memory(needs).into_iter().find_map(|(root, wanted)| {
-            let capacity = self.accounts(root)?.capacity;
-            (wanted > capacity.units()).then(|| (root, Q::of(wanted), capacity))
-        })
+        self.by_memory(needs)
+            .into_iter()
+            .find_map(|(root, wanted)| {
+                let capacity = self.accounts(root)?.capacity;
+                (wanted > capacity.units()).then(|| (root, Q::of(wanted), capacity))
+            })
     }
 
     /// The sum of `needs` on each physical memory that more than one of them draws on.
@@ -156,7 +198,10 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
                 None => sums.push((root, need.amount.units(), 1)),
             }
         }
-        sums.into_iter().filter(|(_, _, count)| *count > 1).map(|(root, sum, _)| (root, sum)).collect()
+        sums.into_iter()
+            .filter(|(_, _, count)| *count > 1)
+            .map(|(root, sum, _)| (root, sum))
+            .collect()
     }
 
     /// Whether `need` fits within what `owner`'s own floor on its place still lacks: a guarantee, so it
@@ -165,7 +210,13 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
         self.floors
             .iter()
             .find(|floor| floor.owner == owner && floor.place == need.place)
-            .is_some_and(|floor| need.amount.units() <= floor.amount.units().saturating_sub(self.holding_of(owner, need.place).units()))
+            .is_some_and(|floor| {
+                need.amount.units()
+                    <= floor
+                        .amount
+                        .units()
+                        .saturating_sub(self.holding_of(owner, need.place).units())
+            })
     }
 
     /// What any owner could be granted on `place` now, floors aside: its free room, bounded by its
@@ -188,7 +239,10 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
     }
 
     pub(super) fn pool_of(&self, place: P) -> Option<P> {
-        self.pools.iter().find(|(at, _)| *at == place).map(|(_, pool)| *pool)
+        self.pools
+            .iter()
+            .find(|(at, _)| *at == place)
+            .map(|(_, pool)| *pool)
     }
 
     /// The physical memory `place` draws on: its pool, or itself.
@@ -198,13 +252,28 @@ impl<P: Copy + PartialEq + std::fmt::Debug, Q: Quantity> Ledger<P, Q> {
 
     /// What `owner` holds or has prepared on `place`.
     fn holding_of(&self, owner: Owner, place: P) -> Q {
-        let on = |needs: &[Need<P, Q>]| needs.iter().filter(|need| need.place == place).map(|need| need.amount.units()).fold(0u64, u64::saturating_add);
+        let on = |needs: &[Need<P, Q>]| {
+            needs
+                .iter()
+                .filter(|need| need.place == place)
+                .map(|need| need.amount.units())
+                .fold(0u64, u64::saturating_add)
+        };
         let units = self
             .claims
             .values()
             .map(|stage| match stage {
-                Stage::Prepared(claim) if claim.owner == owner => claim.prepared.iter().filter(|(need, _)| need.place == place).map(|(need, _)| need.amount.units()).fold(0u64, u64::saturating_add),
-                Stage::Committed { owner: held_by, held, .. } if *held_by == owner => on(held),
+                Stage::Prepared(claim) if claim.owner == owner => claim
+                    .prepared
+                    .iter()
+                    .filter(|(need, _)| need.place == place)
+                    .map(|(need, _)| need.amount.units())
+                    .fold(0u64, u64::saturating_add),
+                Stage::Committed {
+                    owner: held_by,
+                    held,
+                    ..
+                } if *held_by == owner => on(held),
                 _ => 0,
             })
             .fold(0u64, u64::saturating_add);

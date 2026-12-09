@@ -71,7 +71,8 @@ mod tests {
             let use_gated = use_idx > 0 && code[use_idx - 1].starts_with("#[cfg(");
 
             assert_eq!(
-                mod_gated, use_gated,
+                mod_gated,
+                use_gated,
                 "backend `{name}`: `pub mod` is {} but `pub use` is {} — a gate on one \
                  and not the other is E0432 on the platforms this host cannot build. \
                  The cfg attribute binds to the NEXT item only; check what is directly \

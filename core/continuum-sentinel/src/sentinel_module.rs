@@ -63,7 +63,10 @@ impl SentinelModule {
     }
 
     /// Resume a pipeline from a durable checkpoint
-    pub(super) async fn resume_from_checkpoint(&self, params: Value) -> Result<CommandResult, String> {
+    pub(super) async fn resume_from_checkpoint(
+        &self,
+        params: Value,
+    ) -> Result<CommandResult, String> {
         let p = Params::new(&params);
         let handle_id = p.str("handle")?;
         let log = continuum_kernel::runtime::logger("sentinel");
@@ -289,9 +292,7 @@ impl SentinelModule {
                     SentinelStatus::Completed
                 };
                 entry.handle.exit_code = Some(if failed { 1 } else { 0 });
-                entry.handle.end_time = Some(
-                    continuum_base::time::EpochMs::now().millis(),
-                );
+                entry.handle.end_time = Some(continuum_base::time::EpochMs::now().millis());
                 if let Some(ref err) = error_msg {
                     entry.handle.error = Some(err.clone());
                 }
@@ -348,7 +349,10 @@ impl SentinelModule {
     }
 
     /// List all durable checkpoints
-    pub(super) async fn list_checkpoints_command(&self, _params: Value) -> Result<CommandResult, String> {
+    pub(super) async fn list_checkpoints_command(
+        &self,
+        _params: Value,
+    ) -> Result<CommandResult, String> {
         let checkpoints = checkpoint::list_checkpoints()?;
         Ok(CommandResult::Json(json!({
             "checkpoints": checkpoints,
@@ -416,7 +420,6 @@ impl SentinelModule {
             Err(format!("No pending approval found for handle: {handle_id}"))
         }
     }
-
 }
 
 #[async_trait]

@@ -31,8 +31,8 @@
 //! The reader yields a neutral [`NavActivity`] carrying a [`NavTargetKind`], so
 //! new activity kinds slot in as data, never as a new nav mechanism.
 
-use std::collections::{BTreeMap, HashSet};
 use parking_lot::Mutex;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use continuum_positron::nav::{NavBookmark, NavTab, NavTargetKind, NavViewState};
@@ -129,7 +129,7 @@ pub fn project_nav(user: Uuid, snap: NavSnapshot) -> NavViewState {
                 // binding's own parent — a run room nests under the room it was
                 // dispatched from, a pipeline under its project, generically.
                 let parent_ref = if lineage_parent.is_empty() {
-                    a.parent.clone().unwrap_or_default()  // unwrap_or: no parent = a top-level activity
+                    a.parent.clone().unwrap_or_default() // unwrap_or: no parent = a top-level activity
                 } else {
                     lineage_parent
                 };
@@ -195,10 +195,7 @@ pub struct NavFocus {
 impl NavFocus {
     /// The citizen's explicit current tab, if one was ever selected.
     pub fn current(&self, user: Uuid) -> Option<(String, NavTargetKind)> {
-        self.inner
-            .lock()
-            .get(&user)
-            .and_then(|n| n.current.clone())
+        self.inner.lock().get(&user).and_then(|n| n.current.clone())
     }
 
     /// The citizen's open non-room activities (persona homes today), in the
@@ -425,9 +422,7 @@ pub fn spawn_member_set_fold(
                     if event.name != PRESENCE_UPDATED {
                         continue;
                     }
-                    if let Ok(update) =
-                        AircPresenceUpdate::deserialize(&*event.payload)
-                    {
+                    if let Ok(update) = AircPresenceUpdate::deserialize(&*event.payload) {
                         tx.send_if_modified(|set| {
                             let mut changed = false;
                             for slot in &update.roster {
@@ -706,9 +701,7 @@ impl NavProjectorRegistry {
     /// a tokio runtime (the WS accept path is one). Idempotent: the registry lock
     /// cannot poison (`parking_lot`), so a citizen is never double-spawned.
     pub fn ensure(&self, citizen: Uuid) {
-        let mut spawned = self
-            .spawned
-            .lock();
+        let mut spawned = self.spawned.lock();
         if !spawned.insert(citizen) {
             return;
         }
@@ -722,7 +715,6 @@ impl NavProjectorRegistry {
         );
     }
 }
-
 
 /// The activity's tree position + humanized reading-line label (#2632 slice a).
 ///
@@ -750,7 +742,10 @@ fn activity_lineage(room_ref: &str, title: &str) -> (String, String) {
     // what those rooms are"): `repo__repo-1234` reads as its issue half
     // (`pylint-7114`), and the assignee is her NAME when the registry knows
     // her — a hex prefix labels nothing for a human.
-    let short_instance = instance.rsplit_once("__").map(|(_, tail)| tail).unwrap_or(instance);
+    let short_instance = instance
+        .rsplit_once("__")
+        .map(|(_, tail)| tail)
+        .unwrap_or(instance);
     let who = crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global()
         .map(|reg| reg.roster_snapshot())
         .and_then(|snap| {
@@ -759,10 +754,7 @@ fn activity_lineage(room_ref: &str, title: &str) -> (String, String) {
                 .map(|(name, _)| name)
         })
         .unwrap_or_else(|| airc_core::shown_id::shown_form(act.assignee));
-    (
-        run_room.to_string(),
-        format!("{short_instance} · {who}"),
-    )
+    (run_room.to_string(), format!("{short_instance} · {who}"))
 }
 
 #[cfg(test)]

@@ -74,8 +74,7 @@ pub enum ProjectedMedia {
     Handle { content_hash: String, mime: String },
 }
 
-impl ProjectedMedia {
-}
+impl ProjectedMedia {}
 
 /// Project a media frame for ONE persona: capability gates, resolution selects, the
 /// cache serves. The persona's `caps` and the runtime's `compute` are borrowed —
@@ -312,5 +311,4 @@ mod tests {
             }
         }
     }
-
 }

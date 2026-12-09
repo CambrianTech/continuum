@@ -153,14 +153,22 @@ impl Motion {
     /// `None` when nothing has (Unmeasured).
     fn change(&self, source: &str) -> Option<(f64, u32)> {
         let track = self.sources.get(source)?;
-        let (acts, changed) = if track.last_acts > 0 { (track.last_acts, track.last_changed) } else { (track.acts, track.changed) };
+        let (acts, changed) = if track.last_acts > 0 {
+            (track.last_acts, track.last_changed)
+        } else {
+            (track.acts, track.changed)
+        };
         if acts == 0 && track.compared == 0 {
             return None;
         }
         // Her per-act rate over her measured epoch length, counted as one observation beside what
         // her starts measured directly.
         let epoch = self.last_epoch_acts.max(self.rereads.epoch_acts()).max(1) as f64;
-        let per_act = if acts == 0 { 0.0 } else { f64::from(changed) / f64::from(acts) };
+        let per_act = if acts == 0 {
+            0.0
+        } else {
+            f64::from(changed) / f64::from(acts)
+        };
         let from_acts = 1.0 - (1.0 - per_act).powf(epoch);
         let at_starts = f64::from(track.compared - track.unchanged);
         let observed = if acts == 0 { 0 } else { 1 } + track.compared;
@@ -179,7 +187,16 @@ impl Motion {
             Value(f64),
             Never,
         }
-        let measured: Vec<Option<(f64, u32)>> = units.iter().map(|unit| if unit.log { Some((1.0, u32::MAX)) } else { self.change(unit.name) }).collect();
+        let measured: Vec<Option<(f64, u32)>> = units
+            .iter()
+            .map(|unit| {
+                if unit.log {
+                    Some((1.0, u32::MAX))
+                } else {
+                    self.change(unit.name)
+                }
+            })
+            .collect();
         let key = |index: usize| -> Key {
             let unit = &units[index];
             match measured[index] {
@@ -187,23 +204,41 @@ impl Motion {
                 Some(_) if unit.log => Key::Value(unit.chars as f64),
                 Some((q, _)) if q <= 0.0 => Key::Never,
                 Some((q, _)) => {
-                    let kept = self.sources.get(unit.name).filter(|t| t.compared > 0).map_or(0.0, |t| t.kept_chars as f64 / f64::from(t.compared)); // map_or: a source no start compared kept nothing measured
+                    let kept = self
+                        .sources
+                        .get(unit.name)
+                        .filter(|t| t.compared > 0)
+                        .map_or(0.0, |t| t.kept_chars as f64 / f64::from(t.compared)); // map_or: a source no start compared kept nothing measured
                     Key::Value(unit.chars as f64 * (1.0 - q) / q + kept)
                 }
             }
         };
-        let place = |index: usize| self.last_order.iter().position(|name| name == units[index].name).unwrap_or(usize::MAX); // unwrap_or: a unit the last start did not lay down ties after those it did
-        // One standard error of a rate measured over `n` observations (at least the error of a
-        // single coin flip at that count): the band inside which two units are not told apart.
-        let error = |q: f64, n: u32| ((q * (1.0 - q)).max(0.25 / f64::from(n.max(1))) / f64::from(n.max(1))).sqrt();
+        let place = |index: usize| {
+            self.last_order
+                .iter()
+                .position(|name| name == units[index].name)
+                .unwrap_or(usize::MAX)
+        }; // unwrap_or: a unit the last start did not lay down ties after those it did
+           // One standard error of a rate measured over `n` observations (at least the error of a
+           // single coin flip at that count): the band inside which two units are not told apart.
+        let error = |q: f64, n: u32| {
+            ((q * (1.0 - q)).max(0.25 / f64::from(n.max(1))) / f64::from(n.max(1))).sqrt()
+        };
         let apart = |a: usize, b: usize| match (measured[a], measured[b]) {
-            (Some((qa, na)), Some((qb, nb))) if !units[a].log && !units[b].log => (qa - qb).abs() > error(qa, na) + error(qb, nb),
+            (Some((qa, na)), Some((qb, nb))) if !units[a].log && !units[b].log => {
+                (qa - qb).abs() > error(qa, na) + error(qb, nb)
+            }
             _ => true,
         };
         let mut ranked: Vec<usize> = (0..units.len()).collect();
-        ranked.sort_by(|&a, &b| key(b).partial_cmp(&key(a)).unwrap_or(std::cmp::Ordering::Equal).then_with(|| place(a).cmp(&place(b)))); // unwrap_or: a NaN value cannot arise from finite counts; equal keeps the last start's order
-        // Hysteresis: a unit moves ahead of one the last start laid before it only when their rates
-        // are apart.
+        ranked.sort_by(|&a, &b| {
+            key(b)
+                .partial_cmp(&key(a))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| place(a).cmp(&place(b)))
+        }); // unwrap_or: a NaN value cannot arise from finite counts; equal keeps the last start's order
+            // Hysteresis: a unit moves ahead of one the last start laid before it only when their rates
+            // are apart.
         let mut order: Vec<usize> = Vec::with_capacity(ranked.len());
         for index in ranked {
             let mut at = order.len();
@@ -214,10 +249,17 @@ impl Motion {
         }
         // Her older collapsed items never stand after her newer whole ones of the same source.
         if let Some(log) = order.iter().position(|&index| units[index].log) {
-            let early: Vec<usize> = order[..log].iter().copied().filter(|&index| units[index].after_log).collect();
+            let early: Vec<usize> = order[..log]
+                .iter()
+                .copied()
+                .filter(|&index| units[index].after_log)
+                .collect();
             if !early.is_empty() {
                 order.retain(|index| !early.contains(index));
-                let log = order.iter().position(|&index| units[index].log).unwrap_or(0); // unwrap_or: the log is still in the order it was found in
+                let log = order
+                    .iter()
+                    .position(|&index| units[index].log)
+                    .unwrap_or(0); // unwrap_or: the log is still in the order it was found in
                 for (offset, index) in early.into_iter().enumerate() {
                     order.insert(log + 1 + offset, index);
                 }
@@ -253,7 +295,12 @@ mod tests {
     }
 
     fn unit(name: &str, chars: usize) -> Unit<'_> {
-        Unit { name, chars, log: false, after_log: false }
+        Unit {
+            name,
+            chars,
+            log: false,
+            after_log: false,
+        }
     }
 
     /// One act on her clock: the measurement every epoch length is read from.
@@ -281,10 +328,23 @@ mod tests {
             motion.act_saw("tasks", act % 2 == 1);
         }
         motion.close_epoch();
-        motion.started_in(["tasks", "kanban", "wall", "doctrine"].map(String::from).to_vec());
-        let units = [unit("fresh", 900), unit("kanban", 3_000), unit("tasks", 3_000), unit("wall", 3_000), unit("doctrine", 100)];
+        motion.started_in(
+            ["tasks", "kanban", "wall", "doctrine"]
+                .map(String::from)
+                .to_vec(),
+        );
+        let units = [
+            unit("fresh", 900),
+            unit("kanban", 3_000),
+            unit("tasks", 3_000),
+            unit("wall", 3_000),
+            unit("doctrine", 100),
+        ];
         let order = motion.rank(&units);
-        assert_eq!(names(&units, &order), ["doctrine", "wall", "tasks", "kanban", "fresh"]);
+        assert_eq!(
+            names(&units, &order),
+            ["doctrine", "wall", "tasks", "kanban", "fresh"]
+        );
     }
 
     // what this catches: her collapsed log ranked like a source that changes, so it never leads,
@@ -299,31 +359,59 @@ mod tests {
         }
         motion.close_epoch();
         let units = [
-            Unit { name: "thoughts", chars: 9_000, log: false, after_log: true },
+            Unit {
+                name: "thoughts",
+                chars: 9_000,
+                log: false,
+                after_log: true,
+            },
             unit("roster", 500),
-            Unit { name: "(collapsed log)", chars: 20_000, log: true, after_log: false },
+            Unit {
+                name: "(collapsed log)",
+                chars: 20_000,
+                log: true,
+                after_log: false,
+            },
         ];
         let order = motion.rank(&units);
-        assert_eq!(names(&units, &order), ["roster", "(collapsed log)", "thoughts"]);
+        assert_eq!(
+            names(&units, &order),
+            ["roster", "(collapsed log)", "thoughts"]
+        );
     }
 
     // what this catches: her epoch length counted twice (a counter here beside her clock) and the
     // two drifting. Read off the one clock, a start closes the acts since the last start as her
     // epoch length, the new epoch starts at none, and an epoch with no acts keeps the one before.
     #[test]
-    fn her_epoch_length_is_read_off_her_one_clock_across_a_start() -> Result<(), crate::view::GrantMismatch> {
+    fn her_epoch_length_is_read_off_her_one_clock_across_a_start(
+    ) -> Result<(), crate::view::GrantMismatch> {
         let mut actions = crate::fixtures::Fake::new("actions", 5);
-        let all_full = |claims: &[crate::view::Claim]| -> Vec<usize> { claims.iter().map(|claim| claim.full).collect() };
-        let (mut view, _) = crate::view::View::<String>::start(&crate::cost::Chars, vec![], &[&actions], all_full)?;
+        let all_full = |claims: &[crate::view::Claim]| -> Vec<usize> {
+            claims.iter().map(|claim| claim.full).collect()
+        };
+        let (mut view, _) =
+            crate::view::View::<String>::start(&crate::cost::Chars, vec![], &[&actions], all_full)?;
         for act in 1..=3 {
             actions.push(&format!("#{act}"), &format!("result {act}"));
             view.advance(&[&actions]);
         }
         assert_eq!(view.motion().rereads().epoch_acts(), 3);
         view.turn_over(&crate::cost::Chars, vec![], &[&actions], all_full)?;
-        assert_eq!((view.motion().last_epoch_acts, view.motion().rereads().epoch_acts()), (3, 0), "the start closed three acts");
+        assert_eq!(
+            (
+                view.motion().last_epoch_acts,
+                view.motion().rereads().epoch_acts()
+            ),
+            (3, 0),
+            "the start closed three acts"
+        );
         view.turn_over(&crate::cost::Chars, vec![], &[&actions], all_full)?;
-        assert_eq!(view.motion().last_epoch_acts, 3, "an epoch with no acts keeps the length before it");
+        assert_eq!(
+            view.motion().last_epoch_acts,
+            3,
+            "an epoch with no acts keeps the length before it"
+        );
         view.advance(&[&actions]);
         view.advance(&[&actions]);
         assert_eq!(view.motion().rereads().epoch_acts(), 2);

@@ -169,7 +169,9 @@ impl Drop for ResourceAdmissionGuard {
     }
 }
 
-pub(super) fn validate_policy(policy: &ResourceAdmissionPolicy) -> Result<(), ResourceAdmissionError> {
+pub(super) fn validate_policy(
+    policy: &ResourceAdmissionPolicy,
+) -> Result<(), ResourceAdmissionError> {
     if policy.max_concurrency == 0 {
         return Err(invalid_policy("max_concurrency must be greater than zero"));
     }

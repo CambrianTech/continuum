@@ -227,7 +227,10 @@ impl ServingDemand {
     /// What each mind on this seat REQUIRES of a lane (`window_allocator`). When
     /// present, lanes × window come from the allocator over these — the governed
     /// size — and the sent-median / bootstrap path below is not consulted.
-    pub fn with_requirements(mut self, requirements: Vec<crate::inference::planning::window_allocator::LaneRequirement>) -> Self {
+    pub fn with_requirements(
+        mut self,
+        requirements: Vec<crate::inference::planning::window_allocator::LaneRequirement>,
+    ) -> Self {
         self.requirements = requirements;
         self
     }
@@ -241,9 +244,8 @@ impl ServingDemand {
     /// requirements were supplied. Otherwise the window allocator already chose
     /// a feasible subset; a fleet-wide historical floor must not veto that choice.
     pub fn publication_prompt_floor(&self, plan: &ServingPlan) -> Option<u32> {
-        self.typical_prompt_floor().filter(|_| {
-            self.requirements.is_empty() || !plan.fits_on_gpu || plan.lanes == 0
-        })
+        self.typical_prompt_floor()
+            .filter(|_| self.requirements.is_empty() || !plan.fits_on_gpu || plan.lanes == 0)
     }
 
     /// The largest SENT prompt among residents (see `sent_tokens`).
@@ -266,7 +268,11 @@ impl ServingDemand {
     /// prompt is that turn's cost (it is trimmed to the window); it does not size the box.
     pub fn window_target(&self) -> u32 {
         let with_headroom = |t: u32| (t as f64 * SENT_HEADROOM) as u32;
-        match self.sent_median.map(with_headroom).or(self.sent_tokens.map(with_headroom)) {
+        match self
+            .sent_median
+            .map(with_headroom)
+            .or(self.sent_tokens.map(with_headroom))
+        {
             Some(t) => t.min(self.window_tokens).max(MIN_SERVE_CTX),
             None => self.window_tokens,
         }
@@ -277,7 +283,6 @@ impl ServingDemand {
         self.sticky_window = w.filter(|w| *w >= MIN_SERVE_CTX);
         self
     }
-
 }
 
 /// The served per-slot window: the window this host served LAST time when it
@@ -470,7 +475,8 @@ impl ModelFootprint {
     /// What a lane costs beyond its KV: the base compute buffer plus the fixed residency a
     /// measurement attributed to it ([`Self::fixed_per_lane_bytes`]). What the plan sizes with.
     pub fn compute_buffer_per_lane(&self) -> u64 {
-        self.base_compute_buffer_per_lane().saturating_add(self.fixed_per_lane_bytes)
+        self.base_compute_buffer_per_lane()
+            .saturating_add(self.fixed_per_lane_bytes)
     }
 
     /// The compute buffer a lane is assumed to need before anything is measured: what a
@@ -607,7 +613,10 @@ pub struct ServingPlan {
 /// What decided a plan's lane count. Each variant is a term the planner evaluated, so a
 /// lane count can always be traced to the number that set it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
-#[ts(export, export_to = "../../../protocol/typescript/serving/LanesBound.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/serving/LanesBound.ts"
+)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum LanesBound {
     /// No candidate fit one lane on the budget: the whole demand is off-box.
@@ -651,7 +660,10 @@ pub enum LanesBound {
 /// What capped the lanes the requirements allocator would consider, before packing: the
 /// smallest of the four wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
-#[ts(export, export_to = "../../../protocol/typescript/serving/LaneCapBy.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/serving/LaneCapBy.ts"
+)]
 #[serde(rename_all = "camelCase")]
 pub enum LaneCapBy {
     /// One lane per mind with a requirement: no more minds to seat.
@@ -666,7 +678,10 @@ pub enum LaneCapBy {
 
 /// Which term set the per-lane floor: the largest of the two wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
-#[ts(export, export_to = "../../../protocol/typescript/serving/FloorTerm.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/serving/FloorTerm.ts"
+)]
 #[serde(rename_all = "camelCase")]
 pub enum FloorTerm {
     /// `BOOTSTRAP_WORKING_SET`, one full turn: no larger term applied.

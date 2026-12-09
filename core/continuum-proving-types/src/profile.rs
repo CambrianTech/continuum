@@ -137,13 +137,22 @@ mod tests {
     fn a_declared_class_is_unmeasured_on_the_wire() {
         let declared = NodeProfile {
             node: Slug::try_from("class/mac-unified-16g".to_string()).expect("slug"),
-            memory: vec![TierCapacity { tier: Tier::Unified, bytes: Measured::Unmeasured {} }],
+            memory: vec![TierCapacity {
+                tier: Tier::Unified,
+                bytes: Measured::Unmeasured {},
+            }],
             cpu_cores: Measured::Unmeasured {},
             models: vec![],
         };
         let wire = serde_json::to_value(&declared).expect("ser");
-        assert_eq!(wire["memory"][0]["bytes"], serde_json::json!({ "state": "unmeasured" }));
-        assert_eq!(serde_json::from_value::<NodeProfile>(wire).expect("de"), declared);
+        assert_eq!(
+            wire["memory"][0]["bytes"],
+            serde_json::json!({ "state": "unmeasured" })
+        );
+        assert_eq!(
+            serde_json::from_value::<NodeProfile>(wire).expect("de"),
+            declared
+        );
     }
 
     // what this catches: a model profile that cannot carry what the fork reports, which is how the
@@ -155,13 +164,23 @@ mod tests {
         let measured = |value: u64| Measured::Measured {
             value,
             at_ms: 1_793_710_260_000,
-            source: Source { kind: slug("engine/resident-state"), node: slug("m5") },
+            source: Source {
+                kind: slug("engine/resident-state"),
+                node: slug("m5"),
+            },
             samples: 1,
             error: Spread::NotYetMeasured,
         };
-        let holder = |holder, bytes| HolderBytes { holder, tier: Tier::Unified, bytes: measured(bytes) };
+        let holder = |holder, bytes| HolderBytes {
+            holder,
+            tier: Tier::Unified,
+            bytes: measured(bytes),
+        };
         let model = ModelProfile {
-            model: crate::closed::ModelId::try_from("continuum-ai/qwen3.6-35b-a3b-GGUF".to_string()).expect("model id"),
+            model: crate::closed::ModelId::try_from(
+                "continuum-ai/qwen3.6-35b-a3b-GGUF".to_string(),
+            )
+            .expect("model id"),
             holders: vec![
                 holder(Holder::Weights, 20_690_000_000),
                 holder(Holder::ComputeGraph, 1_870_000_000),
@@ -178,7 +197,13 @@ mod tests {
             slots: Measured::Unmeasured {},
         };
         let wire = serde_json::to_value(&model).expect("ser");
-        assert_eq!(wire["recurrent_bytes_per_sequence"], serde_json::json!({ "state": "unmeasured" }));
-        assert_eq!(serde_json::from_value::<ModelProfile>(wire).expect("de"), model);
+        assert_eq!(
+            wire["recurrent_bytes_per_sequence"],
+            serde_json::json!({ "state": "unmeasured" })
+        );
+        assert_eq!(
+            serde_json::from_value::<ModelProfile>(wire).expect("de"),
+            model
+        );
     }
 }

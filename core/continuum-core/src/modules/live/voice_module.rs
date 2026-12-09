@@ -1,12 +1,12 @@
 use super::*;
 
+mod ambient;
+mod resources;
+mod selftest;
 mod session;
+mod snapshots;
 mod synthesis;
 mod transcription;
-mod ambient;
-mod selftest;
-mod snapshots;
-mod resources;
 
 #[async_trait]
 impl ServiceModule for VoiceModule {

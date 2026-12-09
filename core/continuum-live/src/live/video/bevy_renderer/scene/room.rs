@@ -236,5 +236,4 @@ mod tests {
         let path = scene_model_path("office.glb");
         assert_eq!(path.to_str().unwrap(), "models/scenes/office.glb");
     }
-
 }

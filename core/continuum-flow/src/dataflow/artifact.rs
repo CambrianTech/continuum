@@ -183,7 +183,10 @@ pub struct Subscribes<T, F> {
 
 impl<T, F> Clone for Subscribes<T, F> {
     fn clone(&self) -> Self {
-        Self { cell: Arc::clone(&self.cell), receiver: self.cell.settled.subscribe() }
+        Self {
+            cell: Arc::clone(&self.cell),
+            receiver: self.cell.settled.subscribe(),
+        }
     }
 }
 
@@ -236,12 +239,22 @@ impl<T, F> Handoff<T, F> {
 pub fn artifact<T, F>(topic: TopicName) -> (Produces<Arc<T>, Arc<F>>, Subscribes<T, F>) {
     let cell = open(topic);
     let receiver = cell.settled.subscribe();
-    (Produces { cell: Arc::clone(&cell) }, Subscribes { cell, receiver })
+    (
+        Produces {
+            cell: Arc::clone(&cell),
+        },
+        Subscribes { cell, receiver },
+    )
 }
 
 /// Open a handoff of `topic`: one producer, one consumer, the value moved.
 pub fn handoff<T, F>(topic: TopicName) -> (Produces<T, F>, Handoff<T, F>) {
     let cell = open(topic);
     let receiver = cell.settled.subscribe();
-    (Produces { cell: Arc::clone(&cell) }, Handoff { cell, receiver })
+    (
+        Produces {
+            cell: Arc::clone(&cell),
+        },
+        Handoff { cell, receiver },
+    )
 }

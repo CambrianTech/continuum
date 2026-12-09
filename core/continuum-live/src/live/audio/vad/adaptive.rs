@@ -132,7 +132,6 @@ pub struct AdaptiveVAD<V: VoiceActivityDetection> {
 
     /// Adaptive configuration
     config: AdaptiveConfig,
-
 }
 
 impl<V: VoiceActivityDetection> AdaptiveVAD<V> {
@@ -146,10 +145,7 @@ impl<V: VoiceActivityDetection> AdaptiveVAD<V> {
 
     /// Create with custom configuration
     pub fn with_config(vad: V, config: AdaptiveConfig) -> Self {
-        Self {
-            vad,
-            config,
-        }
+        Self { vad, config }
     }
 
     /// Get current threshold

@@ -268,7 +268,11 @@ fn parse_css_color(s: &str) -> Option<(f32, f32, f32, f32)> {
     let r: f32 = parts[0].parse().ok()?;
     let g: f32 = parts[1].parse().ok()?;
     let b: f32 = parts[2].parse().ok()?;
-    let a: f32 = if parts.len() > 3 { parts[3].parse().ok()? } else { 1.0 };
+    let a: f32 = if parts.len() > 3 {
+        parts[3].parse().ok()?
+    } else {
+        1.0
+    };
     Some((r, g, b, a))
 }
 
@@ -313,8 +317,10 @@ mod tests {
             text: Some("body copy".into()),
             bounds: None,
             style: Some(
-                [("color".to_string(), fg.to_string()),
-                 ("background-color".to_string(), bg.to_string())]
+                [
+                    ("color".to_string(), fg.to_string()),
+                    ("background-color".to_string(), bg.to_string()),
+                ]
                 .into_iter()
                 .collect(),
             ),
@@ -330,24 +336,46 @@ mod tests {
             min_contrast: Some(4.5),
         };
         // The official anchors.
-        let black_on_white = node_contrast(&styled("rgb(0, 0, 0)", "rgb(255, 255, 255)")).expect("measurable");
-        assert!((black_on_white - 21.0).abs() < 0.01, "black-on-white is 21:1, got {black_on_white}");
+        let black_on_white =
+            node_contrast(&styled("rgb(0, 0, 0)", "rgb(255, 255, 255)")).expect("measurable");
+        assert!(
+            (black_on_white - 21.0).abs() < 0.01,
+            "black-on-white is 21:1, got {black_on_white}"
+        );
         let identical = node_contrast(&styled("#808080", "#808080")).expect("measurable");
         assert!((identical - 1.0).abs() < 0.001, "identical colors are 1:1");
         // Pass and fail through the real matcher.
-        assert!(node_matches(&styled("rgb(0, 0, 0)", "rgb(255, 255, 255)"), &check));
-        assert!(!node_matches(&styled("rgb(200, 200, 200)", "rgb(255, 255, 255)"), &check),
-            "light-grey-on-white fails AA");
+        assert!(node_matches(
+            &styled("rgb(0, 0, 0)", "rgb(255, 255, 255)"),
+            &check
+        ));
+        assert!(
+            !node_matches(&styled("rgb(200, 200, 200)", "rgb(255, 255, 255)"), &check),
+            "light-grey-on-white fails AA"
+        );
         // Honesty rails: no style, transparent background, unparseable color — all UNMET.
         let mut bare = styled("rgb(0, 0, 0)", "rgb(255, 255, 255)");
         bare.style = None;
-        assert!(!node_matches(&bare, &check), "no craft facts must never pass a craft check");
-        assert!(!node_matches(&styled("rgb(0, 0, 0)", "rgba(0, 0, 0, 0)"), &check),
-            "transparent background is not measurable on this node");
-        assert!(!node_matches(&styled("linear-gradient(red, blue)", "rgb(255, 255, 255)"), &check),
-            "unparseable color is unmeasurable, never guessed");
+        assert!(
+            !node_matches(&bare, &check),
+            "no craft facts must never pass a craft check"
+        );
+        assert!(
+            !node_matches(&styled("rgb(0, 0, 0)", "rgba(0, 0, 0, 0)"), &check),
+            "transparent background is not measurable on this node"
+        );
+        assert!(
+            !node_matches(
+                &styled("linear-gradient(red, blue)", "rgb(255, 255, 255)"),
+                &check
+            ),
+            "unparseable color is unmeasurable, never guessed"
+        );
         // A check with no min_contrast is untouched by all of this.
-        let plain = UiCheck { min_contrast: None, ..check };
+        let plain = UiCheck {
+            min_contrast: None,
+            ..check
+        };
         assert!(node_matches(&bare, &plain));
     }
     use crate::perception::{ObserveResult, ProbeNode};
@@ -403,7 +431,7 @@ mod tests {
                 role: None,
                 text_contains: Some("sign in".into()),
                 min_count: 1,
-            min_contrast: None,
+                min_contrast: None,
             },
             UiCheck {
                 description: "has a Submit button".into(),
@@ -411,7 +439,7 @@ mod tests {
                 role: Some("button".into()),
                 text_contains: Some("submit".into()),
                 min_count: 1,
-            min_contrast: None,
+                min_contrast: None,
             },
             UiCheck {
                 description: "has at least two text inputs".into(),
@@ -419,7 +447,7 @@ mod tests {
                 role: None,
                 text_contains: None,
                 min_count: 2,
-            min_contrast: None,
+                min_contrast: None,
             },
         ];
         let score = score_observation(&login_form(), &checks);
@@ -440,7 +468,7 @@ mod tests {
                 role: Some("button".into()),
                 text_contains: Some("submit".into()),
                 min_count: 1,
-            min_contrast: None,
+                min_contrast: None,
             },
             UiCheck {
                 description: "has a 'Forgot password?' link".into(),
@@ -448,7 +476,7 @@ mod tests {
                 role: Some("link".into()),
                 text_contains: Some("forgot password".into()),
                 min_count: 1,
-            min_contrast: None,
+                min_contrast: None,
             },
         ];
         let score = score_observation(&login_form(), &checks);
@@ -521,7 +549,7 @@ mod tests {
                 role: Some("button".into()),
                 text_contains: Some("submit".into()),
                 min_count: 1,
-            min_contrast: None,
+                min_contrast: None,
             },
             UiCheck {
                 description: "has 'Forgot password?'".into(),
@@ -529,7 +557,7 @@ mod tests {
                 role: Some("link".into()),
                 text_contains: Some("forgot".into()),
                 min_count: 1,
-            min_contrast: None,
+                min_contrast: None,
             },
         ];
         assert!(

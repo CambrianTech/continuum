@@ -30,7 +30,10 @@ fn registered() -> &'static Mutex<HashSet<Uuid>> {
 /// Record one more id this process answers to — called wherever an airc handle is
 /// attached (a persona/operator/agent runtime, the core's own project-scope handle).
 pub fn register(peer: Uuid) {
-    registered().lock().unwrap_or_else(|p| p.into_inner()).insert(peer); // JUSTIFIED unwrap_or_else: a poisoned set still holds the ids; membership is bookkeeping, never truth
+    registered()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(peer); // JUSTIFIED unwrap_or_else: a poisoned set still holds the ids; membership is bookkeeping, never truth
 }
 
 /// A second, different scope peer offered to a registry that already holds one.
@@ -55,7 +58,10 @@ impl ScopeRegistry {
         if existing == peer {
             Ok(())
         } else {
-            Err(ScopeConflict { existing, offered: peer })
+            Err(ScopeConflict {
+                existing,
+                offered: peer,
+            })
         }
     }
 
@@ -82,7 +88,12 @@ pub fn is_this_node(peer: Uuid) -> bool {
     if peer == crate::capacity::gossip::this_process_origin() {
         return true;
     }
-    if registered().lock().unwrap_or_else(|p| p.into_inner()).contains(&peer) { // JUSTIFIED unwrap_or_else: a poisoned set still holds the ids; membership is bookkeeping, never truth
+    if registered()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(&peer)
+    {
+        // JUSTIFIED unwrap_or_else: a poisoned set still holds the ids; membership is bookkeeping, never truth
         return true;
     }
     crate::capacity::gossip::global_ledger().hears_self_as(peer)
@@ -100,8 +111,18 @@ mod tests {
         let scopes = ScopeRegistry::default();
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
         assert_eq!(scopes.designate(a), Ok(()));
-        assert_eq!(scopes.designate(a), Ok(()), "the same peer again is a no-op");
-        assert_eq!(scopes.designate(b), Err(ScopeConflict { existing: a, offered: b }));
+        assert_eq!(
+            scopes.designate(a),
+            Ok(()),
+            "the same peer again is a no-op"
+        );
+        assert_eq!(
+            scopes.designate(b),
+            Err(ScopeConflict {
+                existing: a,
+                offered: b
+            })
+        );
         assert_eq!(scopes.scope(), Some(a), "the first stays");
     }
 
@@ -110,13 +131,27 @@ mod tests {
     // seated minds on the other two.
     #[test]
     fn a_node_recognises_every_id_it_wears_and_no_other() {
-        let (project_scope, operator_scope, agent_scope, stranger) =
-            (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let (project_scope, operator_scope, agent_scope, stranger) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
         for id in [project_scope, operator_scope, agent_scope] {
             register(id);
         }
-        assert!(is_this_node(project_scope) && is_this_node(operator_scope) && is_this_node(agent_scope));
-        assert!(is_this_node(crate::capacity::gossip::this_process_origin()), "the process nonce is me too");
-        assert!(!is_this_node(stranger), "a peer this process never wore is another machine");
+        assert!(
+            is_this_node(project_scope)
+                && is_this_node(operator_scope)
+                && is_this_node(agent_scope)
+        );
+        assert!(
+            is_this_node(crate::capacity::gossip::this_process_origin()),
+            "the process nonce is me too"
+        );
+        assert!(
+            !is_this_node(stranger),
+            "a peer this process never wore is another machine"
+        );
     }
 }

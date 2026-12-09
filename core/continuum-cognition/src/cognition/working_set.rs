@@ -220,7 +220,8 @@ pub use held_need::{need_sample, need_tokens, resident_need, NeedSample};
 /// turns, every one of them another collapse.
 pub fn requirement_tokens(d: &PersonaDemand) -> u32 {
     let typical = typical_tokens(d).unwrap_or(d.last_tokens); // unwrap_or: no ring yet (a legacy record) = her last measured turn, a measurement, never the peak or a constant
-    d.overflow_tokens.map_or(typical, |overflow| typical.max(overflow)) // map_or: her newest turn fit, so the typical turn stands
+    d.overflow_tokens
+        .map_or(typical, |overflow| typical.max(overflow)) // map_or: her newest turn fit, so the typical turn stands
 }
 
 /// One mind's observed REPLY size — the output-side twin of [`PersonaDemand`].
@@ -311,7 +312,10 @@ impl WorkingSetRegistry {
     /// A registry that persists through `class` (a test's own root; production resolves the class
     /// boot installed, at each use).
     pub fn with_store(class: ClassWriter) -> Self {
-        Self { store: Some(class), ..Self::default() }
+        Self {
+            store: Some(class),
+            ..Self::default()
+        }
     }
 
     /// The class this registry persists through: the one it was given, else the registered one.
@@ -325,7 +329,9 @@ impl WorkingSetRegistry {
     /// Write one mind's file whole through the class (staged, synced, then placed: a crash never
     /// leaves a torn file that would fail to parse and wake her at the cold-start window).
     fn persist(&self, persona: Uuid, name: &str, bytes: std::io::Result<Vec<u8>>, what: &str) {
-        let written = self.class().and_then(|class| bytes.and_then(|bytes| class.owned_by(persona).replace(name.as_ref(), &bytes)));
+        let written = self.class().and_then(|class| {
+            bytes.and_then(|bytes| class.owned_by(persona).replace(name.as_ref(), &bytes))
+        });
         if let Err(error) = written {
             tracing::warn!(persona_id = %persona, %error, "{what} not persisted — this mind re-measures it after the next restart");
         }
@@ -334,7 +340,12 @@ impl WorkingSetRegistry {
     /// One mind's file read back through the class; `None` when absent, unreadable, or the class
     /// is not under management.
     fn read(&self, persona: Uuid, name: &str) -> Option<Vec<u8>> {
-        let path = self.class().ok()?.owned_by(persona).path(name.as_ref()).ok()?;
+        let path = self
+            .class()
+            .ok()?
+            .owned_by(persona)
+            .path(name.as_ref())
+            .ok()?;
         std::fs::read(path).ok()
     }
 
@@ -406,7 +417,12 @@ impl WorkingSetRegistry {
 
     /// The in-memory half of the overflow [`Self::record`] notes: her newest demand when it
     /// exceeded `served_window`, else none.
-    pub fn record_overflow_in_memory(&self, persona: Uuid, demand_tokens: u32, served_window: u32) -> PersonaDemand {
+    pub fn record_overflow_in_memory(
+        &self,
+        persona: Uuid,
+        demand_tokens: u32,
+        served_window: u32,
+    ) -> PersonaDemand {
         let mut entry = self.observed.entry(persona).or_default();
         entry.overflow_tokens = (demand_tokens > served_window).then_some(demand_tokens);
         *entry
@@ -443,7 +459,12 @@ impl WorkingSetRegistry {
     /// The in-memory half of [`Self::record_sent`], without the disk write — the
     /// sibling of [`Self::record_in_memory`], so a test stands up a sent sample
     /// without writing into the operator's `~/.continuum/personas`.
-    pub fn record_sent_in_memory(&self, persona: Uuid, sent_tokens: u32, now_ms: u64) -> PersonaDemand {
+    pub fn record_sent_in_memory(
+        &self,
+        persona: Uuid,
+        sent_tokens: u32,
+        now_ms: u64,
+    ) -> PersonaDemand {
         *self
             .observed
             .entry(persona)
@@ -452,7 +473,11 @@ impl WorkingSetRegistry {
                 push_sent(d, sent_tokens);
             })
             .or_insert_with(|| {
-                let mut d = PersonaDemand { last_seen_ms: now_ms, sent_peak: sent_tokens, ..PersonaDemand::default() };
+                let mut d = PersonaDemand {
+                    last_seen_ms: now_ms,
+                    sent_peak: sent_tokens,
+                    ..PersonaDemand::default()
+                };
                 push_sent(&mut d, sent_tokens);
                 d
             })
@@ -469,13 +494,21 @@ impl WorkingSetRegistry {
         self.save(persona, &updated);
     }
 
-    pub(crate) fn record_need_in_memory(&self, persona: Uuid, sample: NeedSample, now_ms: u64) -> PersonaDemand {
+    pub(crate) fn record_need_in_memory(
+        &self,
+        persona: Uuid,
+        sample: NeedSample,
+        now_ms: u64,
+    ) -> PersonaDemand {
         *self
             .observed
             .entry(persona)
             .and_modify(|d| push_need(d, sample))
             .or_insert_with(|| {
-                let mut d = PersonaDemand { last_seen_ms: now_ms, ..PersonaDemand::default() };
+                let mut d = PersonaDemand {
+                    last_seen_ms: now_ms,
+                    ..PersonaDemand::default()
+                };
                 push_need(&mut d, sample);
                 d
             })
@@ -494,12 +527,21 @@ impl WorkingSetRegistry {
         }
     }
 
-    pub(crate) fn record_floor_in_memory(&self, persona: Uuid, floor_tokens: u32, now_ms: u64) -> PersonaDemand {
+    pub(crate) fn record_floor_in_memory(
+        &self,
+        persona: Uuid,
+        floor_tokens: u32,
+        now_ms: u64,
+    ) -> PersonaDemand {
         *self
             .observed
             .entry(persona)
             .and_modify(|d| d.floor_tokens = Some(floor_tokens))
-            .or_insert_with(|| PersonaDemand { last_seen_ms: now_ms, floor_tokens: Some(floor_tokens), ..PersonaDemand::default() })
+            .or_insert_with(|| PersonaDemand {
+                last_seen_ms: now_ms,
+                floor_tokens: Some(floor_tokens),
+                ..PersonaDemand::default()
+            })
     }
 
     /// The largest untrimmed demand among `personas` (the residents), not the whole
@@ -576,7 +618,12 @@ impl WorkingSetRegistry {
             self.record_emission_in_memory(persona, output_tokens, reasoning_tokens, stop, now_ms);
         // Same persistence contract as demand: every observation, atomic, best-effort
         // — a restart is a pause, and a mind must not re-earn its reply size per boot.
-        self.persist(persona, EMISSION_FILE, serde_json::to_vec(&updated).map_err(std::io::Error::from), "emission"); // BOUNDARY: disk — the per-persona emission.json durable format
+        self.persist(
+            persona,
+            EMISSION_FILE,
+            serde_json::to_vec(&updated).map_err(std::io::Error::from),
+            "emission",
+        ); // BOUNDARY: disk — the per-persona emission.json durable format
         Some(updated)
     }
 
@@ -611,13 +658,18 @@ impl WorkingSetRegistry {
         // ring, read by the one censored estimator (`need::answer_need`), never a factor.
         let answer_sample = match stop {
             EmissionStop::CutMidAnswer => ChannelSample::AtLeast { at_least: answer },
-            EmissionStop::Landed | EmissionStop::CutMidThought | EmissionStop::ThinkBudgetHit { .. } => ChannelSample::Exact(answer),
+            EmissionStop::Landed
+            | EmissionStop::CutMidThought
+            | EmissionStop::ThinkBudgetHit { .. } => ChannelSample::Exact(answer),
         };
         let observed = output_tokens;
         let push_need = |e: &mut PersonaEmission| {
             // A think-only cut is not a sample of her need ([`EmissionStop::CutMidThought`]):
             // it is a lower bound on it, kept in its own ring at the turn it happened.
-            if matches!(stop, EmissionStop::CutMidThought | EmissionStop::ThinkBudgetHit { .. }) {
+            if matches!(
+                stop,
+                EmissionStop::CutMidThought | EmissionStop::ThinkBudgetHit { .. }
+            ) {
                 let slot = (e.cut_count as usize) % NEED_SAMPLES;
                 e.cut_samples[slot] = reasoning;
                 e.cut_at_turn[slot] = e.turns;
@@ -650,11 +702,8 @@ impl WorkingSetRegistry {
                 // instantly, and a peak that was
                 // never real fades on its own — so poisoned records SELF-HEAL over a few
                 // dozen turns with no migration and no operator step.
-                e.peak_tokens = observed.max(
-                    e.peak_tokens
-                        .saturating_mul(Self::PEAK_DECAY_NUM)
-                        / Self::PEAK_DECAY_DEN,
-                );
+                e.peak_tokens = observed
+                    .max(e.peak_tokens.saturating_mul(Self::PEAK_DECAY_NUM) / Self::PEAK_DECAY_DEN);
                 e.last_tokens = observed;
                 e.last_seen_ms = now_ms;
                 e.turns += 1;
@@ -720,7 +769,10 @@ impl WorkingSetRegistry {
     fn pooled_need(&self) -> Option<OutputNeed> {
         // Keys first, so no map guard is held while each need is read.
         let minds: Vec<Uuid> = self.emitted.iter().map(|entry| *entry.key()).collect();
-        let needs: Vec<OutputNeed> = minds.into_iter().filter_map(|mind| self.need_of(mind)).collect();
+        let needs: Vec<OutputNeed> = minds
+            .into_iter()
+            .filter_map(|mind| self.need_of(mind))
+            .collect();
         let median = |mut values: Vec<u32>| -> Option<u32> {
             values.sort_unstable();
             values.get(values.len() / 2).copied()
@@ -735,7 +787,12 @@ impl WorkingSetRegistry {
     }
 
     fn save(&self, persona: Uuid, demand: &PersonaDemand) {
-        self.persist(persona, DEMAND_FILE, serde_json::to_vec(demand).map_err(std::io::Error::from), "working-set demand"); // BOUNDARY: disk — the per-persona working-set.json durable format
+        self.persist(
+            persona,
+            DEMAND_FILE,
+            serde_json::to_vec(demand).map_err(std::io::Error::from),
+            "working-set demand",
+        ); // BOUNDARY: disk — the per-persona working-set.json durable format
     }
 
     /// Re-adopt a mind's measured demand at spawn, so she wakes at the window she
@@ -892,16 +949,24 @@ pub fn requirements_for(
             let demand = working_set.demand_of(*p);
             use crate::inference::planning::window_allocator::{LaneRequirement, Tokens};
             // Measured or not, as a type: no turn yet is unmeasured, never a zero standing in for one.
-            let wish = demand.as_ref().and_then(|d| Tokens::new(requirement_tokens(d)));
+            let wish = demand
+                .as_ref()
+                .and_then(|d| Tokens::new(requirement_tokens(d)));
             // Her need as measured, a bound kept a bound: an overflow is reducible by her view's
             // collapse, so admission clamps it to what one sequence holds (`resident_need`).
             let need = demand.as_ref().and_then(resident_need);
             // Her parked training examples' reservation, carried beside her conversational target
             // and need (card ea157b1a): the allocator grows toward it only from spare budget.
-            let training = crate::genome::fine_tuning::training_demand::TrainingDemand::for_persona(*p).reservation();
+            let training =
+                crate::genome::fine_tuning::training_demand::TrainingDemand::for_persona(*p)
+                    .reservation();
             let measured = match wish {
                 None => LaneRequirement::unmeasured(*p),
-                Some(wish) => LaneRequirement::wished(*p, wish, crate::inference::planning::serving_plan::SENT_HEADROOM),
+                Some(wish) => LaneRequirement::wished(
+                    *p,
+                    wish,
+                    crate::inference::planning::serving_plan::SENT_HEADROOM,
+                ),
             };
             match need {
                 Some(need) => measured.held(need),

@@ -120,7 +120,9 @@ impl<K: Eq + Hash + Copy, V> BoundedRoomLedger<K, V> {
         // evicted, and the entry API hands back the value with no second lookup.
         if !self.entries.contains_key(&key) {
             while self.order.len() >= self.cap {
-                let Some(evicted) = self.order.pop_front() else { break };
+                let Some(evicted) = self.order.pop_front() else {
+                    break;
+                };
                 self.entries.remove(&evicted);
             }
         }

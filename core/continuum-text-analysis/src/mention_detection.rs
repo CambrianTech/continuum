@@ -240,7 +240,19 @@ mod tests {
     #[test]
     fn directed_mention_matches_the_replaced_regex() {
         let re = regex::Regex::new(r"(?:^|\s)@[a-zA-Z][\w\s-]*").unwrap();
-        let tokens = ["@", "a", "Z", " ", "\n", "\u{3000}", "x", "é", "-", "1", "user@host"];
+        let tokens = [
+            "@",
+            "a",
+            "Z",
+            " ",
+            "\n",
+            "\u{3000}",
+            "x",
+            "é",
+            "-",
+            "1",
+            "user@host",
+        ];
         for text in crate::scan::tests::corpus(&tokens, 10_000, 6) {
             assert_eq!(has_directed_mention(&text), re.is_match(&text), "{text:?}");
         }

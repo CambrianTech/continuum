@@ -102,7 +102,9 @@ mod tests {
         let mut per: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
         for v in &sites {
             if let Some(p) = spawned_program(&v.source) {
-                per.entry(p).or_default().push(format!("  {}:{}  {}", v.file, v.line, v.source));
+                per.entry(p)
+                    .or_default()
+                    .push(format!("  {}:{}  {}", v.file, v.line, v.source));
             }
         }
         for (program, standing, why) in ANSWERED_BY_A_LIBRARY {
@@ -116,8 +118,12 @@ mod tests {
                 )
             };
             match standing {
-                Standing::Falling => crate::ratchet::hold(&format!("spawn:{program}"), found.len(), advice),
-                Standing::Retired => crate::ratchet::zero_count(&format!("spawn:{program}"), found.len(), advice),
+                Standing::Falling => {
+                    crate::ratchet::hold(&format!("spawn:{program}"), found.len(), advice)
+                }
+                Standing::Retired => {
+                    crate::ratchet::zero_count(&format!("spawn:{program}"), found.len(), advice)
+                }
             }
         }
         crate::ratchet::hold("spawn_sites", total, || {
@@ -125,17 +131,36 @@ mod tests {
                 "production spawn sites rose to {total}. A subprocess is a liability the caller \
                  inherits (fds, PATH, stdio, a hang) — reach for the library, or route a real \
                  subprocess through system_resources::bounded_command. Newest-looking:\n{}",
-                sites.iter().rev().take(8).map(|v| format!("  {}:{}  {}", v.file, v.line, v.source)).collect::<Vec<_>>().join("\n")
+                sites
+                    .iter()
+                    .rev()
+                    .take(8)
+                    .map(|v| format!("  {}:{}  {}", v.file, v.line, v.source))
+                    .collect::<Vec<_>>()
+                    .join("\n")
             )
         });
-        eprintln!("spawn sites: {total}; by program: {:?}", per.iter().map(|(p, v)| (*p, v.len())).collect::<Vec<_>>());
+        eprintln!(
+            "spawn sites: {total}; by program: {:?}",
+            per.iter().map(|(p, v)| (*p, v.len())).collect::<Vec<_>>()
+        );
     }
 
     #[test]
     fn the_program_is_read_from_the_literal_only() {
-        assert_eq!(spawned_program(r#"let c = Command::new("airc").arg("room");"#), Some("airc"));
-        assert_eq!(spawned_program(r#"tokio::process::Command::new( "ps" )"#), Some("ps"));
-        assert_eq!(spawned_program("Command::new(&self.bin)"), None, "dynamic = counted, not named");
+        assert_eq!(
+            spawned_program(r#"let c = Command::new("airc").arg("room");"#),
+            Some("airc")
+        );
+        assert_eq!(
+            spawned_program(r#"tokio::process::Command::new( "ps" )"#),
+            Some("ps")
+        );
+        assert_eq!(
+            spawned_program("Command::new(&self.bin)"),
+            None,
+            "dynamic = counted, not named"
+        );
         assert_eq!(spawned_program("let x = 1;"), None);
     }
 }

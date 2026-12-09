@@ -6,9 +6,7 @@
 use serde_json::json;
 use std::time::Instant;
 
-use crate::types::{
-    ExecutionContext, PipelineContext, PipelineStep, StepResult,
-};
+use crate::types::{ExecutionContext, PipelineContext, PipelineStep, StepResult};
 
 /// Execute branches concurrently, collecting results from each.
 ///

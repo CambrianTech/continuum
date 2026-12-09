@@ -117,7 +117,9 @@ impl CognitionTrace {
     /// Total time across the trace = now() − turn start. Useful at
     /// the end of a turn for the outermost timing entry.
     pub fn total_duration_ms(&self) -> u64 {
-        EpochMs::now().millis().saturating_sub(self.turn_started_at_ms)
+        EpochMs::now()
+            .millis()
+            .saturating_sub(self.turn_started_at_ms)
     }
 
     /// Last seam recorded, by name. None if no seams ran. Used by the

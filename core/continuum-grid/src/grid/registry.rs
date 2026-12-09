@@ -3,10 +3,10 @@
 //! Persisted to .continuum/grid/known_nodes.json.
 //! Updated by discovery, manual pairing, and periodic health checks.
 
-use continuum_base::time::EpochMs;
 use super::node::{DiscoveredNode, GridNode, TransportAddress};
-use crate::routing::trust_level::TrustLevel;
 use crate::identity::PeerId;
+use crate::routing::trust_level::TrustLevel;
+use continuum_base::time::EpochMs;
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -149,15 +149,32 @@ impl NodeRegistry {
     }
 
     /// Record the build a peer's beacon reported (and that it was just heard).
-    pub fn note_peer_build(&self, peer: &PeerId, build_sha: Option<String>, build_number: u64, heard_at_ms: u64) {
+    pub fn note_peer_build(
+        &self,
+        peer: &PeerId,
+        build_sha: Option<String>,
+        build_number: u64,
+        heard_at_ms: u64,
+    ) {
         self.fold_peer(peer, build_sha, build_number, None, heard_at_ms);
     }
 
     /// Fold one heard beacon into the node: its build, what it serves, and the residents it
     /// judged stalled or regressed (card 1c157668), so `grid/nodes` on any node names them.
-    pub fn note_peer_beacon(&self, peer: &PeerId, offer: &crate::capacity::gossip::CapacityOffer, heard_at_ms: u64) {
+    pub fn note_peer_beacon(
+        &self,
+        peer: &PeerId,
+        offer: &crate::capacity::gossip::CapacityOffer,
+        heard_at_ms: u64,
+    ) {
         let build_sha = crate::capacity::gossip::build_hex(offer.build);
-        self.fold_peer(peer, build_sha, offer.build_number, Some(offer), heard_at_ms);
+        self.fold_peer(
+            peer,
+            build_sha,
+            offer.build_number,
+            Some(offer),
+            heard_at_ms,
+        );
     }
 
     fn fold_peer(
@@ -196,7 +213,12 @@ impl NodeRegistry {
     /// `now` and this node's own build; returns the transitions (a node going stale
     /// or fresh, falling behind or catching up) so the caller probes and says each
     /// ONCE, never per tick. `stale` is relative to `silent_after_ms`.
-    pub fn fold_liveness(&self, now_ms: u64, silent_after_ms: u64, local_build_number: u64) -> Vec<FleetTransition> {
+    pub fn fold_liveness(
+        &self,
+        now_ms: u64,
+        silent_after_ms: u64,
+        local_build_number: u64,
+    ) -> Vec<FleetTransition> {
         let mut out = Vec::new();
         for mut r in self.nodes.iter_mut() {
             let n = r.value_mut();
@@ -213,14 +235,36 @@ impl NodeRegistry {
             let stale = silent > silent_after_ms;
             // BEHIND is a comparison of build NUMBERS (monotonic), never of shas: a
             // different sha may be AHEAD. Unknown (0) on either side = not judged.
-            let behind = n.build_number != 0 && local_build_number != 0 && n.build_number < local_build_number;
+            let behind = n.build_number != 0
+                && local_build_number != 0
+                && n.build_number < local_build_number;
             let label = n.node_name.clone().unwrap_or_else(|| n.node_id.clone()); // JUSTIFIED unwrap_or_else: an unnamed node is named by its id
             if stale != n.stale {
-                out.push(FleetTransition { node: label.clone(), kind: if stale { FleetChange::WentStale } else { FleetChange::BackFresh }, silent_secs: n.silent_secs, build_sha: n.build_sha.clone(), build_number: n.build_number });
+                out.push(FleetTransition {
+                    node: label.clone(),
+                    kind: if stale {
+                        FleetChange::WentStale
+                    } else {
+                        FleetChange::BackFresh
+                    },
+                    silent_secs: n.silent_secs,
+                    build_sha: n.build_sha.clone(),
+                    build_number: n.build_number,
+                });
                 n.stale = stale;
             }
             if behind != n.behind {
-                out.push(FleetTransition { node: label, kind: if behind { FleetChange::FellBehind } else { FleetChange::CaughtUp }, silent_secs: n.silent_secs, build_sha: n.build_sha.clone(), build_number: n.build_number });
+                out.push(FleetTransition {
+                    node: label,
+                    kind: if behind {
+                        FleetChange::FellBehind
+                    } else {
+                        FleetChange::CaughtUp
+                    },
+                    silent_secs: n.silent_secs,
+                    build_sha: n.build_sha.clone(),
+                    build_number: n.build_number,
+                });
                 n.behind = behind;
             }
         }
@@ -386,7 +430,6 @@ mod tests {
     use super::super::node::NodeCapability;
     use super::*;
 
-
     /// what this catches: a node nine days silent (or on an old build) reading as a
     /// live, current peer — the fold must flag it ONCE and unflag it once when it
     /// returns, never a transition per tick.
@@ -398,9 +441,16 @@ mod tests {
         assert!(reg.ensure_peer_node(peer, None));
         let t0 = EpochMs::now().millis();
         let six_h = 6 * 3600 * 1000;
-        assert!(reg.fold_liveness(t0 + six_h * 200, six_h, 5309).is_empty(), "no beacon, no address: not a fleet member");
+        assert!(
+            reg.fold_liveness(t0 + six_h * 200, six_h, 5309).is_empty(),
+            "no beacon, no address: not a fleet member"
+        );
         reg.note_peer_build(&peer, Some("8d1282271".into()), 5249, t0);
-        assert_eq!(reg.fold_liveness(t0 + 1000, six_h, 5309).len(), 1, "once it beacons, it is judged");
+        assert_eq!(
+            reg.fold_liveness(t0 + 1000, six_h, 5309).len(),
+            1,
+            "once it beacons, it is judged"
+        );
     }
 
     // what this catches: automatic placement's input — a beacon's served model, lanes and
@@ -429,19 +479,44 @@ mod tests {
             .expect("the wire shape of a seat's beacon")
         };
         reg.note_peer_beacon(&peer, &beacon(serde_json::json!([kimi])), t0);
-        let n = reg.all_nodes().into_iter().find(|n| n.peer_id == Some(peer)).expect("node");
-        assert_eq!((n.served_model.as_deref(), n.lanes, n.residents), (Some("Qwen3.8-27B"), 2, 0));
+        let n = reg
+            .all_nodes()
+            .into_iter()
+            .find(|n| n.peer_id == Some(peer))
+            .expect("node");
+        assert_eq!(
+            (n.served_model.as_deref(), n.lanes, n.residents),
+            (Some("Qwen3.8-27B"), 2, 0)
+        );
         assert_eq!(n.build_sha.as_deref(), Some("269cefdec"));
         // what this catches (card 1c157668): another node's stalled resident shows in grid/nodes.
         assert_eq!(n.resident_alarms.iter().map(|a| a.line()).collect::<Vec<_>>(),
             vec!["Kimi stalled: 12 asked, 0 completed, prompt capacity 26101 > 17829 at context 49152, parked".to_string()]);
         reg.note_peer_build(&peer, Some("269cefdec".into()), 5322, t0 + 1000);
-        let n = reg.all_nodes().into_iter().find(|n| n.peer_id == Some(peer)).expect("node");
-        assert_eq!(n.lanes, 2, "an older beacon shape leaves the served facts alone");
-        assert_eq!(n.resident_alarms.len(), 1, "a build-only fold leaves the judgement alone");
+        let n = reg
+            .all_nodes()
+            .into_iter()
+            .find(|n| n.peer_id == Some(peer))
+            .expect("node");
+        assert_eq!(
+            n.lanes, 2,
+            "an older beacon shape leaves the served facts alone"
+        );
+        assert_eq!(
+            n.resident_alarms.len(),
+            1,
+            "a build-only fold leaves the judgement alone"
+        );
         reg.note_peer_beacon(&peer, &beacon(serde_json::json!([])), t0 + 2000);
-        let n = reg.all_nodes().into_iter().find(|n| n.peer_id == Some(peer)).expect("node");
-        assert!(n.resident_alarms.is_empty(), "the next beacon's judgement replaces the last");
+        let n = reg
+            .all_nodes()
+            .into_iter()
+            .find(|n| n.peer_id == Some(peer))
+            .expect("node");
+        assert!(
+            n.resident_alarms.is_empty(),
+            "the next beacon's judgement replaces the last"
+        );
     }
 
     /// what this catches: a peer on a NEWER build called "behind" because its sha
@@ -454,9 +529,17 @@ mod tests {
         assert!(reg.ensure_peer_node(peer, None));
         let t0 = EpochMs::now().millis();
         reg.note_peer_build(&peer, Some("5109f2bba".into()), 5310, t0);
-        assert!(reg.fold_liveness(t0 + 1000, 6 * 3600 * 1000, 5309).is_empty(), "a higher number is ahead, not behind");
+        assert!(
+            reg.fold_liveness(t0 + 1000, 6 * 3600 * 1000, 5309)
+                .is_empty(),
+            "a higher number is ahead, not behind"
+        );
         reg.note_peer_build(&peer, Some("ce3f6cebc".into()), 5308, t0 + 2000);
-        assert_eq!(reg.fold_liveness(t0 + 3000, 6 * 3600 * 1000, 5309).len(), 1, "a lower number is behind");
+        assert_eq!(
+            reg.fold_liveness(t0 + 3000, 6 * 3600 * 1000, 5309).len(),
+            1,
+            "a lower number is behind"
+        );
     }
 
     #[test]
@@ -473,14 +556,24 @@ mod tests {
         let first = reg.fold_liveness(t0 + 1000, six_h, 5309);
         assert_eq!(first.len(), 1, "{first:?}");
         assert_eq!(first[0].kind, FleetChange::FellBehind);
-        assert!(reg.fold_liveness(t0 + 2000, six_h, 5309).is_empty(), "no second transition while nothing changed");
+        assert!(
+            reg.fold_liveness(t0 + 2000, six_h, 5309).is_empty(),
+            "no second transition while nothing changed"
+        );
         let later = reg.fold_liveness(t0 + six_h + 1, six_h, 5309);
         assert_eq!(later.len(), 1);
         assert_eq!(later[0].kind, FleetChange::WentStale);
         assert!(later[0].silent_secs >= 6 * 3600);
         reg.note_peer_build(&peer, Some("740055750".into()), 5309, t0 + six_h + 5000);
-        let back: Vec<FleetChange> = reg.fold_liveness(t0 + six_h + 6000, six_h, 5309).into_iter().map(|t| t.kind).collect();
-        assert!(back.contains(&FleetChange::BackFresh) && back.contains(&FleetChange::CaughtUp), "{back:?}");
+        let back: Vec<FleetChange> = reg
+            .fold_liveness(t0 + six_h + 6000, six_h, 5309)
+            .into_iter()
+            .map(|t| t.kind)
+            .collect();
+        assert!(
+            back.contains(&FleetChange::BackFresh) && back.contains(&FleetChange::CaughtUp),
+            "{back:?}"
+        );
         let node = reg.get_by_peer(&peer).expect("registered"); // JUSTIFIED: the test registered it
         assert_eq!(node.build_sha.as_deref(), Some("740055750"));
         assert!(!node.stale && !node.behind);
@@ -560,30 +653,55 @@ mod tests {
 
         // Address trust stays untouched; correlated aliases share ONE access decision.
         use super::super::handlers::nodes::GridNodeView;
-        use crate::grid::access_decision::{AccessDecision, AccessPolicy, LocalInboundAircAuthorization};
+        use crate::grid::access_decision::{
+            AccessDecision, AccessPolicy, LocalInboundAircAuthorization,
+        };
         let mut policy = AccessPolicy::default();
         let unrecorded = GridNodeView::from_policy(found.clone(), &policy);
         assert_eq!(unrecorded.node.trust_level, TrustLevel::Blocked);
-        assert_eq!(unrecorded.local_inbound_airc_authorization,
-            LocalInboundAircAuthorization::Unrecorded { effective_level: TrustLevel::Provisional });
+        assert_eq!(
+            unrecorded.local_inbound_airc_authorization,
+            LocalInboundAircAuthorization::Unrecorded {
+                effective_level: TrustLevel::Provisional
+            }
+        );
         for level in [TrustLevel::Trusted, TrustLevel::Blocked] {
-            policy.decisions = vec![AccessDecision { peer: peer.as_uuid(), level,
-                reason: "fixture decision".into(), decided_by: None, decided_ms: 1 }];
+            policy.decisions = vec![AccessDecision {
+                peer: peer.as_uuid(),
+                level,
+                reason: "fixture decision".into(),
+                decided_by: None,
+                decided_ms: 1,
+            }];
             let first = GridNodeView::from_policy(found.clone(), &policy);
             let mut alias = found.clone();
             alias.node_id = peer.to_string();
             let second = GridNodeView::from_policy(alias, &policy);
-            assert_eq!(first.local_inbound_airc_authorization, second.local_inbound_airc_authorization);
-            assert_eq!(first.local_inbound_airc_authorization,
-                LocalInboundAircAuthorization::Recorded { effective_level: level, decision: policy.decisions[0].clone() });
+            assert_eq!(
+                first.local_inbound_airc_authorization,
+                second.local_inbound_airc_authorization
+            );
+            assert_eq!(
+                first.local_inbound_airc_authorization,
+                LocalInboundAircAuthorization::Recorded {
+                    effective_level: level,
+                    decision: policy.decisions[0].clone()
+                }
+            );
             let mut uncorrelated = found.clone();
             uncorrelated.peer_id = None;
-            assert_eq!(GridNodeView::from_policy(uncorrelated, &policy).local_inbound_airc_authorization,
-                LocalInboundAircAuthorization::Uncorrelated);
+            assert_eq!(
+                GridNodeView::from_policy(uncorrelated, &policy).local_inbound_airc_authorization,
+                LocalInboundAircAuthorization::Uncorrelated
+            );
             let before = serde_json::to_value(&found).expect("legacy node");
             let after = serde_json::to_value(&first).expect("node view");
             for (key, value) in before.as_object().expect("node object") {
-                assert_eq!(after.get(key), Some(value), "legacy field {key} must not change");
+                assert_eq!(
+                    after.get(key),
+                    Some(value),
+                    "legacy field {key} must not change"
+                );
             }
             assert!(after.get("local_inbound_airc_authorization").is_some());
         }

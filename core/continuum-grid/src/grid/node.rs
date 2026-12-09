@@ -48,7 +48,9 @@ impl TransportAddress {
         transports: &'a [std::sync::Arc<dyn super::transport::GridTransport>],
     ) -> Option<&'a std::sync::Arc<dyn super::transport::GridTransport>> {
         let name = self.transport_name();
-        transports.iter().find(|t| t.name() == name && t.local_address().is_some())
+        transports
+            .iter()
+            .find(|t| t.name() == name && t.local_address().is_some())
     }
 
     /// Which transport type this address belongs to.
@@ -78,8 +80,7 @@ impl TransportAddress {
                 // though destination_hash is in practice ASCII-hex — the
                 // safe primitive removes the latent panic by construction
                 // per [[every-error-is-an-opportunity-to-battle-harden]].
-                let short =
-                    crate::logging::preview::truncate_at_char_boundary(destination_hash, 8);
+                let short = crate::logging::preview::truncate_at_char_boundary(destination_hash, 8);
                 format!("ret:{short}...")
             }
         }
@@ -254,9 +255,18 @@ mod tests {
     #[test]
     fn test_parse_trust_levels() {
         assert_eq!("owner".parse::<TrustLevel>().unwrap(), TrustLevel::Owner);
-        assert_eq!("trusted".parse::<TrustLevel>().unwrap(), TrustLevel::Trusted);
-        assert_eq!("provisional".parse::<TrustLevel>().unwrap(), TrustLevel::Provisional);
-        assert_eq!("blocked".parse::<TrustLevel>().unwrap(), TrustLevel::Blocked);
+        assert_eq!(
+            "trusted".parse::<TrustLevel>().unwrap(),
+            TrustLevel::Trusted
+        );
+        assert_eq!(
+            "provisional".parse::<TrustLevel>().unwrap(),
+            TrustLevel::Provisional
+        );
+        assert_eq!(
+            "blocked".parse::<TrustLevel>().unwrap(),
+            TrustLevel::Blocked
+        );
         assert!("invalid".parse::<TrustLevel>().is_err());
     }
 
@@ -266,11 +276,17 @@ mod tests {
         use crate::grid::transports::tailscale::TailscaleTransport;
         let transports: Vec<std::sync::Arc<dyn GridTransport>> =
             vec![std::sync::Arc::new(TailscaleTransport::with_default_port())];
-        let ts_addr = TransportAddress::Tailscale { ip: "100.1.2.3".into(), port: 7117, machine_name: None };
+        let ts_addr = TransportAddress::Tailscale {
+            ip: "100.1.2.3".into(),
+            port: 7117,
+            machine_name: None,
+        };
         // Transport not started → local_address() returns None → no match
         assert!(ts_addr.carrier(&transports).is_none());
         // Reticulum address shouldn't match tailscale transport
-        let ret_addr = TransportAddress::Reticulum { destination_hash: "abcd".into() };
+        let ret_addr = TransportAddress::Reticulum {
+            destination_hash: "abcd".into(),
+        };
         assert!(ret_addr.carrier(&transports).is_none());
     }
 

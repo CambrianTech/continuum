@@ -69,7 +69,11 @@ async fn live_window_reductions_bound_actual_requests_and_persist() {
         );
         assert_eq!(schemas, faculty.prompt_view(&ws).tools.tokens);
         // a turn she has hands for is an act: its cap is the room past its prompt, at least her reply's grant
-        assert!(request.max_tokens >= Some(expected_view.completion_reserve), "{:?}", request.max_tokens);
+        assert!(
+            request.max_tokens >= Some(expected_view.completion_reserve),
+            "{:?}",
+            request.max_tokens
+        );
         let cost = LlmDeliberationFaculty::framing_cost(
             request.system_prompt.as_deref().expect("system framing"),
         ) + PromptCalibration::default().estimate_all(&request.messages)
@@ -106,8 +110,7 @@ async fn live_window_observation_cannot_overwrite_a_newer_binding() {
                 None,
             )]))
         };
-        let binding =
-            model_binding(old_adapter.clone(), Some("original-model".into()), 32_768);
+        let binding = model_binding(old_adapter.clone(), Some("original-model".into()), 32_768);
         let replacement = Arc::new(ModelBinding {
             adapter: new_adapter.clone(),
             model: Some(
@@ -151,7 +154,10 @@ async fn live_window_observation_cannot_overwrite_a_newer_binding() {
             assert_eq!(seen.len(), 1);
             assert_eq!(seen[0].model.as_deref(), Some("original-model"));
             // an act's cap is the room past its prompt, at least her reply's grant
-            assert!(seen[0].max_tokens >= Some(faculty.prompt_view_within(&ws, 16_384).completion_reserve));
+            assert!(
+                seen[0].max_tokens
+                    >= Some(faculty.prompt_view_within(&ws, 16_384).completion_reserve)
+            );
         }
         let verdict = faculty.contribute(&ws).await.expect("next verdict");
         assert!(verdict.fault.is_none());
@@ -165,10 +171,10 @@ async fn live_window_observation_cannot_overwrite_a_newer_binding() {
         assert!(
             request.max_tokens
                 >= Some(
-                faculty
-                    .prompt_view_within(&ws, next_window)
-                    .completion_reserve
-            )
+                    faculty
+                        .prompt_view_within(&ws, next_window)
+                        .completion_reserve
+                )
         );
     }
 }
@@ -200,7 +206,8 @@ async fn provider_context_feedback_refits_and_captures_each_attempt() {
             },
             None,
         )]));
-        if !residual { adapter.rejections.lock().expect("fixture rejection queue").push_back(
+        if !residual {
+            adapter.rejections.lock().expect("fixture rejection queue").push_back(
             InferenceError::from_http(400, r#"{"error":{"type":"exceed_context_size_error","n_prompt_tokens":29722,"n_ctx":29440}}"#),
         );
         }
@@ -219,7 +226,8 @@ async fn provider_context_feedback_refits_and_captures_each_attempt() {
                 }
                 attempt += 1;
                 Some(InferenceError::ContextExceeded {
-                    requested: window - request.max_tokens.expect("actual reserved output") + excess,
+                    requested: window - request.max_tokens.expect("actual reserved output")
+                        + excess,
                     available: window,
                 })
             }));
@@ -266,8 +274,9 @@ async fn provider_context_feedback_refits_and_captures_each_attempt() {
             )
             .standing_grounding(),
         );
-        ws.broadcast.push(Contribution::context(
-            FacultyId::Custom("frozen-grounding".into()),
+        ws.broadcast.push(
+            Contribution::context(
+                FacultyId::Custom("frozen-grounding".into()),
                 "frozen_trailing_grounding",
                 1.0,
                 "snapshot boundary",
@@ -293,19 +302,32 @@ async fn provider_context_feedback_refits_and_captures_each_attempt() {
         {
             let seen = adapter.seen.lock().expect("actual requests");
             assert_eq!(seen.len(), if residual { 3 } else { 2 });
-            assert!(seen.iter().all(|request| request.messages.iter()
+            assert!(seen.iter().all(|request| request
+                .messages
+                .iter()
                 .all(|m| !m.content_text().contains("arrived_after_frozen_quote"))));
             for pair in seen.windows(2) {
                 assert_ne!(pair[0].request_id, pair[1].request_id);
-                let ground: Vec<_> = pair[1].messages.iter().enumerate()
+                let ground: Vec<_> = pair[1]
+                    .messages
+                    .iter()
+                    .enumerate()
                     .filter(|(_, m)| m.content_text().contains("frozen_trailing_grounding"))
-                    .map(|(i, _)| i).collect();
+                    .map(|(i, _)| i)
+                    .collect();
                 assert_eq!(ground.len(), 1);
-                let ask = pair[1].messages.iter().position(|m| m.content_text().contains(stimulus)).unwrap();
+                let ask = pair[1]
+                    .messages
+                    .iter()
+                    .position(|m| m.content_text().contains(stimulus))
+                    .unwrap();
                 assert!(ground[0] < ask);
                 assert_eq!(pair[0].system_prompt, pair[1].system_prompt);
                 // each attempt is an act: its cap is that attempt's room past its own (refit) prompt
-                assert_eq!(serde_json::to_value(&pair[0].tools).unwrap(), serde_json::to_value(&pair[1].tools).unwrap());
+                assert_eq!(
+                    serde_json::to_value(&pair[0].tools).unwrap(),
+                    serde_json::to_value(&pair[1].tools).unwrap()
+                );
                 // each retry of an act makes measured progress: her view refit smaller, or her view
                 // kept whole and the cap shrunk to the engine's measured room
                 let (before, after) = (
@@ -314,7 +336,9 @@ async fn provider_context_feedback_refits_and_captures_each_attempt() {
                 );
                 assert!(
                     after < before || (after == before && pair[1].max_tokens < pair[0].max_tokens),
-                    "no progress: prompt {before} -> {after}, cap {:?} -> {:?}", pair[0].max_tokens, pair[1].max_tokens
+                    "no progress: prompt {before} -> {after}, cap {:?} -> {:?}",
+                    pair[0].max_tokens,
+                    pair[1].max_tokens
                 );
             }
             assert_eq!(outcome.receipts.len(), seen.len());
@@ -349,7 +373,9 @@ async fn provider_context_feedback_refits_and_captures_each_attempt() {
             );
             assert!(
                 after < before || (after == before && second.max_tokens < first.max_tokens),
-                "no progress: prompt {before} -> {after}, cap {:?} -> {:?}", first.max_tokens, second.max_tokens
+                "no progress: prompt {before} -> {after}, cap {:?} -> {:?}",
+                first.max_tokens,
+                second.max_tokens
             );
             assert!(second
                 .messages
@@ -358,10 +384,9 @@ async fn provider_context_feedback_refits_and_captures_each_attempt() {
             // The held card's context survives the re-fit as the assembled-context
             // message after her view (frozen with the grounding the re-fit keeps), never
             // the system message, which is hers in every room (2026-10-23).
-            assert!(second
-                .messages
-                .iter()
-                .any(|m| m.content_text().contains("selected card, owner and teammate review")));
+            assert!(second.messages.iter().any(|m| m
+                .content_text()
+                .contains("selected card, owner and teammate review")));
             assert!(!second
                 .system_prompt
                 .as_deref()
@@ -374,7 +399,11 @@ async fn provider_context_feedback_refits_and_captures_each_attempt() {
                         r.tools.as_deref().expect("selected tools"),
                     )
             };
-            let measured_first = if residual { window - first.max_tokens.unwrap() + 337 } else { 29_722 };
+            let measured_first = if residual {
+                window - first.max_tokens.unwrap() + 337
+            } else {
+                29_722
+            };
             let observed = PromptCalibration::observed(cost(first), measured_first, None)
                 .expect("positive actual request observation");
             assert!(
@@ -431,11 +460,10 @@ async fn provider_context_feedback_faults_when_required_input_cannot_fit() {
                 available: window,
             },
         );
-    let faculty =
-        LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
-            .with_context_window(window)
-            .with_working_memory(wm.clone())
-            .with_working_set(registry.clone());
+    let faculty = LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
+        .with_context_window(window)
+        .with_working_memory(wm.clone())
+        .with_working_set(registry.clone());
     let mut ws = Workspace::new("This complete stimulus is irreducible.");
     ws.now_ms = Some(1_000);
     let outcome = faculty.contribute(&ws).await.expect("fault contribution");
@@ -453,11 +481,20 @@ async fn provider_context_feedback_faults_when_required_input_cannot_fit() {
     // ...and it names the allocation its prompt was fitted under (FOCUS-CONTRACT rule 8): a
     // lived call that can't say which attention decision shaped it gives a learned focus policy
     // nothing to learn from. Every claim's grant is within what it asked for.
-    let allocation = outcome.receipts[0].allocation.as_ref().expect("the call names its allocation");
-    assert_eq!(allocation.window, window, "the window the one allocation ran over");
+    let allocation = outcome.receipts[0]
+        .allocation
+        .as_ref()
+        .expect("the call names its allocation");
+    assert_eq!(
+        allocation.window, window,
+        "the window the one allocation ran over"
+    );
     assert!(!allocation.claims.is_empty());
     assert!(
-        allocation.claims.iter().all(|c| c.grant <= c.want.max(c.floor)),
+        allocation
+            .claims
+            .iter()
+            .all(|c| c.grant <= c.want.max(c.floor)),
         "no claim granted past its want: {:?}",
         allocation.claims
     );
@@ -544,15 +581,31 @@ async fn a_replys_engine_prompt_count_refits_the_next_prompt() {
     // precondition: the window binds (her history was cut to fit it), or a refit has
     // nothing to show and this test would pass for the wrong reason
     let shown = |view: &DeliberationPromptView| {
-        view.messages.iter().filter(|m| m.content_text().contains("distinct_history_")).count()
+        view.messages
+            .iter()
+            .filter(|m| m.content_text().contains("distinct_history_"))
+            .count()
     };
-    assert!(shown(&before) < 160, "fixture must bind its window: {} of 160 turns shown", shown(&before));
+    assert!(
+        shown(&before) < 160,
+        "fixture must bind its window: {} of 160 turns shown",
+        shown(&before)
+    );
     // the engine bills 25% more than the estimate, as Kimi's lane did
     let billed = (before.estimated_prompt_tokens as u32) * 5 / 4;
     let mut reply = make_response(FinishReason::Stop, "PASS", None);
     reply.usage.input_tokens = billed;
-    adapter.responses.lock().expect("fixture queue").push_back(reply);
-    assert!(faculty.contribute(&ws).await.expect("verdict").fault.is_none());
+    adapter
+        .responses
+        .lock()
+        .expect("fixture queue")
+        .push_back(reply);
+    assert!(faculty
+        .contribute(&ws)
+        .await
+        .expect("verdict")
+        .fault
+        .is_none());
 
     let after = faculty.prompt_view(&ws);
     // When the first prompt did not fit at the measured density, the next one is smaller.
@@ -595,46 +648,100 @@ async fn a_prompt_denser_than_her_measured_density_is_refit_before_generation() 
             )
         })
         .collect();
-    let ws = Workspace::new(crate::cognition::workspace::Burst::from_turns(crate::identity::ActivityRoom::mint(), turns));
+    let ws = Workspace::new(crate::cognition::workspace::Burst::from_turns(
+        crate::identity::ActivityRoom::mint(),
+        turns,
+    ));
     // Her engine counts every finalized prompt: only then is a price below the estimate allowed.
-    let adapter = Arc::new(ScriptedAdapter { counts_exactly: true, ..ScriptedAdapter::new(vec![]) });
-    let faculty = LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone()).with_context_window(window);
+    let adapter = Arc::new(ScriptedAdapter {
+        counts_exactly: true,
+        ..ScriptedAdapter::new(vec![])
+    });
+    let faculty = LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
+        .with_context_window(window);
     // A sparse history: her reply counted 3/4 of the estimate.
     let first = faculty.prompt_view(&ws);
     let mut light = make_response(FinishReason::Stop, "PASS", None);
     light.usage.input_tokens = (first.estimated_prompt_tokens as u32) * 3 / 4;
-    adapter.responses.lock().expect("fixture queue").push_back(light);
-    assert!(faculty.contribute(&ws).await.expect("verdict").fault.is_none());
+    adapter
+        .responses
+        .lock()
+        .expect("fixture queue")
+        .push_back(light);
+    assert!(faculty
+        .contribute(&ws)
+        .await
+        .expect("verdict")
+        .fault
+        .is_none());
     // Her density was learned: the next fit prices an estimate BELOW itself. (Her view is an epoch
     // that only appends, so a lighter price does not regrow a view that already fits: the prompt's
     // estimate can stay where it was. What the act learned is the price, and that is what a denser
     // prompt then outruns.)
     let (_, learned) = faculty.prompt_fit(&faculty.binding.load());
-    assert!(learned.charge(first.estimated_prompt_tokens) < first.estimated_prompt_tokens, "precondition: her lighter density was learned");
+    assert!(
+        learned.charge(first.estimated_prompt_tokens) < first.estimated_prompt_tokens,
+        "precondition: her lighter density was learned"
+    );
     let dense = faculty.prompt_view(&ws);
     // The engine's exact count of that prompt: alone it fits the window; with her reply it does not.
     let requested = window - (dense.completion_reserve.max(2) / 2);
-    adapter.rejections.lock().expect("fixture rejection queue").push_back(
-        crate::ai::inference_error::InferenceError::ContextExceeded { requested, available: window },
-    );
-    adapter.responses.lock().expect("fixture queue").push_back(make_response(FinishReason::Stop, "PASS", None));
+    adapter
+        .rejections
+        .lock()
+        .expect("fixture rejection queue")
+        .push_back(
+            crate::ai::inference_error::InferenceError::ContextExceeded {
+                requested,
+                available: window,
+            },
+        );
+    adapter
+        .responses
+        .lock()
+        .expect("fixture queue")
+        .push_back(make_response(FinishReason::Stop, "PASS", None));
     let outcome = faculty.contribute(&ws).await.expect("verdict");
     assert!(outcome.fault.is_none(), "{:?}", outcome.fault);
-    assert!(adapter.responses.lock().expect("fixture queue").is_empty(), "the refit generated");
+    assert!(
+        adapter.responses.lock().expect("fixture queue").is_empty(),
+        "the refit generated"
+    );
     let seen = adapter.seen.lock().expect("fixture request log");
-    assert_eq!(seen.len(), 3, "the first act, the refused request (counted, never generated), the refit");
+    assert_eq!(
+        seen.len(),
+        3,
+        "the first act, the refused request (counted, never generated), the refit"
+    );
     let cost = |r: &TextGenerationRequest| {
         LlmDeliberationFaculty::framing_cost(r.system_prompt.as_deref().unwrap_or_default())
             + PromptCalibration::default().estimate_all(&r.messages)
-            + r.tools.as_deref().map_or(0, crate::cognition::tool_surface::tool_surface_tokens_of)
+            + r.tools
+                .as_deref()
+                .map_or(0, crate::cognition::tool_surface::tool_surface_tokens_of)
     };
     let (refused, resent) = (&seen[1], &seen[2]);
-    assert!(cost(resent) < cost(refused), "the refit is smaller: {} then {}", cost(refused), cost(resent));
+    assert!(
+        cost(resent) < cost(refused),
+        "the refit is smaller: {} then {}",
+        cost(refused),
+        cost(resent)
+    );
     // At the refusal's price (its count over its estimate), the refit and its reply fit the window.
-    let charged = (cost(resent) as u64 * u64::from(requested)).div_ceil(cost(refused).max(1) as u64).max(cost(resent) as u64);
-    let allowance = resent.max_tokens.expect("test: the refit names its reply allowance"); // JUSTIFIED: test fixture
-    assert!(charged + u64::from(allowance) <= u64::from(window), "{charged} + {allowance} > {window}");
-    assert!(allowance >= 1, "her reply's allowance survives: {allowance}");
+    let charged = (cost(resent) as u64 * u64::from(requested))
+        .div_ceil(cost(refused).max(1) as u64)
+        .max(cost(resent) as u64);
+    let allowance = resent
+        .max_tokens
+        .expect("test: the refit names its reply allowance"); // JUSTIFIED: test fixture
+    assert!(
+        charged + u64::from(allowance) <= u64::from(window),
+        "{charged} + {allowance} > {window}"
+    );
+    assert!(
+        allowance >= 1,
+        "her reply's allowance survives: {allowance}"
+    );
 }
 
 // The fitted view observed 4k; the same adapter grows before refusal is
@@ -645,15 +752,23 @@ async fn capacity_growth_during_assembly_is_not_lost_when_refusal_is_published()
     *scripted.window_sequence.lock().unwrap() = [4096, 8192].into();
     let adapter = Arc::new(scripted);
     let faculty = LlmDeliberationFaculty::new(
-        Uuid::new_v4(), "Reviewer", "You are Reviewer.", adapter.clone(),
-    ).with_context_window(4096).with_tools(vec![read_tool()]);
+        Uuid::new_v4(),
+        "Reviewer",
+        "You are Reviewer.",
+        adapter.clone(),
+    )
+    .with_context_window(4096)
+    .with_tools(vec![read_tool()]);
     let ws = Workspace::new("required original request ".repeat(10_000));
     let outcome = faculty.contribute(&ws).await.expect("typed refusal");
-    let refusal = outcome.capacity_refusal.expect("input was not discarded to fit");
+    let refusal = outcome
+        .capacity_refusal
+        .expect("input was not discarded to fit");
     let readiness = refusal.readiness.expect("live owner witness");
     assert_eq!(readiness.observed_window(), 4096);
     tokio::time::timeout(std::time::Duration::from_secs(1), readiness.wait())
-        .await.expect("already published growth must not require another notification");
+        .await
+        .expect("already published growth must not require another notification");
     assert_eq!(adapter.call_count(), 0, "refused assembly never generates");
 }
 
@@ -673,20 +788,38 @@ async fn a_refusal_never_shrinks_her_window_for_the_acts_after_it() {
         make_response(FinishReason::Stop, "PASS", None),
         make_response(FinishReason::Stop, "PASS", None),
     ]));
-    adapter.rejections.lock().expect("fixture rejection queue").push_back(
-        crate::ai::inference_error::InferenceError::ContextExceeded { requested: 9_000, available: 8_192 },
-    );
+    adapter
+        .rejections
+        .lock()
+        .expect("fixture rejection queue")
+        .push_back(
+            crate::ai::inference_error::InferenceError::ContextExceeded {
+                requested: 9_000,
+                available: 8_192,
+            },
+        );
     let faculty = LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
         .with_context_window(window)
-        .with_working_memory(Arc::new(crate::cognition::working_memory::WorkingMemory::new(8)))
+        .with_working_memory(Arc::new(
+            crate::cognition::working_memory::WorkingMemory::new(8),
+        ))
         .with_working_set(crate::cognition::working_set::WorkingSetRegistry::new());
     let mut first = Workspace::new("A first stimulus.");
     first.now_ms = Some(1_000);
     let _ = faculty.contribute(&first).await; // refused once at 8,192, whatever its retry made of it
     let mut next = Workspace::new("A different stimulus, later.");
     next.now_ms = Some(200_000);
-    let outcome = faculty.contribute(&next).await.expect("the next act contributes");
+    let outcome = faculty
+        .contribute(&next)
+        .await
+        .expect("the next act contributes");
     let receipt = outcome.receipts.last().expect("the next act dispatched");
-    let allocation = receipt.allocation.as_ref().expect("the call names its allocation");
-    assert_eq!(allocation.window, window, "the next act is fitted to her live window, never the refusal's 8,192");
+    let allocation = receipt
+        .allocation
+        .as_ref()
+        .expect("the call names its allocation");
+    assert_eq!(
+        allocation.window, window,
+        "the next act is fitted to her live window, never the refusal's 8,192"
+    );
 }

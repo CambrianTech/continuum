@@ -133,10 +133,21 @@ impl PrebuiltCore {
         // HEAD refused every such tip in two seconds ("DEPLOY MISMATCH ... shipped build
         // 937976559 (git HEAD)" on the M5, 2026-10-05 01:55Z, for the key f8c69966e).
         let expected = match checkout_sha.as_deref() {
-            Some(head) => Some(continuum_cli_lifecycle::prebuilt_artifact::prebuilt_expectation(&cwd, git_dir.as_deref(), head, &build_sha)),
+            Some(head) => Some(
+                continuum_cli_lifecycle::prebuilt_artifact::prebuilt_expectation(
+                    &cwd,
+                    git_dir.as_deref(),
+                    head,
+                    &build_sha,
+                ),
+            ),
             None => None,
         };
-        Self::from_report(path, build_sha, expected.as_ref().map(|(sha, src)| (sha.as_str(), *src)))
+        Self::from_report(
+            path,
+            build_sha,
+            expected.as_ref().map(|(sha, src)| (sha.as_str(), *src)),
+        )
     }
 
     pub(super) fn from_report(
@@ -149,7 +160,12 @@ impl PrebuiltCore {
         // provenance still fails. With a checkout it must match the checkout's
         // build key (its HEAD when git cannot name the key).
         let (expected_sha, source) = expected.unwrap_or((&build_sha, "selected prebuilt artifact"));
-        deploy_verdict(Some(&build_sha), expected_sha, source, &path.display().to_string())?;
+        deploy_verdict(
+            Some(&build_sha),
+            expected_sha,
+            source,
+            &path.display().to_string(),
+        )?;
         Ok(Self { path, build_sha })
     }
 }
@@ -157,11 +173,16 @@ impl PrebuiltCore {
 /// What the running core's own `serving/status` hold says its engine carries. A read that fails
 /// is `NoCore` only when no core process is alive; with one alive it is `Unreadable` (a busy
 /// training core answers slowly), never "nothing held" (Codex on #5551).
-async fn observe_engine_hold() -> (continuum_cli_lifecycle::deploy_hold::HoldObservation, Option<ServingHold>) {
+async fn observe_engine_hold() -> (
+    continuum_cli_lifecycle::deploy_hold::HoldObservation,
+    Option<ServingHold>,
+) {
     use continuum_cli_lifecycle::deploy_hold::HoldObservation;
     match read_engine_hold().await {
         Ok(held) => (observation_of(held.as_ref(), kept_engine()), held),
-        Err(_) if !running_core_pids().into_iter().any(pid_alive) => (HoldObservation::NoCore, None),
+        Err(_) if !running_core_pids().into_iter().any(pid_alive) => {
+            (HoldObservation::NoCore, None)
+        }
         Err(why) => (HoldObservation::Unreadable(why), None),
     }
 }
@@ -198,9 +219,14 @@ pub(super) fn observation_of(
     match held {
         None => HoldObservation::Free,
         Some(hold) => match (&hold.by, hold.live_work()) {
-            (HoldCause::Unknown { reason }, _) => HoldObservation::Unreadable(format!("the serving hold's cause is unknown: {reason}")),
+            (HoldCause::Unknown { reason }, _) => HoldObservation::Unreadable(format!(
+                "the serving hold's cause is unknown: {reason}"
+            )),
             (HoldCause::Resident { work: held }, Some(work))
-                if kept.is_some_and(|kept| held.iter().all(|w| (w.engine_pid, w.engine_started_s) == kept)) =>
+                if kept.is_some_and(|kept| {
+                    held.iter()
+                        .all(|w| (w.engine_pid, w.engine_started_s) == kept)
+                }) =>
             {
                 HoldObservation::Carried(work)
             }
@@ -227,10 +253,16 @@ async fn report_carried(carried: &ServingHold, said: &str) {
 /// #5872), and a job missing after is a carry that failed.
 pub(super) fn carried_intact(before: &ServingHold, after: Option<&ServingHold>) -> bool {
     use continuum_core::inference::llama_server::serving_hold::HoldCause;
-    let (HoldCause::Resident { work: before }, Some(HoldCause::Resident { work: after })) = (&before.by, after.map(|h| &h.by)) else {
+    let (HoldCause::Resident { work: before }, Some(HoldCause::Resident { work: after })) =
+        (&before.by, after.map(|h| &h.by))
+    else {
         return false;
     };
-    before.iter().all(|b| after.iter().any(|a| (a.job, a.engine_pid, a.engine_started_s) == (b.job, b.engine_pid, b.engine_started_s)))
+    before.iter().all(|b| {
+        after.iter().any(|a| {
+            (a.job, a.engine_pid, a.engine_started_s) == (b.job, b.engine_pid, b.engine_started_s)
+        })
+    })
 }
 
 /// Rebuild source by default, or hand off to an explicitly validated prebuilt
@@ -248,7 +280,10 @@ pub(super) async fn reboot(options: RebootOptions) -> Result<(), PublishedCoreEr
     result
 }
 
-async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -> Result<(), PublishedCoreError> {
+async fn reboot_admitted(
+    options: RebootOptions,
+    admission: &HandoffAdmission,
+) -> Result<(), PublishedCoreError> {
     // macOS: a registered launchd job owns the launch (a1bd8b58). `--service` is implied
     // by its presence, so a bare `continuum reboot` stages + kickstarts instead of
     // spawning an orphan beside the supervisor. `CONTINUUM_FROM_SOURCE` opts out.
@@ -257,7 +292,10 @@ async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -
         let mut options = options;
         if !options.service && std::env::var_os("CONTINUUM_FROM_SOURCE").is_none() {
             if let Some(job) = launchd::live::job()? {
-                println!("▶ launchd job {} owns the core — this reboot hands it the launch", job.domain.target());
+                println!(
+                    "▶ launchd job {} owns the core — this reboot hands it the launch",
+                    job.domain.target()
+                );
                 options.service = true;
             }
         }
@@ -320,7 +358,9 @@ async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -
     // one, it is prepared right after the dark build below — same check, the artifact
     // simply comes from the build instead of a hand.
     let mut service = match (options.service, prebuilt.as_ref()) {
-        (true, Some(candidate)) if !options.stage_prebuilt => Some(PreparedCoreService::prepare(candidate, &socket).await?),
+        (true, Some(candidate)) if !options.stage_prebuilt => {
+            Some(PreparedCoreService::prepare(candidate, &socket).await?)
+        }
         _ => None,
     };
     // Training guard (task #137, Joel's consent-gate doctrine: the denial names
@@ -339,7 +379,8 @@ async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -
                 .map(|p| p.to_string())
                 .collect::<Vec<_>>()
                 .join(",")
-        ).into());
+        )
+        .into());
     }
     // Eval-run guard — the second lease, same shape. cognition/eval runs had NO
     // on-disk in-flight signal until 2026-08-23 (the marker in each eval world),
@@ -356,7 +397,8 @@ async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -
             "eval run(s) in flight ({}) — a reboot would kill them mid-exam. Wait for them, \
              or rerun with `continuum reboot --force` if losing the runs is acceptable.",
             evals.join(", ")
-        ).into());
+        )
+        .into());
     }
     // In-engine training guard (card 9beab2da; the windows 5090, 2026-10-28: the consumer's
     // handoff killed job 8b46862c at 41% while serving/status read held_for it, and the mlx_lm
@@ -368,14 +410,18 @@ async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -
     let closed = admission.close().await;
     let (observed, held) = observe_engine_hold().await;
     let carried = match continuum_cli_lifecycle::deploy_hold::verdict(closed, observed, force) {
-        continuum_cli_lifecycle::deploy_hold::HoldVerdict::Defer(why) => return Err(PublishedCoreError::Held(why)),
+        continuum_cli_lifecycle::deploy_hold::HoldVerdict::Defer(why) => {
+            return Err(PublishedCoreError::Held(why))
+        }
         continuum_cli_lifecycle::deploy_hold::HoldVerdict::Proceed(Some(said)) => {
             println!("⚠ {said}");
             None
         }
         continuum_cli_lifecycle::deploy_hold::HoldVerdict::Proceed(None) => None,
         continuum_cli_lifecycle::deploy_hold::HoldVerdict::Carry(work) => {
-            println!("▶ live engine work goes on through this handoff, in the engine it keeps: {work}");
+            println!(
+                "▶ live engine work goes on through this handoff, in the engine it keeps: {work}"
+            );
             // Carried was read from this very hold, so it is present.
             held.map(|held| (held, work))
         }
@@ -447,7 +493,11 @@ async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -
     // build takes the whole machine at cargo's own job count, and a build that fails puts
     // the previous core back, so a broken tree never leaves the node dark. The previous
     // build is captured HERE, while it still serves; a node with no way back refuses now.
-    let build_script = if requested_source_build { locate_start_script().ok() } else { None };
+    let build_script = if requested_source_build {
+        locate_start_script().ok()
+    } else {
+        None
+    };
     if options.service && requested_source_build && build_script.is_none() {
         return Err("reboot --service: no --prebuilt artifact and no source tree to build one; the running core stands".into());
     }
@@ -475,7 +525,9 @@ async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -
         let repo = std::env::current_dir().map_err(|e| e.to_string())?;
         PreparedCoreService::browser_release(&repo, false).await?;
         if service.is_some() {
-            let candidate = prebuilt.as_ref().ok_or("release migration requires a verified core")?;
+            let candidate = prebuilt
+                .as_ref()
+                .ok_or("release migration requires a verified core")?;
             service = Some(PreparedCoreService::prepare(candidate, &socket).await?);
         }
     }
@@ -493,14 +545,20 @@ async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -
     if options.service && !requested_source_build && !options.require_engine_receipt {
         // Staging above may have selected a new release. Promote only that
         // registered published engine, before stopping any serving generation.
-        let selected = service.as_mut().ok_or("published handoff has no prepared supervisor")?;
+        let selected = service
+            .as_mut()
+            .ok_or("published handoff has no prepared supervisor")?;
         let release = selected.task.runtime_paths_resolve()?;
         let repo = release.installer_root()?;
         let home = continuum_core::paths::continuum_home()?;
         let root = continuum_core::inference::engine_slots::root(&home)?;
-        let selection = continuum_core::inference::engine_slots::HandoffSelection::capture(&root, Path::new(&release.engine))?;
+        let selection = continuum_core::inference::engine_slots::HandoffSelection::capture(
+            &root,
+            Path::new(&release.engine),
+        )?;
         // Kept on the handoff for its unwind; the promotion reads the one it just stored.
-        let selection: &continuum_core::inference::engine_slots::HandoffSelection = selected.engine_selection.insert(selection);
+        let selection: &continuum_core::inference::engine_slots::HandoffSelection =
+            selected.engine_selection.insert(selection);
         let promotion = async {
             let promoted = PreparedCoreService::prepare_engine(&repo, true).await?;
             if PreparedCoreService::query().await?.description != selected.task.description {
@@ -508,28 +566,46 @@ async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -
             }
             match promoted {
                 Some((description, _)) => {
-                    if description != selected.task.description { return Err("installed release changed during published engine promotion".into()); }
+                    if description != selected.task.description {
+                        return Err(
+                            "installed release changed during published engine promotion".into(),
+                        );
+                    }
                     selection.confirm()
                 }
                 None => selection.confirm_preserved(),
             }
-        }.await;
-        if let Err(failed) = promotion { return Err(selected.unwind_engine_promotion(failed).await.into()); }
+        }
+        .await;
+        if let Err(failed) = promotion {
+            return Err(selected.unwind_engine_promotion(failed).await.into());
+        }
     }
     // Explicit core-only prebuilt runs borrow the installed runtime closure.
     // Resolve and pin it BEFORE drain: a missing companion is not permission
     // to run source builders after the current core has stopped.
     #[cfg(windows)]
     let prebuilt_runtime = if !requested_source_build && !options.service {
-        require_prebuilt_runtime_medium(unelevated_service::token_integrity(), std::env::var_os(unelevated_service::UNELEVATED_MARKER).is_some())?;
+        require_prebuilt_runtime_medium(
+            unelevated_service::token_integrity(),
+            std::env::var_os(unelevated_service::UNELEVATED_MARKER).is_some(),
+        )?;
         if let Some(task) = PreparedCoreService::query_optional().await? {
             let envelope = task.installed.as_ref().ok_or("core-only prebuilt launch requires a sealed installed runtime; update the legacy installer before stopping the core")?;
             let home = continuum_core::paths::continuum_home()?;
             let payload = continuum_core::paths::payload_root(&home)?;
             let sid = supervisor_install::caller_sid().await?;
-            let text = continuum_cli_lifecycle::installed_release::read_receipt(Path::new(&envelope.active_release))?;
-            let selected = continuum_cli_lifecycle::installed_release::validate_receipt(&text, &home, &payload, &sid)?;
-            if selected.release.socket != socket { return Err("installed runtime socket differs from the requested prebuilt handoff".into()); }
+            let text = continuum_cli_lifecycle::installed_release::read_receipt(Path::new(
+                &envelope.active_release,
+            ))?;
+            let selected = continuum_cli_lifecycle::installed_release::validate_receipt(
+                &text, &home, &payload, &sid,
+            )?;
+            if selected.release.socket != socket {
+                return Err(
+                    "installed runtime socket differs from the requested prebuilt handoff".into(),
+                );
+            }
             PreparedCoreService::shell()?;
             Some(selected)
         } else {
@@ -540,15 +616,26 @@ async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -
                 Err(error) => return Err(format!("cannot inspect installed runtime receipt before prebuilt launch: {error}").into()),
             }
         }
-    } else { None };
+    } else {
+        None
+    };
     #[cfg(windows)]
     let _prebuilt_startup = if !requested_source_build && !options.service {
-        Some(supervisor_install::maintenance::StartupPermit::acquire(&continuum_core::paths::continuum_home()?).await?)
-    } else { None };
+        Some(
+            supervisor_install::maintenance::StartupPermit::acquire(
+                &continuum_core::paths::continuum_home()?,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     let mut dark = DarkWindow::start();
     if let Err(failed) = stop_with_authority(true, options.operator_present).await {
         #[cfg(windows)]
-        if let Some(selected) = &service { return Err(selected.unwind_engine_promotion(failed).await.into()); }
+        if let Some(selected) = &service {
+            return Err(selected.unwind_engine_promotion(failed).await.into());
+        }
         return Err(failed.into());
     }
     dark.stopped();
@@ -674,8 +761,15 @@ async fn reboot_admitted(options: RebootOptions, admission: &HandoffAdmission) -
         .map_or(LaunchSource::FromSource, LaunchSource::Prebuilt);
     #[cfg(windows)]
     let source = if !requested_source_build && !options.service {
-        LaunchSource::ExplicitPrebuilt(prebuilt.as_ref().ok_or("explicit prebuilt artifact was lost before launch")?, prebuilt_runtime.as_ref().map(|runtime| &runtime.release))
-    } else { source };
+        LaunchSource::ExplicitPrebuilt(
+            prebuilt
+                .as_ref()
+                .ok_or("explicit prebuilt artifact was lost before launch")?,
+            prebuilt_runtime.as_ref().map(|runtime| &runtime.release),
+        )
+    } else {
+        source
+    };
     let secs = match service {
         Some(service) => service.launch(&old).await?,
         // A supervised launch rolls back inside `launch`; a direct one restarts the copy kept.

@@ -90,7 +90,9 @@ impl crate::sdk_codegen::ProjectsOutcome for VerdictProbe {
         }
     }
     fn dispatch_handle(o: &VerdictProbeResult) -> Option<uuid::Uuid> {
-        o.handle.as_deref().and_then(|h| uuid::Uuid::parse_str(h).ok())
+        o.handle
+            .as_deref()
+            .and_then(|h| uuid::Uuid::parse_str(h).ok())
     }
 }
 
@@ -116,7 +118,13 @@ async fn dispatch_verdict(
         input: json!({ "mode": mode }),
     }];
     let out = exec
-        .execute_native_batch(&crate::ai::types::CallBatch::classify(calls.iter().cloned(), crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished)), &ctx())
+        .execute_native_batch(
+            &crate::ai::types::CallBatch::classify(
+                calls.iter().cloned(),
+                crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+            ),
+            &ctx(),
+        )
         .await
         .expect("batch itself succeeds");
     let r = out
@@ -138,9 +146,12 @@ async fn dispatch_verdict(
 /// `is_error: None` unconditionally and the room rendered a tick.
 #[tokio::test]
 async fn a_failure_returned_as_data_comes_back_flagged_and_keeps_its_stderr() {
-    let (is_error, content, verdict, handle) =
-        dispatch_verdict("fail", "test/verdict-probe").await;
-    assert_eq!(is_error, Some(true), "the command said it failed: {content}");
+    let (is_error, content, verdict, handle) = dispatch_verdict("fail", "test/verdict-probe").await;
+    assert_eq!(
+        is_error,
+        Some(true),
+        "the command said it failed: {content}"
+    );
     assert_eq!(
         verdict,
         crate::sdk_codegen::ActVerdict::Declared(crate::sdk_codegen::ToolVerdict::Failed)
@@ -158,8 +169,7 @@ async fn a_failure_returned_as_data_comes_back_flagged_and_keeps_its_stderr() {
 /// registers the dispatch so the completion folds back into working memory.
 #[tokio::test]
 async fn a_running_call_carries_running_and_its_handle_not_an_error() {
-    let (is_error, _c, verdict, handle) =
-        dispatch_verdict("running", "test/verdict-probe").await;
+    let (is_error, _c, verdict, handle) = dispatch_verdict("running", "test/verdict-probe").await;
     assert_eq!(is_error, None, "accepted is not failed");
     assert_eq!(
         verdict,
@@ -202,7 +212,9 @@ async fn unknown_tool_name_fails_loud_never_silent() {
         // The recovery affordance rides back in the same observation.
         assert!(
             // `write_file` is code/write's alias: its arguments are refused typed, with the manual.
-            content.contains("commands/help") || content.contains("not a tool") || content.contains("Here is the correct call"),
+            content.contains("commands/help")
+                || content.contains("not a tool")
+                || content.contains("Here is the correct call"),
             "'{bogus}' feedback must point at discovery so she recovers: {content}"
         );
     }
@@ -255,17 +267,44 @@ async fn required_args_missing_fails_loud_across_the_stateless_surface() {
 }
 
 /// One call through the real batch path, by its tool input: (is_error, content, verdict).
-async fn dispatch_input(input: serde_json::Value) -> (Option<bool>, String, crate::sdk_codegen::ActVerdict) {
+async fn dispatch_input(
+    input: serde_json::Value,
+) -> (Option<bool>, String, crate::sdk_codegen::ActVerdict) {
     dispatch_call("test/verdict-probe", input).await
 }
 
 /// One call to `name` through the real batch path: (is_error, content, verdict).
-async fn dispatch_call(name: &str, input: serde_json::Value) -> (Option<bool>, String, crate::sdk_codegen::ActVerdict) {
+async fn dispatch_call(
+    name: &str,
+    input: serde_json::Value,
+) -> (Option<bool>, String, crate::sdk_codegen::ActVerdict) {
     let exec = stateless_surface_hands();
-    let calls = vec![NativeToolCall { id: "vp".to_string(), name: name.to_string(), input }];
-    let out = exec.execute_native_batch(&crate::ai::types::CallBatch::classify(calls.iter().cloned(), crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished)), &ctx()).await.expect("batch itself succeeds");
-    let r = out.results.iter().find(|r| r.tool_use_id == "vp").expect("result correlates by tool_use_id");
-    let v = out.verdicts.iter().find(|v| v.tool_use_id == "vp").map(|v| v.verdict).unwrap_or_default(); // JUSTIFIED: absence means unprojected
+    let calls = vec![NativeToolCall {
+        id: "vp".to_string(),
+        name: name.to_string(),
+        input,
+    }];
+    let out = exec
+        .execute_native_batch(
+            &crate::ai::types::CallBatch::classify(
+                calls.iter().cloned(),
+                crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+            ),
+            &ctx(),
+        )
+        .await
+        .expect("batch itself succeeds");
+    let r = out
+        .results
+        .iter()
+        .find(|r| r.tool_use_id == "vp")
+        .expect("result correlates by tool_use_id");
+    let v = out
+        .verdicts
+        .iter()
+        .find(|v| v.tool_use_id == "vp")
+        .map(|v| v.verdict)
+        .unwrap_or_default(); // JUSTIFIED: absence means unprojected
     (r.is_error, r.content.clone(), v)
 }
 
@@ -284,13 +323,25 @@ async fn a_malformed_call_is_refused_as_malformed_never_as_a_missing_field() {
     let (is_error, content, verdict) = dispatch_input(input).await;
     assert_eq!(is_error, Some(true));
     assert!(verdict.failed(), "{verdict:?}");
-    assert!(content.contains("not valid JSON") && content.contains(raw), "names what broke, keeps her text: {content}");
-    assert!(!content.contains("missing field") && !content.contains("is required"), "never a missing-field story: {content}");
-    assert!(content.contains("retry"), "a malformed call's next move is a retry with the manual: {content}");
+    assert!(
+        content.contains("not valid JSON") && content.contains(raw),
+        "names what broke, keeps her text: {content}"
+    );
+    assert!(
+        !content.contains("missing field") && !content.contains("is required"),
+        "never a missing-field story: {content}"
+    );
+    assert!(
+        content.contains("retry"),
+        "a malformed call's next move is a retry with the manual: {content}"
+    );
 
     let cut = crate::runtime::arguments::UnparsedArguments::Cut { raw: raw.into() }.into_input();
     let (_, content, _) = dispatch_input(cut).await;
-    assert!(content.contains("output limit") && !content.contains("Here is the correct call"), "a cut offers no retry: {content}");
+    assert!(
+        content.contains("output limit") && !content.contains("Here is the correct call"),
+        "a cut offers no retry: {content}"
+    );
 }
 
 // what this catches: a wrong-typed field reaching the command, or refused without naming the
@@ -300,8 +351,14 @@ async fn a_wrong_typed_field_is_refused_before_dispatch_naming_the_field() {
     let (is_error, content, verdict) = dispatch_input(json!({ "mode": ["ok"] })).await;
     assert_eq!(is_error, Some(true));
     assert!(verdict.failed(), "{verdict:?}");
-    assert!(content.contains("`mode` must be a string; you sent a list"), "{content}");
-    assert!(content.contains("Here is the correct call"), "her next move carries the manual: {content}");
+    assert!(
+        content.contains("`mode` must be a string; you sent a list"),
+        "{content}"
+    );
+    assert!(
+        content.contains("Here is the correct call"),
+        "her next move carries the manual: {content}"
+    );
 }
 
 // what this catches (card 9ed04d88, Sahar's Windows capture): a field wrapped in an object keyed
@@ -311,7 +368,10 @@ async fn a_wrong_typed_field_is_refused_before_dispatch_naming_the_field() {
 async fn a_field_wrapped_in_its_own_name_runs_instead_of_refusing() {
     let (is_error, content, verdict) = dispatch_input(json!({ "mode": { "mode": "ok" } })).await;
     assert_ne!(is_error, Some(true), "{content}");
-    assert!(verdict.succeeded(), "the command ran with `ok`: {verdict:?} {content}");
+    assert!(
+        verdict.succeeded(),
+        "the command ran with `ok`: {verdict:?} {content}"
+    );
 }
 
 // what this catches (the M5, 2026-11-07, 5 in 15 min): a whole tool call written inside an
@@ -322,16 +382,25 @@ async fn a_field_wrapped_in_its_own_name_runs_instead_of_refusing() {
 async fn a_whole_tool_call_inside_an_argument_runs_as_that_call() {
     let same = json!({ "mode": { "tool_call": { "name": "probe_alias", "arguments": { "mode": "ok" } } } });
     let (is_error, content, verdict) = dispatch_input(same).await;
-    assert!(is_error != Some(true) && verdict.succeeded(), "same command: {verdict:?} {content}");
+    assert!(
+        is_error != Some(true) && verdict.succeeded(),
+        "same command: {verdict:?} {content}"
+    );
 
     let other = json!({ "token": { "tool_call": { "name": "test/verdict-probe", "arguments": { "mode": "ok" } } } });
     let (is_error, content, verdict) = dispatch_call("test/effect-probe", other).await;
-    assert!(is_error != Some(true) && verdict.succeeded(), "redirected, read by verdict-probe's projector: {verdict:?} {content}");
+    assert!(
+        is_error != Some(true) && verdict.succeeded(),
+        "redirected, read by verdict-probe's projector: {verdict:?} {content}"
+    );
 
     let unknown = json!({ "mode": { "tool_call": { "name": "no_such_tool", "arguments": { "mode": "ok" } } } });
     let (is_error, content, _) = dispatch_input(unknown).await;
     assert_eq!(is_error, Some(true));
-    assert!(content.contains(r#"no_such_tool({"mode":"ok"})"#), "{content}");
+    assert!(
+        content.contains(r#"no_such_tool({"mode":"ok"})"#),
+        "{content}"
+    );
 }
 
 /// Params of the effect probe: a token naming the run that wrote it.
@@ -360,7 +429,11 @@ impl crate::sdk_codegen::ActionCommand for EffectProbe {
     type Params = EffectProbeParams;
     type Output = EffectProbeResult;
 
-    async fn run(&self, _ctx: &crate::sdk_codegen::Ctx, p: EffectProbeParams) -> Result<EffectProbeResult, crate::sdk_codegen::CommandError> {
+    async fn run(
+        &self,
+        _ctx: &crate::sdk_codegen::Ctx,
+        p: EffectProbeParams,
+    ) -> Result<EffectProbeResult, crate::sdk_codegen::CommandError> {
         if let Ok(mut effects) = EFFECTS.lock() {
             effects.push(p.token);
         }
@@ -371,7 +444,10 @@ impl crate::sdk_codegen::ActionCommand for EffectProbe {
 crate::register_stateless_command!(EffectProbe);
 
 fn ran(token: &str) -> bool {
-    EFFECTS.lock().map(|effects| effects.iter().any(|t| t == token)).unwrap_or(false) // unwrap_or: a poisoned test lock reads as not run, which the committed control below catches
+    EFFECTS
+        .lock()
+        .map(|effects| effects.iter().any(|t| t == token))
+        .unwrap_or(false) // unwrap_or: a poisoned test lock reads as not run, which the committed control below catches
 }
 
 // what this catches: valid JSON from a generation the engine never reported finished (the
@@ -388,16 +464,42 @@ async fn valid_json_from_an_uncommitted_generation_never_runs_through_the_live_e
         (GenerationEnd::Unreported, "did not say why"),
     ] {
         let token = format!("held-{end:?}-{}", uuid::Uuid::new_v4());
-        let call = NativeToolCall { id: "ep".into(), name: "test/effect-probe".into(), input: json!({ "token": token }) };
-        let out = exec.execute_native_batch(&CallBatch::classify([call], CallOrigin::Generated(end)), &ctx()).await.expect("batch itself succeeds");
+        let call = NativeToolCall {
+            id: "ep".into(),
+            name: "test/effect-probe".into(),
+            input: json!({ "token": token }),
+        };
+        let out = exec
+            .execute_native_batch(
+                &CallBatch::classify([call], CallOrigin::Generated(end)),
+                &ctx(),
+            )
+            .await
+            .expect("batch itself succeeds");
         assert!(!ran(&token), "{end:?}: the held call ran");
         assert_eq!(out.results[0].is_error, Some(true), "{end:?}");
-        assert!(out.results[0].content.contains(says), "{end:?}: {}", out.results[0].content);
-        assert!(out.verdicts.iter().all(|v| v.verdict.failed()), "{end:?}: a held call is a failure");
+        assert!(
+            out.results[0].content.contains(says),
+            "{end:?}: {}",
+            out.results[0].content
+        );
+        assert!(
+            out.verdicts.iter().all(|v| v.verdict.failed()),
+            "{end:?}: a held call is a failure"
+        );
     }
     let token = format!("committed-{}", uuid::Uuid::new_v4());
-    let call = NativeToolCall { id: "ep".into(), name: "test/effect-probe".into(), input: json!({ "token": token }) };
-    exec.execute_native_batch(&CallBatch::classify([call], CallOrigin::Generated(GenerationEnd::Finished)), &ctx()).await.expect("batch itself succeeds");
+    let call = NativeToolCall {
+        id: "ep".into(),
+        name: "test/effect-probe".into(),
+        input: json!({ "token": token }),
+    };
+    exec.execute_native_batch(
+        &CallBatch::classify([call], CallOrigin::Generated(GenerationEnd::Finished)),
+        &ctx(),
+    )
+    .await
+    .expect("batch itself succeeds");
     assert!(ran(&token), "a committed call runs: the probe records it");
 }
 
@@ -408,7 +510,12 @@ async fn valid_json_from_an_uncommitted_generation_never_runs_through_the_live_e
 fn names_core_declares() -> std::collections::BTreeSet<String> {
     let mut names = std::collections::BTreeSet::new();
     for file in crate::test_env::source_tree::crate_sources() {
-        if !file.path.to_string_lossy().replace('\\', "/").contains("/continuum-core/src/") {
+        if !file
+            .path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .contains("/continuum-core/src/")
+        {
             continue;
         }
         let production = file.production();
@@ -453,8 +560,12 @@ fn the_registry_these_exams_sweep_carries_every_command_core_declares() {
          surface, is broken",
         declared.len()
     );
-    let registered: HashSet<&'static str> = command_registry().into_iter().map(|d| d.name).collect();
-    let missing: Vec<&String> = declared.iter().filter(|n| !registered.contains(n.as_str())).collect();
+    let registered: HashSet<&'static str> =
+        command_registry().into_iter().map(|d| d.name).collect();
+    let missing: Vec<&String> = declared
+        .iter()
+        .filter(|n| !registered.contains(n.as_str()))
+        .collect();
     assert!(
         missing.is_empty(),
         "{} of the {} commands core declares are absent from the registry this binary sees, so \

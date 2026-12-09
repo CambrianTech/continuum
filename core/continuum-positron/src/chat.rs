@@ -249,10 +249,7 @@ impl Provenance {
 /// and a number-that-is-a-token-count are different data with different
 /// render rules, so they ride different fields, not one overloaded map.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(
-    export,
-    export_to = "../../../protocol/typescript/positron/Loadout.ts"
-)]
+#[ts(export, export_to = "../../../protocol/typescript/positron/Loadout.ts")]
 pub struct Loadout {
     /// The served model id, verbatim from the binding (`"devstral-24b"` /
     /// `"claude-opus-4-8"` / …). `None` = the member reports no bound model
@@ -772,9 +769,9 @@ mod tests {
                 heard_by: Vec::new(),
             }],
             roster: vec![RosterSlotView {
-            pronouns: None,
-            role_label: None,
-            bio: None,
+                pronouns: None,
+                role_label: None,
+                bio: None,
                 member_id: Uuid::from_u128(0xd),
                 display_name: "Helper".into(),
                 kind: SenderKind::Agent,
@@ -788,9 +785,9 @@ mod tests {
                 vitals: BTreeMap::new(),
                 loadout: None,
                 avatar_url: None,
-            genes: Vec::new(),
+                genes: Vec::new(),
             }],
-        acts: vec![],
+            acts: vec![],
         };
         let json = serde_json::to_string(&state).unwrap();
         let back: ChatViewState = serde_json::from_str(&json).unwrap();
@@ -818,7 +815,7 @@ mod tests {
             purpose: "chat".into(),
             messages: vec![],
             roster: vec![],
-        acts: vec![],
+            acts: vec![],
         };
         assert_eq!(state.kind(), "chat");
         assert_eq!(

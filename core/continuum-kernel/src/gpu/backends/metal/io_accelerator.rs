@@ -26,7 +26,11 @@ const KIO_MAIN_PORT_DEFAULT: u32 = 0;
 
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
-    fn CFStringCreateWithCString(alloc: CFAllocatorRef, c_str: *const c_char, encoding: u32) -> CFStringRef;
+    fn CFStringCreateWithCString(
+        alloc: CFAllocatorRef,
+        c_str: *const c_char,
+        encoding: u32,
+    ) -> CFStringRef;
     fn CFDictionaryGetValue(dict: CFDictionaryRef, key: *const c_void) -> *const c_void;
     fn CFNumberGetValue(number: CFNumberRef, the_type: i64, value_ptr: *mut c_void) -> u8;
     fn CFGetTypeID(cf: CFTypeRef) -> usize;
@@ -39,7 +43,12 @@ extern "C" {
 extern "C" {
     fn IOServiceMatching(name: *const c_char) -> CFDictionaryRef;
     fn IOServiceGetMatchingService(main_port: u32, matching: CFDictionaryRef) -> IoObject;
-    fn IORegistryEntryCreateCFProperty(entry: IoObject, key: CFStringRef, allocator: CFAllocatorRef, options: u32) -> CFTypeRef;
+    fn IORegistryEntryCreateCFProperty(
+        entry: IoObject,
+        key: CFStringRef,
+        allocator: CFAllocatorRef,
+        options: u32,
+    ) -> CFTypeRef;
     fn IOObjectRelease(object: IoObject) -> i32;
 }
 
@@ -60,7 +69,9 @@ fn cf_string(text: &str) -> Option<Owned> {
     let c_text = CString::new(text).ok()?;
     // SAFETY: `c_text` is a valid NUL-terminated string for the duration of the call; a null
     // allocator is `kCFAllocatorDefault`.
-    let string = unsafe { CFStringCreateWithCString(std::ptr::null(), c_text.as_ptr(), KCF_STRING_ENCODING_UTF8) };
+    let string = unsafe {
+        CFStringCreateWithCString(std::ptr::null(), c_text.as_ptr(), KCF_STRING_ENCODING_UTF8)
+    };
     (!string.is_null()).then_some(Owned(string))
 }
 
@@ -69,7 +80,9 @@ pub(super) fn read_device_utilization() -> Option<f32> {
     let class = CString::new("IOAccelerator").ok()?;
     // SAFETY: `IOServiceMatching` takes a NUL-terminated class name and returns a +1
     // dictionary that `IOServiceGetMatchingService` consumes (releases) whatever it returns.
-    let service = unsafe { IOServiceGetMatchingService(KIO_MAIN_PORT_DEFAULT, IOServiceMatching(class.as_ptr())) };
+    let service = unsafe {
+        IOServiceGetMatchingService(KIO_MAIN_PORT_DEFAULT, IOServiceMatching(class.as_ptr()))
+    };
     if service == 0 {
         return None;
     }
@@ -77,14 +90,18 @@ pub(super) fn read_device_utilization() -> Option<f32> {
     // SAFETY: `service` is a non-zero io_object_t returned above, released once here.
     unsafe { IOObjectRelease(service) };
     // A share outside 0..=100 is not a reading: it is no reading, never clamped into one.
-    percent.filter(|percent| (0..=100).contains(percent)).map(|percent| percent as f32 / 100.0)
+    percent
+        .filter(|percent| (0..=100).contains(percent))
+        .map(|percent| percent as f32 / 100.0)
 }
 
 fn utilization_of(service: IoObject) -> Option<i64> {
     let stats_key = cf_string("PerformanceStatistics")?;
     // SAFETY: `service` is a live io_object_t; the key is a live CFString; the result is a +1
     // CF object (or null) owned by the guard below.
-    let stats = Owned(unsafe { IORegistryEntryCreateCFProperty(service, stats_key.0, std::ptr::null(), 0) });
+    let stats = Owned(unsafe {
+        IORegistryEntryCreateCFProperty(service, stats_key.0, std::ptr::null(), 0)
+    });
     // SAFETY: `CFGetTypeID` reads the type of a live CF object; checked non-null first.
     if stats.0.is_null() || unsafe { CFGetTypeID(stats.0) != CFDictionaryGetTypeID() } {
         return None;
@@ -99,7 +116,13 @@ fn utilization_of(service: IoObject) -> Option<i64> {
     }
     let mut percent: i64 = 0;
     // SAFETY: `value` is a live CFNumber; `percent` is a valid i64 out-pointer for SInt64.
-    let converted = unsafe { CFNumberGetValue(value, KCF_NUMBER_SINT64_TYPE, (&mut percent as *mut i64).cast()) };
+    let converted = unsafe {
+        CFNumberGetValue(
+            value,
+            KCF_NUMBER_SINT64_TYPE,
+            (&mut percent as *mut i64).cast(),
+        )
+    };
     (converted != 0).then_some(percent)
 }
 
@@ -114,7 +137,8 @@ mod tests {
     #[test]
     fn the_gpu_reports_its_busy_share_between_zero_and_one() {
         for _ in 0..2 {
-            let share = read_device_utilization().expect("an Apple GPU publishes Device Utilization % on its IOAccelerator"); // expect: this test runs only on macOS, where every Metal device registers an IOAccelerator
+            let share = read_device_utilization()
+                .expect("an Apple GPU publishes Device Utilization % on its IOAccelerator"); // expect: this test runs only on macOS, where every Metal device registers an IOAccelerator
             assert!((0.0..=1.0).contains(&share), "{share}");
         }
     }

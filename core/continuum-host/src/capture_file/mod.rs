@@ -22,8 +22,11 @@ impl CaptureFile {
     pub fn new() -> std::io::Result<Self> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path: PathBuf = std::env::temp_dir().join(format!("continuum-capture-{}-{n}", std::process::id()));
-        Ok(Self { file: os::open_anonymous(&path)? })
+        let path: PathBuf =
+            std::env::temp_dir().join(format!("continuum-capture-{}-{n}", std::process::id()));
+        Ok(Self {
+            file: os::open_anonymous(&path)?,
+        })
     }
 
     /// A handle a child writes its stream through.

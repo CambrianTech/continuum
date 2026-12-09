@@ -83,7 +83,11 @@ impl ChatProjection {
         let rooms: Vec<Uuid> = self
             .accums
             .iter()
-            .filter(|(_, a)| a.roster.iter().any(|slot| slot.member_id == update.member_id))
+            .filter(|(_, a)| {
+                a.roster
+                    .iter()
+                    .any(|slot| slot.member_id == update.member_id)
+            })
             .map(|(id, _)| *id)
             .collect();
         for room in rooms {
@@ -185,7 +189,9 @@ impl ChatProjection {
         if heard.room_id.is_nil() {
             return;
         }
-        let Some(accum) = self.accums.get_mut(&heard.room_id) else { return };
+        let Some(accum) = self.accums.get_mut(&heard.room_id) else {
+            return;
+        };
         let Some(row) = accum.messages.iter_mut().find(|m| m.id == heard.message_id) else {
             return;
         };
@@ -268,7 +274,15 @@ impl ChatProjection {
         let purpose = self.purpose_source.purpose_for(room_id);
         // Split borrows: the accumulator is written while the builders and sinks are read,
         // so it is looked up once instead of once per write.
-        let Self { accums, rooms, substrate, builder, experience_builder, roster_builder, .. } = self;
+        let Self {
+            accums,
+            rooms,
+            substrate,
+            builder,
+            experience_builder,
+            roster_builder,
+            ..
+        } = self;
         let Some(accum) = accums.get_mut(&room_id) else {
             return;
         };
@@ -343,7 +357,9 @@ impl ChatProjection {
         // store and never the center pane (the anti-wander rule, structural).
         let envelope = std::sync::Arc::new(envelope);
         if let Some(rooms) = rooms {
-            rooms.for_room(room_id).store_shared(std::sync::Arc::clone(&envelope));
+            rooms
+                .for_room(room_id)
+                .store_shared(std::sync::Arc::clone(&envelope));
         }
         if mirror_node {
             substrate.store_shared(envelope);
@@ -358,7 +374,11 @@ impl ChatProjection {
     /// Membership is kind-agnostic — every present peer becomes a plain
     /// [`Standing::Member`]; structural-role overlay (examinee/owner) is a higher
     /// concern supplied by run/room context, not this presence projection.
-    pub(super) fn build_experience(&self, room_id: Uuid, roster: &[RosterSlotView]) -> Option<Experience> {
+    pub(super) fn build_experience(
+        &self,
+        room_id: Uuid,
+        roster: &[RosterSlotView],
+    ) -> Option<Experience> {
         let membership: Vec<Member> = roster
             .iter()
             .map(|slot| Member {
@@ -516,27 +536,23 @@ pub fn spawn(
     // chat itself never goes dark over one bad recipe; the author gets the
     // second, harder surface at `activity/spawn`, whose validation reads the
     // SAME directory and returns the parse error naming the file.
-    let overlay_dir = RecipeExperienceSource::overlay_dir(
-        &crate::paths::continuum_root(),
-    );
-    let experience_source = match RecipeExperienceSource::builtins_with_overlay(
-        purpose.clone(),
-        &overlay_dir,
-    ) {
-        Ok(source) => source,
-        Err(e) => {
-            tracing::error!(
-                error = %e,
-                dir = %overlay_dir.display(),
-                "recipe overlay REFUSED — an authored recipe failed to load; \
-                 serving EMBEDDED recipes only until the named file is fixed \
-                 or removed (#432)"
-            );
-            // The embedded floor itself failing to parse is a build defect that
-            // `every_embedded_recipe_parses` fails on first; the caller gets it typed.
-            RecipeExperienceSource::builtins(purpose.clone())?
-        }
-    };
+    let overlay_dir = RecipeExperienceSource::overlay_dir(&crate::paths::continuum_root());
+    let experience_source =
+        match RecipeExperienceSource::builtins_with_overlay(purpose.clone(), &overlay_dir) {
+            Ok(source) => source,
+            Err(e) => {
+                tracing::error!(
+                    error = %e,
+                    dir = %overlay_dir.display(),
+                    "recipe overlay REFUSED — an authored recipe failed to load; \
+                     serving EMBEDDED recipes only until the named file is fixed \
+                     or removed (#432)"
+                );
+                // The embedded floor itself failing to parse is a build defect that
+                // `every_embedded_recipe_parses` fails on first; the caller gets it typed.
+                RecipeExperienceSource::builtins(purpose.clone())?
+            }
+        };
     rt.spawn(async move {
         let mut projection =
             ChatProjection::with_experience(substrate, purpose, rooms, experience_source);

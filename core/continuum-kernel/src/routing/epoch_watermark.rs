@@ -52,7 +52,10 @@ pub enum WatermarkDecision {
 pub enum WatermarkError {
     /// The watermark database could not be opened.
     #[error("open epoch watermark store {path}: {detail}")]
-    Open { path: std::path::PathBuf, detail: String },
+    Open {
+        path: std::path::PathBuf,
+        detail: String,
+    },
     /// The pre-ORM watermark in the same file could not be carried forward; the store
     /// refuses to open rather than start with an empty watermark.
     #[error("carry the legacy epoch watermark forward: {0}")]
@@ -180,16 +183,25 @@ impl OrmEpochWatermark {
     /// Open (creating if absent) the watermark database at `path` — the grant
     /// watermark of one airc home. Runs once at boot, not on the dispatch path.
     pub async fn open(path: &std::path::Path) -> Result<Self, WatermarkError> {
-        let adapter = Arc::new(SqliteAdapter::open(path).await.map_err(|detail| WatermarkError::Open {
-            path: path.to_path_buf(),
-            detail,
-        })?);
+        let adapter =
+            Arc::new(
+                SqliteAdapter::open(path)
+                    .await
+                    .map_err(|detail| WatermarkError::Open {
+                        path: path.to_path_buf(),
+                        detail,
+                    })?,
+            );
         let watermark = Self::over(Arc::clone(&adapter) as Arc<dyn StorageAdapter>).await?;
         // The entity table exists now; carry any pre-ORM watermark in the same file into
         // it, or refuse to open. Never start empty over a node's real anti-replay state.
-        if let Some(rows) = legacy_grant_watermark::import(&adapter, GrantEpochWatermark::COLLECTION, MAX_EXACT_EPOCH)
-            .await
-            .map_err(WatermarkError::LegacyImport)?
+        if let Some(rows) = legacy_grant_watermark::import(
+            &adapter,
+            GrantEpochWatermark::COLLECTION,
+            MAX_EXACT_EPOCH,
+        )
+        .await
+        .map_err(WatermarkError::LegacyImport)?
         {
             continuum_base::probe!(
                 class = "grant.watermark.migrated",
@@ -363,15 +375,38 @@ mod tests {
             ],
         );
         let store = OrmEpochWatermark::open(&path).await.expect("open imports");
-        assert!(!fixture::legacy_table_exists(&path), "the legacy table is dropped");
+        assert!(
+            !fixture::legacy_table_exists(&path),
+            "the legacy table is dropped"
+        );
         let decide = |g, e| store.check_and_advance(g, e, 200);
-        assert_eq!(decide(kept_higher, 11).await.unwrap(), WatermarkDecision::Superseded, "the ORM's higher 12 is kept");
-        assert_eq!(decide(carried, 19).await.unwrap(), WatermarkDecision::Superseded, "a carried epoch survives");
-        assert_eq!(decide(carried, 20).await.unwrap(), WatermarkDecision::Accepted);
-        assert_eq!(decide(fresh, 29).await.unwrap(), WatermarkDecision::Superseded, "the legacy's higher 30 wins");
+        assert_eq!(
+            decide(kept_higher, 11).await.unwrap(),
+            WatermarkDecision::Superseded,
+            "the ORM's higher 12 is kept"
+        );
+        assert_eq!(
+            decide(carried, 19).await.unwrap(),
+            WatermarkDecision::Superseded,
+            "a carried epoch survives"
+        );
+        assert_eq!(
+            decide(carried, 20).await.unwrap(),
+            WatermarkDecision::Accepted
+        );
+        assert_eq!(
+            decide(fresh, 29).await.unwrap(),
+            WatermarkDecision::Superseded,
+            "the legacy's higher 30 wins"
+        );
         drop(store);
-        let again = OrmEpochWatermark::open(&path).await.expect("a second open has nothing to import");
-        assert_eq!(again.check_and_advance(carried, 19, 300).await.unwrap(), WatermarkDecision::Superseded);
+        let again = OrmEpochWatermark::open(&path)
+            .await
+            .expect("a second open has nothing to import");
+        assert_eq!(
+            again.check_and_advance(carried, 19, 300).await.unwrap(),
+            WatermarkDecision::Superseded
+        );
     }
 
     // what this catches: a legacy row that cannot be carried exactly refuses the open
@@ -388,13 +423,27 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().expect("tempdir");
             let path = dir.path().join("grant_watermark.sqlite");
-            fixture::write_legacy(&path, &[(&peer(6).as_uuid().to_string(), json!(5), 100), (&grantee, epoch, 100)]);
+            fixture::write_legacy(
+                &path,
+                &[
+                    (&peer(6).as_uuid().to_string(), json!(5), 100),
+                    (&grantee, epoch, 100),
+                ],
+            );
             let refused = OrmEpochWatermark::open(&path).await;
             assert!(
-                matches!(refused, Err(WatermarkError::LegacyImport(LegacyWatermarkImportError::CorruptRow { .. }))),
+                matches!(
+                    refused,
+                    Err(WatermarkError::LegacyImport(
+                        LegacyWatermarkImportError::CorruptRow { .. }
+                    ))
+                ),
                 "open must refuse a corrupt legacy row, got {refused:?}"
             );
-            assert!(fixture::legacy_table_exists(&path), "the failed import rolled back whole");
+            assert!(
+                fixture::legacy_table_exists(&path),
+                "the failed import rolled back whole"
+            );
         }
     }
 
@@ -407,7 +456,11 @@ mod tests {
         use crate::orm::gated_adapter::GatedAdapter;
         let (inner, _dir) = crate::orm::store::fresh_adapter().await;
         let gated = Arc::new(GatedAdapter::new(inner));
-        let store = Arc::new(OrmEpochWatermark::over(Arc::clone(&gated) as Arc<dyn StorageAdapter>).await.expect("open"));
+        let store = Arc::new(
+            OrmEpochWatermark::over(Arc::clone(&gated) as Arc<dyn StorageAdapter>)
+                .await
+                .expect("open"),
+        );
         let g = peer(9);
         store.check_and_advance(g, 5, 1).await.unwrap();
         let paused = gated.pause_next_write();
@@ -417,8 +470,14 @@ mod tests {
         });
         paused.entered.notified().await;
         first.abort();
-        assert!(first.await.is_err(), "the first presentation was cancelled mid-write");
-        assert_eq!(store.check_and_advance(g, 10, 3).await.unwrap(), WatermarkDecision::Accepted);
+        assert!(
+            first.await.is_err(),
+            "the first presentation was cancelled mid-write"
+        );
+        assert_eq!(
+            store.check_and_advance(g, 10, 3).await.unwrap(),
+            WatermarkDecision::Accepted
+        );
         paused.release.notify_one();
         paused.done.notified().await;
         assert_eq!(
@@ -436,7 +495,11 @@ mod tests {
         use crate::orm::gated_adapter::GatedAdapter;
         let (inner, _dir) = crate::orm::store::fresh_adapter().await;
         let gated = Arc::new(GatedAdapter::new(inner));
-        let store = Arc::new(OrmEpochWatermark::over(Arc::clone(&gated) as Arc<dyn StorageAdapter>).await.expect("open"));
+        let store = Arc::new(
+            OrmEpochWatermark::over(Arc::clone(&gated) as Arc<dyn StorageAdapter>)
+                .await
+                .expect("open"),
+        );
         let g = peer(10);
         store.check_and_advance(g, 5, 1_000).await.unwrap();
         let paused = gated.pause_next_write();
@@ -446,8 +509,14 @@ mod tests {
         });
         paused.entered.notified().await;
         eviction.abort();
-        assert!(eviction.await.is_err(), "the eviction was cancelled mid-delete");
-        assert_eq!(store.check_and_advance(g, 6, 5_000).await.unwrap(), WatermarkDecision::Accepted);
+        assert!(
+            eviction.await.is_err(),
+            "the eviction was cancelled mid-delete"
+        );
+        assert_eq!(
+            store.check_and_advance(g, 6, 5_000).await.unwrap(),
+            WatermarkDecision::Accepted
+        );
         paused.release.notify_one();
         paused.done.notified().await;
         assert_eq!(
@@ -462,9 +531,15 @@ mod tests {
     #[tokio::test]
     async fn orm_refuses_an_epoch_it_cannot_store_exactly() {
         let (store, _dir) = orm_store().await;
-        assert!(store.check_and_advance(peer(3), MAX_EXACT_EPOCH + 1, 100).await.is_err());
+        assert!(store
+            .check_and_advance(peer(3), MAX_EXACT_EPOCH + 1, 100)
+            .await
+            .is_err());
         assert_eq!(
-            store.check_and_advance(peer(3), MAX_EXACT_EPOCH, 100).await.unwrap(),
+            store
+                .check_and_advance(peer(3), MAX_EXACT_EPOCH, 100)
+                .await
+                .unwrap(),
             WatermarkDecision::Accepted
         );
     }
@@ -513,8 +588,10 @@ mod tests {
         store.check_and_advance(seeded, 0, 1).await.expect("seed");
         // Interleave high and low epochs so a lost update would leave a low epoch.
         let order: Vec<u64> = (1..=N / 2).flat_map(|i| [N + 1 - i, i]).collect();
-        let presentations: Vec<(PeerId, u64)> =
-            order.iter().flat_map(|&e| [(seeded, e), (fresh, e)]).collect();
+        let presentations: Vec<(PeerId, u64)> = order
+            .iter()
+            .flat_map(|&e| [(seeded, e), (fresh, e)])
+            .collect();
         let barrier = Arc::new(tokio::sync::Barrier::new(presentations.len()));
         let mut handles = Vec::new();
         for (grantee, epoch) in presentations {
@@ -534,7 +611,10 @@ mod tests {
         drop(store);
         let reopened = OrmEpochWatermark::open(&path).await.expect("reopen");
         assert_eq!(
-            reopened.check_and_advance(seeded, N - 1, 200).await.unwrap(),
+            reopened
+                .check_and_advance(seeded, N - 1, 200)
+                .await
+                .unwrap(),
             WatermarkDecision::Superseded,
             "lost update: the max epoch {N} is not the durable watermark"
         );
@@ -545,7 +625,10 @@ mod tests {
             "the max epoch is the durable watermark for a grantee first seen concurrently"
         );
         for g in [seeded, fresh] {
-            assert_eq!(reopened.check_and_advance(g, N, 201).await.unwrap(), WatermarkDecision::Accepted);
+            assert_eq!(
+                reopened.check_and_advance(g, N, 201).await.unwrap(),
+                WatermarkDecision::Accepted
+            );
         }
     }
 }

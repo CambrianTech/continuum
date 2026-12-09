@@ -50,9 +50,9 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::resources::throughput_lease::{ThroughputLease, ThroughputLeaseRevocationPolicy};
 use crate::identity::PeerId;
 use crate::inference::recipe_budget::TaskKind;
+use crate::resources::throughput_lease::{ThroughputLease, ThroughputLeaseRevocationPolicy};
 
 /// One persona's budgeted inference slot, served by the shared
 /// base-model adapter on this host. The lane's lifetime parallels

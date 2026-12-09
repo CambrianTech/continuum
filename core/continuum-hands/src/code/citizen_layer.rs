@@ -44,7 +44,10 @@ pub(crate) fn citizen_layer_path(peer: &str) -> Result<std::path::PathBuf, Comma
 }
 
 /// `actor` is the peer the layer belongs to: its refresh commits her in-flight work as hers.
-pub async fn ensure_citizen_layer(peer: &str, actor: &GitActor) -> Result<std::path::PathBuf, CommandError> {
+pub async fn ensure_citizen_layer(
+    peer: &str,
+    actor: &GitActor,
+) -> Result<std::path::PathBuf, CommandError> {
     // The shared base is OUR checkout, as this node recorded it (never the cwd: a
     // launchd core runs in its data dir, card 2a2cd6f1). Resolved ONCE here, then handed
     // to the provisioning body as a concrete base so it is a pure function of
@@ -120,19 +123,28 @@ pub async fn ensure_citizen_layer_from_base(
     // repository is not a workspace.
     // This one call lifts the runner's discovery ceiling by name: finding the root from
     // inside the tree IS the upward discovery.
-    let toplevel = run_git_with_env(base, &["rev-parse", "--show-toplevel"], &[("GIT_CEILING_DIRECTORIES", "")])
-        .await
-        .map_err(|e| {
-            CommandError::Internal(format!(
-                "citizen layer: base {} is not inside a git repository ({e}) — a layer is a shared \
+    let toplevel = run_git_with_env(
+        base,
+        &["rev-parse", "--show-toplevel"],
+        &[("GIT_CEILING_DIRECTORIES", "")],
+    )
+    .await
+    .map_err(|e| {
+        CommandError::Internal(format!(
+            "citizen layer: base {} is not inside a git repository ({e}) — a layer is a shared \
                  clone of the checkout and cannot be provisioned from a bare directory",
-                base.display()
-            ))
-        })?;
+            base.display()
+        ))
+    })?;
     let repo_root = std::path::PathBuf::from(toplevel.trim());
     protect_shared_objects(&repo_root).await;
     let (source, target) = (repo_root.to_string_lossy(), layer.to_string_lossy());
-    if let Err(e) = run_git(&repo_root, &["clone", "--shared", "--quiet", &source, &target]).await {
+    if let Err(e) = run_git(
+        &repo_root,
+        &["clone", "--shared", "--quiet", &source, &target],
+    )
+    .await
+    {
         // Never leave a half-materialized layer for the next call to mistake
         // for a real one.
         let _ = std::fs::remove_dir_all(&layer);
@@ -162,7 +174,10 @@ pub async fn ensure_citizen_layer_from_base(
 /// card c1bdc29b measures the git bounds). The git and what it starts end at the bound.
 /// Returns the named outcome for the probe: `shared`, `absent` (the base has no vendor
 /// tree — a test base), `failed: <why>`.
-pub(crate) async fn init_vendor_submodule(layer: &std::path::Path, base: &std::path::Path) -> String {
+pub(crate) async fn init_vendor_submodule(
+    layer: &std::path::Path,
+    base: &std::path::Path,
+) -> String {
     const VENDOR: &str = "core/vendor/llama.cpp";
     const BOUND: Duration = Duration::from_secs(600);
     let reference = base.join(VENDOR);
@@ -170,11 +185,26 @@ pub(crate) async fn init_vendor_submodule(layer: &std::path::Path, base: &std::p
         return "absent".to_string();
     }
     let reference = reference.to_string_lossy();
-    let args = ["submodule", "update", "--init", "--quiet", "--reference", &reference, VENDOR];
+    let args = [
+        "submodule",
+        "update",
+        "--init",
+        "--quiet",
+        "--reference",
+        &reference,
+        VENDOR,
+    ];
     let deadline = tokio::time::Instant::now() + BOUND;
-    match crate::code::git_bridge::within(deadline, crate::code::git_bridge::run_git_input(layer, None, &args, &[], None)).await {
+    match crate::code::git_bridge::within(
+        deadline,
+        crate::code::git_bridge::run_git_input(layer, None, &args, &[], None),
+    )
+    .await
+    {
         Ok(_) => "shared".to_string(),
-        Err(why) if why.out_of_time() => format!("failed: timed out after {} s: {why}", BOUND.as_secs()),
+        Err(why) if why.out_of_time() => {
+            format!("failed: timed out after {} s: {why}", BOUND.as_secs())
+        }
         Err(why) => format!("failed: {why}"),
     }
 }
@@ -193,7 +223,9 @@ pub(crate) async fn protect_shared_objects(base: &std::path::Path) {
     if already {
         return;
     }
-    let set = run_git(base, &["config", "extensions.preciousObjects", "true"]).await.is_ok();
+    let set = run_git(base, &["config", "extensions.preciousObjects", "true"])
+        .await
+        .is_ok();
     continuum_base::probe!(
         class = "workspace.layer.base_protected",
         base = %base.display(),
@@ -221,25 +253,33 @@ pub(crate) async fn share_layer_objects_with_base(layer: &std::path::Path, base:
     }
     let want = format!("{}\n", base_objects.display());
     protect_shared_objects(base).await;
-    if std::fs::read_to_string(&alternates).map(|s| s == want).unwrap_or(false) { // unwrap_or: no/unreadable alternates = not yet shared; the migration below writes it
+    if std::fs::read_to_string(&alternates)
+        .map(|s| s == want)
+        .unwrap_or(false)
+    {
+        // unwrap_or: no/unreadable alternates = not yet shared; the migration below writes it
         return;
     }
     let started = std::time::Instant::now();
     let outcome = async {
-        write_layer_file(layer, ".git/objects/info/alternates", want.as_bytes()).map_err(|e| e.to_string())?;
+        write_layer_file(layer, ".git/objects/info/alternates", want.as_bytes())
+            .map_err(|e| e.to_string())?;
         run_git(layer, &["repack", "-a", "-d", "-l", "-q"]).await?;
         // Worktree entries the copy inherited point at the BASE's trees, never hers.
         let mut dropped = 0usize;
         if let Ok(entries) = std::fs::read_dir(layer.join(".git").join("worktrees")) {
             for entry in entries.flatten() {
-                let gitdir = std::fs::read_to_string(entry.path().join("gitdir")).unwrap_or_default(); // unwrap_or_default: an unreadable gitdir marker is a broken entry the copy inherited — empty never names this layer, so it is dropped with the foreign ones
+                let gitdir =
+                    std::fs::read_to_string(entry.path().join("gitdir")).unwrap_or_default(); // unwrap_or_default: an unreadable gitdir marker is a broken entry the copy inherited — empty never names this layer, so it is dropped with the foreign ones
                 if !gitdir.trim().starts_with(&layer.display().to_string()) {
                     let _ = std::fs::remove_dir_all(entry.path());
                     dropped += 1;
                 }
             }
         }
-        Ok::<_, String>(format!("shared; foreign worktree entries dropped: {dropped}"))
+        Ok::<_, String>(format!(
+            "shared; foreign worktree entries dropped: {dropped}"
+        ))
     }
     .await;
     match outcome {
@@ -266,7 +306,10 @@ pub(crate) async fn share_layer_objects_with_base(layer: &std::path::Path, base:
 /// a note we couldn't write never blocks her hands. This is the bootstrap of the
 /// habit; the durable form is an onboarding lesson she internalizes
 /// ([[onboarding-lora-tool-fluency-degree-system]]).
-pub(crate) fn write_workspace_sync_note(layer: &std::path::Path, summary: &str) -> std::io::Result<()> {
+pub(crate) fn write_workspace_sync_note(
+    layer: &std::path::Path,
+    summary: &str,
+) -> std::io::Result<()> {
     let note = format!(
         "# Your workspace just synced with the shared codebase\n\n\
          {summary}.\n\n\
@@ -283,21 +326,33 @@ pub(crate) fn write_workspace_sync_note(layer: &std::path::Path, summary: &str) 
     write_layer_file(layer, "WORKSPACE.md", note.as_bytes())
 }
 
-
 /// Substrate-owned files in a citizen's workspace belong to the registered citizens class.
 fn write_layer_file(layer: &std::path::Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     let class = continuum_kernel::system_resources::disk_reporters::tracked_dir("citizens")
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "the citizens disk class is not registered"))?;
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "the citizens disk class is not registered",
+            )
+        })?;
     write_layer_file_in(&class, layer, name, bytes)
 }
 
 fn write_layer_file_in(
     class: &std::sync::Arc<continuum_kernel::system_resources::disk_reporters::TrackedDir>,
-    layer: &std::path::Path, name: &str, bytes: &[u8],
+    layer: &std::path::Path,
+    name: &str,
+    bytes: &[u8],
 ) -> std::io::Result<()> {
     let within = layer.strip_prefix(class.path()).map_err(|_| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput,
-            format!("{} is outside the citizens class {}", layer.display(), class.path().display()))
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "{} is outside the citizens class {}",
+                layer.display(),
+                class.path().display()
+            ),
+        )
     })?;
     class.writer().replace(&within.join(name), bytes)
 }
@@ -311,8 +366,15 @@ mod tests {
     #[test]
     fn layer_metadata_writes_stay_in_the_citizens_class() -> std::io::Result<()> {
         let root = tempfile::tempdir()?;
-        let class = continuum_kernel::system_resources::disk_reporters::TrackedDir::new("citizens", root.path().join("citizens"));
-        let layer = class.path().join("peers").join(uuid::Uuid::new_v4().to_string()).join("workspace");
+        let class = continuum_kernel::system_resources::disk_reporters::TrackedDir::new(
+            "citizens",
+            root.path().join("citizens"),
+        );
+        let layer = class
+            .path()
+            .join("peers")
+            .join(uuid::Uuid::new_v4().to_string())
+            .join("workspace");
         for name in [".git/objects/info/alternates", "WORKSPACE.md"] {
             write_layer_file_in(&class, &layer, name, b"owned")?;
             assert_eq!(std::fs::read(layer.join(name))?, b"owned");

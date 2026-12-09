@@ -29,7 +29,9 @@ const HEADER: &str = "[older items, collapsed to their handles; expand any by it
 
 /// A source whose items are her history in time: what settles.
 fn settles(source: &str, key: &str) -> bool {
-    matches!(source, "conversation" | "actions" | "working-memory") && key != "banner" && !key.ends_with("/header")
+    matches!(source, "conversation" | "actions" | "working-memory")
+        && key != "banner"
+        && !key.ends_with("/header")
 }
 
 #[derive(Default)]
@@ -48,12 +50,18 @@ pub struct Sediment {
 impl Sediment {
     /// A new head: nothing after it is reusable, the sediment included. Its counts carry on.
     pub fn restart(&mut self) {
-        *self = Sediment { rerenders: self.rerenders, dropped: self.dropped, ..Sediment::default() };
+        *self = Sediment {
+            rerenders: self.rerenders,
+            dropped: self.dropped,
+            ..Sediment::default()
+        };
     }
 
     /// The head blocks of the young epoch: the head, then the sediment.
     pub fn heads(&self, head: &str) -> Vec<String> {
-        std::iter::once(head.to_owned()).chain(self.blocks.iter().cloned()).collect()
+        std::iter::once(head.to_owned())
+            .chain(self.blocks.iter().cloned())
+            .collect()
     }
 
     pub fn chars(&self) -> usize {
@@ -67,7 +75,9 @@ impl Sediment {
         }
         for source in sources {
             let name = source.name.clone();
-            source.items.retain(|item| !self.keys.contains(&(name.clone(), item.key().to_owned())));
+            source
+                .items
+                .retain(|item| !self.keys.contains(&(name.clone(), item.key().to_owned())));
         }
     }
 
@@ -76,14 +86,25 @@ impl Sediment {
     pub fn settle(&mut self, sources: &mut [Captured], grants: &[usize]) -> usize {
         let mut batch = Vec::new();
         for (source, grant) in sources.iter_mut().zip(grants) {
-            let standing: usize = source.items.iter().filter(|item| !settles(&source.name, item.key())).map(|item| item.full().chars().count()).sum();
+            let standing: usize = source
+                .items
+                .iter()
+                .filter(|item| !settles(&source.name, item.key()))
+                .map(|item| item.full().chars().count())
+                .sum();
             let mut room = grant.saturating_sub(standing);
             // Newest first: the items that still fit whole stay young; from the first that does
             // not, every older item settles (a contiguous oldest run). Her newest item of each
             // source stays young whatever its grant: the newest is never collapsed.
             let mut boundary = 0;
             let mut newest = true;
-            for (index, item) in source.items.iter().enumerate().rev().filter(|(_, item)| settles(&source.name, item.key())) {
+            for (index, item) in source
+                .items
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, item)| settles(&source.name, item.key()))
+            {
                 let chars = item.full().chars().count();
                 if std::mem::take(&mut newest) {
                     room = room.saturating_sub(chars);
@@ -102,7 +123,10 @@ impl Sediment {
                 index += 1;
                 if settle {
                     let key = (name.clone(), item.key().to_owned());
-                    let pointer = item.pointer().cloned().unwrap_or_else(|| item.full().clone()); // unwrap_or_else: an item without a pointer is its own handle
+                    let pointer = item
+                        .pointer()
+                        .cloned()
+                        .unwrap_or_else(|| item.full().clone()); // unwrap_or_else: an item without a pointer is its own handle
                     self.keys.insert(key.clone());
                     batch.push((key, pointer));
                 }
@@ -112,7 +136,11 @@ impl Sediment {
         if batch.is_empty() {
             return 0;
         }
-        let mut block: Vec<&str> = if self.blocks.is_empty() { vec![HEADER] } else { Vec::new() };
+        let mut block: Vec<&str> = if self.blocks.is_empty() {
+            vec![HEADER]
+        } else {
+            Vec::new()
+        };
         block.extend(batch.iter().map(|(_, pointer)| pointer.as_str()));
         let block = block.join("\n");
         self.last_batch = block.chars().count();
@@ -143,7 +171,9 @@ impl Sediment {
             }
         }
         kept.reverse();
-        let block: Vec<&str> = std::iter::once(HEADER).chain(kept.iter().map(|(_, pointer)| pointer.as_str())).collect();
+        let block: Vec<&str> = std::iter::once(HEADER)
+            .chain(kept.iter().map(|(_, pointer)| pointer.as_str()))
+            .collect();
         self.blocks = vec![block.join("\n")];
         self.settled = kept;
         self.rerenders += 1;
@@ -152,14 +182,29 @@ impl Sediment {
 
 /// Every (source, key) the sources offer this act, before the sediment filters them.
 pub fn offered(sources: &[Captured]) -> HashSet<(String, String)> {
-    sources.iter().flat_map(|source| source.items.iter().map(|item| (source.name.clone(), item.key().to_owned()))).collect()
+    sources
+        .iter()
+        .flat_map(|source| {
+            source
+                .items
+                .iter()
+                .map(|item| (source.name.clone(), item.key().to_owned()))
+        })
+        .collect()
 }
 
 /// The grants each source gets under `rule`'s start, mapped back to `sources` by name: the
 /// view's own `claims` order.
 pub fn grants_by_source(sources: &[Captured], claims: &[Claim], grants: &[usize]) -> Vec<usize> {
-    let by_name: HashMap<&str, usize> = claims.iter().zip(grants).map(|(claim, grant)| (claim.source.as_str(), *grant)).collect();
-    sources.iter().map(|source| by_name.get(source.name()).copied().unwrap_or(0)).collect() // unwrap_or: a source with no claim gets no grant
+    let by_name: HashMap<&str, usize> = claims
+        .iter()
+        .zip(grants)
+        .map(|(claim, grant)| (claim.source.as_str(), *grant))
+        .collect();
+    sources
+        .iter()
+        .map(|source| by_name.get(source.name()).copied().unwrap_or(0))
+        .collect() // unwrap_or: a source with no claim gets no grant
 }
 
 #[cfg(test)]
@@ -171,28 +216,54 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(n, size)| {
-                crate::captured(n.to_string(), "x".repeat(*size)).with_pointer(format!("[result #{n}]"))
+                crate::captured(n.to_string(), "x".repeat(*size))
+                    .with_pointer(format!("[result #{n}]"))
             })
             .collect();
-        Captured { name: name.to_owned(), items }
+        Captured {
+            name: name.to_owned(),
+            items,
+        }
     }
 
     // what this catches: a turnover that settles a NEWER item before an older one (an item more
     // detailed than a newer one), settles her newest, or settles a source that is not history.
     #[test]
     fn a_turnover_settles_the_oldest_run_and_keeps_the_newest_young() {
-        let mut sources = vec![source("actions", &[100, 100, 10, 100, 50]), source("room-doctrine", &[500])];
+        let mut sources = vec![
+            source("actions", &[100, 100, 10, 100, 50]),
+            source("room-doctrine", &[500]),
+        ];
         let mut sediment = Sediment::default();
         assert_eq!(sediment.settle(&mut sources, &[150, 0]), 3);
         let young: Vec<&str> = sources[0].items.iter().map(|item| item.key()).collect();
-        assert_eq!(young, ["3", "4"], "from the first item that does not fit, the whole oldest run settles");
+        assert_eq!(
+            young,
+            ["3", "4"],
+            "from the first item that does not fit, the whole oldest run settles"
+        );
         assert_eq!(sources[1].items.len(), 1, "a standing block never settles");
-        assert!(sediment.heads("head")[1].starts_with(HEADER) && sediment.heads("head")[1].ends_with("[result #2]"));
+        assert!(
+            sediment.heads("head")[1].starts_with(HEADER)
+                && sediment.heads("head")[1].ends_with("[result #2]")
+        );
         let mut again = vec![source("actions", &[100, 100, 10, 100, 50, 30])];
         sediment.filter(&mut again);
-        assert_eq!(again[0].items.len(), 3, "settled items do not come back young");
-        assert_eq!(sediment.settle(&mut again, &[0]), 2, "her newest stays young even with no grant");
-        assert_eq!(sediment.heads("head").len(), 3, "a turnover appends to the sediment, never rewrites it");
+        assert_eq!(
+            again[0].items.len(),
+            3,
+            "settled items do not come back young"
+        );
+        assert_eq!(
+            sediment.settle(&mut again, &[0]),
+            2,
+            "her newest stays young even with no grant"
+        );
+        assert_eq!(
+            sediment.heads("head").len(),
+            3,
+            "a turnover appends to the sediment, never rewrites it"
+        );
     }
 
     // what this catches: a re-render keeping handles her sources no longer offer, or keeping the
@@ -202,10 +273,16 @@ mod tests {
         let mut sources = vec![source("actions", &[100; 6])];
         let mut sediment = Sediment::default();
         sediment.settle(&mut sources, &[0]);
-        let offered: HashSet<(String, String)> = ["1", "3", "4"].iter().map(|key| ("actions".to_owned(), key.to_string())).collect();
+        let offered: HashSet<(String, String)> = ["1", "3", "4"]
+            .iter()
+            .map(|key| ("actions".to_owned(), key.to_string()))
+            .collect();
         sediment.last_batch = 0;
         sediment.rerender(&offered, HEADER.len() + 2 * "[result #5]\n".len());
-        assert_eq!(sediment.heads("h")[1], format!("{HEADER}\n[result #3]\n[result #4]"));
+        assert_eq!(
+            sediment.heads("h")[1],
+            format!("{HEADER}\n[result #3]\n[result #4]")
+        );
         assert_eq!((sediment.rerenders, sediment.dropped), (1, 3));
     }
 }

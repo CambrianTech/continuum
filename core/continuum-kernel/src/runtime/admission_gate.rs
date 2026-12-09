@@ -233,8 +233,15 @@ mod tests {
         );
         assert!(gate.admit().is_none());
         drop(permit);
-        assert_eq!(gate.in_flight(), 0, "the drain's wait ends when the work does");
-        assert!(!gate.is_open(), "releasing the last permit must not reopen the gate");
+        assert_eq!(
+            gate.in_flight(),
+            0,
+            "the drain's wait ends when the work does"
+        );
+        assert!(
+            !gate.is_open(),
+            "releasing the last permit must not reopen the gate"
+        );
     }
 
     // what this catches: the closed bit and the count disturbing each other. They share
@@ -249,7 +256,11 @@ mod tests {
         assert_eq!(gate.in_flight(), 3);
         drop(b); // one finishes BEFORE the close
         gate.close();
-        assert_eq!(gate.in_flight(), 2, "the close carries what was still running");
+        assert_eq!(
+            gate.in_flight(),
+            2,
+            "the close carries what was still running"
+        );
         drop(a);
         drop(c); // and the rest finish after it, out of admission order
         assert_eq!(gate.in_flight(), 0);
@@ -264,7 +275,10 @@ mod tests {
         let gate = AdmissionGate::new();
         let _held = gate.admit().expect("open");
         assert!(gate.close(), "first close closed it");
-        assert!(!gate.close(), "second close must report it was already shut");
+        assert!(
+            !gate.close(),
+            "second close must report it was already shut"
+        );
         assert_eq!(gate.in_flight(), 1, "and must not disturb the count");
     }
 
@@ -352,7 +366,11 @@ mod tests {
         let gate = AdmissionGate::new();
         let permit = gate.admit().expect("open");
         std::mem::forget(permit); // handed to another thread
-        assert_eq!(gate.in_flight(), 1, "the work is still in flight after the hand-off");
+        assert_eq!(
+            gate.in_flight(),
+            1,
+            "the work is still in flight after the hand-off"
+        );
         gate.release_one(); // the holder finished it
         assert_eq!(gate.in_flight(), 0);
     }
@@ -374,7 +392,10 @@ mod tests {
         gate.close();
         drop(first);
         tokio::task::yield_now().await;
-        assert!(!waiter.is_finished(), "one release with work left is not the drain");
+        assert!(
+            !waiter.is_finished(),
+            "one release with work left is not the drain"
+        );
         drop(second);
         tokio::time::timeout(std::time::Duration::from_secs(5), waiter)
             .await

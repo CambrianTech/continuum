@@ -25,7 +25,14 @@ pub struct Composite<P, Q> {
 
 impl<P: Copy + PartialEq, Q: Quantity> Composite<P, Q> {
     pub fn new(priority: Priority<P, Q>) -> Self {
-        Self { parts: Vec::new(), priority, rows: Report::default(), spans: Vec::new(), sharing: Sharing::default(), targets: Vec::new() }
+        Self {
+            parts: Vec::new(),
+            priority,
+            rows: Report::default(),
+            spans: Vec::new(),
+            sharing: Sharing::default(),
+            targets: Vec::new(),
+        }
     }
 
     pub fn push(&mut self, part: Box<dyn Resident<P, Q> + Send>) {
@@ -51,13 +58,24 @@ impl<P: Copy + PartialEq, Q: Quantity> Composite<P, Q> {
     fn per_part(&self, place: P, part: usize) -> (u64, u64) {
         let rows = &self.rows.rows()[self.spans[part].clone()];
         let targets = &self.targets[self.spans[part].clone()];
-        rows.iter().zip(targets).filter(|(row, _)| row.place == place).fold((0, 0), |(held, to), (row, target)| {
-            (held + row.held.units(), to + target.map_or(row.held.units(), Quantity::units)) // map_or: a row the sharing left alone keeps what it holds
-        })
+        rows.iter()
+            .zip(targets)
+            .filter(|(row, _)| row.place == place)
+            .fold((0, 0), |(held, to), (row, target)| {
+                (
+                    held + row.held.units(),
+                    to + target.map_or(row.held.units(), Quantity::units),
+                ) // map_or: a row the sharing left alone keeps what it holds
+            })
     }
 
     /// Ask each part whose target differs from what it holds, and fold their answers into one.
-    fn ask(&mut self, place: P, mut each: impl FnMut(&mut (dyn Resident<P, Q> + Send), P, Q) -> Given<Q>, grows: bool) -> Given<Q> {
+    fn ask(
+        &mut self,
+        place: P,
+        mut each: impl FnMut(&mut (dyn Resident<P, Q> + Send), P, Q) -> Given<Q>,
+        grows: bool,
+    ) -> Given<Q> {
         let mut answer = Answers::default();
         for part in 0..self.parts.len() {
             let (held, to) = self.per_part(place, part);
@@ -78,19 +96,31 @@ impl<P: Copy + PartialEq, Q: Quantity> Resident<P, Q> for Composite<P, Q> {
 
     fn shrink(&mut self, ask: ShrinkAsk<P, Q>) -> Given<Q> {
         self.fold();
-        let targets = self.sharing.shrink(&self.rows, ask.place, ask.to, self.priority);
+        let targets = self
+            .sharing
+            .shrink(&self.rows, ask.place, ask.to, self.priority);
         self.targets.clear();
         self.targets.extend_from_slice(targets);
         let for_qos = ask.for_qos;
-        self.ask(ask.place, |part, place, to| part.shrink(ShrinkAsk { place, to, for_qos }), false)
+        self.ask(
+            ask.place,
+            |part, place, to| part.shrink(ShrinkAsk { place, to, for_qos }),
+            false,
+        )
     }
 
     fn grow(&mut self, grant: GrowGrant<P, Q>) -> Given<Q> {
         self.fold();
-        let targets = self.sharing.grow(&self.rows, grant.place, grant.to, self.priority);
+        let targets = self
+            .sharing
+            .grow(&self.rows, grant.place, grant.to, self.priority);
         self.targets.clear();
         self.targets.extend_from_slice(targets);
-        self.ask(grant.place, |part, place, to| part.grow(GrowGrant { place, to }), true)
+        self.ask(
+            grant.place,
+            |part, place, to| part.grow(GrowGrant { place, to }),
+            true,
+        )
     }
 }
 
@@ -101,17 +131,42 @@ enum Answers {
     /// No part was asked, or none differed from what it holds: done, with nothing moved.
     #[default]
     Nothing,
-    Refused { why: &'static str },
-    Done { way: Way, amount: u64, took: Duration },
-    Pending { way: Way },
+    Refused {
+        why: &'static str,
+    },
+    Done {
+        way: Way,
+        amount: u64,
+        took: Duration,
+    },
+    Pending {
+        way: Way,
+    },
 }
 
 impl Answers {
     fn add<Q: Quantity>(&mut self, given: Given<Q>) {
         *self = match (std::mem::take(self), given) {
             (Self::Pending { way }, _) | (_, Given::Pending { way }) => Self::Pending { way },
-            (Self::Done { way, amount, took }, Given::Done { amount: more, took: also, .. }) => Self::Done { way, amount: amount + more.units(), took: took.max(also) },
-            (Self::Nothing | Self::Refused { .. }, Given::Done { way, amount, took }) => Self::Done { way, amount: amount.units(), took },
+            (
+                Self::Done { way, amount, took },
+                Given::Done {
+                    amount: more,
+                    took: also,
+                    ..
+                },
+            ) => Self::Done {
+                way,
+                amount: amount + more.units(),
+                took: took.max(also),
+            },
+            (Self::Nothing | Self::Refused { .. }, Given::Done { way, amount, took }) => {
+                Self::Done {
+                    way,
+                    amount: amount.units(),
+                    took,
+                }
+            }
             (done @ Self::Done { .. }, Given::Refused { .. }) => done,
             (refused @ Self::Refused { .. }, Given::Refused { .. }) => refused,
             (Self::Nothing, Given::Refused { why }) => Self::Refused { why },
@@ -121,9 +176,17 @@ impl Answers {
     fn into_given<Q: Quantity>(self) -> Given<Q> {
         match self {
             Self::Pending { way } => Given::Pending { way },
-            Self::Done { way, amount, took } => Given::Done { way, amount: Q::of(amount), took },
+            Self::Done { way, amount, took } => Given::Done {
+                way,
+                amount: Q::of(amount),
+                took,
+            },
             Self::Refused { why } => Given::Refused { why },
-            Self::Nothing => Given::Done { way: Way::Resize, amount: Q::of(0), took: Duration::ZERO },
+            Self::Nothing => Given::Done {
+                way: Way::Resize,
+                amount: Q::of(0),
+                took: Duration::ZERO,
+            },
         }
     }
 }

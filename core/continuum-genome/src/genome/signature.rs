@@ -254,7 +254,10 @@ impl SignatureStore {
             Ok(text) => serde_json::from_str(&text)
                 .map_err(|e| format!("signature store {} unparsable: {e}", path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(format!("signature store {} unreadable: {e}", path.display())),
+            Err(e) => Err(format!(
+                "signature store {} unreadable: {e}",
+                path.display()
+            )),
         }
     }
 
@@ -309,11 +312,17 @@ mod tests {
         let b = GeneSignature::mint(&texts, corpus_ref(), &embedder, 1_000)
             .await
             .expect("mint");
-        assert_eq!(a.centroid, b.centroid, "same corpus, same signature — falsifiable");
+        assert_eq!(
+            a.centroid, b.centroid,
+            "same corpus, same signature — falsifiable"
+        );
         assert_eq!(a.embedder, embedder.id());
         assert_eq!(a.dim, embedder.dim());
         let norm: f32 = a.centroid.iter().map(|x| x * x).sum::<f32>().sqrt();
-        assert!((norm - 1.0).abs() < 1e-4, "centroid is unit-length, got {norm}");
+        assert!(
+            (norm - 1.0).abs() < 1e-4,
+            "centroid is unit-length, got {norm}"
+        );
 
         let err = GeneSignature::mint(&[], corpus_ref(), &embedder, 1_000)
             .await
@@ -333,8 +342,16 @@ mod tests {
             .await
             .expect("mint");
         use std::sync::atomic::Ordering;
-        assert_eq!(counting.batches.load(Ordering::SeqCst), 1, "one batched call for the corpus");
-        assert_eq!(counting.calls.load(Ordering::SeqCst), 0, "never text by text");
+        assert_eq!(
+            counting.batches.load(Ordering::SeqCst),
+            1,
+            "one batched call for the corpus"
+        );
+        assert_eq!(
+            counting.calls.load(Ordering::SeqCst),
+            0,
+            "never text by text"
+        );
     }
 
     // what this catches: cross-SPACE comparison silently passing. A similarity
@@ -356,7 +373,9 @@ mod tests {
         assert!(sim > 0.0, "a corpus member scores positive, got {sim}");
 
         assert!(sig.similarity_in("some-other-embedder", &near).is_none());
-        assert!(sig.similarity_in(embedder.id(), &near[..near.len() - 1]).is_none());
+        assert!(sig
+            .similarity_in(embedder.id(), &near[..near.len() - 1])
+            .is_none());
     }
 
     // what this catches: the region (the selection floor, GENE-REUSE-FORK-MINT §3d) being
@@ -366,24 +385,38 @@ mod tests {
     #[tokio::test]
     async fn the_region_holds_the_genes_own_examples_and_excludes_an_unrelated_need() {
         let embedder: Arc<dyn EmbeddingProvider> = Arc::new(LexicalEmbedder::default());
-        let texts: Vec<String> = ["fold the list", "fold the list recursively", "map the list", "fold a tree"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let sig = GeneSignature::mint(&texts, corpus_ref(), &embedder, 0).await.expect("mint");
+        let texts: Vec<String> = [
+            "fold the list",
+            "fold the list recursively",
+            "map the list",
+            "fold a tree",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let sig = GeneSignature::mint(&texts, corpus_ref(), &embedder, 0)
+            .await
+            .expect("mint");
         let region = sig.region.expect("a minted signature files its region");
         let mut inside = 0;
         for t in &texts {
-            let sim = sig.similarity_in(embedder.id(), &embedder.embed(t).await).expect("same space");
+            let sim = sig
+                .similarity_in(embedder.id(), &embedder.embed(t).await)
+                .expect("same space");
             inside += usize::from(sim >= region);
         }
-        assert!(inside * 10 >= texts.len() * 9, "{inside} of {} examples inside", texts.len());
+        assert!(
+            inside * 10 >= texts.len() * 9,
+            "{inside} of {} examples inside",
+            texts.len()
+        );
         let far = embedder.embed("quarterly tax spreadsheet").await;
         assert!(sig.similarity_in(embedder.id(), &far).expect("same space") < region);
 
         let mut old = serde_json::to_value(&sig).expect("serialize");
         old.as_object_mut().expect("object").remove("region");
-        let loaded: GeneSignature = serde_json::from_value(old).expect("pre-region signature loads");
+        let loaded: GeneSignature =
+            serde_json::from_value(old).expect("pre-region signature loads");
         assert_eq!(loaded.region, None);
     }
 
@@ -399,7 +432,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("signatures.json");
 
-        assert!(SignatureStore::load_at(&path).expect("missing = empty").by_path.is_empty());
+        assert!(SignatureStore::load_at(&path)
+            .expect("missing = empty")
+            .by_path
+            .is_empty());
 
         SignatureStore::stamp_at(&path, "/genes/fp.gguf", sig.clone()).expect("stamp");
         let loaded = SignatureStore::load_at(&path).expect("load");

@@ -106,7 +106,11 @@ pub struct WorkSubmitParams {
     #[ts(type = "string")]
     pub card_id: String,
     /// Minted when omitted.
-    #[serde(default, skip_serializing_if = "Option::is_none", serialize_with = "optional_shown_in_full")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "optional_shown_in_full"
+    )]
     #[ts(optional, type = "string")]
     #[schemars(with = "Option<String>")]
     pub submission_id: Option<Shown<airc_work::SubmissionId>>,
@@ -148,7 +152,11 @@ pub struct WorkSubmitParams {
 /// (Kimi, 2026-09-28: she passed her turn's room, the card lived on #cambriantech, and
 /// the refusal said only "no card matches ... among 176"). Reads her subscribed boards
 /// and names the one that holds the card; `None` when no other board does.
-pub(super) async fn card_elsewhere(airc: &std::sync::Arc<airc_lib::Airc>, raw: &str, asked: Uuid) -> Option<String> {
+pub(super) async fn card_elsewhere(
+    airc: &std::sync::Arc<airc_lib::Airc>,
+    raw: &str,
+    asked: Uuid,
+) -> Option<String> {
     let horizon = super::super::board_horizon(airc).await.ok()?;
     let id = super::super::resolve_card_id_in_boards(&horizon, raw).ok()?;
     horizon
@@ -177,12 +185,18 @@ pub(super) async fn room_of_card(
     verb: &'static str,
 ) -> Result<airc_lib::Room, CommandError> {
     let named = named.map(str::trim).filter(|s| !s.is_empty());
-    let horizon = super::super::board_horizon(airc)
-        .await
-        .map_err(|e| CommandError::Internal(format!("{verb}: the rooms you are in could not be listed: {e}")))?;
+    let horizon = super::super::board_horizon(airc).await.map_err(|e| {
+        CommandError::Internal(format!(
+            "{verb}: the rooms you are in could not be listed: {e}"
+        ))
+    })?;
     match super::super::resolve_card_id_in_boards(&horizon, raw_card) {
         Ok(id) => {
-            let mut holders = horizon.boards.iter().filter(|(_, b)| b.card(id).is_some()).map(|(room, _)| room);
+            let mut holders = horizon
+                .boards
+                .iter()
+                .filter(|(_, b)| b.card(id).is_some())
+                .map(|(room, _)| room);
             if let Some(room) = holders.next() {
                 if let Some(other) = holders.next() {
                     // a card is on exactly one board; two is a fault worth seeing, not a choice
@@ -212,7 +226,10 @@ pub(super) async fn room_of_card(
             }
             // a card she HOLDS on a room she does not subscribe to names its own room through the
             // followed-claim record, the one the renewal and the work gate trust (card d6e1b7a2)
-            if let Some(room) = followed_room(&crate::persona::held_claims::held(airc.peer_id().as_uuid()), raw_card) {
+            if let Some(room) = followed_room(
+                &crate::persona::held_claims::held(airc.peer_id().as_uuid()),
+                raw_card,
+            ) {
                 return Ok(room);
             }
             // the id is whole but on no READABLE board: named, that room answers for itself;
@@ -232,7 +249,10 @@ pub(super) async fn room_of_card(
         Err(refusal) => {
             // the handle she was shown may be a card she HOLDS on a room she does not
             // subscribe to: her own followed-claim record answers before any refusal
-            if let Some(room) = followed_room(&crate::persona::held_claims::held(airc.peer_id().as_uuid()), raw_card) {
+            if let Some(room) = followed_room(
+                &crate::persona::held_claims::held(airc.peer_id().as_uuid()),
+                raw_card,
+            ) {
                 return Ok(room);
             }
             match named {
@@ -248,10 +268,16 @@ pub(super) async fn room_of_card(
 /// them. Kimi held 017843bb on #cambriantech, a room she does not subscribe to: after #4836
 /// her gate saw it, but `work/review 017843bb` still read "on no board of a room you are in"
 /// (BigMama on #4836). See and act now read one record.
-pub(super) fn followed_room(recorded: &[crate::persona::held_claims::HeldClaim], raw_card: &str) -> Option<airc_lib::Room> {
+pub(super) fn followed_room(
+    recorded: &[crate::persona::held_claims::HeldClaim],
+    raw_card: &str,
+) -> Option<airc_lib::Room> {
     let ids: Vec<Uuid> = recorded.iter().map(|h| h.card_id).collect();
     let id = continuum_base::id_resolve::resolve(raw_card, &ids, "card").ok()?;
-    recorded.iter().find(|h| h.card_id == id).map(|h| h.room.clone())
+    recorded
+        .iter()
+        .find(|h| h.card_id == id)
+        .map(|h| h.room.clone())
 }
 
 /// Why `work/submit` refused to publish: the typed cause her refusal carries.
@@ -264,10 +290,17 @@ pub enum SubmitRefusal {
          on the card and close the card",
         .checkout.display()
     )]
-    NoChanges { checkout: std::path::PathBuf, base: String },
+    NoChanges {
+        checkout: std::path::PathBuf,
+        base: String,
+    },
     /// Her checkout holds changes its commit does not carry: a submission is a commit.
     #[error("{count} change(s) in {} are not committed. A submission is a commit: commit them, then submit again", .checkout.display())]
-    Uncommitted { count: usize, checkout: std::path::PathBuf, paths: Vec<String> },
+    Uncommitted {
+        count: usize,
+        checkout: std::path::PathBuf,
+        paths: Vec<String>,
+    },
 }
 
 impl crate::sdk_codegen::RefusalCause for SubmitRefusal {
@@ -276,11 +309,15 @@ impl crate::sdk_codegen::RefusalCause for SubmitRefusal {
     }
 }
 
-const WORK_NOTE: crate::sdk_codegen::VerbRef<super::super::WorkNote> = crate::sdk_codegen::VerbRef::in_hands();
-const WORK_STATE: crate::sdk_codegen::VerbRef<super::super::WorkState> = crate::sdk_codegen::VerbRef::in_hands();
-const GIT_ADD: crate::sdk_codegen::VerbRef<continuum_hands::commands::code::git::add::CodeGitAdd> = crate::sdk_codegen::VerbRef::in_hands();
-const GIT_COMMIT: crate::sdk_codegen::VerbRef<continuum_hands::commands::code::git::commit::CodeGitCommit> =
+const WORK_NOTE: crate::sdk_codegen::VerbRef<super::super::WorkNote> =
     crate::sdk_codegen::VerbRef::in_hands();
+const WORK_STATE: crate::sdk_codegen::VerbRef<super::super::WorkState> =
+    crate::sdk_codegen::VerbRef::in_hands();
+const GIT_ADD: crate::sdk_codegen::VerbRef<continuum_hands::commands::code::git::add::CodeGitAdd> =
+    crate::sdk_codegen::VerbRef::in_hands();
+const GIT_COMMIT: crate::sdk_codegen::VerbRef<
+    continuum_hands::commands::code::git::commit::CodeGitCommit,
+> = crate::sdk_codegen::VerbRef::in_hands();
 
 /// The refusal for a submit that cannot publish, with the calls that move her on, as typed
 /// references to the commands (rendered under the names her tool list offers, and loaded into her
@@ -301,7 +338,8 @@ pub(super) fn submit_refused(cause: SubmitRefusal, card_id: Uuid) -> CommandErro
         SubmitRefusal::NoChanges { base, .. } => {
             // The one fact the substrate established, so the suggested note records something (a note is the card's
             // newest ledger: an empty one would erase hers); she adds what she found.
-            let established = format!("work/submit: the branch carries no changes against base {base}");
+            let established =
+                format!("work/submit: the branch carries no changes against base {base}");
             let fact = match continuum_base::non_empty_text::NonEmptyText::try_from(established) {
                 Ok(fact) => fact,
                 Err(blank) => return CommandError::Internal(blank.to_string()),
@@ -325,16 +363,34 @@ pub(super) fn submit_refused(cause: SubmitRefusal, card_id: Uuid) -> CommandErro
         }
         SubmitRefusal::Uncommitted { paths, .. } => NextCall::new(
             GIT_ADD,
-            &continuum_hands::commands::code::git::add::GitAddParams { paths: paths.clone() },
+            &continuum_hands::commands::code::git::add::GitAddParams {
+                paths: paths.clone(),
+            },
             "stages the changes the commit does not carry",
         )
         .and_then(|add| {
-            let commit = continuum_hands::commands::code::git::commit::GitCommitParams { message: format!("card {}", short8(card_id)) };
-            Ok((add, NextCall::new(GIT_COMMIT, &commit, "commits them, with your own message; then submit again")?))
+            let commit = continuum_hands::commands::code::git::commit::GitCommitParams {
+                message: format!("card {}", short8(card_id)),
+            };
+            Ok((
+                add,
+                NextCall::new(
+                    GIT_COMMIT,
+                    &commit,
+                    "commits them, with your own message; then submit again",
+                )?,
+            ))
         }),
     };
     match calls {
-        Ok((first, then)) => Refusal::new(cause, NextMoves::Calls { first, more: vec![then] }).into(),
+        Ok((first, then)) => Refusal::new(
+            cause,
+            NextMoves::Calls {
+                first,
+                more: vec![then],
+            },
+        )
+        .into(),
         Err(unwritable) => CommandError::Internal(unwritable.to_string()),
     }
 }
@@ -361,7 +417,10 @@ pub(super) struct SubmissionKey {
 
 /// PURE: the id of an earlier submission that is the same work as `this` (same publisher,
 /// patch, base and instance), if one exists.
-pub(super) fn same_submission(earlier: impl IntoIterator<Item = SubmissionKey>, this: &SubmissionKey) -> Option<Uuid> {
+pub(super) fn same_submission(
+    earlier: impl IntoIterator<Item = SubmissionKey>,
+    this: &SubmissionKey,
+) -> Option<Uuid> {
     earlier
         .into_iter()
         .find(|k| {
@@ -389,8 +448,13 @@ pub(super) fn same_submission(earlier: impl IntoIterator<Item = SubmissionKey>, 
 ///   refused against a narrow, named population.
 /// - **Not an authorization.** Resolving an id grants nothing; the holder and ownership
 ///   guards downstream are untouched and still run on the canonical id.
-pub(super) fn resolve_shown(raw: &str, candidates: &[uuid::Uuid], label: &str) -> Result<Uuid, CommandError> {
-    continuum_base::id_resolve::resolve_handle(raw, candidates, label).map_err(CommandError::Invalid)
+pub(super) fn resolve_shown(
+    raw: &str,
+    candidates: &[uuid::Uuid],
+    label: &str,
+) -> Result<Uuid, CommandError> {
+    continuum_base::id_resolve::resolve_handle(raw, candidates, label)
+        .map_err(CommandError::Invalid)
 }
 
 /// An id she typed back ([`Shown`], parsed by serde in the params) that named no candidate
@@ -410,7 +474,10 @@ pub(super) fn submission_named(
     shown: &Shown<airc_work::SubmissionId>,
     card: Option<&airc_lib::WorkCard>,
 ) -> Result<airc_work::SubmissionId, ShownIdError> {
-    shown.resolve(card.into_iter().flat_map(|c| c.submissions.iter().map(|s| s.submission_id)))
+    shown.resolve(
+        card.into_iter()
+            .flat_map(|c| c.submissions.iter().map(|s| s.submission_id)),
+    )
 }
 
 /// What a submit is made of when the citizen only names her card: her checkout for
@@ -466,15 +533,33 @@ pub(super) async fn stage_for_owner_on_demand(
         // Arrival just put her checkout back on its anchor: what she had is on a stranded ref, so a
         // patch read now would not be her work. Said, nothing submitted (card f76005e8).
         Staging::Ready {
-            arrival: Some(crate::persona::workspace_transfer::ArrivalOutcome::Realigned { branch, anchor, stranded, own_commits }),
+            arrival:
+                Some(crate::persona::workspace_transfer::ArrivalOutcome::Realigned {
+                    branch,
+                    anchor,
+                    stranded,
+                    own_commits,
+                }),
             ..
         } => Err(CommandError::Invalid(format!(
             "{} Nothing was submitted: bring back the work you mean to submit, then submit again.",
-            crate::persona::workspace_transfer::realigned_notice(&branch, &anchor, &stranded, own_commits)
+            crate::persona::workspace_transfer::realigned_notice(
+                &branch,
+                &anchor,
+                &stranded,
+                own_commits
+            )
         ))),
-        Staging::Ready { arrival: Some(crate::persona::workspace_transfer::ArrivalOutcome::AncestryUnknown { branch, reason }), .. } => {
-            Err(CommandError::Invalid(crate::persona::workspace_transfer::ancestry_unknown_notice(&branch, &reason)))
-        }
+        Staging::Ready {
+            arrival:
+                Some(crate::persona::workspace_transfer::ArrivalOutcome::AncestryUnknown {
+                    branch,
+                    reason,
+                }),
+            ..
+        } => Err(CommandError::Invalid(
+            crate::persona::workspace_transfer::ancestry_unknown_notice(&branch, &reason),
+        )),
         Staging::Ready { path, .. } => {
             continuum_base::probe!(
                 class = "work.submit.staged_on_demand",
@@ -499,8 +584,14 @@ pub(super) async fn stage_for_owner_on_demand(
 /// Renew the owner's lease as part of her act. Best effort: the wire's refusal
 /// (a superseded claim, a node race) is a probe, not a reason to stop her submit,
 /// because the submit precondition (`work_preconditions::submit`) already established she is the owner.
-pub(super) async fn renew_owner_lease(airc: &airc_lib::Airc, card: &airc_lib::WorkCard, claim_id: ClaimId) {
-    let lapsed = card.claim_expires_at_ms.is_none_or(|e| e <= EpochMs::now().millis());
+pub(super) async fn renew_owner_lease(
+    airc: &airc_lib::Airc,
+    card: &airc_lib::WorkCard,
+    claim_id: ClaimId,
+) {
+    let lapsed = card
+        .claim_expires_at_ms
+        .is_none_or(|e| e <= EpochMs::now().millis());
     if !lapsed {
         return;
     }
@@ -530,7 +621,6 @@ pub(super) async fn renew_owner_lease(airc: &airc_lib::Airc, card: &airc_lib::Wo
 /// presence signal than a heartbeat, and a Review card waits on others for hours.
 pub(super) const OWNER_ACT_LEASE_TTL_MS: u64 = 4 * 60 * 60 * 1000;
 
-
 /// `workspace/swe/<instance>` names a benchmark checkout; anything else is a repo
 /// worktree and the card id is its instance name.
 pub(super) fn instance_of_checkout(checkout: &std::path::Path, card_id: Uuid) -> Option<String> {
@@ -545,7 +635,12 @@ pub(super) fn instance_of_checkout(checkout: &std::path::Path, card_id: Uuid) ->
 /// Use the benchmark dataset base or the immutable repo-worktree creation anchor.
 /// Legacy worktrees require an explicit base; remote refs and HEAD do not prove
 /// where this work began and can include unrelated integration history.
-pub(super) async fn base_sha_of(benchmark: &dyn BenchmarkSubmissionAdapter, checkout: &std::path::Path, instance: &str, is_swe: bool) -> Result<String, CommandError> {
+pub(super) async fn base_sha_of(
+    benchmark: &dyn BenchmarkSubmissionAdapter,
+    checkout: &std::path::Path,
+    instance: &str,
+    is_swe: bool,
+) -> Result<String, CommandError> {
     if is_swe {
         return benchmark.base_commit(instance)
             .await?
@@ -569,8 +664,17 @@ pub(super) async fn base_sha_of(benchmark: &dyn BenchmarkSubmissionAdapter, chec
 /// that merged nothing upstream keeps its creation base. Unproven ancestry or an unreadable
 /// remote-ref inventory refuses automatic derivation: a wider fallback can publish unrelated
 /// upstream work as her candidate. An explicitly supplied base remains caller-owned.
-pub(super) fn past_upstream(checkout: &std::path::Path, created: &str, repo: Option<&airc_work::RepoId>, repository_url: Option<&str>) -> Result<String, CommandError> {
-    let git = |args: &[&str]| git_in(checkout, args).ok().map(|out| out.trim().to_string());
+pub(super) fn past_upstream(
+    checkout: &std::path::Path,
+    created: &str,
+    repo: Option<&airc_work::RepoId>,
+    repository_url: Option<&str>,
+) -> Result<String, CommandError> {
+    let git = |args: &[&str]| {
+        git_in(checkout, args)
+            .ok()
+            .map(|out| out.trim().to_string())
+    };
     // A shallow boundary can retain the creation object but hide its relation to HEAD.
     // Reproduced in Kimi's checkout after c82b5f9c (179 upstream files): every candidate
     // was skipped and the old base silently won. Do not turn missing proof into authorship.
@@ -582,7 +686,11 @@ pub(super) fn past_upstream(checkout: &std::path::Path, created: &str, repo: Opt
     }
     // Full ref names: `%(refname:short)` abbreviates refs/remotes/origin/HEAD to "origin",
     // so a HEAD alias could not be recognised by its suffix (Cormac on #4442).
-    let Some(refs) = git(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes"]) else {
+    let Some(refs) = git(&[
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+        "refs/remotes",
+    ]) else {
         return Err(CommandError::Invalid(
             "cannot derive submission base: remote refs could not be read; repair Git access or pass a verified base_sha".into()
         ));
@@ -593,28 +701,45 @@ pub(super) fn past_upstream(checkout: &std::path::Path, created: &str, repo: Opt
     // Skip current-branch copies and a tracked publishing ref; validated integration
     // authority below distinguishes a feature that tracks the repository's base.
     let branch = git(&["symbolic-ref", "--short", "-q", "HEAD"]).unwrap_or_default(); // unwrap_or_default: a detached HEAD has no branch to exclude
-    let tracked = git(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]).unwrap_or_default(); // unwrap_or_default: no upstream configured
+    let tracked = git(&[
+        "rev-parse",
+        "--abbrev-ref",
+        "--symbolic-full-name",
+        "@{upstream}",
+    ])
+    .unwrap_or_default(); // unwrap_or_default: no upstream configured
     let integration = submission_integration_branch(checkout, repo, &branch)?;
     let mut best: Option<(u64, String)> = None;
     for line in refs.lines().filter(|l| !l.is_empty()) {
-        let Some((name, r)) = line.split_once(' ') else { continue };
+        let Some((name, r)) = line.split_once(' ') else {
+            continue;
+        };
         // refs/remotes/<remote>/<branch...>
         let short = name.strip_prefix("refs/remotes/").unwrap_or(name); // unwrap_or: for-each-ref under refs/remotes always carries the prefix
         let remote_branch = short.split_once('/');
         // Own publishing copies are always excluded, even if configuration names them.
         let ours = !branch.is_empty() && remote_branch.is_some_and(|(_, b)| b == branch);
-        let tracked_integration = !tracked.is_empty() && short == tracked
+        let tracked_integration = !tracked.is_empty()
+            && short == tracked
             && remote_branch.is_some_and(|(remote, b)| {
-                integration.as_deref() == Some(b) && repo.is_some_and(|repo| {
-                    git(&["remote", "get-url", remote]).is_some_and(|url| {
-                        let identity = crate::code::repo_registry::network_repo_identity(&url);
-                        let authority = repository_url.and_then(crate::code::repo_registry::network_repo_identity);
-                        identity.as_ref().is_some_and(|(_, _, name)| name == repo.as_str())
-                            && identity.is_some() && identity == authority
+                integration.as_deref() == Some(b)
+                    && repo.is_some_and(|repo| {
+                        git(&["remote", "get-url", remote]).is_some_and(|url| {
+                            let identity = crate::code::repo_registry::network_repo_identity(&url);
+                            let authority = repository_url
+                                .and_then(crate::code::repo_registry::network_repo_identity);
+                            identity
+                                .as_ref()
+                                .is_some_and(|(_, _, name)| name == repo.as_str())
+                                && identity.is_some()
+                                && identity == authority
+                        })
                     })
-                })
             });
-        if ours || (!tracked.is_empty() && short == tracked && !tracked_integration) || name.ends_with("/HEAD") {
+        if ours
+            || (!tracked.is_empty() && short == tracked && !tracked_integration)
+            || name.ends_with("/HEAD")
+        {
             continue;
         }
         // Upstream is the repository's integration branch, never any ref that happens to hold her
@@ -627,7 +752,9 @@ pub(super) fn past_upstream(checkout: &std::path::Path, created: &str, repo: Opt
                 continue;
             }
         }
-        let Some(mb) = git(&["merge-base", "HEAD", r]) else { continue };
+        let Some(mb) = git(&["merge-base", "HEAD", r]) else {
+            continue;
+        };
         if git(&["merge-base", "--is-ancestor", created, &mb]).is_none() {
             continue; // this remote does not descend from where her work began
         }
@@ -657,13 +784,16 @@ pub(super) fn past_upstream(checkout: &std::path::Path, created: &str, repo: Opt
 /// Immutable allocation evidence is authoritative when present; absence is the only
 /// legacy case allowed to consult the shared repository policy.
 pub(super) fn submission_integration_branch(
-    checkout: &std::path::Path, repo: Option<&airc_work::RepoId>, branch: &str,
+    checkout: &std::path::Path,
+    repo: Option<&airc_work::RepoId>,
+    branch: &str,
 ) -> Result<Option<String>, CommandError> {
     // Allocation intent is immutable; a legacy tree can instead use the SAME repository
     // policy as AIRC PR creation. A malformed/mismatched record is not a legacy tree.
     Ok(match repo {
         Some(repo) => match airc_lib::work_worktree::allocation_evidence(checkout)
-            .map_err(|e| CommandError::Invalid(format!("submission allocation evidence: {e}")))? {
+            .map_err(|e| CommandError::Invalid(format!("submission allocation evidence: {e}")))?
+        {
             Some(evidence) => {
                 if evidence.repo != *repo || evidence.requested_branch != branch {
                     return Err(CommandError::Invalid("submission allocation evidence does not match the card repository and checkout branch".into()));
@@ -678,20 +808,54 @@ pub(super) fn submission_integration_branch(
 
 /// Only the tracked-integration exception needs host authority. Ordinary automatic
 /// submissions and unknown policies retain their existing local behavior.
-pub(super) async fn submission_repository_url(checkout: &std::path::Path, repo: &airc_work::RepoId) -> Result<Option<String>, CommandError> {
-    let git = |args: &[&str]| git_in(checkout, args).ok().map(|out| out.trim().to_string());
+pub(super) async fn submission_repository_url(
+    checkout: &std::path::Path,
+    repo: &airc_work::RepoId,
+) -> Result<Option<String>, CommandError> {
+    let git = |args: &[&str]| {
+        git_in(checkout, args)
+            .ok()
+            .map(|out| out.trim().to_string())
+    };
     let branch = git(&["symbolic-ref", "--short", "-q", "HEAD"]).unwrap_or_default(); // unwrap_or_default: detached has no own branch
     let integration = submission_integration_branch(checkout, Some(repo), &branch)?;
-    let tracked = git(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]).unwrap_or_default(); // unwrap_or_default: no tracked ref needs no exception
-    let needs_authority = tracked.split_once('/').is_some_and(|(_, name)| name != branch && integration.as_deref() == Some(name));
-    if !needs_authority { return Ok(None); }
+    let tracked = git(&[
+        "rev-parse",
+        "--abbrev-ref",
+        "--symbolic-full-name",
+        "@{upstream}",
+    ])
+    .unwrap_or_default(); // unwrap_or_default: no tracked ref needs no exception
+    let needs_authority = tracked
+        .split_once('/')
+        .is_some_and(|(_, name)| name != branch && integration.as_deref() == Some(name));
+    if !needs_authority {
+        return Ok(None);
+    }
     // Conservative metadata-only network bound approved for this owner: not a latency
     // estimate or a new background retry policy. Failure leaves the submission unmade.
-    let args = vec!["repo".into(), "view".into(), repo.to_string(), "--json".into(), "url".into(), "--jq".into(), ".url".into()];
-    let url = continuum_hands::commands::code::github::run_gh_within(checkout, &args, std::time::Duration::from_secs(30))
-        .await.map_err(CommandError::from)?;
-    if !crate::code::repo_registry::network_repo_identity(&url).is_some_and(|(_, _, name)| name == repo.as_str()) {
-        return Err(CommandError::Invalid("GitHub repository authority returned an invalid or mismatched URL".into()));
+    let args = vec![
+        "repo".into(),
+        "view".into(),
+        repo.to_string(),
+        "--json".into(),
+        "url".into(),
+        "--jq".into(),
+        ".url".into(),
+    ];
+    let url = continuum_hands::commands::code::github::run_gh_within(
+        checkout,
+        &args,
+        std::time::Duration::from_secs(30),
+    )
+    .await
+    .map_err(CommandError::from)?;
+    if !crate::code::repo_registry::network_repo_identity(&url)
+        .is_some_and(|(_, _, name)| name == repo.as_str())
+    {
+        return Err(CommandError::Invalid(
+            "GitHub repository authority returned an invalid or mismatched URL".into(),
+        ));
     }
     Ok(Some(url))
 }
@@ -699,14 +863,25 @@ pub(super) async fn submission_repository_url(checkout: &std::path::Path, repo: 
 /// The patch of a submission: exactly `git diff --binary base..head`. A commit that touches a path a
 /// submission never publishes (substrate or build byproducts, `SOLUTION_PATH_EXCLUDES`) is refused
 /// by name, since the gate would merge it unreviewed.
-fn commit_patch(checkout: &std::path::Path, base: &str, head: &str) -> Result<String, CommandError> {
+fn commit_patch(
+    checkout: &std::path::Path,
+    base: &str,
+    head: &str,
+) -> Result<String, CommandError> {
     let names = |pathspec: &[&str]| -> Result<Vec<String>, CommandError> {
         let mut args = vec!["diff", "--name-only", base, head, "--", "."];
         args.extend_from_slice(pathspec);
-        Ok(git_in(checkout, &args).map_err(CommandError::Internal)?.lines().map(str::to_owned).collect())
+        Ok(git_in(checkout, &args)
+            .map_err(CommandError::Internal)?
+            .lines()
+            .map(str::to_owned)
+            .collect())
     };
     let published = names(crate::persona::staged_workspace::SOLUTION_PATH_EXCLUDES)?;
-    let unpublished: Vec<String> = names(&[])?.into_iter().filter(|path| !published.contains(path)).collect();
+    let unpublished: Vec<String> = names(&[])?
+        .into_iter()
+        .filter(|path| !published.contains(path))
+        .collect();
     if !unpublished.is_empty() {
         return Err(CommandError::Invalid(format!(
             "your commit {head} carries {} path(s) a submission never publishes ({}): substrate or build byproducts. Remove them from the commit, then submit again",
@@ -714,16 +889,38 @@ fn commit_patch(checkout: &std::path::Path, base: &str, head: &str) -> Result<St
             unpublished.join(", ")
         )));
     }
-    git_in(checkout, &["diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", base, head])
-        .map_err(CommandError::Internal)
+    git_in(
+        checkout,
+        &[
+            "diff",
+            "--binary",
+            "--full-index",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            base,
+            head,
+        ],
+    )
+    .map_err(CommandError::Internal)
 }
 
 /// One git read in `checkout`: its stdout, or why it failed. The one place this module runs git.
 fn git_in(checkout: &std::path::Path, args: &[&str]) -> Result<String, String> {
-    let out = std::process::Command::new("git").args(args).current_dir(checkout).output().map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(checkout)
+        .output()
+        .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
     match out.status.success() {
         true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
-        false => Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim())),
+        false => Err(format!(
+            "git {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
     }
 }
 
@@ -762,19 +959,29 @@ pub(super) async fn derive_submission(
     // refused by name, with how to list it and the restore, before any patch is read or
     // retained (card b3ecd1ac; Codex on #5402).
     let excludes = crate::persona::staged_workspace::SOLUTION_PATH_EXCLUDES;
-    let moves = super::submodule_drift::submodule_moves_in(checkout, &base_sha, excludes).map_err(CommandError::Internal)?;
-    if let Some(refusal) = super::submodule_drift::refuse_unlisted(&moves, listed_submodules, &base_sha) {
+    let moves = super::submodule_drift::submodule_moves_in(checkout, &base_sha, excludes)
+        .map_err(CommandError::Internal)?;
+    if let Some(refusal) =
+        super::submodule_drift::refuse_unlisted(&moves, listed_submodules, &base_sha)
+    {
         return Err(CommandError::Invalid(refusal));
     }
-    let base = airc_work::GitObjectId::new(&base_sha)
-        .map_err(|e| CommandError::Invalid(format!("candidate base must name a single git commit: {e}")))?;
+    let base = airc_work::GitObjectId::new(&base_sha).map_err(|e| {
+        CommandError::Invalid(format!("candidate base must name a single git commit: {e}"))
+    })?;
     // The commit the patch ends at, and the patch is exactly base..head: the gate merges that commit,
     // so a patch that dropped any of it would land the rest unreviewed (Fable on #5824; airc's CLI
     // submit enforces the same).
     let head = committed_head(checkout, card_id)?;
     let patch = commit_patch(checkout, base.as_str(), &head)?;
     if patch.trim().is_empty() {
-        return Err(submit_refused(SubmitRefusal::NoChanges { checkout: checkout.to_path_buf(), base: base_sha }, card_id));
+        return Err(submit_refused(
+            SubmitRefusal::NoChanges {
+                checkout: checkout.to_path_buf(),
+                base: base_sha,
+            },
+            card_id,
+        ));
     }
     // Retain the exact candidate before publishing its identity: the checkout can
     // change after this call, so a later git diff is not the submitted artifact.
@@ -795,7 +1002,13 @@ pub(super) async fn derive_submission(
 /// working tree, and the substrate never commits for her.
 fn committed_head(checkout: &std::path::Path, card_id: Uuid) -> Result<String, CommandError> {
     let git = |args: &[&str]| git_in(checkout, args).map_err(CommandError::Internal);
-    let mut status = vec!["status", "--porcelain", "--untracked-files=normal", "--", "."];
+    let mut status = vec![
+        "status",
+        "--porcelain",
+        "--untracked-files=normal",
+        "--",
+        ".",
+    ];
     status.extend_from_slice(crate::persona::staged_workspace::SOLUTION_PATH_EXCLUDES);
     let pending = git(&status)?;
     if !pending.trim().is_empty() {
@@ -803,19 +1016,30 @@ fn committed_head(checkout: &std::path::Path, card_id: Uuid) -> Result<String, C
         let paths: Vec<String> = pending
             .lines()
             .filter_map(|line| line.get(3..))
-            .map(|path| path.rsplit_once(" -> ").map_or(path, |(_, new)| new).to_owned()) // map_or: a path that was not renamed is itself
+            .map(|path| {
+                path.rsplit_once(" -> ")
+                    .map_or(path, |(_, new)| new)
+                    .to_owned()
+            }) // map_or: a path that was not renamed is itself
             .collect();
-        let cause = SubmitRefusal::Uncommitted { count: pending.lines().count(), checkout: checkout.to_path_buf(), paths };
+        let cause = SubmitRefusal::Uncommitted {
+            count: pending.lines().count(),
+            checkout: checkout.to_path_buf(),
+            paths,
+        };
         return Err(submit_refused(cause, card_id));
     }
     Ok(git(&["rev-parse", "HEAD"])?.trim().to_string())
 }
 
-pub(super) fn retain_patch(store: &airc_blobs::FsStore, patch: &str) -> Result<WorkArtifactReference, CommandError> {
+pub(super) fn retain_patch(
+    store: &airc_blobs::FsStore,
+    patch: &str,
+) -> Result<WorkArtifactReference, CommandError> {
     use airc_blobs::ContentAddressedStore;
-    let hash = store.put(patch.as_bytes()).map_err(|e| {
-        CommandError::Internal(format!("could not retain submission patch: {e}"))
-    })?;
+    let hash = store
+        .put(patch.as_bytes())
+        .map_err(|e| CommandError::Internal(format!("could not retain submission patch: {e}")))?;
     Ok(WorkArtifactReference {
         hash: hash.to_hex(),
         size_bytes: patch.len() as u64,
@@ -847,7 +1071,10 @@ pub(super) fn artifact_of_patch(patch: &str) -> WorkArtifactReference {
 /// What a submit did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/work/SubmitOutcome.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/work/SubmitOutcome.ts"
+)]
 pub enum SubmitOutcome {
     /// A new submission was published.
     Published,
@@ -857,9 +1084,16 @@ pub enum SubmitOutcome {
 
 /// The answer to a submit of a submission the card already holds: that submission, as success,
 /// with what became of it so far.
-pub(super) fn already_submitted(existing: &airc_work::WorkSubmission, room_id: Uuid, state: ReviewState, bench: bool, pull_request: Option<&airc_work::PullRequestRef>) -> WorkSubmitResult {
+pub(super) fn already_submitted(
+    existing: &airc_work::WorkSubmission,
+    room_id: Uuid,
+    state: ReviewState,
+    bench: bool,
+    pull_request: Option<&airc_work::PullRequestRef>,
+) -> WorkSubmitResult {
     let id = existing.submission_id.as_uuid();
-    let verdict = next_after_submission(Some(id), state, bench, None, pull_request).unwrap_or_default(); // unwrap_or_default: Some(..) in, so always Some
+    let verdict =
+        next_after_submission(Some(id), state, bench, None, pull_request).unwrap_or_default(); // unwrap_or_default: Some(..) in, so always Some
     WorkSubmitResult {
         outcome: SubmitOutcome::AlreadySubmitted,
         submission_id: id,

@@ -40,7 +40,8 @@ struct VmStatistics64 {
 
 const HOST_VM_INFO64: libc::c_int = 4;
 /// `HOST_VM_INFO64_COUNT`: the buffer's size in `integer_t` slots, so the kernel writes exactly it.
-const HOST_VM_INFO64_COUNT: libc::c_uint = (size_of::<VmStatistics64>() / size_of::<libc::c_int>()) as libc::c_uint;
+const HOST_VM_INFO64_COUNT: libc::c_uint =
+    (size_of::<VmStatistics64>() / size_of::<libc::c_int>()) as libc::c_uint;
 const KERN_SUCCESS: libc::c_int = 0;
 
 pub(super) fn read() -> Option<HostMemoryReading> {
@@ -62,7 +63,9 @@ pub(super) fn read() -> Option<HostMemoryReading> {
         return None;
     }
     // SAFETY: sysconf reads a configuration value; it has no memory effects.
-    let page_size = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok().filter(|p| *p > 0)?;
+    let page_size = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
+        .ok()
+        .filter(|p| *p > 0)?;
     Some(
         MachVmCounts {
             page_size,
@@ -75,7 +78,8 @@ pub(super) fn read() -> Option<HostMemoryReading> {
             swapouts: info.swapouts,
             free_target_pages: u64::from(sysctl_u32(c"vm.vm_page_free_target")?),
             // Unreadable: no verdict, the counters still stand.
-            pressure: sysctl_u32(c"kern.memorystatus_vm_pressure_level").and_then(OsMemoryPressure::from_memorystatus_level),
+            pressure: sysctl_u32(c"kern.memorystatus_vm_pressure_level")
+                .and_then(OsMemoryPressure::from_memorystatus_level),
         }
         .reading(),
     )
@@ -108,10 +112,22 @@ mod tests {
     // Mac, which would read every Mac as unknown (or with no pressure verdict).
     #[test]
     fn a_live_mac_reads_and_the_count_matches_the_struct() {
-        assert_eq!(HOST_VM_INFO64_COUNT as usize, size_of::<VmStatistics64>() / size_of::<libc::c_int>());
+        assert_eq!(
+            HOST_VM_INFO64_COUNT as usize,
+            size_of::<VmStatistics64>() / size_of::<libc::c_int>()
+        );
         let reading = read().expect("test: host_statistics64 and the sysctl succeed on a Mac");
-        assert!(reading.free_target_bytes > 0, "the pageout daemon always has a target");
-        assert!(reading.available_bytes() > 0, "a live Mac has free or cached pages");
-        assert!(reading.pressure.is_some(), "the kernel always has a memorystatus level");
+        assert!(
+            reading.free_target_bytes > 0,
+            "the pageout daemon always has a target"
+        );
+        assert!(
+            reading.available_bytes() > 0,
+            "a live Mac has free or cached pages"
+        );
+        assert!(
+            reading.pressure.is_some(),
+            "the kernel always has a memorystatus level"
+        );
     }
 }

@@ -12,7 +12,15 @@ pub(super) fn exited_unreaped(pid: u32) -> bool {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     // SAFETY: a read-only query for exactly this pid into a buffer of the stated size.
-    let n = unsafe { libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDTBSDINFO, 0, std::ptr::addr_of_mut!(info).cast(), size) };
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            std::ptr::addr_of_mut!(info).cast(),
+            size,
+        )
+    };
     n <= 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
@@ -40,7 +48,10 @@ pub(super) fn arm(pid: u32) -> Result<Armed, Armless> {
     // SAFETY: kqueue() takes no arguments and returns a new descriptor or -1.
     let kq = unsafe { libc::kqueue() };
     if kq < 0 {
-        return Err(Armless::Unobservable(refused(pid, std::io::Error::last_os_error())));
+        return Err(Armless::Unobservable(refused(
+            pid,
+            std::io::Error::last_os_error(),
+        )));
     }
     let kq = Fd(kq);
     let change = libc::kevent {
@@ -51,7 +62,10 @@ pub(super) fn arm(pid: u32) -> Result<Armed, Armless> {
         data: 0,
         udata: std::ptr::null_mut(),
     };
-    let now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     loop {
         // SAFETY: an all-zero kevent is a valid value for the kernel to overwrite.
         let mut receipt: libc::kevent = unsafe { std::mem::zeroed() };
@@ -66,12 +80,18 @@ pub(super) fn arm(pid: u32) -> Result<Armed, Armless> {
             }
         }
         if n == 0 || receipt.flags & libc::EV_ERROR == 0 {
-            return Err(Armless::Unobservable(refused(pid, std::io::Error::other("the kernel acknowledged no registration"))));
+            return Err(Armless::Unobservable(refused(
+                pid,
+                std::io::Error::other("the kernel acknowledged no registration"),
+            )));
         }
         return match receipt.data as i32 {
             0 => Ok(Armed { kq, pid }),
             libc::ESRCH => Err(Armless::AlreadyExited),
-            errno => Err(Armless::Unobservable(refused(pid, std::io::Error::from_raw_os_error(errno)))),
+            errno => Err(Armless::Unobservable(refused(
+                pid,
+                std::io::Error::from_raw_os_error(errno),
+            ))),
         };
     }
 }
@@ -82,7 +102,16 @@ pub(super) fn wait(armed: Armed) -> Result<(), Unobservable> {
         // SAFETY: an all-zero kevent is a valid value for the kernel to overwrite.
         let mut fired: libc::kevent = unsafe { std::mem::zeroed() };
         // SAFETY: no changes, one event slot; no timeout (blocks until the registered exit).
-        let n = unsafe { libc::kevent(armed.kq.0, std::ptr::null(), 0, &mut fired, 1, std::ptr::null()) };
+        let n = unsafe {
+            libc::kevent(
+                armed.kq.0,
+                std::ptr::null(),
+                0,
+                &mut fired,
+                1,
+                std::ptr::null(),
+            )
+        };
         if n >= 1 {
             return Ok(());
         }
@@ -94,5 +123,8 @@ pub(super) fn wait(armed: Armed) -> Result<(), Unobservable> {
 }
 
 fn refused(pid: u32, error: std::io::Error) -> Unobservable {
-    Unobservable::Refused { pid, error: error.to_string() }
+    Unobservable::Refused {
+        pid,
+        error: error.to_string(),
+    }
 }

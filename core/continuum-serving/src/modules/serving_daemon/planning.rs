@@ -8,7 +8,6 @@ impl ServingDaemonModule {
         self.intent.clone()
     }
 
-
     /// Recompute the plan from the live host snapshot + on-disk models, publish
     /// it, and log the decision. Idempotent — safe to call on init and tick.
     pub(super) fn recompute(&self) {
@@ -121,18 +120,28 @@ impl ServingDaemonModule {
             .resource_daemon
             .replacement_budget_snapshot(SERVING_CONSUMER_ID, serving_pool_kind())
             .own_bytes;
-        let budget = PlanBudget { host: budget, credit: OwnCredit::of_own_bytes(own_bytes), leases: Vec::new() };
+        let budget = PlanBudget {
+            host: budget,
+            credit: OwnCredit::of_own_bytes(own_bytes),
+            leases: Vec::new(),
+        };
         self.publish_plan_with_leases(&budget, candidates, on_disk, intent_revision)
     }
 
     fn publish_plan_with_leases(
-        &self, planned: &PlanBudget, candidates: &[ModelFootprint],
-        on_disk: &[ModelFootprint], intent_revision: u64,
+        &self,
+        planned: &PlanBudget,
+        candidates: &[ModelFootprint],
+        on_disk: &[ModelFootprint],
+        intent_revision: u64,
     ) -> PlanOutcome {
         let budget = planned.host;
         let credit = planned.credit;
         let leases = planned.leases.as_slice();
-        *self.planned_budget.lock() = Some(PlannedBudget { usable_bytes: budget.usable_bytes, credit });
+        *self.planned_budget.lock() = Some(PlannedBudget {
+            usable_bytes: budget.usable_bytes,
+            credit,
+        });
         // Hysteresis: pass the currently-served model as the incumbent so a
         // transient free-memory dip doesn't thrash the served model.
         //
@@ -158,9 +167,9 @@ impl ServingDaemonModule {
         let seat_model = incumbent
             .as_deref()
             .or(remembered.as_ref().map(|g| g.model_id.as_str()));
-        let mut demand = self
-            .serving_demand()
-            .with_sticky_window(seat_model.and_then(crate::inference::served_window_store::load_for));
+        let mut demand = self.serving_demand().with_sticky_window(
+            seat_model.and_then(crate::inference::served_window_store::load_for),
+        );
         account_training_leases(&mut demand, leases);
         // THE INCUMBENT'S OWN BYTES ARE CREDITED BACK EXACTLY ONCE. `budget` is the
         // ledger's replace-myself budget: serving's own measured footprint added back,
@@ -193,7 +202,13 @@ impl ServingDaemonModule {
         // reading the guards that prevent them (#232's `apply_kv_quantization`, and the
         // credit-back-exactly-once ledger above). Nobody could say which arm had run, because
         // nothing said so. This says it.
-        let traced = super::own_credit::plan_by_credit(credit, &budget, candidates, incumbent.as_deref(), &demand);
+        let traced = super::own_credit::plan_by_credit(
+            credit,
+            &budget,
+            candidates,
+            incumbent.as_deref(),
+            &demand,
+        );
         // The chosen plan's training growth decision, reported by the change-gated
         // serving.plan probe below instead of by the planner on every call.
         let training_growth = traced.as_ref().and_then(|t| t.training_growth.clone());
@@ -372,9 +387,10 @@ impl ServingDaemonModule {
                         // PHYSICAL budget at the geometry it is running. Adopt, or say why not.
                         if self.plan_tx.borrow().plan.is_none() {
                             if let Some(inc) = incumbent.as_deref() {
-                                let geometry = crate::inference::served_window_store::load_geometry()
-                                    .filter(|g| g.model_id == inc)
-                                    .and_then(|g| g.cache_geometry());
+                                let geometry =
+                                    crate::inference::served_window_store::load_geometry()
+                                        .filter(|g| g.model_id == inc)
+                                        .and_then(|g| g.cache_geometry());
                                 match incumbent_adoption_plan(
                                     &self.physical_budget(),
                                     candidates,
@@ -497,7 +513,13 @@ impl ServingDaemonModule {
                 // a relative deadband (>1/8 from the last-emitted value), the
                 // same shape as the #415 prefill deadband: a real re-plan
                 // (16384→26368) clears it, measurement wobble never does.
-                let decisions = plan_decisions(&plan, candidates.len(), spike_of_served, demand.lanes, training_growth.as_ref());
+                let decisions = plan_decisions(
+                    &plan,
+                    candidates.len(),
+                    spike_of_served,
+                    demand.lanes,
+                    training_growth.as_ref(),
+                );
                 let plan_probe_changed = {
                     let mut last = self
                         .last_plan_probe
@@ -659,18 +681,24 @@ impl ServingDaemonModule {
 }
 
 /// Match exact job identity; unrelated holders and other jobs earn no credit.
-fn account_training_leases(demand: &mut ServingDemand, leases: &[crate::resources::lease::ResourceLease]) {
+fn account_training_leases(
+    demand: &mut ServingDemand,
+    leases: &[crate::resources::lease::ResourceLease],
+) {
     for requirement in &mut demand.requirements {
-        let Some(reserve) = &mut requirement.training else { continue };
+        let Some(reserve) = &mut requirement.training else {
+            continue;
+        };
         let bytes = reserve.job.map_or(0, |job| {
             let consumer = format!("genome-train:{job}");
-            leases.iter().filter(|lease| lease.consumer_id == consumer)
+            leases
+                .iter()
+                .filter(|lease| lease.consumer_id == consumer)
                 .fold(0u64, |sum, lease| sum.saturating_add(lease.bytes))
         });
         reserve.account_charged_bytes(bytes);
     }
 }
-
 
 /// The plan's decisions the `serving.plan` probe changes on: what was chosen and what chose it,
 /// never a measured byte figure that wobbles per tick. Includes the training growth decision, so
@@ -698,7 +726,9 @@ fn plan_decisions(
 #[cfg(test)]
 mod training_lease_tests {
     use super::*;
-    use crate::inference::planning::window_allocator::{allocate, test_tokens, LaneRequirement, TrainingGrowth, TrainingPrice, TrainingReserve};
+    use crate::inference::planning::window_allocator::{
+        allocate, test_tokens, LaneRequirement, TrainingGrowth, TrainingPrice, TrainingReserve,
+    };
     use crate::resources::lease::{ReclaimPolicy, ResourceLease};
 
     // What this catches: unrelated or different-job leases cannot cancel a
@@ -709,33 +739,64 @@ mod training_lease_tests {
         let price = TrainingPrice {
             bytes: 100,
             source: crate::inference::planning::training_plan::NeedSource::LowerBound,
-            model: "fixture".into(), shape: "fixture".into(),
+            model: "fixture".into(),
+            shape: "fixture".into(),
         };
         let requirement = LaneRequirement::declared(uuid::Uuid::from_u128(1), test_tokens(40_000))
             .with_training(Some(TrainingReserve::new(64_256, Some(price), Some(job))));
         let mut demand = ServingDemand::new(1, Some(40_000)).with_requirements(vec![requirement]);
         let lease = |id: &str, consumer: String, bytes| ResourceLease {
-            lease_id: id.into(), consumer_id: consumer, kind: ResourceKind::Vram,
-            bytes, acquired_at_ms: 0, expires_at_ms: 1000, reclaim_policy: ReclaimPolicy::Pinned,
+            lease_id: id.into(),
+            consumer_id: consumer,
+            kind: ResourceKind::Vram,
+            bytes,
+            acquired_at_ms: 0,
+            expires_at_ms: 1000,
+            reclaim_policy: ReclaimPolicy::Pinned,
         };
         let leases = [
             lease("a", format!("genome-train:{job}"), 30),
             lease("b", format!("genome-train:{job}"), 20),
-            lease("c", format!("genome-train:{}", uuid::Uuid::from_u128(8)), 1000),
+            lease(
+                "c",
+                format!("genome-train:{}", uuid::Uuid::from_u128(8)),
+                1000,
+            ),
             lease("d", "embedding".into(), 1000),
         ];
         let model = ModelFootprint {
-            model_id: "fixture".into(), weights_bytes: 19 * (1 << 30), kv_per_token: 33_000,
-            context_window: 262_144, capability_rank: 1, fixed_per_lane_bytes: 0,
+            model_id: "fixture".into(),
+            weights_bytes: 19 * (1 << 30),
+            kv_per_token: 33_000,
+            context_window: 262_144,
+            capability_rank: 1,
+            fixed_per_lane_bytes: 0,
         };
-        let budget = HostBudget { usable_bytes: 64 * (1 << 30), perf_cores: 1 };
+        let budget = HostBudget {
+            usable_bytes: 64 * (1 << 30),
+            perf_cores: 1,
+        };
         account_training_leases(&mut demand, &leases);
-        let allocated = allocate(&demand.requirements, &[model.clone()], &budget, 1)
-            .expect("fixture fits");
-        assert_eq!(allocated.training_growth, TrainingGrowth::Reserved { bytes: 50, target: 64_256, reached: true });
+        let allocated =
+            allocate(&demand.requirements, &[model.clone()], &budget, 1).expect("fixture fits");
+        assert_eq!(
+            allocated.training_growth,
+            TrainingGrowth::Reserved {
+                bytes: 50,
+                target: 64_256,
+                reached: true
+            }
+        );
         account_training_leases(&mut demand, &[]);
         let allocated = allocate(&demand.requirements, &[model], &budget, 1).expect("fixture fits");
-        assert_eq!(allocated.training_growth, TrainingGrowth::Reserved { bytes: 100, target: 64_256, reached: true });
+        assert_eq!(
+            allocated.training_growth,
+            TrainingGrowth::Reserved {
+                bytes: 100,
+                target: 64_256,
+                reached: true
+            }
+        );
     }
 
     // what this catches: the training growth decision probed on every plan call (IntelMac
@@ -746,8 +807,12 @@ mod training_lease_tests {
     fn a_training_growth_change_changes_the_plan_key_and_an_unchanged_one_does_not() {
         use crate::inference::planning::serving_plan::LanesBound;
         let model = ModelFootprint {
-            model_id: "fixture".into(), weights_bytes: 1 << 30, kv_per_token: 33_000,
-            context_window: 32_768, capability_rank: 1, fixed_per_lane_bytes: 0,
+            model_id: "fixture".into(),
+            weights_bytes: 1 << 30,
+            kv_per_token: 33_000,
+            context_window: 32_768,
+            capability_rank: 1,
+            fixed_per_lane_bytes: 0,
         };
         let plan = ServingPlan {
             base_model: model,
@@ -760,10 +825,18 @@ mod training_lease_tests {
             lanes_bound: LanesBound::Demand,
         };
         let key = |growth: &TrainingGrowth| plan_decisions(&plan, 1, None, 2, Some(growth));
-        assert_eq!(key(&TrainingGrowth::NoDemand), key(&TrainingGrowth::NoDemand), "unchanged: the probe stays silent");
+        assert_eq!(
+            key(&TrainingGrowth::NoDemand),
+            key(&TrainingGrowth::NoDemand),
+            "unchanged: the probe stays silent"
+        );
         assert_ne!(
             key(&TrainingGrowth::NoDemand),
-            key(&TrainingGrowth::Reserved { bytes: 100, target: 64_256, reached: false }),
+            key(&TrainingGrowth::Reserved {
+                bytes: 100,
+                target: 64_256,
+                reached: false
+            }),
             "a changed growth decision changes the key, so the plan probe reports it once"
         );
     }
@@ -802,4 +875,3 @@ pub(super) fn starved_plan(previous_stands: bool, retired_its_record: bool) -> S
 pub(super) fn until_decided(mut pass: impl FnMut() -> PlanOutcome) {
     while pass() == PlanOutcome::RetiredItsRecord {}
 }
-

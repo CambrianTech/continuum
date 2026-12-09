@@ -33,10 +33,14 @@
 //! cannot be missing past it.
 
 use crate::gpu::GpuMemoryManager;
-use continuum_text_analysis::LoopDetector;
-use crate::persona::{PersonaCognition, PersonaInboxFrame, PersonaTurnFrame, PersonaTurnFrameReplayRecord};
-use crate::runtime::{CommandResult, LateBound, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
+use crate::persona::{
+    PersonaCognition, PersonaInboxFrame, PersonaTurnFrame, PersonaTurnFrameReplayRecord,
+};
+use crate::runtime::{
+    CommandResult, LateBound, ModuleConfig, ModuleContext, ModulePriority, ServiceModule,
+};
 use async_trait::async_trait;
+use continuum_text_analysis::LoopDetector;
 use dashmap::DashMap;
 use serde_json::Value;
 use std::any::Any;
@@ -99,9 +103,9 @@ impl CognitionState {
     ) -> dashmap::mapref::one::RefMut<'_, Uuid, PersonaCognition> {
         // No lock is held across anything but the insert (a `len()` inside `or_insert_with`
         // re-entered the shard lock and self-deadlocked the live core once).
-        self.personas.entry(persona_uuid).or_insert_with(|| {
-            PersonaCognition::new(persona_uuid, String::new())
-        })
+        self.personas
+            .entry(persona_uuid)
+            .or_insert_with(|| PersonaCognition::new(persona_uuid, String::new()))
     }
 }
 

@@ -13,8 +13,8 @@
 //!
 //! Uses trait-based polymorphism for runtime flexibility.
 
-pub(crate) mod normalize;
 mod kokoro;
+pub(crate) mod normalize;
 mod orpheus;
 mod phonemizer;
 mod piper;
@@ -480,8 +480,7 @@ pub async fn initialize_with_preference(preferred: Option<&str>) -> Result<(), T
     // Orpheus: 3B GGUF, emotion tags, LoRA-trainable — CUSTOM VOICES
     // The LoRA-learned voice adapter takes the top seat when `voice/selftest` proves it
     // (docs/planning/VOICE-ENGINE-PLAN.md).
-    let default_priority: Vec<&str> =
-        vec!["kokoro", "pocket", "orpheus", "piper", "silence"];
+    let default_priority: Vec<&str> = vec!["kokoro", "pocket", "orpheus", "piper", "silence"];
 
     // Build final order: preferred first (if specified and exists), then remaining in priority
     let mut order: Vec<&str> = Vec::new();

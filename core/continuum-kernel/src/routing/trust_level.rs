@@ -41,7 +41,9 @@ impl std::str::FromStr for TrustLevel {
             "provisional" => Ok(Self::Provisional),
             "trusted" => Ok(Self::Trusted),
             "owner" => Ok(Self::Owner),
-            _ => Err(format!("Invalid trust level: {s}. Use: blocked, provisional, trusted, owner")),
+            _ => Err(format!(
+                "Invalid trust level: {s}. Use: blocked, provisional, trusted, owner"
+            )),
         }
     }
 }

@@ -45,8 +45,8 @@ fn thinking_blocks(s: &str) -> Vec<ThinkingBlock> {
     let tag_starts = |from: usize| s[from..].match_indices('<').map(move |(at, _)| from + at);
     let mut blocks = Vec::new();
     let mut pos = 0;
-    while let Some((start, open_len)) =
-        tag_starts(pos).find_map(|at| thinking_tag(&s[at..], "<think>", "<thinking>").map(|len| (at, len)))
+    while let Some((start, open_len)) = tag_starts(pos)
+        .find_map(|at| thinking_tag(&s[at..], "<think>", "<thinking>").map(|len| (at, len)))
     {
         let inside_start = start + open_len;
         let Some((close, close_len)) = tag_starts(inside_start)
@@ -55,7 +55,10 @@ fn thinking_blocks(s: &str) -> Vec<ThinkingBlock> {
             // No closing tag after the earliest opening one, so none after any later one.
             break;
         };
-        blocks.push(ThinkingBlock { block: start..close + close_len, inside: inside_start..close });
+        blocks.push(ThinkingBlock {
+            block: start..close + close_len,
+            inside: inside_start..close,
+        });
         pos = close + close_len;
     }
     blocks
@@ -270,7 +273,12 @@ pub fn clean_response(response: &str) -> CleanResult {
     cleaned = strip_leading_scaffold_lines(cleaned);
 
     // Phase 1-4: Apply prefix patterns in priority order
-    for prefix in [timestamp_name_prefix, name_only_prefix, timestamp_only_prefix, markdown_role_prefix] {
+    for prefix in [
+        timestamp_name_prefix,
+        name_only_prefix,
+        timestamp_only_prefix,
+        markdown_role_prefix,
+    ] {
         if let Some(len) = prefix(cleaned) {
             cleaned = &cleaned[len..];
         }
@@ -573,11 +581,18 @@ mod tests {
             (r"^\[\d{1,2}:\d{2}\]\s*", timestamp_only_prefix),
             (r"^\*{1,2}[A-Za-z\s]+:\*{1,2}\s*", markdown_role_prefix),
         ];
-        let tokens = ["[", "]", "1", "12", "123", "٣", ":", " ", "\n", "*", "**", "Name", "a", "Z", "x y", "é", "[11:59]"];
+        let tokens = [
+            "[", "]", "1", "12", "123", "٣", ":", " ", "\n", "*", "**", "Name", "a", "Z", "x y",
+            "é", "[11:59]",
+        ];
         for (pattern, ours) in cases {
             let re = regex::Regex::new(pattern).unwrap();
             for text in crate::scan::tests::corpus(&tokens, 30_000, 7) {
-                assert_eq!(ours(&text), re.find(&text).map(|m| m.end()), "{pattern} on {text:?}");
+                assert_eq!(
+                    ours(&text),
+                    re.find(&text).map(|m| m.end()),
+                    "{pattern} on {text:?}"
+                );
             }
         }
     }
@@ -587,13 +602,30 @@ mod tests {
     #[test]
     fn thinking_blocks_match_the_replaced_regex() {
         let re = regex::Regex::new(r"(?si)<think(?:ing)?>(.*?)</think(?:ing)?>").unwrap();
-        let tokens = ["<think>", "</think>", "<thinking>", "</THINKING>", "<thin\u{212A}>", "<", ">", "/", "think", "ing", "x", "\n", "é"];
+        let tokens = [
+            "<think>",
+            "</think>",
+            "<thinking>",
+            "</THINKING>",
+            "<thin\u{212A}>",
+            "<",
+            ">",
+            "/",
+            "think",
+            "ing",
+            "x",
+            "\n",
+            "é",
+        ];
         for text in crate::scan::tests::corpus(&tokens, 30_000, 7) {
             let want: Vec<_> = re
                 .captures_iter(&text)
                 .filter_map(|c| Some((c.get(0)?.range(), c.get(1)?.range())))
                 .collect();
-            let ours: Vec<_> = thinking_blocks(&text).into_iter().map(|b| (b.block, b.inside)).collect();
+            let ours: Vec<_> = thinking_blocks(&text)
+                .into_iter()
+                .map(|b| (b.block, b.inside))
+                .collect();
             assert_eq!(ours, want, "{text:?}");
         }
     }

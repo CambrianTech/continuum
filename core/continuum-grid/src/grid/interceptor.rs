@@ -47,8 +47,8 @@ use async_trait::async_trait;
 use serde_json::Value;
 use std::sync::Arc;
 
-use crate::runtime::{CommandInterceptor, InterceptorOutcome};
 use crate::grid::GridState;
+use crate::runtime::{CommandInterceptor, InterceptorOutcome};
 
 /// GridInterceptor — wraps `GridState::try_route_remote` and bridges it
 /// into the kernel dispatch chain.
@@ -100,7 +100,15 @@ mod tests {
         let tmpdir =
             std::env::temp_dir().join(format!("grid-interceptor-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&tmpdir);
-        let module = GridModule::new(tmpdir, false, 0, crate::grid::LocalBuild { git_sha: "test", number: "0" });
+        let module = GridModule::new(
+            tmpdir,
+            false,
+            0,
+            crate::grid::LocalBuild {
+                git_sha: "test",
+                number: "0",
+            },
+        );
         module.state()
     }
 
@@ -161,10 +169,7 @@ mod tests {
             )
             .await
             .expect_err("unknown-node routing must fail");
-        assert_eq!(
-            outcome,
-            "explicit grid node nonexistent-node-id is unknown"
-        );
+        assert_eq!(outcome, "explicit grid node nonexistent-node-id is unknown");
         // Control commands interpret nodeId themselves; they must reach the
         // local handler, including when the named node cannot be routed.
         for command in [
@@ -173,7 +178,11 @@ mod tests {
             crate::grid::commands::ROUTE,
         ] {
             let outcome = interceptor
-                .try_route(command, &serde_json::json!({"nodeId": "nonexistent-node-id"}), None)
+                .try_route(
+                    command,
+                    &serde_json::json!({"nodeId": "nonexistent-node-id"}),
+                    None,
+                )
                 .await
                 .expect("grid administration stays local");
             assert!(matches!(outcome, InterceptorOutcome::Decline));

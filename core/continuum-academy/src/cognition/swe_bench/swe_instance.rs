@@ -297,7 +297,8 @@ pub const ENV_CACHE_REPOINT_FAILED: &str = "cached-env re-point failed";
 pub fn swe_cache_dir() -> PathBuf {
     crate::paths::continuum_home()
         .unwrap_or_else(|_| {
-            PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())).join(".continuum")
+            PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()))
+                .join(".continuum")
         })
         .join("benchmarks")
         .join("swe")
@@ -384,7 +385,10 @@ pub fn regrade_history_path(instance_id: &str) -> PathBuf {
 pub fn record_verdict(verdict: &SweVerdict, is_gold: bool) -> Result<Option<PathBuf>, String> {
     let recorded = persist_verdict(verdict, is_gold)?;
     if recorded.is_some() {
-        crate::cognition::extensions::settle_instance_credit(&verdict.instance_id, verdict.resolved);
+        crate::cognition::extensions::settle_instance_credit(
+            &verdict.instance_id,
+            verdict.resolved,
+        );
     }
     Ok(recorded)
 }
@@ -395,7 +399,12 @@ pub async fn record_card_verdict(
     verdict: &SweVerdict,
     card: uuid::Uuid,
 ) -> Result<Option<PathBuf>, String> {
-    record_card_verdict_with(verdict, card, crate::cognition::extensions::settle_card_credit).await
+    record_card_verdict_with(
+        verdict,
+        card,
+        crate::cognition::extensions::settle_card_credit,
+    )
+    .await
 }
 
 pub async fn record_card_verdict_with<F, Fut>(

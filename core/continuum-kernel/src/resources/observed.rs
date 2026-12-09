@@ -18,7 +18,12 @@ impl Observed {
     pub fn now() -> Self {
         let elapsed = ORIGIN.get_or_init(Instant::now).elapsed();
         // 584 years of uptime saturates at the last representable instant: later is still never earlier
-        Self(elapsed.as_secs().saturating_mul(1_000_000_000).saturating_add(u64::from(elapsed.subsec_nanos())))
+        Self(
+            elapsed
+                .as_secs()
+                .saturating_mul(1_000_000_000)
+                .saturating_add(u64::from(elapsed.subsec_nanos())),
+        )
     }
 
     /// Before every reading: what a source with no reading yet reports, so it never clears a landing.

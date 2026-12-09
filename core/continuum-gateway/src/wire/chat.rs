@@ -1,10 +1,16 @@
 //! OpenAI Chat Completions (`POST /v1/chat/completions`): Hermes, opencode, and most agents.
 
 use super::decode::{self, present};
-use super::{event, place_system, stopped_for_tools, text_of, tool_calls, BadRequest, Call, ErrorKind, Finish, Frame, Wire};
+use super::{
+    event, place_system, stopped_for_tools, text_of, tool_calls, BadRequest, Call, ErrorKind,
+    Finish, Frame, Wire,
+};
 use continuum_engine::ai::adapter::GenerationChunk;
 use continuum_engine::ai::types::ImageInput;
-use continuum_engine::ai::{ChatMessage, ContentPart, MessageContent, NativeToolSpec, TextGenerationRequest, TextGenerationResponse, ToolChoice};
+use continuum_engine::ai::{
+    ChatMessage, ContentPart, MessageContent, NativeToolSpec, TextGenerationRequest,
+    TextGenerationResponse, ToolChoice,
+};
 use serde_json::{json, Value};
 
 /// A Chat Completions request's required fields; everything else stays in `rest`.
@@ -27,7 +33,11 @@ impl Wire for Chat {
     const NAME: &'static str = "openai_chat";
 
     fn decode(body: Value) -> Result<Call, BadRequest> {
-        let Required { model, messages, rest } = decode::fields(body)?;
+        let Required {
+            model,
+            messages,
+            rest,
+        } = decode::fields(body)?;
         let body = Value::Object(rest);
         let (system_prompt, messages) = place_system(None, conversation(&messages)?);
         let mut request = TextGenerationRequest {
@@ -41,7 +51,10 @@ impl Wire for Chat {
             ..Default::default()
         };
         decode::sampling(&body, &mut request)?;
-        Ok(Call { request, stream: decode::streamed(&body)? })
+        Ok(Call {
+            request,
+            stream: decode::streamed(&body)?,
+        })
     }
 
     fn answer(response: &TextGenerationResponse, finish: Finish, id: &str) -> Value {
@@ -71,7 +84,11 @@ impl Wire for Chat {
     }
 
     fn streamer(model: &str, id: &str) -> Self {
-        Self { model: model.to_owned(), id: id.to_owned(), created: continuum_base::time::EpochMs::now().secs() }
+        Self {
+            model: model.to_owned(),
+            id: id.to_owned(),
+            created: continuum_base::time::EpochMs::now().secs(),
+        }
     }
 
     fn opened(&mut self) -> Vec<Frame> {
@@ -81,7 +98,9 @@ impl Wire for Chat {
     fn chunk(&mut self, chunk: &GenerationChunk) -> Vec<Frame> {
         match chunk {
             GenerationChunk::Token(text) => vec![self.delta(json!({"content": text}), Value::Null)],
-            GenerationChunk::Reasoning(text) => vec![self.delta(json!({"reasoning_content": text}), Value::Null)],
+            GenerationChunk::Reasoning(text) => {
+                vec![self.delta(json!({"reasoning_content": text}), Value::Null)]
+            }
             _ => Vec::new(), // prefill progress has no Chat Completions form
         }
     }
@@ -101,21 +120,30 @@ impl Wire for Chat {
             events.push(self.delta(json!({"tool_calls": calls}), Value::Null));
         }
         events.push(self.delta(json!({}), json!(finish_reason(response, finish))));
-        events.push(event(None, &json!({"id": self.id, "object": "chat.completion.chunk", "created": self.created,
-            "model": self.model, "choices": [], "usage": usage(response)})));
+        events.push(event(
+            None,
+            &json!({"id": self.id, "object": "chat.completion.chunk", "created": self.created,
+            "model": self.model, "choices": [], "usage": usage(response)}),
+        ));
         events.push(Frame::done());
         events
     }
 
     fn failed(&mut self, message: &str) -> Vec<Frame> {
-        vec![event(None, &Self::error(ErrorKind::Engine, message)), Frame::done()]
+        vec![
+            event(None, &Self::error(ErrorKind::Engine, message)),
+            Frame::done(),
+        ]
     }
 }
 
 impl Chat {
     fn delta(&self, delta: Value, finish_reason: Value) -> Frame {
-        event(None, &json!({"id": self.id, "object": "chat.completion.chunk", "created": self.created, "model": self.model,
-            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}]}))
+        event(
+            None,
+            &json!({"id": self.id, "object": "chat.completion.chunk", "created": self.created, "model": self.model,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}]}),
+        )
     }
 }
 
@@ -144,7 +172,10 @@ fn function_call((id, name, input): &(String, String, Value)) -> Value {
 fn conversation(messages: &[Value]) -> Result<Vec<ChatMessage>, BadRequest> {
     let mut out = Vec::new();
     for m in messages {
-        let role = m.get("role").and_then(Value::as_str).ok_or_else(|| BadRequest("a message has no `role`".into()))?;
+        let role = m
+            .get("role")
+            .and_then(Value::as_str)
+            .ok_or_else(|| BadRequest("a message has no `role`".into()))?;
         let content = &m["content"];
         match role {
             "assistant" => {
@@ -153,27 +184,58 @@ fn conversation(messages: &[Value]) -> Result<Vec<ChatMessage>, BadRequest> {
                 if !text.is_empty() {
                     parts.push(ContentPart::Text { text });
                 }
-                for call in m.get("tool_calls").and_then(Value::as_array).into_iter().flatten() {
-                    let function = call.get("function").ok_or_else(|| BadRequest("a tool call has no `function`".into()))?;
-                    let arguments = function.get("arguments").and_then(Value::as_str).unwrap_or("{}"); // unwrap_or: a call with no arguments
+                for call in m
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let function = call
+                        .get("function")
+                        .ok_or_else(|| BadRequest("a tool call has no `function`".into()))?;
+                    let arguments = function
+                        .get("arguments")
+                        .and_then(Value::as_str)
+                        .unwrap_or("{}"); // unwrap_or: a call with no arguments
                     parts.push(ContentPart::ToolUse {
-                        id: call.get("id").and_then(Value::as_str).unwrap_or_default().to_owned(), // unwrap_or_default: an unnamed call keeps an empty id
-                        name: function.get("name").and_then(Value::as_str).ok_or_else(|| BadRequest("a tool call has no name".into()))?.to_owned(),
-                        input: serde_json::from_str(arguments).unwrap_or_else(|_| Value::String(arguments.to_owned())), // unwrap_or_else: arguments that are not JSON pass through as written
+                        id: call
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(), // unwrap_or_default: an unnamed call keeps an empty id
+                        name: function
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| BadRequest("a tool call has no name".into()))?
+                            .to_owned(),
+                        input: serde_json::from_str(arguments)
+                            .unwrap_or_else(|_| Value::String(arguments.to_owned())), // unwrap_or_else: arguments that are not JSON pass through as written
                     });
                 }
-                out.push(ChatMessage { role: "assistant".into(), content: MessageContent::Parts(parts), name: None });
+                out.push(ChatMessage {
+                    role: "assistant".into(),
+                    content: MessageContent::Parts(parts),
+                    name: None,
+                });
             }
             "tool" => out.push(ChatMessage {
                 role: "tool".into(),
                 content: MessageContent::Parts(vec![ContentPart::ToolResult {
-                    tool_use_id: m.get("tool_call_id").and_then(Value::as_str).ok_or_else(|| BadRequest("a tool message has no `tool_call_id`".into()))?.to_owned(),
+                    tool_use_id: m
+                        .get("tool_call_id")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| BadRequest("a tool message has no `tool_call_id`".into()))?
+                        .to_owned(),
                     content: text_of(content),
                     is_error: None,
                 }]),
                 name: None,
             }),
-            _ => out.push(ChatMessage { role: role.to_owned(), content: user_content(content), name: None }),
+            _ => out.push(ChatMessage {
+                role: role.to_owned(),
+                content: user_content(content),
+                name: None,
+            }),
         }
     }
     Ok(out)
@@ -185,8 +247,12 @@ fn user_content(content: &Value) -> MessageContent {
             parts
                 .iter()
                 .filter_map(|p| match p.get("type").and_then(Value::as_str)? {
-                    "text" => Some(ContentPart::Text { text: p.get("text").and_then(Value::as_str)?.to_owned() }),
-                    "image_url" => Some(ContentPart::Image { image: image(p.get("image_url")?.get("url")?.as_str()?) }),
+                    "text" => Some(ContentPart::Text {
+                        text: p.get("text").and_then(Value::as_str)?.to_owned(),
+                    }),
+                    "image_url" => Some(ContentPart::Image {
+                        image: image(p.get("image_url")?.get("url")?.as_str()?),
+                    }),
                     _ => None,
                 })
                 .collect(),
@@ -197,9 +263,20 @@ fn user_content(content: &Value) -> MessageContent {
 
 /// An image URL, or a `data:` URL carrying its bytes.
 pub(super) fn image(url: &str) -> ImageInput {
-    match url.strip_prefix("data:").and_then(|rest| rest.split_once(";base64,")) {
-        Some((mime, data)) => ImageInput { url: None, base64: Some(data.to_owned()), mime_type: Some(mime.to_owned()) },
-        None => ImageInput { url: Some(url.to_owned()), base64: None, mime_type: None },
+    match url
+        .strip_prefix("data:")
+        .and_then(|rest| rest.split_once(";base64,"))
+    {
+        Some((mime, data)) => ImageInput {
+            url: None,
+            base64: Some(data.to_owned()),
+            mime_type: Some(mime.to_owned()),
+        },
+        None => ImageInput {
+            url: Some(url.to_owned()),
+            base64: None,
+            mime_type: None,
+        },
     }
 }
 
@@ -210,8 +287,15 @@ fn tool(entry: &Value) -> Result<NativeToolSpec, String> {
         Some(other) => return Err(decode::unserved(other, "`function`")),
         None => return Err("has no `type`".into()),
     }
-    let function = entry.get("function").filter(|f| f.is_object()).ok_or("has no `function` object")?;
-    decode::tool_spec(function.get("name"), function.get("description"), function.get("parameters"))
+    let function = entry
+        .get("function")
+        .filter(|f| f.is_object())
+        .ok_or("has no `function` object")?;
+    decode::tool_spec(
+        function.get("name"),
+        function.get("description"),
+        function.get("parameters"),
+    )
 }
 
 /// The OpenAI `tool_choice`: a mode (`required` is the engine's `any`), or one function by
@@ -220,10 +304,21 @@ fn tool(entry: &Value) -> Result<NativeToolSpec, String> {
 pub(super) fn tool_choice(body: &Value) -> Result<Option<ToolChoice>, BadRequest> {
     match present(body, "tool_choice") {
         None => Ok(None),
-        Some(Value::String(mode)) => decode::choice_mode(mode, &[("none", "none"), ("auto", "auto"), ("required", "any")]).map(Some),
-        Some(choice @ Value::Object(_)) => {
-            decode::choice_named(choice.get("function").and_then(|f| f.get("name")).or_else(|| choice.get("name"))).map(Some)
-        }
-        Some(other) => Err(BadRequest(format!("`tool_choice` must be a mode or an object, got {}", decode::kind(other)))),
+        Some(Value::String(mode)) => decode::choice_mode(
+            mode,
+            &[("none", "none"), ("auto", "auto"), ("required", "any")],
+        )
+        .map(Some),
+        Some(choice @ Value::Object(_)) => decode::choice_named(
+            choice
+                .get("function")
+                .and_then(|f| f.get("name"))
+                .or_else(|| choice.get("name")),
+        )
+        .map(Some),
+        Some(other) => Err(BadRequest(format!(
+            "`tool_choice` must be a mode or an object, got {}",
+            decode::kind(other)
+        ))),
     }
 }

@@ -114,12 +114,19 @@ impl History {
         let [view, ..] = &self.kept;
         view.as_ref()
             .filter(|kept| &kept.basis == under)
-            .map(|kept| preserve::LeavingCheckpoint { blocks: &kept.blocks, end: kept.end })
+            .map(|kept| preserve::LeavingCheckpoint {
+                blocks: &kept.blocks,
+                end: kept.end,
+            })
     }
 
     /// Her history back from a restart with her view-end checkpoint, when it came back
     /// with her blocks, under `basis`, the genes they resume under.
-    pub(super) fn with_view(mut self, view: Option<preserve::RestoredCheckpoint>, basis: &Basis) -> Self {
+    pub(super) fn with_view(
+        mut self,
+        view: Option<preserve::RestoredCheckpoint>,
+        basis: &Basis,
+    ) -> Self {
         if let Some(view) = view {
             self.save(Boundary::View, view.blocks, view.end, basis);
         }
@@ -128,7 +135,12 @@ impl History {
 
     /// Her deepest checkpoint at or below `end`, the furthest she can be rewound without passing it.
     pub(super) fn deepest_at_or_below(&self, end: usize) -> Option<usize> {
-        self.kept.iter().flatten().map(|kept| kept.end).filter(|&at| at <= end).max()
+        self.kept
+            .iter()
+            .flatten()
+            .map(|kept| kept.end)
+            .filter(|&at| at <= end)
+            .max()
     }
     pub(super) fn deepest(&self) -> Option<usize> {
         self.kept.iter().flatten().map(|s| s.end).max()

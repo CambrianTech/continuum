@@ -19,9 +19,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::DatasetService;
+use crate::cognition::inbox_admission::content_hash_sha256;
 use crate::commands::training_trigger::submit::SubmitParams;
 use crate::genome::corpus_ref::CorpusRef;
-use crate::cognition::inbox_admission::content_hash_sha256;
 
 const SCHEMA_VERSION: u32 = 1;
 const SUBMISSION_FILE: &str = "submission.json";

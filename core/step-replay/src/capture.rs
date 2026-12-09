@@ -46,13 +46,18 @@ pub enum LoadError {
     /// The captures directory could not be listed.
     List { dir: PathBuf, cause: std::io::Error },
     /// A capture file could not be read.
-    Read { file: PathBuf, cause: std::io::Error },
+    Read {
+        file: PathBuf,
+        cause: std::io::Error,
+    },
 }
 
 impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LoadError::List { dir, cause } => write!(f, "cannot list captures at {}: {cause}", dir.display()),
+            LoadError::List { dir, cause } => {
+                write!(f, "cannot list captures at {}: {cause}", dir.display())
+            }
             LoadError::Read { file, cause } => write!(f, "cannot read {}: {cause}", file.display()),
         }
     }
@@ -62,14 +67,20 @@ impl std::fmt::Display for LoadError {
 pub fn load(dir: &Path) -> Result<BTreeMap<String, Vec<Act>>, LoadError> {
     let mut acts: BTreeMap<String, (String, Act)> = BTreeMap::new();
     let mut done: BTreeMap<String, (Vec<Call>, bool)> = BTreeMap::new();
-    let list = |cause| LoadError::List { dir: dir.to_path_buf(), cause };
+    let list = |cause| LoadError::List {
+        dir: dir.to_path_buf(),
+        cause,
+    };
     let entries = std::fs::read_dir(dir).map_err(list)?;
     for entry in entries {
         let path = entry.map_err(list)?.path();
         if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
             continue;
         }
-        let text = std::fs::read_to_string(&path).map_err(|cause| LoadError::Read { file: path.clone(), cause })?;
+        let text = std::fs::read_to_string(&path).map_err(|cause| LoadError::Read {
+            file: path.clone(),
+            cause,
+        })?;
         for line in text.lines() {
             let submitted = line.contains("\"event\":\"submitted\"");
             if !submitted && !line.contains("\"event\":\"completed\"") {
@@ -80,9 +91,15 @@ pub fn load(dir: &Path) -> Result<BTreeMap<String, Vec<Act>>, LoadError> {
                 Ok(row) => row,
                 Err(_) => continue,
             };
-            let Some(id) = row["request_id"].as_str() else { continue };
+            let Some(id) = row["request_id"].as_str() else {
+                continue;
+            };
             if submitted {
-                let (Some(mind), Some(at_ms)) = (row["persona_id"].as_str(), row["captured_at_ms"].as_u64()) else { continue };
+                let (Some(mind), Some(at_ms)) =
+                    (row["persona_id"].as_str(), row["captured_at_ms"].as_u64())
+                else {
+                    continue;
+                };
                 let act = Act {
                     request_id: id.to_owned(),
                     at_ms,
@@ -107,7 +124,11 @@ pub fn load(dir: &Path) -> Result<BTreeMap<String, Vec<Act>>, LoadError> {
         by_mind.entry(mind).or_default().push(act);
     }
     for list in by_mind.values_mut() {
-        list.sort_by(|a, b| a.at_ms.cmp(&b.at_ms).then_with(|| a.request_id.cmp(&b.request_id)));
+        list.sort_by(|a, b| {
+            a.at_ms
+                .cmp(&b.at_ms)
+                .then_with(|| a.request_id.cmp(&b.request_id))
+        });
     }
     Ok(by_mind)
 }
@@ -121,9 +142,16 @@ fn shown(messages: &serde_json::Value) -> Shown {
             serde_json::Value::Array(parts) => {
                 for part in parts {
                     match part["type"].as_str() {
-                        Some("tool_use") => out.calls.extend(part["id"].as_str().map(str::to_owned)),
+                        Some("tool_use") => {
+                            out.calls.extend(part["id"].as_str().map(str::to_owned))
+                        }
                         Some("tool_result") => {
-                            out.outcomes.extend(part["tool_use_id"].as_str().or(part["id"].as_str()).map(str::to_owned));
+                            out.outcomes.extend(
+                                part["tool_use_id"]
+                                    .as_str()
+                                    .or(part["id"].as_str())
+                                    .map(str::to_owned),
+                            );
                             if let Some(text) = part["content"].as_str() {
                                 read_text(text, Whose::Hers, &mut out);
                             }
@@ -155,7 +183,9 @@ enum Whose {
 /// The result markers in one text: whole results (`[result #n;`) anywhere, and "its whole is #n
 /// above" only where the text is hers.
 fn read_text(text: &str, whose: Whose, out: &mut Shown) {
-    let hers = matches!(whose, Whose::Hers) || text.starts_with("[result #") || text.starts_with("[actions]");
+    let hers = matches!(whose, Whose::Hers)
+        || text.starts_with("[result #")
+        || text.starts_with("[actions]");
     let mut rest = text;
     while let Some(at) = rest.find("[result #") {
         rest = &rest[at + "[result #".len()..];
@@ -185,12 +215,17 @@ fn did(response: &serde_json::Value) -> (Vec<Call>, bool) {
         .flatten()
         .filter_map(|call| {
             let id = call["id"].as_str()?.to_owned();
-            let asked = format!("{}{}", call["name"].as_str().unwrap_or_default(), call["input"]); // unwrap_or_default: a nameless call compares by its input
+            let asked = format!(
+                "{}{}",
+                call["name"].as_str().unwrap_or_default(),
+                call["input"]
+            ); // unwrap_or_default: a nameless call compares by its input
             Some(Call { id, asked })
         })
         .collect();
     let text = response["text"].as_str().unwrap_or_default(); // unwrap_or_default: no text holds no prose call
-    let prose_call = calls.is_empty() && text.contains("\"name\"") && text.contains("\"arguments\"");
+    let prose_call =
+        calls.is_empty() && text.contains("\"name\"") && text.contains("\"arguments\"");
     (calls, prose_call)
 }
 
@@ -215,7 +250,8 @@ mod tests {
                 {"role": "user", "content": "[occurred 2026-11-21T03:00:03Z] peer: [result #5: repeat of #4, the same saved output, unchanged; its whole is #4 above]"}]}});
         let completed = serde_json::json!({"schema_version": 4, "event": "completed", "request_id": "r2",
             "response": {"text": "```json\n{\"name\": \"tool/output\", \"arguments\": {}}\n```", "toolCalls": []}});
-        std::fs::write(dir.join("A.jsonl"), format!("{submitted}\n{completed}\n")).expect("fixture"); // expect: fixture write in the test's own temp dir
+        std::fs::write(dir.join("A.jsonl"), format!("{submitted}\n{completed}\n"))
+            .expect("fixture"); // expect: fixture write in the test's own temp dir
         let minds = load(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         let minds = minds.expect("captures load"); // expect: the fixture is well formed

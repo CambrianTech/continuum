@@ -22,7 +22,10 @@ impl ServingDaemonModule {
     /// (`host_fit`).
     pub(super) async fn observe_host_settle(&self) {
         // A panicked read is no reading: never calm, never a wait that cannot end.
-        let reading = tokio::task::spawn_blocking(continuum_host::host_memory::read).await.ok().flatten();
+        let reading = tokio::task::spawn_blocking(continuum_host::host_memory::read)
+            .await
+            .ok()
+            .flatten();
         *self.host_reading.lock() = reading;
         let mut settle = self.host_settle.lock();
         *settle = settle.observe(reading.as_ref());
@@ -53,15 +56,23 @@ impl HostSettle {
         };
         let now = reading.compressed_bytes;
         match self.compressed_bytes() {
-            None => Self::First { compressed_bytes: now },
-            Some(before) if now < before => Self::Returning { compressed_bytes: now },
-            Some(_) => Self::Steady { compressed_bytes: now },
+            None => Self::First {
+                compressed_bytes: now,
+            },
+            Some(before) if now < before => Self::Returning {
+                compressed_bytes: now,
+            },
+            Some(_) => Self::Steady {
+                compressed_bytes: now,
+            },
         }
     }
 
     fn compressed_bytes(self) -> Option<u64> {
         match self {
-            Self::First { compressed_bytes } | Self::Returning { compressed_bytes } | Self::Steady { compressed_bytes } => Some(compressed_bytes),
+            Self::First { compressed_bytes }
+            | Self::Returning { compressed_bytes }
+            | Self::Steady { compressed_bytes } => Some(compressed_bytes),
             Self::Unread | Self::Unreadable => None,
         }
     }
@@ -80,7 +91,11 @@ pub(super) enum LaunchGate {
     Launch,
     /// The pool is below what the seated minds need and the host is still returning memory (or has
     /// not been read twice): the next reconcile sizes it from the settled reading.
-    AwaitSettle { pool: u64, need: u64, settle: HostSettle },
+    AwaitSettle {
+        pool: u64,
+        need: u64,
+        settle: HostSettle,
+    },
 }
 
 /// Whether a launch of `pool` tokens may go now, beside seated minds needing `need` in all. A pool
@@ -116,13 +131,43 @@ mod tests {
     fn a_launch_below_the_need_waits_only_while_the_host_returns_memory() {
         const GIB: u64 = 1 << 30;
         let first = HostSettle::Unread.observe(Some(&reading(34 * GIB)));
-        assert!(matches!(launch_gate(first, 2_048, 400_000), LaunchGate::AwaitSettle { .. }), "one reading compares with nothing");
+        assert!(
+            matches!(
+                launch_gate(first, 2_048, 400_000),
+                LaunchGate::AwaitSettle { .. }
+            ),
+            "one reading compares with nothing"
+        );
         let returning = first.observe(Some(&reading(20 * GIB)));
-        assert!(matches!(launch_gate(returning, 2_048, 400_000), LaunchGate::AwaitSettle { .. }), "the compressor shrank");
-        assert_eq!(launch_gate(returning, 400_000, 400_000), LaunchGate::Launch, "a pool that holds the need never waits");
+        assert!(
+            matches!(
+                launch_gate(returning, 2_048, 400_000),
+                LaunchGate::AwaitSettle { .. }
+            ),
+            "the compressor shrank"
+        );
+        assert_eq!(
+            launch_gate(returning, 400_000, 400_000),
+            LaunchGate::Launch,
+            "a pool that holds the need never waits"
+        );
         let steady = returning.observe(Some(&reading(20 * GIB)));
-        assert_eq!(launch_gate(steady, 2_048, 400_000), LaunchGate::Launch, "a settled host launches what it holds");
-        assert_eq!(steady.observe(Some(&reading(21 * GIB))), HostSettle::Steady { compressed_bytes: 21 * GIB }, "a growing compressor is not memory coming back");
-        assert_eq!(launch_gate(returning.observe(None), 2_048, 400_000), LaunchGate::Launch, "no reading can never settle: never a dark node");
+        assert_eq!(
+            launch_gate(steady, 2_048, 400_000),
+            LaunchGate::Launch,
+            "a settled host launches what it holds"
+        );
+        assert_eq!(
+            steady.observe(Some(&reading(21 * GIB))),
+            HostSettle::Steady {
+                compressed_bytes: 21 * GIB
+            },
+            "a growing compressor is not memory coming back"
+        );
+        assert_eq!(
+            launch_gate(returning.observe(None), 2_048, 400_000),
+            LaunchGate::Launch,
+            "no reading can never settle: never a dark node"
+        );
     }
 }

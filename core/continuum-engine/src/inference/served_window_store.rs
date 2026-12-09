@@ -56,7 +56,10 @@ impl StoredServedWindow {
         if self.lanes == 0 {
             return None;
         }
-        if self.observed_prompt_tokens.is_some_and(|tokens| self.per_slot_window < tokens) {
+        if self
+            .observed_prompt_tokens
+            .is_some_and(|tokens| self.per_slot_window < tokens)
+        {
             return None;
         }
         Some((self.per_slot_window, self.lanes))
@@ -83,9 +86,7 @@ fn path_under(home: &Path) -> PathBuf {
 }
 
 fn default_path() -> Option<PathBuf> {
-    crate::paths::continuum_home()
-        .ok()
-        .map(|h| path_under(&h))
+    crate::paths::continuum_home().ok().map(|h| path_under(&h))
 }
 
 /// Historical cache geometry. The caller must check model and current workload fit.
@@ -95,7 +96,10 @@ pub fn load_geometry() -> Option<StoredServedWindow> {
 /// The remembered window for `model_id`, if the store holds one for THAT model.
 /// Missing or foreign = `None` silently; corrupt = `None` with a probe.
 pub fn load_for(model_id: &str) -> Option<u32> {
-    default_path().and_then(|p| load_from(&p)).filter(|s| s.model_id == model_id && s.cache_geometry().is_some()).map(|s| s.per_slot_window)
+    default_path()
+        .and_then(|p| load_from(&p))
+        .filter(|s| s.model_id == model_id && s.cache_geometry().is_some())
+        .map(|s| s.per_slot_window)
 }
 
 pub fn load_from(path: &Path) -> Option<StoredServedWindow> {
@@ -129,13 +133,22 @@ pub fn load_from(path: &Path) -> Option<StoredServedWindow> {
 /// Record a settled launch separately from the last successfully observed geometry.
 /// The serving reconciler calls this under its existing ServingOperation guard;
 /// authority planning only reads the store and never races a second writer.
-pub fn record_reconciled(geometry: ServedGeometry, settled_now: bool, observed_prompt: Option<u32>) {
+pub fn record_reconciled(
+    geometry: ServedGeometry,
+    settled_now: bool,
+    observed_prompt: Option<u32>,
+) {
     if let Some(path) = default_path() {
         record_reconciled_to(&path, geometry, settled_now, observed_prompt);
     }
 }
 
-fn record_reconciled_to(path: &Path, geometry: ServedGeometry, settled_now: bool, observed_prompt: Option<u32>) {
+fn record_reconciled_to(
+    path: &Path,
+    geometry: ServedGeometry,
+    settled_now: bool,
+    observed_prompt: Option<u32>,
+) {
     if settled_now {
         save_candidate_to(path, geometry.clone());
     }
@@ -153,7 +166,11 @@ fn save_candidate_to(path: &Path, geometry: ServedGeometry) {
     };
     let candidate = geometry;
     // Settlement repeats; a later tick cannot rewrite an owned generation's shape.
-    if stored.candidate.as_ref().is_some_and(|old| old.generation == candidate.generation) {
+    if stored
+        .candidate
+        .as_ref()
+        .is_some_and(|old| old.generation == candidate.generation)
+    {
         return;
     }
     if stored.candidate.as_ref() != Some(&candidate) {
@@ -165,7 +182,9 @@ fn save_candidate_to(path: &Path, geometry: ServedGeometry) {
 /// Record usage only for the settled generation that produced it. Successful
 /// service does not certify that this geometry satisfies future workloads.
 fn observe_to(path: &Path, geometry: &ServedGeometry, tokens: u32) {
-    let Some(mut stored) = load_from(path) else { return };
+    let Some(mut stored) = load_from(path) else {
+        return;
+    };
     // Only promote candidates that were recorded under the same generation lease.
     if !stored.candidate.as_ref().is_some_and(|c| *c == *geometry) {
         return;
@@ -194,7 +213,10 @@ fn observe_to(path: &Path, geometry: &ServedGeometry, tokens: u32) {
 /// over the old one, so a crash leaves the previous record or the new one, never a torn file.
 fn place(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err(std::io::Error::other(format!("{} names no file in a directory", path.display())));
+        return Err(std::io::Error::other(format!(
+            "{} names no file in a directory",
+            path.display()
+        )));
     };
     std::fs::create_dir_all(dir)?;
     let mut staged = continuum_host::durable::Staging::new_in(dir)?;
@@ -228,70 +250,153 @@ fn write_record(path: &Path, stored: &StoredServedWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inference::planning::serving_plan::{plan_serving_at_rest, HostBudget, ModelFootprint, ServingDemand};
+    use crate::inference::planning::serving_plan::{
+        plan_serving_at_rest, HostBudget, ModelFootprint, ServingDemand,
+    };
     use crate::inference::planning::window_allocator::{test_tokens, LaneRequirement};
 
     #[test]
     fn observed_collapse_survives_restart_as_history_not_an_allocation_limit() {
         let home = tempfile::tempdir().unwrap();
         let path = path_under(home.path());
-        let model = ModelFootprint { model_id: "qwen-27b".into(), weights_bytes: 19 << 30,
-            kv_per_token: 33_000, context_window: 262_144, capability_rank: 9, fixed_per_lane_bytes: 0 };
-        let host = HostBudget { usable_bytes: 30 << 30, perf_cores: 8 };
-        let initial = plan_serving_at_rest(&host, std::slice::from_ref(&model), None,
+        let model = ModelFootprint {
+            model_id: "qwen-27b".into(),
+            weights_bytes: 19 << 30,
+            kv_per_token: 33_000,
+            context_window: 262_144,
+            capability_rank: 9,
+            fixed_per_lane_bytes: 0,
+        };
+        let host = HostBudget {
+            usable_bytes: 30 << 30,
+            perf_cores: 8,
+        };
+        let initial = plan_serving_at_rest(
+            &host,
+            std::slice::from_ref(&model),
+            None,
             &ServingDemand::new(2, Some(70_000)).with_requirements(vec![
                 LaneRequirement::declared(uuid::Uuid::new_v4(), test_tokens(70_000)),
-                LaneRequirement::declared(uuid::Uuid::new_v4(), test_tokens(70_000))])).unwrap();
-        let large = ServedGeometry { model_id: model.model_id.clone(), generation: uuid::Uuid::new_v4(),
-            per_slot_window: initial.served_context_window, lanes: initial.lanes };
+                LaneRequirement::declared(uuid::Uuid::new_v4(), test_tokens(70_000)),
+            ]),
+        )
+        .unwrap();
+        let large = ServedGeometry {
+            model_id: model.model_id.clone(),
+            generation: uuid::Uuid::new_v4(),
+            per_slot_window: initial.served_context_window,
+            lanes: initial.lanes,
+        };
         record_reconciled_to(&path, large.clone(), false, Some(60_000));
-        assert!(load_from(&path).is_none(), "usage cannot settle an unrecorded launch");
+        assert!(
+            load_from(&path).is_none(),
+            "usage cannot settle an unrecorded launch"
+        );
         record_reconciled_to(&path, large.clone(), true, None);
         assert_eq!(load_from(&path).unwrap().cache_geometry(), None);
         // A long turn finishes after settlement: the next reconcile must consume
         // its terminal sample without requiring another settlement edge.
         record_reconciled_to(&path, large.clone(), false, Some(60_000));
-        let pressure = HostBudget { usable_bytes: model.peak_resident_bytes(8192, 1), perf_cores: 8 };
-        let pressured = plan_serving_at_rest(&pressure, std::slice::from_ref(&model), None,
-            &ServingDemand::new(2, Some(70_000))).unwrap();
+        let pressure = HostBudget {
+            usable_bytes: model.peak_resident_bytes(8192, 1),
+            perf_cores: 8,
+        };
+        let pressured = plan_serving_at_rest(
+            &pressure,
+            std::slice::from_ref(&model),
+            None,
+            &ServingDemand::new(2, Some(70_000)),
+        )
+        .unwrap();
         assert_eq!(pressured.lanes, 1);
         assert!(pressured.served_context_window < large.per_slot_window);
-        let collapse = ServedGeometry { generation: uuid::Uuid::new_v4(), per_slot_window: pressured.served_context_window,
-            lanes: pressured.lanes, ..large.clone() };
+        let collapse = ServedGeometry {
+            generation: uuid::Uuid::new_v4(),
+            per_slot_window: pressured.served_context_window,
+            lanes: pressured.lanes,
+            ..large.clone()
+        };
         record_reconciled_to(&path, collapse.clone(), true, None);
-        assert_eq!(load_from(&path).unwrap().cache_geometry(), Some((70_000, 2)));
+        assert_eq!(
+            load_from(&path).unwrap().cache_geometry(),
+            Some((70_000, 2))
+        );
         // Another endpoint/model, the prior generation, and a rewritten same-generation
         // shape cannot certify the current candidate's usage.
-        for foreign in [large.clone(), ServedGeometry { model_id: "neighbor".into(), ..collapse.clone() },
-            ServedGeometry { generation: uuid::Uuid::new_v4(), ..collapse.clone() }] {
+        for foreign in [
+            large.clone(),
+            ServedGeometry {
+                model_id: "neighbor".into(),
+                ..collapse.clone()
+            },
+            ServedGeometry {
+                generation: uuid::Uuid::new_v4(),
+                ..collapse.clone()
+            },
+        ] {
             observe_to(&path, &foreign, 1000);
         }
-        save_candidate_to(&path, ServedGeometry { lanes: 2, ..collapse.clone() });
+        save_candidate_to(
+            &path,
+            ServedGeometry {
+                lanes: 2,
+                ..collapse.clone()
+            },
+        );
         assert_eq!(load_from(&path).unwrap().candidate, Some(collapse.clone()));
         record_reconciled_to(&path, collapse.clone(), false, Some(2048));
         let restarted = load_from(&path).unwrap();
-        assert_eq!(restarted.cache_geometry(), Some((collapse.per_slot_window, 1)));
+        assert_eq!(
+            restarted.cache_geometry(),
+            Some((collapse.per_slot_window, 1))
+        );
         assert_eq!(restarted.observed_prompt_tokens, Some(2048));
         // Both real allocation branches use the same current demand and already
         // credited budget for cold boot and settled reconciliation.
-        for requirements in [vec![], vec![LaneRequirement::declared(uuid::Uuid::new_v4(), test_tokens(70_000)),
-            LaneRequirement::declared(uuid::Uuid::new_v4(), test_tokens(70_000))]] {
+        for requirements in [
+            vec![],
+            vec![
+                LaneRequirement::declared(uuid::Uuid::new_v4(), test_tokens(70_000)),
+                LaneRequirement::declared(uuid::Uuid::new_v4(), test_tokens(70_000)),
+            ],
+        ] {
             // Legacy callers express their current per-lane requirement through
             // the measured prompt median (56k plus existing headroom = 70k).
             // Without it they may legitimately choose two narrower lanes.
-            let demand = ServingDemand::new(2, Some(70_000)).with_sent_median(Some(56_000))
+            let demand = ServingDemand::new(2, Some(70_000))
+                .with_sent_median(Some(56_000))
                 .with_sticky_window(Some(restarted.per_slot_window))
                 .with_requirements(requirements);
-            let cold = plan_serving_at_rest(&host, std::slice::from_ref(&model), None, &demand).unwrap();
-            let settled = plan_serving_at_rest(&host, std::slice::from_ref(&model), Some(&model.model_id), &demand).unwrap();
+            let cold =
+                plan_serving_at_rest(&host, std::slice::from_ref(&model), None, &demand).unwrap();
+            let settled = plan_serving_at_rest(
+                &host,
+                std::slice::from_ref(&model),
+                Some(&model.model_id),
+                &demand,
+            )
+            .unwrap();
             assert_eq!(cold.lanes, 2);
             assert!(cold.served_context_window >= 70_000);
-            assert_eq!((cold.lanes, cold.served_context_window), (settled.lanes, settled.served_context_window));
-            assert!(model.peak_resident_bytes(cold.served_context_window, cold.lanes) <= host.usable_bytes);
-            let tight = HostBudget { usable_bytes: model.peak_resident_bytes(cold.served_context_window, 1), ..host };
-            let edge = plan_serving_at_rest(&tight, std::slice::from_ref(&model), None, &demand).unwrap();
+            assert_eq!(
+                (cold.lanes, cold.served_context_window),
+                (settled.lanes, settled.served_context_window)
+            );
+            assert!(
+                model.peak_resident_bytes(cold.served_context_window, cold.lanes)
+                    <= host.usable_bytes
+            );
+            let tight = HostBudget {
+                usable_bytes: model.peak_resident_bytes(cold.served_context_window, 1),
+                ..host
+            };
+            let edge =
+                plan_serving_at_rest(&tight, std::slice::from_ref(&model), None, &demand).unwrap();
             assert_eq!(edge.lanes, 1);
-            assert!(model.peak_resident_bytes(edge.served_context_window, edge.lanes) <= tight.usable_bytes);
+            assert!(
+                model.peak_resident_bytes(edge.served_context_window, edge.lanes)
+                    <= tight.usable_bytes
+            );
         }
     }
 
@@ -351,7 +456,10 @@ mod tests {
         observe_to(&path, &gen_b, steady_tokens);
 
         let after_steady = load_from(&path).unwrap();
-        assert_eq!(after_steady.lanes, 2, "steady settlement + usage must promote lanes to 2");
+        assert_eq!(
+            after_steady.lanes, 2,
+            "steady settlement + usage must promote lanes to 2"
+        );
         assert_eq!(
             after_steady.cache_geometry(),
             Some((8_000, 2)),

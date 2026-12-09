@@ -65,7 +65,11 @@ fn record_at(persona: Uuid, card_ref: &str, error: &str, now: Instant) {
     let Ok(mut map) = ring().lock() else { return };
     let entries = map.entry(persona).or_default();
     entries.retain(|e| e.card_ref != card_ref && now.duration_since(e.at) < REJECTION_FACT_TTL);
-    entries.push(Entry { at: now, card_ref: card_ref.to_string(), line });
+    entries.push(Entry {
+        at: now,
+        card_ref: card_ref.to_string(),
+        line,
+    });
 }
 
 /// The persona's still-live rejection facts, newest last. Prunes expired
@@ -123,7 +127,9 @@ mod tests {
         assert_eq!(facts.len(), 2, "one fact per card: {facts:?}");
         assert!(facts[0].contains("card0"), "the other card's fact is kept");
         assert!(
-            facts.last().is_some_and(|f| f.contains("card1") && f.contains("attempt 5")),
+            facts
+                .last()
+                .is_some_and(|f| f.contains("card1") && f.contains("attempt 5")),
             "the storm's newest rejection is the one kept, newest last"
         );
     }

@@ -7,9 +7,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use continuum_sage::component::{node, start, Component, Ctx, Key, Known, LastSeen, Novelty, Running, Source, Urgency, Wiring};
 use continuum_flow::dataflow::{OwnerId, Publisher, Snapshot, TopicName};
 use continuum_flow::Qos;
+use continuum_sage::component::{
+    node, start, Component, Ctx, Key, Known, LastSeen, Novelty, Running, Source, Urgency, Wiring,
+};
 
 use super::Promotion;
 
@@ -57,7 +59,10 @@ impl Component for HotTier {
         let copying = stored.clone();
         let promotion = match tokio::task::spawn_blocking(move || super::promote(&copying)).await {
             Ok(promotion) => promotion,
-            Err(join) => Promotion::Failed { stored: stored.clone(), why: join.to_string() },
+            Err(join) => Promotion::Failed {
+                stored: stored.clone(),
+                why: join.to_string(),
+            },
         };
         ctx.publish(&mut self.placed, promotion);
         self.seen.learn(&stored);
@@ -77,12 +82,28 @@ static LAUNCHER: OnceLock<parking_lot::Mutex<Option<Launcher>>> = OnceLock::new(
 pub fn serve(stored: &Path) {
     let launcher = LAUNCHER.get_or_init(|| {
         let bus = node();
-        let launcher = Source::on(bus, SERVING, Key::ONE, "serving-launch").ok().map(|served| {
-            let tier = bus.publisher::<Promotion>(PLACEMENT, Key::ONE).ok().map(|placed| {
-                start(HotTier { placed, seen: LastSeen::default() }, bus, OwnerId(uuid::Uuid::nil()), 0)
+        let launcher = Source::on(bus, SERVING, Key::ONE, "serving-launch")
+            .ok()
+            .map(|served| {
+                let tier = bus
+                    .publisher::<Promotion>(PLACEMENT, Key::ONE)
+                    .ok()
+                    .map(|placed| {
+                        start(
+                            HotTier {
+                                placed,
+                                seen: LastSeen::default(),
+                            },
+                            bus,
+                            OwnerId(uuid::Uuid::nil()),
+                            0,
+                        )
+                    });
+                Launcher {
+                    served,
+                    _tier: tier,
+                }
             });
-            Launcher { served, _tier: tier }
-        });
         parking_lot::Mutex::new(launcher)
     });
     let mut guard = launcher.lock();

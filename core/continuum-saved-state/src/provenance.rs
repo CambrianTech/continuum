@@ -9,7 +9,11 @@ static BUILD: OnceLock<&'static str> = OnceLock::new();
 /// second call keeps the first: a process runs one build.
 pub fn record_build(sha: &'static str) {
     if BUILD.set(sha).is_err() {
-        continuum_base::probe!(class = "state.build_already_recorded", sha, "the build is recorded once per process; the first stands");
+        continuum_base::probe!(
+            class = "state.build_already_recorded",
+            sha,
+            "the build is recorded once per process; the first stands"
+        );
     }
 }
 

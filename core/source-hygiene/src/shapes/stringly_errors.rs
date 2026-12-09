@@ -42,14 +42,30 @@ impl Shape for StringlyErrors {
         let code = &unit.code;
         let mut out = Vec::new();
         for at in 0..code.len() {
-            if let Some(what) = result_type(code, at).or_else(|| flattening(code, at)).or_else(|| formatted(code, at)) {
-                out.push(Site { line: code[at].line, what });
+            if let Some(what) = result_type(code, at)
+                .or_else(|| flattening(code, at))
+                .or_else(|| formatted(code, at))
+            {
+                out.push(Site {
+                    line: code[at].line,
+                    what,
+                });
             }
         }
-        for item in items(code, "enum").into_iter().filter(|e| e.name.ends_with("Error") || e.name.ends_with("Failure")) {
+        for item in items(code, "enum")
+            .into_iter()
+            .filter(|e| e.name.ends_with("Error") || e.name.ends_with("Failure"))
+        {
             for variant in variants(code, &item.body) {
-                if variant.fields.iter().any(|f| type_is(code, &f.ty, &["String"])) {
-                    out.push(Site { line: variant.line, what: STRING_VARIANT });
+                if variant
+                    .fields
+                    .iter()
+                    .any(|f| type_is(code, &f.ty, &["String"]))
+                {
+                    out.push(Site {
+                        line: variant.line,
+                        what: STRING_VARIANT,
+                    });
                 }
             }
         }
@@ -74,7 +90,11 @@ fn result_type(code: &[Token], at: usize) -> Option<&'static str> {
 
 /// `.map_err(|..| format!(..))` or `.map_err(|..| <..>.to_string())` starting at the `.` at `at`.
 fn flattening(code: &[Token], at: usize) -> Option<&'static str> {
-    if !code[at].is('.') || !code.get(at + 1)?.is_ident("map_err") || !code.get(at + 2)?.is('(') || !code.get(at + 3)?.is('|') {
+    if !code[at].is('.')
+        || !code.get(at + 1)?.is_ident("map_err")
+        || !code.get(at + 2)?.is('(')
+        || !code.get(at + 3)?.is('|')
+    {
         return None;
     }
     let close = matching_close(code, at + 2);
@@ -82,20 +102,32 @@ fn flattening(code: &[Token], at: usize) -> Option<&'static str> {
     let body = &code[params_end + 1..close];
     let formats = body.first()?.is_ident("format") && body.get(1)?.is('!');
     let n = body.len();
-    let to_text = n >= 4 && body[n - 4].is('.') && (body[n - 3].is_ident("to_string") || body[n - 3].is_ident("to_owned")) && body[n - 2].is('(') && body[n - 1].is(')');
+    let to_text = n >= 4
+        && body[n - 4].is('.')
+        && (body[n - 3].is_ident("to_string") || body[n - 3].is_ident("to_owned"))
+        && body[n - 2].is('(')
+        && body[n - 1].is(')');
     (formats || to_text).then_some(FLATTENED)
 }
 
 /// `<..Error|..Failure>::<Variant>(format!(..))` or `Err(format!(..))` starting at `at`: a failure
 /// built from formatted text where a typed variant would carry the facts.
 fn formatted(code: &[Token], at: usize) -> Option<&'static str> {
-    let is_format = |i: usize| code.get(i).is_some_and(|t| t.is_ident("format")) && code.get(i + 1).is_some_and(|t| t.is('!'));
+    let is_format = |i: usize| {
+        code.get(i).is_some_and(|t| t.is_ident("format"))
+            && code.get(i + 1).is_some_and(|t| t.is('!'))
+    };
     if code[at].is_ident("Err") && code.get(at + 1)?.is('(') && is_format(at + 2) {
         return Some(FORMATTED);
     }
-    let is_ident = |i: usize| code.get(i).is_some_and(|t| t.kind == crate::lexer::tokens::Kind::Ident);
-    let error_type = is_ident(at) && (code[at].text.ends_with("Error") || code[at].text.ends_with("Failure"));
-    let path = error_type && code.get(at + 1)?.is(':') && code.get(at + 2)?.is(':') && is_ident(at + 3);
+    let is_ident = |i: usize| {
+        code.get(i)
+            .is_some_and(|t| t.kind == crate::lexer::tokens::Kind::Ident)
+    };
+    let error_type =
+        is_ident(at) && (code[at].text.ends_with("Error") || code[at].text.ends_with("Failure"));
+    let path =
+        error_type && code.get(at + 1)?.is(':') && code.get(at + 2)?.is(':') && is_ident(at + 3);
     (path && code.get(at + 4)?.is('(') && is_format(at + 5)).then_some(FORMATTED)
 }
 
@@ -106,9 +138,23 @@ mod tests {
     use crate::shapes::{CrateDir, Half, Text};
 
     fn found_in(target: Target, src: &str) -> Vec<&'static str> {
-        let text = Text { repo: "core/x/src/a.rs".into(), krate: CrateDir("x".into()), half: Half::Production, target, text: src.into() };
-        let unit = Unit { text: &text, code: tokenize(&text.text).code, lines: text.text.lines().collect() };
-        StringlyErrors.sites(&unit).into_iter().map(|s| s.what).collect()
+        let text = Text {
+            repo: "core/x/src/a.rs".into(),
+            krate: CrateDir("x".into()),
+            half: Half::Production,
+            target,
+            text: src.into(),
+        };
+        let unit = Unit {
+            text: &text,
+            code: tokenize(&text.text).code,
+            lines: text.text.lines().collect(),
+        };
+        StringlyErrors
+            .sites(&unit)
+            .into_iter()
+            .map(|s| s.what)
+            .collect()
     }
 
     fn found(src: &str) -> Vec<&'static str> {
@@ -124,28 +170,66 @@ mod tests {
     // what this catches: the predicate missing a shape the 2026-11-14 review found.
     #[test]
     fn every_stringly_error_shape_is_a_site() {
-        assert_eq!(found("fn load() -> Result<Arc<CpuMatrix>, String> { todo!() }"), [STRING_ERROR]);
-        assert_eq!(found("fn f() -> std::result::Result<Vec<u8>, std::string::String>;"), [STRING_ERROR]);
+        assert_eq!(
+            found("fn load() -> Result<Arc<CpuMatrix>, String> { todo!() }"),
+            [STRING_ERROR]
+        );
+        assert_eq!(
+            found("fn f() -> std::result::Result<Vec<u8>, std::string::String>;"),
+            [STRING_ERROR]
+        );
         assert_eq!(found("fn f() -> Result<(), ()>;"), [UNIT_ERROR]);
-        assert_eq!(found("let m = build(x).map_err(|e| format!(\"index: {e}\"))?;"), [FLATTENED]);
-        assert_eq!(found("fn f() -> R { Err(CommandError::Invalid(format!(\"{n} bytes\"))) }"), [FORMATTED]);
-        assert_eq!(found("fn f() -> R { let e = SaveFailure::Disk(format!(\"{p}\")); }"), [FORMATTED]);
+        assert_eq!(
+            found("let m = build(x).map_err(|e| format!(\"index: {e}\"))?;"),
+            [FLATTENED]
+        );
+        assert_eq!(
+            found("fn f() -> R { Err(CommandError::Invalid(format!(\"{n} bytes\"))) }"),
+            [FORMATTED]
+        );
+        assert_eq!(
+            found("fn f() -> R { let e = SaveFailure::Disk(format!(\"{p}\")); }"),
+            [FORMATTED]
+        );
         assert_eq!(found("fn f() -> R { Err(format!(\"{n}\")) }"), [FORMATTED]);
-        assert!(found("fn f() -> R { Err(SubmitRefusal::EvidenceTooLong { bytes, limit }) }").is_empty(), "a typed variant is no site");
-        assert_eq!(found("let m = build(x).map_err(|e| e.to_string())?;"), [FLATTENED]);
-        assert_eq!(found("enum CheckpointFailure { Save(String), Load { why: String }, Gone }"), [STRING_VARIANT, STRING_VARIANT]);
+        assert!(
+            found("fn f() -> R { Err(SubmitRefusal::EvidenceTooLong { bytes, limit }) }")
+                .is_empty(),
+            "a typed variant is no site"
+        );
+        assert_eq!(
+            found("let m = build(x).map_err(|e| e.to_string())?;"),
+            [FLATTENED]
+        );
+        assert_eq!(
+            found("enum CheckpointFailure { Save(String), Load { why: String }, Gone }"),
+            [STRING_VARIANT, STRING_VARIANT]
+        );
     }
 
     // what this catches: a typed failure, a binary's own exit path, or a non-error enum holding text
     // counted as stringly.
     #[test]
     fn typed_failures_programs_and_plain_enums_are_not_sites() {
-        assert!(found("fn f() -> Result<String, StoreError>;").is_empty(), "a String success");
+        assert!(
+            found("fn f() -> Result<String, StoreError>;").is_empty(),
+            "a String success"
+        );
         assert!(found("fn f() -> io::Result<String>;").is_empty());
         assert!(found("let m = build(x).map_err(StoreError::Index)?;").is_empty());
         assert!(found("let m = build(x).map_err(|e| StoreError::Index { slot, e })?;").is_empty());
-        assert!(found("enum Message { Text(String) }").is_empty(), "not an error");
+        assert!(
+            found("enum Message { Text(String) }").is_empty(),
+            "not an error"
+        );
         assert!(found("enum StoreError { Missing(RecordId), Io(#[from] io::Error) }").is_empty());
-        assert!(found_in(Target::Program, "fn main() -> Result<(), String> { Ok(()) }").is_empty(), "a binary's exit");
+        assert!(
+            found_in(
+                Target::Program,
+                "fn main() -> Result<(), String> { Ok(()) }"
+            )
+            .is_empty(),
+            "a binary's exit"
+        );
     }
 }

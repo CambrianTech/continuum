@@ -11,7 +11,10 @@ use crate::modules::code::CodeState;
 use crate::sdk_codegen::CommandError;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubPrCommentParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubPrCommentParams.ts"
+)]
 pub struct GithubPrCommentParams {
     /// The pull request number to comment on.
     #[ts(type = "number")]
@@ -21,7 +24,10 @@ pub struct GithubPrCommentParams {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubPrCommentResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubPrCommentResult.ts"
+)]
 pub struct GithubPrCommentResult {
     /// The URL of the posted comment.
     pub url: String,
@@ -89,7 +95,13 @@ mod tests {
         ));
         let cmd = CodeGithubPrComment { state };
         let err = cmd
-            .run(&Ctx::default(), GithubPrCommentParams { number: 1, body: "   ".into() })
+            .run(
+                &Ctx::default(),
+                GithubPrCommentParams {
+                    number: 1,
+                    body: "   ".into(),
+                },
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, CommandError::Invalid(_)));
@@ -104,6 +116,9 @@ mod tests {
         let merged = refusal_for_state(1, "MERGED").expect("a merged PR is refused");
         assert!(merged.contains("PR #1 is merged"), "{merged}");
         assert!(refusal_for_state(7, "CLOSED").is_some());
-        assert!(refusal_for_state(7, "").is_some(), "an unread state is not OPEN");
+        assert!(
+            refusal_for_state(7, "").is_some(),
+            "an unread state is not OPEN"
+        );
     }
 }

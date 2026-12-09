@@ -38,14 +38,28 @@ impl HeldViews {
     /// Her prompt as tokens and where her view ends in them, tokenizing only past the view her last act
     /// held when her prompt begins with it. A turn with no persona, or a view rendered apart from the
     /// prompt, is tokenized whole (`super::prepare`).
-    pub fn prepare(&self, model: &Model, persona: Option<uuid::Uuid>, prompt: &str, view: Option<&str>) -> Result<(Vec<i32>, Option<usize>), String> {
-        let held_view = view.filter(|view| view.as_ptr() == prompt.as_ptr() && view.len() <= prompt.len());
-        let (Some(persona), Some(view)) = (persona, held_view) else { return super::prepare(model, prompt, view) };
+    pub fn prepare(
+        &self,
+        model: &Model,
+        persona: Option<uuid::Uuid>,
+        prompt: &str,
+        view: Option<&str>,
+    ) -> Result<(Vec<i32>, Option<usize>), String> {
+        let held_view =
+            view.filter(|view| view.as_ptr() == prompt.as_ptr() && view.len() <= prompt.len());
+        let (Some(persona), Some(view)) = (persona, held_view) else {
+            return super::prepare(model, prompt, view);
+        };
         let started = Instant::now();
         // her entry taken out, so no other mind waits while she tokenizes
         let previous = {
-            let mut held = self.held.lock().map_err(|_| "the held views' lock was poisoned".to_string())?;
-            held.iter().position(|(who, _)| *who == persona).map(|at| held.swap_remove(at).1)
+            let mut held = self
+                .held
+                .lock()
+                .map_err(|_| "the held views' lock was poisoned".to_string())?;
+            held.iter()
+                .position(|(who, _)| *who == persona)
+                .map(|at| held.swap_remove(at).1)
         };
         let kept = previous.filter(|kept| view.as_bytes().starts_with(kept.text.as_bytes()));
         let (mut tokens, from) = match kept {
@@ -58,8 +72,14 @@ impl HeldViews {
         let reused = tokens.len();
         tokens.extend(model.tokenize(view.get(from..).unwrap_or(""), from == 0, true)?); // unwrap_or: a view no longer than what was kept adds nothing
         let view_end = tokens.len();
-        let entry = Held { text: view.to_owned(), tokens: tokens.clone() };
-        self.held.lock().map_err(|_| "the held views' lock was poisoned".to_string())?.push((persona, entry));
+        let entry = Held {
+            text: view.to_owned(),
+            tokens: tokens.clone(),
+        };
+        self.held
+            .lock()
+            .map_err(|_| "the held views' lock was poisoned".to_string())?
+            .push((persona, entry));
         tokens.extend(model.tokenize(prompt.get(view.len()..).unwrap_or(""), false, true)?); // unwrap_or: a view as long as the prompt leaves nothing after it
         continuum_base::probe!(
             class = "inference.submit.tokenize",

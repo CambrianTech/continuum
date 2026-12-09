@@ -20,7 +20,10 @@ pub(crate) struct MeasuredConcurrency {
 
 impl MeasuredConcurrency {
     pub(crate) fn new(costs: &Costs) -> Self {
-        Self { costs: costs.clone(), fill: Fork::default() }
+        Self {
+            costs: costs.clone(),
+            fill: Fork::default(),
+        }
     }
 }
 
@@ -63,12 +66,22 @@ impl BatchScheduler for MeasuredConcurrency {
             .slots
             .iter()
             .filter(|s| s.generating)
-            .map(|s| Running { slot: s.slot, left: s.decode_left, depth: s.depth })
+            .map(|s| Running {
+                slot: s.slot,
+                left: s.decode_left,
+                depth: s.depth,
+            })
             .collect();
         if running.len() > 1 {
             running.sort_by(|a, b| a.left.total_cmp(&b.left));
             let width = (1..=running.len())
-                .min_by(|a, b| mean_finish(&self.costs, &running, *a).total_cmp(&mean_finish(&self.costs, &running, *b)))
+                .min_by(|a, b| {
+                    mean_finish(&self.costs, &running, *a).total_cmp(&mean_finish(
+                        &self.costs,
+                        &running,
+                        *b,
+                    ))
+                })
                 .unwrap_or(running.len()); // unwrap_or: a non-empty range always has a least
             plan.decode = Some(running.iter().take(width).map(|r| r.slot).collect());
         }

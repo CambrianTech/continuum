@@ -1,7 +1,7 @@
 //! `ai/inference/{status,models,load,unload}` — the model-lifecycle command
 //! surface, as thin PROJECTIONS of the canonical serving state.
 //!
-//! ## Single source of truth 
+//! ## Single source of truth
 //! These commands never open a private transport. `status`/`models` read the
 //! authoritative [`current_serving`] snapshot (the [`ServingSnapshot`] the
 //! [`crate::modules::serving_daemon::ServingDaemonModule`] publishes on its

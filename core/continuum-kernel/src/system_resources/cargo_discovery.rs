@@ -34,7 +34,11 @@ mod tests {
 
     fn cargo_tree(at: &Path) {
         std::fs::create_dir_all(at).expect("tree");
-        std::fs::write(at.join("CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n").expect("tag");
+        std::fs::write(
+            at.join("CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55\n",
+        )
+        .expect("tag");
         std::fs::write(at.join(".rustc_info.json"), "{}").expect("rustc info");
     }
 
@@ -49,10 +53,17 @@ mod tests {
         std::fs::create_dir_all(cache.path().join("kv-pages")).expect("pages");
         let other = cache.path().join("other-cache");
         std::fs::create_dir_all(&other).expect("other");
-        std::fs::write(other.join("CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n").expect("tag");
+        std::fs::write(
+            other.join("CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55\n",
+        )
+        .expect("tag");
         assert_eq!(
             cargo_targets_under(cache.path()),
-            vec![cache.path().join("cargo-target-keep"), cache.path().join("wt-target")]
+            vec![
+                cache.path().join("cargo-target-keep"),
+                cache.path().join("wt-target")
+            ]
         );
         assert!(cargo_targets_under(&cache.path().join("absent")).is_empty());
     }

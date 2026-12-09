@@ -15,7 +15,10 @@
 //!
 //! Usage: livekit-bridge <socket-path> [--livekit-url <url>]
 //! Example: livekit-bridge /root/.continuum/sockets/livekit-bridge.sock
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 mod agent;
 mod server;
@@ -49,7 +52,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "-h" | "--help" | "help" => {
                 println!("Usage: {} <socket-path> [--livekit-url <url>]", args[0]);
                 println!("Example: {} /tmp/livekit-bridge.sock", args[0]);
-                println!("Windows endpoint: {} (default when no argument is given)", continuum_bridge_protocol::WINDOWS_BRIDGE_ADDRESS);
+                println!(
+                    "Windows endpoint: {} (default when no argument is given)",
+                    continuum_bridge_protocol::WINDOWS_BRIDGE_ADDRESS
+                );
                 println!();
                 println!("Flags:");
                 println!("  -V, --version           Print version and exit");
@@ -66,7 +72,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     }
 
-    let socket_path = args.get(1).map(String::as_str)
+    let socket_path = args
+        .get(1)
+        .map(String::as_str)
         .unwrap_or(continuum_bridge_protocol::WINDOWS_BRIDGE_ADDRESS);
     let livekit_url = args
         .iter()

@@ -45,11 +45,17 @@ pub(super) struct HostRoom {
 
 impl HostRoom {
     pub(super) fn of(reading: &HostMemoryReading, swap_used: u64, released: u64) -> Self {
-        Self { available: reading.available_bytes(), displaced: reading.compressed_bytes.saturating_add(swap_used), released }
+        Self {
+            available: reading.available_bytes(),
+            displaced: reading.compressed_bytes.saturating_add(swap_used),
+            released,
+        }
     }
 
     pub(super) fn bytes(self) -> u64 {
-        self.available.saturating_add(self.released).saturating_sub(self.displaced)
+        self.available
+            .saturating_add(self.released)
+            .saturating_sub(self.displaced)
     }
 }
 
@@ -71,7 +77,11 @@ pub(super) enum MindClaim {
 /// 382,706, and a pool filled to the room (566,990 at the boot's reading) leaves the core, the
 /// embedder's lease, compute buffers and the OS nothing; the 01:22Z receipts are that shortfall.
 /// Nothing holds what it is not using; a need that grows past the pool is the floor-sized rule's.
-pub(super) fn need_with_growth(claims: &[MindClaim], sequences: u32, trained_window: u32) -> Option<u64> {
+pub(super) fn need_with_growth(
+    claims: &[MindClaim],
+    sequences: u32,
+    trained_window: u32,
+) -> Option<u64> {
     if claims.is_empty() {
         return None;
     }
@@ -136,7 +146,9 @@ impl PoolFit {
     pub(super) fn pool(self, sequences: u32, minimum_window: u32) -> u64 {
         match self {
             Self::Unmeasured { demand } | Self::Fits { demand, .. } => demand,
-            Self::Bounded { demand, fit, .. } => fit.max(u64::from(minimum_window) * u64::from(sequences)).min(demand),
+            Self::Bounded { demand, fit, .. } => fit
+                .max(u64::from(minimum_window) * u64::from(sequences))
+                .min(demand),
         }
     }
 }
@@ -152,14 +164,38 @@ pub(super) struct Rooms {
 
 /// Fit `demand` tokens over `sequences` into every room read: the host's after the engine's host
 /// prompt cache, the device's as is (the cache lives in host RAM).
-pub(super) fn pool_fit(demand: u64, footprint: Option<&ModelFootprint>, rooms: Rooms, host_cache_bytes: u64, sequences: u32, trained_window: u32) -> PoolFit {
+pub(super) fn pool_fit(
+    demand: u64,
+    footprint: Option<&ModelFootprint>,
+    rooms: Rooms,
+    host_cache_bytes: u64,
+    sequences: u32,
+    trained_window: u32,
+) -> PoolFit {
     let Some(footprint) = footprint else {
         return PoolFit::Unmeasured { demand };
     };
-    let tokens = |bytes: u64| u64::from(footprint.window_within(bytes, sequences).min(trained_window)) * u64::from(sequences);
-    let host = rooms.host.map(|room| (tokens(room.bytes().saturating_sub(host_cache_bytes)), Bound::Host(room)));
-    let device = rooms.device.map(|room| (tokens(room), Bound::Device { room }));
-    let Some((fit, by)) = [host, device].into_iter().flatten().min_by_key(|(fit, _)| *fit) else {
+    let tokens = |bytes: u64| {
+        u64::from(
+            footprint
+                .window_within(bytes, sequences)
+                .min(trained_window),
+        ) * u64::from(sequences)
+    };
+    let host = rooms.host.map(|room| {
+        (
+            tokens(room.bytes().saturating_sub(host_cache_bytes)),
+            Bound::Host(room),
+        )
+    });
+    let device = rooms
+        .device
+        .map(|room| (tokens(room), Bound::Device { room }));
+    let Some((fit, by)) = [host, device]
+        .into_iter()
+        .flatten()
+        .min_by_key(|(fit, _)| *fit)
+    else {
         return PoolFit::Unmeasured { demand };
     };
     match demand <= fit {
@@ -175,7 +211,11 @@ mod tests {
     const GB: u64 = 1_000_000_000;
 
     fn room(available: u64, displaced: u64, released: u64) -> HostRoom {
-        HostRoom { available, displaced, released }
+        HostRoom {
+            available,
+            displaced,
+            released,
+        }
     }
 
     // what this catches: a pool sized to fill the room instead of the minds' need (the M5, 00:57Z:
@@ -183,9 +223,19 @@ mod tests {
     // remembers nobody launched at the floor (the 2,048-token dark node of card 8569b03d).
     #[test]
     fn the_need_is_each_claim_with_the_grants_growth_and_a_least_window_per_free_sequence() {
-        let claims = [MindClaim::Held { need: 100_000 }, MindClaim::Own { target: 900_000 }];
-        assert_eq!(need_with_growth(&claims, 4, 262_144), Some(125_000 + 262_144 + 2 * u64::from(MIN_SERVE_CTX)));
-        assert_eq!(need_with_growth(&[], 5, 262_144), None, "nobody remembered: the plan's pool stands");
+        let claims = [
+            MindClaim::Held { need: 100_000 },
+            MindClaim::Own { target: 900_000 },
+        ];
+        assert_eq!(
+            need_with_growth(&claims, 4, 262_144),
+            Some(125_000 + 262_144 + 2 * u64::from(MIN_SERVE_CTX))
+        );
+        assert_eq!(
+            need_with_growth(&[], 5, 262_144),
+            None,
+            "nobody remembered: the plan's pool stands"
+        );
     }
 
     // what this catches: the room's terms read with the wrong sign. Displaced pages are owed, a
@@ -193,21 +243,68 @@ mod tests {
     #[test]
     fn the_room_is_available_plus_released_less_displaced() {
         assert_eq!(room(52 * GB, 7 * GB, 0).bytes(), 45 * GB);
-        assert_eq!(room(10 * GB, 7 * GB, 30 * GB).bytes(), 33 * GB, "the engine being replaced returns its bytes");
-        assert_eq!(room(GB, 34 * GB, 0).bytes(), 0, "a starved host has no room");
+        assert_eq!(
+            room(10 * GB, 7 * GB, 30 * GB).bytes(),
+            33 * GB,
+            "the engine being replaced returns its bytes"
+        );
+        assert_eq!(
+            room(GB, 34 * GB, 0).bytes(),
+            0,
+            "a starved host has no room"
+        );
     }
 
     // what this catches: a demand that fits shrunk for slack, an unknown host read as a reason to
     // leave minds dark, and a bounded pool below one prompt per sequence.
     #[test]
     fn the_pool_is_the_demand_until_the_host_bounds_it() {
-        let fp = crate::inference::planning::serving_plan::footprint::footprint_from_parts("m", 20 * GB, 262_144, true, None).expect("test: a footprint");
-        let host = |r| Rooms { host: Some(r), device: None };
-        assert_eq!(pool_fit(100_000, Some(&fp), Rooms { host: None, device: None }, 0, 5, 262_144).pool(5, MIN_SERVE_CTX), 100_000, "no reading: the demand stands");
-        assert!(matches!(pool_fit(100_000, Some(&fp), host(room(60 * GB, 0, 0)), 0, 5, 262_144), PoolFit::Fits { .. }));
+        let fp = crate::inference::planning::serving_plan::footprint::footprint_from_parts(
+            "m",
+            20 * GB,
+            262_144,
+            true,
+            None,
+        )
+        .expect("test: a footprint");
+        let host = |r| Rooms {
+            host: Some(r),
+            device: None,
+        };
+        assert_eq!(
+            pool_fit(
+                100_000,
+                Some(&fp),
+                Rooms {
+                    host: None,
+                    device: None
+                },
+                0,
+                5,
+                262_144
+            )
+            .pool(5, MIN_SERVE_CTX),
+            100_000,
+            "no reading: the demand stands"
+        );
+        assert!(matches!(
+            pool_fit(100_000, Some(&fp), host(room(60 * GB, 0, 0)), 0, 5, 262_144),
+            PoolFit::Fits { .. }
+        ));
         let starved = pool_fit(100_000, Some(&fp), host(room(GB, 0, 0)), 0, 5, 262_144);
-        assert!(matches!(starved, PoolFit::Bounded { fit: 0, by: Bound::Host(_), .. }));
-        assert_eq!(starved.pool(5, MIN_SERVE_CTX), 5 * u64::from(MIN_SERVE_CTX), "never below one least window per sequence");
+        assert!(matches!(
+            starved,
+            PoolFit::Bounded {
+                fit: 0,
+                by: Bound::Host(_),
+                ..
+            }
+        ));
+        assert_eq!(
+            starved.pool(5, MIN_SERVE_CTX),
+            5 * u64::from(MIN_SERVE_CTX),
+            "never below one least window per sequence"
+        );
     }
 
     // what this catches: the Core charged for a second stream it does not hold (2026-11-21: two
@@ -216,12 +313,39 @@ mod tests {
     #[test]
     fn native_pool_charges_the_fixed_bytes_of_its_one_stream() {
         use crate::inference::llama_server::StreamLayout;
-        let fp = crate::inference::planning::serving_plan::footprint::footprint_from_parts("m", 20 * GB, 262_144, true, None).expect("test: a footprint");
+        let fp = crate::inference::planning::serving_plan::footprint::footprint_from_parts(
+            "m",
+            20 * GB,
+            262_144,
+            true,
+            None,
+        )
+        .expect("test: a footprint");
         let layout = StreamLayout::PersonaScheduler;
         let sequences = layout.sequences(1);
-        let pool_in = |room| pool_fit(48_000, Some(&fp), Rooms { host: None, device: Some(room) }, 0, sequences, fp.context_window).pool(sequences, layout.minimum_window(MIN_SERVE_CTX));
-        assert_eq!(pool_in(fp.weights_bytes + fp.compute_buffer_per_lane() / 2), 0, "below one stream's fixed bytes");
-        assert!(pool_in(fp.weights_bytes + fp.compute_buffer_per_lane() * 3 / 2) > 0, "one stream's fixed bytes, and room for her tokens");
+        let pool_in = |room| {
+            pool_fit(
+                48_000,
+                Some(&fp),
+                Rooms {
+                    host: None,
+                    device: Some(room),
+                },
+                0,
+                sequences,
+                fp.context_window,
+            )
+            .pool(sequences, layout.minimum_window(MIN_SERVE_CTX))
+        };
+        assert_eq!(
+            pool_in(fp.weights_bytes + fp.compute_buffer_per_lane() / 2),
+            0,
+            "below one stream's fixed bytes"
+        );
+        assert!(
+            pool_in(fp.weights_bytes + fp.compute_buffer_per_lane() * 3 / 2) > 0,
+            "one stream's fixed bytes, and room for her tokens"
+        );
     }
 
     // what this catches (the M5, 2026-11-14 01:22Z: the embedder's 186,908,672 B lease refused at
@@ -229,11 +353,37 @@ mod tests {
     // working set. The smaller room bounds it, and says which.
     #[test]
     fn the_device_room_bounds_a_pool_the_host_would_hold() {
-        let fp = crate::inference::planning::serving_plan::footprint::footprint_from_parts("m", 20 * GB, 262_144, true, None).expect("test: a footprint");
-        let rooms = Rooms { host: Some(room(60 * GB, 0, 0)), device: Some(25 * GB) };
+        let fp = crate::inference::planning::serving_plan::footprint::footprint_from_parts(
+            "m",
+            20 * GB,
+            262_144,
+            true,
+            None,
+        )
+        .expect("test: a footprint");
+        let rooms = Rooms {
+            host: Some(room(60 * GB, 0, 0)),
+            device: Some(25 * GB),
+        };
         let fit = pool_fit(1_000_000, Some(&fp), rooms, 0, 5, 262_144);
-        assert!(matches!(fit, PoolFit::Bounded { by: Bound::Device { room }, .. } if room == 25 * GB), "{fit:?}");
-        let host_only = pool_fit(1_000_000, Some(&fp), Rooms { device: None, ..rooms }, 0, 5, 262_144);
-        assert!(fit.pool(5, MIN_SERVE_CTX) < host_only.pool(5, MIN_SERVE_CTX), "the device's room is the smaller");
+        assert!(
+            matches!(fit, PoolFit::Bounded { by: Bound::Device { room }, .. } if room == 25 * GB),
+            "{fit:?}"
+        );
+        let host_only = pool_fit(
+            1_000_000,
+            Some(&fp),
+            Rooms {
+                device: None,
+                ..rooms
+            },
+            0,
+            5,
+            262_144,
+        );
+        assert!(
+            fit.pool(5, MIN_SERVE_CTX) < host_only.pool(5, MIN_SERVE_CTX),
+            "the device's room is the smaller"
+        );
     }
 }

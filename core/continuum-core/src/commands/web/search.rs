@@ -31,11 +31,18 @@ mod tests {
     fn name_and_description() {
         assert_eq!(WebSearch::NAME, "web/search");
         let d = WebSearch::DESCRIPTION.to_lowercase();
-        assert!(d.contains("search") && d.contains("web"), "names what it does: {}", WebSearch::DESCRIPTION);
+        assert!(
+            d.contains("search") && d.contains("web"),
+            "names what it does: {}",
+            WebSearch::DESCRIPTION
+        );
         assert!(d.contains("web/fetch"), "points at its read partner");
         // The adapter/keyless detail now lives on the param, not the surface-costed DESCRIPTION.
-        let schema = serde_json::to_string(&schemars::schema_for!(WebSearchParams)).unwrap_or_default();
-        assert!(schema.contains("brave") && schema.contains("duckduckgo"),
-            "adapter guidance lives in the param schema now");
+        let schema =
+            serde_json::to_string(&schemars::schema_for!(WebSearchParams)).unwrap_or_default();
+        assert!(
+            schema.contains("brave") && schema.contains("duckduckgo"),
+            "adapter guidance lives in the param schema now"
+        );
     }
 }

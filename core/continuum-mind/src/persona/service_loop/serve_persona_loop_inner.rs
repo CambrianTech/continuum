@@ -25,12 +25,15 @@ pub(super) async fn serve_persona_loop_inner(
     let mut seen_ids = crate::cognition::conversation::seen_ids::SeenIds::new(256);
     // Admitted triggers remain owned while capacity is unavailable. New inbox
     // input and Stop stay reachable without replacing an older trigger's custody.
-    let mut deferred_input = crate::persona::wake_backlog::PendingInput::for_persona(ctx.identity.peer_id.as_uuid());
+    let mut deferred_input =
+        crate::persona::wake_backlog::PendingInput::for_persona(ctx.identity.peer_id.as_uuid());
     // Its durable half (card 920619c5): each admitted turn is a row until it ends, so the
     // turns the last stop cut are named here, at the start, instead of vanishing. Stop-drain
     // S3: each gets a notice; an untouched one is handed back, one that began an effect never is.
     obligations
-        .recover((opts.now_ms)(), &mut deferred_input, |trigger| new_message_attention(ctx, trigger))
+        .recover((opts.now_ms)(), &mut deferred_input, |trigger| {
+            new_message_attention(ctx, trigger)
+        })
         .await;
 
     // The persona's adapter (`ctx.adapter`) is reached by the
@@ -150,7 +153,9 @@ pub(super) async fn serve_persona_loop_inner(
                 continue;
             }
             Wake::Msg(m) | Wake::Retry(m) => {
-                if admitted_retry { deferred_input.resume_input(&m); }
+                if admitted_retry {
+                    deferred_input.resume_input(&m);
+                }
                 // Having answered, she returns to what she was doing.
                 mind.continuing = Some(None);
                 m
@@ -283,8 +288,13 @@ pub(super) async fn serve_persona_loop_inner(
         // re-run by a later start after this turn acted. Unconfirmed, the input is retained WITH its
         // candidate id (Codex on #5492: a create may have committed unseen), and the turn stops
         // here, before any prompt could mark the trigger read.
-        let candidate = admitted_retry.then(|| deferred_input.obligation_for(&msg)).flatten();
-        let obligation = match obligations.admit(turn_room, &msg, wake_engram, now_ms, candidate).await {
+        let candidate = admitted_retry
+            .then(|| deferred_input.obligation_for(&msg))
+            .flatten();
+        let obligation = match obligations
+            .admit(turn_room, &msg, wake_engram, now_ms, candidate)
+            .await
+        {
             crate::persona::obligation::Admission::Confirmed(turn) => {
                 // Durable from here: a stop that cuts this turn hands it back to the next
                 // start, so the stop no longer waits for it (stop-drain S4).
@@ -315,14 +325,26 @@ pub(super) async fn serve_persona_loop_inner(
         //    context renders the same revision her facts, anchor and capture read.
         let thread = pinned(ctx.identity.peer_id, turn_room);
         let said = said_in(ctx.identity.peer_id, thread.as_ref());
-        let composed = compose_turn(ctx, turn_room, thread, now_ms, &mut phase_timings, &mut roster_names).await;
+        let composed = compose_turn(
+            ctx,
+            turn_room,
+            thread,
+            now_ms,
+            &mut phase_timings,
+            &mut roster_names,
+        )
+        .await;
         let reads = TurnReads { composed, said };
-        let workspace_burst = build_turn_burst(ctx, &reads, trigger, now_ms, wake_engram).with_effects(Some(effects.clone()));
+        let workspace_burst = build_turn_burst(ctx, &reads, trigger, now_ms, wake_engram)
+            .with_effects(Some(effects.clone()));
         // Mark this world-state as just-deliberated so the next self-cycle doesn't
         // re-run the same burst (the message path and the self-tick share the gate;
         // own chat is excluded so this reply can't re-trigger a self-tick, while her
         // own active work is folded in so the tick advances it — see burst_fingerprint).
-        last_burst_fp = burst_fingerprint(&reads.composed.deliveries, &ctx.identity.peer_id.to_string());
+        last_burst_fp = burst_fingerprint(
+            &reads.composed.deliveries,
+            &ctx.identity.peer_id.to_string(),
+        );
         // Room-doctrine grounding (the [Room operating doctrine] block) now reaches
         // the prompt via the WorkspaceCycle's RagSourceFaculty bridge (task #12), as
         // does the room roster — not threaded through a per-turn RespondInput. The

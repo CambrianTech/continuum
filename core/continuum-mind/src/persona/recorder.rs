@@ -53,13 +53,13 @@
 //! product, the recording is observability. Failures log a warning
 //! and the turn returns its real result.
 
-use continuum_base::time::EpochMs;
 use crate::cognition::capture::fixture_dir;
 use crate::cognition::tool_executor::types::MediaItemLite;
-use crate::persona::response::{PersonaResponse, RespondInput};
 use crate::cognition::trace::CognitionTrace;
+use crate::persona::response::{PersonaResponse, RespondInput};
 use crate::persona::PersonaTurnFrameReplayRecord;
 use crate::runtime;
+use continuum_base::time::EpochMs;
 use serde::Serialize;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -243,13 +243,15 @@ pub fn record_turn_frame_replay(record: &PersonaTurnFrameReplayRecord) {
     persist_json_payload(&dir, &fname, record);
 }
 
-
 fn persist_turn_payload(input: &RespondInput, payload: serde_json::Value) {
     if disabled() {
         return;
     }
     // A turn in her mind room is hers (PRIVACY-OF-THOUGHT.md §4, sink 1): not recorded.
-    if crate::cognition::mind_room::is_private_room(input.persona.persona_id, input.turn_context.room_id) {
+    if crate::cognition::mind_room::is_private_room(
+        input.persona.persona_id,
+        input.turn_context.room_id,
+    ) {
         crate::cognition::mind_room::note_withheld(input.persona.persona_id, "turn_recorder");
         return;
     }
@@ -429,10 +431,10 @@ fn trim_fifo(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cognition::conversation::types::{InboxMessage, Modality, SenderType};
     use crate::cognition::PersonaSlot;
     use crate::persona::inbox::{PersonaInboxFrame, PersonaInboxFrameMetrics};
     use crate::persona::response::PersonaResponse;
-    use crate::cognition::conversation::types::{InboxMessage, Modality, SenderType};
     use crate::persona::PersonaTurnFrame;
     use std::collections::HashSet;
     use tempfile::tempdir;
@@ -732,5 +734,4 @@ mod tests {
         let dir = fixture_dir(TURN_FRAME_FIXTURE_DIR).expect("the test home resolves"); // the recorder's own owner
         assert!(!dir.exists());
     }
-
 }

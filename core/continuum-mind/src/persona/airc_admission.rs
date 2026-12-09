@@ -141,7 +141,10 @@ fn airc_recall_keys(envelope: &AircAdmissionEnvelope) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cognition::admission::{AdmissionConfig, AdmissionContext, AdmissionGate, HeuristicIsMemorable, SeenContentLookup, SeenEventLookup};
+    use crate::cognition::admission::{
+        AdmissionConfig, AdmissionContext, AdmissionGate, HeuristicIsMemorable, SeenContentLookup,
+        SeenEventLookup,
+    };
     use crate::cognition::engram::{AdmissionDecision, AdmissionDropReason, AdmissionError};
     use std::collections::HashMap;
     use std::sync::Mutex;

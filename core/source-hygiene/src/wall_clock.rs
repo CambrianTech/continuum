@@ -69,12 +69,17 @@ impl SourceRule for WallClockReadOnlyByEpochMs {
 /// (`now_unix_ms`, `wall_clock_now_ms`, `epoch_secs`, … twelve of them before this rule).
 fn is_wrapper(lines: &[&str], i: usize) -> bool {
     let head = lines[i].trim_start();
-    let head = head.strip_prefix("pub(crate) ").or_else(|| head.strip_prefix("pub ")).unwrap_or(head); // unwrap_or: no visibility prefix
+    let head = head
+        .strip_prefix("pub(crate) ")
+        .or_else(|| head.strip_prefix("pub "))
+        .unwrap_or(head); // unwrap_or: no visibility prefix
     if !(head.starts_with("fn ") && head.contains("() -> u64 {")) {
         return false;
     }
     let body: Vec<&str> = lines[i + 1..].iter().take(2).map(|l| l.trim()).collect();
-    let read = body.first().map(|l| l.split("//").next().unwrap_or("").trim()); // unwrap_or: split always yields one piece
+    let read = body
+        .first()
+        .map(|l| l.split("//").next().unwrap_or("").trim()); // unwrap_or: split always yields one piece
     let bare = [
         "EpochMs::now().millis()",
         "EpochMs::now().secs()",
@@ -100,11 +105,19 @@ mod tests {
         // The crate's integration tests too: four of them kept their own clocks after the
         // library moved onto EpochMs, because the scan covered src/ only.
         let mut violations = scan(&[&WallClockReadOnlyByEpochMs]);
-        for file in crate::collect_files(&crate::scanned_checkout(), &format!("core/{}/tests", crate::AUDITED_CRATE)) {
-            violations.extend(WallClockReadOnlyByEpochMs.check(&file).into_iter().map(|v| Violation {
-                file: format!("tests/{}", v.file),
-                ..v
-            }));
+        for file in crate::collect_files(
+            &crate::scanned_checkout(),
+            &format!("core/{}/tests", crate::AUDITED_CRATE),
+        ) {
+            violations.extend(
+                WallClockReadOnlyByEpochMs
+                    .check(&file)
+                    .into_iter()
+                    .map(|v| Violation {
+                        file: format!("tests/{}", v.file),
+                        ..v
+                    }),
+            );
         }
         assert!(
             violations.is_empty(),
@@ -125,18 +138,62 @@ mod tests {
     fn the_predicate_flags_reads_and_spares_values() {
         let rule = WallClockReadOnlyByEpochMs;
         let flagged = |rel: &str, src: &str| rule.check(&SourceFile::for_test(rel, src)).len();
-        assert_eq!(flagged("a.rs", "let t = std::time::SystemTime::now()\n    .duration_since(std::time::UNIX_EPOCH)"), 1);
-        assert_eq!(flagged("a.rs", "x: chrono::Utc::now().timestamp_millis(),"), 1);
+        assert_eq!(
+            flagged(
+                "a.rs",
+                "let t = std::time::SystemTime::now()\n    .duration_since(std::time::UNIX_EPOCH)"
+            ),
+            1
+        );
+        assert_eq!(
+            flagged("a.rs", "x: chrono::Utc::now().timestamp_millis(),"),
+            1
+        );
         assert_eq!(flagged("a.rs", "fn now_ms() -> u64 {"), 1);
-        assert_eq!(flagged("a.rs", "fn epoch_secs() -> u64 {
+        assert_eq!(
+            flagged(
+                "a.rs",
+                "fn epoch_secs() -> u64 {
     crate::time::EpochMs::now().secs()
-}"), 1, "a wrapper");
-        assert_eq!(flagged("a.rs", "fn deadline() -> u64 {
+}"
+            ),
+            1,
+            "a wrapper"
+        );
+        assert_eq!(
+            flagged(
+                "a.rs",
+                "fn deadline() -> u64 {
     EpochMs::now().millis() + TTL
-}"), 0, "a computation, not a wrapper");
-        assert_eq!(flagged("a.rs", "e.last_active = SystemTime::now();"), 0, "a SystemTime value");
-        assert_eq!(flagged("a.rs", "if let Ok(age) = SystemTime::now().duration_since(snap.captured_at) {"), 0);
-        assert_eq!(flagged("a.rs", "// SystemTime::now().duration_since(UNIX_EPOCH)"), 0, "a comment");
-        assert_eq!(flagged("continuum-base/time/mod.rs", "Self::of(SystemTime::now())\nUNIX_EPOCH"), 0, "the owner");
+}"
+            ),
+            0,
+            "a computation, not a wrapper"
+        );
+        assert_eq!(
+            flagged("a.rs", "e.last_active = SystemTime::now();"),
+            0,
+            "a SystemTime value"
+        );
+        assert_eq!(
+            flagged(
+                "a.rs",
+                "if let Ok(age) = SystemTime::now().duration_since(snap.captured_at) {"
+            ),
+            0
+        );
+        assert_eq!(
+            flagged("a.rs", "// SystemTime::now().duration_since(UNIX_EPOCH)"),
+            0,
+            "a comment"
+        );
+        assert_eq!(
+            flagged(
+                "continuum-base/time/mod.rs",
+                "Self::of(SystemTime::now())\nUNIX_EPOCH"
+            ),
+            0,
+            "the owner"
+        );
     }
 }

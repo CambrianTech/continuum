@@ -41,7 +41,6 @@ pub enum GenePageError {
     Unreachable(String),
 }
 
-
 /// The engine's loaded genes with where each is and its bytes. An engine that predates
 /// residency reporting lists its genes as on the device (where it keeps every one).
 pub async fn gene_seats() -> Result<Vec<GeneSeat>, GenePageError> {
@@ -53,9 +52,15 @@ pub async fn gene_seats() -> Result<Vec<GeneSeat>, GenePageError> {
         .await
         .map_err(|e| GenePageError::Unreachable(e.to_string()))?;
     if !resp.status().is_success() {
-        return Err(GenePageError::Unreachable(format!("/lora-adapters status {}", resp.status())));
+        return Err(GenePageError::Unreachable(format!(
+            "/lora-adapters status {}",
+            resp.status()
+        )));
     }
-    let body: Vec<serde_json::Value> = resp.json().await.map_err(|e| GenePageError::Unreachable(e.to_string()))?;
+    let body: Vec<serde_json::Value> = resp
+        .json()
+        .await
+        .map_err(|e| GenePageError::Unreachable(e.to_string()))?;
     Ok(body.iter().filter_map(seat_of).collect())
 }
 
@@ -64,7 +69,10 @@ pub(crate) fn seat_of(entry: &serde_json::Value) -> Option<GeneSeat> {
     Some(GeneSeat {
         id: entry.get("id")?.as_i64()?,
         path: entry.get("path")?.as_str()?.to_string(),
-        on_device: entry.get("resident").and_then(|r| r.as_str()).map_or(true, |r| r == "device"), // an engine without the field keeps every gene on the device
+        on_device: entry
+            .get("resident")
+            .and_then(|r| r.as_str())
+            .map_or(true, |r| r == "device"), // an engine without the field keeps every gene on the device
         n_bytes: entry.get("n_bytes").and_then(|b| b.as_u64()),
     })
 }
@@ -84,8 +92,13 @@ pub async fn page_gene(id: i64, to_device: bool) -> Result<GeneMove, GenePageErr
         .map_err(|e| GenePageError::Unreachable(e.to_string()))?;
     match resp.status().as_u16() {
         200..=299 => {
-            let body: serde_json::Value = resp.json().await.map_err(|e| GenePageError::Unreachable(e.to_string()))?;
-            move_of(&body).ok_or_else(|| GenePageError::Unreachable(format!("/lora-adapters/{verb} answered {body}")))
+            let body: serde_json::Value = resp
+                .json()
+                .await
+                .map_err(|e| GenePageError::Unreachable(e.to_string()))?;
+            move_of(&body).ok_or_else(|| {
+                GenePageError::Unreachable(format!("/lora-adapters/{verb} answered {body}"))
+            })
         }
         404 | 405 => Err(GenePageError::NoRoute),
         503 => Err(GenePageError::Busy),
@@ -117,11 +130,31 @@ mod tests {
     #[test]
     fn catalog_entries_and_page_answers_read_as_the_fork_writes_them() {
         let host = serde_json::json!({"id": 3, "path": "/t/g.gguf", "scale": 0.0, "resident": "host", "n_bytes": 50373120});
-        assert_eq!(seat_of(&host), Some(GeneSeat { id: 3, path: "/t/g.gguf".into(), on_device: false, n_bytes: Some(50373120) }));
+        assert_eq!(
+            seat_of(&host),
+            Some(GeneSeat {
+                id: 3,
+                path: "/t/g.gguf".into(),
+                on_device: false,
+                n_bytes: Some(50373120)
+            })
+        );
         let older = serde_json::json!({"id": 0, "path": "/t/a.gguf", "scale": 0.0});
-        assert_eq!(seat_of(&older).map(|s| (s.on_device, s.n_bytes)), Some((true, None)));
+        assert_eq!(
+            seat_of(&older).map(|s| (s.on_device, s.n_bytes)),
+            Some((true, None))
+        );
         assert_eq!(seat_of(&serde_json::json!({"path": "/t/a.gguf"})), None);
         let moved = serde_json::json!({"success": true, "id": 3, "path": "/t/g.gguf", "resident": "device", "n_bytes": 9, "n_moved": 9, "t_ms": 4.6});
-        assert_eq!(move_of(&moved), Some(GeneMove { id: 3, on_device: true, n_bytes: 9, n_moved: 9, t_ms: 4.6 }));
+        assert_eq!(
+            move_of(&moved),
+            Some(GeneMove {
+                id: 3,
+                on_device: true,
+                n_bytes: 9,
+                n_moved: 9,
+                t_ms: 4.6
+            })
+        );
     }
 }

@@ -22,7 +22,9 @@ pub const CREDENTIAL_SUFFIXES: &[&str] = &[".airc/identity.key"];
 
 /// Whether `path` ends in a [`CREDENTIAL_SUFFIXES`] entry. One check for every consumer.
 pub fn is_scoped_credential(path: &Path) -> bool {
-    CREDENTIAL_SUFFIXES.iter().any(|suffix| path.ends_with(suffix))
+    CREDENTIAL_SUFFIXES
+        .iter()
+        .any(|suffix| path.ends_with(suffix))
 }
 
 /// What the file verbs and the enforcers agree a citizen may touch: absolute,
@@ -53,7 +55,11 @@ impl AllowList {
     pub fn permits_read(&self, path: &Path) -> bool {
         !self.deny.iter().any(|d| path.starts_with(d))
             && !is_scoped_credential(path)
-            && self.write.iter().chain(self.read.iter()).any(|r| path.starts_with(r))
+            && self
+                .write
+                .iter()
+                .chain(self.read.iter())
+                .any(|r| path.starts_with(r))
     }
 }
 
@@ -75,6 +81,11 @@ impl Enforcement {
 
 /// `program` with `args`, confined to `list` under `home` by this OS's mechanism, and the receipt
 /// of what was enforced.
-pub fn confine(home: &Path, list: &AllowList, program: &Path, args: &[std::ffi::OsString]) -> (tokio::process::Command, Enforcement) {
+pub fn confine(
+    home: &Path,
+    list: &AllowList,
+    program: &Path,
+    args: &[std::ffi::OsString],
+) -> (tokio::process::Command, Enforcement) {
     os::confine(home, list, program, args)
 }

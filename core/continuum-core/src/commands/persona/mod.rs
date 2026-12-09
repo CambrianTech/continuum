@@ -25,7 +25,10 @@ use crate::runtime::{CommandExecutor, LateBound};
 use crate::sdk_codegen::DynCommand;
 
 // Moved to continuum-mind (plan phase 2); the old paths still resolve.
-pub use continuum_mind::commands::persona::{allocate, catalog, identity, instances, live_state, placement_reserve, rag_inspect, reassign_model, spawn, turn_frame};
+pub use continuum_mind::commands::persona::{
+    allocate, catalog, identity, instances, live_state, placement_reserve, rag_inspect,
+    reassign_model, spawn, turn_frame,
+};
 
 pub mod vitals;
 pub mod wall;

@@ -94,7 +94,10 @@ pub(crate) async fn stage<T>(name: &'static str, work: impl Future<Output = T>) 
         .try_with(|tx| {
             let mut previous = None;
             tx.send_modify(|state| previous = state.stage.replace((name, Instant::now())));
-            StageRestore { tx: tx.clone(), previous }
+            StageRestore {
+                tx: tx.clone(),
+                previous,
+            }
         })
         .ok();
     work.await
@@ -187,7 +190,10 @@ pub(crate) async fn waiting<T>(wait: LaneWait, acquire: impl Future<Output = T>)
 /// The ONE way deliberation waits for her window: the named stage and its registration together, so
 /// the call site cannot take one without the other.
 pub(crate) async fn window_grant<T>(persona: uuid::Uuid, acquire: impl Future<Output = T>) -> T {
-    window_grant_with(acquire, move || crate::capacity::window_grant::waiting_place(persona)).await
+    window_grant_with(acquire, move || {
+        crate::capacity::window_grant::waiting_place(persona)
+    })
+    .await
 }
 
 /// [`window_grant`] with her place read from `place`: the production stage and registration, with
@@ -197,7 +203,11 @@ pub(crate) async fn window_grant_with<T>(
     mut place: impl FnMut() -> Option<crate::capacity::window_grant::WaitingPlace>,
 ) -> T {
     let mut moved = GrantPlace::default();
-    stage("deliberation.window_grant", waiting_with_probe(acquire, move || std::future::ready(moved.observe(place())))).await
+    stage(
+        "deliberation.window_grant",
+        waiting_with_probe(acquire, move || std::future::ready(moved.observe(place()))),
+    )
+    .await
 }
 
 /// What counts as her moving toward a grant, across checkpoints: being granted where she was not,
@@ -211,7 +221,10 @@ struct GrantPlace {
 }
 
 impl GrantPlace {
-    fn observe(&mut self, place: Option<crate::capacity::window_grant::WaitingPlace>) -> QueueProgress {
+    fn observe(
+        &mut self,
+        place: Option<crate::capacity::window_grant::WaitingPlace>,
+    ) -> QueueProgress {
         use crate::capacity::window_grant::WaitingPlace;
         match place {
             Some(WaitingPlace::Granted) => {
@@ -232,7 +245,10 @@ impl GrantPlace {
             }
             Some(WaitingPlace::Unqueued) | None => self.granted = false,
         }
-        QueueProgress { grants: (self.moves, 0), holders: Vec::new() }
+        QueueProgress {
+            grants: (self.moves, 0),
+            holders: Vec::new(),
+        }
     }
 }
 

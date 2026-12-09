@@ -61,7 +61,11 @@ pub struct EngineGeometry {
 
 impl EngineGeometry {
     /// Read from the created context; only what it cannot report comes from the request.
-    pub(super) fn applied(incarnation: Incarnation, ctx: &mut llama::Context<'_>, config: &SchedulerConfig) -> Self {
+    pub(super) fn applied(
+        incarnation: Incarnation,
+        ctx: &mut llama::Context<'_>,
+        config: &SchedulerConfig,
+    ) -> Self {
         let n_seq_max = ctx.n_seq_max();
         Self {
             incarnation,
@@ -72,8 +76,12 @@ impl EngineGeometry {
             n_ubatch: ctx.n_ubatch(),
             decoding: 1,
             staging: n_seq_max.saturating_sub(1),
-            requested: Requested { type_k: config.type_k, type_v: config.type_v },
-            blocks_mapped: llama::PersonaBlocks::storage_bytes(ctx) > 0 && llama::PersonaBlocks::storage_viewable(ctx),
+            requested: Requested {
+                type_k: config.type_k,
+                type_v: config.type_v,
+            },
+            blocks_mapped: llama::PersonaBlocks::storage_bytes(ctx) > 0
+                && llama::PersonaBlocks::storage_viewable(ctx),
         }
     }
 }
@@ -86,7 +94,10 @@ pub enum EngineState {
     /// Its context is made: this is what it is.
     Ready(EngineGeometry),
     /// Its context was refused; no turn runs on this incarnation.
-    Refused { incarnation: Incarnation, reason: Arc<str> },
+    Refused {
+        incarnation: Incarnation,
+        reason: Arc<str>,
+    },
     /// Its driver has exited (its last handle dropped, or a panic unwound it): no turn runs on this
     /// incarnation, and nothing it published before is current.
     Stopped(Incarnation),
@@ -95,7 +106,9 @@ pub enum EngineState {
 impl EngineState {
     pub fn incarnation(&self) -> Incarnation {
         match self {
-            Self::Starting(incarnation) | Self::Refused { incarnation, .. } | Self::Stopped(incarnation) => *incarnation,
+            Self::Starting(incarnation)
+            | Self::Refused { incarnation, .. }
+            | Self::Stopped(incarnation) => *incarnation,
             Self::Ready(geometry) => geometry.incarnation,
         }
     }
@@ -150,19 +163,33 @@ mod tests {
     fn an_exiting_driver_leaves_stopped_never_a_stale_ready_and_keeps_a_refusal() {
         let incarnation = Incarnation::next();
         let (state, seen) = tokio::sync::watch::channel(EngineState::Starting(incarnation));
-        drop(StopsOnExit { state: &state, incarnation });
+        drop(StopsOnExit {
+            state: &state,
+            incarnation,
+        });
         assert!(matches!(*seen.borrow(), EngineState::Stopped(i) if i == incarnation));
         assert!(seen.borrow().ready().is_none());
 
         let reason: Arc<str> = "the context was refused".into();
-        state.send_replace(EngineState::Refused { incarnation, reason });
-        drop(StopsOnExit { state: &state, incarnation });
-        assert!(matches!(&*seen.borrow(), EngineState::Refused { reason, .. } if &**reason == "the context was refused"));
+        state.send_replace(EngineState::Refused {
+            incarnation,
+            reason,
+        });
+        drop(StopsOnExit {
+            state: &state,
+            incarnation,
+        });
+        assert!(
+            matches!(&*seen.borrow(), EngineState::Refused { reason, .. } if &**reason == "the context was refused")
+        );
 
         // A panic unwinding the driver drops the guard the same way.
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             state.send_replace(EngineState::Starting(incarnation));
-            let _stops = StopsOnExit { state: &state, incarnation };
+            let _stops = StopsOnExit {
+                state: &state,
+                incarnation,
+            };
             panic!("the driver failed");
         }));
         assert!(panicked.is_err());

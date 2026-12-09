@@ -58,11 +58,18 @@ pub(super) fn do_ensure_indexes(conn: &Connection, schema: &CollectionSchema) ->
             .then(|| (format!("idx_{table}_{col}"), vec![col], false))
     });
     let composite = schema.indexes.iter().map(|index| {
-        let cols = index.fields.iter().map(|f| naming::to_snake_case(f)).collect();
+        let cols = index
+            .fields
+            .iter()
+            .map(|f| naming::to_snake_case(f))
+            .collect();
         (naming::to_snake_case(&index.name), cols, index.unique)
     });
     let declared: Vec<(String, Vec<String>, bool)> = single.chain(composite).collect();
-    let mut pass = IndexPass { declared: declared.len(), ..IndexPass::default() };
+    let mut pass = IndexPass {
+        declared: declared.len(),
+        ..IndexPass::default()
+    };
     let failure = |index: &str, error: String| IndexFailure {
         collection: schema.collection.clone(),
         index: index.to_string(),
@@ -71,12 +78,18 @@ pub(super) fn do_ensure_indexes(conn: &Connection, schema: &CollectionSchema) ->
 
     let columns = match conn
         .prepare("SELECT name FROM pragma_table_info(?1)")
-        .and_then(|mut stmt| stmt.query_map([&table], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>())
-    {
+        .and_then(|mut stmt| {
+            stmt.query_map([&table], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()
+        }) {
         Ok(columns) => columns,
         Err(e) => {
             let error = format!("read columns of {table}: {e}");
-            pass.failed.extend(declared.iter().map(|(name, _, _)| failure(name, error.clone())));
+            pass.failed.extend(
+                declared
+                    .iter()
+                    .map(|(name, _, _)| failure(name, error.clone())),
+            );
             return pass;
         }
     };
@@ -90,7 +103,10 @@ pub(super) fn do_ensure_indexes(conn: &Connection, schema: &CollectionSchema) ->
             continue;
         }
         let unique = if unique { "UNIQUE " } else { "" };
-        let sql = format!("CREATE {unique}INDEX IF NOT EXISTS {name} ON {table} ({})", cols.join(", "));
+        let sql = format!(
+            "CREATE {unique}INDEX IF NOT EXISTS {name} ON {table} ({})",
+            cols.join(", ")
+        );
         match conn.execute(&sql, []) {
             Ok(_) => pass.ensured += 1,
             Err(e) => pass.failed.push(failure(&name, e.to_string())),
@@ -105,10 +121,17 @@ impl SqliteAdapter {
     /// `ensure_schema` otherwise never get the indexes their entity declares. Never
     /// fails: what could not be built is in `failed`, and the store serves without it.
     pub async fn ensure_declared_indexes(&self, schemas: Vec<CollectionSchema>) -> IndexPass {
-        let declared: usize = schemas.iter().map(|s| s.indexes.len() + s.fields.iter().filter(|f| f.indexed).count()).sum();
+        let declared: usize = schemas
+            .iter()
+            .map(|s| s.indexes.len() + s.fields.iter().filter(|f| f.indexed).count())
+            .sum();
         let unavailable = |error: String| IndexPass {
             declared,
-            failed: vec![IndexFailure { collection: "*".to_string(), index: "*".to_string(), error }],
+            failed: vec![IndexFailure {
+                collection: "*".to_string(),
+                index: "*".to_string(),
+                error,
+            }],
             ..IndexPass::default()
         };
         let conn = match self.get_writer() {
@@ -117,12 +140,18 @@ impl SqliteAdapter {
         };
         let planned = std::sync::Arc::clone(&self.planned);
         let pass = tokio::task::spawn_blocking(move || {
-            let conn = conn.lock().map_err(|_| "SQLite writer lock poisoned".to_string())?;
-            Ok::<_, String>(schemas.iter().fold(IndexPass::default(), |mut total, schema| {
-                super::schema_plan::record(&planned, &conn, schema); // the store as it stood, before its indexes
-                total.absorb(do_ensure_indexes(&conn, schema));
-                total
-            }))
+            let conn = conn
+                .lock()
+                .map_err(|_| "SQLite writer lock poisoned".to_string())?;
+            Ok::<_, String>(
+                schemas
+                    .iter()
+                    .fold(IndexPass::default(), |mut total, schema| {
+                        super::schema_plan::record(&planned, &conn, schema); // the store as it stood, before its indexes
+                        total.absorb(do_ensure_indexes(&conn, schema));
+                        total
+                    }),
+            )
         })
         .await;
         match pass {

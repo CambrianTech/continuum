@@ -32,7 +32,10 @@ pub struct Expand {
 
 impl Expand {
     pub fn verb(verb: &'static str) -> Self {
-        Self { verb, args: Vec::new() }
+        Self {
+            verb,
+            args: Vec::new(),
+        }
     }
 
     pub fn with(mut self, name: &'static str, value: impl Into<String>) -> Self {
@@ -61,7 +64,11 @@ pub struct Node {
 
 impl Node {
     pub fn new(label: impl Into<String>, count: usize, expand: Expand) -> Self {
-        Self { label: label.into(), count, expand }
+        Self {
+            label: label.into(),
+            count,
+            expand,
+        }
     }
 }
 
@@ -122,7 +129,15 @@ pub struct Entry<M> {
 impl<M> Entry<M> {
     /// Her focus, whole, keyed by its typed id.
     pub fn new(key: impl fmt::Display, full: impl Into<String>, meta: M) -> Self {
-        Self { key: key.to_string(), full: full.into(), summary: None, pointer: None, need: Need::Focus, tally: false, meta }
+        Self {
+            key: key.to_string(),
+            full: full.into(),
+            summary: None,
+            pointer: None,
+            need: Need::Focus,
+            tally: false,
+            meta,
+        }
     }
 
     pub fn summary(mut self, summary: impl Into<String>) -> Self {
@@ -154,7 +169,11 @@ pub enum Origin<M> {
     Entry(M),
     /// A group's node, standing for `count` entries, and the command that opens it: typed, so a
     /// consumer that renders it structurally (a tool result, `work/list`) never re-derives it.
-    Node { group: &'static str, count: usize, expand: Expand },
+    Node {
+        group: &'static str,
+        count: usize,
+        expand: Expand,
+    },
 }
 
 /// One unit of a collapsed view: what the context view keys and levels.
@@ -171,13 +190,33 @@ pub struct Unit<M> {
 impl<M> Unit<M> {
     fn of(entry: Entry<M>) -> Self {
         // A summary the view did not declare is derived from the entry's shape.
-        let summary = entry.summary.or_else(|| crate::levels::summarize(&entry.full, crate::levels::Shape::Output));
-        Self { key: entry.key, full: entry.full, summary, pointer: entry.pointer, tally: entry.tally, origin: Origin::Entry(entry.meta) }
+        let summary = entry
+            .summary
+            .or_else(|| crate::levels::summarize(&entry.full, crate::levels::Shape::Output));
+        Self {
+            key: entry.key,
+            full: entry.full,
+            summary,
+            pointer: entry.pointer,
+            tally: entry.tally,
+            origin: Origin::Entry(entry.meta),
+        }
     }
 
     fn node(group: &Group, count: usize) -> Self {
         let text = Node::new(group.label, count, group.expand.clone()).to_string();
-        Self { key: format!("nav:{}", group.label), full: text.clone(), summary: None, pointer: Some(text), tally: true, origin: Origin::Node { group: group.label, count, expand: group.expand.clone() } }
+        Self {
+            key: format!("nav:{}", group.label),
+            full: text.clone(),
+            summary: None,
+            pointer: Some(text),
+            tally: true,
+            origin: Origin::Node {
+                group: group.label,
+                count,
+                expand: group.expand.clone(),
+            },
+        }
     }
 }
 
@@ -189,7 +228,10 @@ pub fn collapse<M>(entries: Vec<Entry<M>>) -> Vec<Unit<M>> {
     for entry in entries {
         match entry.need.clone() {
             Need::Focus => focus.push(entry),
-            Need::In { group, recency } => match groups.iter_mut().find(|(known, _)| known.label == group.label) {
+            Need::In { group, recency } => match groups
+                .iter_mut()
+                .find(|(known, _)| known.label == group.label)
+            {
                 Some((_, members)) => members.push((recency, entry)),
                 None => groups.push((group, vec![(recency, entry)])),
             },
@@ -205,7 +247,12 @@ pub fn collapse<M>(entries: Vec<Entry<M>>) -> Vec<Unit<M>> {
         if folded > 0 {
             units.push(Unit::node(&group, folded));
         }
-        units.extend(members.into_iter().skip(folded).map(|(_, entry)| Unit::of(entry)));
+        units.extend(
+            members
+                .into_iter()
+                .skip(folded)
+                .map(|(_, entry)| Unit::of(entry)),
+        );
     }
     units.extend(focus.into_iter().map(Unit::of));
     units
@@ -219,9 +266,22 @@ mod tests {
     // renders its label, its count and its typed command on one line, whatever the count.
     #[test]
     fn a_node_is_one_line_naming_its_count_and_the_command_that_opens_it() {
-        let node = Node::new("merged", 840, Expand::verb("work/list").with("state", "merged"));
-        assert_eq!(node.to_string(), "▸ merged (840) → `work/list state=merged`");
-        assert_eq!(Node::new("merged", 8, node.expand.clone()).to_string().lines().count(), 1);
+        let node = Node::new(
+            "merged",
+            840,
+            Expand::verb("work/list").with("state", "merged"),
+        );
+        assert_eq!(
+            node.to_string(),
+            "▸ merged (840) → `work/list state=merged`"
+        );
+        assert_eq!(
+            Node::new("merged", 8, node.expand.clone())
+                .to_string()
+                .lines()
+                .count(),
+            1
+        );
     }
 
     // what this catches: a group off her focus shown whole (200 cards) or cut to a fixed count. The
@@ -236,18 +296,54 @@ mod tests {
     // after one node counting the rest, a history group only its node, every node a tally.
     #[test]
     fn collapse_turns_a_declared_shape_into_focus_standing_entries_and_nodes() {
-        let live = Group { label: "open", expand: Expand::verb("work/list").with("state", "open"), fold: Fold::Recent };
-        let history = Group { label: "merged", expand: Expand::verb("work/list").with("state", "merged"), fold: Fold::All };
-        let mut entries: Vec<Entry<()>> = (0..9u64).map(|n| Entry::new(format!("open:{n}"), format!("open card {n}"), ()).in_group(live.clone(), 100 - n)).collect();
+        let live = Group {
+            label: "open",
+            expand: Expand::verb("work/list").with("state", "open"),
+            fold: Fold::Recent,
+        };
+        let history = Group {
+            label: "merged",
+            expand: Expand::verb("work/list").with("state", "merged"),
+            fold: Fold::All,
+        };
+        let mut entries: Vec<Entry<()>> = (0..9u64)
+            .map(|n| {
+                Entry::new(format!("open:{n}"), format!("open card {n}"), ())
+                    .in_group(live.clone(), 100 - n)
+            })
+            .collect();
         entries.push(Entry::new("mine:a", "my card a", ()));
-        entries.extend((0..5u64).map(|n| Entry::new(format!("merged:{n}"), "a merged card", ()).in_group(history.clone(), n)));
+        entries.extend((0..5u64).map(|n| {
+            Entry::new(format!("merged:{n}"), "a merged card", ()).in_group(history.clone(), n)
+        }));
         entries.push(Entry::new("mine:b", "my card b", ()));
         let units = collapse(entries);
         let keys: Vec<&str> = units.iter().map(|u| u.key.as_str()).collect();
-        assert_eq!(keys, ["nav:open", "open:2", "open:1", "open:0", "nav:merged", "mine:a", "mine:b"]);
+        assert_eq!(
+            keys,
+            [
+                "nav:open",
+                "open:2",
+                "open:1",
+                "open:0",
+                "nav:merged",
+                "mine:a",
+                "mine:b"
+            ]
+        );
         assert_eq!(units[0].full, "▸ open (6) → `work/list state=open`");
-        assert_eq!(units[0].origin, Origin::Node { group: "open", count: 6, expand: live.expand.clone() });
-        assert!(units.iter().filter(|u| u.tally).all(|u| u.key.starts_with("nav:")));
+        assert_eq!(
+            units[0].origin,
+            Origin::Node {
+                group: "open",
+                count: 6,
+                expand: live.expand.clone()
+            }
+        );
+        assert!(units
+            .iter()
+            .filter(|u| u.tally)
+            .all(|u| u.key.starts_with("nav:")));
         assert_eq!(units[4].full, "▸ merged (5) → `work/list state=merged`");
     }
 }

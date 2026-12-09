@@ -123,7 +123,8 @@ impl ResourcePool for CoordinatorResourcePool {
     }
 
     fn usage_bytes(&self) -> u64 {
-        self.coordinator.lanes_usage_bytes() + self.tenants.iter().map(|t| t.device_bytes()).sum::<u64>()
+        self.coordinator.lanes_usage_bytes()
+            + self.tenants.iter().map(|t| t.device_bytes()).sum::<u64>()
     }
 
     fn evict_at_least(&self, want_bytes: u64) -> u64 {
@@ -138,7 +139,11 @@ impl ResourcePool for CoordinatorResourcePool {
             return freed;
         }
         let now_ms = (self.clock)();
-        freed + self.coordinator.evict_under_pressure(want_bytes - freed, now_ms).bytes_freed
+        freed
+            + self
+                .coordinator
+                .evict_under_pressure(want_bytes - freed, now_ms)
+                .bytes_freed
     }
 
     fn snapshot(&self) -> Vec<ResourcePoolEntry> {
@@ -155,14 +160,14 @@ mod tests {
     use super::*;
     use crate::ai::adapter::AIProviderAdapter;
     use crate::ai::heuristic_adapter::HeuristicInferenceAdapter;
-    use crate::resources::throughput_class::{ResourceClass, TargetSilicon};
-    use crate::inference::planning::adaptive_throughput::ThroughputLaneBudget;
     use crate::identity::PeerId;
     use crate::inference::coordinator::{CoordinatorConfig, OpenLaneRequest};
     use crate::inference::footprint_registry::FootprintRegistry;
     use crate::inference::handle_store::InferenceHandleStore;
     use crate::inference::lane::LaneClass;
+    use crate::inference::planning::adaptive_throughput::ThroughputLaneBudget;
     use crate::inference::recipe_budget::TaskKind;
+    use crate::resources::throughput_class::{ResourceClass, TargetSilicon};
     use uuid::Uuid;
 
     fn persona(id: u128) -> PeerId {
@@ -292,7 +297,8 @@ mod tests {
             fn evict_at_least(&self, want: u64) -> u64 {
                 let held = self.device_bytes();
                 let freed = held.min(want);
-                self.0.store(held - freed, std::sync::atomic::Ordering::SeqCst);
+                self.0
+                    .store(held - freed, std::sync::atomic::Ordering::SeqCst);
                 freed
             }
             fn snapshot(&self) -> Vec<ResourcePoolEntry> {
@@ -302,11 +308,21 @@ mod tests {
         let c = build_coordinator();
         open_with_class(&c, 1, TaskKind::CodingSmall, LaneClass::Background); // 32K
         let genes = Arc::new(Genes(std::sync::atomic::AtomicU64::new(10 * 1024)));
-        let pool = CoordinatorResourcePool::new(c.clone()).with_clock(|| 1_500_000).with_tenant(genes.clone());
+        let pool = CoordinatorResourcePool::new(c.clone())
+            .with_clock(|| 1_500_000)
+            .with_tenant(genes.clone());
         assert_eq!(pool.usage_bytes(), 42 * 1024);
-        assert_eq!(pool.evict_at_least(4 * 1024), 4 * 1024, "the genes alone relieve it");
+        assert_eq!(
+            pool.evict_at_least(4 * 1024),
+            4 * 1024,
+            "the genes alone relieve it"
+        );
         assert_eq!(c.lane_count(), 1, "no lane lost its KV");
-        assert_eq!(pool.evict_at_least(10 * 1024), 6 * 1024 + 32 * 1024, "genes first, then the lane");
+        assert_eq!(
+            pool.evict_at_least(10 * 1024),
+            6 * 1024 + 32 * 1024,
+            "genes first, then the lane"
+        );
         assert_eq!(c.lane_count(), 0);
     }
 

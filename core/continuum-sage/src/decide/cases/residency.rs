@@ -65,7 +65,11 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Residency<K> {
     }
 
     fn constraint(outcome: &Outcome) -> Option<Violation> {
-        (!outcome.continuous).then_some(Violation { constraint: "next-token continuity after a restore", measured: 0.0, limit: 1.0 })
+        (!outcome.continuous).then_some(Violation {
+            constraint: "next-token continuity after a restore",
+            measured: 0.0,
+            limit: 1.0,
+        })
     }
 
     fn retain(slot: &mut Situation<K>, from: &Situation<K>) {
@@ -74,6 +78,9 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Residency<K> {
     }
 
     fn empty() -> Situation<K> {
-        Situation { parked: Vec::new(), free_bytes: 0 }
+        Situation {
+            parked: Vec::new(),
+            free_bytes: 0,
+        }
     }
 }

@@ -36,7 +36,11 @@ impl Arbiter for SalienceArbiter {
     /// Blind top-k by ML salience — ignores the situation (`_ctx`). It is the
     /// floor (outlier A): every richer, situation-aware focuser must beat THIS on
     /// the scoreboard to earn its latency.
-    fn focus(&self, mut candidates: Vec<Contribution>, _ctx: &FocusContext<'_>) -> Vec<Contribution> {
+    fn focus(
+        &self,
+        mut candidates: Vec<Contribution>,
+        _ctx: &FocusContext<'_>,
+    ) -> Vec<Contribution> {
         candidates.sort_by(|a, b| b.salience.total_cmp(&a.salience));
         candidates
     }

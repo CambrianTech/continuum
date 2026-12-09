@@ -209,10 +209,23 @@ fn is_environment_only_run(piece: &str) -> bool {
         }
     }
     const PKG_MGRS: [&str; 8] = [
-        "apt-get ", "apt ", "pip ", "pip3 ", "npm ", "uv pip ", "python -m pip ",
+        "apt-get ",
+        "apt ",
+        "pip ",
+        "pip3 ",
+        "npm ",
+        "uv pip ",
+        "python -m pip ",
         "python3 -m pip ",
     ];
-    const PKG_VERBS: [&str; 6] = ["install", "update", "upgrade", "clean", "purge", "autoremove"];
+    const PKG_VERBS: [&str; 6] = [
+        "install",
+        "update",
+        "upgrade",
+        "clean",
+        "purge",
+        "autoremove",
+    ];
     if PKG_MGRS.iter().any(|m| p.starts_with(m)) && PKG_VERBS.iter().any(|v| p.contains(v)) {
         return true;
     }
@@ -288,11 +301,7 @@ pub fn classify_dockerfile(dockerfile: &str) -> Result<Vec<CopySpec>, SkipReason
 
 /// Resolve one COPY's destination against the (possibly deep) `/app` workdir and
 /// normalize it relative to the staged `app/` root, refusing anything outside.
-fn normalize_copy(
-    srcs: &[&str],
-    dst: &str,
-    workdir: Option<&str>,
-) -> Result<CopySpec, SkipReason> {
+fn normalize_copy(srcs: &[&str], dst: &str, workdir: Option<&str>) -> Result<CopySpec, SkipReason> {
     let abs = if dst.starts_with('/') {
         dst.to_string()
     } else {
@@ -346,7 +355,9 @@ pub fn parse_verifier_timeout_sec(task_toml: &str) -> Result<u64, String> {
         .and_then(|x| x.as_float().or_else(|| x.as_integer().map(|i| i as f64)))
         .unwrap_or(900.0); // Harbor schema default; absence is legal, only malformed TOML errors above
     if !secs.is_finite() || secs <= 0.0 {
-        return Err(format!("task.toml verifier.timeout_sec is not a positive number: {secs}"));
+        return Err(format!(
+            "task.toml verifier.timeout_sec is not a positive number: {secs}"
+        ));
     }
     Ok(secs as u64)
 }
@@ -532,7 +543,9 @@ fn convert_task(
         }
     }
     let [dockerfile] = dockerfiles.as_slice() else {
-        return Ok(Conversion::Skipped(SkipReason::MultiDockerfile(dockerfiles.len())));
+        return Ok(Conversion::Skipped(SkipReason::MultiDockerfile(
+            dockerfiles.len(),
+        )));
     };
     let df_text = std::fs::read_to_string(dockerfile)
         .map_err(|e| format!("terminal-bench {name}: read Dockerfile: {e}"))?;
@@ -661,7 +674,8 @@ mod tests {
     // exercise the exact shapes the classifier will meet.
     const DF_COBOL: &str = "FROM ubuntu:24.04\nWORKDIR /app\nRUN apt-get update && \\\n    apt-get install -y gnucobol python3 && \\\n    rm -rf /var/lib/apt/lists/*\nCOPY src/ /app/src/\nCOPY data/ /app/data/\n";
     const DF_CHESS: &str = "FROM ubuntu:24.04\nWORKDIR /app\nRUN apt update -y\nRUN apt install -y python3-pip\nRUN mkdir -p /fonts\nCOPY make.py /app\nRUN python3 make.py\n";
-    const DF_UV_STAGE: &str = "FROM ubuntu:24.04\nWORKDIR /app\nCOPY --from=ghcr.io/astral-sh/uv:0.8.14 /uv /uvx /bin/\n";
+    const DF_UV_STAGE: &str =
+        "FROM ubuntu:24.04\nWORKDIR /app\nCOPY --from=ghcr.io/astral-sh/uv:0.8.14 /uv /uvx /bin/\n";
 
     // what this catches: the Docker seam itself. A RUN line that builds state
     // inside the image (chess-best-move's `python3 make.py` generates the board
@@ -671,7 +685,10 @@ mod tests {
     #[test]
     fn image_built_state_is_a_named_skip_not_a_conversion() {
         let err = classify_dockerfile(DF_CHESS).unwrap_err();
-        assert_eq!(err, SkipReason::ImageBuiltState("mkdir -p /fonts".to_string()));
+        assert_eq!(
+            err,
+            SkipReason::ImageBuiltState("mkdir -p /fonts".to_string())
+        );
         assert!(err.to_string().contains("mkdir -p /fonts"), "{err}");
     }
 
@@ -710,7 +727,10 @@ mod tests {
             "FROM x\nWORKDIR /app\nCOPY warriors/flashpaper.red warriors/rave.red /app/\n",
         )
         .expect("multi-source copy converts");
-        assert!(multi[0].dest_is_dir, "multi-source dst is always a directory");
+        assert!(
+            multi[0].dest_is_dir,
+            "multi-source dst is always a directory"
+        );
         assert_eq!(multi[0].sources.len(), 2);
 
         let file = classify_dockerfile("FROM x\nCOPY deps/illum1.pov /app/deps/illum1.pov\n")
@@ -749,10 +769,22 @@ mod tests {
             Some("cd terminalbench/tb21-regex-log && python3 run.py 1800")
         );
         let setup = t.setup_shell.as_deref().unwrap();
-        assert!(setup.contains("cp -R /cache/tb-staged/regex-log/. terminalbench/tb21-regex-log/"), "{setup}");
-        assert!(t.prompt.contains("terminalbench/tb21-regex-log/app"), "the /app mapping must be told");
-        assert!(t.prompt.contains("python3 run.py 1800"), "she must know the verify command");
-        assert!(t.prompt.contains("Write the regex to /app/regex.txt"), "instruction verbatim");
+        assert!(
+            setup.contains("cp -R /cache/tb-staged/regex-log/. terminalbench/tb21-regex-log/"),
+            "{setup}"
+        );
+        assert!(
+            t.prompt.contains("terminalbench/tb21-regex-log/app"),
+            "the /app mapping must be told"
+        );
+        assert!(
+            t.prompt.contains("python3 run.py 1800"),
+            "she must know the verify command"
+        );
+        assert!(
+            t.prompt.contains("Write the regex to /app/regex.txt"),
+            "instruction verbatim"
+        );
     }
 
     // what this catches: the runner's oracle contract. It must call the task's own
@@ -762,13 +794,34 @@ mod tests {
     // enforce the task's own timeout — each a measured registry shape.
     #[test]
     fn the_runner_projects_both_container_mounts_and_runs_the_pytest_oracle() {
-        assert!(RUNNER_PY.contains("test_outputs.py"), "the oracle is the pytest file");
-        assert!(!RUNNER_PY.contains("test.sh"), "Harbor's wrapper is the harness, not the oracle");
-        assert!(RUNNER_PY.contains(r#"r"/app(?![A-Za-z0-9_.-])""#), "boundary-guarded /app mapping");
-        assert!(RUNNER_PY.contains(r#"r"/tests(?![A-Za-z0-9_.-])""#), "/tests mapping for fixture-referencing oracles");
-        assert!(RUNNER_PY.contains("UnicodeDecodeError"), "binary fixtures staged verbatim");
-        assert!(RUNNER_PY.contains("TimeoutExpired"), "the task's own verifier cap is enforced");
-        assert!(RUNNER_PY.contains("pip install --user pytest"), "a missing grader dep is fixable, not a silent zero");
+        assert!(
+            RUNNER_PY.contains("test_outputs.py"),
+            "the oracle is the pytest file"
+        );
+        assert!(
+            !RUNNER_PY.contains("test.sh"),
+            "Harbor's wrapper is the harness, not the oracle"
+        );
+        assert!(
+            RUNNER_PY.contains(r#"r"/app(?![A-Za-z0-9_.-])""#),
+            "boundary-guarded /app mapping"
+        );
+        assert!(
+            RUNNER_PY.contains(r#"r"/tests(?![A-Za-z0-9_.-])""#),
+            "/tests mapping for fixture-referencing oracles"
+        );
+        assert!(
+            RUNNER_PY.contains("UnicodeDecodeError"),
+            "binary fixtures staged verbatim"
+        );
+        assert!(
+            RUNNER_PY.contains("TimeoutExpired"),
+            "the task's own verifier cap is enforced"
+        );
+        assert!(
+            RUNNER_PY.contains("pip install --user pytest"),
+            "a missing grader dep is fixable, not a silent zero"
+        );
     }
 
     // what this catches: verifier timeout extraction. The suite's caps span 600s
@@ -779,7 +832,10 @@ mod tests {
     fn verifier_timeout_is_the_tasks_own_and_malformed_toml_is_loud() {
         let t = "[verifier]\ntimeout_sec = 3600.0\n[agent]\ntimeout_sec = 900.0\n";
         assert_eq!(parse_verifier_timeout_sec(t).unwrap(), 3600);
-        assert_eq!(parse_verifier_timeout_sec("[task]\nname = \"x\"\n").unwrap(), 900);
+        assert_eq!(
+            parse_verifier_timeout_sec("[task]\nname = \"x\"\n").unwrap(),
+            900
+        );
         assert!(parse_verifier_timeout_sec("not [ toml").is_err());
         assert!(parse_verifier_timeout_sec("[verifier]\ntimeout_sec = -5.0\n").is_err());
     }

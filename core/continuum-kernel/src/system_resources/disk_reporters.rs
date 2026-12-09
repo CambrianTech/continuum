@@ -66,7 +66,11 @@ impl TrackedDir {
     }
 
     /// A class rooted at one FILE plus the companion files it owns (see `companions`).
-    pub fn with_companions(name: &'static str, path: PathBuf, companions: &'static [&'static str]) -> Arc<Self> {
+    pub fn with_companions(
+        name: &'static str,
+        path: PathBuf,
+        companions: &'static [&'static str],
+    ) -> Arc<Self> {
         Arc::new(Self {
             name,
             path,
@@ -106,7 +110,10 @@ impl TrackedDir {
         // An eviction holds the read guard through its last filesystem action.
         // Discovery retries on the existing scan tick instead of blocking an
         // async worker or changing custody beneath an in-flight generic eviction.
-        let mut owner = self.citizen.try_write().ok_or("Cargo eviction is in flight; resident binding deferred")?;
+        let mut owner = self
+            .citizen
+            .try_write()
+            .ok_or("Cargo eviction is in flight; resident binding deferred")?;
         if owner.is_some_and(|prior| prior != peer) {
             return Err("Cargo root already belongs to another citizen".into());
         }
@@ -161,9 +168,12 @@ impl TrackedDir {
     pub(crate) fn record_walk(&self, walk: TreeWalk, took: Duration, now_ms: u64) {
         self.set_bytes(walk.bytes);
         self.entries.store(walk.entries, Ordering::Relaxed);
-        self.walk_ms.store(took.as_millis() as u64, Ordering::Relaxed);
-        self.next_due_ms
-            .store(now_ms.saturating_add(next_scan_delay(took).as_millis() as u64), Ordering::Relaxed);
+        self.walk_ms
+            .store(took.as_millis() as u64, Ordering::Relaxed);
+        self.next_due_ms.store(
+            now_ms.saturating_add(next_scan_delay(took).as_millis() as u64),
+            Ordering::Relaxed,
+        );
     }
 
     /// Is this dir due for a walk on the scanner's clock? Always true before the
@@ -176,7 +186,12 @@ impl TrackedDir {
     /// value was set directly (tests, eviction write-through) and never walked.
     pub fn walk_cost(&self) -> Option<(u64, Duration)> {
         let ms = self.walk_ms.load(Ordering::Relaxed);
-        (ms > 0).then(|| (self.entries.load(Ordering::Relaxed), Duration::from_millis(ms)))
+        (ms > 0).then(|| {
+            (
+                self.entries.load(Ordering::Relaxed),
+                Duration::from_millis(ms),
+            )
+        })
     }
 
     /// Subtract freed bytes immediately after an eviction so pressure
@@ -192,27 +207,31 @@ impl TrackedDir {
     }
 }
 
+mod class_writer;
 /// One process-wide measurement registry, installed once and extended when a
 /// writer selects another Cargo root. Boot consumers, durable replay and later
 /// writers all use the same TrackedDir instances and scanner.
 mod registry;
-mod class_writer;
 mod standard;
-pub use standard::standard_tracked_dirs;
 pub use class_writer::ClassWriter;
+pub use standard::standard_tracked_dirs;
 /// A value an owned child process keeps until its tree has ended (see
 /// `inference::continuum_process::holding`): the cargo-target lease is one. Defined here because
 /// `CargoAdmission::kept` hands it out and this kernel module cannot name the engine.
 pub type Kept = std::sync::Arc<dyn std::any::Any + Send + Sync>;
 
-pub use registry::{admit_cargo_target, bind_cargo_owners, register_cargo_target, restore_cargo_roots};
-pub use registry::resolve_existing_storage_path;
 pub(crate) use registry::citizen_has_cargo_owner;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub use registry::prepare_writer_fixture;
+pub use registry::resolve_existing_storage_path;
 use registry::TRACKED_DIRS;
+pub use registry::{
+    admit_cargo_target, bind_cargo_owners, register_cargo_target, restore_cargo_roots,
+};
 
-pub fn registry_installed() -> bool { TRACKED_DIRS.get().is_some() }
+pub fn registry_installed() -> bool {
+    TRACKED_DIRS.get().is_some()
+}
 
 /// A second `install_tracked_dirs` in one process: a boot-sequence bug, refused so two
 /// measurement sets never coexist.
@@ -222,10 +241,14 @@ pub struct TrackedDirsAlreadyInstalled;
 
 /// Install the boot-time tracked-dir set. Second call is a boot-sequence
 /// bug — fail loud, never silently keep two measurement sets.
-pub async fn install_tracked_dirs(dirs: Vec<Arc<TrackedDir>>) -> Result<Vec<Arc<TrackedDir>>, TrackedDirsAlreadyInstalled> {
+pub async fn install_tracked_dirs(
+    dirs: Vec<Arc<TrackedDir>>,
+) -> Result<Vec<Arc<TrackedDir>>, TrackedDirsAlreadyInstalled> {
     let registry = registry::Registry::new(dirs).await;
     let dirs = registry.snapshot();
-    TRACKED_DIRS.set(registry).map_err(|_| TrackedDirsAlreadyInstalled)?;
+    TRACKED_DIRS
+        .set(registry)
+        .map_err(|_| TrackedDirsAlreadyInstalled)?;
     Ok(dirs)
 }
 
@@ -235,7 +258,11 @@ pub async fn install_tracked_dirs(dirs: Vec<Arc<TrackedDir>>) -> Result<Vec<Arc<
 /// `prepare_writer_fixture` resolves against that fixture's registry, the same
 /// classes rooted in its temporary home.
 pub fn tracked_dir(name: &str) -> Option<Arc<TrackedDir>> {
-    registry::writer_registry().ok()?.snapshot().into_iter().find(|d| d.name == name)
+    registry::writer_registry()
+        .ok()?
+        .snapshot()
+        .into_iter()
+        .find(|d| d.name == name)
 }
 
 impl DiskReporter for TrackedDir {
@@ -248,7 +275,9 @@ impl DiskReporter for TrackedDir {
         // Its bytes remain available to the scanner/broker through bytes().
         if self.citizen().is_some() {
             return DiskPathReport {
-                name: self.name.to_string(), path: self.path.clone(), bytes: 0,
+                name: self.name.to_string(),
+                path: self.path.clone(),
+                bytes: 0,
                 detail: "included in citizens parent; child measured by Cargo pool".into(),
             };
         }
@@ -283,7 +312,8 @@ impl DiskReporter for TrackedDir {
 ///
 /// Adding a fourth tree means adding it here; both consumers then follow, and the test
 /// fails until it does.
-pub const CARGO_TARGET_CLASSES: [&str; 3] = ["cargo-target", "cargo-target-wt", "cargo-target-airc"];
+pub const CARGO_TARGET_CLASSES: [&str; 3] =
+    ["cargo-target", "cargo-target-wt", "cargo-target-airc"];
 
 /// Recursive size of `path` in bytes. Symlinks are NOT followed (a
 /// persona workspace symlinking shared models must not double-count
@@ -309,8 +339,14 @@ pub struct TreeWalk {
 /// directories (airc's event store in `~/.airc`); the files it owns beside it are
 /// the class's declared companions ([`TrackedDir::walk`]), never a name prefix.
 pub(crate) fn walk_tree(path: &std::path::Path) -> TreeWalk {
-    if let Some(file) = std::fs::symlink_metadata(path).ok().filter(std::fs::Metadata::is_file) {
-        return TreeWalk { bytes: file.len(), entries: 1 };
+    if let Some(file) = std::fs::symlink_metadata(path)
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+    {
+        return TreeWalk {
+            bytes: file.len(),
+            entries: 1,
+        };
     }
     let Ok(entries) = std::fs::read_dir(path) else {
         return TreeWalk::default();
@@ -344,35 +380,61 @@ struct CitizenTargetObservation {
 /// to the scanner/broker only: the parent remains the single disk reporter even
 /// when publication fails, or a durable child is restored before this scan.
 fn walk_citizen_tree(root: &std::path::Path) -> (TreeWalk, Vec<CitizenTargetObservation>) {
-    fn walk(path: &std::path::Path, root: &std::path::Path, found: &mut Vec<CitizenTargetObservation>) -> TreeWalk {
+    fn walk(
+        path: &std::path::Path,
+        root: &std::path::Path,
+        found: &mut Vec<CitizenTargetObservation>,
+    ) -> TreeWalk {
         let mut measured = TreeWalk::default();
-        let Ok(entries) = std::fs::read_dir(path) else { return measured };
+        let Ok(entries) = std::fs::read_dir(path) else {
+            return measured;
+        };
         for entry in entries.flatten() {
             measured.entries = measured.entries.saturating_add(1);
-            let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else { continue };
+            let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
             #[cfg(windows)]
-            { use std::os::windows::fs::MetadataExt;
-              if metadata.file_attributes() & 0x400 != 0 { continue; } }
-            if metadata.file_type().is_symlink() { continue; }
+            {
+                use std::os::windows::fs::MetadataExt;
+                if metadata.file_attributes() & 0x400 != 0 {
+                    continue;
+                }
+            }
+            if metadata.file_type().is_symlink() {
+                continue;
+            }
             if metadata.is_dir() {
                 let child = entry.path();
                 let name = entry.file_name();
-                let candidate = name.to_str().is_some_and(|name| name == "target" || name.starts_with("target-"));
-                let peer = child.strip_prefix(root.join("peers")).ok()
+                let candidate = name
+                    .to_str()
+                    .is_some_and(|name| name == "target" || name.starts_with("target-"));
+                let peer = child
+                    .strip_prefix(root.join("peers"))
+                    .ok()
                     .and_then(|relative| relative.components().next())
                     .and_then(|component| component.as_os_str().to_str())
                     .and_then(|id| uuid::Uuid::parse_str(id).ok());
-                if let Some(peer) = peer.filter(|_| candidate && super::citizen_workspace_pool::is_cargo_target(&child)) {
+                if let Some(peer) = peer
+                    .filter(|_| candidate && super::citizen_workspace_pool::is_cargo_target(&child))
+                {
                     let child_walk = walk_tree(&child);
                     measured.entries = measured.entries.saturating_add(child_walk.entries);
                     measured.bytes = measured.bytes.saturating_add(child_walk.bytes);
-                    found.push(CitizenTargetObservation { path: child, peer, walk: child_walk });
+                    found.push(CitizenTargetObservation {
+                        path: child,
+                        peer,
+                        walk: child_walk,
+                    });
                 } else {
                     let child_walk = walk(&child, root, found);
                     measured.entries = measured.entries.saturating_add(child_walk.entries);
                     measured.bytes = measured.bytes.saturating_add(child_walk.bytes);
                 }
-            } else { measured.bytes = measured.bytes.saturating_add(metadata.len()); }
+            } else {
+                measured.bytes = measured.bytes.saturating_add(metadata.len());
+            }
         }
         measured
     }
@@ -464,7 +526,9 @@ impl Daemon for DiskUsageScanner {
                 return; // IPC thread gone — the process is exiting
             }
         }
-        let dirs = TRACKED_DIRS.get().map(|registry| registry.snapshot())
+        let dirs = TRACKED_DIRS
+            .get()
+            .map(|registry| registry.snapshot())
             .unwrap_or_else(|| self.dirs.clone());
         for dir in &dirs {
             // A tree whose last walk was expensive is not due yet: its own cost set
@@ -480,14 +544,23 @@ impl Daemon for DiskUsageScanner {
             // companions it declares (`TrackedDir::walk`, card 0af5d5ec).
             let began = Instant::now();
             let walked = tokio::task::spawn_blocking(move || {
-                if citizens { walk_citizen_tree(&class.path) } else { (class.walk(), Vec::new()) }
-            }).await;
+                if citizens {
+                    walk_citizen_tree(&class.path)
+                } else {
+                    (class.walk(), Vec::new())
+                }
+            })
+            .await;
             let took = began.elapsed();
             match walked {
                 Ok((walk, targets)) => {
                     for target in targets {
                         match registry::observe_citizen_target(&target.path, target.peer).await {
-                            Ok(child) => child.record_walk(target.walk, took, self.started.elapsed().as_millis() as u64),
+                            Ok(child) => child.record_walk(
+                                target.walk,
+                                took,
+                                self.started.elapsed().as_millis() as u64,
+                            ),
                             Err(error) => {
                                 tracing::warn!(%error, "citizen Cargo observation remains charged to its parent");
                             }
@@ -535,9 +608,15 @@ mod tests {
     #[test]
     fn no_tracked_class_contains_a_persona_job_directory() {
         let home = std::path::Path::new("/h");
-        let job = home.join(".continuum/genome/Kimi/code_owner/00000000-0000-0000-0000-000000000001");
+        let job =
+            home.join(".continuum/genome/Kimi/code_owner/00000000-0000-0000-0000-000000000001");
         for dir in standard_tracked_dirs(home, &home.join(".continuum")) {
-            assert!(!job.starts_with(dir.path()), "{} ({}) contains persona job directories", dir.class(), dir.path().display());
+            assert!(
+                !job.starts_with(dir.path()),
+                "{} ({}) contains persona job directories",
+                dir.class(),
+                dir.path().display()
+            );
         }
     }
 
@@ -555,7 +634,10 @@ mod tests {
     // Mutation check: dropping "cargo-target-airc" from the const fails the first assert.
     #[test]
     fn every_cargo_target_class_has_an_owner() {
-        let dirs = standard_tracked_dirs(std::path::Path::new("/h"), std::path::Path::new("/h/.continuum"));
+        let dirs = standard_tracked_dirs(
+            std::path::Path::new("/h"),
+            std::path::Path::new("/h/.continuum"),
+        );
         let tracked_cargo: Vec<&str> = dirs
             .iter()
             .map(|d| d.class())
@@ -617,7 +699,6 @@ mod tests {
             !hf.path().starts_with(home.path()),
             "tracking a path under home while HF_HOME points elsewhere is the false-zero bug"
         );
-
     }
 
     // what this catches: the reporter half of the seam — a TrackedDir
@@ -659,23 +740,41 @@ mod tests {
         let walk = walk_tree(tmp.path());
         assert_eq!(walk.bytes, 1500);
         assert_eq!(walk.entries, 3 + u64::from(cfg!(unix)));
-        assert_eq!(walk_tree(std::path::Path::new("/nonexistent-xyz")), TreeWalk::default());
+        assert_eq!(
+            walk_tree(std::path::Path::new("/nonexistent-xyz")),
+            TreeWalk::default()
+        );
         let citizen = tempfile::tempdir().unwrap();
         let peer = uuid::Uuid::new_v4();
-        let workspace = citizen.path().join("peers").join(peer.to_string()).join("workspace");
+        let workspace = citizen
+            .path()
+            .join("peers")
+            .join(peer.to_string())
+            .join("workspace");
         let target = workspace.join("checkout/target-historical");
         std::fs::create_dir_all(&target).unwrap();
-        std::fs::write(target.join("CACHEDIR.TAG"), b"Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
+        std::fs::write(
+            target.join("CACHEDIR.TAG"),
+            b"Signature: 8a477f597d28d172789f06886806bc55\n",
+        )
+        .unwrap();
         std::fs::write(target.join(".rustc_info.json"), b"{}").unwrap();
         std::fs::write(target.join("derived"), vec![0u8; 4096]).unwrap();
         std::fs::create_dir_all(workspace.join("target-not-cargo")).unwrap();
         std::fs::write(workspace.join("target-not-cargo/work"), b"authored").unwrap();
         let (parent, children) = walk_citizen_tree(citizen.path());
-        assert_eq!(children.len(), 1, "a target name without both Cargo markers stays work");
+        assert_eq!(
+            children.len(),
+            1,
+            "a target name without both Cargo markers stays work"
+        );
         assert_eq!(children[0].peer, peer);
         assert_eq!(children[0].path, target);
-        assert_eq!(parent.bytes, walk_tree(citizen.path()).bytes,
-            "parent always retains the complete charge, including failed child publication");
+        assert_eq!(
+            parent.bytes,
+            walk_tree(citizen.path()).bytes,
+            "parent always retains the complete charge, including failed child publication"
+        );
         assert_eq!(parent.bytes - children[0].walk.bytes, 8);
         // A file root is its own length; a class weighs exactly the companions it
         // declares (card 0af5d5ec, Codex review of #5080): a rotated predecessor
@@ -687,12 +786,43 @@ mod tests {
         std::fs::write(family.path().join("events.sqlite-wal"), vec![0u8; 300]).expect("write");
         std::fs::write(family.path().join("events.sqlite.backup"), vec![0u8; 70]).expect("write");
         std::fs::write(family.path().join("airc-daemon.log.1"), vec![0u8; 400]).expect("write");
-        std::fs::write(family.path().join("airc-daemon.log-unrelated"), vec![0u8; 90]).expect("write");
-        assert_eq!(walk_tree(&family.path().join("events.sqlite")), TreeWalk { bytes: 1000, entries: 1 });
-        let store = TrackedDir::with_companions("airc-store", family.path().join("events.sqlite"), &["-wal", "-shm"]);
-        assert_eq!(store.walk(), TreeWalk { bytes: 1300, entries: 2 });
-        let log = TrackedDir::with_companions("airc-daemon-log", family.path().join("airc-daemon.log"), &[".1"]);
-        assert_eq!(log.walk(), TreeWalk { bytes: 400, entries: 1 }, "the predecessor counts with no live log");
+        std::fs::write(
+            family.path().join("airc-daemon.log-unrelated"),
+            vec![0u8; 90],
+        )
+        .expect("write");
+        assert_eq!(
+            walk_tree(&family.path().join("events.sqlite")),
+            TreeWalk {
+                bytes: 1000,
+                entries: 1
+            }
+        );
+        let store = TrackedDir::with_companions(
+            "airc-store",
+            family.path().join("events.sqlite"),
+            &["-wal", "-shm"],
+        );
+        assert_eq!(
+            store.walk(),
+            TreeWalk {
+                bytes: 1300,
+                entries: 2
+            }
+        );
+        let log = TrackedDir::with_companions(
+            "airc-daemon-log",
+            family.path().join("airc-daemon.log"),
+            &[".1"],
+        );
+        assert_eq!(
+            log.walk(),
+            TreeWalk {
+                bytes: 400,
+                entries: 1
+            },
+            "the predecessor counts with no live log"
+        );
         #[cfg(unix)]
         assert_eq!(walk_tree(&tmp.path().join("link.bin")), TreeWalk::default());
     }
@@ -705,7 +835,10 @@ mod tests {
     #[test]
     fn a_walks_cost_paces_the_next_walk_to_a_five_percent_duty_cycle() {
         assert_eq!(next_scan_delay(Duration::from_secs(2)), SCAN_INTERVAL);
-        assert_eq!(next_scan_delay(Duration::from_millis(90_700)), Duration::from_millis(1_814_000));
+        assert_eq!(
+            next_scan_delay(Duration::from_millis(90_700)),
+            Duration::from_millis(1_814_000)
+        );
         assert_eq!(next_scan_delay(Duration::ZERO), SCAN_INTERVAL);
     }
 
@@ -719,18 +852,43 @@ mod tests {
         let dir = TrackedDir::new("citizens", PathBuf::from("/nonexistent"));
         assert!(dir.due(0), "never walked = due now");
         let now = 1_000_000;
-        dir.record_walk(TreeWalk { bytes: 95_000_000_000, entries: 2_440_220 }, Duration::from_secs(90), now);
-        assert!(!dir.due(now + 300_000), "one tick later: the 90 s walk bought 30 min");
+        dir.record_walk(
+            TreeWalk {
+                bytes: 95_000_000_000,
+                entries: 2_440_220,
+            },
+            Duration::from_secs(90),
+            now,
+        );
+        assert!(
+            !dir.due(now + 300_000),
+            "one tick later: the 90 s walk bought 30 min"
+        );
         assert!(!dir.due(now + 1_799_999));
         assert!(dir.due(now + 1_800_000));
         assert_eq!(dir.walk_cost(), Some((2_440_220, Duration::from_secs(90))));
         let detail = dir.report().detail;
-        assert!(detail.contains("90.0 s") && detail.contains("2440220 entries") && detail.contains("1800 s"), "{detail}");
+        assert!(
+            detail.contains("90.0 s")
+                && detail.contains("2440220 entries")
+                && detail.contains("1800 s"),
+            "{detail}"
+        );
 
         let cheap = TrackedDir::new("cargo-target", PathBuf::from("/nonexistent"));
-        cheap.record_walk(TreeWalk { bytes: 1, entries: 1 }, Duration::from_secs(2), now);
+        cheap.record_walk(
+            TreeWalk {
+                bytes: 1,
+                entries: 1,
+            },
+            Duration::from_secs(2),
+            now,
+        );
         assert!(!cheap.due(now + 299_999));
-        assert!(cheap.due(now + 300_000), "a cheap walk keeps the 5-minute floor");
+        assert!(
+            cheap.due(now + 300_000),
+            "a cheap walk keeps the 5-minute floor"
+        );
     }
 
     // what this catches: the standard cache-class registry names exactly
@@ -738,7 +896,10 @@ mod tests {
     // list silently un-names a known creep source.
     #[test]
     fn standard_dirs_cover_the_incident_cache_classes() {
-        let dirs = standard_tracked_dirs(std::path::Path::new("/home/u"), std::path::Path::new("/home/u/.continuum"));
+        let dirs = standard_tracked_dirs(
+            std::path::Path::new("/home/u"),
+            std::path::Path::new("/home/u/.continuum"),
+        );
         let names: Vec<&str> = dirs.iter().map(|d| d.name).collect();
         for must in [
             "cargo-target",
@@ -762,23 +923,63 @@ mod tests {
         let home = tempfile::tempdir().expect("home");
         let continuum = tempfile::tempdir().expect("continuum home");
         let _home = crate::paths::test_home::HomeGuard::set_blocking(home.path());
-        let at = |dirs: &[Arc<TrackedDir>], class: &str| dirs.iter().find(|d| d.class() == class).map(|d| d.path().to_path_buf());
+        let at = |dirs: &[Arc<TrackedDir>], class: &str| {
+            dirs.iter()
+                .find(|d| d.class() == class)
+                .map(|d| d.path().to_path_buf())
+        };
 
         let dirs = standard_tracked_dirs(home.path(), continuum.path());
         let writer = crate::paths::artifacts::root_under(continuum.path()).expect("writer root");
-        assert!(dirs.iter().any(|d| d.path() == writer.as_path()), "the writer's root is tracked");
-        assert_eq!(at(&dirs, "kv-pages"), Some(continuum.path().join("cache/kv-pages")));
-        assert_eq!(at(&dirs, "genome-models"), Some(continuum.path().join("genome/models")));
-        assert_eq!(at(&dirs, "airc-worktrees"), Some(home.path().join(".airc/worktrees")), "airc keeps its own home");
-        assert_eq!(at(&dirs, "core-artifacts-legacy"), None, "no historical bytes, no row");
+        assert!(
+            dirs.iter().any(|d| d.path() == writer.as_path()),
+            "the writer's root is tracked"
+        );
+        assert_eq!(
+            at(&dirs, "kv-pages"),
+            Some(continuum.path().join("cache/kv-pages"))
+        );
+        assert_eq!(
+            at(&dirs, "genome-models"),
+            Some(continuum.path().join("genome/models"))
+        );
+        assert_eq!(
+            at(&dirs, "airc-worktrees"),
+            Some(home.path().join(".airc/worktrees")),
+            "airc keeps its own home"
+        );
+        assert_eq!(
+            at(&dirs, "core-artifacts-legacy"),
+            None,
+            "no historical bytes, no row"
+        );
 
         let legacy = crate::paths::artifacts::legacy_root(home.path());
         std::fs::create_dir_all(&legacy).expect("historical artifacts");
         let dirs = standard_tracked_dirs(home.path(), continuum.path());
-        assert_eq!(at(&dirs, "core-artifacts-legacy"), Some(legacy.clone()), "bytes already written stay visible");
-        let old: Vec<&str> = dirs.iter().filter(|d| d.path().starts_with(home.path().join(".continuum"))).map(|d| d.class()).collect();
-        assert_eq!(old, ["core-artifacts-legacy"], "only the historical artifacts remain there");
+        assert_eq!(
+            at(&dirs, "core-artifacts-legacy"),
+            Some(legacy.clone()),
+            "bytes already written stay visible"
+        );
+        let old: Vec<&str> = dirs
+            .iter()
+            .filter(|d| d.path().starts_with(home.path().join(".continuum")))
+            .map(|d| d.class())
+            .collect();
+        assert_eq!(
+            old,
+            ["core-artifacts-legacy"],
+            "only the historical artifacts remain there"
+        );
         let default = standard_tracked_dirs(home.path(), &home.path().join(".continuum"));
-        assert_eq!(default.iter().filter(|d| d.path() == legacy.as_path()).count(), 1, "default homes: counted once");
+        assert_eq!(
+            default
+                .iter()
+                .filter(|d| d.path() == legacy.as_path())
+                .count(),
+            1,
+            "default homes: counted once"
+        );
     }
 }

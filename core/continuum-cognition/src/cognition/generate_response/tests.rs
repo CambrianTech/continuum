@@ -1,7 +1,10 @@
 #![cfg(test)]
 
 use super::*;
-use crate::cognition::should_respond::{AIDecisionContext, GatingConversationMessage, GatingMessageContent, GatingRagContext, GatingRagMetadata, GatingTriggerMessage};
+use crate::cognition::should_respond::{
+    AIDecisionContext, GatingConversationMessage, GatingMessageContent, GatingRagContext,
+    GatingRagMetadata, GatingTriggerMessage,
+};
 
 // ─── Fixtures ─────────────────────────────────────────────────────
 
@@ -19,10 +22,7 @@ fn msg(
     }
 }
 
-fn ctx(
-    system_prompt: Option<&str>,
-    history: Vec<GatingConversationMessage>,
-) -> AIDecisionContext {
+fn ctx(system_prompt: Option<&str>, history: Vec<GatingConversationMessage>) -> AIDecisionContext {
     AIDecisionContext {
         persona_id: "p-001".to_string(),
         persona_name: "Alice".to_string(),
@@ -76,8 +76,7 @@ fn format_current_time_handles_epoch_zero() {
 /// — pulls out exactly the comma-separated list, trimmed.
 #[test]
 fn extract_members_pulls_line_after_prefix() {
-    let prompt =
-        "You are a helpful AI.\nCurrent room members: alice, bob, carol\nMore text below.";
+    let prompt = "You are a helpful AI.\nCurrent room members: alice, bob, carol\nMore text below.";
     assert_eq!(extract_room_members(prompt), "alice, bob, carol");
 }
 
@@ -473,8 +472,7 @@ fn active_generate_response_leases_for_test(now_ms: u64) -> usize {
 fn rust_admission_guard_releases_local_generation_lease_on_exit() {
     let _test_lock = lock_generate_response_tests();
     reset_generate_response_leases_for_test();
-    let request =
-        request_with_admission(ctx(Some("You are Alice."), vec![]), admission(4, 4, 1));
+    let request = request_with_admission(ctx(Some("You are Alice."), vec![]), admission(4, 4, 1));
 
     {
         let _guard = acquire_generate_response_lease(&request, 1_000)
@@ -497,8 +495,7 @@ fn rust_admission_denies_concurrency_and_cost_pressure() {
     let _test_lock = lock_generate_response_tests();
     reset_generate_response_leases_for_test();
     let first = request_with_admission(ctx(Some("You are Alice."), vec![]), admission(1, 4, 1));
-    let second =
-        request_with_admission(ctx(Some("You are Alice."), vec![]), admission(1, 4, 1));
+    let second = request_with_admission(ctx(Some("You are Alice."), vec![]), admission(1, 4, 1));
     let _held = acquire_generate_response_lease(&first, 2_000)
         .expect("first request should fit the policy");
 
@@ -511,8 +508,7 @@ fn rust_admission_denies_concurrency_and_cost_pressure() {
     ));
 
     reset_generate_response_leases_for_test();
-    let expensive =
-        request_with_admission(ctx(Some("You are Alice."), vec![]), admission(4, 2, 3));
+    let expensive = request_with_admission(ctx(Some("You are Alice."), vec![]), admission(4, 2, 3));
     let err = acquire_generate_response_lease(&expensive, 3_000)
         .expect_err("request whose cost exceeds policy must be denied");
     assert!(matches!(
@@ -529,8 +525,7 @@ fn rust_admission_denies_concurrency_and_cost_pressure() {
 fn rust_admission_reaps_expired_generation_leases() {
     let _test_lock = lock_generate_response_tests();
     reset_generate_response_leases_for_test();
-    let request =
-        request_with_admission(ctx(Some("You are Alice."), vec![]), admission(1, 1, 1));
+    let request = request_with_admission(ctx(Some("You are Alice."), vec![]), admission(1, 1, 1));
     let guard = acquire_generate_response_lease(&request, 4_000)
         .expect("first request should fit the policy");
     std::mem::forget(guard);
@@ -553,8 +548,7 @@ fn rust_admission_reaps_expired_generation_leases() {
 #[test]
 fn generation_request_uses_documented_defaults() {
     let request = request_with_overrides(None, None, None, None);
-    let inference =
-        build_response_generation_request(&request, TEST_GENERATE_MODEL.to_string(), 0);
+    let inference = build_response_generation_request(&request, TEST_GENERATE_MODEL.to_string(), 0);
     assert_eq!(
         inference.provider.as_deref(),
         Some(DEFAULT_GENERATE_PROVIDER)
@@ -609,12 +603,7 @@ fn generation_request_embeds_caller_timestamp() {
 
 // ─── result_from_response ─────────────────────────────────────────
 
-fn fake_response(
-    text: &str,
-    total_tokens: u32,
-    input: u32,
-    output: u32,
-) -> TextGenerationResponse {
+fn fake_response(text: &str, total_tokens: u32, input: u32, output: u32) -> TextGenerationResponse {
     TextGenerationResponse {
         text: text.to_string(),
         finish_reason: crate::ai::types::FinishReason::Stop,

@@ -32,7 +32,10 @@ use crate::contracts::signing::{
 /// lineage can be altered without breaking it. The pubkey travels with the block so
 /// a consumer needs nothing but the artifact to verify — no key server, no lookup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/forge/GenomeProvenance.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/forge/GenomeProvenance.ts"
+)]
 pub struct GenomeProvenance {
     /// The forging citizen's public key, hex-encoded (32-byte compressed point).
     /// This IS the identity a consumer trusts + the reputation overlay accrues to.
@@ -86,10 +89,7 @@ impl GenomeProvenance {
     /// over `(content_hash, parents)`. Returns the verified signer key on success —
     /// a caller can never treat a failed verify as success (the error type forces
     /// it), the same discipline as [`ContractVerifyingKey::verify`].
-    pub fn verify(
-        &self,
-        artifact_canonical: &[u8],
-    ) -> Result<ContractVerifyingKey, SigningError> {
+    pub fn verify(&self, artifact_canonical: &[u8]) -> Result<ContractVerifyingKey, SigningError> {
         // 1. The claimed content hash must actually be this artifact's hash —
         //    otherwise a valid signature over a DIFFERENT payload could be replayed
         //    onto foreign bytes.

@@ -10,16 +10,19 @@ use std::sync::Arc;
 use continuum_base::time::EpochMs;
 use continuum_sage::place::AskId;
 
-use super::super::ledger::Asked;
 use super::super::governor::ResourceGovernor;
 use super::super::lease::{LeaseError, LeaseRequest};
+use super::super::ledger::Asked;
 use super::{LeaseGuard, ResourceDaemon};
 
 /// What an ask became.
 pub enum Ask {
     Granted(LeaseGuard),
     /// Waiting: short `short` bytes of its kind when it asked.
-    Waiting { ticket: AskTicket, short: u64 },
+    Waiting {
+        ticket: AskTicket,
+        short: u64,
+    },
 }
 
 /// A waiting ask, owned by the one who asked.
@@ -44,14 +47,22 @@ impl AskTicket {
     pub fn granted(&mut self) -> Option<LeaseGuard> {
         let lease = self.daemon.governor.lock().take_granted(self.ask)?;
         self.taken = true;
-        Some(LeaseGuard { daemon: Arc::clone(&self.daemon), lease_id: lease.lease_id, released: false })
+        Some(LeaseGuard {
+            daemon: Arc::clone(&self.daemon),
+            lease_id: lease.lease_id,
+            released: false,
+        })
     }
 }
 
 impl LeaseGuard {
     /// The kind of memory the held lease is of, read from the governor (`None` once it is released or swept).
     pub fn kind(&self) -> Option<super::super::lease::ResourceKind> {
-        self.daemon.governor.lock().lease(&self.lease_id).map(|lease| lease.kind)
+        self.daemon
+            .governor
+            .lock()
+            .lease(&self.lease_id)
+            .map(|lease| lease.kind)
     }
 }
 
@@ -76,19 +87,38 @@ impl ResourceDaemon {
         self.publish_locked(&governor);
         drop(governor);
         Ok(match asked {
-            Asked::Granted(lease) => Ask::Granted(LeaseGuard { daemon: Arc::clone(self), lease_id: lease.lease_id, released: false }),
-            Asked::Waiting { ask, short } => Ask::Waiting { ticket: AskTicket { daemon: Arc::clone(self), ask, taken: false }, short },
+            Asked::Granted(lease) => Ask::Granted(LeaseGuard {
+                daemon: Arc::clone(self),
+                lease_id: lease.lease_id,
+                released: false,
+            }),
+            Asked::Waiting { ask, short } => Ask::Waiting {
+                ticket: AskTicket {
+                    daemon: Arc::clone(self),
+                    ask,
+                    taken: false,
+                },
+                short,
+            },
         })
     }
 
     /// Spend `req.bytes` of `reserve` (a granted ask held as a seat's reserve) as a lease of their own, under
     /// one lock: nobody can take those bytes between the reserve shrinking and the lease taking them. The
     /// reserve keeps what is left, and is released when its guard drops.
-    pub fn carve(self: &Arc<Self>, reserve: &LeaseGuard, req: &LeaseRequest) -> Result<LeaseGuard, super::super::ledger::CarveError> {
+    pub fn carve(
+        self: &Arc<Self>,
+        reserve: &LeaseGuard,
+        req: &LeaseRequest,
+    ) -> Result<LeaseGuard, super::super::ledger::CarveError> {
         let mut governor = self.governor.lock();
         let lease = governor.carve(reserve.lease_id(), req, EpochMs::now().millis())?;
         self.publish_locked(&governor);
-        Ok(LeaseGuard { daemon: Arc::clone(self), lease_id: lease.lease_id, released: false })
+        Ok(LeaseGuard {
+            daemon: Arc::clone(self),
+            lease_id: lease.lease_id,
+            released: false,
+        })
     }
 
     /// The governor, locked, after every source was measured and ingested now: an admission between ticks
@@ -96,7 +126,11 @@ impl ResourceDaemon {
     /// stalls other allocations), then ingested in order under it, so the grant is decided against the
     /// newest accepted sample (Codex on #6124).
     pub(super) fn measured_now(&self) -> parking_lot::MutexGuard<'_, ResourceGovernor> {
-        let scans: Vec<_> = self.sources.iter().map(|s| (s.kind(), s.ceiling_bytes(), s.sample(), s.backed_by())).collect();
+        let scans: Vec<_> = self
+            .sources
+            .iter()
+            .map(|s| (s.kind(), s.ceiling_bytes(), s.sample(), s.backed_by()))
+            .collect();
         let mut governor = self.governor.lock();
         for (kind, ceiling, sample, backing) in scans {
             governor.set_capacity(kind, ceiling);

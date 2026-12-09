@@ -17,17 +17,20 @@ pub(super) fn server_bin() -> Result<String, LlamaServerError> {
     let Ok(home) = crate::paths::continuum_home() else {
         return Ok(over.unwrap_or_else(|| "llama-server".to_string())); // no home: only an override or PATH can name an engine
     };
-    if let Some(bin) = over { return Ok(bin); }
+    if let Some(bin) = over {
+        return Ok(bin);
+    }
     let root = slots::root(&home).map_err(LlamaServerError::Spawn)?;
     let as_string = |p: PathBuf| p.to_string_lossy().into_owned();
-    Ok(match slots::resolve(&root, None, slots::current_slot(&root)) {
-        Resolved::Operator(bin) => bin,
-        Resolved::Slot(slot) => as_string(slots::slot_bin(&root, slot)),
-        Resolved::Legacy(bin) => as_string(bin),
-        Resolved::Path => "llama-server".to_string(),
-    })
+    Ok(
+        match slots::resolve(&root, None, slots::current_slot(&root)) {
+            Resolved::Operator(bin) => bin,
+            Resolved::Slot(slot) => as_string(slots::slot_bin(&root, slot)),
+            Resolved::Legacy(bin) => as_string(bin),
+            Resolved::Path => "llama-server".to_string(),
+        },
+    )
 }
-
 
 /// `LLAMA_SERVER_BIN` (launch environment, then config): an operator's own engine.
 pub fn engine_override() -> Option<String> {
@@ -39,13 +42,16 @@ pub fn engine_override() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-
 /// A launch failed at spawn or readiness: when it ran from the current engine slot, put the
 /// previous engine back (card 2c5d0ec0, Fable on #4491). Never under an operator override (their
 /// engine, not a slot) and never while a deploy holds the claim (it is mid-promote and owns the
 /// pointers). Returns whether the next launch will take a different engine.
 pub(super) fn roll_back_engine_after_failed_launch(error: &LlamaServerError) -> bool {
-    if !matches!(error, LlamaServerError::Spawn(_) | LlamaServerError::NotReady(..)) || engine_override().is_some() {
+    if !matches!(
+        error,
+        LlamaServerError::Spawn(_) | LlamaServerError::NotReady(..)
+    ) || engine_override().is_some()
+    {
         return false;
     }
     let Ok(home) = crate::paths::continuum_home() else {
@@ -55,8 +61,14 @@ pub(super) fn roll_back_engine_after_failed_launch(error: &LlamaServerError) -> 
     if continuum_cli_lifecycle::deploy_claim::in_flight(&home, now_ms).blocks() {
         return false;
     }
-    let failure_class = if matches!(error, LlamaServerError::Spawn(_)) { "spawn failed" } else { "readiness failed" };
-    match crate::inference::engine_slots::root(&home).and_then(|root| crate::inference::engine_slots::rollback_after_failed_launch_reason(&root, failure_class)) {
+    let failure_class = if matches!(error, LlamaServerError::Spawn(_)) {
+        "spawn failed"
+    } else {
+        "readiness failed"
+    };
+    match crate::inference::engine_slots::root(&home).and_then(|root| {
+        crate::inference::engine_slots::rollback_after_failed_launch_reason(&root, failure_class)
+    }) {
         Ok(Some((failed, restored))) => {
             continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.engine.rolled_back",
                 failed = failed,
@@ -78,7 +90,6 @@ pub(super) fn roll_back_engine_after_failed_launch(error: &LlamaServerError) -> 
         }
     }
 }
-
 
 /// A launch came up ready: when it ran from an engine slot, that engine has proven itself on this
 /// machine, and a later failure of it is never read as a promotion fault
@@ -106,7 +117,6 @@ pub(super) fn mark_engine_proven(program: Option<String>) {
     }
 }
 
-
 /// The engine commit the INSTALLED binary was built from: the stamp install-llama-server.sh
 /// writes beside it (`<commit>:<backend>`, written last, only after the build verified). The
 /// operand a running lane's own `/props` build is compared against (card 7c5f139d). `None`
@@ -118,7 +128,6 @@ pub(crate) fn installed_engine_commit() -> Option<String> {
     (!commit.is_empty()).then(|| commit.to_string())
 }
 
-
 /// The stamp install-llama-server.sh writes beside the owned engine, trimmed.
 pub(super) fn installed_engine_stamp() -> Option<String> {
     let bin = server_bin().ok()?;
@@ -129,7 +138,6 @@ pub(super) fn installed_engine_stamp() -> Option<String> {
     let stamp = std::fs::read_to_string(path.parent()?.join(".llama-server.stamp")).ok()?;
     Some(stamp.trim().to_string())
 }
-
 
 /// PURE: whether a running lane's `/props` `build_info` (`b10765-965d38a90`) names the
 /// installed engine commit, compared with the ONE SHA rule `deploy_provenance::sha_matches`
@@ -145,27 +153,23 @@ pub(crate) fn lane_runs_installed_engine(build_info: &str, installed: &str) -> b
     sha_matches(lane, installed)
 }
 
-
 /// PURE: the commit a `/props` `build_info` (`b10765-965d38a90`) names: its last `-` piece,
 /// trimmed. The one parse for every reader of a lane's build.
 pub(super) fn build_commit(build_info: &str) -> &str {
     build_info.rsplit('-').next().unwrap_or(build_info).trim() // unwrap_or: rsplit always yields one piece
 }
 
-
 /// The stale-engine fact the reconcile last saw (`from -> to`), for the hour's health line
 /// (BigMama on 7c5f139d): "this node cannot dream" is read there, never inferred.
 pub(super) static ENGINE_STALE: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
 
-
 /// The `from->to` engine pair this core already relaunched a lane for: a second sighting is
 /// reported, never relaunched again (Fable on #4464).
-pub(super) static ENGINE_CONVERGE_TRIED: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
-
+pub(super) static ENGINE_CONVERGE_TRIED: parking_lot::Mutex<Option<String>> =
+    parking_lot::Mutex::new(None);
 
 /// `from->to` while the serving lane runs an older engine than the installed one; `None`
 /// once it has converged, or when that cannot be known.
 pub fn engine_stale() -> Option<String> {
     ENGINE_STALE.lock().clone()
 }
-

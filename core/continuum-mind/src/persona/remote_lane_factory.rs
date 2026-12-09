@@ -59,9 +59,9 @@ use std::sync::Arc;
 use airc_lib::Airc;
 
 use crate::ai::adapter::AIProviderAdapter;
+use crate::cognition::home::PersonaHome;
 use crate::inference::airc_remote::adapter::AircRemoteInferenceAdapter;
 use crate::inference::airc_remote::transport::AircLiveTransport;
-use crate::cognition::home::PersonaHome;
 use crate::persona::inference_profile::PersonaInferenceProfile;
 use crate::persona::supervisor::PersonaAdapterFactory;
 use crate::persona::PersonaModelOverride;
@@ -186,8 +186,7 @@ impl PersonaAdapterFactory for RemoteLaneAdapterFactory {
 
         // Remote exactly when the override names a peer: bind the peer with the override,
         // so the assignment and its peer cannot be read apart.
-        let Some((over, peer_str)) =
-            over.and_then(|o| o.remote_peer.clone().map(|peer| (o, peer)))
+        let Some((over, peer_str)) = over.and_then(|o| o.remote_peer.clone().map(|peer| (o, peer)))
         else {
             return self.born_home(profile, home).await;
         };
@@ -313,7 +312,11 @@ mod tests {
         home_for(tmp.path(), "Paige");
 
         let _ = f.build_adapter(&profile("Paige")).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "local factory must be used");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "local factory must be used"
+        );
     }
 
     // what this catches: a LOCAL override being mistaken for a remote one. `is_remote()`
@@ -329,7 +332,11 @@ mod tests {
             .expect("write override");
 
         let _ = f.build_adapter(&profile("Paige")).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "local factory must be used");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "local factory must be used"
+        );
     }
 
     // what this catches — THE no-fallback guarantee, and the reason this file exists:

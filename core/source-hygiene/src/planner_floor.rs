@@ -76,9 +76,13 @@ mod tests {
     #[test]
     fn the_planner_floor_outside_the_planner_never_rises() {
         let violations = scan(&[&PlannerFloorOutsideThePlanner]);
-                let count = violations.len();
-                crate::ratchet::hold_sites("planner_floor_outside_the_planner", &violations, crate::ratchet::Touched::EndsClean, || {
-            format!(
+        let count = violations.len();
+        crate::ratchet::hold_sites(
+            "planner_floor_outside_the_planner",
+            &violations,
+            crate::ratchet::Touched::EndsClean,
+            || {
+                format!(
                 "MIN_SERVE_CTX is named outside the serving planner on {count} lines. It is the \
                  smallest lane the planner serves, not a window: an unknown window is `None`, and \
                  a turn's window comes from what serving reports for it.\n{}",
@@ -89,7 +93,8 @@ mod tests {
                     .collect::<Vec<_>>()
                     .join("\n")
             )
-        });
+            },
+        );
     }
 
     // what this catches: the predicate drifting. A mind-side binding at the floor and a test

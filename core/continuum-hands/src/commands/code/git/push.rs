@@ -74,7 +74,11 @@ fn open_a_pr(branch: &str) -> &'static str {
 /// The open PR whose head is `branch`, asked of GitHub once after the push, through the one owner
 /// of a branch's PR.
 async fn pull_request_for(root: &std::path::Path, branch: &str) -> BranchPullRequest {
-    match crate::commands::code::github::branch_pull_request::open_pull_request_for(root, None, branch).await {
+    match crate::commands::code::github::branch_pull_request::open_pull_request_for(
+        root, None, branch,
+    )
+    .await
+    {
         Ok(found) => listed(found, branch),
         Err(err) => BranchPullRequest::Unknown {
             why: err.to_string(),
@@ -86,16 +90,27 @@ async fn pull_request_for(root: &std::path::Path, branch: &str) -> BranchPullReq
 /// `refs/heads/`. `None` when the push named the current branch (nothing, or `HEAD`), which the
 /// caller resolves from the workspace; `gh --head HEAD` would read as no PR (Cormac on #5719).
 fn pushed_branch(branch: &str) -> Option<String> {
-    let dst = branch.rsplit_once(':').map_or(branch, |(_, dst)| dst).trim_start_matches('+');
+    let dst = branch
+        .rsplit_once(':')
+        .map_or(branch, |(_, dst)| dst)
+        .trim_start_matches('+');
     let name = dst.strip_prefix("refs/heads/").unwrap_or(dst); // unwrap_or: a short name has no refs/heads/ prefix to strip
     (!name.is_empty() && name != "HEAD").then(|| name.to_string())
 }
 
 /// GitHub's answer for `branch`: its open PR, or the verb that opens one.
-fn listed(found: Option<crate::commands::code::github::branch_pull_request::OpenPullRequest>, branch: &str) -> BranchPullRequest {
+fn listed(
+    found: Option<crate::commands::code::github::branch_pull_request::OpenPullRequest>,
+    branch: &str,
+) -> BranchPullRequest {
     match found {
-        Some(pr) => BranchPullRequest::Open { number: pr.number, url: pr.url },
-        None => BranchPullRequest::NoneYet { open_with: open_a_pr(branch).to_string() },
+        Some(pr) => BranchPullRequest::Open {
+            number: pr.number,
+            url: pr.url,
+        },
+        None => BranchPullRequest::NoneYet {
+            open_with: open_a_pr(branch).to_string(),
+        },
     }
 }
 
@@ -122,19 +137,45 @@ mod tests {
                 url: "https://github.com/CambrianTech/continuum/pull/5718".into()
             }
         );
-        assert_eq!(listed(None, "e5c80c7f/her-fix"), BranchPullRequest::NoneYet { open_with: "work/submit".into() }, "a card's branch opens and links through work/submit");
-        assert_eq!(listed(None, "fable/x"), BranchPullRequest::NoneYet { open_with: "code/github/pr-create".into() });
+        assert_eq!(
+            listed(None, "e5c80c7f/her-fix"),
+            BranchPullRequest::NoneYet {
+                open_with: "work/submit".into()
+            },
+            "a card's branch opens and links through work/submit"
+        );
+        assert_eq!(
+            listed(None, "fable/x"),
+            BranchPullRequest::NoneYet {
+                open_with: "code/github/pr-create".into()
+            }
+        );
     }
 
     // what this catches: a push naming `HEAD` or a refspec asking GitHub for a PR whose head is
     // literally `HEAD` or `src:dst`, which lists nothing and reads as "no PR yet" (Cormac on #5719).
     #[test]
     fn the_pushed_branch_is_the_name_github_knows() {
-        assert_eq!(pushed_branch(""), None, "the current branch, resolved from the workspace");
-        assert_eq!(pushed_branch("HEAD"), None, "the current branch, resolved from the workspace");
+        assert_eq!(
+            pushed_branch(""),
+            None,
+            "the current branch, resolved from the workspace"
+        );
+        assert_eq!(
+            pushed_branch("HEAD"),
+            None,
+            "the current branch, resolved from the workspace"
+        );
         assert_eq!(pushed_branch("fable/x"), Some("fable/x".into()));
-        assert_eq!(pushed_branch("HEAD:fable/x"), Some("fable/x".into()), "a refspec's destination");
-        assert_eq!(pushed_branch("+local:refs/heads/fable/x"), Some("fable/x".into()));
+        assert_eq!(
+            pushed_branch("HEAD:fable/x"),
+            Some("fable/x".into()),
+            "a refspec's destination"
+        );
+        assert_eq!(
+            pushed_branch("+local:refs/heads/fable/x"),
+            Some("fable/x".into())
+        );
         assert_eq!(pushed_branch("local:HEAD"), None);
     }
 }

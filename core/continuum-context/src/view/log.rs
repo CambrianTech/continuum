@@ -45,7 +45,9 @@ pub(super) struct Logged<T> {
 
 /// Every item her log already renders (its own entries and what its fold blocks cover).
 pub(super) fn logged_ids<T>(log: &[Logged<T>]) -> HashSet<SourceId> {
-    log.iter().flat_map(|entry| std::iter::once(entry.id.clone()).chain(entry.covers.iter().cloned())).collect()
+    log.iter()
+        .flat_map(|entry| std::iter::once(entry.id.clone()).chain(entry.covers.iter().cloned()))
+        .collect()
 }
 
 /// The id of a fold block over the run `first`..`last`: unique, so the log can hold one per start
@@ -76,9 +78,22 @@ type Slot<'a, T> = (&'a dyn Source<T>, Vec<Item<T>>, Claim, usize);
 
 /// Order `sources` and her `log` for a start ([`Motion::rank`]), each claim priced by `cost`. The
 /// order itself is measured in characters (`Motion` keeps what held in chars), never in `cost`.
-pub(super) fn arrange<'a, T: Block>(cost: &dyn Estimate<T>, motion: &Motion, sources: &[&'a dyn Source<T>], log: &[Logged<T>]) -> Arranged<'a, T> {
-    let retained: Vec<bool> = log.iter().map(|entry| sources.iter().any(|source| source.name() == entry.source)).collect();
-    let charged: Vec<Logged<T>> = log.iter().zip(&retained).filter(|(_, kept)| **kept).map(|(entry, _)| entry.clone()).collect();
+pub(super) fn arrange<'a, T: Block>(
+    cost: &dyn Estimate<T>,
+    motion: &Motion,
+    sources: &[&'a dyn Source<T>],
+    log: &[Logged<T>],
+) -> Arranged<'a, T> {
+    let retained: Vec<bool> = log
+        .iter()
+        .map(|entry| sources.iter().any(|source| source.name() == entry.source))
+        .collect();
+    let charged: Vec<Logged<T>> = log
+        .iter()
+        .zip(&retained)
+        .filter(|(_, kept)| **kept)
+        .map(|(entry, _)| entry.clone())
+        .collect();
     let ids = logged_ids(&charged);
     // Per source: what its log entries cost (charged to its grant) and their characters (its order).
     let mut logged: HashMap<&str, (usize, usize)> = HashMap::new();
@@ -88,13 +103,20 @@ pub(super) fn arrange<'a, T: Block>(cost: &dyn Estimate<T>, motion: &Motion, sou
         *chars += entry.text.chars();
     }
     let items: Vec<Vec<Item<T>>> = sources.iter().map(|source| source.items()).collect();
-    let fixed: Vec<(usize, usize)> = sources.iter().map(|source| logged.get(source.name()).copied().unwrap_or((0, 0))).collect(); // unwrap_or: a source with nothing logged
+    let fixed: Vec<(usize, usize)> = sources
+        .iter()
+        .map(|source| logged.get(source.name()).copied().unwrap_or((0, 0)))
+        .collect(); // unwrap_or: a source with nothing logged
     let claims: Vec<Claim> = sources
         .iter()
         .zip(&items)
         .zip(&fixed)
         .map(|((source, items), &(fixed, _))| {
-            let fresh: Vec<Item<T>> = items.iter().filter(|item| !ids.contains(&key(source.name(), &item.key))).cloned().collect();
+            let fresh: Vec<Item<T>> = items
+                .iter()
+                .filter(|item| !ids.contains(&key(source.name(), &item.key)))
+                .cloned()
+                .collect();
             let mut whole = claim(cost, *source, items, motion.rereads());
             whole.floor = claim(cost, *source, &fresh, motion.rereads()).floor + fixed;
             whole.full += fixed;
@@ -110,19 +132,45 @@ pub(super) fn arrange<'a, T: Block>(cost: &dyn Estimate<T>, motion: &Motion, sou
         .zip(&fixed)
         .map(|((source, items), &(_, logged_chars))| Unit {
             name: source.name(),
-            chars: items.iter().map(|item| crate::cost::whole(item, &crate::cost::Chars)).sum(),
+            chars: items
+                .iter()
+                .map(|item| crate::cost::whole(item, &crate::cost::Chars))
+                .sum(),
             log: false,
             after_log: logged_chars > 0,
         })
         .collect();
     let logged: Vec<usize> = fixed.iter().map(|(priced, _)| *priced).collect();
-    units.push(Unit { name: LOG, chars: log_chars, log: true, after_log: false });
+    units.push(Unit {
+        name: LOG,
+        chars: log_chars,
+        log: true,
+        after_log: false,
+    });
     let order = motion.rank(&units);
-    let log_at = order.iter().position(|&index| index == sources.len()).unwrap_or(sources.len()); // unwrap_or: rank returns every unit
-    let order: Vec<usize> = order.into_iter().filter(|&index| index < sources.len()).collect();
-    let mut slots: Vec<Option<Slot<'a, T>>> =
-        sources.iter().zip(items).zip(claims).zip(logged).map(|(((s, f), c), l)| Some((*s, f, c, l))).collect();
-    let mut arranged = Arranged { sources: Vec::new(), items: Vec::new(), claims: Vec::new(), logged: Vec::new(), log_at, retained };
+    let log_at = order
+        .iter()
+        .position(|&index| index == sources.len())
+        .unwrap_or(sources.len()); // unwrap_or: rank returns every unit
+    let order: Vec<usize> = order
+        .into_iter()
+        .filter(|&index| index < sources.len())
+        .collect();
+    let mut slots: Vec<Option<Slot<'a, T>>> = sources
+        .iter()
+        .zip(items)
+        .zip(claims)
+        .zip(logged)
+        .map(|(((s, f), c), l)| Some((*s, f, c, l)))
+        .collect();
+    let mut arranged = Arranged {
+        sources: Vec::new(),
+        items: Vec::new(),
+        claims: Vec::new(),
+        logged: Vec::new(),
+        log_at,
+        retained,
+    };
     for index in order {
         if let Some((source, items, claim, logged)) = slots[index].take() {
             arranged.sources.push(source);

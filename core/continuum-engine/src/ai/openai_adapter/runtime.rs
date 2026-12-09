@@ -204,7 +204,10 @@ impl OpenAICompatibleAdapter {
             && engine_takes
             && !snap.base_url.is_empty()
             && route.root() == OpenAiBase::new(&snap.base_url).root();
-        RequestRoute { base: route, tail_tools }
+        RequestRoute {
+            base: route,
+            tail_tools,
+        }
     }
 
     /// Fetch the live model list from the provider's /v1/models endpoint.

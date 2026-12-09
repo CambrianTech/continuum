@@ -38,7 +38,11 @@ impl<T> Observed<T> {
     /// The value observed: the size, or the bound.
     pub fn value(self) -> T {
         match self {
-            Self::Exact(value) | Self::AtLeast { at_least: value } | Self::Floored { at_least: value, .. } => value,
+            Self::Exact(value)
+            | Self::AtLeast { at_least: value }
+            | Self::Floored {
+                at_least: value, ..
+            } => value,
         }
     }
 
@@ -51,10 +55,15 @@ impl<T> Observed<T> {
     pub fn map<U>(self, mut f: impl FnMut(T) -> U) -> Observed<U> {
         match self {
             Self::Exact(value) => Observed::Exact(f(value)),
-            Self::AtLeast { at_least } => Observed::AtLeast { at_least: f(at_least) },
+            Self::AtLeast { at_least } => Observed::AtLeast {
+                at_least: f(at_least),
+            },
             Self::Floored { at_least, floor } => {
                 let floor = f(floor);
-                Observed::Floored { at_least: f(at_least), floor }
+                Observed::Floored {
+                    at_least: f(at_least),
+                    floor,
+                }
             }
         }
     }
@@ -63,10 +72,15 @@ impl<T> Observed<T> {
     pub fn try_map<U>(self, mut f: impl FnMut(T) -> Option<U>) -> Option<Observed<U>> {
         Some(match self {
             Self::Exact(value) => Observed::Exact(f(value)?),
-            Self::AtLeast { at_least } => Observed::AtLeast { at_least: f(at_least)? },
+            Self::AtLeast { at_least } => Observed::AtLeast {
+                at_least: f(at_least)?,
+            },
             Self::Floored { at_least, floor } => {
                 let floor = f(floor)?;
-                Observed::Floored { at_least: f(at_least)?, floor }
+                Observed::Floored {
+                    at_least: f(at_least)?,
+                    floor,
+                }
             }
         })
     }
@@ -84,10 +98,14 @@ impl Observed<Tokens> {
     pub fn within(self, limit: u32) -> Tokens {
         match self {
             Self::Exact(need) => need,
-            Self::AtLeast { at_least } => Tokens::new(limit).map_or(at_least, |limit| at_least.min(limit)), // map_or: a zero limit holds nothing to clamp to
+            Self::AtLeast { at_least } => {
+                Tokens::new(limit).map_or(at_least, |limit| at_least.min(limit))
+            } // map_or: a zero limit holds nothing to clamp to
             // The bound is clamped, never below her floor: a floor past the limit stands, as an
             // exact need does, and waits for room.
-            Self::Floored { at_least, floor } => Self::AtLeast { at_least }.within(limit).max(floor),
+            Self::Floored { at_least, floor } => {
+                Self::AtLeast { at_least }.within(limit).max(floor)
+            }
         }
     }
 
@@ -107,8 +125,13 @@ impl Observed<Tokens> {
     pub fn under(self, target: Tokens) -> Self {
         match self {
             Self::Exact(need) => Self::Exact(need),
-            Self::AtLeast { at_least } => Self::AtLeast { at_least: at_least.min(target) },
-            Self::Floored { at_least, floor } => Self::Floored { at_least: at_least.min(target).max(floor), floor },
+            Self::AtLeast { at_least } => Self::AtLeast {
+                at_least: at_least.min(target),
+            },
+            Self::Floored { at_least, floor } => Self::Floored {
+                at_least: at_least.min(target).max(floor),
+                floor,
+            },
         }
     }
 
@@ -120,9 +143,17 @@ impl Observed<Tokens> {
         let Some(floor) = floor else { return self };
         match self {
             Self::Exact(need) => Self::Exact(need.max(floor)),
-            Self::AtLeast { at_least } | Self::Floored { at_least, .. } if floor >= at_least => Self::Exact(floor),
+            Self::AtLeast { at_least } | Self::Floored { at_least, .. } if floor >= at_least => {
+                Self::Exact(floor)
+            }
             Self::AtLeast { at_least } => Self::Floored { at_least, floor },
-            Self::Floored { at_least, floor: held } => Self::Floored { at_least, floor: held.max(floor) },
+            Self::Floored {
+                at_least,
+                floor: held,
+            } => Self::Floored {
+                at_least,
+                floor: held.max(floor),
+            },
         }
     }
 }

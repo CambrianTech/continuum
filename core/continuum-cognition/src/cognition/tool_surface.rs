@@ -82,14 +82,20 @@ struct Offer {
 
 impl Default for Offer {
     fn default() -> Self {
-        Self { specs: Arc::from(Vec::new()), tokens: 0 }
+        Self {
+            specs: Arc::from(Vec::new()),
+            tokens: 0,
+        }
     }
 }
 
 impl Offer {
     fn of(specs: Vec<NativeToolSpec>) -> Self {
         let tokens = tool_surface_tokens_of(&specs);
-        Self { specs: specs.into(), tokens }
+        Self {
+            specs: specs.into(),
+            tokens,
+        }
     }
 }
 
@@ -111,7 +117,6 @@ impl Activity<'_> {
     fn tokens(&self) -> usize {
         self.offer().tokens
     }
-
 }
 
 /// Her native tool surfaces, built once per tool assignment, in canonical order.
@@ -152,8 +157,12 @@ impl ToolSurface {
         let activity = self.activity(declared, held);
         let tokens = activity.tokens();
         match activity {
-            Activity::Core(core) => SelectedSurface::shared(&core.specs, tokens, SurfaceReason::Hands, tokens),
-            Activity::Owned(offer, reason) => SelectedSurface::shared(&offer.specs, tokens, reason, tokens),
+            Activity::Core(core) => {
+                SelectedSurface::shared(&core.specs, tokens, SurfaceReason::Hands, tokens)
+            }
+            Activity::Owned(offer, reason) => {
+                SelectedSurface::shared(&offer.specs, tokens, reason, tokens)
+            }
         }
     }
 
@@ -162,13 +171,20 @@ impl ToolSurface {
     /// discovery pair and verdict verbs, the turn's protocol), then the moves her held cards need
     /// now (`moves`), then the verbs her learned head holds (`head`: her measured use), then the
     /// rest. A verb nothing expands (`Always`) floors at its summary.
-    pub fn tool_set(&self, selected: &SelectedSurface, moves: &[String], head: &[String]) -> ToolSet {
+    pub fn tool_set(
+        &self,
+        selected: &SelectedSurface,
+        moves: &[String],
+        head: &[String],
+    ) -> ToolSet {
         let finder = self
             .authorized_names
             .iter()
             .zip(self.authorized.specs.iter())
             .find(|(name, _)| name.as_str() == crate::cognition::tool_head::FINDER)
-            .map_or(crate::cognition::tool_head::FINDER, |(_, spec)| spec.name.as_str()); // map_or: a surface without the finder names it canonically
+            .map_or(crate::cognition::tool_head::FINDER, |(_, spec)| {
+                spec.name.as_str()
+            }); // map_or: a surface without the finder names it canonically
         let names = self.names_of(selected);
         let specs = selected.specs.as_deref().unwrap_or(&[]); // unwrap_or: no surface sends no verbs
         ToolSet::new(
@@ -184,7 +200,11 @@ impl ToolSurface {
                     } else {
                         u8::from(head.contains(&name))
                     };
-                    let floor = if always { Floor::Summary } else { Floor::Pointer };
+                    let floor = if always {
+                        Floor::Summary
+                    } else {
+                        Floor::Pointer
+                    };
                     let levels = VerbLevels::of(spec, &name, finder, floor);
                     (name, levels, rank)
                 })
@@ -208,7 +228,10 @@ impl ToolSurface {
             .hands_names
             .iter()
             .zip(self.hands.specs.iter())
-            .filter(|(name, spec)| held.iter().any(|pattern| declares(pattern, name)) && !base.iter().any(|b| b.name == spec.name))
+            .filter(|(name, spec)| {
+                held.iter().any(|pattern| declares(pattern, name))
+                    && !base.iter().any(|b| b.name == spec.name)
+            })
             .map(|(name, _)| name)
             .collect();
         if extras.is_empty() {
@@ -221,7 +244,9 @@ impl ToolSurface {
             .names
             .iter()
             .zip(self.registry.specs.iter())
-            .filter(|(name, spec)| extras.contains(name) || base.iter().any(|b| b.name == spec.name))
+            .filter(|(name, spec)| {
+                extras.contains(name) || base.iter().any(|b| b.name == spec.name)
+            })
             .map(|(_, spec)| spec.clone())
             .collect();
         Activity::Owned(Offer::of(specs), reason)
@@ -246,7 +271,11 @@ impl ToolSurface {
             Disclosure::OnDemand => 2,
             Disclosure::Withheld => 3,
         };
-        offers.sort_by(|a, b| held_by(a.disclosure).cmp(&held_by(b.disclosure)).then_with(|| a.spec.name.cmp(&b.spec.name)));
+        offers.sort_by(|a, b| {
+            held_by(a.disclosure)
+                .cmp(&held_by(b.disclosure))
+                .then_with(|| a.spec.name.cmp(&b.spec.name))
+        });
         let raw: Vec<NativeToolSpec> = offers.iter().map(|offer| offer.spec.clone()).collect();
         // Her natives are always callable, whatever list `with_tools` was given: the authorized
         // set is her natives plus every other authorized verb, and where both name one verb the
@@ -254,14 +283,23 @@ impl ToolSurface {
         authorized.retain(|other| !raw.iter().any(|native| native.name == other.name));
         authorized.extend(raw.iter().cloned());
         authorized.sort_by(|a, b| a.name.cmp(&b.name));
-        let wire = |specs: Vec<NativeToolSpec>| Offer::of(specs.into_iter().map(&to_wire).collect());
+        let wire =
+            |specs: Vec<NativeToolSpec>| Offer::of(specs.into_iter().map(&to_wire).collect());
         Self {
             authorized_names: authorized.iter().map(|spec| spec.name.clone()).collect(),
             authorized: wire(authorized),
             names: raw.iter().map(|spec| spec.name.clone()).collect(),
             hands: wire(hands_surface(&offers)),
-            hands_names: offers.iter().filter(|offer| offer.disclosure.in_hands()).map(|offer| offer.spec.name.clone()).collect(),
-            always: offers.iter().filter(|offer| offer.disclosure.in_every_surface()).map(|offer| offer.spec.name.clone()).collect(),
+            hands_names: offers
+                .iter()
+                .filter(|offer| offer.disclosure.in_hands())
+                .map(|offer| offer.spec.name.clone())
+                .collect(),
+            always: offers
+                .iter()
+                .filter(|offer| offer.disclosure.in_every_surface())
+                .map(|offer| offer.spec.name.clone())
+                .collect(),
             core: wire(core_hands(&offers)),
             registry: wire(raw),
         }
@@ -302,7 +340,11 @@ impl ToolSurface {
             .map(|(name, spec)| {
                 let tokens = u32::try_from(tool_surface_tokens_of(std::slice::from_ref(spec)))
                     .map_err(|e| format!("{name}: schema size: {e}"))?;
-                Ok(tool_working_set::vocab::ToolSchema { name: name.clone(), description: spec.description.clone(), tokens })
+                Ok(tool_working_set::vocab::ToolSchema {
+                    name: name.clone(),
+                    description: spec.description.clone(),
+                    tokens,
+                })
             })
             .collect::<Result<Vec<_>, String>>()?;
         tool_working_set::Vocabulary::new(schemas)
@@ -315,7 +357,12 @@ impl ToolSurface {
             return Vec::new();
         };
         sent.iter()
-            .filter_map(|spec| self.authorized_names.iter().zip(self.authorized.specs.iter()).find(|(_, wire)| wire.name == spec.name))
+            .filter_map(|spec| {
+                self.authorized_names
+                    .iter()
+                    .zip(self.authorized.specs.iter())
+                    .find(|(_, wire)| wire.name == spec.name)
+            })
             .map(|(name, _)| name.clone())
             .collect()
     }
@@ -323,10 +370,20 @@ impl ToolSurface {
     /// An epoch's retained selection rebuilt from [`Self::names_of`]: the same schemas, in the
     /// same order, charged the level the epoch's start chose. A name this surface no longer
     /// offers (the registry was rebuilt) has no schema to send and is not sent.
-    pub fn retained(&self, names: &[String], reason: SurfaceReason, tokens: usize) -> SelectedSurface {
+    pub fn retained(
+        &self,
+        names: &[String],
+        reason: SurfaceReason,
+        tokens: usize,
+    ) -> SelectedSurface {
         let specs: Vec<NativeToolSpec> = names
             .iter()
-            .filter_map(|name| self.authorized_names.iter().zip(self.authorized.specs.iter()).find(|(canonical, _)| *canonical == name))
+            .filter_map(|name| {
+                self.authorized_names
+                    .iter()
+                    .zip(self.authorized.specs.iter())
+                    .find(|(canonical, _)| *canonical == name)
+            })
             .map(|(_, spec)| spec.clone())
             .collect();
         SelectedSurface {
@@ -341,13 +398,20 @@ impl ToolSurface {
     /// Her learned head: `floor` (her activity's surface, from [`Self::select`]) as it is, then the
     /// `held` verbs it lacks appended in canonical order, so the floor's bytes lead whatever her
     /// head learns and learning only adds; the `loaded` verbs the head lacks ride the tail.
-    pub fn learned(&self, floor: &[NativeToolSpec], held: &[String], loaded: &[String]) -> SelectedSurface {
+    pub fn learned(
+        &self,
+        floor: &[NativeToolSpec],
+        held: &[String],
+        loaded: &[String],
+    ) -> SelectedSurface {
         let mut specs = floor.to_vec();
         let pick = |wanted: &[String], have: &[NativeToolSpec]| -> Vec<NativeToolSpec> {
             self.authorized_names
                 .iter()
                 .zip(self.authorized.specs.iter())
-                .filter(|(name, spec)| wanted.contains(name) && !have.iter().any(|kept| kept.name == spec.name))
+                .filter(|(name, spec)| {
+                    wanted.contains(name) && !have.iter().any(|kept| kept.name == spec.name)
+                })
                 .map(|(_, spec)| spec.clone())
                 .collect()
         };
@@ -392,7 +456,9 @@ impl ToolSurface {
 /// Whether `pattern` (a command name, or a subtree `code/**`) declares `name`.
 fn declares(pattern: &str, name: &str) -> bool {
     match pattern.strip_suffix("/**") {
-        Some(subtree) => name.strip_prefix(subtree).is_some_and(|rest| rest.starts_with('/')),
+        Some(subtree) => name
+            .strip_prefix(subtree)
+            .is_some_and(|rest| rest.starts_with('/')),
         None => pattern == name,
     }
 }
@@ -415,8 +481,19 @@ pub struct SelectedSurface {
 }
 
 impl SelectedSurface {
-    fn shared(specs: &Arc<[NativeToolSpec]>, tokens: usize, reason: SurfaceReason, demand: usize) -> Self {
-        Self { specs: (reason != SurfaceReason::NoTools).then(|| Arc::clone(specs)), tokens, reason, demand, tail: Vec::new() }
+    fn shared(
+        specs: &Arc<[NativeToolSpec]>,
+        tokens: usize,
+        reason: SurfaceReason,
+        demand: usize,
+    ) -> Self {
+        Self {
+            specs: (reason != SurfaceReason::NoTools).then(|| Arc::clone(specs)),
+            tokens,
+            reason,
+            demand,
+            tail: Vec::new(),
+        }
     }
 
     /// What an UNTRUNCATED demand measurement prices for this turn.
@@ -430,7 +507,13 @@ impl SelectedSurface {
 
     /// No surface: a turn refused for capacity before it could be offered one.
     pub fn none() -> Self {
-        Self { specs: None, tokens: 0, reason: SurfaceReason::NoTools, demand: 0, tail: Vec::new() }
+        Self {
+            specs: None,
+            tokens: 0,
+            reason: SurfaceReason::NoTools,
+            demand: 0,
+            tail: Vec::new(),
+        }
     }
 
     pub(crate) fn with_demand(mut self, demand: usize) -> Self {
@@ -464,20 +547,31 @@ impl OfferedTool {
     /// A verb with no command behind it (the verdict verbs): the turn's own protocol, in every
     /// surface she is offered.
     pub fn always(spec: NativeToolSpec) -> Self {
-        Self { spec, disclosure: Disclosure::Always }
+        Self {
+            spec,
+            disclosure: Disclosure::Always,
+        }
     }
 }
 
 /// Her core hands: the verbs whose commands declare `Core`, in her prompt every act. The rest of
 /// her hands are one `commands/help` away and join her prompt once her learned head holds them.
 pub fn core_hands(offers: &[OfferedTool]) -> Vec<NativeToolSpec> {
-    offers.iter().filter(|offer| offer.disclosure.in_core()).map(|offer| offer.spec.clone()).collect()
+    offers
+        .iter()
+        .filter(|offer| offer.disclosure.in_core())
+        .map(|offer| offer.spec.clone())
+        .collect()
 }
 
 /// Her HANDS: every verb whose command declares itself among them (`Core` or `OnDemand`); a
 /// `Withheld` verb stays callable by name and never joins them.
 pub fn hands_surface(offers: &[OfferedTool]) -> Vec<NativeToolSpec> {
-    offers.iter().filter(|offer| offer.disclosure.in_hands()).map(|offer| offer.spec.clone()).collect()
+    offers
+        .iter()
+        .filter(|offer| offer.disclosure.in_hands())
+        .map(|offer| offer.spec.clone())
+        .collect()
 }
 
 /// Serialize and count a tool surface: paid once per [`ToolSurface::build`], never per turn.
@@ -502,12 +596,29 @@ mod tests {
     fn her_selection_is_her_core_hands_whatever_the_window() {
         let surface = built(REGISTRY.iter());
         let core = surface.select(&[], &[]);
-        assert_eq!((core.reason, core.tokens, core.demand_tokens()), (SurfaceReason::Hands, surface.core.tokens, surface.core.tokens));
-        assert!(core.tokens < surface.hands_tokens(), "her core hands, not her whole hands");
-        assert_eq!(wire(&core), wire(&surface.select(&[], &[])), "same epoch inputs keep prefix bytes");
+        assert_eq!(
+            (core.reason, core.tokens, core.demand_tokens()),
+            (
+                SurfaceReason::Hands,
+                surface.core.tokens,
+                surface.core.tokens
+            )
+        );
+        assert!(
+            core.tokens < surface.hands_tokens(),
+            "her core hands, not her whole hands"
+        );
+        assert_eq!(
+            wire(&core),
+            wire(&surface.select(&[], &[])),
+            "same epoch inputs keep prefix bytes"
+        );
         let declared = vec!["code/**".to_string()];
         let recipe = surface.select(&declared, &[]);
-        assert_eq!((recipe.reason, recipe.demand_tokens()), (SurfaceReason::RoomAffordances, recipe.tokens));
+        assert_eq!(
+            (recipe.reason, recipe.demand_tokens()),
+            (SurfaceReason::RoomAffordances, recipe.tokens)
+        );
     }
 
     // what this catches (Aiko on the M5, 2026-11-07: tools 11,377 + framing 2,795 refused her turn
@@ -521,15 +632,25 @@ mod tests {
         let core = surface.select(&[], &[]);
         let set = surface.tool_set(&core, &[], &["code/write".to_string()]);
         let leveled = set.leveled(|tokens| tokens as u32);
-        assert!(leveled.leveled.hard_limit() < leveled.leveled.want(), "a floor below every verb whole");
+        assert!(
+            leveled.leveled.hard_limit() < leveled.leveled.want(),
+            "a floor below every verb whole"
+        );
         let floor = set.levels_of(&leveled, &leveled.leveled.at_limit().rungs);
         for (name, level) in set.names.iter().zip(&floor) {
             let expected = if surface.always.contains(name) { 1 } else { 2 };
             assert_eq!(*level, expected, "{name}: at its floor");
         }
         let (specs, _) = set.render(&floor);
-        let edit = specs.iter().find(|s| s.name == "code/edit").expect("code/edit is in her core hands"); // JUSTIFIED: test fixture
-        assert_eq!(edit.description, expand_handle("commands/help", "code/edit"), "the pointer names how to open it");
+        let edit = specs
+            .iter()
+            .find(|s| s.name == "code/edit")
+            .expect("code/edit is in her core hands"); // JUSTIFIED: test fixture
+        assert_eq!(
+            edit.description,
+            expand_handle("commands/help", "code/edit"),
+            "the pointer names how to open it"
+        );
         // The first reduction above the floor that raises a verb past its pointer raises the verb her
         // learned head holds, before the rest of her core hands.
         let first_rise = leveled
@@ -538,9 +659,20 @@ mod tests {
             .into_iter()
             .rev()
             .map(|option| set.levels_of(&leveled, &option.rungs))
-            .find(|levels| set.names.iter().zip(levels).any(|(name, &level)| !surface.always.contains(name) && level < 2))
+            .find(|levels| {
+                set.names
+                    .iter()
+                    .zip(levels)
+                    .any(|(name, &level)| !surface.always.contains(name) && level < 2)
+            })
             .expect("some reduction raises a verb"); // JUSTIFIED: test fixture
-        let risen: Vec<&String> = set.names.iter().zip(&first_rise).filter(|(name, &level)| !surface.always.contains(name) && level < 2).map(|(name, _)| name).collect();
+        let risen: Vec<&String> = set
+            .names
+            .iter()
+            .zip(&first_rise)
+            .filter(|(name, &level)| !surface.always.contains(name) && level < 2)
+            .map(|(name, _)| name)
+            .collect();
         assert_eq!(risen, ["code/write"], "her used verb rises before the rest");
     }
 
@@ -555,9 +687,19 @@ mod tests {
         let surface = ToolSurface::build(native, authorized.clone(), |s| s);
         let floor = surface.hands().to_vec();
         let selected = surface.learned(&floor, &[], &["chat/poll".to_string()]);
-        assert!(selected.tail.iter().any(|t| t.name == "chat/poll"), "{:?}", selected.tail);
-        assert!(!surface.hands().iter().any(|t| t.name == "chat/poll"), "loading never widens her hands");
-        assert_eq!(surface.vocabulary().expect("vocabulary").len(), authorized.len());
+        assert!(
+            selected.tail.iter().any(|t| t.name == "chat/poll"),
+            "{:?}",
+            selected.tail
+        );
+        assert!(
+            !surface.hands().iter().any(|t| t.name == "chat/poll"),
+            "loading never widens her hands"
+        );
+        assert_eq!(
+            surface.vocabulary().expect("vocabulary").len(),
+            authorized.len()
+        );
     }
 
     // what this catches: a refusal telling her to make a call her surface does not offer, so she
@@ -568,22 +710,53 @@ mod tests {
     #[test]
     fn a_refusals_next_moves_are_on_her_next_acts_surface() {
         use continuum_airc_protocol::refusal::{Category, NextMoves, NoMove, SuggestedCall};
-        let registry = [("code/read", Disclosure::Core), ("commands/help", Disclosure::Always), ("work/note", Disclosure::Core), ("work/submit", Disclosure::Core)];
+        let registry = [
+            ("code/read", Disclosure::Core),
+            ("commands/help", Disclosure::Always),
+            ("work/note", Disclosure::Core),
+            ("work/submit", Disclosure::Core),
+        ];
         let surface = built(registry.iter());
         let room = surface.select(&["code/**".to_string()], &[]);
         let floor = room.specs.as_deref().unwrap_or(&[]).to_vec(); // JUSTIFIED: test fixture
-        assert!(!floor.iter().any(|s| s.name == "work/note"), "precondition: the room's recipe leaves it out");
-        let call = |command: &str| SuggestedCall { command: command.to_owned(), args: serde_json::Map::new(), why: "moves her on".to_owned() };
+        assert!(
+            !floor.iter().any(|s| s.name == "work/note"),
+            "precondition: the room's recipe leaves it out"
+        );
+        let call = |command: &str| SuggestedCall {
+            command: command.to_owned(),
+            args: serde_json::Map::new(),
+            why: "moves her on".to_owned(),
+        };
         let refused = continuum_airc_protocol::CommandRefusal {
             category: Category::Invalid,
             cause: vec!["nothing to submit".to_owned()],
             next: NextMoves::calls(call("work/note"), Vec::new()),
         };
         let head = crate::cognition::tool_head::ToolHead::default();
-        head.load(&refused.next.commands().map(str::to_owned).collect::<Vec<_>>());
+        head.load(
+            &refused
+                .next
+                .commands()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+        );
         let next = surface.learned(&floor, &[], &head.loaded());
-        assert_eq!(next.tail.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["work/note"], "the move it names is callable");
-        assert_eq!(NextMoves::None(NoMove::NothingMoreExists).commands().count(), 0, "a refusal with no move names none");
+        assert_eq!(
+            next.tail
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            ["work/note"],
+            "the move it names is callable"
+        );
+        assert_eq!(
+            NextMoves::None(NoMove::NothingMoreExists)
+                .commands()
+                .count(),
+            0,
+            "a refusal with no move names none"
+        );
     }
 
     fn spec(name: &str) -> NativeToolSpec {
@@ -601,14 +774,25 @@ mod tests {
 
     // Each fixture verb carries the disclosure its command declares, as the registry does.
     const REGISTRY: &[(&str, Disclosure)] = &[
-        ("web/fetch", Disclosure::OnDemand), ("code/read", Disclosure::Core), ("activity/archive", Disclosure::Withheld),
-        ("work/review", Disclosure::OnDemand), ("commands/help", Disclosure::Always), ("code/git/apply", Disclosure::Withheld),
-        ("focus/continue", Disclosure::OnDemand), ("code/edit", Disclosure::Core), ("codex/run", Disclosure::Withheld),
-        ("work/submit", Disclosure::Core), ("commands/list", Disclosure::Always), ("code/write", Disclosure::Core),
+        ("web/fetch", Disclosure::OnDemand),
+        ("code/read", Disclosure::Core),
+        ("activity/archive", Disclosure::Withheld),
+        ("work/review", Disclosure::OnDemand),
+        ("commands/help", Disclosure::Always),
+        ("code/git/apply", Disclosure::Withheld),
+        ("focus/continue", Disclosure::OnDemand),
+        ("code/edit", Disclosure::Core),
+        ("codex/run", Disclosure::Withheld),
+        ("work/submit", Disclosure::Core),
+        ("commands/list", Disclosure::Always),
+        ("code/write", Disclosure::Core),
     ];
 
     fn offer(&(name, disclosure): &(&str, Disclosure)) -> OfferedTool {
-        OfferedTool { spec: spec(name), disclosure }
+        OfferedTool {
+            spec: spec(name),
+            disclosure,
+        }
     }
 
     fn built<'a>(order: impl Iterator<Item = &'a (&'static str, Disclosure)>) -> ToolSurface {
@@ -624,17 +808,44 @@ mod tests {
     // verb never joins her hands yet stays callable by name.
     #[test]
     fn the_declared_disclosure_places_a_verb_whatever_its_name() {
-        let registry = [("mail/send", Disclosure::Core), ("code/rare", Disclosure::OnDemand), ("code/peer", Disclosure::Withheld), ("code/read", Disclosure::Core)];
+        let registry = [
+            ("mail/send", Disclosure::Core),
+            ("code/rare", Disclosure::OnDemand),
+            ("code/peer", Disclosure::Withheld),
+            ("code/read", Disclosure::Core),
+        ];
         let surface = built(registry.iter());
         let core: Vec<&str> = surface.core.specs.iter().map(|s| s.name.as_str()).collect();
         let hands: Vec<&str> = surface.hands().iter().map(|s| s.name.as_str()).collect();
         assert_eq!(core, ["code/read", "mail/send"]);
-        assert_eq!(hands, ["code/read", "mail/send", "code/rare"], "her core hands lead, the on-demand verbs follow");
-        assert!(surface.vocabulary().expect("vocabulary").id("code/peer").is_some(), "withheld stays callable by name");
-        assert_eq!(surface.select(&[], &[]).tokens, surface.core.tokens, "an unlearned on-demand verb is not selected");
+        assert_eq!(
+            hands,
+            ["code/read", "mail/send", "code/rare"],
+            "her core hands lead, the on-demand verbs follow"
+        );
+        assert!(
+            surface
+                .vocabulary()
+                .expect("vocabulary")
+                .id("code/peer")
+                .is_some(),
+            "withheld stays callable by name"
+        );
+        assert_eq!(
+            surface.select(&[], &[]).tokens,
+            surface.core.tokens,
+            "an unlearned on-demand verb is not selected"
+        );
         let floor = surface.select(&[], &[]);
-        let learned = surface.learned(floor.specs.as_deref().unwrap_or(&[]), &["code/rare".to_string()], &[]); // JUSTIFIED: test fixture
-        assert_eq!(learned.tokens, tool_surface_tokens_of(&[spec("code/read"), spec("mail/send"), spec("code/rare")]));
+        let learned = surface.learned(
+            floor.specs.as_deref().unwrap_or(&[]),
+            &["code/rare".to_string()],
+            &[],
+        ); // JUSTIFIED: test fixture
+        assert_eq!(
+            learned.tokens,
+            tool_surface_tokens_of(&[spec("code/read"), spec("mail/send"), spec("code/rare")])
+        );
     }
 
     fn wire(selected: &SelectedSurface) -> String {
@@ -649,14 +860,34 @@ mod tests {
         let forward = built(REGISTRY.iter());
         let backward = built(REGISTRY.iter().rev());
         for declared in [Vec::new(), vec!["code/**".to_string()]] {
-            let (a, b) = (forward.select(&declared, &[]), backward.select(&declared, &[]));
-            assert_eq!((a.reason, wire(&a)), (b.reason, wire(&b)), "declared {declared:?}");
-            assert_eq!(wire(&a), wire(&forward.select(&declared, &[])), "a second act is identical");
+            let (a, b) = (
+                forward.select(&declared, &[]),
+                backward.select(&declared, &[]),
+            );
+            assert_eq!(
+                (a.reason, wire(&a)),
+                (b.reason, wire(&b)),
+                "declared {declared:?}"
+            );
+            assert_eq!(
+                wire(&a),
+                wire(&forward.select(&declared, &[])),
+                "a second act is identical"
+            );
         }
         let names: Vec<&str> = forward.hands().iter().map(|s| s.name.as_str()).collect();
-        assert!(in_canonical_order(&forward, &names), "canonical order: {names:?}");
-        assert!(names.contains(&"work/review"), "the reviewer verbs are part of work/**: {names:?}");
-        assert!(!names.contains(&"code/git/apply") && !names.contains(&"activity/archive"), "{names:?}");
+        assert!(
+            in_canonical_order(&forward, &names),
+            "canonical order: {names:?}"
+        );
+        assert!(
+            names.contains(&"work/review"),
+            "the reviewer verbs are part of work/**: {names:?}"
+        );
+        assert!(
+            !names.contains(&"code/git/apply") && !names.contains(&"activity/archive"),
+            "{names:?}"
+        );
     }
 
     // what this catches: a subtree declaration (`code/**`) granting a sibling that only shares
@@ -668,13 +899,30 @@ mod tests {
         let surface = built(REGISTRY.iter());
         let selected = surface.select(&["code/**".to_string()], &[]);
         assert_eq!(selected.reason, SurfaceReason::RoomAffordances);
-        let names: Vec<&str> = selected.specs.as_deref().into_iter().flatten().map(|s| s.name.as_str()).collect();
+        let names: Vec<&str> = selected
+            .specs
+            .as_deref()
+            .into_iter()
+            .flatten()
+            .map(|s| s.name.as_str())
+            .collect();
         assert_eq!(
             names,
-            ["commands/help", "commands/list", "code/edit", "code/read", "code/write", "code/git/apply"]
+            [
+                "commands/help",
+                "commands/list",
+                "code/edit",
+                "code/read",
+                "code/write",
+                "code/git/apply"
+            ]
         );
         let unmatched = surface.select(&["mail/send".to_string()], &[]);
-        assert_eq!(unmatched.reason, SurfaceReason::Hands, "a rule binding nothing offers her hands, never nothing");
+        assert_eq!(
+            unmatched.reason,
+            SurfaceReason::Hands,
+            "a rule binding nothing offers her hands, never nothing"
+        );
     }
 
     // what this catches: an on-demand verb riding her prompt unlearned, or her discovery pair left
@@ -683,9 +931,21 @@ mod tests {
     fn her_core_hands_carry_the_discovery_pair_and_leave_the_rest_on_demand() {
         let surface = built(REGISTRY.iter());
         let sent = surface.select(&[], &[]);
-        let names: Vec<&str> = sent.specs.as_deref().into_iter().flatten().map(|s| s.name.as_str()).collect();
-        assert!(names.contains(&"commands/list") && names.contains(&"commands/help"), "{names:?}");
-        assert!(!names.contains(&"web/fetch") && !names.contains(&"focus/continue"), "{names:?}");
+        let names: Vec<&str> = sent
+            .specs
+            .as_deref()
+            .into_iter()
+            .flatten()
+            .map(|s| s.name.as_str())
+            .collect();
+        assert!(
+            names.contains(&"commands/list") && names.contains(&"commands/help"),
+            "{names:?}"
+        );
+        assert!(
+            !names.contains(&"web/fetch") && !names.contains(&"focus/continue"),
+            "{names:?}"
+        );
     }
 
     // what this catches: the learned head REPLACING her hands (the M5, 2026-10-30: Aris's head
@@ -698,29 +958,64 @@ mod tests {
         let floor = surface.select(&[], &[]);
         let floor_specs = floor.specs.as_deref().expect("core hands");
         let core: Vec<&str> = floor_specs.iter().map(|s| s.name.as_str()).collect();
-        assert!(core.contains(&"code/edit") && core.contains(&"code/write"), "precondition: core hands hold code/edit and code/write: {core:?}");
+        assert!(
+            core.contains(&"code/edit") && core.contains(&"code/write"),
+            "precondition: core hands hold code/edit and code/write: {core:?}"
+        );
         // Her head holds only what she used lately: neither code/edit nor code/write among it.
         let held = vec!["commands/help".to_string(), "activity/archive".to_string()];
         let loaded = vec!["web/fetch".to_string(), "code/read".to_string()];
         let head = surface.learned(floor_specs, &held, &loaded);
-        let names: Vec<&str> = head.specs.as_deref().into_iter().flatten().map(|s| s.name.as_str()).collect();
+        let names: Vec<&str> = head
+            .specs
+            .as_deref()
+            .into_iter()
+            .flatten()
+            .map(|s| s.name.as_str())
+            .collect();
         let mut expected = core.clone();
         expected.push("activity/archive");
-        assert_eq!(names, expected, "her floor whole and in order, then the held verbs it lacked");
-        assert_eq!(head.tail.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["web/fetch"], "a loaded verb already in the head is not sent twice");
+        assert_eq!(
+            names, expected,
+            "her floor whole and in order, then the held verbs it lacked"
+        );
+        assert_eq!(
+            head.tail
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            ["web/fetch"],
+            "a loaded verb already in the head is not sent twice"
+        );
         assert_eq!(head.reason, SurfaceReason::LearnedHead);
-        assert_eq!(wire(&head), wire(&surface.learned(floor_specs, &held, &loaded)), "the same inputs give the same bytes");
+        assert_eq!(
+            wire(&head),
+            wire(&surface.learned(floor_specs, &held, &loaded)),
+            "the same inputs give the same bytes"
+        );
         let vocab = surface.vocabulary().expect("vocabulary");
         assert_eq!(vocab.len(), REGISTRY.len());
-        let edit = vocab.id("code/edit").expect("canonical names key the vocabulary");
-        assert_eq!(vocab.tokens(edit) as usize, tool_surface_tokens_of(&[spec("code/edit")]));
+        let edit = vocab
+            .id("code/edit")
+            .expect("canonical names key the vocabulary");
+        assert_eq!(
+            vocab.tokens(edit) as usize,
+            tool_surface_tokens_of(&[spec("code/edit")])
+        );
     }
 
     /// What she has in hand on her own card in `state` (a review card when `reviews` is set).
     fn moves(reviews: Option<airc_work::WorkCardId>, state: airc_work::CardState) -> Vec<String> {
         use crate::cognition::work_preconditions::{fixture_card, in_hand, FIXTURE_NOW_MS};
         let her = airc_core::PeerId::from_uuid(uuid::Uuid::from_u128(1));
-        in_hand(&fixture_card(state, Some(her), reviews, "card"), her, FIXTURE_NOW_MS).into_iter().map(str::to_owned).collect()
+        in_hand(
+            &fixture_card(state, Some(her), reviews, "card"),
+            her,
+            FIXTURE_NOW_MS,
+        )
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
     }
 
     /// Whether `names` stand in the surface's one canonical order (how widely held, then by name).
@@ -738,12 +1033,25 @@ mod tests {
         let core = surface.select(&[], &[]);
         let core = sent_names(&core);
         let hands: Vec<&str> = surface.hands().iter().map(|s| s.name.as_str()).collect();
-        assert!(core.len() < hands.len(), "precondition: her hands hold more than her core");
-        assert_eq!(hands[..core.len()], core[..], "her core is the head of her hands");
+        assert!(
+            core.len() < hands.len(),
+            "precondition: her hands hold more than her core"
+        );
+        assert_eq!(
+            hands[..core.len()],
+            core[..],
+            "her core is the head of her hands"
+        );
     }
 
     fn sent_names(selected: &SelectedSurface) -> Vec<&str> {
-        selected.specs.as_deref().into_iter().flatten().map(|s| s.name.as_str()).collect()
+        selected
+            .specs
+            .as_deref()
+            .into_iter()
+            .flatten()
+            .map(|s| s.name.as_str())
+            .collect()
     }
 
     // what this catches: Benchy on the M5, 2026-11-04, holding review card 32d53734 in Claimed
@@ -759,18 +1067,40 @@ mod tests {
         let review = moves(Some(WorkCardId::from_u128(7)), CardState::Claimed);
         for declared in [Vec::new(), vec!["code/**".to_string()]] {
             let plain = surface.select(&declared, &[]);
-            assert!(!sent_names(&plain).contains(&"work/review"), "precondition: on demand without a held card");
+            assert!(
+                !sent_names(&plain).contains(&"work/review"),
+                "precondition: on demand without a held card"
+            );
             let held = surface.select(&declared, &review);
             let names = sent_names(&held);
-            assert!(names.contains(&"work/review"), "declared {declared:?}: {names:?}");
-            assert!(in_canonical_order(&surface, &names), "canonical order: {names:?}");
-            assert_eq!(held.demand_tokens(), held.tokens, "her demand prices what she is sent whole");
-            assert_eq!(held.reason, plain.reason, "the room still decides why; her card adds to it");
+            assert!(
+                names.contains(&"work/review"),
+                "declared {declared:?}: {names:?}"
+            );
+            assert!(
+                in_canonical_order(&surface, &names),
+                "canonical order: {names:?}"
+            );
+            assert_eq!(
+                held.demand_tokens(),
+                held.tokens,
+                "her demand prices what she is sent whole"
+            );
+            assert_eq!(
+                held.reason, plain.reason,
+                "the room still decides why; her card adds to it"
+            );
         }
         let code = surface.select(&[], &moves(None, CardState::InProgress));
         let names = sent_names(&code);
-        assert!(names.contains(&"work/submit") && names.contains(&"code/edit"), "{names:?}");
-        assert!(!names.contains(&"code/git/apply") && !names.contains(&"work/review"), "{names:?}");
+        assert!(
+            names.contains(&"work/submit") && names.contains(&"code/edit"),
+            "{names:?}"
+        );
+        assert!(
+            !names.contains(&"code/git/apply") && !names.contains(&"work/review"),
+            "{names:?}"
+        );
     }
 
     // what this catches: a surface that churns while her card's state is stable (every act would
@@ -785,9 +1115,21 @@ mod tests {
         let reviewer = Some(WorkCardId::from_u128(7));
         let at = |state| surface.select(&[], &moves(reviewer, state));
         let claimed = wire(&at(CardState::Claimed));
-        assert_eq!(claimed, wire(&at(CardState::Claimed)), "an unchanged state is byte-identical across acts");
-        assert_eq!(claimed, wire(&at(CardState::InProgress)), "a transition that keeps her moves keeps her surface");
+        assert_eq!(
+            claimed,
+            wire(&at(CardState::Claimed)),
+            "an unchanged state is byte-identical across acts"
+        );
+        assert_eq!(
+            claimed,
+            wire(&at(CardState::InProgress)),
+            "a transition that keeps her moves keeps her surface"
+        );
         let code = surface.select(&[], &moves(None, CardState::InProgress));
-        assert_ne!(claimed, wire(&code), "a card whose preconditions put other verbs in hand changes her surface");
+        assert_ne!(
+            claimed,
+            wire(&code),
+            "a card whose preconditions put other verbs in hand changes her surface"
+        );
     }
 }

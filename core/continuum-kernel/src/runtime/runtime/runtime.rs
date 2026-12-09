@@ -1,7 +1,6 @@
 use super::*;
 
 impl Runtime {
-
     /// `shutdown`, with the per-phase bound passed IN.
     ///
     /// A parameter rather than a constant because the TIMEOUT arms could not otherwise be
@@ -30,7 +29,10 @@ impl Runtime {
                     // A module whose initialize never returned holds no loaded state: saving it
                     // could overwrite good durable state with an uninitialized module's. Skip it,
                     // and say so in the receipt.
-                    if !readiness.state(name).is_none_or(|s| s.initialize_returned()) {
+                    if !readiness
+                        .state(name)
+                        .is_none_or(|s| s.initialize_returned())
+                    {
                         continuum_base::probe!(
                             class = "shutdown.step",
                             module = %name,
@@ -175,7 +177,6 @@ impl Runtime {
         );
         Ok(())
     }
-
 }
 
 /// Quarantine threshold for the per-module tick loop. After this many
@@ -194,7 +195,10 @@ pub(super) fn spawn_tick_loop(module: Arc<dyn ServiceModule>) -> Option<JoinHand
     let config = module.config();
     let initial_interval = config.tick_interval?;
     let module_name = config.name;
-    info!("Starting tick loop for '{}' (interval: {:?})", module_name, initial_interval);
+    info!(
+        "Starting tick loop for '{}' (interval: {:?})",
+        module_name, initial_interval
+    );
     continuum_base::probe!(
         class = "tick.spawn",
         module = module_name,
@@ -207,8 +211,15 @@ pub(super) fn spawn_tick_loop(module: Arc<dyn ServiceModule>) -> Option<JoinHand
             .catch_unwind()
             .await;
         if let Err(panic) = result {
-            error!("Tick loop for '{}' aborted with panic in runner: {:?}", module_name, panic);
-            continuum_base::probe!(class = "tick.aborted", module = module_name, reason = "runner_panic");
+            error!(
+                "Tick loop for '{}' aborted with panic in runner: {:?}",
+                module_name, panic
+            );
+            continuum_base::probe!(
+                class = "tick.aborted",
+                module = module_name,
+                reason = "runner_panic"
+            );
         }
     }))
 }
@@ -498,7 +509,11 @@ pub struct ModuleSpec {
 }
 
 impl ModuleSpec {
-    pub(super) const fn new(name: &'static str, group: ServiceGroup, category: ModuleCategory) -> Self {
+    pub(super) const fn new(
+        name: &'static str,
+        group: ServiceGroup,
+        category: ModuleCategory,
+    ) -> Self {
         Self {
             name,
             group,

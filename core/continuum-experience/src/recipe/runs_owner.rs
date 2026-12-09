@@ -30,6 +30,10 @@ impl RecipeModule {
     /// a record and probes that it did.
     pub fn runs_in(registry: &ModuleRegistry) -> Option<Arc<RecipeRuns>> {
         let module = registry.get_by_name(MODULE_NAME)?;
-        module.as_any().downcast_ref::<RecipeModule>()?.runs.cloned()
+        module
+            .as_any()
+            .downcast_ref::<RecipeModule>()?
+            .runs
+            .cloned()
     }
 }

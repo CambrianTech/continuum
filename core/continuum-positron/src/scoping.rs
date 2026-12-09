@@ -16,8 +16,8 @@
 //! made literal — the scoping code has no is-human branch, so the two can never
 //! drift apart. Minimizing the human/persona gap starts with refusing to encode it.
 
-use std::collections::HashMap;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use positron_core::wire::StateEnvelope;
@@ -75,18 +75,12 @@ impl PerUserSubstrates {
     /// cache/broadcast; the projector that writes this citizen's nav and the
     /// session that reads it get the same store. Human or persona: identical path.
     pub fn for_citizen(&self, citizen: Uuid) -> Substrate {
-        self.by_citizen
-            .lock()
-            .entry(citizen)
-            .or_default()
-            .clone()
+        self.by_citizen.lock().entry(citizen).or_default().clone()
     }
 
     /// How many citizens have a per-user substrate. Ops/telemetry read.
     pub fn citizen_count(&self) -> usize {
-        self.by_citizen
-            .lock()
-            .len()
+        self.by_citizen.lock().len()
     }
 }
 
@@ -129,11 +123,7 @@ impl PerRoomSubstrates {
     /// grounding) get the SAME store. That shared store is the whole point: one
     /// definition, no second fold to go stale.
     pub fn for_room(&self, room: Uuid) -> Substrate {
-        self.by_room
-            .lock()
-            .entry(room)
-            .or_default()
-            .clone()
+        self.by_room.lock().entry(room).or_default().clone()
     }
 
     /// The room's substrate IF it exists — **never creates one**.
@@ -151,17 +141,12 @@ impl PerRoomSubstrates {
     /// writes. `None` is the honest answer — a room with no projection has no
     /// view, which reads identically to a room whose kind is absent.
     pub fn read_room(&self, room: Uuid) -> Option<Substrate> {
-        self.by_room
-            .lock()
-            .get(&room)
-            .cloned()
+        self.by_room.lock().get(&room).cloned()
     }
 
     /// How many rooms have a substrate. Ops/telemetry read.
     pub fn room_count(&self) -> usize {
-        self.by_room
-            .lock()
-            .len()
+        self.by_room.lock().len()
     }
 }
 
@@ -337,7 +322,10 @@ mod tests {
             "per-user kind resolves from the citizen's own store"
         );
         // The union routes, it does not merge: each store holds only its own kinds.
-        assert!(node.cache().get("nav").is_none(), "nav never lands in the node store");
+        assert!(
+            node.cache().get("nav").is_none(),
+            "nav never lands in the node store"
+        );
         assert!(
             per_user.cache().get("chat").is_none(),
             "chat never lands in the per-user store"
@@ -357,12 +345,16 @@ mod tests {
         let general = Uuid::from_u128(0x9e2e);
         let academy = Uuid::from_u128(0xacad);
 
-        rooms.for_room(general).store(StateBuilder::standalone().session(TinyRoom {
-            topic: "general".into(),
-        }));
-        rooms.for_room(academy).store(StateBuilder::standalone().session(TinyRoom {
-            topic: "academy".into(),
-        }));
+        rooms
+            .for_room(general)
+            .store(StateBuilder::standalone().session(TinyRoom {
+                topic: "general".into(),
+            }));
+        rooms
+            .for_room(academy)
+            .store(StateBuilder::standalone().session(TinyRoom {
+                topic: "academy".into(),
+            }));
 
         // Each room reads ITS OWN topic — neither was overwritten by the other.
         let read = |room: Uuid| -> String {
@@ -434,14 +426,29 @@ mod tests {
         node.store(StateBuilder::standalone().session(TinyBench { runs: 3 }));
 
         let composite = CompositeCache::scoped(node.clone(), per_user.clone(), per_room.clone());
-        assert!(composite.get_state("chat").is_some(), "per-room from the room store");
-        assert!(composite.get_state("nav").is_some(), "per-user from the citizen store");
-        assert!(composite.get_state("bench").is_some(), "node-global from the node store");
+        assert!(
+            composite.get_state("chat").is_some(),
+            "per-room from the room store"
+        );
+        assert!(
+            composite.get_state("nav").is_some(),
+            "per-user from the citizen store"
+        );
+        assert!(
+            composite.get_state("bench").is_some(),
+            "node-global from the node store"
+        );
 
         // Routing, not merging: a room kind never lands in node, and the node-global
         // bench never lands in the room store.
-        assert!(node.cache().get("chat").is_none(), "chat never lands in node");
-        assert!(per_room.cache().get("bench").is_none(), "bench never lands per-room");
+        assert!(
+            node.cache().get("chat").is_none(),
+            "chat never lands in node"
+        );
+        assert!(
+            per_room.cache().get("bench").is_none(),
+            "bench never lands per-room"
+        );
     }
 
     /// A node-global view — describes the NODE, not a room or a citizen.

@@ -146,7 +146,8 @@ pub struct PersonaAircRuntime {
     /// it — if subscribe fails we hard-error per
     /// `[[no-fallbacks-ever]]`, never declaring a silently-
     /// unaddressable persona ready.
-    pub(super) command_pump: Option<crate::persona::command_inbound_pump::PersonaCommandInboundPump>,
+    pub(super) command_pump:
+        Option<crate::persona::command_inbound_pump::PersonaCommandInboundPump>,
     /// The substrate command executor, kept so this citizen's OWN deterministic acts
     /// (the kanban pull's claim) ride the same command path her tool calls do —
     /// `work/claim` stages her workspace and honors the room's driver; a raw airc
@@ -203,8 +204,13 @@ pub(super) fn persona_identity_card(
         name: card.agent_name.clone(),
         pronouns: card.pronouns().short(),
         // airc's identity carries role and bio as labels, absent meaning none. `RoleId` serializes snake_case ("helper").
-        role: card.role.and_then(|role| airc_core::identity::Label::new(role.as_str())),
-        bio: card.profile.get("bio").and_then(|bio| airc_core::identity::Label::new(bio.as_str())),
+        role: card
+            .role
+            .and_then(|role| airc_core::identity::Label::new(role.as_str())),
+        bio: card
+            .profile
+            .get("bio")
+            .and_then(|bio| airc_core::identity::Label::new(bio.as_str())),
         integrations,
         // `status` (away) and `fingerprint` (pubkey-derived, computed by airc
         // tooling) are not authored here — Default leaves them empty.

@@ -56,7 +56,12 @@ pub enum ReadinessRefusal {
     #[error("{program} reported a debug build. Rebuild in release from the canary pin for the next system startup.")]
     DebugBuild { program: String },
     #[error("{program} admitted no GPU placement ({evidence}; residency {residency}). Check backend loading under the core. Last stderr: {stderr}")]
-    CpuPlacement { program: String, evidence: &'static str, residency: String, stderr: String },
+    CpuPlacement {
+        program: String,
+        evidence: &'static str,
+        residency: String,
+        stderr: String,
+    },
 }
 
 /// Why the engine refused an adapter change.
@@ -72,11 +77,12 @@ impl std::fmt::Display for AdapterChangeRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AdapterChangeRefusal::Busy => write!(f, "the adapter is active in a turn in flight"),
-            AdapterChangeRefusal::Refused { status, detail } => write!(f, "status {status}: {detail}"),
+            AdapterChangeRefusal::Refused { status, detail } => {
+                write!(f, "status {status}: {detail}")
+            }
         }
     }
 }
-
 
 /// Outcome of one reconcile pass. The daemon logs/publishes against this; it is
 /// exhaustive so a new state can't be silently dropped.
@@ -92,7 +98,6 @@ pub enum EnsureOutcome {
     Degraded { reason: String },
 }
 
-
 /// Opaque identity of an owned engine, captured before requesting retirement.
 /// It cannot authorize stopping an adopted process or a replacement generation.
 #[derive(Clone)]
@@ -101,7 +106,6 @@ pub struct OwnedEngineIdentity {
     pub(super) generation: crate::inference::slots::EngineGeneration,
 }
 
-
 impl PartialEq for OwnedEngineIdentity {
     fn eq(&self, other: &Self) -> bool {
         self.owner.ptr_eq(&other.owner) && self.generation.same_engine(&other.generation)
@@ -109,7 +113,6 @@ impl PartialEq for OwnedEngineIdentity {
 }
 
 impl Eq for OwnedEngineIdentity {}
-
 
 /// Original target and observed geometry recorded only after local launch readiness.
 /// This is launch provenance, not a fresh health check or resource reservation.
@@ -128,7 +131,6 @@ pub struct OwnedServingTarget {
     pub observed: ObservedGeometry,
     pub launched_host_prompt_cache_mib: u32,
 }
-
 
 /// What a running engine reported about its context when it came ready, read off its own `/props`:
 /// each sequence's limit (`n_ctx`, capped at the trained window), its sequences (`total_slots`),
@@ -152,13 +154,11 @@ pub struct Reconciling<'a> {
     pub operation: &'a crate::inference::serving_lifecycle::ServingOperation,
 }
 
-
 /// Evidence handle, not a capacity lease. Dropping it does not abandon the child.
 #[derive(Clone)]
 pub struct EngineRetirementReceipt {
     pub(super) identity: OwnedEngineIdentity,
 }
-
 
 /// Retry authority minted from one original owned launch. Only the controller's
 /// shared spawn path can advance the expected generation; callers cannot relabel
@@ -169,7 +169,6 @@ pub struct OwnedRestoreSession {
     pub(super) _pages: PageDirReservation,
     pub(super) suspension: parking_lot::Mutex<Option<crate::inference::slots::EndpointSuspension>>,
 }
-
 
 impl OwnedRestoreSession {
     pub fn was_suspended(&self) -> bool {
@@ -190,7 +189,6 @@ impl OwnedRestoreSession {
     }
 }
 
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineRetirementStatus {
     /// Includes failed signalling and unknown process status; ownership is retained.
@@ -198,7 +196,6 @@ pub enum EngineRetirementStatus {
     /// The actual owned child reported exit. Resource admission remains separate.
     Exited,
 }
-
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EngineRetirementError {
@@ -209,7 +206,6 @@ pub enum EngineRetirementError {
     #[error("the requested engine generation has been replaced")]
     StaleGeneration,
 }
-
 
 /// The serving-control seam. `LlamaServerProcess` is the real impl; tests use a
 /// fake to exercise the pure reconcile decision without a live process.
@@ -224,7 +220,10 @@ pub trait LlamaServerControl: Send + Sync {
     }
 
     /// Finish the retained engine's readiness before comparing it with current demand.
-    async fn finish_pending_readiness(&self, _current: &ServingLifecycleCheck<'_>) -> Result<(), LlamaServerError> {
+    async fn finish_pending_readiness(
+        &self,
+        _current: &ServingLifecycleCheck<'_>,
+    ) -> Result<(), LlamaServerError> {
         Ok(())
     }
 
@@ -239,7 +238,10 @@ pub trait LlamaServerControl: Send + Sync {
     /// trained, or one retired) that requires a relaunch — page-in/out *within* a
     /// loaded set is per-request scale and never reaches here.
     /// `target` names the genes an adopted engine's staged adapters are matched back to.
-    async fn active_adapters(&self, target: &ServingTarget) -> Result<Vec<String>, LlamaServerError>;
+    async fn active_adapters(
+        &self,
+        target: &ServingTarget,
+    ) -> Result<Vec<String>, LlamaServerError>;
 
     /// Converge the running engine's adapter set onto `target`'s WITHOUT a relaunch:
     /// load each new gene (dormant until a request gives it a scale) and retire each one
@@ -416,7 +418,9 @@ pub trait LlamaServerControl: Send + Sync {
     /// The whole geometry in one read: the pool and the most one sequence may hold
     /// (`context_geometry.max_tokens_per_sequence`), so no reader derives a sequence's limit from
     /// how the engine was launched.
-    async fn served_geometry(&self) -> Result<crate::inference::weight_residency::ContextGeometry, LlamaServerError>;
+    async fn served_geometry(
+        &self,
+    ) -> Result<crate::inference::weight_residency::ContextGeometry, LlamaServerError>;
 
     /// The REAL number of continuous-batching slots the running server serves,
     /// read from its own `/props` (`total_slots`) — the LANE sibling of
@@ -465,7 +469,9 @@ pub trait LlamaServerControl: Send + Sync {
     /// `/apply-template` and `/tokenize`: each probe message and the tokens it added
     /// ([`super::template_overhead`]). `None` = not measured (a
     /// fake or remote control, or an engine whose endpoints did not answer).
-    async fn served_template_overhead(&self) -> Option<Vec<super::template_overhead::TemplateSample>> {
+    async fn served_template_overhead(
+        &self,
+    ) -> Option<Vec<super::template_overhead::TemplateSample>> {
         None
     }
 
@@ -503,7 +509,10 @@ pub trait LlamaServerControl: Send + Sync {
     /// receipt says what it holds and what it freed. Serving's reclaim lowers it before its heavy
     /// levers (tier-down, unload), card 494c99f1. A refusal is typed
     /// ([`LlamaServerError::PromptCacheRefused`]); nothing was evicted then.
-    async fn set_prompt_cache_limit(&self, limit_mib: std::num::NonZeroU64) -> Result<super::PromptCacheLimit, LlamaServerError>;
+    async fn set_prompt_cache_limit(
+        &self,
+        limit_mib: std::num::NonZeroU64,
+    ) -> Result<super::PromptCacheLimit, LlamaServerError>;
 
     /// Prove the GPU DECODE path works, not just that the HTTP server is up. A
     /// llama-server can answer `/health`, `/v1/models` and `/props` with 200

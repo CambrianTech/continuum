@@ -252,7 +252,8 @@ pub(super) fn compose_failure_excerpt(
         // excerpt was a wall of `CONTINUUM_TEST {"ok": true}` rows — the one assertion that
         // mattered never reached the holder. The tail stays as the fallback when no section
         // for a named test can be found.
-        sections.push(failing_test_excerpt(f2p_report).unwrap_or_else(|| report_tail(f2p_report))); // unwrap_or_else: no per-test section in this report shape = the tail, as before
+        sections.push(failing_test_excerpt(f2p_report).unwrap_or_else(|| report_tail(f2p_report)));
+        // unwrap_or_else: no per-test section in this report shape = the tail, as before
     }
     if sections.is_empty() {
         None
@@ -271,7 +272,9 @@ pub(super) fn failing_test_excerpt(report: &str) -> Option<String> {
     let clean = strip_ansi(report);
     let lines: Vec<&str> = clean.lines().collect();
     let mut sections: Vec<String> = Vec::new();
-    let is_pytest_head = |l: &str| l.starts_with("____") && l.ends_with("____") && l.trim_matches('_').trim().len() > 0;
+    let is_pytest_head = |l: &str| {
+        l.starts_with("____") && l.ends_with("____") && l.trim_matches('_').trim().len() > 0
+    };
     let is_unittest_head = |l: &str| l.starts_with("FAIL: ") || l.starts_with("ERROR: ");
     let mut i = 0;
     while i < lines.len() && sections.len() < MAX_TESTS {
@@ -281,7 +284,11 @@ pub(super) fn failing_test_excerpt(report: &str) -> Option<String> {
             let mut j = i + 1;
             while j < lines.len() && block.len() < MAX_LINES {
                 let m = lines[j].trim_end();
-                if is_pytest_head(m) || is_unittest_head(m) || m.starts_with("=====") || m.starts_with("- generated") {
+                if is_pytest_head(m)
+                    || is_unittest_head(m)
+                    || m.starts_with("=====")
+                    || m.starts_with("- generated")
+                {
                     break;
                 }
                 block.push(m);
@@ -425,11 +432,17 @@ pub async fn ensure_grade_checkout(instance: &SweInstance) -> Result<PathBuf, St
 
 /// Grades in flight in THIS process, counted per instance (two grades of one instance
 /// share one path — the tree goes only when the last of them finishes).
-pub(super) static LIVE_GRADES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> =
-    std::sync::LazyLock::new(Default::default);
+pub(super) static LIVE_GRADES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, usize>>,
+> = std::sync::LazyLock::new(Default::default);
 
 pub(super) fn live_grade_ids() -> std::collections::HashSet<String> {
-    LIVE_GRADES.lock().expect("live-grade registry poisoned").keys().cloned().collect() // a poisoned registry means a grade panicked holding it; the count is no longer trustworthy
+    LIVE_GRADES
+        .lock()
+        .expect("live-grade registry poisoned")
+        .keys()
+        .cloned()
+        .collect() // a poisoned registry means a grade panicked holding it; the count is no longer trustworthy
 }
 
 /// A grade's hold on its checkout. The checkout exists for the grade and for nothing
@@ -494,8 +507,13 @@ impl Drop for GradeCheckoutHold {
 /// Remove every grade checkout (and dead `.cloning-*` staging tree) under `root` whose
 /// instance is not in `live`. Any tree here that no live grade holds is debris: the next
 /// grade of that instance re-clones from the base commit regardless.
-pub(super) fn sweep_orphan_grade_checkouts(root: &Path, live: &std::collections::HashSet<String>) -> usize {
-    let Ok(entries) = std::fs::read_dir(root) else { return 0 };
+pub(super) fn sweep_orphan_grade_checkouts(
+    root: &Path,
+    live: &std::collections::HashSet<String>,
+) -> usize {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
     let mut removed = 0;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -504,7 +522,11 @@ pub(super) fn sweep_orphan_grade_checkouts(root: &Path, live: &std::collections:
             continue;
         }
         let path = entry.path();
-        let gone = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        let gone = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
         if gone.is_ok() {
             removed += 1;
         }
@@ -582,11 +604,17 @@ pub fn skipped_of<'a>(wanted: &'a [String], skipped: &[String]) -> Vec<&'a Strin
 /// FAIL_TO_PASS test cannot score a no-op — the grade below still demands EVERY f2p test
 /// pass after the patch. So the void is reserved for the case it was written for.
 pub fn pristine_gate(pre: &[(String, bool)]) -> PristineGate {
-    let green: Vec<String> = pre.iter().filter(|(_, ok)| *ok).map(|(id, _)| id.clone()).collect();
+    let green: Vec<String> = pre
+        .iter()
+        .filter(|(_, ok)| *ok)
+        .map(|(id, _)| id.clone())
+        .collect();
     let any_red = pre.iter().any(|(_, ok)| !*ok);
     if !pre.is_empty() && !any_red {
         PristineGate::Void { already: green }
     } else {
-        PristineGate::Holds { pristine_green: green }
+        PristineGate::Holds {
+            pristine_green: green,
+        }
     }
 }

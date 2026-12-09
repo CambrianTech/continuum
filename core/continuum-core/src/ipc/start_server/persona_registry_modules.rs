@@ -90,10 +90,12 @@ pub(super) fn register_persona_registry_modules(
     // The shared channel-element cache is rebuildable (airc is the record): RAM sizes it, it sheds
     // least recently used first under pressure, never an entry cap of ours.
     crate::cognition::channel_substrate::global_channel_element_cache().register(pressure_monitor);
-    let mind_results = Arc::new(crate::cognition::persona_workspace::MindResultsReporter::new(
-        crate::cognition::persona_workspace::global(),
-        pressure_monitor.subscribe(),
-    ));
+    let mind_results = Arc::new(
+        crate::cognition::persona_workspace::MindResultsReporter::new(
+            crate::cognition::persona_workspace::global(),
+            pressure_monitor.subscribe(),
+        ),
+    );
     pressure_monitor.add_reporter(mind_results);
     // The dream/consolidation region goes LIVE (#145 slice B): per live persona,
     // on a material-driven cadence (dreams only when undigested episodic
@@ -126,13 +128,17 @@ pub(super) fn register_persona_registry_modules(
     let credit_region: Arc<dyn crate::runtime::BrainRegion> = Arc::new(
         crate::persona::training_producer::CreditAcceptanceRegion::new(Arc::new(move |persona| {
             let name = credit_registry.get(persona)?.agent_name().to_string();
-            let conn = crate::persona::training_producer::reviewed::credit_connection(persona).ok()?;
+            let conn =
+                crate::persona::training_producer::reviewed::credit_connection(persona).ok()?;
             Some((name, conn))
         })),
     );
     runtime.register(Arc::new(
-        crate::persona::substrate_governor::SubstrateGovernor::new(vec![dream_region, credit_region], registry.clone())
-            .with_pressure_gate(pressure_monitor.subscribe()),
+        crate::persona::substrate_governor::SubstrateGovernor::new(
+            vec![dream_region, credit_region],
+            registry.clone(),
+        )
+        .with_pressure_gate(pressure_monitor.subscribe()),
     ));
     let instance_manager = Arc::new(
         crate::persona::instance_manager::PersonaInstanceManagerModule::new(
@@ -147,9 +153,11 @@ pub(super) fn register_persona_registry_modules(
     // further down in `start_server`. The pre-fix shape
     // eagerly fetched the global here and panicked because
     // `init_executor` hadn't run yet.
-    runtime.register(Arc::new(crate::modules::persona_instance_manager::PersonaInstanceManagerService(
-        instance_manager.clone(),
-    )));
+    runtime.register(Arc::new(
+        crate::modules::persona_instance_manager::PersonaInstanceManagerService(
+            instance_manager.clone(),
+        ),
+    ));
     log_info!(
         "ipc",
         "server",

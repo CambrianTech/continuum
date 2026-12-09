@@ -123,8 +123,16 @@ mod tests {
     #[test]
     fn uninstalled_feed_is_a_noop_and_only_real_observations_frame() {
         maybe_publish_observation("Atlas", "code/write", &serde_json::json!({"success": true}));
-        maybe_publish_observation("Atlas", "perception/observe", &serde_json::json!("not an object"));
-        maybe_publish_observation("Atlas", "perception/observe", &serde_json::json!({"success": false}));
+        maybe_publish_observation(
+            "Atlas",
+            "perception/observe",
+            &serde_json::json!("not an object"),
+        );
+        maybe_publish_observation(
+            "Atlas",
+            "perception/observe",
+            &serde_json::json!({"success": false}),
+        );
         maybe_publish_observation(
             "Atlas",
             "perception/observe",

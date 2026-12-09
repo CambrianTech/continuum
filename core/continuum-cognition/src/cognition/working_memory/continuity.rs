@@ -74,7 +74,11 @@ impl WorkingMemory {
         for f in p.iter_mut() {
             f.turns_left = f.turns_left.saturating_sub(1);
         }
-        let ended: Vec<String> = p.iter().filter(|f| f.turns_left == 0).map(|f| f.key.clone()).collect();
+        let ended: Vec<String> = p
+            .iter()
+            .filter(|f| f.turns_left == 0)
+            .map(|f| f.key.clone())
+            .collect();
         p.retain(|f| f.turns_left > 0);
         drop(p);
         for key in ended {
@@ -88,7 +92,11 @@ impl WorkingMemory {
     }
 
     pub(crate) fn notice_details(&self) -> Vec<String> {
-        self.pinned.lock().iter().filter_map(|fact| fact.detail.clone()).collect()
+        self.pinned
+            .lock()
+            .iter()
+            .filter_map(|fact| fact.detail.clone())
+            .collect()
     }
 
     /// Substrate notices use the input projection, not the optional thought bid.
@@ -100,12 +108,23 @@ impl WorkingMemory {
     pub(crate) fn notice_items(&self) -> Vec<(String, String)> {
         let scope = self.scope.lock().clone();
         let pinned = self.pinned.lock();
-        let pins = |tally: bool| pinned.iter().filter(move |f| f.tally == tally).map(|f| (format!("pin/{}", f.key), f.text.clone()));
+        let pins = |tally: bool| {
+            pinned
+                .iter()
+                .filter(move |f| f.tally == tally)
+                .map(|f| (format!("pin/{}", f.key), f.text.clone()))
+        };
         let mut notices: Vec<(String, String)> = pins(false).collect();
-        notices.extend(self.entries.lock().iter()
-            .filter(|entry| matches!(entry.kind, WmKind::Fact)
-                && (entry.scope.is_none() || entry.scope == scope))
-            .map(|entry| (format!("fact/{}", entry.text), entry.text.clone())));
+        notices.extend(
+            self.entries
+                .lock()
+                .iter()
+                .filter(|entry| {
+                    matches!(entry.kind, WmKind::Fact)
+                        && (entry.scope.is_none() || entry.scope == scope)
+                })
+                .map(|entry| (format!("fact/{}", entry.text), entry.text.clone())),
+        );
         // Tallies last: their counts move every act, the notices before them hold.
         notices.extend(pins(true));
         notices
@@ -114,12 +133,19 @@ impl WorkingMemory {
     /// The notice texts, in [`Self::notice_items`] order: what tests read.
     #[cfg(test)]
     pub(crate) fn notices(&self) -> Vec<String> {
-        self.notice_items().into_iter().map(|(_, text)| text).collect()
+        self.notice_items()
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect()
     }
 
     /// Notice keys (`pin/<key>`) whose condition ended and that are not pinned again.
     pub(crate) fn ended_notice_keys(&self) -> Vec<String> {
-        self.ended_pins.lock().iter().map(|key| format!("pin/{key}")).collect()
+        self.ended_pins
+            .lock()
+            .iter()
+            .map(|key| format!("pin/{key}"))
+            .collect()
     }
 
     /// A new epoch renders her notices from what holds now, so no ended pin can show in it:
@@ -155,15 +181,18 @@ impl WorkingMemory {
             return;
         }
         let mut e = self.entries.lock();
-        self.push_entry(&mut e, WmEntry {
-            disk_change: Default::default(),
-            kind: WmKind::Fact,
-            text: f.to_string(),
-            acts: Vec::new(),
-            native_calls: Vec::new(),
-            scope: None,
-            occurrence: 0,
-        });
+        self.push_entry(
+            &mut e,
+            WmEntry {
+                disk_change: Default::default(),
+                kind: WmKind::Fact,
+                text: f.to_string(),
+                acts: Vec::new(),
+                native_calls: Vec::new(),
+                scope: None,
+                occurrence: 0,
+            },
+        );
     }
 
     /// Snapshot the volatile tier for PAUSE/RESUME across deploy reboots — the
@@ -196,9 +225,19 @@ impl WorkingMemory {
             let actions = self.actions.lock();
             let recent_results: Vec<(u64, Option<Uuid>, String, String, Option<String>)> = actions
                 .retained()
-                .filter_map(|r| r.result.clone().map(|result| (r.seq, r.room, result, r.operation.clone(), r.handle.clone())))
+                .filter_map(|r| {
+                    r.result.clone().map(|result| {
+                        (r.seq, r.room, result, r.operation.clone(), r.handle.clone())
+                    })
+                })
                 .collect();
-            (actions.records().cloned().collect::<Vec<action_log::ActionRecord>>(), recent_results)
+            (
+                actions
+                    .records()
+                    .cloned()
+                    .collect::<Vec<action_log::ActionRecord>>(),
+                recent_results,
+            )
         };
         VolatileSnapshot {
             pending_emissions: self.pending_emissions.lock().clone(),
@@ -258,11 +297,16 @@ impl WorkingMemory {
         // WM capacity admits. Older abandoned concerns cannot become eternal peaks.
         let mut pending = Vec::<ConcernEmission>::new();
         for mut emission in snap.pending_emissions {
-            if let Some(index) = pending.iter().position(|e| e.room == emission.room && e.scope == emission.scope) {
+            if let Some(index) = pending
+                .iter()
+                .position(|e| e.room == emission.room && e.scope == emission.scope)
+            {
                 emission.peak_tokens = emission.peak_tokens.max(pending.remove(index).peak_tokens);
             }
             pending.push(emission);
-            if pending.len() > self.capacity { pending.remove(0); }
+            if pending.len() > self.capacity {
+                pending.remove(0);
+            }
         }
         *self.pending_emissions.lock() = pending;
         // Reconstitute the same ring before applying its existing capacity and
@@ -277,8 +321,18 @@ impl WorkingMemory {
         // checkpoint written before occurrences were kept (0) takes the next number, in ring
         // order; a `Thought` entry from before her thought log moves into the log under it.
         let mut thoughts = std::mem::take(&mut snap.thoughts);
-        let mut next = thoughts.iter().map(|record| record.occurrence).chain(snap.entries.iter().map(|entry| entry.occurrence)).max().unwrap_or(0) + 1; // unwrap_or: nothing checkpointed, the sequence starts at its first
-        for entry in snap.entries.iter_mut().filter(|entry| entry.occurrence == 0) {
+        let mut next = thoughts
+            .iter()
+            .map(|record| record.occurrence)
+            .chain(snap.entries.iter().map(|entry| entry.occurrence))
+            .max()
+            .unwrap_or(0)
+            + 1; // unwrap_or: nothing checkpointed, the sequence starts at its first
+        for entry in snap
+            .entries
+            .iter_mut()
+            .filter(|entry| entry.occurrence == 0)
+        {
             entry.occurrence = next;
             next += 1;
         }
@@ -286,7 +340,11 @@ impl WorkingMemory {
             if entry.kind != WmKind::Thought {
                 return true;
             }
-            thoughts.push(super::thought_log::ThoughtRecord::new(entry.occurrence, entry.text.clone(), snap.saved_at_ms));
+            thoughts.push(super::thought_log::ThoughtRecord::new(
+                entry.occurrence,
+                entry.text.clone(),
+                snap.saved_at_ms,
+            ));
             false
         });
         *self.thoughts.lock() = super::thought_log::ThoughtLog::from_records(thoughts);
@@ -302,7 +360,8 @@ impl WorkingMemory {
             // turns below; any that a snapshot still carries are dropped here.
             // Each restored entry keeps its checkpointed occurrence (numbered above when it had none).
             e.extend(snap.entries.into_iter().filter(|w| {
-                !(w.kind == WmKind::Fact && (w.text.starts_with("[resumed]") || w.text.starts_with("[rebuilt]")))
+                !(w.kind == WmKind::Fact
+                    && (w.text.starts_with("[resumed]") || w.text.starts_with("[rebuilt]")))
             }));
             while e.len() > self.capacity {
                 e.pop_front();
@@ -356,7 +415,9 @@ impl WorkingMemory {
         // NEWEST thing in her window when she wakes. A fact, never an instruction.
         let checkpoint_age = (snap.saved_at_ms > 0)
             .then(|| {
-                continuum_base::time::EpochMs::read().map(|now| now.millis().saturating_sub(snap.saved_at_ms)).ok()
+                continuum_base::time::EpochMs::read()
+                    .map(|now| now.millis().saturating_sub(snap.saved_at_ms))
+                    .ok()
             })
             .flatten()
             .map(|ms| {
@@ -411,16 +472,19 @@ impl WorkingMemory {
         if !snap.build_sha.is_empty() && snap.build_sha != current {
             // Same lifetime as [resumed]: the rebuild is news at the wake, not a
             // standing condition — after two turns her receipts on THIS build exist.
-            self.pin_fact_for_turns("rebuilt", &format!(
-                "[rebuilt] the substrate was rebuilt while you were away ({} → {}). Your \
+            self.pin_fact_for_turns(
+                "rebuilt",
+                &format!(
+                    "[rebuilt] the substrate was rebuilt while you were away ({} → {}). Your \
                  workspace, its checkout, and every file you read are UNCHANGED by that — what \
                  you learned about the code still stands; resume from your last conclusion, do \
                  not re-read to check. Only the TOOLS may behave differently now: a tool that \
                  failed before may work on this build, worth re-trying rather than concluding \
                  from memory.",
-                snap.build_sha,
-                current,
-            ), 2);
+                    snap.build_sha, current,
+                ),
+                2,
+            );
         }
     }
 
@@ -459,7 +523,10 @@ impl WorkingMemory {
         let text = match verdict {
             // Each sentence is what the board SHOWS NOW — never a story about how it got
             // there (the wake did not watch the lease lapse or the transfer happen).
-            ClaimGone::HeldBy { peer, expires_at_ms } => format!(
+            ClaimGone::HeldBy {
+                peer,
+                expires_at_ms,
+            } => format!(
                 "[claim] card {id} is NO LONGER YOURS: your checkpoint had you working it, and \
                  the board now shows {} holding it{}. {untouched} Do not resume as its holder — \
                  work/get {card} shows its state; take it back with work/claim only when it \
@@ -486,5 +553,4 @@ impl WorkingMemory {
         };
         self.pin_fact_for_turns("claim", &text, 2);
     }
-
 }

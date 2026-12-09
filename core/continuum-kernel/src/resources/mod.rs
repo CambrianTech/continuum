@@ -170,15 +170,15 @@ pub mod arbiter;
 pub mod broker;
 pub mod capacity;
 pub mod ceiling_prior;
-pub mod footprint_source;
-pub mod holders;
 pub mod consumer;
 pub mod daemon;
+pub mod footprint_source;
 pub mod governor;
+pub mod holders;
 pub mod lease;
 pub mod ledger;
-pub mod observed;
 pub mod mode_policy;
+pub mod observed;
 pub mod placement;
 pub mod throughput_class;
 pub mod throughput_lease;
@@ -189,23 +189,26 @@ pub use broker::{
 };
 
 pub use arbiter::{ArbiterContext, LeaseArbiter, TieredArbiter};
-pub use observed::{Observed, PhysicalSample, Reading};
 pub use capacity::{
-    CapacitySource, GpuCapacitySource, HostMemoryReader,
-    HostRamCapacitySource, LiveHostMemory, MockCapacitySource, UnifiedMemoryPool,
+    CapacitySource, GpuCapacitySource, HostMemoryReader, HostRamCapacitySource, LiveHostMemory,
+    MockCapacitySource, UnifiedMemoryPool,
 };
 pub use ceiling_prior::CeilingEvidence;
-pub use footprint_source::{FootprintReading, FootprintSource, LastKnown, Provenance};
-pub use holders::{standard_memory_holders, HolderStatus, MemoryHolder, Reconciliation};
 pub use consumer::{
     ConsumerFootprint, ReclaimOutcome, ReclaimReason, ReclaimRequest, ReclaimStatus,
     ResourceConsumer,
 };
-pub use ledger::{CarveError, Elastic, LeaseView, ShrinkDue};
 pub use daemon::ask::{Ask, AskTicket};
 pub use daemon::shrink::ShrinkHolder;
-pub use daemon::{DaemonConfig, Free, KindFree, LeaseGuard, LeasePoolView, ReplacementBudget, ResidencyGuard, ResidentFloor, ResourceDaemon, FREE};
+pub use daemon::{
+    DaemonConfig, Free, KindFree, LeaseGuard, LeasePoolView, ReplacementBudget, ResidencyGuard,
+    ResidentFloor, ResourceDaemon, FREE,
+};
+pub use footprint_source::{FootprintReading, FootprintSource, LastKnown, Provenance};
 pub use governor::{GovernorConfig, PlannedReclaim, ResourceGovernor};
+pub use holders::{standard_memory_holders, HolderStatus, MemoryHolder, Reconciliation};
 pub use lease::{LeaseError, LeaseRequest, ReclaimPolicy, ResourceKind, ResourceLease};
+pub use ledger::{CarveError, Elastic, LeaseView, ShrinkDue};
 pub use ledger::{HolderAccount, KindLedger, LeaseBoard, PlaceAccount, ResourceLeaseLedger};
 pub use mode_policy::{ConsumerDemand, ConsumerRole, GovernorMode, PolicyFloor, Price};
+pub use observed::{Observed, PhysicalSample, Reading};

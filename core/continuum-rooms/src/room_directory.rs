@@ -17,9 +17,10 @@ use uuid::Uuid;
 fn directory_path(room_id: &Uuid) -> Option<PathBuf> {
     // The one continuum home (it honours $CONTINUUM_HOME and a test's own home), never a
     // hand-built ~/.continuum: none means no directory to read or write, said by the caller.
-    continuum_kernel::paths::continuum_home()
-        .ok()
-        .map(|home| home.join("state").join(format!("room-directory-{room_id}.json")))
+    continuum_kernel::paths::continuum_home().ok().map(|home| {
+        home.join("state")
+            .join(format!("room-directory-{room_id}.json"))
+    })
 }
 
 /// Every slot in EVERY room directory on this node — the scope-wide "who
@@ -29,7 +30,10 @@ fn directory_path(room_id: &Uuid) -> Option<PathBuf> {
 /// bursts, and the recent-events page provably doesn't (2026-08-31: a
 /// 4000-event page during a solve burst hid every quiet peer).
 pub fn scope_directory_slots() -> Vec<RosterSlotView> {
-    let Some(state) = continuum_kernel::paths::continuum_home().ok().map(|home| home.join("state")) else {
+    let Some(state) = continuum_kernel::paths::continuum_home()
+        .ok()
+        .map(|home| home.join("state"))
+    else {
         return Vec::new();
     };
     let Ok(entries) = std::fs::read_dir(&state) else {
@@ -60,10 +64,15 @@ pub fn scope_directory_slots() -> Vec<RosterSlotView> {
 /// line or an @mention, never for agent status traffic (2026-09-04: every
 /// agent line in #academy woke all twelve holders — 8 work turns an hour).
 pub fn is_human_peer(peer: Uuid) -> bool {
-    static HUMANS: std::sync::LazyLock<std::sync::Mutex<(Option<std::time::Instant>, std::collections::HashSet<Uuid>)>> =
-        std::sync::LazyLock::new(|| std::sync::Mutex::new((None, std::collections::HashSet::new())));
+    static HUMANS: std::sync::LazyLock<
+        std::sync::Mutex<(Option<std::time::Instant>, std::collections::HashSet<Uuid>)>,
+    > = std::sync::LazyLock::new(|| {
+        std::sync::Mutex::new((None, std::collections::HashSet::new()))
+    });
     let mut memo = HUMANS.lock().unwrap_or_else(|e| e.into_inner()); // poisoned lock = read the last state, same policy as every lock in this crate
-    let stale = memo.0.is_none_or(|at| at.elapsed() > Duration::from_secs(60));
+    let stale = memo
+        .0
+        .is_none_or(|at| at.elapsed() > Duration::from_secs(60));
     if stale {
         memo.1 = scope_directory_slots()
             .into_iter()
@@ -109,4 +118,3 @@ pub fn persist_directory(room_id: &Uuid, dir: &HashMap<Uuid, RosterSlotView>) {
         Err(err) => tracing::warn!(%err, "room directory serialize failed"),
     }
 }
-

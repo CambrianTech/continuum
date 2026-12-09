@@ -76,7 +76,8 @@ impl ServingDaemonModule {
         let live = crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global()
             .map(|r| r.live_personas().len())
             .unwrap_or(0); // JUSTIFIED unwrap_or: no registry yet (boot) = no live roster; the floor stands
-        self.lane_demand().max(u32::try_from(live).unwrap_or(u32::MAX)) // unwrap_or: a roster past u32 is seated at the most a u32 counts
+        self.lane_demand()
+            .max(u32::try_from(live).unwrap_or(u32::MAX)) // unwrap_or: a roster past u32 is seated at the most a u32 counts
     }
 
     /// Both axes of what this host's minds are asking for — lanes AND the window
@@ -230,7 +231,9 @@ impl ServingDaemonModule {
         // the same working set (card 8569b03d): a boot that planned for nobody launched the M5's
         // engine at a 2,048-token pool beside four minds needing 68-110k each (2026-11-13 19:36Z).
         let seated_minds = match live.is_empty() {
-            true => self.working_set.remembered_residents(self.seated() as usize),
+            true => self
+                .working_set
+                .remembered_residents(self.seated() as usize),
             false => live,
         };
         let requirements =

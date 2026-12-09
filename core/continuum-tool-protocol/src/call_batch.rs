@@ -125,7 +125,12 @@ impl CallBatch {
     /// The batch without the committed calls `taken` claims (the act seam's background
     /// dispatch), in order; held calls always stay.
     pub fn without_committed(self, mut taken: impl FnMut(&CommittedCall) -> bool) -> Self {
-        CallBatch(self.0.into_iter().filter(|entry| !matches!(entry, Disposed::Committed(c) if taken(c))).collect())
+        CallBatch(
+            self.0
+                .into_iter()
+                .filter(|entry| !matches!(entry, Disposed::Committed(c) if taken(c)))
+                .collect(),
+        )
     }
 
     /// Each committed call's input augmented by the substrate; held calls untouched.
@@ -147,7 +152,11 @@ mod tests {
     use super::*;
 
     fn parsed(id: &str) -> ToolCall {
-        ToolCall { id: id.into(), name: "code/write".into(), input: serde_json::json!({"file_path": "a.rs", "content": "x"}) }
+        ToolCall {
+            id: id.into(),
+            name: "code/write".into(),
+            input: serde_json::json!({"file_path": "a.rs", "content": "x"}),
+        }
     }
 
     // what this catches: a batch whose calls are complete JSON committed although the engine never
@@ -155,12 +164,29 @@ mod tests {
     // nothing). Only a reported finish, or the substrate's own calls, commit.
     #[test]
     fn only_a_reported_finish_commits_valid_json() {
-        for end in [GenerationEnd::OutputLimit, GenerationEnd::Failed, GenerationEnd::Unreported] {
+        for end in [
+            GenerationEnd::OutputLimit,
+            GenerationEnd::Failed,
+            GenerationEnd::Unreported,
+        ] {
             let batch = CallBatch::classify([parsed("a"), parsed("b")], CallOrigin::Generated(end));
             assert_eq!(batch.committed().count(), 0, "{end:?}");
             assert_eq!(batch.held().count(), 2, "{end:?}");
         }
-        assert_eq!(CallBatch::classify([parsed("a")], CallOrigin::Generated(GenerationEnd::Finished)).committed().count(), 1);
-        assert_eq!(CallBatch::classify([parsed("a")], CallOrigin::Substrate).committed().count(), 1);
+        assert_eq!(
+            CallBatch::classify(
+                [parsed("a")],
+                CallOrigin::Generated(GenerationEnd::Finished)
+            )
+            .committed()
+            .count(),
+            1
+        );
+        assert_eq!(
+            CallBatch::classify([parsed("a")], CallOrigin::Substrate)
+                .committed()
+                .count(),
+            1
+        );
     }
 }

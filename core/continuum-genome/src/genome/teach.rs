@@ -5,21 +5,21 @@
 //! drive it. The teacher runs on an adapter its caller hands it: acquiring a lane for the
 //! teacher is the caller's (the eval lane owner above the genome), never the genome's.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use schemars::JsonSchema;
 use ts_rs::TS;
 
+use crate::ai::provenance::{GenerationOutcome, GenerationReceipt};
 use crate::ai::types::TextGenerationResponse;
 use crate::ai::{ChatMessage, MessageContent, TextGenerationRequest};
 use crate::genome::gym_grader::{grade, Grade, GradeStage};
-use crate::ai::provenance::{GenerationOutcome, GenerationReceipt};
 use crate::inference::llama_server::PROVIDER_ID;
 use crate::sdk_codegen::CommandError;
 
 pub mod progress;
-pub use progress::{subscribe_teach_progress, TeachProgress};
 use progress::{emit_teach_milestone, emit_teach_progress};
+pub use progress::{subscribe_teach_progress, TeachProgress};
 
 /// Teacher decoding temperature default — low, because we want correct code, and a
 /// fix turn should converge on the error, not wander. `pub(crate)` for the same
@@ -88,7 +88,6 @@ fn message_text(m: &ChatMessage) -> String {
             .join("\n"),
     }
 }
-
 
 /// Convert a validated trajectory (the full write→error→fix→pass turn sequence) into
 /// the ShareGPT `{"messages":[{role,content},...]}` shape `dataset/*` + `mlx_lm.lora`
@@ -436,23 +435,20 @@ pub async fn synthesize_lived_expansion_with_adapter(
             ChatMessage::text("system", LIVED_TEACHER_SYSTEM),
             ChatMessage::text("user", stimulus),
         ];
-        let answer =
-            match teacher_generate(adapter, teacher_model, messages, temperature)
-                .await
-            {
-                Ok(a) => a,
-                Err(e) => {
-                    // Fail-loud on the ITEM, resilient on the BATCH — one stimulus failing
-                    // must not abort the whole consolidation (same spirit as remediation
-                    // breaking one task without killing the run).
-                    tracing::warn!(
-                        target: "genome::teach",
-                        error = %e,
-                        "lived-expansion teacher generation failed for one stimulus — skipped"
-                    );
-                    continue;
-                }
-            };
+        let answer = match teacher_generate(adapter, teacher_model, messages, temperature).await {
+            Ok(a) => a,
+            Err(e) => {
+                // Fail-loud on the ITEM, resilient on the BATCH — one stimulus failing
+                // must not abort the whole consolidation (same spirit as remediation
+                // breaking one task without killing the run).
+                tracing::warn!(
+                    target: "genome::teach",
+                    error = %e,
+                    "lived-expansion teacher generation failed for one stimulus — skipped"
+                );
+                continue;
+            }
+        };
         if answer.text.trim().is_empty() {
             continue; // never ship a blank lesson
         }

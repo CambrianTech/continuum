@@ -92,7 +92,11 @@ fn default_overflow_slack() -> f32 {
 /// shapes as `score_observation`, so the two check families render as one
 /// list. A failed/empty observation meets nothing.
 pub fn score_style(result: &ObserveResult, checks: &[StyleCheck]) -> UiScore {
-    let root = if result.success { result.structure.as_ref() } else { None };
+    let root = if result.success {
+        result.structure.as_ref()
+    } else {
+        None
+    };
     let results: Vec<UiCheckResult> = checks
         .iter()
         .map(|c| {
@@ -109,7 +113,11 @@ pub fn score_style(result: &ObserveResult, checks: &[StyleCheck]) -> UiScore {
     UiScore {
         passed,
         total,
-        score: if total == 0 { 0.0 } else { passed as f32 / total as f32 },
+        score: if total == 0 {
+            0.0
+        } else {
+            passed as f32 / total as f32
+        },
         results,
     }
 }
@@ -155,7 +163,12 @@ fn rhythm_holds(root: &ProbeNode, scale_px: &[f32], tolerance_px: f32, min_gaps:
 fn collect_sibling_gaps(node: &ProbeNode, out: &mut Vec<f32>) {
     // The bounds themselves, not the nodes that carry them: a sibling without a box is
     // dropped here, so the pairs below hold bounds by construction.
-    let boxed: Vec<_> = node.children.iter().filter_map(|c| c.bounds).filter(|b| b.height > 0.0).collect();
+    let boxed: Vec<_> = node
+        .children
+        .iter()
+        .filter_map(|c| c.bounds)
+        .filter(|b| b.height > 0.0)
+        .collect();
     for (a, b) in boxed.iter().zip(boxed.iter().skip(1)) {
         let gap = b.y - (a.y + a.height);
         // Overlapping or horizontally-flowing siblings have no vertical rhythm
@@ -304,8 +317,14 @@ mod tests {
         let lone = tree(vec![boxed("div", 0.0, 0.0, 300.0, 40.0, None)]);
         assert!(rhythm_holds(&rhythmic, &[8.0], 2.0, 2));
         assert!(!rhythm_holds(&ragged, &[8.0], 2.0, 2));
-        assert!(!rhythm_holds(&lone, &[8.0], 2.0, 2), "no repetition, no rhythm — unmet");
-        assert!(!rhythm_holds(&rhythmic, &[0.0], 2.0, 2), "degenerate scale is unmeasurable");
+        assert!(
+            !rhythm_holds(&lone, &[8.0], 2.0, 2),
+            "no repetition, no rhythm — unmet"
+        );
+        assert!(
+            !rhythm_holds(&rhythmic, &[0.0], 2.0, 2),
+            "degenerate scale is unmeasurable"
+        );
 
         // Hierarchy: 32 > 24 > 16 body passes; inverted h2 fails; h1 alone unmet.
         let laddered = tree(vec![
@@ -330,7 +349,10 @@ mod tests {
         boxless.bounds = None;
         assert!(!no_overflow(&overflowing, 360.0, 1.0));
         assert!(no_overflow(&contained, 360.0, 1.0));
-        assert!(!no_overflow(&boxless, 360.0, 1.0), "no boxes, no reflow attestation");
+        assert!(
+            !no_overflow(&boxless, 360.0, 1.0),
+            "no boxes, no reflow attestation"
+        );
 
         // The scorecard seam: one failed + one passed check → 1/2.
         let obs = crate::perception::ObserveResult {

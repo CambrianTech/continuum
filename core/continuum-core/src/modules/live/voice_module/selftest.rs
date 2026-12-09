@@ -3,7 +3,10 @@
 use super::super::*;
 
 impl VoiceModule {
-    pub(super) async fn cmd_test_audio_generate(&self, p: &Params<'_>) -> Result<CommandResult, String> {
+    pub(super) async fn cmd_test_audio_generate(
+        &self,
+        p: &Params<'_>,
+    ) -> Result<CommandResult, String> {
         let _timer = TimingGuard::new("module", "voice_test_audio_generate");
         let noise_type_str = p.str("noise_type")?;
         let duration_ms: u32 = p.json("duration_ms")?;
@@ -65,13 +68,10 @@ impl VoiceModule {
         // WORD, picked by uuid — unpredictable enough to prove this
         // run's audio, speakable enough to survive both directions.
         const NONCE_WORDS: [&str; 8] = [
-            "harbor", "velvet", "compass", "lantern",
-            "meadow", "ember", "willow", "granite",
+            "harbor", "velvet", "compass", "lantern", "meadow", "ember", "willow", "granite",
         ];
-        let word = NONCE_WORDS
-            [uuid::Uuid::new_v4().as_u128() as usize % NONCE_WORDS.len()];
-        let phrase =
-            format!("This is the continuum self test. The magic word is {word}.");
+        let word = NONCE_WORDS[uuid::Uuid::new_v4().as_u128() as usize % NONCE_WORDS.len()];
+        let phrase = format!("This is the continuum self test. The magic word is {word}.");
 
         // Per-engine leg (Joel 2026-09-02: "the TDD for this is
         // voice <-> STT"): the same round trip proves ANY adapter —
@@ -88,11 +88,10 @@ impl VoiceModule {
         // — the decomposition the flaky combined test was hiding.
         let room_leg = p.value("room").and_then(|v| v.as_bool()).unwrap_or(false); // safe: absent flag = engine leg, the default
         let t0 = std::time::Instant::now();
-        let synthesis = crate::live::audio::tts_service::synthesize_speech_async(
-            &phrase, None, adapter, None,
-        )
-        .await
-        .map_err(|e| format!("selftest TTS failed: {e}"))?;
+        let synthesis =
+            crate::live::audio::tts_service::synthesize_speech_async(&phrase, None, adapter, None)
+                .await
+                .map_err(|e| format!("selftest TTS failed: {e}"))?;
         let tts_ms = t0.elapsed().as_millis() as u64;
 
         let t1 = std::time::Instant::now();
@@ -107,9 +106,10 @@ impl VoiceModule {
             let handle = joined.handle;
             let mut transcripts = joined.transcription_rx;
             let mut pcm = synthesis.samples.clone();
-            pcm.extend(std::iter::repeat(0i16).take(
-                (continuum_base::audio_constants::AUDIO_SAMPLE_RATE as usize) * 2,
-            ));
+            pcm.extend(
+                std::iter::repeat(0i16)
+                    .take((continuum_base::audio_constants::AUDIO_SAMPLE_RATE as usize) * 2),
+            );
             for chunk in pcm.chunks(continuum_base::audio_constants::AUDIO_FRAME_SIZE) {
                 let mut frame = chunk.to_vec();
                 frame.resize(continuum_base::audio_constants::AUDIO_FRAME_SIZE, 0);
@@ -121,9 +121,13 @@ impl VoiceModule {
                 loop {
                     match transcripts.recv().await {
                         Ok(ev) if ev.user_id == "selftest-human" => {
-                            if !heard.is_empty() { heard.push(' '); }
+                            if !heard.is_empty() {
+                                heard.push(' ');
+                            }
                             heard.push_str(&ev.text);
-                            if heard.to_lowercase().contains(word) { break; }
+                            if heard.to_lowercase().contains(word) {
+                                break;
+                            }
                         }
                         Ok(_) => continue,
                         Err(_) => break,

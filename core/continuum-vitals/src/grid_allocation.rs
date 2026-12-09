@@ -93,14 +93,20 @@ pub struct OfferTerms {
 /// consulted, so this default only ever binds a foreign node that declared none.
 impl Default for OfferTerms {
     fn default() -> Self {
-        Self { seats_lent: Some(0), roles: None }
+        Self {
+            seats_lent: Some(0),
+            roles: None,
+        }
     }
 }
 
 impl OfferTerms {
     /// Everything lent — what one owner's own nodes read as, whether or not consulted.
     pub fn open() -> Self {
-        Self { seats_lent: None, roles: None }
+        Self {
+            seats_lent: None,
+            roles: None,
+        }
     }
     pub fn admits_role(&self, role: usize) -> bool {
         self.roles.as_ref().is_none_or(|r| r.contains(&role))
@@ -122,7 +128,10 @@ pub struct LanePlan {
 impl LanePlan {
     /// A node's published plan, read as an offer. The decode measurement lives outside
     /// the plan (the knee record); the caller passes what it has.
-    pub fn of(plan: &continuum_engine::inference::planning::serving_plan::ServingPlan, decode_tps_per_lane: Option<f32>) -> Self {
+    pub fn of(
+        plan: &continuum_engine::inference::planning::serving_plan::ServingPlan,
+        decode_tps_per_lane: Option<f32>,
+    ) -> Self {
         Self {
             model_id: plan.base_model.model_id.clone(),
             capability_rank: plan.base_model.capability_rank,
@@ -208,7 +217,13 @@ impl LanePlan {
 
     /// The single seat order shared by allocation and between-turn migration.
     pub fn seat_key(&self, req: &Requirement) -> (u8, u32, u32, u32) {
-        (self.capability_rank, req.target_window.map_or(0, |target| self.window.min(target)), self.lanes, self.window)
+        (
+            self.capability_rank,
+            req.target_window
+                .map_or(0, |target| self.window.min(target)),
+            self.lanes,
+            self.window,
+        )
     }
 
     /// A strictly better eligible seat, and the first improving axis.
@@ -285,7 +300,11 @@ impl OfferBook {
                 entry.0 = now_ms;
             }
         } else {
-            let seats = offer.plans.iter().map(|p| (p.capability_rank, p.window)).collect();
+            let seats = offer
+                .plans
+                .iter()
+                .map(|p| (p.capability_rank, p.window))
+                .collect();
             self.best_seen.insert(offer.node, (now_ms, seats));
         }
         self.heard.insert(offer.node, (now_ms, offer));
@@ -340,7 +359,10 @@ pub fn inputs_key(inputs: &GridInputs) -> u64 {
         r.requirement.window.hash(&mut h);
         r.requirement.target_window.hash(&mut h);
         r.requirement.min_capability.hash(&mut h);
-        r.requirement.decode_floor_tps.map(f32::to_bits).hash(&mut h);
+        r.requirement
+            .decode_floor_tps
+            .map(f32::to_bits)
+            .hash(&mut h);
     }
     for m in &inputs.minds {
         (m.id, m.role, m.home, m.owner).hash(&mut h);
@@ -348,7 +370,14 @@ pub fn inputs_key(inputs: &GridInputs) -> u64 {
     for n in &inputs.nodes {
         (n.node, n.owner, n.terms.seats_lent, &n.terms.roles).hash(&mut h);
         for p in &n.plans {
-            (&p.model_id, p.capability_rank, p.window, p.lanes, p.decode_tps_per_lane.map(f32::to_bits)).hash(&mut h);
+            (
+                &p.model_id,
+                p.capability_rank,
+                p.window,
+                p.lanes,
+                p.decode_tps_per_lane.map(f32::to_bits),
+            )
+                .hash(&mut h);
         }
     }
     for hold in &inputs.holds {
@@ -421,10 +450,18 @@ impl GridInputs {
     }
     /// The node a hold names this mind on, if any — where she sits first.
     fn held_at(&self, mind: Uuid) -> Option<Uuid> {
-        self.holds.iter().find(|h| h.only.contains(&mind)).map(|h| h.node)
+        self.holds
+            .iter()
+            .find(|h| h.only.contains(&mind))
+            .map(|h| h.node)
     }
     fn floor_of(&self, role: usize) -> u32 {
-        self.floors.iter().filter(|f| f.role == role).map(|f| f.min_seats).max().unwrap_or(0) // unwrap_or: no floor declared = 0, the same law
+        self.floors
+            .iter()
+            .filter(|f| f.role == role)
+            .map(|f| f.min_seats)
+            .max()
+            .unwrap_or(0) // unwrap_or: no floor declared = 0, the same law
     }
 }
 
@@ -435,7 +472,10 @@ pub enum NodeVerdict {
     Hosts { role: usize },
     /// Every runnable plan is below every role's requirement — the node seats nobody.
     /// `best_window`/`best_capability` say how far off it is.
-    BelowEveryRequirement { best_window: u32, best_capability: u8 },
+    BelowEveryRequirement {
+        best_window: u32,
+        best_capability: u8,
+    },
     /// The node offered no runnable plan at all.
     NothingRunnable,
 }
@@ -517,7 +557,9 @@ pub struct GridRoster {
 
 impl GridRoster {
     pub fn seats(self) -> u32 {
-        self.seated.saturating_add(self.open).saturating_add(self.resuming)
+        self.seated
+            .saturating_add(self.open)
+            .saturating_add(self.resuming)
     }
 }
 
@@ -532,8 +574,18 @@ impl GridAllocation {
         self.node(node)?;
         Some(GridRoster {
             seated: self.seated.iter().filter(|s| s.node == node).count() as u32,
-            open: self.open.iter().filter(|o| o.node == node && o.owner == owner).map(|o| o.count).sum(),
-            resuming: self.resuming.iter().filter(|o| o.node == node && o.owner == owner).map(|o| o.count).sum(),
+            open: self
+                .open
+                .iter()
+                .filter(|o| o.node == node && o.owner == owner)
+                .map(|o| o.count)
+                .sum(),
+            resuming: self
+                .resuming
+                .iter()
+                .filter(|o| o.node == node && o.owner == owner)
+                .map(|o| o.count)
+                .sum(),
         })
     }
     /// The plan the node a mind is seated on serves — what her seat IS, for a comparison.
@@ -546,7 +598,11 @@ impl GridAllocation {
     /// Seats a role can sit in: every node whose plan holds it (shared with the other
     /// roles that node holds).
     pub fn seats_for(&self, role: usize) -> u32 {
-        self.nodes.iter().filter(|n| n.holds.contains(&role)).map(|n| n.seats).sum()
+        self.nodes
+            .iter()
+            .filter(|n| n.holds.contains(&role))
+            .map(|n| n.seats)
+            .sum()
     }
     pub fn open_total(&self) -> u32 {
         self.open.iter().map(|o| o.count).sum()
@@ -589,18 +645,33 @@ pub fn roles_from(
                 if requirement.window > roles[i].requirement.window {
                     roles[i].requirement.window = requirement.window;
                 }
-                roles[i].requirement.target_window = roles[i].requirement.target_window.max(requirement.target_window);
-                roles[i].requirement.min_capability = roles[i].requirement.min_capability.max(requirement.min_capability);
+                roles[i].requirement.target_window = roles[i]
+                    .requirement
+                    .target_window
+                    .max(requirement.target_window);
+                roles[i].requirement.min_capability = roles[i]
+                    .requirement
+                    .min_capability
+                    .max(requirement.min_capability);
                 // The strictest on EVERY axis (Cormac, #4271): a later, laxer decode floor
                 // never loosens the role's.
-                roles[i].requirement.decode_floor_tps = match (roles[i].requirement.decode_floor_tps, requirement.decode_floor_tps) {
+                roles[i].requirement.decode_floor_tps = match (
+                    roles[i].requirement.decode_floor_tps,
+                    requirement.decode_floor_tps,
+                ) {
                     (Some(a), Some(b)) => Some(a.max(b)),
                     (a, b) => a.or(b),
                 };
             }
             None => {
-                roles.push(Role { name: name.to_string(), requirement });
-                floors.push(RoleFloor { role: roles.len() - 1, min_seats: 1 });
+                roles.push(Role {
+                    name: name.to_string(),
+                    requirement,
+                });
+                floors.push(RoleFloor {
+                    role: roles.len() - 1,
+                    min_seats: 1,
+                });
             }
         }
     }
@@ -634,12 +705,20 @@ pub fn ask_within(declared: &Requirement, seats: &[(u8, u32)]) -> Requirement {
 }
 
 pub fn best_plan_for<'a>(plans: &'a [LanePlan], req: &Requirement) -> Option<&'a LanePlan> {
-    plans.iter().filter(|p| p.holds(req)).max_by_key(|p| p.seat_key(req))
+    plans
+        .iter()
+        .filter(|p| p.holds(req))
+        .max_by_key(|p| p.seat_key(req))
 }
 
 /// What each node serves: its best plan for the highest-priority role it can hold (so
 /// coders stay on the capability), and every role that plan holds fills its seats.
-fn decide_node(offer: &NodeOffer, roles: &[Role], minds_per_lane: u32, hold: Option<&Hold>) -> NodeAllocation {
+fn decide_node(
+    offer: &NodeOffer,
+    roles: &[Role],
+    minds_per_lane: u32,
+    hold: Option<&Hold>,
+) -> NodeAllocation {
     for (role, r) in roles.iter().enumerate() {
         if let Some(plan) = best_plan_for(&offer.plans, &r.requirement) {
             let holds = roles
@@ -651,7 +730,9 @@ fn decide_node(offer: &NodeOffer, roles: &[Role], minds_per_lane: u32, hold: Opt
             let warm = plan.lanes.saturating_mul(minds_per_lane);
             // An exclusive hold naming anyone DEFINES this node's roster: its seats.
             let seats = match hold {
-                Some(h) if h.exclusive && h.population() > 0 => warm.min(h.population().min(u32::MAX as usize) as u32),
+                Some(h) if h.exclusive && h.population() > 0 => {
+                    warm.min(h.population().min(u32::MAX as usize) as u32)
+                }
                 _ => warm,
             };
             return NodeAllocation {
@@ -670,7 +751,13 @@ fn decide_node(offer: &NodeOffer, roles: &[Role], minds_per_lane: u32, hold: Opt
         },
         None => NodeVerdict::NothingRunnable,
     };
-    NodeAllocation { node: offer.node, plan: None, verdict, holds: Vec::new(), seats: 0 }
+    NodeAllocation {
+        node: offer.node,
+        plan: None,
+        verdict,
+        holds: Vec::new(),
+        seats: 0,
+    }
 }
 
 /// The allocation. Deterministic: nodes in offer order, minds in their given order.
@@ -685,7 +772,14 @@ pub fn allocate(inputs: &GridInputs) -> GridAllocation {
     let nodes: Vec<NodeAllocation> = inputs
         .nodes
         .iter()
-        .map(|o| decide_node(o, &inputs.roles, inputs.minds_per_lane, inputs.hold_on(o.node)))
+        .map(|o| {
+            decide_node(
+                o,
+                &inputs.roles,
+                inputs.minds_per_lane,
+                inputs.hold_on(o.node),
+            )
+        })
         .collect();
     // Free seats per node, drawn down as minds are seated; and the seats each node has
     // LENT to other owners' minds, bounded by its terms.
@@ -704,13 +798,17 @@ pub fn allocate(inputs: &GridInputs) -> GridAllocation {
         let offer = &inputs.nodes[i];
         named
             && (offer.owner == m.owner
-                || (offer.terms.admits_role(m.role) && offer.terms.seats_lent.is_none_or(|cap| lent_now < cap)))
+                || (offer.terms.admits_role(m.role)
+                    && offer.terms.seats_lent.is_none_or(|cap| lent_now < cap)))
     };
     // Per role, in seating order: the minds a hold names first, then the rest, stable.
     let by_role: Vec<Vec<&Mind>> = (0..inputs.roles.len())
         .map(|role| {
-            let (held, rest): (Vec<&Mind>, Vec<&Mind>) =
-                inputs.minds.iter().filter(|m| m.role == role).partition(|m| inputs.held_at(m.id).is_some());
+            let (held, rest): (Vec<&Mind>, Vec<&Mind>) = inputs
+                .minds
+                .iter()
+                .filter(|m| m.role == role)
+                .partition(|m| inputs.held_at(m.id).is_some());
             held.into_iter().chain(rest).collect()
         })
         .collect();
@@ -738,14 +836,23 @@ pub fn allocate(inputs: &GridInputs) -> GridAllocation {
         // that names her makes its node her home first.
         for m in minds {
             let home = inputs.held_at(m.id).or(m.home);
-            let at_home = home.and_then(|h| hosts.iter().copied().find(|&i| nodes[i].node == h && free[i] > 0 && admits(i, m, lent[i])));
+            let at_home = home.and_then(|h| {
+                hosts
+                    .iter()
+                    .copied()
+                    .find(|&i| nodes[i].node == h && free[i] > 0 && admits(i, m, lent[i]))
+            });
             match at_home {
                 Some(i) => {
                     free[i] -= 1;
                     if inputs.nodes[i].owner != m.owner {
                         lent[i] += 1;
                     }
-                    seated.push(Seat { mind: m.id, node: nodes[i].node, role });
+                    seated.push(Seat {
+                        mind: m.id,
+                        node: nodes[i].node,
+                        role,
+                    });
                 }
                 None => unseated.push(m),
             }
@@ -765,7 +872,11 @@ pub fn allocate(inputs: &GridInputs) -> GridAllocation {
                     if inputs.nodes[i].owner != m.owner {
                         lent[i] += 1;
                     }
-                    seated.push(Seat { mind: m.id, node: nodes[i].node, role });
+                    seated.push(Seat {
+                        mind: m.id,
+                        node: nodes[i].node,
+                        role,
+                    });
                 }
                 None => {
                     // WHY she got no seat is known HERE and was thrown away. `hosts` is
@@ -789,7 +900,11 @@ pub fn allocate(inputs: &GridInputs) -> GridAllocation {
     // what the node is best at. A box under an exclusive hold is never minted for: the
     // hold names its roster. Every row carries the node's owner (#4263): a loan is never
     // minted for.
-    let held = |node: Uuid| inputs.hold_on(node).is_some_and(|h| h.exclusive && h.population() > 0);
+    let held = |node: Uuid| {
+        inputs
+            .hold_on(node)
+            .is_some_and(|h| h.exclusive && h.population() > 0)
+    };
     let mut open: Vec<OpenSeats> = Vec::new();
     for role in 0..inputs.roles.len() {
         let have = seated.iter().filter(|s| s.role == role).count() as u32;
@@ -804,24 +919,50 @@ pub fn allocate(inputs: &GridInputs) -> GridAllocation {
             let count = free[i].min(short);
             free[i] -= count;
             short -= count;
-            open.push(OpenSeats { node: n.node, owner: inputs.nodes[i].owner, role, count });
+            open.push(OpenSeats {
+                node: n.node,
+                owner: inputs.nodes[i].owner,
+                role,
+                count,
+            });
         }
     }
     for ((n, &f), offer) in nodes.iter().zip(free.iter()).zip(inputs.nodes.iter()) {
         if let (NodeVerdict::Hosts { role }, true, false) = (&n.verdict, f > 0, held(n.node)) {
-            open.push(OpenSeats { node: n.node, owner: offer.owner, role: *role, count: f });
+            open.push(OpenSeats {
+                node: n.node,
+                owner: offer.owner,
+                role: *role,
+                count: f,
+            });
         }
     }
-    let resuming = nodes.iter().zip(free.iter()).zip(inputs.nodes.iter())
+    let resuming = nodes
+        .iter()
+        .zip(free.iter())
+        .zip(inputs.nodes.iter())
         .filter_map(|((n, &available), offer)| {
             let hold = inputs.hold_on(n.node)?;
-            let NodeVerdict::Hosts { role } = &n.verdict else { return None };
+            let NodeVerdict::Hosts { role } = &n.verdict else {
+                return None;
+            };
             let count = available.min(hold.unresolved.min(u32::MAX as usize) as u32);
             (hold.exclusive && count > 0).then_some(OpenSeats {
-                node: n.node, owner: offer.owner, role: *role, count,
+                node: n.node,
+                owner: offer.owner,
+                role: *role,
+                count,
             })
-        }).collect();
-    GridAllocation { nodes, seated, dormant, role_unservable, open, resuming }
+        })
+        .collect();
+    GridAllocation {
+        nodes,
+        seated,
+        dormant,
+        role_unservable,
+        open,
+        resuming,
+    }
 }
 
 #[cfg(test)]

@@ -67,7 +67,8 @@ pub fn teach_ledger_path(run_id: &str) -> Option<std::path::PathBuf> {
 /// eviction decision, written only through the class.
 const PROGRESS_CLASS: &str = "progress";
 
-fn progress_class() -> std::io::Result<continuum_kernel::system_resources::disk_reporters::ClassWriter> {
+fn progress_class(
+) -> std::io::Result<continuum_kernel::system_resources::disk_reporters::ClassWriter> {
     continuum_kernel::system_resources::disk_reporters::ClassWriter::of(PROGRESS_CLASS)
 }
 

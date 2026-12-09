@@ -18,7 +18,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::{lexer::split_code_and_comment, collect_files, SourceFile, Violation};
+use crate::{collect_files, lexer::split_code_and_comment, SourceFile, Violation};
 
 /// The crates a manifest declares, by the name code uses for them (`-` becomes `_`).
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -72,7 +72,10 @@ impl DeclaredCrates {
 
     /// The crates only the test build links.
     pub fn dev_only(&self) -> BTreeSet<&str> {
-        self.dev.difference(&self.normal).map(String::as_str).collect()
+        self.dev
+            .difference(&self.normal)
+            .map(String::as_str)
+            .collect()
     }
 }
 
@@ -92,7 +95,10 @@ pub fn names_crate(code: &str, krate: &str) -> bool {
         let absolute = before == Some(b':')
             && start >= 2
             && bytes[start - 2] == b':'
-            && start.checked_sub(3).map(|i| bytes[i]).is_none_or(|b| !ident(b) && b != b'>');
+            && start
+                .checked_sub(3)
+                .map(|i| bytes[i])
+                .is_none_or(|b| !ident(b) && b != b'>');
         if before.is_some_and(|b| ident(b) || b == b':') && !absolute {
             continue;
         }
@@ -103,7 +109,9 @@ pub fn names_crate(code: &str, krate: &str) -> bool {
         let prefix = code[..start].trim_end();
         let after = rest.trim_start();
         let ends_item = after.starts_with(';') || after.starts_with("as ");
-        if (prefix.ends_with("use") || prefix.ends_with("extern crate")) && (ends_item || rest.trim().is_empty()) {
+        if (prefix.ends_with("use") || prefix.ends_with("extern crate"))
+            && (ends_item || rest.trim().is_empty())
+        {
             return true;
         }
     }
@@ -171,7 +179,10 @@ fn split_top_level(list: &str) -> Vec<&str> {
         }
     }
     out.push(&list[start..]);
-    out.into_iter().map(str::trim).filter(|a| !a.is_empty()).collect()
+    out.into_iter()
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .collect()
 }
 
 /// The module a test-gated `mod name;` declares, if this line is one.
@@ -183,14 +194,21 @@ fn declared_module(code: &str) -> Option<&str> {
             rest = restricted.split_once(')')?.1.trim_start();
         }
     }
-    rest.strip_prefix("mod ")?.trim().strip_suffix(';').map(str::trim)
+    rest.strip_prefix("mod ")?
+        .trim()
+        .strip_suffix(';')
+        .map(str::trim)
 }
 
 /// The directory a file's child modules live in, relative to `src/`: `x/` for `x.rs`,
 /// `x/mod.rs`, `lib.rs` and `main.rs` at the top.
 fn child_dir(rel: &str) -> String {
     let (dir, file) = rel.rsplit_once('/').map_or(("", rel), |(d, f)| (d, f));
-    let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+    let prefix = if dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dir}/")
+    };
     match file {
         "mod.rs" | "lib.rs" | "main.rs" => prefix,
         _ => format!("{prefix}{}/", file.trim_end_matches(".rs")),
@@ -221,7 +239,11 @@ fn test_regions(file: &SourceFile) -> (Vec<bool>, Vec<String>) {
         } else {
             i
         };
-        let code = if head == i { same_line } else { split_code_and_comment(lines[head]).0.trim() };
+        let code = if head == i {
+            same_line
+        } else {
+            split_code_and_comment(lines[head]).0.trim()
+        };
         if let Some(name) = declared_module(code) {
             gated_children.push(format!("{}{name}", child_dir(&file.rel)));
         }
@@ -241,7 +263,11 @@ fn test_regions(file: &SourceFile) -> (Vec<bool>, Vec<String>) {
 }
 
 /// Production lines of one crate's sources that name one of its dev-only crates.
-pub fn violations_in(crate_name: &str, declared: &DeclaredCrates, files: &[SourceFile]) -> Vec<Violation> {
+pub fn violations_in(
+    crate_name: &str,
+    declared: &DeclaredCrates,
+    files: &[SourceFile],
+) -> Vec<Violation> {
     let dev_only = declared.dev_only();
     if dev_only.is_empty() {
         return Vec::new();
@@ -249,7 +275,9 @@ pub fn violations_in(crate_name: &str, declared: &DeclaredCrates, files: &[Sourc
     let regions: Vec<_> = files.iter().map(test_regions).collect();
     let gated_modules: Vec<&String> = regions.iter().flat_map(|(_, children)| children).collect();
     let in_gated_module = |rel: &str| {
-        gated_modules.iter().any(|m| rel == format!("{m}.rs") || rel.starts_with(&format!("{m}/")))
+        gated_modules
+            .iter()
+            .any(|m| rel == format!("{m}.rs") || rel.starts_with(&format!("{m}/")))
     };
     let mut out = Vec::new();
     for (file, (test_only, _)) in files.iter().zip(&regions) {
@@ -284,12 +312,19 @@ pub fn workspace_violations(repo: &Path) -> (usize, Vec<Violation>) {
         };
         for entry in entries.flatten() {
             let dir = entry.path();
-            let (Ok(manifest), true) = (std::fs::read_to_string(dir.join("Cargo.toml")), dir.join("src").is_dir()) else {
+            let (Ok(manifest), true) = (
+                std::fs::read_to_string(dir.join("Cargo.toml")),
+                dir.join("src").is_dir(),
+            ) else {
                 continue;
             };
             scanned += 1;
             let name = entry.file_name().to_string_lossy().into_owned();
-            out.extend(violations_in(&name, &DeclaredCrates::parse(&manifest), &collect_files(repo, &format!("{group}/{name}/src"))));
+            out.extend(violations_in(
+                &name,
+                &DeclaredCrates::parse(&manifest),
+                &collect_files(repo, &format!("{group}/{name}/src")),
+            ));
         }
     }
     (scanned, out)
@@ -308,11 +343,19 @@ mod tests {
             panic!("no repository root above the audited crate: the scan would read nothing");
         };
         let (scanned, violations) = workspace_violations(&repo);
-        assert!(scanned >= 10, "only {scanned} workspace crates found under {}: the scan is not reading the tree", repo.display());
+        assert!(
+            scanned >= 10,
+            "only {scanned} workspace crates found under {}: the scan is not reading the tree",
+            repo.display()
+        );
         assert!(
             violations.is_empty(),
             "production code names a dev-only crate:\n{}",
-            violations.iter().map(|v| format!("  {}:{}  {}", v.file, v.line, v.source)).collect::<Vec<_>>().join("\n")
+            violations
+                .iter()
+                .map(|v| format!("  {}:{}  {}", v.file, v.line, v.source))
+                .collect::<Vec<_>>()
+                .join("\n")
         );
     }
 
@@ -330,16 +373,29 @@ mod tests {
              continuum-academy = { path = \"../continuum-academy\" }\n\
              [dev-dependencies.proptest]\nversion = \"1\"\n",
         );
-        assert_eq!(declared.dev_only(), BTreeSet::from(["continuum_academy", "proptest", "tempfile"]));
-        assert!(declared.normal.contains("libc") && declared.normal.contains("tokio") && declared.normal.contains("continuum_base"));
-        assert!(!declared.normal.contains("cc") && !declared.dev.contains("cc"), "build-dependencies are neither");
+        assert_eq!(
+            declared.dev_only(),
+            BTreeSet::from(["continuum_academy", "proptest", "tempfile"])
+        );
+        assert!(
+            declared.normal.contains("libc")
+                && declared.normal.contains("tokio")
+                && declared.normal.contains("continuum_base")
+        );
+        assert!(
+            !declared.normal.contains("cc") && !declared.dev.contains("cc"),
+            "build-dependencies are neither"
+        );
     }
 
     // what this catches: the crate-root match flagging a module path that ends in the same
     // word, or missing a `use` form.
     #[test]
     fn a_crate_root_is_told_from_a_module_path() {
-        assert!(names_crate("pub use continuum_academy::hf;", "continuum_academy"));
+        assert!(names_crate(
+            "pub use continuum_academy::hf;",
+            "continuum_academy"
+        ));
         assert!(names_crate("let d = tempfile::tempdir()?;", "tempfile"));
         assert!(names_crate("use tempfile;", "tempfile"));
         assert!(names_crate("extern crate tempfile as tf;", "tempfile"));
@@ -357,22 +413,36 @@ mod tests {
     #[test]
     fn only_a_predicate_that_implies_test_is_a_test_gate() {
         assert!(is_test_gate("#[cfg(test)]"));
-        assert!(is_test_gate("    #[cfg(all(test, feature = \"stress-tests\"))]"));
-        assert!(is_test_gate("#[cfg(any(test, feature = \"test-fixtures\"))]"));
-        assert!(is_test_gate("#[cfg(all(unix, any(test, feature = \"test-fixtures\")))]"));
+        assert!(is_test_gate(
+            "    #[cfg(all(test, feature = \"stress-tests\"))]"
+        ));
+        assert!(is_test_gate(
+            "#[cfg(any(test, feature = \"test-fixtures\"))]"
+        ));
+        assert!(is_test_gate(
+            "#[cfg(all(unix, any(test, feature = \"test-fixtures\")))]"
+        ));
         assert!(!is_test_gate("#[cfg(any(test, unix))]"));
         assert!(!is_test_gate("#[cfg(not(test))]"));
         assert!(!is_test_gate("#[cfg(feature = \"testing\")]"));
         assert!(!is_test_gate("#[cfg(unix)]"));
         let declared = DeclaredCrates::parse("[dev-dependencies]\ntempfile = \"3\"\n");
-        let file = SourceFile::for_test("a.rs", "#[cfg(any(test, unix))]\nfn f() { let _ = ::tempfile::tempdir(); }\n");
-        assert_eq!(violations_in("c", &declared, &[file]).len(), 1, "a Unix build compiles f");
+        let file = SourceFile::for_test(
+            "a.rs",
+            "#[cfg(any(test, unix))]\nfn f() { let _ = ::tempfile::tempdir(); }\n",
+        );
+        assert_eq!(
+            violations_in("c", &declared, &[file]).len(),
+            1,
+            "a Unix build compiles f"
+        );
     }
 
     // what this catches: the #5452 shape itself, from manifest to line.
     #[test]
     fn a_dev_only_crate_in_production_code_is_reported_and_a_gated_one_is_not() {
-        let declared = DeclaredCrates::parse("[dev-dependencies]\ncontinuum-academy = { path = \"x\" }\n");
+        let declared =
+            DeclaredCrates::parse("[dev-dependencies]\ncontinuum-academy = { path = \"x\" }\n");
         let files = [
             SourceFile::for_test("lib.rs", "pub use continuum_academy::hf;\n"),
             SourceFile::for_test("x/tests.rs", "#![cfg(test)]\nuse continuum_academy::hf;\n"),
@@ -389,6 +459,13 @@ mod tests {
         ];
         let found = violations_in("continuum-core", &declared, &files);
         let at: Vec<_> = found.iter().map(|v| (v.file.as_str(), v.line)).collect();
-        assert_eq!(at, [("continuum-core/src/lib.rs", 1), ("continuum-core/src/z.rs", 10)], "{found:?}");
+        assert_eq!(
+            at,
+            [
+                ("continuum-core/src/lib.rs", 1),
+                ("continuum-core/src/z.rs", 10)
+            ],
+            "{found:?}"
+        );
     }
 }

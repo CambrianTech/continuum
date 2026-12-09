@@ -6,7 +6,7 @@
 mod act_observe;
 mod conformance;
 mod deliberation;
+mod experience;
 mod persona_tools;
 mod tool_executor;
-mod experience;
 mod training_acl;

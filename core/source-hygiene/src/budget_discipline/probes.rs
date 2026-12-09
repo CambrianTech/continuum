@@ -48,6 +48,11 @@ impl SourceRule for PrivateProbes {
         if is_vendored(file) || owned_by(file, OWNERS) {
             return Vec::new();
         }
-        sites(file, self.name(), |code| MEASUREMENTS.iter().find(|m| code.contains(**m)).map(|m| format!("measures with `{m}`")))
+        sites(file, self.name(), |code| {
+            MEASUREMENTS
+                .iter()
+                .find(|m| code.contains(**m))
+                .map(|m| format!("measures with `{m}`"))
+        })
     }
 }

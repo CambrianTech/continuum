@@ -70,7 +70,9 @@ impl OutputNeed {
     /// Her answer's room: the landed p90, or after a recent cut the median of what the cut answer
     /// needed ([`cut_answer_median`]), whichever is larger.
     pub fn answer_room(self) -> u32 {
-        self.answer_at_least.map_or(self.answer, |bound| cut_answer_median(bound).max(self.answer)) // map_or: no recent cut raises it
+        self.answer_at_least.map_or(self.answer, |bound| {
+            cut_answer_median(bound).max(self.answer)
+        }) // map_or: no recent cut raises it
     }
 }
 
@@ -107,12 +109,17 @@ pub enum ActRoom {
     /// No act of hers has landed yet.
     Unmeasured,
     /// Her measured need ([`OutputNeed::act_room`]) and the answer share inside it.
-    Needs { room: std::num::NonZeroU32, answer: u32 },
+    Needs {
+        room: std::num::NonZeroU32,
+        answer: u32,
+    },
 }
 
 impl ActRoom {
     pub fn of(need: Option<OutputNeed>) -> Self {
-        match need.and_then(|n| std::num::NonZeroU32::new(n.act_room()).map(|room| (room, n.answer_room()))) {
+        match need.and_then(|n| {
+            std::num::NonZeroU32::new(n.act_room()).map(|room| (room, n.answer_room()))
+        }) {
             Some((room, answer)) => Self::Needs { room, answer },
             None => Self::Unmeasured,
         }
@@ -171,7 +178,8 @@ fn reached_p90(survival_num: u128, survival_den: u128) -> bool {
 /// changed nothing and only a second wasted act moved it (the M5, 2026-11-07, fe91c2b55); the
 /// bound is kept beside it so the room can answer it at once ([`OutputNeed::answer_room`]).
 pub(super) fn answer_need(samples: &[ChannelSample]) -> (u32, Option<u32>) {
-    let (bounds, exact): (Vec<ChannelSample>, Vec<ChannelSample>) = samples.iter().copied().partition(ChannelSample::is_bound);
+    let (bounds, exact): (Vec<ChannelSample>, Vec<ChannelSample>) =
+        samples.iter().copied().partition(ChannelSample::is_bound);
     let exact: Vec<u32> = exact.into_iter().map(ChannelSample::value).collect();
     let bounds: Vec<u32> = bounds.into_iter().map(ChannelSample::value).collect();
     let p90 = product_limit(&exact, &bounds, reached_p90).unwrap_or(0); // unwrap_or: no sample at all is no answer measured, as `p90` of an empty ring reads
@@ -187,10 +195,17 @@ pub(super) fn answer_need(samples: &[ChannelSample]) -> (u32, Option<u32>) {
 /// what is known of it. Exact integer ratios, so two nodes agree. `None` with no sample at all.
 /// Shared by the reply's reasoning need (p90) and the window's held need (median,
 /// `held_need::need_tokens`): one estimator for every censored observation of a mind.
-pub(super) fn product_limit(landed: &[u32], cut: &[u32], reached: impl Fn(u128, u128) -> bool) -> Option<u32> {
+pub(super) fn product_limit(
+    landed: &[u32],
+    cut: &[u32],
+    reached: impl Fn(u128, u128) -> bool,
+) -> Option<u32> {
     // Ascending; at equal tokens a landed turn counts before a cut (it was at risk at that size).
-    let mut turns: Vec<(u32, bool)> =
-        landed.iter().map(|&t| (t, false)).chain(cut.iter().map(|&t| (t, true))).collect();
+    let mut turns: Vec<(u32, bool)> = landed
+        .iter()
+        .map(|&t| (t, false))
+        .chain(cut.iter().map(|&t| (t, true)))
+        .collect();
     turns.sort_unstable();
     let (mut survival_num, mut survival_den) = (1u128, 1u128);
     let mut at_risk = turns.len() as u128;

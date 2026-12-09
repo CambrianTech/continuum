@@ -16,15 +16,25 @@ const CACHEDIR_TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55\n# Thi
 /// Why a directory could not be marked.
 #[derive(Debug)]
 pub enum NotExcluded {
-    Tag { path: std::path::PathBuf, source: std::io::Error },
-    Native { path: std::path::PathBuf, source: std::io::Error },
+    Tag {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
+    Native {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
 }
 
 impl std::fmt::Display for NotExcluded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Tag { path, source } => write!(f, "writing CACHEDIR.TAG in {}: {source}", path.display()),
-            Self::Native { path, source } => write!(f, "the OS exclusion on {}: {source}", path.display()),
+            Self::Tag { path, source } => {
+                write!(f, "writing CACHEDIR.TAG in {}: {source}", path.display())
+            }
+            Self::Native { path, source } => {
+                write!(f, "the OS exclusion on {}: {source}", path.display())
+            }
         }
     }
 }
@@ -35,16 +45,23 @@ impl std::error::Error for NotExcluded {}
 pub fn exclude(dir: &Path) -> Result<(), NotExcluded> {
     let tag = dir.join("CACHEDIR.TAG");
     if !tag.exists() {
-        std::fs::write(&tag, CACHEDIR_TAG).map_err(|source| NotExcluded::Tag { path: tag, source })?;
+        std::fs::write(&tag, CACHEDIR_TAG)
+            .map_err(|source| NotExcluded::Tag { path: tag, source })?;
     }
-    os::exclude(dir).map_err(|source| NotExcluded::Native { path: dir.to_path_buf(), source })
+    os::exclude(dir).map_err(|source| NotExcluded::Native {
+        path: dir.to_path_buf(),
+        source,
+    })
 }
 
 /// Keep a whole repository out of backups and cloud sync: everything in it is versioned by git and its remote, and a
 /// copy of `.git` is the one thing a backup does worst. Only the native attribute: a tag file at a repository's root
 /// would appear in its `git status`.
 pub fn exclude_repository(root: &Path) -> Result<(), NotExcluded> {
-    os::exclude(root).map_err(|source| NotExcluded::Native { path: root.to_path_buf(), source })
+    os::exclude(root).map_err(|source| NotExcluded::Native {
+        path: root.to_path_buf(),
+        source,
+    })
 }
 
 /// Whether `root` carries the native exclusion.
@@ -69,8 +86,15 @@ mod tests {
         assert!(!is_excluded(dir.path()));
         exclude(dir.path()).unwrap();
         assert!(is_excluded(dir.path()));
-        std::fs::write(dir.path().join("CACHEDIR.TAG"), b"Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
+        std::fs::write(
+            dir.path().join("CACHEDIR.TAG"),
+            b"Signature: 8a477f597d28d172789f06886806bc55\n",
+        )
+        .unwrap();
         exclude(dir.path()).unwrap();
-        assert_eq!(std::fs::read(dir.path().join("CACHEDIR.TAG")).unwrap(), b"Signature: 8a477f597d28d172789f06886806bc55\n");
+        assert_eq!(
+            std::fs::read(dir.path().join("CACHEDIR.TAG")).unwrap(),
+            b"Signature: 8a477f597d28d172789f06886806bc55\n"
+        );
     }
 }

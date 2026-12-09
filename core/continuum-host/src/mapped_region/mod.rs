@@ -33,9 +33,20 @@ impl MappedRegion {
     /// drive; a volume that cannot hold a sparse file refuses the extension rather than allocating it).
     pub fn create(path: &Path, len: usize) -> io::Result<Self> {
         if len == 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a mapped region of zero bytes"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a mapped region of zero bytes",
+            ));
         }
-        Self::over(OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?, len)
+        Self::over(
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path)?,
+            len,
+        )
     }
 
     /// Map `len` bytes of a new file in `dir` that has no name: the OS pages it to `dir`'s drive like any mapping,
@@ -43,7 +54,10 @@ impl MappedRegion {
     /// block makes; UNIFIED-PAGING.md, "Blocks of blocks: a tree").
     pub fn scratch(dir: &Path, len: usize) -> io::Result<Self> {
         if len == 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a mapped region of zero bytes"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a mapped region of zero bytes",
+            ));
         }
         Self::over(tempfile::tempfile_in(dir)?, len)
     }
@@ -53,7 +67,12 @@ impl MappedRegion {
             os::extend(&file, len as u64)?;
         }
         let (map, base) = os::map(&file, len)?;
-        Ok(Self { base, len, map, file })
+        Ok(Self {
+            base,
+            len,
+            map,
+            file,
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -125,12 +144,32 @@ mod tests {
             }
             region.demote().expect("test: demote");
             region.promote().expect("test: promote");
-            assert!(region.as_slice().iter().enumerate().all(|(i, &b)| b == (i % 251) as u8), "back after demote");
+            assert!(
+                region
+                    .as_slice()
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &b)| b == (i % 251) as u8),
+                "back after demote"
+            );
         }
-        assert_eq!(std::fs::metadata(&path).expect("test: the file").len(), len as u64);
+        assert_eq!(
+            std::fs::metadata(&path).expect("test: the file").len(),
+            len as u64
+        );
         let reopened = MappedRegion::create(&path, len).expect("test: reopened");
-        assert!(reopened.as_slice().iter().enumerate().all(|(i, &b)| b == (i % 251) as u8), "the file holds the region's bytes");
-        assert!(MappedRegion::create(&dir.path().join("none"), 0).is_err(), "zero bytes is refused");
+        assert!(
+            reopened
+                .as_slice()
+                .iter()
+                .enumerate()
+                .all(|(i, &b)| b == (i % 251) as u8),
+            "the file holds the region's bytes"
+        );
+        assert!(
+            MappedRegion::create(&dir.path().join("none"), 0).is_err(),
+            "zero bytes is refused"
+        );
     }
 
     // what this catches (Codex, 2026-12-07, NTFS: an untouched 64 MiB region, named or scratch, had 64 MiB
@@ -140,17 +179,28 @@ mod tests {
     fn an_untouched_region_allocates_nothing_and_a_touch_allocates_only_its_page() {
         let dir = tempfile::tempdir().expect("test: a temp dir");
         let len = 64 * 1024 * 1024;
-        let named = MappedRegion::create(&dir.path().join("mind.kv"), len).expect("test: a named region");
+        let named =
+            MappedRegion::create(&dir.path().join("mind.kv"), len).expect("test: a named region");
         let scratch = MappedRegion::scratch(dir.path(), len).expect("test: a scratch region");
         for region in [named, scratch] {
             let mut region = region;
             let before = os::allocated(&region.file).expect("test: allocation before touch");
-            assert!(before < len as u64 / 64, "untouched: {before} bytes allocated of {len}");
+            assert!(
+                before < len as u64 / 64,
+                "untouched: {before} bytes allocated of {len}"
+            );
             region.as_mut_slice()[len - 1] = 0xA5;
             region.flush().expect("test: flush");
             let after = os::allocated(&region.file).expect("test: allocation after touch");
-            assert!(after > before && after < len as u64 / 64, "one touched page: {after} bytes allocated of {len}");
-            assert_eq!(region.as_slice()[len - 1], 0xA5, "the touched byte reads back");
+            assert!(
+                after > before && after < len as u64 / 64,
+                "one touched page: {after} bytes allocated of {len}"
+            );
+            assert_eq!(
+                region.as_slice()[len - 1],
+                0xA5,
+                "the touched byte reads back"
+            );
         }
     }
 
@@ -169,14 +219,33 @@ mod tests {
         let second = MappedRegion::create(&from, len).expect("test: a second holder");
         match crate::durable::replace(&from, &to) {
             Ok(()) => {
-                assert!(!from.exists() && to.exists(), "moved: the file is at its new name only");
-                assert!(first.as_slice().iter().all(|&b| b == 7) && second.as_slice().iter().all(|&b| b == 7), "both views still read her bytes");
+                assert!(
+                    !from.exists() && to.exists(),
+                    "moved: the file is at its new name only"
+                );
+                assert!(
+                    first.as_slice().iter().all(|&b| b == 7)
+                        && second.as_slice().iter().all(|&b| b == 7),
+                    "both views still read her bytes"
+                );
             }
             Err(refused) => {
-                assert!(cfg!(windows), "only Windows refuses a rename under a mapping: {refused}");
-                assert!(from.exists() && !to.exists(), "refused: her file is where it was");
+                assert!(
+                    cfg!(windows),
+                    "only Windows refuses a rename under a mapping: {refused}"
+                );
+                assert!(
+                    from.exists() && !to.exists(),
+                    "refused: her file is where it was"
+                );
                 drop((first, second));
-                assert!(std::fs::read(&from).expect("test: read").iter().all(|&b| b == 7), "and whole");
+                assert!(
+                    std::fs::read(&from)
+                        .expect("test: read")
+                        .iter()
+                        .all(|&b| b == 7),
+                    "and whole"
+                );
             }
         }
     }

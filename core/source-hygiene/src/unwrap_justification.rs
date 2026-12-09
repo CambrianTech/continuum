@@ -32,7 +32,7 @@
 //! not `// ok`, not `// fixme`. String-literal-aware, so a `//` inside a URL is not
 //! mistaken for a comment (see [`super::lexer::split_code_and_comment`]).
 
-use super::{lexer::split_code_and_comment, SourceRule, SourceFile, Violation};
+use super::{lexer::split_code_and_comment, SourceFile, SourceRule, Violation};
 
 /// A justification has to say something. `// ok` and `// safe` are not reasons; they
 /// are the shape of a reason, which is worse than nothing because it silences the
@@ -98,15 +98,19 @@ mod tests {
     #[test]
     fn the_unjustified_unwrap_count_never_rises() {
         let violations = scan(&[&UnwrapJustification]);
-                // The scan cannot know which occurrences are NEW — it has no old set — so it does
+        // The scan cannot know which occurrences are NEW — it has no old set — so it does
         // not pretend to. The label used to say "First few new ones" and list the
         // alphabetically-first files in tree (anthropic_adapter.rs:52…), which sent the
         // reader to lines that predate the guard; the four real ones (#4211) were in
         // files starting with `b` and `s`. Say what is printed, and how to find yours.
         let count = violations.len();
-        crate::ratchet::hold_sites("unjustified_unwraps", &violations, crate::ratchet::Touched::EndsClean, || {
-            format!(
-            "unjustified production unwraps rose to {count}.\n\
+        crate::ratchet::hold_sites(
+            "unjustified_unwraps",
+            &violations,
+            crate::ratchet::Touched::EndsClean,
+            || {
+                format!(
+                    "unjustified production unwraps rose to {count}.\n\
              Every unwrap/expect/unwrap_or needs a same-line `//` comment saying WHY it is safe.\n\
              `unwrap_or` especially: an Option means UNKNOWN, and a default turns unknown into a \
              quantity the governor then budgets against — that is how the Metal free-VRAM lie \
@@ -116,15 +120,16 @@ mod tests {
              `//` comment. Note a branch can be green alone and red on the merge — the ratchet's \
              slack is shared, and two branches may each spend it.\n\
              First {} of {count} in tree order (NOT necessarily new):\n{}",
-            violations.len().min(10),
-            violations
-                .iter()
-                .take(10)
-                .map(|v| format!("  {}:{}  {}", v.file, v.line, v.source))
-                .collect::<Vec<_>>()
-                .join("\n")
-            )
-        });
+                    violations.len().min(10),
+                    violations
+                        .iter()
+                        .take(10)
+                        .map(|v| format!("  {}:{}  {}", v.file, v.line, v.source))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                )
+            },
+        );
     }
 
     /// What this catches: the justification predicate accepting a non-reason. A rule
@@ -135,17 +140,35 @@ mod tests {
         let rule = UnwrapJustification;
         let mk = |src: &str| SourceFile::fixture("fake.rs", src, src);
 
-        assert_eq!(rule.check(&mk("let x = o.unwrap(); // ok")).len(), 1, "`// ok` is not a reason");
-        assert_eq!(rule.check(&mk("let x = o.unwrap();")).len(), 1, "no comment at all");
         assert_eq!(
-            rule.check(&mk("let x = o.unwrap(); // JUSTIFIED: seeded at construction")).len(),
+            rule.check(&mk("let x = o.unwrap(); // ok")).len(),
+            1,
+            "`// ok` is not a reason"
+        );
+        assert_eq!(
+            rule.check(&mk("let x = o.unwrap();")).len(),
+            1,
+            "no comment at all"
+        );
+        assert_eq!(
+            rule.check(&mk(
+                "let x = o.unwrap(); // JUSTIFIED: seeded at construction"
+            ))
+            .len(),
             0,
             "a real reason passes"
         );
         assert_eq!(
-            rule.check(&mk("let n = o.unwrap_or(0); // measured elsewhere, 0 is a real count here")).len(),
+            rule.check(&mk(
+                "let n = o.unwrap_or(0); // measured elsewhere, 0 is a real count here"
+            ))
+            .len(),
             0
         );
-        assert_eq!(rule.check(&mk("let plain = compute();")).len(), 0, "no unwrap, no violation");
+        assert_eq!(
+            rule.check(&mk("let plain = compute();")).len(),
+            0,
+            "no unwrap, no violation"
+        );
     }
 }

@@ -60,7 +60,9 @@ impl EmbeddingCall {
         batch: super::EmbeddingBatch,
         custody: C,
     ) -> Result<Vec<Vec<f32>>, String> {
-        self.permit.run(custody, move || batch.embed(&self.model)).await
+        self.permit
+            .run(custody, move || batch.embed(&self.model))
+            .await
     }
 }
 
@@ -90,7 +92,9 @@ mod tests {
                 .admit_embedding()
                 .await
                 .expect("admission")
-                .run_texts(vec!["The resident preserves her work across restart.".into()])
+                .run_texts(vec![
+                    "The resident preserves her work across restart.".into()
+                ])
                 .await
                 .expect("embedding")
         }))

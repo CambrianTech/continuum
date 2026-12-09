@@ -19,7 +19,8 @@ use async_trait::async_trait;
 use crate::ai::adapter::AIProviderAdapter;
 use crate::inference::backends::persona_scheduler::{EngineGeometry, EngineState};
 use crate::inference::llama_server::{
-    LanePlacement, LlamaServerControl, LlamaServerError, PromptCacheLimit, PromptCacheRefusal, ServingTarget,
+    LanePlacement, LlamaServerControl, LlamaServerError, PromptCacheLimit, PromptCacheRefusal,
+    ServingTarget,
 };
 use crate::inference::llamacpp_adapter::{EngineKv, EngineLaunch, LlamaCppAdapter, Offload};
 use crate::inference::weight_residency::ContextGeometry;
@@ -29,12 +30,17 @@ use crate::inference::weight_residency::ContextGeometry;
 pub enum InProcessRefusal {
     #[error("the in-process engine for {model}: serving planned a zero window")]
     ZeroWindow { model: String },
-    #[error("the in-process engine for {model}: the model's catalog ceiling allows no micro-batch")]
+    #[error(
+        "the in-process engine for {model}: the model's catalog ceiling allows no micro-batch"
+    )]
     NoMicroBatch { model: String },
     #[error("the in-process engine for {model}: serving's KV plan names `{cache_type}`, which this engine cannot hold")]
     KvType { model: String, cache_type: String },
     #[error("the in-process engine for {model}: {refusal}")]
-    Launch { model: String, refusal: crate::inference::llamacpp_adapter::EngineLaunchRefusal },
+    Launch {
+        model: String,
+        refusal: crate::inference::llamacpp_adapter::EngineLaunchRefusal,
+    },
     #[error("the engine load task failed: {0}")]
     LoadTask(#[from] tokio::task::JoinError),
     #[error("the engine did not start: {0}")]
@@ -108,18 +114,41 @@ impl InProcessEngine {
         self.published.read().clone()
     }
 
+    /// Detect which GPU backend this node targets, for micro-batch watchdog sizing.
+    fn detect_device_class() -> crate::inference::micro_batch_sizing::DeviceClass {
+        use crate::inference::micro_batch_sizing::DeviceClass;
+        #[cfg(all(target_os = "macos", feature = "metal"))]
+        {
+            if cfg!(target_arch = "x86_64") {
+                return DeviceClass::MetalIntelMac;
+            }
+            if cfg!(target_arch = "aarch64") {
+                return DeviceClass::MetalAppleSilicon;
+            }
+        }
+        #[cfg(feature = "cuda")]
+        {
+            return DeviceClass::Cuda;
+        }
+        DeviceClass::Cpu
+    }
+
     /// The geometry the engine's context measured, while it serves.
     async fn geometry(&self) -> Result<EngineGeometry, LlamaServerError> {
         let guard = self.loaded.lock().await;
-        let loaded = guard
-            .as_ref()
-            .ok_or_else(|| LlamaServerError::Unreachable("the in-process engine is not loaded".into()))?;
+        let loaded = guard.as_ref().ok_or_else(|| {
+            LlamaServerError::Unreachable("the in-process engine is not loaded".into())
+        })?;
         let state = loaded.state.borrow().clone();
         match state {
             EngineState::Ready(geometry) => Ok(geometry),
-            EngineState::Starting(_) => Err(LlamaServerError::Unreachable("the in-process engine is still starting".into())),
+            EngineState::Starting(_) => Err(LlamaServerError::Unreachable(
+                "the in-process engine is still starting".into(),
+            )),
             EngineState::Refused { reason, .. } => Err(InProcessRefusal::Refused(reason).into()),
-            EngineState::Stopped(_) => Err(LlamaServerError::Unreachable("the in-process engine stopped".into())),
+            EngineState::Stopped(_) => Err(LlamaServerError::Unreachable(
+                "the in-process engine stopped".into(),
+            )),
         }
     }
 
@@ -135,15 +164,34 @@ impl InProcessEngine {
             .ok_or_else(|| LlamaServerError::ModelNotFound(model()))?;
         // Said to the hot tier, which copies a model on a slower drive up for the next launch; never waits.
         crate::model_registry::artifacts::hot_tier::serve(&gguf_path);
-        let context = NonZeroU32::new(target.context_window).ok_or_else(|| InProcessRefusal::ZeroWindow { model: model() })?;
+        let context = NonZeroU32::new(target.context_window)
+            .ok_or_else(|| InProcessRefusal::ZeroWindow { model: model() })?;
         // The micro-batch the launched server's `--ubatch-size` applies, lowered (never raised) by the
         // model's own catalog ceiling; a ceiling of zero allows no batch, and is refused.
-        let ceiling = target.model.serving.max_ubatch.map_or(crate::inference::lane_args::UBATCH_TOKENS, |cap| cap.min(crate::inference::lane_args::UBATCH_TOKENS));
-        let n_ubatch = NonZeroU32::new(ceiling).ok_or_else(|| InProcessRefusal::NoMicroBatch { model: model() })?;
+        let ceiling = target
+            .model
+            .serving
+            .max_ubatch
+            .map_or(crate::inference::lane_args::UBATCH_TOKENS, |cap| {
+                cap.min(crate::inference::lane_args::UBATCH_TOKENS)
+            });
+        // Micro-batch watchdog bound: size the ubatch so ggml-metal never hits its command-buffer timeout.
+        // On IntelMac Metal, a single large buffer at ub=2048 runs ~175 s and times out; at ub=512 it runs ~39 s and passes.
+        // The formula: max_ubatch = floor(B / (0.9 * r)) where B is the device-class watchdog bound and
+        // r = 1/tps (per-row prefill time in seconds). Uses the lane's live prefill rate if available.
+        let device_class = Self::detect_device_class();
+        let tps = crate::inference::prefill_rate::rate_for(&target.model.id).unwrap_or(0.0);
+        let watchdog_ubatch =
+            crate::inference::micro_batch_sizing::max_ubatch_from_prefill_tps(tps, device_class);
+        let n_ubatch = NonZeroU32::new(ceiling.min(watchdog_ubatch))
+            .ok_or_else(|| InProcessRefusal::NoMicroBatch { model: model() })?;
         let kv_plan = crate::inference::kv_cache_plan::resolve();
         let kv = kv_plan
             .engine_cache_type()
-            .ok_or_else(|| InProcessRefusal::KvType { model: model(), cache_type: kv_plan.cache_type.to_string() })?;
+            .ok_or_else(|| InProcessRefusal::KvType {
+                model: model(),
+                cache_type: kv_plan.cache_type.to_string(),
+            })?;
         let offload = match target.placement {
             LanePlacement::Gpu => Offload::AllLayers,
             LanePlacement::Cpu => Offload::CpuOnly,
@@ -159,7 +207,13 @@ impl InProcessEngine {
             kv: EngineKv { k: kv, v: kv },
         }
         .validated()
-        .map_err(|refusal| InProcessRefusal::Launch { model: model(), refusal }.into())
+        .map_err(|refusal| {
+            InProcessRefusal::Launch {
+                model: model(),
+                refusal,
+            }
+            .into()
+        })
     }
 
     async fn load(target: &ServingTarget) -> Result<Loaded, LlamaServerError> {
@@ -173,7 +227,11 @@ impl InProcessEngine {
             .await
             .map_err(InProcessRefusal::LoadTask)?
             .map_err(InProcessRefusal::Start)?;
-        if state.wait_for(|s| !matches!(s, EngineState::Starting(_))).await.is_err() {
+        if state
+            .wait_for(|s| !matches!(s, EngineState::Starting(_)))
+            .await
+            .is_err()
+        {
             return Err(InProcessRefusal::DriverExited.into());
         }
         continuum_base::probe!(
@@ -183,7 +241,11 @@ impl InProcessEngine {
             state = ?*state.borrow(),
             "the node's one engine loaded in process"
         );
-        Ok(Loaded { model_id, adapter, state })
+        Ok(Loaded {
+            model_id,
+            adapter,
+            state,
+        })
     }
 }
 
@@ -194,12 +256,21 @@ impl LlamaServerControl for InProcessEngine {
     }
 
     async fn active_model(&self) -> Result<Option<String>, LlamaServerError> {
-        Ok(self.loaded.lock().await.as_ref().map(|loaded| &loaded.model_id).cloned())
+        Ok(self
+            .loaded
+            .lock()
+            .await
+            .as_ref()
+            .map(|loaded| &loaded.model_id)
+            .cloned())
     }
 
     /// Genes are paged per turn by the scheduler (a request names its genes and their scales), never
     /// a load-time set: the engine serves whatever set the target names without a relaunch.
-    async fn active_adapters(&self, target: &ServingTarget) -> Result<Vec<String>, LlamaServerError> {
+    async fn active_adapters(
+        &self,
+        target: &ServingTarget,
+    ) -> Result<Vec<String>, LlamaServerError> {
         Ok(target.adapter_paths())
     }
 
@@ -209,15 +280,24 @@ impl LlamaServerControl for InProcessEngine {
             if loaded.model_id == target.model.id {
                 return Ok(());
             }
-            return Err(InProcessRefusal::HoldsAnotherBase { held: loaded.model_id.clone(), asked: target.model.id.clone() }.into());
+            return Err(InProcessRefusal::HoldsAnotherBase {
+                held: loaded.model_id.clone(),
+                asked: target.model.id.clone(),
+            }
+            .into());
         }
         let loaded = Self::load(target).await?;
         let state = loaded.state.borrow().clone();
         if state.ready().is_none() {
-            return Err(InProcessRefusal::NotReady { model: loaded.model_id, state }.into());
+            return Err(InProcessRefusal::NotReady {
+                model: loaded.model_id,
+                state,
+            }
+            .into());
         }
         *self.published.write() = Some(loaded.adapter.clone() as Arc<dyn AIProviderAdapter>);
-        *self.learning.write() = Some(loaded.adapter.clone() as Arc<dyn crate::inference::learning::LearnPort>);
+        *self.learning.write() =
+            Some(loaded.adapter.clone() as Arc<dyn crate::inference::learning::LearnPort>);
         *guard = Some(loaded);
         Ok(())
     }
@@ -242,7 +322,11 @@ impl LlamaServerControl for InProcessEngine {
             max_tokens_per_sequence: u64::from(geometry.n_ctx_seq),
             sequence_capacity: u64::from(geometry.n_seq_max),
             // per-mind only where her block is a host-mapped file the device views (unified memory)
-            holding: if geometry.blocks_mapped { crate::inference::weight_residency::KvHolding::PerMind } else { crate::inference::weight_residency::KvHolding::Shared },
+            holding: if geometry.blocks_mapped {
+                crate::inference::weight_residency::KvHolding::PerMind
+            } else {
+                crate::inference::weight_residency::KvHolding::Shared
+            },
         })
     }
 
@@ -251,13 +335,23 @@ impl LlamaServerControl for InProcessEngine {
         Ok(self.geometry().await?.decoding)
     }
 
-    async fn set_prompt_cache_limit(&self, _limit_mib: std::num::NonZeroU64) -> Result<PromptCacheLimit, LlamaServerError> {
-        Err(LlamaServerError::PromptCacheRefused(PromptCacheRefusal::Disabled))
+    async fn set_prompt_cache_limit(
+        &self,
+        _limit_mib: std::num::NonZeroU64,
+    ) -> Result<PromptCacheLimit, LlamaServerError> {
+        Err(LlamaServerError::PromptCacheRefused(
+            PromptCacheRefusal::Disabled,
+        ))
     }
 
     /// The decode path proven by a one-token warm-up on the shared engine.
     async fn decode_smoke_ok(&self) -> bool {
-        let adapter = self.loaded.lock().await.as_ref().map(|loaded| Arc::clone(&loaded.adapter));
+        let adapter = self
+            .loaded
+            .lock()
+            .await
+            .as_ref()
+            .map(|loaded| Arc::clone(&loaded.adapter));
         match adapter {
             Some(adapter) => adapter.warmup().await.is_ok(),
             None => false,
@@ -273,7 +367,10 @@ impl LlamaServerControl for InProcessEngine {
 /// The trainer reaches the node's engine here: no engine serving is [`Unavailable`], never another
 /// path.
 impl crate::inference::learning::LearnPort for InProcessEngine {
-    fn tell(&self, learning: crate::inference::learning::Learning) -> Result<(), crate::inference::learning::Unavailable> {
+    fn tell(
+        &self,
+        learning: crate::inference::learning::Learning,
+    ) -> Result<(), crate::inference::learning::Unavailable> {
         let port = self.learning.read().clone();
         match port {
             Some(port) => port.tell(learning),

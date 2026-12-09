@@ -28,9 +28,16 @@ const HANDLES: &str = "volatile.handles";
 
 /// Where a persona's checkpoint lives: the one owner of that path.
 pub(crate) fn checkpoint_path(persona_id: Uuid) -> io::Result<PathBuf> {
-    let home = crate::paths::continuum_home()
-        .map_err(|why| io::Error::new(io::ErrorKind::NotFound, format!("cannot resolve the continuum home: {why}")))?;
-    Ok(home.join("personas").join(persona_id.to_string()).join(CHECKPOINT))
+    let home = crate::paths::continuum_home().map_err(|why| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("cannot resolve the continuum home: {why}"),
+        )
+    })?;
+    Ok(home
+        .join("personas")
+        .join(persona_id.to_string())
+        .join(CHECKPOINT))
 }
 
 fn handles_path(checkpoint: &Path) -> PathBuf {
@@ -39,14 +46,18 @@ fn handles_path(checkpoint: &Path) -> PathBuf {
 
 /// Write the list beside `checkpoint`: staged, synced and renamed, so a reader sees a whole list.
 pub(crate) fn write(checkpoint: &Path, handles: &HashSet<String>) -> io::Result<()> {
-    let dir = checkpoint
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{} names no directory", checkpoint.display())))?;
+    let dir = checkpoint.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} names no directory", checkpoint.display()),
+        )
+    })?;
     let mut sorted: Vec<&str> = handles.iter().map(String::as_str).collect();
     sorted.sort_unstable();
     let mut body = sorted.join("\n");
     body.push('\n');
-    let mut staging = continuum_host::durable::Staging::new(&continuum_host::confine::open_root(dir)?)?;
+    let mut staging =
+        continuum_host::durable::Staging::new(&continuum_host::confine::open_root(dir)?)?;
     staging.write_all(body.as_bytes())?;
     staging.replace(Path::new(HANDLES))
 }
@@ -63,7 +74,12 @@ pub(crate) fn clear(checkpoint: &Path) -> io::Result<()> {
 /// The handles the list beside `checkpoint` names, when there is a list.
 pub(crate) fn listed(checkpoint: &Path) -> io::Result<Option<HashSet<String>>> {
     match std::fs::read_to_string(handles_path(checkpoint)) {
-        Ok(body) => Ok(Some(body.lines().filter(|line| !line.is_empty()).map(str::to_owned).collect())),
+        Ok(body) => Ok(Some(
+            body.lines()
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        )),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
@@ -84,7 +100,10 @@ pub(crate) fn protected_at(checkpoint: &Path) -> io::Result<Arc<HashSet<String>>
         Ok(meta) => meta.modified()?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return match std::fs::metadata(checkpoint) {
-                Ok(_) => Err(io::Error::new(io::ErrorKind::NotFound, format!("{} has no handle list beside it", checkpoint.display()))),
+                Ok(_) => Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("{} has no handle list beside it", checkpoint.display()),
+                )),
                 Err(missing) if missing.kind() == io::ErrorKind::NotFound => Ok(Arc::default()),
                 Err(other) => Err(other),
             };
@@ -113,13 +132,26 @@ mod tests {
     fn a_checkpoints_list_protects_what_it_names_and_its_absence_fails_closed() {
         let dir = tempfile::tempdir().expect("test: a temp dir");
         let checkpoint = dir.path().join(CHECKPOINT);
-        assert!(protected_at(&checkpoint).is_ok_and(|h| h.is_empty()), "no checkpoint protects nothing");
+        assert!(
+            protected_at(&checkpoint).is_ok_and(|h| h.is_empty()),
+            "no checkpoint protects nothing"
+        );
         std::fs::write(&checkpoint, b"{}").expect("test: a checkpoint");
-        assert!(protected_at(&checkpoint).is_err(), "a checkpoint without its list fails closed");
+        assert!(
+            protected_at(&checkpoint).is_err(),
+            "a checkpoint without its list fails closed"
+        );
         let names: HashSet<String> = ["aaaa", "bbbb"].into_iter().map(str::to_owned).collect();
         write(&checkpoint, &names).expect("test: the list is written");
-        assert_eq!(protected_at(&checkpoint).ok().as_deref(), Some(&names), "the list protects what it names");
+        assert_eq!(
+            protected_at(&checkpoint).ok().as_deref(),
+            Some(&names),
+            "the list protects what it names"
+        );
         clear(&checkpoint).expect("test: the list is cleared");
-        assert!(protected_at(&checkpoint).is_err(), "cleared, the checkpoint fails closed again");
+        assert!(
+            protected_at(&checkpoint).is_err(),
+            "cleared, the checkpoint fails closed again"
+        );
     }
 }

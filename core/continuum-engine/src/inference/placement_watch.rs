@@ -167,7 +167,10 @@ mod tests {
         );
         // Lookalike grammar must not parse — no guessing.
         assert_eq!(parse_offload_banner("offloaded all layers to GPU"), None);
-        assert_eq!(parse_offload_banner("slot update: task offloaded 3/4"), None);
+        assert_eq!(
+            parse_offload_banner("slot update: task offloaded 3/4"),
+            None
+        );
 
         let report = OffloadReport::new();
         assert_eq!(report.get(), None, "no banner yet = no report, not (0,0)");
@@ -189,7 +192,9 @@ mod tests {
         assert_eq!(report.get(), Some((63, 63)));
         watch.observe("warning: no usable GPU found, --gpu-layers option will be ignored");
         assert!(report.gpu_declined());
-        watch.observe("warning: one possible reason is that llama.cpp was compiled without GPU support");
+        watch.observe(
+            "warning: one possible reason is that llama.cpp was compiled without GPU support",
+        );
         assert!(report.gpu_declined());
     }
 }

@@ -19,7 +19,10 @@ pub struct ServingTeacher(pub Arc<ServingDaemonModule>);
 
 #[async_trait::async_trait]
 impl crate::cognition::eval::TeacherServing for ServingTeacher {
-    async fn run_teacher_batch(&self, request: TeacherBatchRequest) -> Result<RemediationCorpus, CommandError> {
+    async fn run_teacher_batch(
+        &self,
+        request: TeacherBatchRequest,
+    ) -> Result<RemediationCorpus, CommandError> {
         self.0.run_teacher_batch(request).await
     }
 }
@@ -314,7 +317,11 @@ impl ServingDaemonModule {
                 .begin_owned_restore(&capture.launch)
                 .await
                 .map_err(|e| failure(e.to_string()))?;
-            let restoring: &Restoring = batch.restoring.insert(Restoring { session, capture, bytes });
+            let restoring: &Restoring = batch.restoring.insert(Restoring {
+                session,
+                capture,
+                bytes,
+            });
             let capture = &restoring.capture;
             batch.phase = Phase::Checkpoint;
             let admitted = AtomicBool::new(false);
@@ -348,7 +355,11 @@ impl ServingDaemonModule {
             let mut board = self.resource_daemon.subscribe();
             capacity::await_capacity(
                 || PrivateTeacherLane::prepare(&base, &self.resource_daemon),
-                capacity::CapacitySignals { board: &mut board, memory, cancellation: &mut cancellation },
+                capacity::CapacitySignals {
+                    board: &mut board,
+                    memory,
+                    cancellation: &mut cancellation,
+                },
                 || self.intent.snapshot().revision == capture.intent_revision,
             )
             .await?
@@ -386,7 +397,12 @@ impl ServingDaemonModule {
             borrower.finished().await?;
             batch.borrower.take();
         }
-        let Some(Restoring { session, capture, bytes }) = batch.restoring.as_ref() else {
+        let Some(Restoring {
+            session,
+            capture,
+            bytes,
+        }) = batch.restoring.as_ref()
+        else {
             return Ok(());
         };
         let bytes = *bytes;
@@ -475,7 +491,9 @@ impl ServingDaemonModule {
 
     fn publish_teacher_restored(&self, prior: &ServingSnapshot, revision: u64) {
         let mut restored = prior.clone();
-        restored.ready_verified_at_ms = continuum_base::time::EpochMs::read().ok().map(continuum_base::time::EpochMs::millis);
+        restored.ready_verified_at_ms = continuum_base::time::EpochMs::read()
+            .ok()
+            .map(continuum_base::time::EpochMs::millis);
         Self::emit_serving(self.bus.get(), &restored);
         let _ = self.serving_tx.send_replace(restored.clone());
         self.acknowledge_verified_target(&restored, revision);

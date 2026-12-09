@@ -54,7 +54,10 @@ pub struct Tokens<'a> {
 /// compiler would refuse them anyway; the scan never panics on a file it cannot compile.
 pub fn tokenize(src: &str) -> Tokens<'_> {
     let bytes = src.as_bytes();
-    let mut out = Tokens { code: Vec::new(), comments: Vec::new() };
+    let mut out = Tokens {
+        code: Vec::new(),
+        comments: Vec::new(),
+    };
     let mut line = 1;
     let mut i = 0;
     while i < bytes.len() {
@@ -67,8 +70,14 @@ pub fn tokenize(src: &str) -> Tokens<'_> {
         } else if c.is_ascii_whitespace() {
             i += 1;
         } else if bytes[i..].starts_with(b"//") {
-            let end = bytes[i..].iter().position(|&b| b == b'\n').map_or(bytes.len(), |n| i + n); // map_or: a comment on the last line runs to the end
-            out.comments.push(Comment { text: &src[i + 2..end], line: start_line });
+            let end = bytes[i..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(bytes.len(), |n| i + n); // map_or: a comment on the last line runs to the end
+            out.comments.push(Comment {
+                text: &src[i + 2..end],
+                line: start_line,
+            });
             i = end;
         } else if bytes[i..].starts_with(b"/*") {
             i = block_comment_end(bytes, i + 2);
@@ -76,28 +85,48 @@ pub fn tokenize(src: &str) -> Tokens<'_> {
         } else if let Some(len) = raw_or_byte_string_len(bytes, i) {
             i += len;
             line += count_newlines(&bytes[start..i]);
-            out.code.push(Token { kind: Kind::Literal, text: &src[start..i], line: start_line });
+            out.code.push(Token {
+                kind: Kind::Literal,
+                text: &src[start..i],
+                line: start_line,
+            });
         } else if c == b'"' {
             i = quoted_end(bytes, i + 1, b'"');
             line += count_newlines(&bytes[start..i]);
-            out.code.push(Token { kind: Kind::Literal, text: &src[start..i], line: start_line });
+            out.code.push(Token {
+                kind: Kind::Literal,
+                text: &src[start..i],
+                line: start_line,
+            });
         } else if c == b'\'' {
             match char_literal_end(bytes, i) {
                 Some(end) => {
                     i = end;
-                    out.code.push(Token { kind: Kind::Literal, text: &src[start..i], line: start_line });
+                    out.code.push(Token {
+                        kind: Kind::Literal,
+                        text: &src[start..i],
+                        line: start_line,
+                    });
                 }
                 // A lifetime: the quote is punctuation and the name an identifier after it.
                 None => {
                     i += 1;
-                    out.code.push(Token { kind: Kind::Punct, text: &src[start..i], line: start_line });
+                    out.code.push(Token {
+                        kind: Kind::Punct,
+                        text: &src[start..i],
+                        line: start_line,
+                    });
                 }
             }
         } else if c.is_ascii_digit() {
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
-            out.code.push(Token { kind: Kind::Literal, text: &src[start..i], line: start_line });
+            out.code.push(Token {
+                kind: Kind::Literal,
+                text: &src[start..i],
+                line: start_line,
+            });
         } else if is_ident_byte(c) {
             if bytes[i..].starts_with(b"r#") {
                 i += 2; // a raw identifier, `r#type`
@@ -105,11 +134,19 @@ pub fn tokenize(src: &str) -> Tokens<'_> {
             while i < bytes.len() && is_ident_byte(bytes[i]) {
                 i += 1;
             }
-            out.code.push(Token { kind: Kind::Ident, text: &src[start..i], line: start_line });
+            out.code.push(Token {
+                kind: Kind::Ident,
+                text: &src[start..i],
+                line: start_line,
+            });
         } else {
             let len = src[i..].chars().next().map_or(1, char::len_utf8); // map_or: `i` is always on a char boundary inside `src`
             i += len;
-            out.code.push(Token { kind: Kind::Punct, text: &src[start..i], line: start_line });
+            out.code.push(Token {
+                kind: Kind::Punct,
+                text: &src[start..i],
+                line: start_line,
+            });
         }
     }
     out
@@ -182,7 +219,14 @@ fn raw_or_byte_string_len(bytes: &[u8], i: usize) -> Option<usize> {
     }
     at += 1;
     while at < bytes.len() {
-        if bytes[at] == b'"' && bytes[at + 1..].iter().take(hashes).filter(|&&b| b == b'#').count() == hashes {
+        if bytes[at] == b'"'
+            && bytes[at + 1..]
+                .iter()
+                .take(hashes)
+                .filter(|&&b| b == b'#')
+                .count()
+                == hashes
+        {
             return Some(at + 1 + hashes - i);
         }
         at += 1;
@@ -264,17 +308,33 @@ mod tests {
     fn literals_and_comments_are_never_code_and_lines_stay_true() {
         let src = "let s = \".all(db)\";\n/* .all(x)\n */ let r = r#\"a \" .all(\"#;\nq // .limit(\n  .all(db)";
         let tokens = tokenize(src);
-        let all = tokens.code.iter().filter(|t| t.is_ident("all")).collect::<Vec<_>>();
+        let all = tokens
+            .code
+            .iter()
+            .filter(|t| t.is_ident("all"))
+            .collect::<Vec<_>>();
         assert_eq!(all.len(), 1, "only the real call");
         assert_eq!(all[0].line, 5);
-        assert_eq!(tokens.comments, vec![Comment { text: " .limit(", line: 4 }]);
+        assert_eq!(
+            tokens.comments,
+            vec![Comment {
+                text: " .limit(",
+                line: 4
+            }]
+        );
     }
 
     // what this catches: a lifetime opening a char literal that swallows the rest of the line,
     // and a char literal holding a quote or brace breaking the stream.
     #[test]
     fn lifetimes_and_char_literals_are_told_apart() {
-        assert_eq!(texts("fn f<'a>(x: &'a str) { '\"' }"), ["fn", "f", "<", "'", "a", ">", "(", "x", ":", "&", "'", "a", "str", ")", "{", "'\"'", "}"]);
+        assert_eq!(
+            texts("fn f<'a>(x: &'a str) { '\"' }"),
+            [
+                "fn", "f", "<", "'", "a", ">", "(", "x", ":", "&", "'", "a", "str", ")", "{",
+                "'\"'", "}"
+            ]
+        );
         assert_eq!(texts("b'{' '\\n' 'é'"), ["b'{'", "'\\n'", "'é'"]);
     }
 

@@ -70,7 +70,6 @@ pub enum LatencyClass {
     Wan,
 }
 
-
 /// One inference capability this node can take. Composed by
 /// `probe_inference_capabilities` from a `HardwareProfile`; advertised by
 /// PR-2's grid announcer; scored by PR-3's router.

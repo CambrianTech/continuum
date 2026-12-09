@@ -30,7 +30,20 @@ use super::{Affordance, Experience, Layout, Member, ProofSpec, Region};
 /// room id, peer id, or card id is expected — the same discipline #396 is applying
 /// to airc identities. Serializes as a plain UUID string, so authored JSON stays
 /// readable and hand-editable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    TS,
+    schemars::JsonSchema,
+)]
 #[ts(
     export,
     export_to = "../../../protocol/typescript/experience/RecipeId.ts"
@@ -341,7 +354,10 @@ mod tests {
         assert_eq!(recipe.pipeline.len(), 2);
         assert_eq!(recipe.pipeline[0].command, "web/search");
         assert_eq!(recipe.pipeline[0].output_to.as_deref(), Some("found"));
-        assert_eq!(recipe.pipeline[1].condition.as_deref(), Some("$found.total != 0"));
+        assert_eq!(
+            recipe.pipeline[1].condition.as_deref(),
+            Some("$found.total != 0")
+        );
     }
 
     // what this catches: the recipe file has a PUBLISHED schema — an author's editor
@@ -363,7 +379,10 @@ mod tests {
         // demand one. The Rust type keeps `id` required (a loaded recipe always has
         // one); the file-level contract is the loader's, and it says optional.
         let mut json_schema = serde_json::to_value(&schema).expect("schema serializes");
-        if let Some(required) = json_schema.get_mut("required").and_then(serde_json::Value::as_array_mut) {
+        if let Some(required) = json_schema
+            .get_mut("required")
+            .and_then(serde_json::Value::as_array_mut)
+        {
             required.retain(|v| v.as_str() != Some("id"));
         }
         if let Some(id) = json_schema.pointer_mut("/properties/id") {

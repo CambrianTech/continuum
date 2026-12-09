@@ -63,7 +63,9 @@ pub fn need_tokens(d: &PersonaDemand) -> Option<NeedSample> {
     let (exact, bounds) = split_ring(d);
     let bounded = held_median(&exact, &bounds).max(bounds.iter().copied().max());
     let held = match (held_median(&exact, &[]), bounded) {
-        (Some(measured), Some(estimate)) if measured >= estimate => Some(NeedSample::Exact(measured)),
+        (Some(measured), Some(estimate)) if measured >= estimate => {
+            Some(NeedSample::Exact(measured))
+        }
         (_, estimate) => estimate.map(|at_least| NeedSample::AtLeast { at_least }),
     };
     match (held, d.floor_tokens) {
@@ -82,24 +84,38 @@ pub fn need_tokens(d: &PersonaDemand) -> Option<NeedSample> {
 /// the allocator's, which shares what remains in proportion to what each mind still needs, so no
 /// mind's need leaves another dark (`capacity::window_grant`). `None` until a sample or a floor is
 /// measured; the allocator then gates on the wish.
-pub fn resident_need(d: &PersonaDemand) -> Option<crate::inference::planning::window_allocator::observed::Observed<crate::inference::planning::window_allocator::Tokens>> {
+pub fn resident_need(
+    d: &PersonaDemand,
+) -> Option<
+    crate::inference::planning::window_allocator::observed::Observed<
+        crate::inference::planning::window_allocator::Tokens,
+    >,
+> {
     use crate::inference::planning::window_allocator::Tokens;
     // A bound stays a bound over her floor (`Observed::over`): admission reads it through
     // `Observed::within`, which collapses the bound into what exists and never the floor. Read as
     // exact, a bound past the ceiling was never granted, never held and never measured again: every
     // act parked for good (BigMama, Sahar on dc01d9563, 2026-11-11 09:19-11:59Z: 'NeedAboveCeiling
     // 116240/58112' at fit 29,056; Codex traced it here, and found the floor case on #5931).
-    need_tokens(d)?.try_map(Tokens::new).map(|need| need.over(d.floor_tokens.and_then(Tokens::new)))
+    need_tokens(d)?
+        .try_map(Tokens::new)
+        .map(|need| need.over(d.floor_tokens.and_then(Tokens::new)))
 }
 
 /// Her need ring's observed slots, split into exact sizes and censored bounds.
 fn split_ring(d: &PersonaDemand) -> (Vec<u32>, Vec<u32>) {
     let observed = d.need_recent.iter().copied().filter(|s| s.value() > 0);
-    let (bounds, exact): (Vec<NeedSample>, Vec<NeedSample>) = observed.partition(NeedSample::is_bound);
-    (exact.into_iter().map(NeedSample::value).collect(), bounds.into_iter().map(NeedSample::value).collect())
+    let (bounds, exact): (Vec<NeedSample>, Vec<NeedSample>) =
+        observed.partition(NeedSample::is_bound);
+    (
+        exact.into_iter().map(NeedSample::value).collect(),
+        bounds.into_iter().map(NeedSample::value).collect(),
+    )
 }
 
 /// The upper median, as `median_of` reads a ring: the share of turns past it falls below half.
 fn held_median(exact: &[u32], bounds: &[u32]) -> Option<u32> {
-    product_limit(exact, bounds, |survival_num, survival_den| survival_num * 2 < survival_den)
+    product_limit(exact, bounds, |survival_num, survival_den| {
+        survival_num * 2 < survival_den
+    })
 }

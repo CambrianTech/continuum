@@ -50,8 +50,16 @@ impl<'a> GroundingPiece<'a> {
     pub fn whole(c: &'a Contribution) -> Self {
         // A block whose SOURCE cut it short still owes its reader the notice, even
         // when every delivered part fits: reserve it here so the budget stays exact.
-        let notice = if c.source_truncated { usize::from(!c.content.is_empty()) + Self::notice_bytes(c, 0) } else { 0 };
-        Self { contribution: c, body: Body::Whole, tokens: Self::cost(c, c.content.len() + notice) }
+        let notice = if c.source_truncated {
+            usize::from(!c.content.is_empty()) + Self::notice_bytes(c, 0)
+        } else {
+            0
+        };
+        Self {
+            contribution: c,
+            body: Body::Whole,
+            tokens: Self::cost(c, c.content.len() + notice),
+        }
     }
 
     pub(in super::super) const NOTICE_SUFFIX: &'static str = " more not shown (context budget)";
@@ -72,7 +80,11 @@ impl<'a> GroundingPiece<'a> {
             (n, false) => n.to_string(),
         };
         // With no number to show, the suffix's leading space would dangle ("… more").
-        let suffix = if count.is_empty() { Self::NOTICE_SUFFIX.trim_start() } else { Self::NOTICE_SUFFIX };
+        let suffix = if count.is_empty() {
+            Self::NOTICE_SUFFIX.trim_start()
+        } else {
+            Self::NOTICE_SUFFIX
+        };
         let mut text = format!("…{count}{suffix}");
         if let Some(cmd) = c.expand_command {
             text.push_str(Self::EXPAND_PREFIX);
@@ -97,7 +109,11 @@ impl<'a> GroundingPiece<'a> {
         Some(if c.parts.len() >= 2 {
             Self::notice_text(c, c.parts.len())
         } else {
-            format!("…{}{}{cmd}`", Self::NOTICE_SUFFIX.trim_start(), Self::EXPAND_PREFIX)
+            format!(
+                "…{}{}{cmd}`",
+                Self::NOTICE_SUFFIX.trim_start(),
+                Self::EXPAND_PREFIX
+            )
         })
     }
 
@@ -113,19 +129,37 @@ impl<'a> GroundingPiece<'a> {
                 bytes.push(total);
             }
             for units in (1..c.parts.len()).rev() {
-                let tokens = Self::cost(c, bytes[units - 1] + 1 + Self::notice_bytes(c, c.parts.len() - units));
-                levels.push(Self { contribution: c, body: Body::Units(units), tokens });
+                let tokens = Self::cost(
+                    c,
+                    bytes[units - 1] + 1 + Self::notice_bytes(c, c.parts.len() - units),
+                );
+                levels.push(Self {
+                    contribution: c,
+                    body: Body::Units(units),
+                    tokens,
+                });
             }
         } else {
             let mut above = c.content.clone();
-            while let Some(summary) = continuum_context::levels::summarize(&above, continuum_context::levels::Shape::Output) {
+            while let Some(summary) = continuum_context::levels::summarize(
+                &above,
+                continuum_context::levels::Shape::Output,
+            ) {
                 let tokens = Self::cost(c, summary.len());
-                levels.push(Self { contribution: c, body: Body::Summary(summary.clone()), tokens });
+                levels.push(Self {
+                    contribution: c,
+                    body: Body::Summary(summary.clone()),
+                    tokens,
+                });
                 above = summary;
             }
         }
         if let Some(handle) = Self::handle_text(c) {
-            levels.push(Self { contribution: c, body: Body::Handle, tokens: Self::cost(c, handle.len()) });
+            levels.push(Self {
+                contribution: c,
+                body: Body::Handle,
+                tokens: Self::cost(c, handle.len()),
+            });
         }
         let mut kept: Vec<Self> = Vec::with_capacity(levels.len());
         for level in levels {
@@ -144,11 +178,18 @@ impl<'a> GroundingPiece<'a> {
         if c.parts.len() < 2 {
             return whole;
         }
-        let tokens = Self::cost(c, c.parts[0].len() + 1 + Self::notice_bytes(c, c.parts.len() - 1));
+        let tokens = Self::cost(
+            c,
+            c.parts[0].len() + 1 + Self::notice_bytes(c, c.parts.len() - 1),
+        );
         if tokens >= whole.tokens {
             return whole;
         }
-        Self { contribution: c, body: Body::Units(1), tokens }
+        Self {
+            contribution: c,
+            body: Body::Units(1),
+            tokens,
+        }
     }
 
     pub(in super::super) fn append_notice(c: &Contribution, omitted: usize, out: &mut String) {
@@ -198,8 +239,16 @@ impl<'a> GroundingOffer<'a> {
     /// Every contribution that renders in the assembled-context message (not a view block, not
     /// the verdict), each at its levels.
     pub(in super::super) fn of(ws: &'a Workspace, charge: &dyn Fn(usize) -> u32) -> Self {
-        let mut offered: Vec<&Contribution> = ws.broadcast.iter().filter(|c| c.decision.is_none() && !c.trailing).collect();
-        offered.sort_by(|a, b| a.standing_grounding.cmp(&b.standing_grounding).then(a.salience.total_cmp(&b.salience)));
+        let mut offered: Vec<&Contribution> = ws
+            .broadcast
+            .iter()
+            .filter(|c| c.decision.is_none() && !c.trailing)
+            .collect();
+        offered.sort_by(|a, b| {
+            a.standing_grounding
+                .cmp(&b.standing_grounding)
+                .then(a.salience.total_cmp(&b.salience))
+        });
         let header = LlmDeliberationFaculty::working_context_header_cost();
         let count = offered.len();
         let mut pieces = Vec::with_capacity(count);
@@ -208,19 +257,36 @@ impl<'a> GroundingOffer<'a> {
         for (index, c) in offered.into_iter().enumerate() {
             let levels = GroundingPiece::levels(c);
             // The header renders with the block, so the most important item carries it.
-            let with_header = |tokens: usize| if index + 1 == count { tokens + header } else { tokens };
+            let with_header = |tokens: usize| {
+                if index + 1 == count {
+                    tokens + header
+                } else {
+                    tokens
+                }
+            };
             // Below its last level it leaves the turn, unless that level is its handle or it is
             // standing grounding, whose last level is its minimum: a greedier, more important item
             // taking one more unit must never drop the activity's wall (the M5 work-tools change:
             // two schemas fewer in her hands let the roster take a unit and the wall left).
-            let leaves = (!c.standing_grounding && levels.last().is_some_and(|last| last.body != Body::Handle)).then_some((0, None));
-            let smaller = levels.iter().enumerate().skip(1).map(|(level, piece)| (charge(with_header(piece.tokens)), Some(level))).chain(leaves);
+            let leaves = (!c.standing_grounding
+                && levels.last().is_some_and(|last| last.body != Body::Handle))
+            .then_some((0, None));
+            let smaller = levels
+                .iter()
+                .enumerate()
+                .skip(1)
+                .map(|(level, piece)| (charge(with_header(piece.tokens)), Some(level)))
+                .chain(leaves);
             let (rungs, map) = Rungs::kept(charge(with_header(levels[0].tokens)), Some(0), smaller);
             items.push(rungs);
             pieces.push(levels);
             rung_levels.push(map);
         }
-        Self { pieces, rung_levels, leveled: Leveled::new(items) }
+        Self {
+            pieces,
+            rung_levels,
+            leveled: Leveled::new(items),
+        }
     }
 
     /// The pieces `rungs` (one per item, or none: the grounding left the turn) render, in the
@@ -229,7 +295,12 @@ impl<'a> GroundingOffer<'a> {
         if rungs.len() != self.pieces.len() {
             return Vec::new();
         }
-        let chosen: Vec<Option<usize>> = self.rung_levels.iter().zip(rungs).map(|(map, &rung)| map[rung]).collect();
+        let chosen: Vec<Option<usize>> = self
+            .rung_levels
+            .iter()
+            .zip(rungs)
+            .map(|(map, &rung)| map[rung])
+            .collect();
         if chosen.last().is_some_and(Option::is_none) {
             return Vec::new();
         }
@@ -245,10 +316,15 @@ impl<'a> GroundingOffer<'a> {
         // decides how much of each is shown, never where the survivors sit).
         out.sort_by(|a, b| {
             let (a, b) = (a.contribution, b.contribution);
-            u8::from(!a.stable).cmp(&u8::from(!b.stable)).then_with(|| match (a.stable, b.stable) {
-                (true, true) => deliberation_prompt::stable_prefix_order(a.faculty.as_str(), b.faculty.as_str()),
-                _ => a.salience.total_cmp(&b.salience).reverse(),
-            })
+            u8::from(!a.stable)
+                .cmp(&u8::from(!b.stable))
+                .then_with(|| match (a.stable, b.stable) {
+                    (true, true) => deliberation_prompt::stable_prefix_order(
+                        a.faculty.as_str(),
+                        b.faculty.as_str(),
+                    ),
+                    _ => a.salience.total_cmp(&b.salience).reverse(),
+                })
         });
         out
     }
@@ -259,11 +335,18 @@ mod tests {
     use super::*;
 
     fn board() -> Contribution {
-        let parts: Vec<String> = (0..12).map(|i| format!("[card {i}] a card on the board with its title and its state")).collect();
-        Contribution::context(FacultyId::Custom("room-kanban".to_string()), parts.join("\n"), 0.9, "the board")
-            .with_parts(parts)
-            .with_expand_command(Some("work/list"))
-            .standing_grounding()
+        let parts: Vec<String> = (0..12)
+            .map(|i| format!("[card {i}] a card on the board with its title and its state"))
+            .collect();
+        Contribution::context(
+            FacultyId::Custom("room-kanban".to_string()),
+            parts.join("\n"),
+            0.9,
+            "the board",
+        )
+        .with_parts(parts)
+        .with_expand_command(Some("work/list"))
+        .standing_grounding()
     }
 
     // what this catches (Aiko on the M5, 2026-11-07: "assembled context suppressed: zero token
@@ -290,8 +373,16 @@ mod tests {
         let top = board();
         // A lesser block with levels of its own (an atomic one is its own summary and may stay
         // whole beside a summarized top block, the view's rule).
-        let notes: Vec<String> = (0..12).map(|i| format!("note {i}: a feeling about the work, said at some length")).collect();
-        let lesser = Contribution::context(FacultyId::Custom("affect".to_string()), notes.join("\n"), 0.3, "a feeling").with_parts(notes);
+        let notes: Vec<String> = (0..12)
+            .map(|i| format!("note {i}: a feeling about the work, said at some length"))
+            .collect();
+        let lesser = Contribution::context(
+            FacultyId::Custom("affect".to_string()),
+            notes.join("\n"),
+            0.3,
+            "a feeling",
+        )
+        .with_parts(notes);
         let mut ws = Workspace::new("what is on the board?");
         ws.broadcast.push(lesser);
         ws.broadcast.push(top);
@@ -299,10 +390,21 @@ mod tests {
         let whole_top = GroundingPiece::whole(&ws.broadcast[1]).tokens as u32;
         let choice = offer.leveled.reduce(whole_top);
         let rendered = offer.rendered(&choice.rungs);
-        let top_piece = rendered.iter().find(|p| p.contribution.faculty.as_str() == "room-kanban").expect("the top block renders"); // JUSTIFIED: test fixture
-        let lesser_whole = rendered.iter().any(|p| p.contribution.faculty.as_str() == "affect" && p.body == Body::Whole);
-        assert!(top_piece.body == Body::Whole || !lesser_whole, "a lesser block whole beside a collapsed top one");
+        let top_piece = rendered
+            .iter()
+            .find(|p| p.contribution.faculty.as_str() == "room-kanban")
+            .expect("the top block renders"); // JUSTIFIED: test fixture
+        let lesser_whole = rendered
+            .iter()
+            .any(|p| p.contribution.faculty.as_str() == "affect" && p.body == Body::Whole);
+        assert!(
+            top_piece.body == Body::Whole || !lesser_whole,
+            "a lesser block whole beside a collapsed top one"
+        );
         let none = GroundingOffer::of(&ws, &|tokens| tokens as u32);
-        assert!(none.rendered(&[]).is_empty(), "grounding that left the turn renders nothing");
+        assert!(
+            none.rendered(&[]).is_empty(),
+            "grounding that left the turn renders nothing"
+        );
     }
 }

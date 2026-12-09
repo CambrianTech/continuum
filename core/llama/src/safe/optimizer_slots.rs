@@ -109,7 +109,12 @@ impl Slots {
     /// admitted but did not survive. More resident than admitted is a defect, reported on each visit
     /// and never added to the charge: it was never granted, so a release never exceeds what was
     /// admitted.
-    pub(super) fn reconcile(&self, lease: &dyn OptimizerLease, role: Role, resident: u64) -> Option<Unadmitted> {
+    pub(super) fn reconcile(
+        &self,
+        lease: &dyn OptimizerLease,
+        role: Role,
+        resident: u64,
+    ) -> Option<Unadmitted> {
         let charged = &self.0[role.index()];
         let admitted = charged.bytes.get();
         if admitted > resident {
@@ -119,7 +124,10 @@ impl Slots {
             charged.bytes.set(resident);
         }
         let excess = resident.saturating_sub(charged.bytes.get());
-        (excess > 0).then_some(Unadmitted { role, bytes: excess })
+        (excess > 0).then_some(Unadmitted {
+            role,
+            bytes: excess,
+        })
     }
 
     /// Native code confirmed no optimizer references the shadow: release every admitted byte (an
@@ -151,7 +159,11 @@ mod tests {
 
     impl Recorded {
         fn with(budget: u64) -> Self {
-            Self { budget, charged: AtomicU64::new(0), log: Mutex::new(Vec::new()) }
+            Self {
+                budget,
+                charged: AtomicU64::new(0),
+                log: Mutex::new(Vec::new()),
+            }
         }
         fn charged(&self) -> u64 {
             self.charged.load(Ordering::Relaxed)
@@ -181,7 +193,10 @@ mod tests {
     }
 
     fn on(role: Role) -> Slot {
-        Slot { role, device: BufferType(NonNull::dangling()) }
+        Slot {
+            role,
+            device: BufferType(NonNull::dangling()),
+        }
     }
 
     /// What the owner's visit found resident: (static, host).
@@ -206,7 +221,11 @@ mod tests {
         assert!(a.ask(&lease, on(Role::Host), 32));
         assert!(visited(&lease, &a, (270_368, 32)).is_empty());
         assert_eq!(lease.charged(), 270_400, "exactly the two buffers, once");
-        assert_eq!(lease.entries(), 2, "the revisit admitted and released nothing");
+        assert_eq!(
+            lease.entries(),
+            2,
+            "the revisit admitted and released nothing"
+        );
     }
 
     // what this catches: a device preflight then a host refusal in one group leaving the static
@@ -218,9 +237,20 @@ mod tests {
         let a = Slots::default();
         assert!(a.ask(&lease, on(Role::Static), 270_368));
         assert!(!a.ask(&lease, on(Role::Host), 32), "over budget");
-        assert_eq!(lease.charged(), 270_368, "held until native code proves what survived");
+        assert_eq!(
+            lease.charged(),
+            270_368,
+            "held until native code proves what survived"
+        );
         assert!(visited(&lease, &a, (0, 0)).is_empty());
-        assert_eq!((a.charged(Role::Static), a.charged(Role::Host), lease.charged()), (0, 0, 0));
+        assert_eq!(
+            (
+                a.charged(Role::Static),
+                a.charged(Role::Host),
+                lease.charged()
+            ),
+            (0, 0, 0)
+        );
     }
 
     // what this catches: a refused host request on a revisit keeping the old host bytes charged,
@@ -232,9 +262,19 @@ mod tests {
         let a = Slots::default();
         assert!(a.ask(&lease, on(Role::Static), 270_368) && a.ask(&lease, on(Role::Host), 32));
         assert!(visited(&lease, &a, (270_368, 32)).is_empty());
-        assert!(!a.ask(&lease, on(Role::Host), 64), "the revisit needs 32 more than the budget holds");
+        assert!(
+            !a.ask(&lease, on(Role::Host), 64),
+            "the revisit needs 32 more than the budget holds"
+        );
         assert!(visited(&lease, &a, (270_368, 0)).is_empty());
-        assert_eq!((a.charged(Role::Static), a.charged(Role::Host), lease.charged()), (270_368, 0, 270_368));
+        assert_eq!(
+            (
+                a.charged(Role::Static),
+                a.charged(Role::Host),
+                lease.charged()
+            ),
+            (270_368, 0, 270_368)
+        );
     }
 
     // what this catches: a smaller buffer keeping the larger charge after native code proved it
@@ -244,7 +284,10 @@ mod tests {
         let lease = Recorded::with(u64::MAX);
         let a = Slots::default();
         assert!(a.ask(&lease, on(Role::Static), 1_000) && a.ask(&lease, on(Role::Host), 64));
-        assert!(a.ask(&lease, on(Role::Host), 16), "a smaller request releases nothing yet");
+        assert!(
+            a.ask(&lease, on(Role::Host), 16),
+            "a smaller request releases nothing yet"
+        );
         assert_eq!(lease.charged(), 1_064);
         assert!(visited(&lease, &a, (1_000, 16)).is_empty());
         assert_eq!(lease.charged(), 1_016);
@@ -260,17 +303,35 @@ mod tests {
         let lease = Recorded::with(u64::MAX);
         let a = Slots::default();
         assert!(a.ask(&lease, on(Role::Host), 32));
-        assert_eq!(visited(&lease, &a, (0, 64)), vec![Unadmitted { role: Role::Host, bytes: 32 }]);
-        assert_eq!(a.charged(Role::Host), 32, "the charge stays what was admitted");
+        assert_eq!(
+            visited(&lease, &a, (0, 64)),
+            vec![Unadmitted {
+                role: Role::Host,
+                bytes: 32
+            }]
+        );
+        assert_eq!(
+            a.charged(Role::Host),
+            32,
+            "the charge stays what was admitted"
+        );
         assert!(visited(&lease, &a, (0, 0)).is_empty());
-        assert_eq!(lease.charged(), 0, "released exactly the 32 admitted, never the 64 observed");
+        assert_eq!(
+            lease.charged(),
+            0,
+            "released exactly the 32 admitted, never the 64 observed"
+        );
 
         // The same through a confirmed release.
         let b = Slots::default();
         assert!(b.ask(&lease, on(Role::Host), 32));
         assert_eq!(visited(&lease, &b, (0, 64)).len(), 1);
         b.release_all(&lease);
-        assert_eq!(lease.charged(), 0, "a release never exceeds what was admitted");
+        assert_eq!(
+            lease.charged(),
+            0,
+            "a release never exceeds what was admitted"
+        );
     }
 
     // what this catches: an optimizer buffer name this crate does not know charged under a guessed

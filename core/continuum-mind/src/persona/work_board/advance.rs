@@ -6,10 +6,9 @@ use std::sync::Arc;
 use airc_lib::{Airc, CardState, ChangeWorkCardState, CreateWorkCard, Priority, WorkCardId};
 use uuid::Uuid;
 
-
-use crate::cognition::card_facts::{is_concluded, short8};
-use super::horizon::{card_in_subscribed_rooms, follow_card_room, room_holding_card};
 use super::events::emit_card_state_changed;
+use super::horizon::{card_in_subscribed_rooms, follow_card_room, room_holding_card};
+use crate::cognition::card_facts::{is_concluded, short8};
 
 /// Transition a work card's lifecycle state AND feed the grade/lifecycle
 /// subscribers in-process — the ONE place a card's state is written and
@@ -143,13 +142,11 @@ pub async fn advance_card_state_effective(
     // gated-finisher-goes-to-review rule, since a review card with no submission is the same
     // stall one step later (Cormac on #5653).
     let mut closed_by_findings = false;
-    if (finishing || state == CardState::Review)
-        && gated
-        && review_parent.is_none()
-    {
+    if (finishing || state == CardState::Review) && gated && review_parent.is_none() {
         if let Some(root) = actor.and_then(crate::cognition::persona_workspace::acting_root_of) {
             // Read only for a close: whether her ledger records a findings conclusion.
-            let findings = state == CardState::Closed && concluded_by_findings(airc, card_id, actor).await;
+            let findings =
+                state == CardState::Closed && concluded_by_findings(airc, card_id, actor).await;
             match checkout_change(&root) {
                 ChangeVerdict::NoChange if findings => {
                     closed_by_findings = true;
@@ -223,8 +220,13 @@ pub async fn advance_card_state_effective(
             // on the pass: its grade is its finish.
             if passed {
                 if let Some((_, parent_card)) = card_in_subscribed_rooms(airc, parent_id).await {
-                    let graded = crate::recipe::benchmark_catalog::graded_at_submit(&parent_card.title);
-                    let finish = passed_parent(parent_card.pull_request.is_some(), &parent_card.state, graded);
+                    let graded =
+                        crate::recipe::benchmark_catalog::graded_at_submit(&parent_card.title);
+                    let finish = passed_parent(
+                        parent_card.pull_request.is_some(),
+                        &parent_card.state,
+                        graded,
+                    );
                     if finish != PassedParent::Close {
                         if parent_card.state != CardState::Review {
                             raw_advance(airc, parent_id, CardState::Review, via).await?;
@@ -403,8 +405,13 @@ fn resident_finish(actor: Option<Uuid>, pr_linked: bool, current: &CardState) ->
 async fn concluded_by_findings(airc: &Arc<Airc>, card_id: WorkCardId, actor: Option<Uuid>) -> bool {
     use crate::experience::ledger::LedgerStore as _;
     let Some(actor) = actor else { return false };
-    let Some((room, _)) = card_in_subscribed_rooms(airc, card_id).await else { return false };
-    match crate::experience::ledger::WallLedgerStore::new(airc.clone()).read(&room, card_id.as_uuid()).await {
+    let Some((room, _)) = card_in_subscribed_rooms(airc, card_id).await else {
+        return false;
+    };
+    match crate::experience::ledger::WallLedgerStore::new(airc.clone())
+        .read(&room, card_id.as_uuid())
+        .await
+    {
         Ok(Some(ledger)) => established_by(&ledger, actor),
         Ok(None) | Err(_) => false,
     }
@@ -415,7 +422,10 @@ fn established_by(ledger: &crate::experience::ledger::CardLedger, actor: Uuid) -
     ledger.by == actor && ledger.known.iter().any(|fact| !fact.trim().is_empty())
 }
 
-pub(crate) async fn open_review_card(airc: &Arc<Airc>, parent: WorkCardId) -> Result<WorkCardId, String> {
+pub(crate) async fn open_review_card(
+    airc: &Arc<Airc>,
+    parent: WorkCardId,
+) -> Result<WorkCardId, String> {
     let (room, card) = card_in_subscribed_rooms(airc, parent)
         .await
         .ok_or_else(|| "parent card is on no subscribed room's board".to_string())?;
@@ -423,7 +433,14 @@ pub(crate) async fn open_review_card(airc: &Arc<Airc>, parent: WorkCardId) -> Re
         // A room's own card (not a bench card): its review card comes from the parent
         // itself, under the room's policy (card fa4aaaaa). The bench branch below is
         // unchanged.
-        return open_room_review_card(airc, &room, &card, parent, card.latest_submission().map(|s| s.submission_id)).await;
+        return open_room_review_card(
+            airc,
+            &room,
+            &card,
+            parent,
+            card.latest_submission().map(|s| s.submission_id),
+        )
+        .await;
     };
     let owner = card
         .owner
@@ -466,10 +483,18 @@ async fn review_once(
     submission: Option<airc_work::SubmissionId>,
     card: CreateWorkCard,
 ) -> Result<WorkCardId, String> {
-    super::create_once::create_once(airc, room, super::create_once::NewCard::Review { parent, submission, card })
-        .await
-        .map(|made| made.card.card_id())
-        .map_err(|e| e.to_string())
+    super::create_once::create_once(
+        airc,
+        room,
+        super::create_once::NewCard::Review {
+            parent,
+            submission,
+            card,
+        },
+    )
+    .await
+    .map(|made| made.card.card_id())
+    .map_err(|e| e.to_string())
 }
 
 /// Post the review card for a ROOM's own card (not a bench card): titled and described
@@ -589,8 +614,14 @@ mod tests {
             by,
         };
         assert!(established_by(&ledger(her, vec!["llm_deliberation_faculty.rs is 931 lines; the cited line 2496 is gone (73196f51a)"]), her));
-        assert!(!established_by(&ledger(Uuid::from_u128(2), vec!["a fact"]), her), "another holder's ledger");
-        assert!(!established_by(&ledger(her, vec!["  "]), her), "a ledger that establishes nothing");
+        assert!(
+            !established_by(&ledger(Uuid::from_u128(2), vec!["a fact"]), her),
+            "another holder's ledger"
+        );
+        assert!(
+            !established_by(&ledger(her, vec!["  "]), her),
+            "a ledger that establishes nothing"
+        );
     }
     use super::*;
 
@@ -608,13 +639,23 @@ mod tests {
                 .expect("a local airc scope opens without a daemon"),
         );
         let room = airc.join("gated-room").await.expect("join the gated room");
-        let binding = serde_json::json!({"recipe": "project", "params": {"review": {"required": 1}}});
-        airc.publish_wall_post_in(&room, crate::experience::binding::RECIPE_WALL_CATEGORY.to_string(), binding.to_string(), None)
-            .await
-            .expect("the room declares a review policy");
+        let binding =
+            serde_json::json!({"recipe": "project", "params": {"review": {"required": 1}}});
+        airc.publish_wall_post_in(
+            &room,
+            crate::experience::binding::RECIPE_WALL_CATEGORY.to_string(),
+            binding.to_string(),
+            None,
+        )
+        .await
+        .expect("the room declares a review policy");
         let repo = airc_lib::RepoId::new("github.com/CambrianTech/continuum").expect("repo");
         let card = airc
-            .create_work_card(airc_lib::CreateWorkCard::new(repo, "is line 2496 still live?", airc_lib::Priority::P1))
+            .create_work_card(airc_lib::CreateWorkCard::new(
+                repo,
+                "is line 2496 still live?",
+                airc_lib::Priority::P1,
+            ))
             .await
             .expect("card");
         let her = Uuid::new_v4();
@@ -645,21 +686,54 @@ mod tests {
                 .env("GIT_COMMITTER_DATE", "2000-01-01T00:00:00Z")
                 .output()
                 .expect("git runs");
-            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
         };
         git(&["init", "-q"]);
-        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base"]);
-        crate::cognition::persona_workspace::note_acting_root_in(her, None, Some(checkout.path().to_path_buf()));
-        assert_eq!(checkout_change(checkout.path()), ChangeVerdict::NoChange, "the fixture is a clean checkout");
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "base",
+        ]);
+        crate::cognition::persona_workspace::note_acting_root_in(
+            her,
+            None,
+            Some(checkout.path().to_path_buf()),
+        );
+        assert_eq!(
+            checkout_change(checkout.path()),
+            ChangeVerdict::NoChange,
+            "the fixture is a clean checkout"
+        );
 
-        let landed = advance_card_state_effective(&airc, card, CardState::Closed, "work_state", Some(her))
+        let landed =
+            advance_card_state_effective(&airc, card, CardState::Closed, "work_state", Some(her))
+                .await
+                .expect("a findings close lands");
+        assert_eq!(
+            landed,
+            CardState::Closed,
+            "a findings close never goes to review"
+        );
+        let (_, after) = card_in_subscribed_rooms(&airc, card)
             .await
-            .expect("a findings close lands");
-        assert_eq!(landed, CardState::Closed, "a findings close never goes to review");
-        let (_, after) = card_in_subscribed_rooms(&airc, card).await.expect("the card is on her board");
+            .expect("the card is on her board");
         assert_eq!(after.state, CardState::Closed);
         let board = airc.work_board_in(&room).await.expect("board");
-        assert_eq!(board.review_cards_for(card).count(), 0, "no review card was opened for a card with nothing to review");
+        assert_eq!(
+            board.review_cards_for(card).count(),
+            0,
+            "no review card was opened for a card with nothing to review"
+        );
     }
 
     // what this catches (card 4356a90f, Codex on #5399): a resident's `closed` after a pass
@@ -671,23 +745,61 @@ mod tests {
     #[test]
     fn a_pass_with_no_pull_request_keeps_the_card_in_review() {
         use PassedParent::*;
-        assert_eq!(passed_parent(false, &CardState::Review, false), AwaitPullRequest, "no PR: stays in Review, never closed");
-        assert_eq!(passed_parent(false, &CardState::InProgress, false), AwaitPullRequest);
-        assert_eq!(passed_parent(true, &CardState::Review, false), AwaitMerge, "a PR: waits for its merge");
-        assert_eq!(passed_parent(false, &CardState::Review, true), Close, "an oracle-graded card finishes on its grade");
-        assert_eq!(passed_parent(true, &CardState::Merged, false), Close, "already merged: nothing to wait for");
+        assert_eq!(
+            passed_parent(false, &CardState::Review, false),
+            AwaitPullRequest,
+            "no PR: stays in Review, never closed"
+        );
+        assert_eq!(
+            passed_parent(false, &CardState::InProgress, false),
+            AwaitPullRequest
+        );
+        assert_eq!(
+            passed_parent(true, &CardState::Review, false),
+            AwaitMerge,
+            "a PR: waits for its merge"
+        );
+        assert_eq!(
+            passed_parent(false, &CardState::Review, true),
+            Close,
+            "an oracle-graded card finishes on its grade"
+        );
+        assert_eq!(
+            passed_parent(true, &CardState::Merged, false),
+            Close,
+            "already merged: nothing to wait for"
+        );
     }
 
     #[test]
     fn a_residents_finish_waits_for_the_merge_and_never_undoes_it() {
         use ResidentFinish::*;
         let her = Some(Uuid::from_u128(7));
-        assert_eq!(resident_finish(her, true, &CardState::Review), AwaitMerge, "after a pass, her close waits");
-        assert_eq!(resident_finish(her, true, &CardState::InProgress), AwaitMerge);
-        assert_eq!(resident_finish(her, true, &CardState::Merged), StayMerged, "merged stays merged");
+        assert_eq!(
+            resident_finish(her, true, &CardState::Review),
+            AwaitMerge,
+            "after a pass, her close waits"
+        );
+        assert_eq!(
+            resident_finish(her, true, &CardState::InProgress),
+            AwaitMerge
+        );
+        assert_eq!(
+            resident_finish(her, true, &CardState::Merged),
+            StayMerged,
+            "merged stays merged"
+        );
         assert_eq!(resident_finish(her, false, &CardState::Merged), StayMerged);
-        assert_eq!(resident_finish(her, false, &CardState::Review), Proceed, "no PR: a close is a close");
-        assert_eq!(resident_finish(None, true, &CardState::Review), Proceed, "the operator is never held");
+        assert_eq!(
+            resident_finish(her, false, &CardState::Review),
+            Proceed,
+            "no PR: a close is a close"
+        );
+        assert_eq!(
+            resident_finish(None, true, &CardState::Review),
+            Proceed,
+            "the operator is never held"
+        );
         assert_eq!(resident_finish(None, true, &CardState::Merged), Proceed);
     }
 }
@@ -756,7 +868,8 @@ pub(crate) async fn close_superseded_reviews(
             .review_request(current_review)
             .map(|r| r.submission_id)
             .unwrap_or(submissions[0].submission_id); // unwrap_or: an unbound legacy round settles the newest submission; empty was guarded above
-        let Some(accepted_idx) = submissions.iter().position(|s| s.submission_id == accepted) else {
+        let Some(accepted_idx) = submissions.iter().position(|s| s.submission_id == accepted)
+        else {
             continuum_base::probe!(
                 class = "work.review.superseded_sweep_failed",
                 parent = %short8(parent_id.as_uuid()),
@@ -781,7 +894,9 @@ pub(crate) async fn close_superseded_reviews(
                 .review_request(card.card_id)
                 .map(|r| r.submission_id)
                 .unwrap_or(submissions[0].submission_id); // unwrap_or: an unbound legacy round targets the newest submission in transcript order; nonempty guarded above
-            let Some(candidate_idx) = submissions.iter().position(|s| s.submission_id == candidate)
+            let Some(candidate_idx) = submissions
+                .iter()
+                .position(|s| s.submission_id == candidate)
             else {
                 continuum_base::probe!(
                     class = "work.review.superseded_close_failed",
@@ -826,4 +941,3 @@ pub(crate) async fn close_superseded_reviews(
         );
     }
 }
-

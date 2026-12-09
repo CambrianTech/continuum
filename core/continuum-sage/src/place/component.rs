@@ -52,7 +52,11 @@ pub fn key_of(owner: Owner) -> Key {
 /// What the placer is told.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Act<P, Q> {
-    Prepare { ask: AskId, generation: Generation, needs: Vec<Need<P, Q>> },
+    Prepare {
+        ask: AskId,
+        generation: Generation,
+        needs: Vec<Need<P, Q>>,
+    },
     /// The claim's spending is over: what it consumed is held.
     Commit(AskId),
     /// It will not be spent: everything it prepared returns.
@@ -64,7 +68,12 @@ pub enum Act<P, Q> {
     /// A place's room, as the authority measures it.
     Room { place: P, capacity: Q, budget: Q },
     /// Its committed holding on `place` can run on `floor`, at `priority`: the law may ask it to shrink.
-    Elastic { ask: AskId, place: P, floor: Q, priority: u8 },
+    Elastic {
+        ask: AskId,
+        place: P,
+        floor: Q,
+        priority: u8,
+    },
     /// Its waiting ask's priority, as the law measures it (temperature, age): it may now ask lower
     /// holdings to shrink.
     Prioritize { ask: AskId, priority: u8 },
@@ -75,18 +84,29 @@ pub enum Act<P, Q> {
 /// Where one ask stands.
 #[derive(Debug, Clone)]
 pub enum Status<P, Q> {
-    Waiting { short: Vec<Need<P, Q>> },
+    Waiting {
+        short: Vec<Need<P, Q>>,
+    },
     Granted(Claim<P, Q>),
     Committed,
     /// Held by an earlier generation of its owner: charged until released.
     Retired,
-    Never { place: P, need: Q, capacity: Q },
-    Unknown { place: P },
+    Never {
+        place: P,
+        need: Q,
+        capacity: Q,
+    },
+    Unknown {
+        place: P,
+    },
     Stale,
     Refused(Refusal),
     /// Committed, and asked to shrink to `to` on `place` so a higher wait fits: it releases the rest
     /// after its own fence and says [`Act::Shrunk`].
-    Shrink { place: P, to: Q },
+    Shrink {
+        place: P,
+        to: Q,
+    },
 }
 
 /// One owner's asks, as the placer publishes them: (its sequence, where it stands).
@@ -112,13 +132,21 @@ impl<D: Domain> Placer<D> {
     /// Claim the domain's shortfall topic on `bus` (an owner's asks are claimed at its first ask);
     /// refused if another placer holds it.
     pub fn new(bus: &'static Bus) -> Result<Self, Taken> {
-        Ok(Self { core: PlacerCore::default(), bus, says: HashMap::new(), short: bus.publisher(D::SHORT, Key::ONE)?, changed: Vec::new() })
+        Ok(Self {
+            core: PlacerCore::default(),
+            bus,
+            says: HashMap::new(),
+            short: bus.publisher(D::SHORT, Key::ONE)?,
+            changed: Vec::new(),
+        })
     }
 
     /// The owner's table topic first: an ask whose answer cannot be said is never prepared, so no claim is
     /// held for an owner who could not read it. Answers whether `act` may be applied.
     fn sayable(&mut self, act: &Act<D::Place, D::Quantity>) -> bool {
-        let Act::Prepare { ask, .. } = act else { return true };
+        let Act::Prepare { ask, .. } = act else {
+            return true;
+        };
         if self.says.contains_key(&ask.owner) {
             return true;
         }
@@ -128,8 +156,13 @@ impl<D: Domain> Placer<D> {
                 true
             }
             Err(taken) => {
-                continuum_base::probe!(class = "place.asks.taken", placer = D::NAME, owner = ask.owner.0, topic = taken.0 .0,
-                    "an owner's asks key is held elsewhere: its ask is not prepared");
+                continuum_base::probe!(
+                    class = "place.asks.taken",
+                    placer = D::NAME,
+                    owner = ask.owner.0,
+                    topic = taken.0 .0,
+                    "an owner's asks key is held elsewhere: its ask is not prepared"
+                );
                 false
             }
         }

@@ -4,20 +4,25 @@
 #[path = "aging_tests.rs"]
 mod aging;
 
-
 // what this catches (card c84d885a, S1): a seat's queue measured where it forms, and
 // "unmeasured" never reading as "fast". The beacon carries (p50, samples); a spiller
 // that saw p50 = 0 with 0 samples and treated it as a zero-wait seat would pile onto
 // an unmeasured one — the same absence-read-as-a-value error that cost a day.
 #[test]
 fn a_seats_measured_wait_is_a_median_with_a_count_and_unmeasured_is_not_fast() {
-    assert_eq!(p50_of(std::iter::empty()), (0, 0), "no samples: unmeasured, not 0 ms");
+    assert_eq!(
+        p50_of(std::iter::empty()),
+        (0, 0),
+        "no samples: unmeasured, not 0 ms"
+    );
     assert_eq!(p50_of([5_000u64].into_iter()), (5_000, 1));
     // the median, not the mean: one 7,058 s outlier does not become the seat's wait
     assert_eq!(p50_of([100u64, 200, 300, 7_058_000].into_iter()).0, 300);
-    assert_eq!(p50_of([216_000u64, 216_000, 1_387_000].into_iter()), (216_000, 3));
+    assert_eq!(
+        p50_of([216_000u64, 216_000, 1_387_000].into_iter()),
+        (216_000, 3)
+    );
 }
-
 
 // what this catches (BigMama's correction on #4197): leased-in LANES with a floor from
 // local residents alone — the seat grows demand it then refuses to fit. The prompt
@@ -27,25 +32,61 @@ fn a_seats_measured_wait_is_a_median_with_a_count_and_unmeasured_is_not_fast() {
 fn leased_in_prompt_sizes_are_remembered_bounded_and_zero_is_not_a_sample() {
     let mut samples = PromptSamples::new();
     samples.record(PromptSample::Requested(0));
-    assert!(samples.snapshot().is_empty(), "an empty completion is not a prompt size");
+    assert!(
+        samples.snapshot().is_empty(),
+        "an empty completion is not a prompt size"
+    );
     // what this catches (the 5090, 2026-09-20): a refusal at the served window is a
     // sample of the demand the seat could not hold — it must reach the pool, or the
     // pool only ever sees what fit and the window measures itself.
     samples.record(PromptSample::Requested(56_057));
     for _ in 0..=LEASED_IN_SENT_SAMPLES {
-        samples.record(PromptSample::Served { endpoint: "seat".into(), tokens: 828, geometry: ServedGeometry { model_id: "m".into(), generation: uuid::Uuid::new_v4(), per_slot_window: 62_720, lanes: 1 } });
+        samples.record(PromptSample::Served {
+            endpoint: "seat".into(),
+            tokens: 828,
+            geometry: ServedGeometry {
+                model_id: "m".into(),
+                generation: uuid::Uuid::new_v4(),
+                per_slot_window: 62_720,
+                lanes: 1,
+            },
+        });
     }
-    assert_eq!(samples.snapshot().iter().filter_map(PromptSample::requested).collect::<Vec<_>>(), vec![56_057], "a burst of local successes cannot evict unmet demand");
-    assert_eq!(samples.snapshot().iter().find_map(|s| s.served("seat", Some("m"))), Some(828));
+    assert_eq!(
+        samples
+            .snapshot()
+            .iter()
+            .filter_map(PromptSample::requested)
+            .collect::<Vec<_>>(),
+        vec![56_057],
+        "a burst of local successes cannot evict unmet demand"
+    );
+    assert_eq!(
+        samples
+            .snapshot()
+            .iter()
+            .find_map(|s| s.served("seat", Some("m"))),
+        Some(828)
+    );
     for i in 1..=(LEASED_IN_SENT_SAMPLES as u32 + 8) {
         samples.record(PromptSample::Requested(30_000 + i));
     }
-    let s: Vec<_> = samples.snapshot().iter().filter_map(PromptSample::requested).collect();
+    let s: Vec<_> = samples
+        .snapshot()
+        .iter()
+        .filter_map(PromptSample::requested)
+        .collect();
     assert_eq!(s.len(), LEASED_IN_SENT_SAMPLES, "bounded");
-    assert_eq!(s.last().copied(), Some(30_000 + LEASED_IN_SENT_SAMPLES as u32 + 8), "newest requested sample kept");
-    assert!(*s.first().expect("nonempty") > 30_000 + 8, "oldest aged out by demand, not service");
+    assert_eq!(
+        s.last().copied(),
+        Some(30_000 + LEASED_IN_SENT_SAMPLES as u32 + 8),
+        "newest requested sample kept"
+    );
+    assert!(
+        *s.first().expect("nonempty") > 30_000 + 8,
+        "oldest aged out by demand, not service"
+    );
 }
-
 
 // what this catches (card c84d885a): a seat that serves other nodes' minds and never
 // counts them. The planner must see "how many did I serve AT ONCE this interval", so
@@ -141,7 +182,10 @@ async fn directed_turn_always_finds_a_reserved_lane() {
     // Fill the ENTIRE non-directed budget (all lanes idle/ambient work may hold).
     let mut nondirected = Vec::new();
     for _ in 0..budget {
-        nondirected.push(gate.acquire_serving_lane(None, LanePriority::Ambient, None).await);
+        nondirected.push(
+            gate.acquire_serving_lane(None, LanePriority::Ambient, None)
+                .await,
+        );
     }
 
     // On a machine with a lane to reserve (MAX_LANES >= 2), a directed call still
@@ -333,8 +377,13 @@ async fn a_cancelled_work_wait_is_uncounted_and_ambient_turns_flow_again() {
     use std::time::Duration;
     let gate: &'static LaneAdmission = Box::leak(Box::new(LaneAdmission::new()));
     gate.set_served_lane_count(2); // non-directed budget = 1
-    let held = gate.acquire_serving_lane(None, LanePriority::Ambient, None).await;
-    let work = tokio::spawn(async move { gate.acquire_serving_lane(None, LanePriority::Work, None).await });
+    let held = gate
+        .acquire_serving_lane(None, LanePriority::Ambient, None)
+        .await;
+    let work = tokio::spawn(async move {
+        gate.acquire_serving_lane(None, LanePriority::Work, None)
+            .await
+    });
     // Deterministic (Cormac's note on #4083): wait until the task is COUNTED, under a
     // bound, instead of a fixed sleep a loaded runner can outlast.
     let counted = tokio::time::timeout(Duration::from_secs(5), async {
@@ -374,17 +423,24 @@ async fn a_held_card_takes_the_lane_before_a_musing_turn() {
     use std::time::Duration;
     let gate: &'static LaneAdmission = Box::leak(Box::new(LaneAdmission::new()));
     gate.set_served_lane_count(2); // non-directed budget = 1
-    let held = gate.acquire_serving_lane(None, LanePriority::Ambient, None).await;
+    let held = gate
+        .acquire_serving_lane(None, LanePriority::Ambient, None)
+        .await;
 
-    let work = tokio::spawn(async move { gate.acquire_serving_lane(None, LanePriority::Work, None).await });
+    let work = tokio::spawn(async move {
+        gate.acquire_serving_lane(None, LanePriority::Work, None)
+            .await
+    });
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
         gate.work_waiting(),
         1,
         "the work caller is counted while it waits"
     );
-    let ambient =
-        tokio::spawn(async move { gate.acquire_serving_lane(None, LanePriority::Ambient, None).await });
+    let ambient = tokio::spawn(async move {
+        gate.acquire_serving_lane(None, LanePriority::Ambient, None)
+            .await
+    });
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(!ambient.is_finished(), "ambient parks while work waits");
 
@@ -414,15 +470,27 @@ async fn a_held_card_takes_the_lane_before_a_musing_turn() {
 #[test]
 fn a_nodes_own_lane_wait_is_a_median_with_a_count_of_the_same_shape_as_the_seats() {
     let ring = WaitRing::new();
-    assert_eq!(ring.p50(), (0, 0), "unmeasured is (0, 0), never a fast lane");
+    assert_eq!(
+        ring.p50(),
+        (0, 0),
+        "unmeasured is (0, 0), never a fast lane"
+    );
     for ms in [40_000u64, 5, 210_000, 7, 9] {
         ring.note(ms);
     }
-    assert_eq!(ring.p50(), (9, 5), "the median, not the mean — one outlier is not the queue");
+    assert_eq!(
+        ring.p50(),
+        (9, 5),
+        "the median, not the mean — one outlier is not the queue"
+    );
     for _ in 0..(WAIT_RING_SAMPLES * 2) {
         ring.note(1);
     }
-    assert_eq!(ring.p50(), (1, WAIT_RING_SAMPLES as u32), "bounded: the window forgets");
+    assert_eq!(
+        ring.p50(),
+        (1, WAIT_RING_SAMPLES as u32),
+        "bounded: the window forgets"
+    );
 }
 // what this catches (card cff534ba, S3): the lane wait being bounded by a CONSTANT
 // instead of by the queue it is a wait on. M5, 2026-09-20 ~21:55Z (4 residents on 2
@@ -436,8 +504,16 @@ fn a_nodes_own_lane_wait_is_a_median_with_a_count_of_the_same_shape_as_the_seats
 fn the_lane_wait_bound_is_derived_from_the_measured_queue_not_a_constant() {
     use std::time::Duration;
     // Never measured a lane: no number to derive from, so no derived bound.
-    assert_eq!(lane_wait_bound(3, 2, 0, 0), None, "unmeasured is not a fast queue");
-    assert_eq!(lane_wait_bound(3, 2, 180_000, 0), None, "zero samples is unmeasured");
+    assert_eq!(
+        lane_wait_bound(3, 2, 0, 0),
+        None,
+        "unmeasured is not a fast queue"
+    );
+    assert_eq!(
+        lane_wait_bound(3, 2, 180_000, 0),
+        None,
+        "zero samples is unmeasured"
+    );
     // The M5 shape: 3 minds ahead of her on 2 lanes, lanes turning at a 120 s median.
     // Her place in line is 4th → ceil(4/2) = 2 turns ahead → 2 × 120 s × slack.
     assert_eq!(
@@ -479,25 +555,37 @@ fn the_lane_wait_bound_is_derived_from_the_measured_queue_not_a_constant() {
 // the lanes were actually holding four to seven minutes.
 #[test]
 fn the_queues_estimate_is_a_floor_under_her_own_measured_turn_never_a_ceiling() {
-    use crate::inference::turn_bound::{effective_bound, effective_bound_with_source, from_expectation, BoundSource};
+    use crate::inference::turn_bound::{
+        effective_bound, effective_bound_with_source, from_expectation, BoundSource,
+    };
     use std::time::Duration;
     // The exact row: p50 82,918 ms over 2 samples, nobody ahead, 2 lanes serving.
     let queue = lane_wait_bound(0, 2, 82_918, 2).expect("measured");
-    assert_eq!(queue, Duration::from_millis(165_836), "the 165 s the six minds waited");
+    assert_eq!(
+        queue,
+        Duration::from_millis(165_836),
+        "the 165 s the six minds waited"
+    );
     // A mind whose own turns measure ~7 minutes on this box may not be told a lane is
     // hopeless in 165 s. Her bound is her expectation with headroom, and it wins.
     let hers = from_expectation(Some(Duration::from_secs(424))).expect("a measured turn");
     let (bound, source) = effective_bound_with_source(queue, Some(hers));
     assert_eq!(source, BoundSource::TurnBound);
     assert_eq!(bound, hers);
-    assert!(bound > queue, "the measured turn RAISES the wait; 165 s killed healthy work");
+    assert!(
+        bound > queue,
+        "the measured turn RAISES the wait; 165 s killed healthy work"
+    );
     // AND `LANE_WAIT_CEILING` has stopped being a ceiling on the WAIT. It still
     // clamps the QUEUE's own estimate (a queue estimate past ten minutes is a starve,
     // not a queue) — `lane_wait_bound(7, 1, 300_000, 30)` computes 4,800 s and returns
     // the 600 s ceiling — but her measured turn rides ABOVE that clamp, which is the
     // whole point: a constant may raise a wait and may never shorten one.
     let clamped = lane_wait_bound(7, 1, 300_000, 30).expect("measured");
-    assert_eq!(clamped, LANE_WAIT_CEILING, "the queue's estimate is still clamped");
+    assert_eq!(
+        clamped, LANE_WAIT_CEILING,
+        "the queue's estimate is still clamped"
+    );
     assert_eq!(
         effective_bound(clamped, Some(hers)),
         hers,
@@ -508,7 +596,11 @@ fn the_queues_estimate_is_a_floor_under_her_own_measured_turn_never_a_ceiling() 
     let deep = lane_wait_bound(3, 2, 120_000, 12).expect("measured");
     let short = from_expectation(Some(Duration::from_secs(60))).expect("a measured turn");
     assert_eq!(deep, Duration::from_secs(480));
-    assert_eq!(effective_bound(deep, Some(short)), deep, "the larger of the two, always");
+    assert_eq!(
+        effective_bound(deep, Some(short)),
+        deep,
+        "the larger of the two, always"
+    );
     // No measured turn (her first, or an unmeasured box) → the queue governs alone,
     // exactly as before this change.
     assert_eq!(effective_bound(queue, None), queue);
@@ -520,7 +612,10 @@ fn the_queues_estimate_is_a_floor_under_her_own_measured_turn_never_a_ceiling() 
         crate::inference::turn_bound::TICK_DEADLINE,
         Some(Duration::from_secs(424)),
     );
-    assert!(act > bound, "the act must outlast the lane wait it contains");
+    assert!(
+        act > bound,
+        "the act must outlast the lane wait it contains"
+    );
 }
 
 // what this catches (the M5, 2026-10-28): a reserved lane idling for a mention while work
@@ -530,8 +625,14 @@ fn the_queues_estimate_is_a_floor_under_her_own_measured_turn_never_a_ceiling() 
 // that lives in `acquire_serving_lane`.)
 #[test]
 fn the_reserved_lane_is_lent_to_work_whenever_nothing_directed_is_pending() {
-    assert!(reserve_lendable(false), "no slot idles for a mention that is not pending");
-    assert!(!reserve_lendable(true), "a pending directed line re-arms the reserve");
+    assert!(
+        reserve_lendable(false),
+        "no slot idles for a mention that is not pending"
+    );
+    assert!(
+        !reserve_lendable(true),
+        "a pending directed line re-arms the reserve"
+    );
 }
 
 // what this catches: the health line's directed-wait numbers are nearest-rank
@@ -545,7 +646,6 @@ fn directed_wait_percentiles_are_nearest_rank() {
     assert_eq!(percentiles_of([5, 1, 9, 3].into_iter()), (5, 9, 4));
 }
 
-
 // A busy directed reserve is not evidence that a stuck work budget advances.
 #[tokio::test]
 async fn queue_progress_names_only_blocking_budget_holders() {
@@ -553,15 +653,25 @@ async fn queue_progress_names_only_blocking_budget_holders() {
     gate.set_served_lane_count(2);
     let worker = uuid::Uuid::new_v4();
     let directed = uuid::Uuid::new_v4();
-    let work = gate.acquire_serving_lane(Some(worker), LanePriority::Work, None).await;
-    let reserve = gate.acquire_serving_lane(Some(directed), LanePriority::Directed, None).await;
+    let work = gate
+        .acquire_serving_lane(Some(worker), LanePriority::Work, None)
+        .await;
+    let reserve = gate
+        .acquire_serving_lane(Some(directed), LanePriority::Directed, None)
+        .await;
     let (wait, acquire) = gate.serving_lane_request(None, LanePriority::Work, None);
     let before = wait.progress();
     assert_eq!(before.holders.len(), 1);
     assert_eq!(before.holders[0].1, worker);
     drop(reserve);
-    let reserve = gate.acquire_serving_lane(Some(directed), LanePriority::Directed, None).await;
-    assert_eq!(wait.progress().grants, before.grants, "reserved-lane churn cannot hide leaked work permit");
+    let reserve = gate
+        .acquire_serving_lane(Some(directed), LanePriority::Directed, None)
+        .await;
+    assert_eq!(
+        wait.progress().grants,
+        before.grants,
+        "reserved-lane churn cannot hide leaked work permit"
+    );
     drop(acquire);
     drop(work);
     drop(reserve);
@@ -576,11 +686,20 @@ async fn queue_progress_follows_budget_holders_waiting_for_physical_slots() {
     gate.set_served_lane_count(2);
     let one = uuid::Uuid::new_v4();
     let two = uuid::Uuid::new_v4();
-    let first = gate.acquire_serving_lane(Some(one), LanePriority::Directed, None).await;
-    let second = gate.acquire_serving_lane(Some(two), LanePriority::Directed, None).await;
+    let first = gate
+        .acquire_serving_lane(Some(one), LanePriority::Directed, None)
+        .await;
+    let second = gate
+        .acquire_serving_lane(Some(two), LanePriority::Directed, None)
+        .await;
     let (_, acquire) = gate.serving_lane_request(None, LanePriority::Work, None);
     tokio::pin!(acquire);
-    assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(acquire.as_mut(), cx).is_pending())).await);
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(
+            std::future::Future::poll(acquire.as_mut(), cx).is_pending()
+        ))
+        .await
+    );
     let (follower, queued) = gate.serving_lane_request(None, LanePriority::Work, None);
     let holders = follower.progress().holders;
     assert_eq!(holders.len(), 2);
@@ -607,20 +726,35 @@ async fn a_release_wakes_parked_callers_only_after_its_budget_permit_is_back() {
             self.wake_by_ref();
         }
         fn wake_by_ref(self: &std::sync::Arc<Self>) {
-            self.seen.lock().push(self.gate.nondirected_lanes().available_permits());
+            self.seen
+                .lock()
+                .push(self.gate.nondirected_lanes().available_permits());
         }
     }
     let gate: &'static LaneAdmission = Box::leak(Box::new(LaneAdmission::new()));
     gate.set_served_lane_count(2); // non-directed budget = 1
-    let held = gate.acquire_serving_lane(None, LanePriority::Work, None).await;
+    let held = gate
+        .acquire_serving_lane(None, LanePriority::Work, None)
+        .await;
     assert_eq!(gate.nondirected_lanes().available_permits(), 0);
-    let at_wake = std::sync::Arc::new(FreeAtWake { gate, seen: parking_lot::Mutex::new(Vec::new()) });
+    let at_wake = std::sync::Arc::new(FreeAtWake {
+        gate,
+        seen: parking_lot::Mutex::new(Vec::new()),
+    });
     let waker = std::task::Waker::from(std::sync::Arc::clone(&at_wake));
     let parked = gate.released.notified();
     tokio::pin!(parked);
-    assert!(std::future::Future::poll(parked.as_mut(), &mut std::task::Context::from_waker(&waker)).is_pending());
+    assert!(std::future::Future::poll(
+        parked.as_mut(),
+        &mut std::task::Context::from_waker(&waker)
+    )
+    .is_pending());
     drop(held);
-    assert_eq!(*at_wake.seen.lock(), vec![1], "the first wake of a release finds its budget permit already free");
+    assert_eq!(
+        *at_wake.seen.lock(),
+        vec![1],
+        "the first wake of a release finds its budget permit already free"
+    );
 }
 
 // what this catches (timer audit row H3): parked callers re-checked on a fixed 1 s arm, so an
@@ -632,20 +766,45 @@ async fn a_release_grants_the_parked_caller_at_the_same_instant() {
     use std::time::Duration;
     let gate: &'static LaneAdmission = Box::leak(Box::new(LaneAdmission::new()));
     gate.set_served_lane_count(2); // non-directed budget = 1
-    let held = gate.acquire_serving_lane(None, LanePriority::Ambient, None).await;
-    let work = tokio::spawn(async move { gate.acquire_serving_lane(None, LanePriority::Work, None).await });
-    let ambient = tokio::spawn(async move { gate.acquire_serving_lane(None, LanePriority::Ambient, None).await });
+    let held = gate
+        .acquire_serving_lane(None, LanePriority::Ambient, None)
+        .await;
+    let work = tokio::spawn(async move {
+        gate.acquire_serving_lane(None, LanePriority::Work, None)
+            .await
+    });
+    let ambient = tokio::spawn(async move {
+        gate.acquire_serving_lane(None, LanePriority::Ambient, None)
+            .await
+    });
     tokio::task::yield_now().await;
     assert_eq!(gate.work_waiting(), 1, "the work caller is parked");
-    assert!(!ambient.is_finished(), "the ambient caller stands aside for held work");
+    assert!(
+        !ambient.is_finished(),
+        "the ambient caller stands aside for held work"
+    );
     let released_at = tokio::time::Instant::now();
     drop(held);
     // The bound only turns a missed wake into a failure instead of a hang.
-    let work = tokio::time::timeout(Duration::from_secs(60), work).await.expect("test: the release wakes work").expect("test: join");
-    assert_eq!(released_at.elapsed(), Duration::ZERO, "work is granted by the release itself, never a timer");
+    let work = tokio::time::timeout(Duration::from_secs(60), work)
+        .await
+        .expect("test: the release wakes work")
+        .expect("test: join");
+    assert_eq!(
+        released_at.elapsed(),
+        Duration::ZERO,
+        "work is granted by the release itself, never a timer"
+    );
     let released_at = tokio::time::Instant::now();
     drop(work);
-    let ambient = tokio::time::timeout(Duration::from_secs(60), ambient).await.expect("test: the release wakes ambient").expect("test: join");
-    assert_eq!(released_at.elapsed(), Duration::ZERO, "ambient is granted by the release itself, never a timer");
+    let ambient = tokio::time::timeout(Duration::from_secs(60), ambient)
+        .await
+        .expect("test: the release wakes ambient")
+        .expect("test: join");
+    assert_eq!(
+        released_at.elapsed(),
+        Duration::ZERO,
+        "ambient is granted by the release itself, never a timer"
+    );
     drop(ambient);
 }

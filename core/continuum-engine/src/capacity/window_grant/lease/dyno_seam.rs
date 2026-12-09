@@ -5,10 +5,10 @@
 //! share. Forwarding and a read-only observation only: no decision is made here.
 #![cfg(test)]
 
+use super::fair::DispatchState;
 use super::*;
 use crate::capacity::window_grant::PoolGrants;
 use crate::inference::slots::grant_handoff::{ReclaimedGrant, RefusedGrant};
-use super::fair::DispatchState;
 
 /// One grant owner of the dyno's own.
 pub(crate) struct OwnerUnderTest {
@@ -33,7 +33,9 @@ pub(crate) struct Observation {
 
 impl OwnerUnderTest {
     pub(crate) fn new() -> Self {
-        Self { owner: Box::leak(Box::new(Reservations::new())) }
+        Self {
+            owner: Box::leak(Box::new(Reservations::new())),
+        }
     }
 
     /// One daemon publication (`publish_at_the_act` on this owner): the grants it publishes and
@@ -47,7 +49,17 @@ impl OwnerUnderTest {
         engine: Option<EngineIncarnation>,
         current: Option<PoolGrants>,
     ) -> (PoolGrants, Vec<GrantHandoff>) {
-        self.owner.dispatch_publish(fair, super::fair::Publication { demands, pool, ceiling, engine }, || current, |next| next)
+        self.owner.dispatch_publish(
+            fair,
+            super::fair::Publication {
+                demands,
+                pool,
+                ceiling,
+                engine,
+            },
+            || current,
+            |next| next,
+        )
     }
 
     /// One dispatch attempt's reservation (`reserve_attempt` on this owner) against `current`, her
@@ -70,7 +82,8 @@ impl OwnerUnderTest {
 
     /// The engine's physical save-then-erase receipt for a handoff.
     pub(crate) fn reclaimed(&self, ticket: GrantHandoff) -> Result<(), String> {
-        self.owner.record_reclaimed(ReclaimedGrant::scripted(ticket))
+        self.owner
+            .record_reclaimed(ReclaimedGrant::scripted(ticket))
     }
 
     /// The engine positively refused the save or the erase.
@@ -94,7 +107,11 @@ impl OwnerUnderTest {
                 *count += 1;
             }
         }
-        for (mind, lease) in state.retiring.iter().filter(|(_, lease)| lease.engine == engine) {
+        for (mind, lease) in state
+            .retiring
+            .iter()
+            .filter(|(_, lease)| lease.engine == engine)
+        {
             let claim = seen.charged.entry(*mind).or_insert(0);
             *claim = (*claim).max(lease.tokens);
             seen.retiring.insert(*mind, *lease);

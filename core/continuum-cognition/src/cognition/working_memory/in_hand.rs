@@ -14,7 +14,9 @@ use super::*;
 use crate::cognition::act_observe::ToolVerb;
 
 /// One of her acts, by its `#n` (`ActionRecord::seq`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[serde(transparent)]
 pub struct ActSeq(pub u64);
 
@@ -46,7 +48,9 @@ impl WorkingMemory {
             .filter(|record| record.scope == scope && record.verbs.contains(&ToolVerb::Commit))
             .map(|record| ActSeq(record.seq))
             .max();
-        self.open_views.lock().working_reads(scope.as_deref(), since)
+        self.open_views
+            .lock()
+            .working_reads(scope.as_deref(), since)
     }
 
     /// Her work in hand now: empty with nothing read or edited for a change where her hands stand.
@@ -62,7 +66,12 @@ impl WorkingMemory {
             .lock()
             .records()
             .filter(|record| ActSeq(record.seq) > since && record.scope == scope)
-            .filter(|record| record.verbs.iter().any(|verb| matches!(verb, ToolVerb::Edit | ToolVerb::Write)))
+            .filter(|record| {
+                record
+                    .verbs
+                    .iter()
+                    .any(|verb| matches!(verb, ToolVerb::Edit | ToolVerb::Write))
+            })
             .filter_map(|record| record.received_ms)
             .collect();
         // Her note on an edit: the first thought she had after its result returned (strictly after,
@@ -70,8 +79,16 @@ impl WorkingMemory {
         let thoughts = self.thoughts.lock();
         let notes = edited
             .iter()
-            .filter_map(|&returned| thoughts.records().find(|thought| thought.at_ms > returned).map(|thought| ThoughtOccurrence(thought.occurrence)))
+            .filter_map(|&returned| {
+                thoughts
+                    .records()
+                    .find(|thought| thought.at_ms > returned)
+                    .map(|thought| ThoughtOccurrence(thought.occurrence))
+            })
             .collect();
-        InHand { reads: reads.into_iter().collect(), notes }
+        InHand {
+            reads: reads.into_iter().collect(),
+            notes,
+        }
     }
 }

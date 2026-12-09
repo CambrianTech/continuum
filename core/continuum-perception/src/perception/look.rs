@@ -219,7 +219,8 @@ pub struct LookCommand;
 impl ActionCommand for LookCommand {
     const NAME: &'static str = "perception/look";
     const NATIVE: bool = true; // live-call eyes — offered natively beside perception/observe
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::OnDemand;
     const DESCRIPTION: &'static str =
         "Look at the live video call you are in — get a current image of the people on \
          the call. Pass `participant` (an id) to see one person, or omit it to see \
@@ -361,7 +362,10 @@ mod tests {
             WireShape::Bare,
             "look is substrate-served off the in-process buffer, never a Provided eye-node"
         );
-        assert!(descriptor.native, "look must be offered natively beside perception/observe");
+        assert!(
+            descriptor.native,
+            "look must be offered natively beside perception/observe"
+        );
     }
 
     // what this catches: self-scope + fail-loud — a dispatch with NO caller identity

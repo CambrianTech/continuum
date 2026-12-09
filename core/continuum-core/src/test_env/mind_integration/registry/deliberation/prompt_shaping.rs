@@ -48,13 +48,23 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     .unwrap();
     let mut other_png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::new_rgb8(3, 2)
-        .write_to(&mut other_png, image::ImageFormat::Png).unwrap();
+        .write_to(&mut other_png, image::ImageFormat::Png)
+        .unwrap();
     let other_image = crate::media::artifact::ImageArtifact::retain(
         &airc_blobs::FsStore::new(home.path().join("images")).unwrap(),
         other_png.get_ref(),
-    ).unwrap();
+    )
+    .unwrap();
     let ws = Workspace::new("fix the __eq__ comparison in sympy Expr");
-    wm.record_native_action_statement("", ws.activity_room_id, &[ToolCall { id: "capture".into(), name: "perception/observe".into(), input: json!({}) }]);
+    wm.record_native_action_statement(
+        "",
+        ws.activity_room_id,
+        &[ToolCall {
+            id: "capture".into(),
+            name: "perception/observe".into(),
+            input: json!({}),
+        }],
+    );
     wm.record_receipt_typed(
         &[Observation {
             call: ToolCall {
@@ -153,17 +163,33 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     // Follow the same message through request construction AND the
     // final provider serializer. A Parts value alone is not wire proof.
     let request = faculty.build_request_within(
-        &binding, seen.completion_reserve, seen.messages.clone(), None,
-        seen.system.clone(), None, Some(ws.room_id), faculty.turn_kind(&ws),
+        &binding,
+        seen.completion_reserve,
+        seen.messages.clone(),
+        None,
+        seen.system.clone(),
+        None,
+        Some(ws.room_id),
+        faculty.turn_kind(&ws),
     );
     let wire = crate::inference::request_body::wire_messages(
-        &request.messages, request.system_prompt.as_deref(), true, false, "llama-server",
+        &request.messages,
+        request.system_prompt.as_deref(),
+        true,
+        false,
+        "llama-server",
     );
-    let call_at = wire.iter().position(|m| m["tool_calls"][0]["id"] == "capture").unwrap();
+    let call_at = wire
+        .iter()
+        .position(|m| m["tool_calls"][0]["id"] == "capture")
+        .unwrap();
     assert_eq!(wire[call_at]["role"], "assistant");
     assert_eq!(wire[call_at + 1]["role"], "tool");
     assert_eq!(wire[call_at + 1]["tool_call_id"], "capture");
-    assert!(wire[call_at + 1]["content"].as_str().unwrap().contains(needle));
+    assert!(wire[call_at + 1]["content"]
+        .as_str()
+        .unwrap()
+        .contains(needle));
     let prompt = faculty.messages_unfitted(&ws, None);
     let required = prompt.required_tokens();
     // Preserve the conservative guard, including UTF-8 bytes: structured
@@ -174,41 +200,102 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
         estimate_guard_tokens(&guard_text),
     );
     assert!(required >= estimate_guard_tokens(&grep_result));
-    assert!(faculty.fit_messages(prompt, required - 1).is_err(), "native pair cannot be split under pressure");
-    let fitted = faculty.fit_messages(faculty.messages_unfitted(&ws, None), required).unwrap();
+    assert!(
+        faculty.fit_messages(prompt, required - 1).is_err(),
+        "native pair cannot be split under pressure"
+    );
+    let fitted = faculty
+        .fit_messages(faculty.messages_unfitted(&ws, None), required)
+        .unwrap();
     assert!(fitted.messages.iter().any(|m| matches!(&m.content, MessageContent::Parts(parts) if parts.iter().any(|p| matches!(p, ContentPart::ToolUse {id, ..} if id == "capture")))));
-    let urls: Vec<_> = wire.iter()
-        .filter_map(|m| m["content"].as_array()).flatten()
-        .filter_map(|p| p["image_url"]["url"].as_str()).collect();
-    assert_eq!(urls.len(), 2, "all live-call participants must reach native model input");
+    let urls: Vec<_> = wire
+        .iter()
+        .filter_map(|m| m["content"].as_array())
+        .flatten()
+        .filter_map(|p| p["image_url"]["url"].as_str())
+        .collect();
+    assert_eq!(
+        urls.len(),
+        2,
+        "all live-call participants must reach native model input"
+    );
     let (header, encoded) = urls[0].split_once(',').unwrap();
     assert_eq!(header, "data:image/png;base64");
     use sha2::Digest;
-    let wire_bytes = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
-    assert_eq!(format!("{:x}", sha2::Sha256::digest(&wire_bytes)), image.hash);
+    let wire_bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap();
+    assert_eq!(
+        format!("{:x}", sha2::Sha256::digest(&wire_bytes)),
+        image.hash
+    );
     assert_eq!(wire_bytes.len() as u64, image.size_bytes);
     let (_, encoded) = urls[1].split_once(',').unwrap();
-    let other_wire = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
-    assert_eq!(format!("{:x}", sha2::Sha256::digest(&other_wire)), other_image.hash);
+    let other_wire = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap();
+    assert_eq!(
+        format!("{:x}", sha2::Sha256::digest(&other_wire)),
+        other_image.hash
+    );
     // Pre-upgrade checkpoints have typed pixels but no original native
     // call provenance. Keep their visual evidence without guessing calls.
     let mut legacy_snapshot = wm.snapshot();
-    for entry in &mut legacy_snapshot.entries { entry.native_calls.clear(); }
+    for entry in &mut legacy_snapshot.entries {
+        entry.native_calls.clear();
+    }
     let legacy_memory = Arc::new(WorkingMemory::new(8));
     legacy_memory.restore(legacy_snapshot);
-    let legacy_faculty = LlmDeliberationFaculty::new(persona, "Atlas", "You are Atlas.", Arc::new(HeuristicInferenceAdapter::new()))
-        .with_context_window(8192).with_working_memory(legacy_memory);
-    let legacy_view = legacy_faculty.prompt_view_with_visual_feedback(&ws, 8192, PromptCalibration::default(), Some(&visual));
+    let legacy_faculty = LlmDeliberationFaculty::new(
+        persona,
+        "Atlas",
+        "You are Atlas.",
+        Arc::new(HeuristicInferenceAdapter::new()),
+    )
+    .with_context_window(8192)
+    .with_working_memory(legacy_memory);
+    let legacy_view = legacy_faculty.prompt_view_with_visual_feedback(
+        &ws,
+        8192,
+        PromptCalibration::default(),
+        Some(&visual),
+    );
     assert!(legacy_view.protocol_error.is_none());
-    let legacy_wire = crate::inference::request_body::wire_messages(&legacy_view.messages, None, true, false, "llama-server");
+    let legacy_wire = crate::inference::request_body::wire_messages(
+        &legacy_view.messages,
+        None,
+        true,
+        false,
+        "llama-server",
+    );
     assert!(legacy_wire.iter().all(|m| m.get("tool_calls").is_none()));
-    assert_eq!(legacy_wire.iter().filter_map(|m| m["content"].as_array()).flatten().filter(|p| p.get("image_url").is_some()).count(), 2);
-    let missing = faculty.active_visual_feedback_at(&binding, home.path().join("absent-images"))
-        .await.unwrap().unwrap();
-    assert!(matches!(&missing.parts[0].1, ContentPart::Text { text } if text.contains("No pixels attached")));
-    let failed = faculty.prompt_view_with_visual_feedback(&ws, 8192, PromptCalibration::default(), Some(&missing));
+    assert_eq!(
+        legacy_wire
+            .iter()
+            .filter_map(|m| m["content"].as_array())
+            .flatten()
+            .filter(|p| p.get("image_url").is_some())
+            .count(),
+        2
+    );
+    let missing = faculty
+        .active_visual_feedback_at(&binding, home.path().join("absent-images"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(&missing.parts[0].1, ContentPart::Text { text } if text.contains("No pixels attached"))
+    );
+    let failed = faculty.prompt_view_with_visual_feedback(
+        &ws,
+        8192,
+        PromptCalibration::default(),
+        Some(&missing),
+    );
     assert_ne!(failed.input_identity, seen.input_identity);
-    assert!(failed.user_text().contains("capture or inspect the image again"));
+    assert!(failed
+        .user_text()
+        .contains("capture or inspect the image again"));
     // Preserve a real batch including error and historical skipped receipts.
     // Result content is producer-owned, including bounded spill pointers.
     let seq = wm.active_action_full().unwrap().0;
@@ -225,32 +312,62 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     error.output.result.tool_use_id = error.call.id.clone();
     error.output.result.content = "file does not exist".into();
     error.output.result.is_error = Some(true);
-    error.status = ActStatus::Errored { message: "file does not exist".into() };
+    error.status = ActStatus::Errored {
+        message: "file does not exist".into(),
+    };
     let mut skipped = error.clone();
     skipped.call.id = "skipped-call".into();
     skipped.output.result.tool_use_id = skipped.call.id.clone();
-    skipped.output.result.content = "not executed; prior output available via tool/output saved-result".into();
-    skipped.output.result.custody = crate::ai::types::ResultCustody::Pointer { handle: "saved-result".into() };
+    skipped.output.result.content =
+        "not executed; prior output available via tool/output saved-result".into();
+    skipped.output.result.custody = crate::ai::types::ResultCustody::Pointer {
+        handle: "saved-result".into(),
+    };
     skipped.status = ActStatus::AlreadySatisfied { repeat: 2 };
     batch.extend([error, skipped]);
     let mut native_calls: Vec<_> = batch.iter().map(|o| o.call.clone()).collect();
     native_calls[1] = original_error_call;
     wm.set_scope(Some("native-workspace".into()));
     wm.record_native_action_statement("", ws.activity_room_id, &native_calls);
-    wm.record_receipt_typed(&batch, "batch receipt", Some(ws.activity_room_id), crate::ai::types::ResultCustody::Unsaved);
+    wm.record_receipt_typed(
+        &batch,
+        "batch receipt",
+        Some(ws.activity_room_id),
+        crate::ai::types::ResultCustody::Unsaved,
+    );
     let batch_prompt = faculty.messages_unfitted(&ws, None);
     assert!(batch_prompt.active_protocol_error().is_none());
     let required = batch_prompt.required_tokens();
     let fitted = faculty.fit_messages(batch_prompt, required).unwrap();
-    let wire_batch = crate::inference::request_body::wire_messages(&fitted.messages, None, true, false, "llama-server");
-    let at = wire_batch.iter().position(|m| m["tool_calls"][0]["id"] == "capture").unwrap();
+    let wire_batch = crate::inference::request_body::wire_messages(
+        &fitted.messages,
+        None,
+        true,
+        false,
+        "llama-server",
+    );
+    let at = wire_batch
+        .iter()
+        .position(|m| m["tool_calls"][0]["id"] == "capture")
+        .unwrap();
     for (i, observation) in batch.iter().enumerate() {
         assert_eq!(wire_batch[at]["tool_calls"][i]["id"], native_calls[i].id);
-        assert_eq!(wire_batch[at]["tool_calls"][i]["function"]["name"], native_calls[i].name);
-        let arguments: serde_json::Value = serde_json::from_str(wire_batch[at]["tool_calls"][i]["function"]["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            wire_batch[at]["tool_calls"][i]["function"]["name"],
+            native_calls[i].name
+        );
+        let arguments: serde_json::Value = serde_json::from_str(
+            wire_batch[at]["tool_calls"][i]["function"]["arguments"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(arguments, native_calls[i].input);
         assert_eq!(wire_batch[at + 1 + i]["tool_call_id"], observation.call.id);
-        assert_eq!(wire_batch[at + 1 + i]["content"], observation.output.result.content);
+        assert_eq!(
+            wire_batch[at + 1 + i]["content"],
+            observation.output.result.content
+        );
     }
     let mut invalid = faculty.messages_unfitted(&ws, None);
     if let MessageContent::Parts(parts) = &mut invalid.latest_result[1].content {
@@ -261,7 +378,10 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     assert!(invalid.active_protocol_error().is_some());
     // Reproduce the mid-concern inventory loss: the result still has live
     // custody, but its body no longer fits beside the next native batch.
-    let inventory = format!("inventory-13010\n{}", "source/location.rs:42 matched reference\n".repeat(400));
+    let inventory = format!(
+        "inventory-13010\n{}",
+        "source/location.rs:42 matched reference\n".repeat(400)
+    );
     // The claim here is FIT-TIME substitution: the ring must still hold the inventory
     // when the prompt is fitted. The ring's share is enforced at every receipt now
     // (a burst to pointers once the share is exceeded), so the window is sized to
@@ -272,36 +392,82 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     let handle = custody.handle().expect("saved inventory").to_owned();
     wm.record_receipt_typed(&[], &inventory, Some(ws.activity_room_id), custody);
     wm.record_native_action_statement("", ws.activity_room_id, &native_calls);
-    wm.record_receipt_typed(&batch, "next native batch", Some(ws.activity_room_id), crate::ai::types::ResultCustody::Unsaved);
+    wm.record_receipt_typed(
+        &batch,
+        "next native batch",
+        Some(ws.activity_room_id),
+        crate::ai::types::ResultCustody::Unsaved,
+    );
     // Her view carries the inventory whole while the window holds it; nothing collapses at
     // fit time any more (her view collapses at an epoch start, `prompt/epoch.rs`).
     let roomy = faculty.messages_unfitted(&ws, None);
-    let full_cost = roomy.required_tokens() + PromptCalibration::default().estimate_all(&roomy.history);
+    let full_cost =
+        roomy.required_tokens() + PromptCalibration::default().estimate_all(&roomy.history);
     let roomy = faculty.fit_messages(roomy, full_cost).unwrap();
-    assert!(roomy.messages.iter().any(|m| m.content_text().contains(inventory.trim())));
+    assert!(roomy
+        .messages
+        .iter()
+        .any(|m| m.content_text().contains(inventory.trim())));
     // Exact-refusal correction reuses saved alternatives and keeps the
     // entire required native batch, without re-reading working memory.
     let estimate = PromptCalibration::default().estimate_all(&roomy.messages);
     let snapshot = DeliberationPromptView {
-        refit: roomy.refit, system: String::new(), input_identity: [0; 32],
-        estimated_prompt_tokens: estimate, pricing: PromptCalibration::default(), completion_reserve: 0,
-        capacity_error: None, budget_fault: None, protocol_error: None, segments: Vec::new(),
-        newest_result_reduced: false, newest_result_tokens: 0, allocation: None,
-        messages: roomy.messages, tools: crate::cognition::tool_surface::SelectedSurface::none(), tools_grant: 0,
-        act_room: crate::cognition::working_set::ActRoom::Unmeasured, output_shortfall: None, judged_tail: Vec::new(),
+        refit: roomy.refit,
+        system: String::new(),
+        input_identity: [0; 32],
+        estimated_prompt_tokens: estimate,
+        pricing: PromptCalibration::default(),
+        completion_reserve: 0,
+        capacity_error: None,
+        budget_fault: None,
+        protocol_error: None,
+        segments: Vec::new(),
+        newest_result_reduced: false,
+        newest_result_tokens: 0,
+        allocation: None,
+        messages: roomy.messages,
+        tools: crate::cognition::tool_surface::SelectedSurface::none(),
+        tools_grant: 0,
+        act_room: crate::cognition::working_set::ActRoom::Unmeasured,
+        output_shortfall: None,
+        judged_tail: Vec::new(),
     };
-    let corrected = faculty.refit_rejected_prompt(snapshot, estimate as u32 + 1, estimate as u32, 0).unwrap();
+    let corrected = faculty
+        .refit_rejected_prompt(snapshot, estimate as u32 + 1, estimate as u32, 0)
+        .unwrap();
     assert!(corrected.estimated_prompt_tokens < estimate);
     // The inventory stays reachable: whole in her view (a whole result carries no reopen call,
     // ae790c5218) or collapsed to the pointer that names its handle.
-    assert!(corrected.messages.iter().any(|m| m.content_text().contains(&handle) || m.content_text().contains(inventory.trim())), "the inventory is whole or reachable by its handle");
-    let corrected_wire = crate::inference::request_body::wire_messages(&corrected.messages, None, true, false, "llama-server");
-    let call_at = corrected_wire.iter().position(|m| m["tool_calls"][0]["id"] == "capture").unwrap();
+    assert!(
+        corrected
+            .messages
+            .iter()
+            .any(|m| m.content_text().contains(&handle)
+                || m.content_text().contains(inventory.trim())),
+        "the inventory is whole or reachable by its handle"
+    );
+    let corrected_wire = crate::inference::request_body::wire_messages(
+        &corrected.messages,
+        None,
+        true,
+        false,
+        "llama-server",
+    );
+    let call_at = corrected_wire
+        .iter()
+        .position(|m| m["tool_calls"][0]["id"] == "capture")
+        .unwrap();
     for (i, observation) in batch.iter().enumerate() {
-        assert_eq!(corrected_wire[call_at + 1 + i]["tool_call_id"], observation.call.id);
+        assert_eq!(
+            corrected_wire[call_at + 1 + i]["tool_call_id"],
+            observation.call.id
+        );
     }
     wm.set_scope(Some("another-workspace".into()));
-    assert!(wm.active_action_full().is_none(), "native result cannot demote to foreign-root prose");
+    assert!(
+        wm.active_action_full().is_none(),
+        "native result cannot demote to foreign-root prose"
+    );
     let scoped = faculty.prompt_view_with_visual_feedback(
         &ws,
         8192,
@@ -314,10 +480,22 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
         .all(|m| !matches!(&m.content, MessageContent::Parts(_))));
     wm.set_scope(Some("native-workspace".into()));
     let returned = faculty.prompt_view_with_visual_feedback(
-        &ws, 8192, PromptCalibration::default(), Some(&visual),
+        &ws,
+        8192,
+        PromptCalibration::default(),
+        Some(&visual),
     );
-    let returned_wire = crate::inference::request_body::wire_messages(&returned.messages, None, true, false, "llama-server");
-    let at = returned_wire.iter().position(|m| m["tool_calls"][0]["id"] == "capture").unwrap();
+    let returned_wire = crate::inference::request_body::wire_messages(
+        &returned.messages,
+        None,
+        true,
+        false,
+        "llama-server",
+    );
+    let at = returned_wire
+        .iter()
+        .position(|m| m["tool_calls"][0]["id"] == "capture")
+        .unwrap();
     for (index, call) in native_calls.iter().enumerate() {
         assert_eq!(returned_wire[at]["tool_calls"][index]["id"], call.id);
         assert_eq!(returned_wire[at + 1 + index]["tool_call_id"], call.id);
@@ -398,12 +576,19 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
     // context, protecting the hands. This test USED to pin the cliff; now
     // it pins its absence.
     let native: Vec<&str> = faculty
-        .tool_surface().registry()
+        .tool_surface()
+        .registry()
         .iter()
         .map(|s| s.name.as_str())
         .collect();
     // Names on the wire are each command's path, charset-legal (tool_dialect::wire_name).
-    for must in ["commands_list", "commands_help", "code_edit", "code_shell", "code_search"] {
+    for must in [
+        "commands_list",
+        "commands_help",
+        "code_edit",
+        "code_shell",
+        "code_search",
+    ] {
         assert!(
             native.contains(&must),
             "tight window must NOT amputate the native surface — {must} missing: {native:?}"
@@ -431,7 +616,11 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
         )
         .with_context_window(32_768)
         .with_tools(persona_tools::native_tool_specs());
-        f.tool_surface().registry().iter().map(|s| s.name.clone()).collect()
+        f.tool_surface()
+            .registry()
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
     };
     // Wire names are each command's path, charset-legal (tool_dialect::wire_name), never
     // our slashes and never an alias (card d2b6dbce: one scheme per family).
@@ -453,16 +642,16 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
         "an expanded category must name each verb under its header: {framing}"
     );
     assert!(
-    !framing.contains("cat/command_0"),
-    "the full slash-path form must NOT be dumped — verbs render bare under the category header"
-);
+        !framing.contains("cat/command_0"),
+        "the full slash-path form must NOT be dumped — verbs render bare under the category header"
+    );
     // Collapsed (nothing expanded) the same category renders as a one-line
     // bookmark — the spine still NAMES it, so she can open it on demand.
     let collapsed = faculty.compose_system(&BTreeSet::new(), false, false, None);
     assert!(
-    collapsed.contains("cat (60 — commands/list --filter cat)"),
-    "a collapsed category is a one-line bookmark naming it + its verb count: {collapsed}"
-);
+        collapsed.contains("cat (60 — commands/list --filter cat)"),
+        "a collapsed category is a one-line bookmark naming it + its verb count: {collapsed}"
+    );
 
     // Under real burst pressure the whole prompt + the one tool + reserve fit
     // the served window — the exact condition llama-server checks before 400.
@@ -475,8 +664,8 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
     ));
     let view = faculty.prompt_view(&ws);
     let reserve = view.completion_reserve as usize;
-    let prompt =
-        estimate_guard_tokens(&view.system) + PromptCalibration::default().estimate_all(&view.messages);
+    let prompt = estimate_guard_tokens(&view.system)
+        + PromptCalibration::default().estimate_all(&view.messages);
 
     // This assertion used to demand that framing + the FULL tool surface + the
     // reply reserve all fit an 8192 window. That is arithmetically impossible and
@@ -841,14 +1030,22 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
     // so at 8192 they collapse to their summaries and pointers instead: every verb still sent
     // (the #206 cliff was FEWER verbs, never smaller ones), the turn proceeds, and the newest line
     // reaches her. The roomy control below pins that the newest line reaches her there too.
-    assert!(view.capacity_error.is_none(), "at 8192 her hands collapse, never refuse: {:?}", view.capacity_error);
+    assert!(
+        view.capacity_error.is_none(),
+        "at 8192 her hands collapse, never refuse: {:?}",
+        view.capacity_error
+    );
     assert!(
         view.tools.tokens < view.tools.demand_tokens(),
         "her hands are shown below their whole ({} of {})",
         view.tools.tokens,
         view.tools.demand_tokens()
     );
-    assert!(view.user_text().contains("LATEST: did the deploy fix land?"), "and the newest message reaches her");
+    assert!(
+        view.user_text()
+            .contains("LATEST: did the deploy fix land?"),
+        "and the newest message reaches her"
+    );
     assert!(
         view.system.contains("Taking your turn"),
         "framing survives regardless"

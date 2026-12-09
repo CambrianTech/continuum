@@ -5,9 +5,9 @@
 //! job ran.
 
 use async_trait::async_trait;
+use continuum_client::ClientError;
 use parking_lot::RwLock;
 use std::sync::Arc;
-use continuum_client::ClientError;
 use uuid::Uuid;
 
 /// One page of pending boundaries and the cursor after it (`None` past the end).

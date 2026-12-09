@@ -92,18 +92,25 @@ impl GeneFitnessIndex {
                 continue;
             }
             let (Some(base), Some(path)) = (
-                row.get("baseModelId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()),
-                row.get("adapterPath").and_then(|v| v.as_str()).filter(|s| !s.is_empty()),
-            ) else { continue };
+                row.get("baseModelId")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty()),
+                row.get("adapterPath")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty()),
+            ) else {
+                continue;
+            };
             // Keep the original receipt intact; this projection keys the existing fold
             // by local artifact path within its base, never by a display alias.
             let mut projected = row.clone();
             projected["geneId"] = serde_json::Value::String(path.to_owned());
             by_base.entry(base.to_owned()).or_default().push(projected);
         }
-        index.qualified = by_base.into_iter().map(|(base, rows)| {
-            (base, Box::new(Self::fold_alias_rows(rows.iter(), now_ms)))
-        }).collect();
+        index.qualified = by_base
+            .into_iter()
+            .map(|(base, rows)| (base, Box::new(Self::fold_alias_rows(rows.iter(), now_ms))))
+            .collect();
         index
     }
 
@@ -116,7 +123,10 @@ impl GeneFitnessIndex {
                 continue;
             };
             total += 1;
-            let ts = row.get("capturedAtMs").and_then(|v| v.as_u64()).unwrap_or(0); // undated receipt: decays as maximally old rather than being dropped
+            let ts = row
+                .get("capturedAtMs")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0); // undated receipt: decays as maximally old rather than being dropped
             let age = now_ms.saturating_sub(ts) as f64;
             let weight = (-age / RECEIPT_HALF_LIFE_MS * std::f64::consts::LN_2).exp();
             let lift = row.get("lift").and_then(|v| v.as_f64()).unwrap_or(0.0); // a gene row without a lift is an aborted A/B: neutral evidence, still a trial
@@ -145,7 +155,11 @@ impl GeneFitnessIndex {
                 )
             })
             .collect();
-        Self { by_gene, total_trials: total, qualified: BTreeMap::new() }
+        Self {
+            by_gene,
+            total_trials: total,
+            qualified: BTreeMap::new(),
+        }
     }
 
     /// Load every persona's progress ledger under `progress_dir`. A missing
@@ -169,16 +183,20 @@ impl GeneFitnessIndex {
 
     /// The canonical progress-ledger location (`cognition/eval` writes here).
     pub fn default_dir() -> Option<std::path::PathBuf> {
-        crate::paths::ContinuumLayout::home().ok().map(|layout| layout.progress())
+        crate::paths::ContinuumLayout::home()
+            .ok()
+            .map(|layout| layout.progress())
     }
 
     /// Unknown/legacy receipts cannot establish fitness for a qualified artifact.
     /// This pools observations of the same local artifact across personas; persona
     /// conditioning and immutable content identity remain separate concerns.
     pub fn qualified_outcome_factor(&self, base: &str, path: &Path) -> f32 {
-        self.qualified.get(base).map_or(UNMEASURED_NEUTRAL, |index| {
-            index.outcome_factor(&path.to_string_lossy())
-        })
+        self.qualified
+            .get(base)
+            .map_or(UNMEASURED_NEUTRAL, |index| {
+                index.outcome_factor(&path.to_string_lossy())
+            })
     }
 
     pub fn record(&self, gene: &str) -> Option<&GeneFitnessRecord> {
@@ -193,8 +211,7 @@ impl GeneFitnessIndex {
             return UNMEASURED_NEUTRAL;
         };
         let base = 0.5 + (rec.decayed_mean_lift / 2.0).clamp(-0.5, 0.5);
-        let ucb = UCB_C
-            * ((self.total_trials as f64 + 1.0).ln() / rec.trials.max(1) as f64).sqrt();
+        let ucb = UCB_C * ((self.total_trials as f64 + 1.0).ln() / rec.trials.max(1) as f64).sqrt();
         (base + ucb).clamp(0.0, 1.0) as f32
     }
 }
@@ -222,8 +239,12 @@ mod tests {
 
         // Regression for #4504: void runs cannot change lift OR UCB trial counts.
         let mut with_void = rows.clone();
-        for flag in [json!({"cancelled":true}), json!({"failed":true}),
-                     json!({"infraUnavailable":{"reason":"lane died"}}), json!({"lift":null})] {
+        for flag in [
+            json!({"cancelled":true}),
+            json!({"failed":true}),
+            json!({"infraUnavailable":{"reason":"lane died"}}),
+            json!({"lift":null}),
+        ] {
             let mut invalid = rows[0].clone();
             invalid["lift"] = json!(-1.0);
             for (key, value) in flag.as_object().expect("object fixture") {
@@ -233,9 +254,7 @@ mod tests {
         }
         let filtered = GeneFitnessIndex::fold_rows(with_void.iter(), 100);
         assert_eq!(filtered.qualified, index.qualified);
-
     }
-
 
     fn row(gene: Option<&str>, lift: f64, ts: u64) -> serde_json::Value {
         match gene {
@@ -253,7 +272,7 @@ mod tests {
     fn base_rows_are_skipped_and_old_glory_decays_below_recent_modesty() {
         let now = 100 * DAY_MS;
         let rows = vec![
-            row(None, 0.9, now),                        // base lane — no evidence
+            row(None, 0.9, now),                           // base lane — no evidence
             row(Some("old-hero"), 0.8, now - 90 * DAY_MS), // 3 half-lives ago
             row(Some("recent-solid"), 0.2, now - DAY_MS),
         ];
@@ -292,7 +311,11 @@ mod tests {
             row(Some("harmful"), -0.4, now),
         ];
         let idx = GeneFitnessIndex::fold_rows(rows.iter(), now);
-        assert_eq!(idx.outcome_factor("never-seen"), 0.5, "unmeasured = neutral");
+        assert_eq!(
+            idx.outcome_factor("never-seen"),
+            0.5,
+            "unmeasured = neutral"
+        );
         assert!(idx.outcome_factor("proven") > 0.5);
         assert!(idx.outcome_factor("harmful") < 0.5, "negative lift sinks");
         assert!(

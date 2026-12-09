@@ -103,20 +103,25 @@ mod tests {
     #[test]
     fn nil_room_literals_never_rise() {
         let violations = scan(&[&NoNilRoomInProductionCognition]);
-        crate::ratchet::hold_sites("nil_room_lines", &violations, crate::ratchet::Touched::EndsClean, || {
-            format!(
-            "production nil-room literals rose to {}.\n\
+        crate::ratchet::hold_sites(
+            "nil_room_lines",
+            &violations,
+            crate::ratchet::Touched::EndsClean,
+            || {
+                format!(
+                    "production nil-room literals rose to {}.\n\
              An activity without a room is unrepresentable (#425) — mint or rejoin an \
              ActivityRoom instead.\nNew offenders:\n{}",
-            violations.len(),
-            violations
-                .iter()
-                .take(10)
-                .map(|v| format!("  {}:{} — {}", v.file, v.line, v.source))
-                .collect::<Vec<_>>()
-                .join("\n")
-            )
-        });
+                    violations.len(),
+                    violations
+                        .iter()
+                        .take(10)
+                        .map(|v| format!("  {}:{} — {}", v.file, v.line, v.source))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                )
+            },
+        );
     }
 
     // what this catches: a NEW `format!("…{a}@{b}…")` composite key in the
@@ -137,17 +142,34 @@ mod tests {
     fn predicates_match_exactly_the_banned_shapes() {
         let nil = NoNilRoomInProductionCognition;
         let hit = SourceFile::for_test("cognition/x.rs", "    room_id: Uuid::nil(),");
-        let comment = SourceFile::for_test("cognition/x.rs", "    // room_id of Uuid::nil() is banned");
-        assert_eq!(nil.check(&comment).len(), 0, "a doc line quoting the shape is not code");
-        assert_eq!(nil.check(&hit).len(), 1, "nil beside a room field is flagged");
+        let comment =
+            SourceFile::for_test("cognition/x.rs", "    // room_id of Uuid::nil() is banned");
+        assert_eq!(
+            nil.check(&comment).len(),
+            0,
+            "a doc line quoting the shape is not code"
+        );
+        assert_eq!(
+            nil.check(&hit).len(),
+            1,
+            "nil beside a room field is flagged"
+        );
         let miss = SourceFile::for_test("cognition/x.rs", "    parent: Uuid::nil(),");
-        assert_eq!(nil.check(&miss).len(), 0, "nil away from rooms is not this rule's business");
+        assert_eq!(
+            nil.check(&miss).len(),
+            0,
+            "nil away from rooms is not this rule's business"
+        );
         let other_tree = SourceFile::for_test("runtime/x.rs", "    room_id: Uuid::nil(),");
         assert_eq!(nil.check(&other_tree).len(), 0, "scoped to cognition trees");
 
         let keys = NoStringCompositeIdKeys;
         let bad = SourceFile::for_test("ai/x.rs", r#"let k = format!("{persona}@{room}");"#);
-        assert_eq!(keys.check(&bad).len(), 1, "the persona@room composite is flagged");
+        assert_eq!(
+            keys.check(&bad).len(),
+            1,
+            "the persona@room composite is flagged"
+        );
         let fine = SourceFile::for_test("ai/x.rs", r#"let m = format!("{user}@{host}: {err}");"#);
         assert_eq!(
             keys.check(&fine).len(),

@@ -32,8 +32,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use crate::ai::types::NativeToolSpec;
 use crate::ai::tool_usage::{record, Outcome};
+use crate::ai::types::NativeToolSpec;
 use crate::sdk_codegen::ext::command_registry_live;
 
 /// alias → canonical command name. Built ONCE from every command's declared
@@ -84,7 +84,12 @@ pub fn to_wire_spec(mut spec: NativeToolSpec) -> NativeToolSpec {
 /// whatever any command declares as an alias.
 fn offered_to_command() -> &'static HashMap<String, &'static str> {
     static IDX: OnceLock<HashMap<String, &'static str>> = OnceLock::new();
-    IDX.get_or_init(|| command_registry_live().iter().map(|d| (wire_name(d.name), d.name)).collect())
+    IDX.get_or_init(|| {
+        command_registry_live()
+            .iter()
+            .map(|d| (wire_name(d.name), d.name))
+            .collect()
+    })
 }
 
 /// The set of canonical command names — for classifying a wire name as CANONICAL
@@ -344,7 +349,8 @@ mod tests {
             run(_this, _ctx, _p) => { Ok(R {}) }
         }
         continuum_kernel::projects_success_on_return! { Renamed => R }
-        pub const RENAMED: crate::sdk_codegen::VerbRef<Renamed> = crate::sdk_codegen::VerbRef::always();
+        pub const RENAMED: crate::sdk_codegen::VerbRef<Renamed> =
+            crate::sdk_codegen::VerbRef::always();
     }
 
     // what this catches: an alias renaming the offer (card d2b6dbce), or her text, her offered
@@ -362,10 +368,21 @@ mod tests {
         })) else {
             panic!("a spec for the fixture")
         };
-        assert_eq!(to_wire_spec(spec).name, offered, "her text names what her list offers");
-        assert_eq!(resolve_wire_name("fixture/reopen-before"), "fixture/reopen-now");
+        assert_eq!(
+            to_wire_spec(spec).name,
+            offered,
+            "her text names what her list offers"
+        );
+        assert_eq!(
+            resolve_wire_name("fixture/reopen-before"),
+            "fixture/reopen-now"
+        );
         assert_eq!(resolve_wire_name("fixture_reopen"), "fixture/reopen-now");
-        assert_eq!(resolve_wire_name(&offered), "fixture/reopen-now", "the offered name resolves back");
+        assert_eq!(
+            resolve_wire_name(&offered),
+            "fixture/reopen-now",
+            "the offered name resolves back"
+        );
         assert_eq!(offered_name_of_stored("fixture/reopen-before"), offered);
         assert_eq!(offered_name_of_stored("fixture/reopen-now"), offered);
     }
@@ -383,7 +400,6 @@ mod tests {
                 input,
             }
         }
-
 
         #[test]
         fn a_name_carrying_its_arguments_resolves_and_keeps_the_arguments() {
@@ -418,7 +434,6 @@ mod tests {
                 Some("claimed")
             );
         }
-
 
         // what this catches: idempotence. normalize_call runs at every seam; a clean call
         // must pass through untouched and report NO repair (or the citizen gets told we

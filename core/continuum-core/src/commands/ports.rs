@@ -8,15 +8,18 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::identity::PeerId;
 use crate::code::ports::{PortLease, PortLeases, CITIZEN_PORT_RANGE};
+use crate::identity::PeerId;
 use crate::runtime::LateBound;
 use crate::sdk_codegen::{ActionCommand, CommandError, Ctx, DynCommand};
 
 /// One leased port, as the verbs report it.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/ports/PortLeaseView.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/ports/PortLeaseView.ts"
+)]
 pub struct PortLeaseView {
     pub service: String,
     pub port: u16,
@@ -28,13 +31,21 @@ pub struct PortLeaseView {
 
 impl From<PortLease> for PortLeaseView {
     fn from(l: PortLease) -> Self {
-        Self { service: l.service, port: l.port, holder: l.holder, leased_at_ms: l.leased_at_ms }
+        Self {
+            service: l.service,
+            port: l.port,
+            holder: l.holder,
+            leased_at_ms: l.leased_at_ms,
+        }
     }
 }
 
 /// Wire shape for `ports/lease` and `ports/release`.
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/ports/PortsServiceParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/ports/PortsServiceParams.ts"
+)]
 pub struct PortsServiceParams {
     /// Her name for the service, e.g. `cw-web`: 1 to 48 characters of a-z, 0-9, `-`, `_`, `.`.
     pub service: String,
@@ -42,7 +53,10 @@ pub struct PortsServiceParams {
 
 /// What `ports/lease` answers.
 #[derive(Debug, Clone, Serialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/ports/PortsLeaseResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/ports/PortsLeaseResult.ts"
+)]
 pub struct PortsLeaseResult {
     pub lease: PortLeaseView,
     /// False when she already held this service's lease: the same port as before.
@@ -51,7 +65,10 @@ pub struct PortsLeaseResult {
 
 /// What `ports/release` answers.
 #[derive(Debug, Clone, Serialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/ports/PortsReleaseResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/ports/PortsReleaseResult.ts"
+)]
 pub struct PortsReleaseResult {
     /// The lease that ended; absent when she held none for that service.
     #[ts(optional)]
@@ -60,13 +77,19 @@ pub struct PortsReleaseResult {
 
 /// Wire shape for `ports/list`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/ports/PortsListParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/ports/PortsListParams.ts"
+)]
 pub struct PortsListParams {}
 
 /// What `ports/list` answers.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/ports/PortsListResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/ports/PortsListResult.ts"
+)]
 pub struct PortsListResult {
     /// Her leases; every lease on the node for the node's owner.
     pub leases: Vec<PortLeaseView>,
@@ -78,7 +101,9 @@ pub struct PortsListResult {
 /// identity (a bare local invocation) names nobody to hold it.
 fn holder(ctx: &Ctx, verb: &str) -> Result<PeerId, CommandError> {
     ctx.caller.as_ref().map(|c| c.peer_id).ok_or_else(|| {
-        CommandError::Invalid(format!("{verb} acts for the citizen calling it, and this call carries no caller identity"))
+        CommandError::Invalid(format!(
+            "{verb} acts for the citizen calling it, and this call carries no caller identity"
+        ))
     })
 }
 
@@ -98,7 +123,10 @@ impl ActionCommand for PortsLease {
         let holder = holder(ctx, Self::NAME)?;
         let leases = self.leases.require().map_err(CommandError::Internal)?;
         let (lease, new) = leases.lease(holder, &p.service).await?;
-        Ok(PortsLeaseResult { lease: lease.into(), new })
+        Ok(PortsLeaseResult {
+            lease: lease.into(),
+            new,
+        })
     }
 }
 
@@ -118,7 +146,9 @@ impl ActionCommand for PortsRelease {
         let holder = holder(ctx, Self::NAME)?;
         let leases = self.leases.require().map_err(CommandError::Internal)?;
         let released = leases.release(holder, &p.service).await?;
-        Ok(PortsReleaseResult { released: released.map(Into::into) })
+        Ok(PortsReleaseResult {
+            released: released.map(Into::into),
+        })
     }
 }
 
@@ -153,8 +183,12 @@ impl ActionCommand for PortsList {
 /// The `ports/*` command objects over the node's leases.
 pub fn command_objects(leases: Arc<LateBound<PortLeases>>) -> Vec<Arc<dyn DynCommand>> {
     vec![
-        Arc::new(PortsLease { leases: Arc::clone(&leases) }),
-        Arc::new(PortsRelease { leases: Arc::clone(&leases) }),
+        Arc::new(PortsLease {
+            leases: Arc::clone(&leases),
+        }),
+        Arc::new(PortsRelease {
+            leases: Arc::clone(&leases),
+        }),
         Arc::new(PortsList { leases }),
     ]
 }

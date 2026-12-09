@@ -3,7 +3,9 @@
 use std::time::Duration;
 
 use super::*;
-use continuum_flow::dataflow::{Event, OwnerId, Publisher, RunId, Snapshot, StageIncarnation, TopicName};
+use continuum_flow::dataflow::{
+    Event, OwnerId, Publisher, RunId, Snapshot, StageIncarnation, TopicName,
+};
 use uuid::Uuid;
 
 const NUMBERS: TopicName = TopicName("test/numbers");
@@ -43,12 +45,21 @@ impl Component for Adder {
 async fn a_part_hears_and_says_by_topic_with_provenance_from_the_engine() {
     let bus = Bus::new();
     let claimed = bus.publisher::<u64>(TOTAL, Key::ONE);
-    assert_eq!(bus.publisher::<u64>(TOTAL, Key::ONE).err(), Some(Taken(TOTAL)), "a topic has one writer");
+    assert_eq!(
+        bus.publisher::<u64>(TOTAL, Key::ONE).err(),
+        Some(Taken(TOTAL)),
+        "a topic has one writer"
+    );
     let says = match claimed {
         Ok(says) => says,
         Err(taken) => return assert_eq!(Some(taken), None, "the total is unclaimed"),
     };
-    let _adder = start(Adder { total: 0, says }, &bus, OwnerId(Uuid::from_u128(1)), 1);
+    let _adder = start(
+        Adder { total: 0, says },
+        &bus,
+        OwnerId(Uuid::from_u128(1)),
+        1,
+    );
     let mut total = bus.reader::<u64>(TOTAL, Key::ONE);
     let mut numbers = match bus.emitter::<u64>(NUMBERS) {
         Ok(numbers) => numbers,
@@ -61,7 +72,10 @@ async fn a_part_hears_and_says_by_topic_with_provenance_from_the_engine() {
         last = total.changed().await.ok();
     }
     let provenance = last.map(|s| s.provenance);
-    assert_eq!(provenance.as_ref().map(|p| p.by.incarnation.stage), Some(StageId::named("adder")));
+    assert_eq!(
+        provenance.as_ref().map(|p| p.by.incarnation.stage),
+        Some(StageId::named("adder"))
+    );
     assert_eq!(provenance.map(|p| p.from), Some(vec![last_sent]));
 }
 
@@ -71,7 +85,10 @@ struct Alarm {
 }
 
 enum AlarmIn {
-    Set { label: &'static str, after: Duration },
+    Set {
+        label: &'static str,
+        after: Duration,
+    },
     Ring(&'static str),
 }
 
@@ -83,7 +100,9 @@ impl Component for Alarm {
     async fn handle(&mut self, input: AlarmIn, ctx: &mut Ctx<Self>) {
         match input {
             AlarmIn::Set { label, after } => ctx.after(Key::ONE, after, AlarmIn::Ring(label)),
-            AlarmIn::Ring(label) => assert!(self.rang.send(label).is_ok(), "the test reads every ring"),
+            AlarmIn::Ring(label) => {
+                assert!(self.rang.send(label).is_ok(), "the test reads every ring")
+            }
         }
     }
 }
@@ -95,8 +114,22 @@ impl Component for Alarm {
 async fn a_newer_timer_under_the_same_key_replaces_the_older() {
     let (rang, mut rings) = tokio::sync::mpsc::unbounded_channel();
     let alarm = start(Alarm { rang }, &Bus::new(), OwnerId(Uuid::from_u128(2)), 1);
-    assert!(alarm.tell(AlarmIn::Set { label: "first", after: Duration::from_millis(5) }).await);
-    assert!(alarm.tell(AlarmIn::Set { label: "second", after: Duration::from_millis(10) }).await);
+    assert!(
+        alarm
+            .tell(AlarmIn::Set {
+                label: "first",
+                after: Duration::from_millis(5)
+            })
+            .await
+    );
+    assert!(
+        alarm
+            .tell(AlarmIn::Set {
+                label: "second",
+                after: Duration::from_millis(10)
+            })
+            .await
+    );
     assert_eq!(rings.recv().await, Some("second"));
     drop(alarm);
     assert_eq!(rings.recv().await, None, "the first never rang");
@@ -121,7 +154,10 @@ impl Component for Cache {
     async fn handle(&mut self, input: CacheIn, _: &mut Ctx<Self>) {
         match input {
             CacheIn::Add(n) => self.held.push(n),
-            CacheIn::Report => assert!(self.reported.send(self.held.len()).is_ok(), "the test reads every report"),
+            CacheIn::Report => assert!(
+                self.reported.send(self.held.len()).is_ok(),
+                "the test reads every report"
+            ),
         }
     }
     async fn rest(&mut self) {
@@ -137,15 +173,31 @@ async fn every_component_rests_visibly_and_its_next_input_wakes_it() {
     let bus = Bus::new();
     let mut presence = bus.reader::<Presence>(PRESENCE, presence_key("cache"));
     let (reported, mut reports) = tokio::sync::mpsc::unbounded_channel();
-    let cache = start(Cache { held: Vec::new(), reported }, &bus, OwnerId(Uuid::from_u128(3)), 1);
-    assert_eq!(presence.latest().map(|p| *p.value), Some(Presence::Ready), "published when it starts");
+    let cache = start(
+        Cache {
+            held: Vec::new(),
+            reported,
+        },
+        &bus,
+        OwnerId(Uuid::from_u128(3)),
+        1,
+    );
+    assert_eq!(
+        presence.latest().map(|p| *p.value),
+        Some(Presence::Ready),
+        "published when it starts"
+    );
     assert!(cache.tell(CacheIn::Add(1)).await && cache.tell(CacheIn::Add(2)).await);
     assert!(cache.tell(CacheIn::Report).await);
     assert_eq!(reports.recv().await, Some(2));
     assert!(cache.rest().await);
     while presence.changed().await.map(|p| *p.value).ok() != Some(Presence::Resting) {}
     assert!(cache.tell(CacheIn::Report).await, "its next input wakes it");
-    assert_eq!(reports.recv().await, Some(0), "resting gave back what it held");
+    assert_eq!(
+        reports.recv().await,
+        Some(0),
+        "resting gave back what it held"
+    );
     // Awake again once it has handled it: Acting while it ran, Ready after.
     while presence.changed().await.map(|p| *p.value).ok() != Some(Presence::Ready) {}
 }
@@ -179,15 +231,39 @@ async fn a_component_says_its_own_need_and_the_engine_publishes_it_with_its_inta
     let bus = Bus::new();
     let mut need = bus.reader::<Need>(NEED, need_key("asker"));
     let asker = start(Asker, &bus, OwnerId(Uuid::from_u128(4)), 1);
-    assert_eq!(need.latest().map(|n| *n.value), Some(Need { urgency: Urgency::Content, waiting: 0 }), "content until it says otherwise");
+    assert_eq!(
+        need.latest().map(|n| *n.value),
+        Some(Need {
+            urgency: Urgency::Content,
+            waiting: 0
+        }),
+        "content until it says otherwise"
+    );
     assert!(asker.tell(AskerIn::Addressed).await);
     while need.changed().await.map(|n| n.value.urgency).ok() != Some(Urgency::Urgent) {}
     assert!(asker.tell(AskerIn::Settled).await);
     while need.changed().await.map(|n| n.value.urgency).ok() != Some(Urgency::Content) {}
-    let busy = Need { urgency: Urgency::Want, waiting: 3 };
-    let urgent = Need { urgency: Urgency::Urgent, waiting: 0 };
-    assert_eq!(busy.max(urgent), urgent, "urgency decides before queue depth");
-    assert_eq!(busy.max(Need { urgency: Urgency::Want, waiting: 1 }), busy, "among equals, more waiting");
+    let busy = Need {
+        urgency: Urgency::Want,
+        waiting: 3,
+    };
+    let urgent = Need {
+        urgency: Urgency::Urgent,
+        waiting: 0,
+    };
+    assert_eq!(
+        busy.max(urgent),
+        urgent,
+        "urgency decides before queue depth"
+    );
+    assert_eq!(
+        busy.max(Need {
+            urgency: Urgency::Want,
+            waiting: 1
+        }),
+        busy,
+        "among equals, more waiting"
+    );
 }
 
 /// Runs its heavy pass only where its terrain is new to it, like CBAR's color finder at the frontier.
@@ -206,13 +282,20 @@ impl Component for Finder {
     fn wire(&self, _: &mut Wiring<'_, Self>) {}
     async fn handle(&mut self, Tile(x, y): Tile, ctx: &mut Ctx<Self>) {
         let novelty = self.covered.novelty(&(x, y));
-        let urgency = if novelty == Novelty::FRONTIER { Urgency::Urgent } else { Urgency::Content };
+        let urgency = if novelty == Novelty::FRONTIER {
+            Urgency::Urgent
+        } else {
+            Urgency::Content
+        };
         if urgency == Urgency::Urgent {
             self.heavy_passes += 1;
         }
         self.covered.learn(&(x, y));
         ctx.need(urgency);
-        assert!(self.reported.send((urgency, self.heavy_passes)).is_ok(), "the test reads every tile");
+        assert!(
+            self.reported.send((urgency, self.heavy_passes)).is_ok(),
+            "the test reads every tile"
+        );
     }
 }
 
@@ -223,22 +306,41 @@ impl Component for Finder {
 #[tokio::test]
 async fn a_part_decides_on_its_own_frontier_from_what_it_knows() {
     let (reported, mut tiles) = tokio::sync::mpsc::unbounded_channel();
-    let finder = start(Finder { covered: Seen::default(), heavy_passes: 0, reported }, &Bus::new(), OwnerId(Uuid::from_u128(5)), 1);
+    let finder = start(
+        Finder {
+            covered: Seen::default(),
+            heavy_passes: 0,
+            reported,
+        },
+        &Bus::new(),
+        OwnerId(Uuid::from_u128(5)),
+        1,
+    );
     for tile in [Tile(0, 0), Tile(0, 1), Tile(0, 0)] {
         assert!(finder.tell(tile).await);
     }
     assert_eq!(tiles.recv().await, Some((Urgency::Urgent, 1)), "frontier");
     assert_eq!(tiles.recv().await, Some((Urgency::Urgent, 2)), "frontier");
-    assert_eq!(tiles.recv().await, Some((Urgency::Content, 2)), "covered before, with another tile between: familiar, no pass");
+    assert_eq!(
+        tiles.recv().await,
+        Some((Urgency::Content, 2)),
+        "covered before, with another tile between: familiar, no pass"
+    );
     let mut seen = Seen::default();
     assert_eq!(seen.novelty(&"a newcomer"), Novelty::FRONTIER);
     seen.learn(&"a newcomer");
     let once = seen.novelty(&"a newcomer");
     seen.learn(&"a newcomer");
-    assert!(seen.novelty(&"a newcomer") < once && once < Novelty::FRONTIER, "familiarity grows with each meeting");
+    assert!(
+        seen.novelty(&"a newcomer") < once && once < Novelty::FRONTIER,
+        "familiarity grows with each meeting"
+    );
     let mut last = LastSeen::default();
     last.learn(&7);
-    assert_eq!((last.novelty(&7), last.novelty(&8)), (Novelty::KNOWN, Novelty::FRONTIER));
+    assert_eq!(
+        (last.novelty(&7), last.novelty(&8)),
+        (Novelty::KNOWN, Novelty::FRONTIER)
+    );
     assert_eq!(Novelty::new(1.5), None);
 }
 
@@ -256,21 +358,42 @@ async fn every_input_is_measured_and_the_switch_adds_only_a_probe_line() {
     let mut telemetry = bus.reader::<Telemetry>(TELEMETRY, presence_key("alarm"));
     let (rang, mut rings) = tokio::sync::mpsc::unbounded_channel();
     let alarm = start(Alarm { rang }, &bus, OwnerId(Uuid::from_u128(6)), 1);
-    let by = || continuum_flow::dataflow::Provenance { by: RunId { incarnation: StageIncarnation { stage: StageId::named("test"), owner: OwnerId(Uuid::from_u128(6)), epoch: 1 }, seq: 1 }, from: Vec::new() };
-    let handled = |telemetry: &continuum_flow::dataflow::Reader<Telemetry>| telemetry.latest().map(|t| t.value.handled);
+    let by = || continuum_flow::dataflow::Provenance {
+        by: RunId {
+            incarnation: StageIncarnation {
+                stage: StageId::named("test"),
+                owner: OwnerId(Uuid::from_u128(6)),
+                epoch: 1,
+            },
+            seq: 1,
+        },
+        from: Vec::new(),
+    };
+    let handled = |telemetry: &continuum_flow::dataflow::Reader<Telemetry>| {
+        telemetry.latest().map(|t| t.value.handled)
+    };
     assert!(alarm.tell(AlarmIn::Ring("unwatched")).await);
     assert_eq!(rings.recv().await, Some("unwatched"));
     while handled(&telemetry) != Some(1) {
-        assert!(telemetry.changed().await.is_ok(), "its telemetry stays published while it runs");
+        assert!(
+            telemetry.changed().await.is_ok(),
+            "its telemetry stays published while it runs"
+        );
     }
     switch.publish(Observe::Timing, by());
     assert!(alarm.tell(AlarmIn::Ring("watched")).await);
     assert_eq!(rings.recv().await, Some("watched"));
     while handled(&telemetry) != Some(2) {
-        assert!(telemetry.changed().await.is_ok(), "its telemetry stays published while it runs");
+        assert!(
+            telemetry.changed().await.is_ok(),
+            "its telemetry stays published while it runs"
+        );
     }
     let measured = telemetry.latest().map(|t| *t.value);
-    assert!(measured.is_some_and(|t| t.max_wait >= t.last_wait && t.max_handle >= t.last_handle), "wait and handle times are kept: {measured:?}");
+    assert!(
+        measured.is_some_and(|t| t.max_wait >= t.last_wait && t.max_handle >= t.last_handle),
+        "wait and handle times are kept: {measured:?}"
+    );
 }
 
 // what this catches: a component that awaits long work inside `handle` (disk relief held its worker
@@ -295,18 +418,39 @@ async fn work_handed_off_comes_back_as_an_input_while_the_part_keeps_hearing() {
             match input {
                 Job::Start(gate) => ctx.off(move || gate.recv().is_ok(), Job::Done),
                 Job::Ping => assert!(self.said.send("ping").is_ok(), "the test reads every value"),
-                Job::Done(opened) => assert!(self.said.send(if opened { "done" } else { "wrong" }).is_ok(), "the test reads every value"),
+                Job::Done(opened) => assert!(
+                    self.said
+                        .send(if opened { "done" } else { "wrong" })
+                        .is_ok(),
+                    "the test reads every value"
+                ),
             }
         }
     }
     let (said, mut heard) = tokio::sync::mpsc::unbounded_channel();
-    let part = start(Offloader { said }, &Bus::new(), OwnerId(Uuid::from_u128(11)), 1);
+    let part = start(
+        Offloader { said },
+        &Bus::new(),
+        OwnerId(Uuid::from_u128(11)),
+        1,
+    );
     let (open, gate) = std::sync::mpsc::channel();
     assert!(part.tell(Job::Start(gate)).await);
     assert!(part.tell(Job::Ping).await);
-    assert_eq!(heard.recv().await, Some("ping"), "it hears other inputs while the work is held");
-    assert!(open.send(()).is_ok(), "the work is still waiting on its gate");
-    assert_eq!(heard.recv().await, Some("done"), "the result arrives as an input");
+    assert_eq!(
+        heard.recv().await,
+        Some("ping"),
+        "it hears other inputs while the work is held"
+    );
+    assert!(
+        open.send(()).is_ok(),
+        "the work is still waiting on its gate"
+    );
+    assert_eq!(
+        heard.recv().await,
+        Some("done"),
+        "the result arrives as an input"
+    );
 }
 
 // Timing runs: what the base costs per input, against a bare stage doing the same work.
@@ -340,7 +484,10 @@ mod stress {
             self.handled += 1;
             if *input.value == INPUTS {
                 if let Some(done) = self.done.take() {
-                    assert!(done.send(self.handled).is_ok(), "the test waits for the count");
+                    assert!(
+                        done.send(self.handled).is_ok(),
+                        "the test waits for the count"
+                    );
                 }
             }
         }
@@ -390,7 +537,13 @@ mod stress {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn per_input_cost_of_the_base_against_a_bare_stage() {
         let (done, sum) = tokio::sync::oneshot::channel();
-        let (input, _worker) = spawn_stage(Bare { sum: 0, done: Some(done) }, Capacity::granted(std::num::NonZeroUsize::MIN));
+        let (input, _worker) = spawn_stage(
+            Bare {
+                sum: 0,
+                done: Some(done),
+            },
+            Capacity::granted(std::num::NonZeroUsize::MIN),
+        );
         let started = std::time::Instant::now();
         for value in 1..=INPUTS {
             assert!(input.send(value).await.is_ok());
@@ -400,14 +553,25 @@ mod stress {
 
         let bus = Bus::new();
         let (done, sum) = tokio::sync::oneshot::channel();
-        let part = start(Counted { sum: 0, done: Some(done) }, &bus, OwnerId(Uuid::from_u128(7)), 1);
+        let part = start(
+            Counted {
+                sum: 0,
+                done: Some(done),
+            },
+            &bus,
+            OwnerId(Uuid::from_u128(7)),
+            1,
+        );
         let started = std::time::Instant::now();
         for value in 1..=INPUTS {
             assert!(part.tell(value).await);
         }
         assert!(sum.await.is_ok());
         let component = started.elapsed().as_nanos() as f64 / INPUTS as f64;
-        println!("per input: bare stage {bare:.0} ns, component {component:.0} ns, base adds {:.0} ns", component - bare);
+        println!(
+            "per input: bare stage {bare:.0} ns, component {component:.0} ns, base adds {:.0} ns",
+            component - bare
+        );
 
         // A burst on a topic it hears: its intake holds its window, so a delivery moves many per wake.
         let (done, heard) = tokio::sync::oneshot::channel();
@@ -415,7 +579,15 @@ mod stress {
             Ok(emitter) => emitter,
             Err(taken) => return assert_eq!(Some(taken), None, "the burst topic is unclaimed"),
         };
-        let _hearer = start(Hearer { handled: 0, done: Some(done) }, &bus, OwnerId(Uuid::from_u128(8)), 1);
+        let _hearer = start(
+            Hearer {
+                handled: 0,
+                done: Some(done),
+            },
+            &bus,
+            OwnerId(Uuid::from_u128(8)),
+            1,
+        );
         let started = std::time::Instant::now();
         for value in 1..=INPUTS {
             emitter.emit(value);

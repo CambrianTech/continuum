@@ -24,7 +24,11 @@ pub(super) fn deploy_gate(verb: &str) -> Result<(), String> {
     let claim = deploy_claim::read(&root);
     let alive = claim.as_ref().is_some_and(|c| pid_alive(c.pid));
     let now = continuum_base::time::EpochMs::now().millis();
-    match deploy_claim::with_wait(deploy_claim::decide(claim.as_ref(), alive, now), deploy_claim::read_waiting(&root).as_ref(), now) {
+    match deploy_claim::with_wait(
+        deploy_claim::decide(claim.as_ref(), alive, now),
+        deploy_claim::read_waiting(&root).as_ref(),
+        now,
+    ) {
         // A deploy waiting on CI has swapped nothing: the installed core is the running build.
         DeployGate::Clear | DeployGate::Waiting { .. } => Ok(()),
         DeployGate::Abandoned { pid, age_ms, why } => {
@@ -104,10 +108,17 @@ impl DeployClaimGuard {
                         let mut sys = sysinfo::System::new();
                         let _ = deploy_working(&mut sys, pid); // the baseline refresh
                         loop {
-                            match stopped.recv_timeout(std::time::Duration::from_millis(CLAIM_RENEW_EVERY_MS)) {
+                            match stopped.recv_timeout(std::time::Duration::from_millis(
+                                CLAIM_RENEW_EVERY_MS,
+                            )) {
                                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                                     let working = deploy_working(&mut sys, pid);
-                                    if !deploy_claim::renew(&renew_root, pid, continuum_base::time::EpochMs::now().millis(), working) {
+                                    if !deploy_claim::renew(
+                                        &renew_root,
+                                        pid,
+                                        continuum_base::time::EpochMs::now().millis(),
+                                        working,
+                                    ) {
                                         return; // no longer ours (or unwritable): stop renewing
                                     }
                                 }
@@ -117,7 +128,12 @@ impl DeployClaimGuard {
                         }
                     })
                     .ok();
-                Some(Self { root, pid, stop_renewing: Some(stop_renewing), renewer })
+                Some(Self {
+                    root,
+                    pid,
+                    stop_renewing: Some(stop_renewing),
+                    renewer,
+                })
             }
             Err(e) => {
                 eprintln!(
@@ -137,11 +153,21 @@ impl DeployClaimGuard {
 pub(super) fn deploy_working(sys: &mut sysinfo::System, pid: i32) -> bool {
     use continuum_cli_lifecycle::deploy_claim;
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
-    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cpu());
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_cpu(),
+    );
     let procs: Vec<(i32, Option<i32>, f32)> = sys
         .processes()
         .values()
-        .map(|p| (p.pid().as_u32() as i32, p.parent().map(|par| par.as_u32() as i32), p.cpu_usage()))
+        .map(|p| {
+            (
+                p.pid().as_u32() as i32,
+                p.parent().map(|par| par.as_u32() as i32),
+                p.cpu_usage(),
+            )
+        })
         .collect();
     let host_compilers: f32 = sys
         .processes()

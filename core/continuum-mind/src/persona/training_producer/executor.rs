@@ -7,7 +7,8 @@ use super::*;
 /// AS the persona (`LocalPersona` → `Trusted`, which may run the `Privileged`
 /// submit but not Owner-gated ops). Late-bound because the service loop has no
 /// executor in scope; absent before boot installs it (tests).
-pub(super) static EXECUTOR: LateBound<CommandExecutor> = LateBound::new("training_producer::executor");
+pub(super) static EXECUTOR: LateBound<CommandExecutor> =
+    LateBound::new("training_producer::executor");
 
 /// One shared, stateless-for-classification [`DomainClassifier`]. `classify` is a
 /// pure function of the text (the instance only holds keyword tables), so a single
@@ -337,7 +338,14 @@ impl TurnCreditCapture {
     /// that held because that generation was not staged yet can bind now. Re-drives through
     /// the one replay registration uses (idempotent), only when a pending generation staged.
     async fn redrive_held_reviews(&self, receipts: &[crate::ai::provenance::GenerationReceipt]) {
-        match reviewed::issues_pending(&self.conn, &self.persona_name, self.credit.card_id, receipts).await {
+        match reviewed::issues_pending(
+            &self.conn,
+            &self.persona_name,
+            self.credit.card_id,
+            receipts,
+        )
+        .await
+        {
             Ok(false) => {}
             Ok(true) => {
                 let Some(runtime) = crate::persona::PersonaAircRuntimeRegistry::try_global()
@@ -733,8 +741,13 @@ pub fn received_submission_params(
 ) -> serde_json::Value {
     let episode = crate::cognition::experience::ExperienceRecord::from_shared_lesson(record);
     let plan = plan_received(classifier, &episode.task.prompt, &episode.answer);
-    let mut params =
-        build_submit_params(persona, persona_name, base_model, &plan, RECEIVED_LESSON_SOURCE);
+    let mut params = build_submit_params(
+        persona,
+        persona_name,
+        base_model,
+        &plan,
+        RECEIVED_LESSON_SOURCE,
+    );
     params["submissionId"] = json!(received_submission_id(persona, base_model, &record.id));
     let metadata = &mut params["examples"][0]["metadata"];
     metadata["memoryRecordId"] = json!(record.id);

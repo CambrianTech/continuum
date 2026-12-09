@@ -132,26 +132,45 @@ mod tests {
         runtime.register(Arc::new(crate::modules::health::HealthModule::new(
             runtime.registry().readiness(),
         )));
-        runtime.register(Arc::new(WedgeableInitModule { name: "wedged", prefix: &["wedged/"], init: InitBehavior::Wedges }));
-        let settle = runtime.begin_initialize(InitPlan::unrecorded(InitDeadline::fixture(100, "health")));
+        runtime.register(Arc::new(WedgeableInitModule {
+            name: "wedged",
+            prefix: &["wedged/"],
+            init: InitBehavior::Wedges,
+        }));
+        let settle =
+            runtime.begin_initialize(InitPlan::unrecorded(InitDeadline::fixture(100, "health")));
 
-        let ping = runtime.route_command("ping", serde_json::json!({}), None).await;
-        assert!(matches!(ping, Some(Ok(_))), "ping answers before initialize settles: {ping:?}");
+        let ping = runtime
+            .route_command("ping", serde_json::json!({}), None)
+            .await;
+        assert!(
+            matches!(ping, Some(Ok(_))),
+            "ping answers before initialize settles: {ping:?}"
+        );
 
         let settled = tokio::time::timeout(std::time::Duration::from_secs(5), settle)
             .await
             .expect("initialize settles although one module never returns");
         assert_eq!(settled.degraded, vec!["wedged"]);
 
-        let report = match runtime.route_command("health-check", serde_json::json!({}), None).await {
+        let report = match runtime
+            .route_command("health-check", serde_json::json!({}), None)
+            .await
+        {
             Some(Ok(result)) => result.to_json_value().expect("json"),
             other => panic!("health-check answers: {other:?}"),
         };
         let modules = report["modules"].as_array().expect("modules");
-        let wedged = modules.iter().find(|m| m["module"] == "wedged").expect("wedged is reported");
+        let wedged = modules
+            .iter()
+            .find(|m| m["module"] == "wedged")
+            .expect("wedged is reported");
         assert_eq!(wedged["state"]["state"], "degraded");
         assert_eq!(wedged["state"]["reason"]["kind"], "init_deadline");
-        let health = modules.iter().find(|m| m["module"] == "health").expect("health is reported");
+        let health = modules
+            .iter()
+            .find(|m| m["module"] == "health")
+            .expect("health is reported");
         assert_eq!(health["state"]["state"], "ready");
     }
 }

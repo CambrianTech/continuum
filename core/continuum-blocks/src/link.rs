@@ -66,13 +66,35 @@ pub struct Transfer {
 
 impl Transfer {
     /// A move in place: the block's own region changes tier (the OS's paging, a retag).
-    pub fn in_place(bytes: usize, started: Instant, to: Placement, done: Box<dyn Completion>) -> Self {
-        Self { bytes, started, to, done, into: None }
+    pub fn in_place(
+        bytes: usize,
+        started: Instant,
+        to: Placement,
+        done: Box<dyn Completion>,
+    ) -> Self {
+        Self {
+            bytes,
+            started,
+            to,
+            done,
+            into: None,
+        }
     }
 
     /// A move into `into`, a region the destination tier reserved before the copy began.
-    pub fn into_region(started: Instant, to: Placement, done: Box<dyn Completion>, into: Region) -> Self {
-        Self { bytes: into.len(), started, to, done, into: Some(into) }
+    pub fn into_region(
+        started: Instant,
+        to: Placement,
+        done: Box<dyn Completion>,
+        into: Region,
+    ) -> Self {
+        Self {
+            bytes: into.len(),
+            started,
+            to,
+            done,
+            into: Some(into),
+        }
     }
 
     pub fn landed(&self) -> bool {
@@ -89,7 +111,10 @@ impl Transfer {
             drop(std::mem::replace(block.region_mut(), into)); // the source goes back to its tier only now
         }
         block.set_placement(self.to);
-        Ok(Moved { bytes: self.bytes, took: now.saturating_duration_since(self.started) })
+        Ok(Moved {
+            bytes: self.bytes,
+            took: now.saturating_duration_since(self.started),
+        })
     }
 }
 
@@ -98,7 +123,11 @@ impl Drop for Transfer {
     /// beside it by its owner, dropped after it) never return to their tiers under a live copy.
     fn drop(&mut self) {
         if !self.done.landed() {
-            continuum_base::probe!(class = "blocks.transfer.settled_on_drop", bytes = self.bytes, "a transfer dropped before its fence: waiting for the device before its regions go");
+            continuum_base::probe!(
+                class = "blocks.transfer.settled_on_drop",
+                bytes = self.bytes,
+                "a transfer dropped before its fence: waiting for the device before its regions go"
+            );
             self.done.settle();
         }
     }
@@ -127,13 +156,17 @@ impl<K> Link<K> for Mapping {
         if block.placement() == to {
             return Err(LinkRefusal::AlreadyThere(to));
         }
-        let Backing::Mapped(map) = block.region().backing() else { return Err(LinkRefusal::NotMapped) };
+        let Backing::Mapped(map) = block.region().backing() else {
+            return Err(LinkRefusal::NotMapped);
+        };
         let started = Instant::now();
         match to {
             Placement::Paged => map.demote()?,
             Placement::Resident(TierKind::Unified | TierKind::Ram) => map.promote()?,
             // a mapped block is never device memory, and Flash is where Paged already puts it
-            Placement::Resident(TierKind::Flash | TierKind::Vram | TierKind::Pinned) => return Err(LinkRefusal::AlreadyThere(to)),
+            Placement::Resident(TierKind::Flash | TierKind::Vram | TierKind::Pinned) => {
+                return Err(LinkRefusal::AlreadyThere(to))
+            }
         }
         let bytes = map.len();
         if let Placement::Resident(tier) = to {
@@ -173,51 +206,115 @@ mod tests {
     fn a_mapped_block_pages_to_flash_and_back_byte_identical_at_the_same_address() {
         let dir = tempfile::tempdir().expect("test: a temp dir");
         let bytes = 64 * 1024 * 1024;
-        let mut region = Region::mapped(TierKind::Unified, &dir.path().join("mind.kv"), bytes).expect("test: a mapped region");
+        let mut region = Region::mapped(TierKind::Unified, &dir.path().join("mind.kv"), bytes)
+            .expect("test: a mapped region");
         for (i, b) in region.as_mut_slice().iter_mut().enumerate() {
             *b = pattern(i);
         }
         let mut block = Block::new("mind a", region);
         let at = block.region().as_ptr();
-        let mut host = Block::new("host", Region::host(TierKind::Unified, 8, 8).expect("test: host"));
-        assert!(matches!(Mapping.start(&mut host, Placement::Paged), Err(LinkRefusal::NotMapped)), "host memory has no file to page to");
-        let down = Mapping.start(&mut block, Placement::Paged).expect("test: demote").land(&mut block, Instant::now()).ok().expect("test: the OS paging lands when it returns");
+        let mut host = Block::new(
+            "host",
+            Region::host(TierKind::Unified, 8, 8).expect("test: host"),
+        );
+        assert!(
+            matches!(
+                Mapping.start(&mut host, Placement::Paged),
+                Err(LinkRefusal::NotMapped)
+            ),
+            "host memory has no file to page to"
+        );
+        let down = Mapping
+            .start(&mut block, Placement::Paged)
+            .expect("test: demote")
+            .land(&mut block, Instant::now())
+            .ok()
+            .expect("test: the OS paging lands when it returns");
         assert_eq!(block.placement(), Placement::Paged);
-        let up = Mapping.start(&mut block, Placement::Resident(TierKind::Unified)).expect("test: promote").land(&mut block, Instant::now()).ok().expect("test: the OS paging lands when it returns");
-        assert_eq!(block.region().as_ptr(), at, "paging never moves her address");
-        assert!(block.region().as_slice().iter().enumerate().all(|(i, &b)| b == pattern(i)), "byte-identical after flash");
+        let up = Mapping
+            .start(&mut block, Placement::Resident(TierKind::Unified))
+            .expect("test: promote")
+            .land(&mut block, Instant::now())
+            .ok()
+            .expect("test: the OS paging lands when it returns");
+        assert_eq!(
+            block.region().as_ptr(),
+            at,
+            "paging never moves her address"
+        );
+        assert!(
+            block
+                .region()
+                .as_slice()
+                .iter()
+                .enumerate()
+                .all(|(i, &b)| b == pattern(i)),
+            "byte-identical after flash"
+        );
         let gbps = |m: Moved| m.bytes as f64 / m.took.as_secs_f64().max(1e-9) / 1e9;
-        eprintln!("mapping: 64 MiB demote {:.2} ms ({:.2} GB/s), promote {:.2} ms", down.took.as_secs_f64() * 1e3, gbps(down), up.took.as_secs_f64() * 1e3);
+        eprintln!(
+            "mapping: 64 MiB demote {:.2} ms ({:.2} GB/s), promote {:.2} ms",
+            down.took.as_secs_f64() * 1e3,
+            gbps(down),
+            up.took.as_secs_f64() * 1e3
+        );
     }
 
     // what this catches: a pinned block moved while device work reads it.
     #[test]
     fn a_pinned_block_never_moves() {
         let dir = tempfile::tempdir().expect("test: a temp dir");
-        let region = Region::mapped(TierKind::Unified, &dir.path().join("m.kv"), 4096).expect("test: a region");
+        let region = Region::mapped(TierKind::Unified, &dir.path().join("m.kv"), 4096)
+            .expect("test: a region");
         let mut block = Block::new(1u32, region);
         let pin = block.pin();
         // the pin is a shared borrow, so a mutable move cannot even be written while it lives; the
         // count covers device work that outlives a borrow (InFlight)
         drop(pin);
         block.pins_for_test(1);
-        assert!(matches!(Mapping.start(&mut block, Placement::Paged), Err(LinkRefusal::Pinned)));
-        assert_eq!(block.placement(), Placement::Resident(TierKind::Unified), "left where it was");
+        assert!(matches!(
+            Mapping.start(&mut block, Placement::Paged),
+            Err(LinkRefusal::Pinned)
+        ));
+        assert_eq!(
+            block.placement(),
+            Placement::Resident(TierKind::Unified),
+            "left where it was"
+        );
     }
 
     // what this catches (the Core's switch, #6264): an exchange that copies instead of trading memory,
     // or that moves a pinned block.
     #[test]
     fn an_exchange_trades_memory_by_pointer() {
-        let mut stream = Block::new("stream", Region::host(TierKind::Unified, 1 << 20, 64).expect("test: host"));
-        let mut parked = Block::new("parked", Region::host(TierKind::Unified, 1 << 20, 64).expect("test: host"));
+        let mut stream = Block::new(
+            "stream",
+            Region::host(TierKind::Unified, 1 << 20, 64).expect("test: host"),
+        );
+        let mut parked = Block::new(
+            "parked",
+            Region::host(TierKind::Unified, 1 << 20, 64).expect("test: host"),
+        );
         stream.region_mut().as_mut_slice()[0] = 7;
         let (s, p) = (stream.region().as_ptr(), parked.region().as_ptr());
-        Exchange.swap(&mut stream, &mut parked).expect("test: exchange");
-        assert_eq!((stream.region().as_ptr(), parked.region().as_ptr()), (p, s), "each holds the other's memory");
-        assert_eq!(parked.region().as_slice()[0], 7, "her bytes went with her memory, not copied");
+        Exchange
+            .swap(&mut stream, &mut parked)
+            .expect("test: exchange");
+        assert_eq!(
+            (stream.region().as_ptr(), parked.region().as_ptr()),
+            (p, s),
+            "each holds the other's memory"
+        );
+        assert_eq!(
+            parked.region().as_slice()[0],
+            7,
+            "her bytes went with her memory, not copied"
+        );
         parked.pins_for_test(1);
-        assert!(matches!(Exchange.swap(&mut stream, &mut parked), Err(LinkRefusal::Pinned)));
+        assert!(matches!(
+            Exchange.swap(&mut stream, &mut parked),
+            Err(LinkRefusal::Pinned)
+        ));
     }
 
     /// A device the test finishes: records whether it was asked to settle.
@@ -238,8 +335,16 @@ mod tests {
     fn a_transfer_dropped_before_its_fence_waits_for_the_device() {
         let settled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let into = Region::host(TierKind::Vram, 4096, 64).expect("test: a destination");
-        let transfer = Transfer::into_region(Instant::now(), Placement::Resident(TierKind::Vram), Box::new(Device(std::sync::Arc::clone(&settled))), into);
+        let transfer = Transfer::into_region(
+            Instant::now(),
+            Placement::Resident(TierKind::Vram),
+            Box::new(Device(std::sync::Arc::clone(&settled))),
+            into,
+        );
         drop(transfer);
-        assert!(settled.load(std::sync::atomic::Ordering::Acquire), "the destination went back only after the device settled");
+        assert!(
+            settled.load(std::sync::atomic::Ordering::Acquire),
+            "the destination went back only after the device settled"
+        );
     }
 }

@@ -61,30 +61,67 @@ impl ActionCommand for WorkClaim {
                 let now_ms = EpochMs::now().millis();
                 // A REVIEW CARD IS NEVER CLAIMED BY THE MIND WHOSE WORK IT JUDGES (card 0174211f),
                 // unless her room declares `self: true`: compared as minds, never as raw ids.
-                let judged = crate::cognition::review_verdict::judged_submission(card, &board.cards)
-                    .filter(|judged| crate::cognition::review_verdict::same_mind(&self.registry, judged.publisher, airc.peer_id()));
+                let judged =
+                    crate::cognition::review_verdict::judged_submission(card, &board.cards).filter(
+                        |judged| {
+                            crate::cognition::review_verdict::same_mind(
+                                &self.registry,
+                                judged.publisher,
+                                airc.peer_id(),
+                            )
+                        },
+                    );
                 if let Some(judged) = judged {
                     let policy = match card_in_subscribed_rooms(&airc, card_id).await {
-                        Some((room, _)) => crate::persona::work_board::review::room_policy(&airc, &room).await,
-                        None => crate::persona::work_board::review::PolicyRead::Unavailable("the card's room is not one she stands in".into()),
+                        Some((room, _)) => {
+                            crate::persona::work_board::review::room_policy(&airc, &room).await
+                        }
+                        None => crate::persona::work_board::review::PolicyRead::Unavailable(
+                            "the card's room is not one she stands in".into(),
+                        ),
                     };
-                    let mine = crate::cognition::review_verdict::author_may_review(policy.declared(), &self.registry, judged, airc.peer_id())
-                        .map_err(work_preconditions::Unmet::AuthorCannotReview);
-                    if let Err(refusal) = work_preconditions::decide(mine, card, airc.peer_id(), now_ms) {
-                        crate::persona::claim_rejections::record(airc.peer_id().as_uuid(), &p.card_id, &refusal.to_string());
+                    let mine = crate::cognition::review_verdict::author_may_review(
+                        policy.declared(),
+                        &self.registry,
+                        judged,
+                        airc.peer_id(),
+                    )
+                    .map_err(work_preconditions::Unmet::AuthorCannotReview);
+                    if let Err(refusal) =
+                        work_preconditions::decide(mine, card, airc.peer_id(), now_ms)
+                    {
+                        crate::persona::claim_rejections::record(
+                            airc.peer_id().as_uuid(),
+                            &p.card_id,
+                            &refusal.to_string(),
+                        );
                         return Err(super::refused(refusal));
                     }
                 }
-                match work_preconditions::decide(work_preconditions::claim(card, airc.peer_id(), now_ms), card, airc.peer_id(), now_ms) {
-                    Ok(work_preconditions::ClaimRoute::Takeover { from }) => continuum_base::probe!(
-                        class = "work.claim.taken_over",
-                        card_id = %card_id.as_uuid(),
-                        from = %from.as_uuid(),
-                        "a card someone else held is taken over on the record"
-                    ),
-                    Ok(work_preconditions::ClaimRoute::Fresh | work_preconditions::ClaimRoute::Resume) => {}
+                match work_preconditions::decide(
+                    work_preconditions::claim(card, airc.peer_id(), now_ms),
+                    card,
+                    airc.peer_id(),
+                    now_ms,
+                ) {
+                    Ok(work_preconditions::ClaimRoute::Takeover { from }) => {
+                        continuum_base::probe!(
+                            class = "work.claim.taken_over",
+                            card_id = %card_id.as_uuid(),
+                            from = %from.as_uuid(),
+                            "a card someone else held is taken over on the record"
+                        )
+                    }
+                    Ok(
+                        work_preconditions::ClaimRoute::Fresh
+                        | work_preconditions::ClaimRoute::Resume,
+                    ) => {}
                     Err(refusal) => {
-                        crate::persona::claim_rejections::record(airc.peer_id().as_uuid(), &p.card_id, &refusal.to_string());
+                        crate::persona::claim_rejections::record(
+                            airc.peer_id().as_uuid(),
+                            &p.card_id,
+                            &refusal.to_string(),
+                        );
                         return Err(super::refused(refusal));
                     }
                 }
@@ -165,7 +202,9 @@ impl ActionCommand for WorkClaim {
                         // Whose claim stands, by the claim precondition's own rule
                         // (`work_preconditions`, airc projection/apply.rs:285-300): a live lease, or a
                         // claim still on record, which the projection keeps its holder's while she is away.
-                        let holder = crate::cognition::work_preconditions::holder_on_record(card, now_ms).map(|o| o.as_uuid());
+                        let holder =
+                            crate::cognition::work_preconditions::holder_on_record(card, now_ms)
+                                .map(|o| o.as_uuid());
                         match classify_refusal(holder, caller_uuid) {
                             ClaimRefusal::AlreadyYours => already_yours = card.claim_id,
                             // Not hers: the original error stands as written.

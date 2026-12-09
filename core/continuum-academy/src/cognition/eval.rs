@@ -26,9 +26,9 @@
 //! [`cognition/trace`]: super::introspect_commands::CognitionTrace
 //! [`cognition/prompt`]: super::introspect_commands::CognitionPrompt
 
-use continuum_base::time::EpochMs;
 use crate::cognition::learning_policy::LearningPolicy;
 use async_trait::async_trait;
+use continuum_base::time::EpochMs;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -57,8 +57,8 @@ mod run_pass;
 use run_pass::*;
 mod eval_settle;
 use eval_settle::*;
-mod teacher_synthesis;
 mod teacher_serving;
+mod teacher_synthesis;
 pub use teacher_serving::{TeacherBatchRequest, TeacherServing};
 mod warm_gate;
 use warm_gate::*;

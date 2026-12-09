@@ -55,22 +55,29 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::genome::fine_tuning::types::{LoRAHyperparams, ScheduleParams, TrainingExample, TrainingSource};
-use crate::runtime::{CommandExecutor, CommandResult, LateBound, ModuleConfig, ModuleContext, ModulePriority, PerKeyGate, ServiceModule};
+use crate::genome::fine_tuning::types::{
+    LoRAHyperparams, ScheduleParams, TrainingExample, TrainingSource,
+};
+use crate::runtime::{
+    CommandExecutor, CommandResult, LateBound, ModuleConfig, ModuleContext, ModulePriority,
+    PerKeyGate, ServiceModule,
+};
 use crate::sdk_codegen::DynCommand;
 
-mod durable;
-pub mod trainer;
 /// The engine-train cleaner: a component that releases shadows nothing holds, on its own worker.
 pub mod cleaner;
 pub(crate) mod competence;
+mod durable;
 mod in_place;
 mod on_engine;
-mod seat_run;
 mod owned;
+mod seat_run;
+pub mod trainer;
+pub(crate) use durable::{
+    Carried, CheckpointedSides, RekeyCandidate, RekeyCounts, RekeyFilter, RekeyRefused, Rekeyed,
+    RetireReport, RetireSelection, TransferRefused,
+};
 pub(crate) use owned::OwnedKind;
-pub(crate) use durable::{Carried, CheckpointedSides, RekeyCandidate, RekeyCounts, RekeyFilter, RekeyRefused, Rekeyed, RetireReport, RetireSelection, TransferRefused};
-
 
 /// Default `validation_split` when the submit doesn't pin one. 0.0
 /// is conservative — substrate-native datasets are often small
@@ -197,8 +204,17 @@ impl TrainingTriggerState {
     /// Test-only: how many examples the bucket holds not yet learned, from the journal; `None`
     /// when it holds none.
     #[cfg(test)]
-    pub(crate) async fn bucket_example_count(&self, persona_id: Uuid, trait_kind: &str, base_model: &str) -> Option<usize> {
-        let key = BucketKey { persona_id, trait_kind: trait_kind.to_string(), base_model: base_model.to_string() };
+    pub(crate) async fn bucket_example_count(
+        &self,
+        persona_id: Uuid,
+        trait_kind: &str,
+        base_model: &str,
+    ) -> Option<usize> {
+        let key = BucketKey {
+            persona_id,
+            trait_kind: trait_kind.to_string(),
+            base_model: base_model.to_string(),
+        };
         let unlearned = self.unlearned_in(&key).await.ok()?;
         (unlearned > 0).then_some(unlearned as usize)
     }
@@ -214,7 +230,10 @@ impl TrainingTriggerState {
         self.durable.require()?.record_learned(id, learned).await
     }
 
-    pub(crate) fn new(authority: crate::genome::learner::seat::Authority, models: &Arc<crate::model_registry::live::ModelCatalog>) -> Self {
+    pub(crate) fn new(
+        authority: crate::genome::learner::seat::Authority,
+        models: &Arc<crate::model_registry::live::ModelCatalog>,
+    ) -> Self {
         Self {
             models: Arc::clone(models),
             submit_gates: PerKeyGate::new(),
@@ -238,28 +257,30 @@ impl TrainingTriggerState {
             operation_pause: std::sync::Mutex::new(None),
             #[cfg(test)]
             test_trials: std::sync::Arc::new(crate::genome::gene_trial::GeneTrials::at(
-                std::env::temp_dir().join(format!("training-trigger-trials-{}.json", Uuid::new_v4())),
+                std::env::temp_dir()
+                    .join(format!("training-trigger-trials-{}.json", Uuid::new_v4())),
             )),
         }
     }
-
-
-
 
     /// The trigger's pass: learn every accepted example the node engine's base can learn, in place,
     /// through its port (IN-PROCESS-LEARNING.md L3, `on_engine`). A node serving nothing learns
     /// nothing until it serves.
     pub(crate) async fn recover_pass(self: &Arc<Self>) -> Result<(), String> {
         self.ensure_storage().await?; // an interrupted schema setup is retried here, serving or not
-        // the engine says what it serves: the owner of that fact, never a snapshot that may lag it
+                                      // the engine says what it serves: the owner of that fact, never a snapshot that may lag it
         let (Some(port), Some(model)) = (on_engine::port(), on_engine::served_model().await) else {
-            if !self.no_learning_engine_noted.load(std::sync::atomic::Ordering::Relaxed) {
+            if !self
+                .no_learning_engine_noted
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
                 let pending = self.pending_views().await?;
                 self.note_no_learning_engine(&pending);
             }
             return Ok(());
         };
-        self.no_learning_engine_noted.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.no_learning_engine_noted
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         if let Err(why) = self.learn_on_engine(&port, &model).await {
             continuum_base::probe!(class = "training.on_engine.pass_failed", reason = %why,
                 "a pass on the node engine could not read the journal; durable work stays and the next wake tries again");
@@ -270,16 +291,31 @@ impl TrainingTriggerState {
     /// No node engine, or none serving yet: in-place learning has no engine on this node. With
     /// examples waiting this is never a quiet "nothing to do" (the 5090, Codex 2026-11-22: 8 accepted
     /// examples, learned=0, no checkpoint): say so once per transition, naming what waits.
-    fn note_no_learning_engine(&self, pending: &[crate::commands::training_trigger::status::PendingBucketView]) {
-        let examples: u64 = pending.iter().map(|bucket| u64::from(bucket.examples_pending)).sum();
+    fn note_no_learning_engine(
+        &self,
+        pending: &[crate::commands::training_trigger::status::PendingBucketView],
+    ) {
+        let examples: u64 = pending
+            .iter()
+            .map(|bucket| u64::from(bucket.examples_pending))
+            .sum();
         if examples == 0 {
             return;
         }
-        self.no_learning_engine_noted.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.no_learning_engine_noted
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         let buckets: Vec<String> = pending
             .iter()
             .filter(|bucket| bucket.examples_pending > 0)
-            .map(|bucket| format!("{}/{}/{}: {}", bucket.persona_name, bucket.trait_kind, bucket.base_model, bucket.examples_pending))
+            .map(|bucket| {
+                format!(
+                    "{}/{}/{}: {}",
+                    bucket.persona_name,
+                    bucket.trait_kind,
+                    bucket.base_model,
+                    bucket.examples_pending
+                )
+            })
             .collect();
         continuum_base::probe!(
             class = "training.in_place.no_learning_engine",
@@ -288,7 +324,6 @@ impl TrainingTriggerState {
             "accepted examples wait and this node has no learning engine (no llama-server lane; in-process learning is IN-PROCESS-LEARNING.md L2/L3): nothing will be learned here until one exists"
         );
     }
-
 }
 
 // ─── Module ──────────────────────────────────────────────────────────
@@ -302,14 +337,20 @@ pub struct TrainingTriggerModule {
 impl TrainingTriggerModule {
     /// The trigger, learning in place under `authority` (the core's resource authority, serving
     /// lifecycle gate and lease custody).
-    pub fn new(authority: crate::genome::learner::seat::Authority, models: &Arc<crate::model_registry::live::ModelCatalog>) -> Self {
+    pub fn new(
+        authority: crate::genome::learner::seat::Authority,
+        models: &Arc<crate::model_registry::live::ModelCatalog>,
+    ) -> Self {
         Self {
             state: Arc::new(TrainingTriggerState::new(authority, models)),
         }
     }
 
     /// The trainer component for this trigger, on `bus`: the caller starts it on its owner.
-    pub fn trainer(&self, bus: &continuum_sage::component::Bus) -> Result<trainer::Trainer, continuum_sage::component::Taken> {
+    pub fn trainer(
+        &self,
+        bus: &continuum_sage::component::Bus,
+    ) -> Result<trainer::Trainer, continuum_sage::component::Taken> {
         trainer::Trainer::on(Arc::clone(&self.state), bus)
     }
 }
@@ -370,17 +411,26 @@ impl ServiceModule for TrainingTriggerModule {
     /// is counted, never reported as drained.
     async fn drain(&self) -> Result<u32, String> {
         let in_flight = shutdown_step("drain.stop_admitting", self.state.stop_admitting()).await;
-        u32::try_from(in_flight).map_err(|_| format!("{in_flight} learning operations in flight do not fit the drain count"))
+        u32::try_from(in_flight).map_err(|_| {
+            format!("{in_flight} learning operations in flight do not fit the drain count")
+        })
     }
 
     /// Checkpoint every seat on the node engine that holds progress and is between lessons: its
     /// Saved commits it as any other. A seat mid-lesson is left to it; what it learned since its
     /// newest generation is learned again from the journal if the core stops first.
     async fn save_state(&self) -> Result<(), String> {
-        let told = shutdown_step("save.checkpoint_seats", async { self.state.checkpoint_seats() }).await;
+        let told = shutdown_step("save.checkpoint_seats", async {
+            self.state.checkpoint_seats()
+        })
+        .await;
         match told {
             Ok(told) => {
-                continuum_base::probe!(class = "training.on_engine.saved", told = told, "at save, every ready seat holding progress was told to checkpoint");
+                continuum_base::probe!(
+                    class = "training.on_engine.saved",
+                    told = told,
+                    "at save, every ready seat holding progress was told to checkpoint"
+                );
                 Ok(())
             }
             Err(why) => {
@@ -399,12 +449,24 @@ impl ServiceModule for TrainingTriggerModule {
 /// phase and drops a phase that overruns, so a step's own end probe never fires when it is the one
 /// that hung: a `begin` with no `end` names it (the 5090, 2026-11-22: drain exceeded 2 s and the join
 /// timed out, with no step named).
-pub(crate) async fn shutdown_step<T>(step: &'static str, work: impl std::future::Future<Output = T>) -> T {
+pub(crate) async fn shutdown_step<T>(
+    step: &'static str,
+    work: impl std::future::Future<Output = T>,
+) -> T {
     let began = std::time::Instant::now();
-    continuum_base::probe!(class = "training.shutdown.step", step, phase = "begin", "a trainer shutdown step begins");
+    continuum_base::probe!(
+        class = "training.shutdown.step",
+        step,
+        phase = "begin",
+        "a trainer shutdown step begins"
+    );
     let out = work.await;
-    continuum_base::probe!(class = "training.shutdown.step", step, phase = "end", ms = began.elapsed().as_millis() as u64,
-        "a trainer shutdown step ended");
+    continuum_base::probe!(
+        class = "training.shutdown.step",
+        step,
+        phase = "end",
+        ms = began.elapsed().as_millis() as u64,
+        "a trainer shutdown step ended"
+    );
     out
 }
-

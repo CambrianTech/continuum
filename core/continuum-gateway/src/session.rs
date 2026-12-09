@@ -9,7 +9,9 @@
 use std::sync::Arc;
 
 use continuum_capture::capture_writer::Delivery;
-use continuum_capture::prompt_capture::{CaptureLease, FramePromptCaptureSink, PromptCall, PromptCaptureSink};
+use continuum_capture::prompt_capture::{
+    CaptureLease, FramePromptCaptureSink, PromptCall, PromptCaptureSink,
+};
 use continuum_engine::ai::{TextGenerationRequest, TextGenerationResponse};
 use uuid::Uuid;
 
@@ -56,7 +58,12 @@ impl std::fmt::Display for CaptureUnavailable {
 
 /// Start recording one call of `session` through the node's capture writer. A call that
 /// cannot be recorded is refused, said in a probe and to the agent.
-pub(crate) fn record(session: Uuid, request_id: &str, wire: &'static str, request: &TextGenerationRequest) -> Result<CaptureLease, CaptureUnavailable> {
+pub(crate) fn record(
+    session: Uuid,
+    request_id: &str,
+    wire: &'static str,
+    request: &TextGenerationRequest,
+) -> Result<CaptureLease, CaptureUnavailable> {
     let refuse = |why: Unrecordable| {
         continuum_base::probe!(class = "gateway.capture_unavailable", session = %session, why = ?why, "this agent call is refused: it cannot be recorded");
         CaptureUnavailable { session, why }
@@ -64,7 +71,8 @@ pub(crate) fn record(session: Uuid, request_id: &str, wire: &'static str, reques
     if !continuum_capture::capture_writer::running() {
         return Err(refuse(Unrecordable::NoWriter));
     }
-    let sink: Arc<dyn PromptCaptureSink> = Arc::new(FramePromptCaptureSink::new(session, Delivery::Node));
+    let sink: Arc<dyn PromptCaptureSink> =
+        Arc::new(FramePromptCaptureSink::new(session, Delivery::Node));
     let call = PromptCall {
         request_id: request_id.to_owned(),
         persona_id: session,
@@ -85,7 +93,10 @@ pub(crate) fn record(session: Uuid, request_id: &str, wire: &'static str, reques
 
 /// End a recorded call with the generation's outcome. A call that never reaches this (the
 /// agent left, dropping the generation) is recorded as cancelled by the lease's `Drop`.
-pub(crate) fn settle(lease: &mut CaptureLease, outcome: &Result<TextGenerationResponse, crate::route::RouteError>) {
+pub(crate) fn settle(
+    lease: &mut CaptureLease,
+    outcome: &Result<TextGenerationResponse, crate::route::RouteError>,
+) {
     match outcome {
         Ok(response) => lease.finish(Some(response), None),
         Err(error) => lease.finish(None, Some(&format!("{error:?}"))),
@@ -102,7 +113,11 @@ mod tests {
             system_prompt: Some(system.into()),
             messages: turns
                 .iter()
-                .map(|(role, text)| ChatMessage { role: (*role).into(), content: MessageContent::Text((*text).into()), name: None })
+                .map(|(role, text)| ChatMessage {
+                    role: (*role).into(),
+                    content: MessageContent::Text((*text).into()),
+                    name: None,
+                })
                 .collect(),
             ..Default::default()
         }
@@ -113,7 +128,14 @@ mod tests {
     #[test]
     fn every_step_of_a_session_is_one_session_and_another_task_is_another() {
         let first = request("You are a coder.", &[("user", "fix median")]);
-        let later = request("You are a coder.", &[("user", "fix median"), ("assistant", "reading"), ("user", "[tool] ok")]);
+        let later = request(
+            "You are a coder.",
+            &[
+                ("user", "fix median"),
+                ("assistant", "reading"),
+                ("user", "[tool] ok"),
+            ],
+        );
         let other = request("You are a coder.", &[("user", "add a mode() function")]);
         assert_eq!(session_of(&first), session_of(&later));
         assert_ne!(session_of(&first), session_of(&other));
@@ -129,7 +151,13 @@ mod tests {
             panic!("test: a call with no capture writer must be refused");
         };
         let refused = crate::server::capture_refused::<crate::wire::chat::Chat>(&unavailable);
-        assert_eq!(refused.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
-        assert!(unavailable.to_string().contains("no capture writer"), "the agent is told why: {unavailable}");
+        assert_eq!(
+            refused.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert!(
+            unavailable.to_string().contains("no capture writer"),
+            "the agent is told why: {unavailable}"
+        );
     }
 }

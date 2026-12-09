@@ -184,7 +184,11 @@ pub(super) struct Contract {
 /// they enter her context view as standing blocks, once per epoch, instead of being re-sent in
 /// the fresh tail every act: on the M5's captures that repeated framing was most of the ~3.3k
 /// chars the context validator measured as 8.7% of each act's prefill (2026-10-25).
-pub(super) fn contracts_in_force(self_initiated: bool, directed: bool, holds_live_work: bool) -> Vec<Contract> {
+pub(super) fn contracts_in_force(
+    self_initiated: bool,
+    directed: bool,
+    holds_live_work: bool,
+) -> Vec<Contract> {
     let presence = if directed {
         crate::cognition::prompt_assembly::DIRECTED_PRESENCE_BLOCK
     } else if holds_live_work {
@@ -192,7 +196,12 @@ pub(super) fn contracts_in_force(self_initiated: bool, directed: bool, holds_liv
     } else {
         SILENCE_AFFORDANCE_BLOCK
     };
-    self_initiated.then_some(OWN_TIME_BLOCK).into_iter().chain([presence]).filter_map(contract_of).collect()
+    self_initiated
+        .then_some(OWN_TIME_BLOCK)
+        .into_iter()
+        .chain([presence])
+        .filter_map(contract_of)
+        .collect()
 }
 
 /// A framing block (`\n\n[Name]\nbody`) as its name and body.
@@ -206,14 +215,19 @@ fn contract_of(block: &'static str) -> Option<Contract> {
 /// are in force now (their text is in her view). Short, so the ask stays the last thing she
 /// reads (the 2026-07-20 parrot fix) without re-sending the bodies every act.
 pub(super) fn compose_live_framing(now_ms: Option<u64>, contracts: &[Contract]) -> String {
-    let clock = volatile_blocks(now_ms, false, false, false).next().filter(|block| block.starts_with("[now "));
+    let clock = volatile_blocks(now_ms, false, false, false)
+        .next()
+        .filter(|block| block.starts_with("[now "));
     let mut live = clock.map(|block| block.into_owned()).unwrap_or_default(); // unwrap_or_default: no clock on an eval turn without a pinned epoch
     if !contracts.is_empty() {
         let names: Vec<&str> = contracts.iter().map(|contract| contract.name).collect();
         if !live.is_empty() {
             live.push('\n');
         }
-        live.push_str(&format!("[In force this turn: {} (stated in your view)]", names.join("; ")));
+        live.push_str(&format!(
+            "[In force this turn: {} (stated in your view)]",
+            names.join("; ")
+        ));
     }
     live
 }
@@ -247,7 +261,10 @@ fn stable_blocks<'a>(
         // Identity — a pure function of the persona: her own cacheable pages.
         Some((PromptScope::Persona, Cow::Borrowed(p.system_prompt))),
         // Take a TURN in this activity — pure function of her name.
-        Some((PromptScope::Persona, Cow::Owned(taking_your_turn_block(p.persona_name)))),
+        Some((
+            PromptScope::Persona,
+            Cow::Owned(taking_your_turn_block(p.persona_name)),
+        )),
         // Tools + acting — the SUBSTRATE's block: byte-identical for every persona with
         // the same authorized set, so it leads and is the prefix N personas share.
         tools_block(p.tools, p.expanded).map(|b| (PromptScope::Substrate, Cow::Owned(b))),
@@ -526,15 +543,38 @@ mod tests {
     #[test]
     fn every_turn_kind_carries_its_contracts_by_name() {
         let names = |self_initiated, directed, live| -> Vec<&'static str> {
-            contracts_in_force(self_initiated, directed, live).iter().map(|c| c.name).collect()
+            contracts_in_force(self_initiated, directed, live)
+                .iter()
+                .map(|c| c.name)
+                .collect()
         };
         assert_eq!(names(false, false, false), ["Conversational Presence"]);
-        assert_eq!(names(false, true, false), ["Directed Presence"], "a directed turn has its own contract, so a flip never re-appends one key");
+        assert_eq!(
+            names(false, true, false),
+            ["Directed Presence"],
+            "a directed turn has its own contract, so a flip never re-appends one key"
+        );
         assert_eq!(names(false, false, true), ["Working Presence"]);
-        assert_eq!(names(true, false, false), ["Your own time", "Conversational Presence"]);
-        assert_eq!(names(true, false, true), ["Your own time", "Working Presence"]);
-        for (s_i, d, l) in [(false, false, false), (false, true, false), (false, false, true), (true, true, true)] {
-            assert!(contracts_in_force(s_i, d, l).iter().all(|c| !c.body.trim().is_empty()), "a contract body is empty");
+        assert_eq!(
+            names(true, false, false),
+            ["Your own time", "Conversational Presence"]
+        );
+        assert_eq!(
+            names(true, false, true),
+            ["Your own time", "Working Presence"]
+        );
+        for (s_i, d, l) in [
+            (false, false, false),
+            (false, true, false),
+            (false, false, true),
+            (true, true, true),
+        ] {
+            assert!(
+                contracts_in_force(s_i, d, l)
+                    .iter()
+                    .all(|c| !c.body.trim().is_empty()),
+                "a contract body is empty"
+            );
         }
     }
 
@@ -741,9 +781,15 @@ mod tests {
     #[test]
     fn the_working_context_message_opens_at_its_header_and_is_absent_when_empty() {
         let m = working_context_message("CTX").expect("a non-empty context renders");
-        assert!(m.starts_with("[What you are working with right now]"), "{m}");
+        assert!(
+            m.starts_with("[What you are working with right now]"),
+            "{m}"
+        );
         assert!(m.ends_with("CTX"), "{m}");
-        assert!(m.len() <= WORKING_CONTEXT_HEADER.len() + "CTX".len(), "never more than it is charged");
+        assert!(
+            m.len() <= WORKING_CONTEXT_HEADER.len() + "CTX".len(),
+            "never more than it is charged"
+        );
         assert_eq!(working_context_message(""), None);
     }
 
@@ -783,8 +829,15 @@ mod tests {
         });
         let tools_at = c.stable.find("code/read").expect("tools block present");
         let id_at = c.stable.find("IDENTITY").expect("identity present");
-        assert!(tools_at < id_at, "substrate before persona: {}", &c.stable[..80]);
-        assert!(!c.stable.contains("[now "), "the clock is a Turn block, never in the prefix");
+        assert!(
+            tools_at < id_at,
+            "substrate before persona: {}",
+            &c.stable[..80]
+        );
+        assert!(
+            !c.stable.contains("[now "),
+            "the clock is a Turn block, never in the prefix"
+        );
         assert!(c.trailing.contains("[now "));
         assert!(PromptScope::Substrate < PromptScope::Persona);
     }

@@ -23,7 +23,10 @@ fn legacy_core_requires_explicit_recovery_before_reboot_teardown() {
     // LegacyCore — refused before reboot, explicit stop still available, no durable evidence.
     let fault = GracefulStop::CannotAttest("checkpoint not found".into());
     let fault_error = fault.ensure_teardown_supported(true).unwrap_err();
-    assert!(fault.ensure_teardown_supported(false).is_ok(), "explicit stop remains available");
+    assert!(
+        fault.ensure_teardown_supported(false).is_ok(),
+        "explicit stop remains available"
+    );
     assert!(fault_error.contains("before teardown"));
     assert!(fault.require_durable().is_err());
     for outcome in [
@@ -33,8 +36,13 @@ fn legacy_core_requires_explicit_recovery_before_reboot_teardown() {
         GracefulStop::NoAnswer("timed out".into()),
     ] {
         assert!(outcome.ensure_teardown_supported(true).is_ok());
-        assert_eq!(outcome.require_durable().is_ok(), matches!(outcome,
-            GracefulStop::NothingRunning | GracefulStop::Durable(_)));
+        assert_eq!(
+            outcome.require_durable().is_ok(),
+            matches!(
+                outcome,
+                GracefulStop::NothingRunning | GracefulStop::Durable(_)
+            )
+        );
     }
 }
 
@@ -213,7 +221,10 @@ fn service_reboot_rejects_stale_action_and_artifact_before_teardown() {
     task.runtime_paths_resolve().unwrap();
     let moved = engine_directory.with_file_name("engine-slot.moved");
     std::fs::rename(&engine_directory, &moved).unwrap();
-    assert!(task.runtime_paths_resolve().is_err(), "a missing engine refuses before the stop");
+    assert!(
+        task.runtime_paths_resolve().is_err(),
+        "a missing engine refuses before the stop"
+    );
     std::fs::rename(&moved, &engine_directory).unwrap();
     // A worker root is part of the registered release, not the scheduler's
     // cwd. Legacy releases omit it; new releases must pass it in the action.
@@ -249,9 +260,17 @@ fn service_reboot_rejects_stale_action_and_artifact_before_teardown() {
     task.arguments = arguments;
     assert!(task.validate(&candidate, "different.sock", &shell).is_err());
     task.enabled = false;
-    assert!(task.validate(&candidate, &socket, &shell).unwrap_err().contains("disabled"));
+    assert!(task
+        .validate(&candidate, &socket, &shell)
+        .unwrap_err()
+        .contains("disabled"));
     task.enabled = true;
-    assert!(task.validate(&candidate, "different.sock", &shell).unwrap_err().contains("different.sock"), "the socket refusal names both sockets");
+    assert!(
+        task.validate(&candidate, "different.sock", &shell)
+            .unwrap_err()
+            .contains("different.sock"),
+        "the socket refusal names both sockets"
+    );
     // regression for the 5090 2026-10-12 19:31Z (ce84f63ac; Codex traced it): the staged
     // core's path as the installer's receipt names it, RAW, and not already canonical. On
     // Windows that is the ordinary path, whose resolved form carries the verbatim `\\?\`
@@ -270,16 +289,32 @@ fn service_reboot_rejects_stale_action_and_artifact_before_teardown() {
             link.join(artifact.file_name().unwrap())
         }
     };
-    assert_ne!(raw, super::resolve_service_path(&raw).unwrap(), "the receipt path is not already canonical");
-    let staged = super::PrebuiltCore { path: super::resolve_service_path(&raw).unwrap(), build_sha: "123456789".to_string() };
+    assert_ne!(
+        raw,
+        super::resolve_service_path(&raw).unwrap(),
+        "the receipt path is not already canonical"
+    );
+    let staged = super::PrebuiltCore {
+        path: super::resolve_service_path(&raw).unwrap(),
+        build_sha: "123456789".to_string(),
+    };
     task.validate(&staged, &socket, &shell).unwrap();
-    let unresolved = super::PrebuiltCore { path: raw.clone(), build_sha: "123456789".to_string() };
+    let unresolved = super::PrebuiltCore {
+        path: raw.clone(),
+        build_sha: "123456789".to_string(),
+    };
     let refused = task.validate(&unresolved, &socket, &shell).unwrap_err();
-    assert!(refused.contains("selects artifact") && refused.contains(&raw.display().to_string()), "the artifact refusal names both paths: {refused}");
+    assert!(
+        refused.contains("selects artifact") && refused.contains(&raw.display().to_string()),
+        "the artifact refusal names both paths: {refused}"
+    );
     let mut old_description = description;
     old_description["artifact"] = serde_json::json!(stale);
     task.description = old_description.to_string();
-    assert!(task.validate(&candidate, &socket, &shell).unwrap_err().contains("selects artifact"));
+    assert!(task
+        .validate(&candidate, &socket, &shell)
+        .unwrap_err()
+        .contains("selects artifact"));
 }
 
 // what this catches: card 67f53b63 — provenance is checked before a
@@ -303,13 +338,14 @@ async fn prebuilt_reboot_rejects_unusable_or_mismatched_candidates() {
         .is_err());
     }
     for report in ["", "unknown", "abc123", "not-a-sha"] {
-        assert!(
-            super::PrebuiltCore::from_report(artifact.clone(), report.into(), None).is_err()
-        );
+        assert!(super::PrebuiltCore::from_report(artifact.clone(), report.into(), None).is_err());
     }
-    let ready =
-        super::PrebuiltCore::from_report(artifact, "abc123f0123456789".into(), Some(("abc123f", "git HEAD of this checkout")))
-            .unwrap();
+    let ready = super::PrebuiltCore::from_report(
+        artifact,
+        "abc123f0123456789".into(),
+        Some(("abc123f", "git HEAD of this checkout")),
+    )
+    .unwrap();
     assert_eq!(ready.build_sha, "abc123f0123456789");
 }
 
@@ -441,14 +477,25 @@ async fn a_prebuilt_is_expected_to_be_the_checkouts_build_key_not_its_head() {
     let git = |args: &[&str]| {
         let out = std::process::Command::new("git")
             .current_dir(&repo)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
             .arg("-c")
             .arg(format!("core.hooksPath={}", hooks.display()))
             .env_remove("GIT_DIR")
             .args(args)
             .output()
             .unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
     git(&["init", "-q"]);
@@ -462,13 +509,30 @@ async fn a_prebuilt_is_expected_to_be_the_checkouts_build_key_not_its_head() {
     git(&["commit", "-qm", "docs only"]);
     let head = git(&["rev-parse", "HEAD"]);
     assert_ne!(key, head);
-    let resolved = continuum_cli_lifecycle::prebuilt_artifact::checkout_build_key(&repo, None, &head);
-    assert!(matches!(resolved, continuum_cli_lifecycle::prebuilt_artifact::KeyResolution::BuildKey(_)), "{resolved:?}");
+    let resolved =
+        continuum_cli_lifecycle::prebuilt_artifact::checkout_build_key(&repo, None, &head);
+    assert!(
+        matches!(
+            resolved,
+            continuum_cli_lifecycle::prebuilt_artifact::KeyResolution::BuildKey(_)
+        ),
+        "{resolved:?}"
+    );
     let (expected, source) = (resolved.sha().to_string(), resolved.source());
     assert_eq!(expected, key, "the expectation is the key, not HEAD");
     // The key's artifact is accepted; HEAD's would not have been built by CI at all.
-    assert!(super::PrebuiltCore::from_report(repo.join("core-bin"), key.clone(), Some((&expected, source))).is_ok());
-    assert!(super::PrebuiltCore::from_report(repo.join("core-bin"), head.clone(), Some((&expected, source))).is_err());
+    assert!(super::PrebuiltCore::from_report(
+        repo.join("core-bin"),
+        key.clone(),
+        Some((&expected, source))
+    )
+    .is_ok());
+    assert!(super::PrebuiltCore::from_report(
+        repo.join("core-bin"),
+        head.clone(),
+        Some((&expected, source))
+    )
+    .is_err());
 }
 
 // what this catches: card 67f53b63 — an inherited build request, an available
@@ -481,9 +545,13 @@ fn prebuilt_reboot_launch_retains_candidate_socket_and_cwd() {
     // including a stale marker, without attempting recursive relaunch.
     assert!(super::require_prebuilt_runtime_medium(Ok(0x2000), false).is_ok());
     assert!(super::require_prebuilt_runtime_medium(Ok(0x2000), true).is_ok());
-    assert!(super::require_prebuilt_runtime_medium(Ok(0x3000), false).unwrap_err().contains("normal-user terminal"));
+    assert!(super::require_prebuilt_runtime_medium(Ok(0x3000), false)
+        .unwrap_err()
+        .contains("normal-user terminal"));
     assert!(super::require_prebuilt_runtime_medium(Ok(0x3000), true).is_err());
-    assert!(super::require_prebuilt_runtime_medium(Err("token unavailable".into()), false).is_err());
+    assert!(
+        super::require_prebuilt_runtime_medium(Err("token unavailable".into()), false).is_err()
+    );
     let candidate = super::PrebuiltCore::from_report(
         std::path::PathBuf::from("verified release/core.exe"),
         "abc123f".into(),
@@ -491,9 +559,12 @@ fn prebuilt_reboot_launch_retains_candidate_socket_and_cwd() {
     )
     .unwrap();
     let runtime = continuum_cli_lifecycle::installed_release::Release {
-        artifact: "installed/core.exe".into(), socket: "registered socket".into(),
-        launcher: "sealed/run-service-hidden.ps1".into(), cli: "sealed/continuum.exe".into(),
-        engine: "sealed/engine-c/llama-server.exe".into(), log_directory: "service logs".into(),
+        artifact: "installed/core.exe".into(),
+        socket: "registered socket".into(),
+        launcher: "sealed/run-service-hidden.ps1".into(),
+        cli: "sealed/continuum.exe".into(),
+        engine: "sealed/engine-c/llama-server.exe".into(),
+        log_directory: "service logs".into(),
         eye_root: Some("installed browser assets".into()),
     };
     for have_script in [false, true] {
@@ -503,16 +574,42 @@ fn prebuilt_reboot_launch_retains_candidate_socket_and_cwd() {
                 // as production, not only the pure plan followed by a
                 // disconnected direct-command assertion. Neither inherited
                 // source intent nor a discoverable script can build here.
-                assert_eq!(super::plan_launch(super::LaunchSource::ExplicitPrebuilt(&candidate, Some(&runtime)), env_from_source, have_script, have_installed), super::LaunchPlan::Prebuilt);
-                let command = super::explicit_prebuilt_command(&candidate, "socket from caller", Some(&runtime), std::path::Path::new("powershell.exe"));
-                let args = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
+                assert_eq!(
+                    super::plan_launch(
+                        super::LaunchSource::ExplicitPrebuilt(&candidate, Some(&runtime)),
+                        env_from_source,
+                        have_script,
+                        have_installed
+                    ),
+                    super::LaunchPlan::Prebuilt
+                );
+                let command = super::explicit_prebuilt_command(
+                    &candidate,
+                    "socket from caller",
+                    Some(&runtime),
+                    std::path::Path::new("powershell.exe"),
+                );
+                let args = command
+                    .get_args()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>();
                 assert_eq!(command.get_program(), "powershell.exe");
                 for pair in [
-                    ("-File", runtime.launcher.as_str()), ("-ExecutablePath", runtime.cli.as_str()),
-                    ("-CorePath", "verified release/core.exe"), ("-SocketPath", "socket from caller"),
-                    ("-EnginePath", runtime.engine.as_str()), ("-EyeRoot", "installed browser assets"),
-                ] { assert!(args.windows(2).any(|args| args == [pair.0, pair.1]), "missing runtime argument {pair:?}: {args:?}"); }
-                assert!(!args.iter().any(|arg| arg.contains("start-server") || arg == "cargo"));
+                    ("-File", runtime.launcher.as_str()),
+                    ("-ExecutablePath", runtime.cli.as_str()),
+                    ("-CorePath", "verified release/core.exe"),
+                    ("-SocketPath", "socket from caller"),
+                    ("-EnginePath", runtime.engine.as_str()),
+                    ("-EyeRoot", "installed browser assets"),
+                ] {
+                    assert!(
+                        args.windows(2).any(|args| args == [pair.0, pair.1]),
+                        "missing runtime argument {pair:?}: {args:?}"
+                    );
+                }
+                assert!(!args
+                    .iter()
+                    .any(|arg| arg.contains("start-server") || arg == "cargo"));
                 assert_eq!(
                     super::plan_launch(
                         super::LaunchSource::Prebuilt(&candidate),
@@ -525,7 +622,12 @@ fn prebuilt_reboot_launch_retains_candidate_socket_and_cwd() {
             }
         }
     }
-    let cmd = super::explicit_prebuilt_command(&candidate, "socket from caller", None, std::path::Path::new("powershell.exe"));
+    let cmd = super::explicit_prebuilt_command(
+        &candidate,
+        "socket from caller",
+        None,
+        std::path::Path::new("powershell.exe"),
+    );
     assert_eq!(cmd.get_program(), candidate.path.as_os_str());
     assert_eq!(
         cmd.get_args().collect::<Vec<_>>(),
@@ -578,7 +680,10 @@ fn shutdown_errors_fail_closed_never_no_answer() {
             other => panic!("{rendered:?} must fail closed: got {other:?}"),
         }
         // Caller level: both fail-closed outcomes are refused before reboot.
-        assert!(outcome.ensure_teardown_supported(true).is_err(), "{rendered:?}");
+        assert!(
+            outcome.ensure_teardown_supported(true).is_err(),
+            "{rendered:?}"
+        );
     }
 }
 
@@ -627,9 +732,8 @@ fn cannot_attest_refuses_reboot_and_never_renders_as_first_rollout() {
     assert!(!line.contains("predates"), "{line}");
     assert!(line.contains("checkpoint not found"), "{line}");
     // A true first rollout still says so.
-    let (legacy_stderr, legacy_line) = render_graceful_outcome(&GracefulStop::LegacyCore(
-        "no shutdown handler".into(),
-    ));
+    let (legacy_stderr, legacy_line) =
+        render_graceful_outcome(&GracefulStop::LegacyCore("no shutdown handler".into()));
     assert!(legacy_stderr && legacy_line.contains("FIRST UPGRADE"));
     // And the clean outcomes keep their placement.
     assert!(!render_graceful_outcome(&GracefulStop::Durable("saved".into())).0);
@@ -644,14 +748,22 @@ fn cannot_attest_refuses_reboot_and_never_renders_as_first_rollout() {
 fn a_decoded_hold_of_unknown_cause_is_unreadable_never_free() {
     use continuum_cli_lifecycle::deploy_hold::HoldObservation;
     use continuum_core::inference::llama_server::serving_hold::ServingHold;
-    let decode = |held: serde_json::Value| serde_json::from_value::<ServingHold>(held).expect("test: a serving/status held_for");
+    let decode = |held: serde_json::Value| {
+        serde_json::from_value::<ServingHold>(held).expect("test: a serving/status held_for")
+    };
     assert_eq!(observation_of(None, None), HoldObservation::Free);
     let resident = decode(json!({"sinceMs": 1, "by": {"kind": "resident", "work": [{
         "job": "8b46862c-a328-4904-9444-2ae9eeab143f", "consumer": "genome-train:8b46862c-a328-4904-9444-2ae9eeab143f",
         "baseModel": "ggml-org/Qwen3.8-27B-GGUF", "enginePid": 37904, "engineStartedS": 1793118524, "port": 58057}]}}));
-    assert!(matches!(observation_of(Some(&resident), None), HoldObservation::LiveWork(work) if work.contains("genome-train:8b46862c")));
-    let unknown = decode(json!({"sinceMs": 1, "by": {"kind": "unknown", "reason": "the residency record is unreadable"}}));
-    assert!(matches!(observation_of(Some(&unknown), None), HoldObservation::Unreadable(why) if why.contains("residency record is unreadable")));
+    assert!(
+        matches!(observation_of(Some(&resident), None), HoldObservation::LiveWork(work) if work.contains("genome-train:8b46862c"))
+    );
+    let unknown = decode(
+        json!({"sinceMs": 1, "by": {"kind": "unknown", "reason": "the residency record is unreadable"}}),
+    );
+    assert!(
+        matches!(observation_of(Some(&unknown), None), HoldObservation::Unreadable(why) if why.contains("residency record is unreadable"))
+    );
     let empty = decode(json!({"sinceMs": 1, "by": {"kind": "resident", "work": []}}));
     assert_eq!(observation_of(Some(&empty), None), HoldObservation::Free);
 }
@@ -668,14 +780,49 @@ fn only_work_bound_to_the_kept_engine_is_carried() {
         let work: Vec<_> = pids.iter().enumerate().map(|(i, (pid, started))| json!({
             "job": format!("cc9a10dc-0d43-4116-8dbf-4cc0c7e3106{i}"), "consumer": format!("genome-train:cc9a10dc-{i}"),
             "baseModel": "continuum-ai/qwen2.5-coder-1.5b-instruct-GGUF", "enginePid": pid, "engineStartedS": started, "port": 58057})).collect();
-        serde_json::from_value::<ServingHold>(json!({"sinceMs": 1, "by": {"kind": "resident", "work": work}})).expect("test: a serving/status held_for")
+        serde_json::from_value::<ServingHold>(
+            json!({"sinceMs": 1, "by": {"kind": "resident", "work": work}}),
+        )
+        .expect("test: a serving/status held_for")
     };
     let kept = Some((30681, 1794093320));
-    assert!(matches!(observation_of(Some(&held(&[(30681, 1794093320)])), kept), HoldObservation::Carried(w) if w.contains("cc9a10dc")));
-    assert!(matches!(observation_of(Some(&held(&[(30681, 1794093320), (30681, 1794093320)])), kept), HoldObservation::Carried(_)), "every piece on the kept engine");
-    assert!(matches!(observation_of(Some(&held(&[(30681, 1794093320), (41000, 1794093320)])), kept), HoldObservation::LiveWork(_)), "one piece on another engine defers all");
-    assert!(matches!(observation_of(Some(&held(&[(30681, 1794000000)])), kept), HoldObservation::LiveWork(_)), "a reused pid is another engine");
-    assert!(matches!(observation_of(Some(&held(&[(30681, 1794093320)])), None), HoldObservation::LiveWork(_)), "a handoff that keeps nothing carries nothing");
+    assert!(
+        matches!(observation_of(Some(&held(&[(30681, 1794093320)])), kept), HoldObservation::Carried(w) if w.contains("cc9a10dc"))
+    );
+    assert!(
+        matches!(
+            observation_of(
+                Some(&held(&[(30681, 1794093320), (30681, 1794093320)])),
+                kept
+            ),
+            HoldObservation::Carried(_)
+        ),
+        "every piece on the kept engine"
+    );
+    assert!(
+        matches!(
+            observation_of(
+                Some(&held(&[(30681, 1794093320), (41000, 1794093320)])),
+                kept
+            ),
+            HoldObservation::LiveWork(_)
+        ),
+        "one piece on another engine defers all"
+    );
+    assert!(
+        matches!(
+            observation_of(Some(&held(&[(30681, 1794000000)])), kept),
+            HoldObservation::LiveWork(_)
+        ),
+        "a reused pid is another engine"
+    );
+    assert!(
+        matches!(
+            observation_of(Some(&held(&[(30681, 1794093320)])), None),
+            HoldObservation::LiveWork(_)
+        ),
+        "a handoff that keeps nothing carries nothing"
+    );
 }
 
 // what this catches (Codex on #5872): the post-handoff check compared printed work strings, which
@@ -685,17 +832,43 @@ fn only_work_bound_to_the_kept_engine_is_carried() {
 fn a_carry_holds_only_with_the_same_jobs_on_the_same_engine_incarnation() {
     use continuum_core::inference::llama_server::serving_hold::ServingHold;
     let held = |work: &[(&str, u32, u64)]| {
-        let work: Vec<_> = work.iter().map(|(job, pid, started)| json!({
+        let work: Vec<_> = work
+            .iter()
+            .map(|(job, pid, started)| {
+                json!({
             "job": job, "consumer": format!("genome-train:{job}"), "baseModel": "m",
-            "enginePid": pid, "engineStartedS": started, "port": 58057})).collect();
-        serde_json::from_value::<ServingHold>(json!({"sinceMs": 1, "by": {"kind": "resident", "work": work}})).expect("test: a serving/status held_for")
+            "enginePid": pid, "engineStartedS": started, "port": 58057})
+            })
+            .collect();
+        serde_json::from_value::<ServingHold>(
+            json!({"sinceMs": 1, "by": {"kind": "resident", "work": work}}),
+        )
+        .expect("test: a serving/status held_for")
     };
     let job = "cc9a10dc-0d43-4116-8dbf-4cc0c7e31062";
     let other = "8b46862c-a328-4904-9444-2ae9eeab143f";
     let before = held(&[(job, 30681, 1794093320)]);
-    assert!(carried_intact(&before, Some(&held(&[(job, 30681, 1794093320)]))));
-    assert!(carried_intact(&before, Some(&held(&[(job, 30681, 1794093320), (other, 30681, 1794093320)]))), "new work beside it is fine");
-    assert!(!carried_intact(&before, Some(&held(&[(job, 30681, 1794200000)]))), "a reused pid with another start is another engine");
-    assert!(!carried_intact(&before, Some(&held(&[(other, 30681, 1794093320)]))), "the job is gone");
+    assert!(carried_intact(
+        &before,
+        Some(&held(&[(job, 30681, 1794093320)]))
+    ));
+    assert!(
+        carried_intact(
+            &before,
+            Some(&held(&[
+                (job, 30681, 1794093320),
+                (other, 30681, 1794093320)
+            ]))
+        ),
+        "new work beside it is fine"
+    );
+    assert!(
+        !carried_intact(&before, Some(&held(&[(job, 30681, 1794200000)]))),
+        "a reused pid with another start is another engine"
+    );
+    assert!(
+        !carried_intact(&before, Some(&held(&[(other, 30681, 1794093320)]))),
+        "the job is gone"
+    );
     assert!(!carried_intact(&before, None), "nothing held after");
 }

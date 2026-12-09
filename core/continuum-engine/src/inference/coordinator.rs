@@ -48,9 +48,6 @@ use uuid::Uuid;
 
 use crate::ai::adapter::AIProviderAdapter;
 use crate::ai::types::ActiveAdapterRequest;
-use crate::resources::throughput_class::{ResourceClass, TargetSilicon};
-use crate::inference::planning::adaptive_throughput::{plan_adaptive_throughput, AdaptiveThroughputRequest, ThroughputJob, ThroughputLaneBudget};
-use crate::resources::throughput_lease::ThroughputLease;
 use crate::governor::classify_hardware;
 use crate::governor::types::TargetSilicon as GovernorSilicon;
 use crate::identity::PeerId;
@@ -58,9 +55,14 @@ use crate::inference::footprint_registry::{FootprintKey, FootprintRegistry, Reso
 use crate::inference::handle_store::{InferenceHandleStore, OpenSessionRequest};
 use crate::inference::kv_quant::Residency;
 use crate::inference::lane::{Lane, LaneClass};
+use crate::inference::planning::adaptive_throughput::{
+    plan_adaptive_throughput, AdaptiveThroughputRequest, ThroughputJob, ThroughputLaneBudget,
+};
 use crate::inference::recipe_budget::TaskKind;
 use crate::inference_capability::hw_probe::probe_hardware_profile;
 use crate::paging::lease_revocation::disruption_rank;
+use crate::resources::throughput_class::{ResourceClass, TargetSilicon};
+use crate::resources::throughput_lease::ThroughputLease;
 use crate::runtime::cell_shapes::HandleRef;
 
 /// Configuration the coordinator needs at construction.

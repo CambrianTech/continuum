@@ -22,8 +22,12 @@ impl LiveKitAgentManager {
             out_channels: Mutex::new(std::collections::HashMap::new()),
             next_out_channel: AtomicU64::new(1),
             media_dropped: Arc::new(AtomicU64::new(0)),
-            enqueue_tally: Mutex::new(super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1))),
-            drop_tally: Mutex::new(super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1))),
+            enqueue_tally: Mutex::new(super::super::pump_tally::PumpTally::new(
+                std::time::Duration::from_secs(1),
+            )),
+            drop_tally: Mutex::new(super::super::pump_tally::PumpTally::new(
+                std::time::Duration::from_secs(1),
+            )),
             bridge_socket_path,
             livekit_url,
             next_request_id: AtomicU64::new(1),
@@ -202,7 +206,9 @@ impl LiveKitAgentManager {
         let mut envelope =
             serde_json::to_value(&command).map_err(|e| format!("Serialize error: {}", e))?;
         let Some(fields) = envelope.as_object_mut() else {
-            return Err("Serialize error: bridge command did not serialize to a JSON object".to_string());
+            return Err(
+                "Serialize error: bridge command did not serialize to a JSON object".to_string(),
+            );
         };
         fields.insert("request_id".to_string(), request_id.into());
         let json_bytes =
@@ -214,9 +220,7 @@ impl LiveKitAgentManager {
             response: Mutex::new(None),
             signal: Condvar::new(),
         });
-        self.pending
-            .lock()
-            .insert(request_id, pending_req.clone());
+        self.pending.lock().insert(request_id, pending_req.clone());
 
         // Write command
         {
@@ -236,7 +240,9 @@ impl LiveKitAgentManager {
         // Wait for response (30s timeout)
         let mut guard = pending_req.response.lock();
         let timeout = std::time::Duration::from_secs(30);
-        let timed_out = pending_req.signal.wait_while_for(&mut guard, |r| r.is_none(), timeout);
+        let timed_out = pending_req
+            .signal
+            .wait_while_for(&mut guard, |r| r.is_none(), timeout);
 
         if timed_out.timed_out() {
             self.pending.lock().remove(&request_id);
@@ -657,7 +663,9 @@ pub(super) fn media_pump_loop(
                 // state is tens of µs; a growing write_us trend means the
                 // bridge socket buffer is backing up — the drop counter's
                 // leading indicator.
-                if let Some(s) = tally.record(item.wire_len() as u64, start.elapsed().as_micros() as u64) {
+                if let Some(s) =
+                    tally.record(item.wire_len() as u64, start.elapsed().as_micros() as u64)
+                {
                     continuum_base::probe!(
                         class = "media.pump.write",
                         module = "livekit-bridge",

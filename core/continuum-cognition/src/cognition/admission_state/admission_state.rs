@@ -90,14 +90,19 @@ impl AdmissionState {
     }
 
     /// Her tool head's row store, when this state has a disk.
-    pub fn tool_heads(&self) -> Option<&Arc<crate::orm::OrmStore<crate::cognition::tool_head::entity::ToolHeadRecord>>> {
+    pub fn tool_heads(
+        &self,
+    ) -> Option<&Arc<crate::orm::OrmStore<crate::cognition::tool_head::entity::ToolHeadRecord>>>
+    {
         self.tool_heads.as_ref()
     }
 
     /// Borrow the shared recall metadata registry. Recall + decay tick
     /// subsystems clone this Arc for their own reads/writes — they
     /// observe the same DashMap admission writes into.
-    pub fn recall_metadata(&self) -> &Arc<crate::cognition::recall_metadata::RecallMetadataRegistry> {
+    pub fn recall_metadata(
+        &self,
+    ) -> &Arc<crate::cognition::recall_metadata::RecallMetadataRegistry> {
         &self.recall_metadata
     }
 
@@ -119,10 +124,7 @@ impl AdmissionState {
 
     /// Outbound edges of one engram — the traversal read the ledger,
     /// thread retrieval, and the confabulation check walk.
-    pub fn engram_neighbors(
-        &self,
-        id: &Uuid,
-    ) -> Vec<crate::cognition::engram_graph::EngramEdge> {
+    pub fn engram_neighbors(&self, id: &Uuid) -> Vec<crate::cognition::engram_graph::EngramEdge> {
         self.graph.neighbors(id)
     }
 
@@ -141,7 +143,9 @@ impl AdmissionState {
             AdmissionDecision::Drop {
                 reason: crate::cognition::engram::AdmissionDropReason::PolicyDeniedAdmission {
                     policy_id: "mind-room".to_string(),
-                    explanation: "a turn in her mind room is hers; it is not written to engrams.sqlite".to_string(),
+                    explanation:
+                        "a turn in her mind room is hers; it is not written to engrams.sqlite"
+                            .to_string(),
                 },
             }
         })
@@ -180,12 +184,12 @@ impl AdmissionState {
         home: &crate::cognition::home::PersonaHome,
         recall_metadata: Arc<crate::cognition::recall_metadata::RecallMetadataRegistry>,
     ) -> Result<Self, crate::orm::OrmStoreError> {
-        use crate::orm::adapter::StorageAdapter;
-        use crate::orm::sqlite::SqliteAdapter;
-        use crate::orm::OrmStore;
         use crate::cognition::admission_persistence::{OrmLoader, OrmPersistenceSink};
         use crate::cognition::engram::Engram;
         use crate::cognition::recall_metadata::EngramRecallMetadata;
+        use crate::orm::adapter::StorageAdapter;
+        use crate::orm::sqlite::SqliteAdapter;
+        use crate::orm::OrmStore;
 
         // Ensure the persona's home directory exists. fs::create_dir_all
         // is idempotent and safe to call on every boot.
@@ -202,13 +206,13 @@ impl AdmissionState {
 
         // Open the per-persona SQLite. The adapter handles WAL + FK
         // pragmas etc; we just hand it the path.
-        let adapter = SqliteAdapter::open(&home.engrams_db())
-            .await
-            .map_err(|e| crate::orm::OrmStoreError::AdapterFailed {
+        let adapter = SqliteAdapter::open(&home.engrams_db()).await.map_err(|e| {
+            crate::orm::OrmStoreError::AdapterFailed {
                 operation: "initialize",
                 collection: "engrams".to_string(),
                 detail: e,
-            })?;
+            }
+        })?;
         let adapter: Arc<dyn StorageAdapter> = Arc::new(adapter);
 
         // Build the typed stores. Each ensure_schema runs on
@@ -240,7 +244,10 @@ impl AdmissionState {
 
         // Her tool head's row lives in the same database (one home, one store).
         let tool_heads = Arc::new(
-            OrmStore::<crate::cognition::tool_head::entity::ToolHeadRecord>::new(Arc::clone(&adapter)).await?,
+            OrmStore::<crate::cognition::tool_head::entity::ToolHeadRecord>::new(Arc::clone(
+                &adapter,
+            ))
+            .await?,
         );
         let mut state = Self::new_rehydrated(
             recall_metadata,
@@ -321,7 +328,10 @@ impl AdmissionState {
     /// shape (e.g. `Semantic` + `SelfReflection` + `SelfTrust`); this method
     /// records, it does not synthesize them.
     pub fn admit_reflection(&self, engram: Engram) -> Result<AdmissionDecision, AdmissionError> {
-        if let Some(withheld) = engram.context_id.and_then(|room| self.withheld_in_her_mind_room(room)) {
+        if let Some(withheld) = engram
+            .context_id
+            .and_then(|room| self.withheld_in_her_mind_room(room))
+        {
             return Ok(withheld);
         }
         let hash = content_hash_sha256(&engram.content);
@@ -339,9 +349,7 @@ impl AdmissionState {
         self.seen_content.record(hash, engram.id);
         self.recall_metadata.admit_with_defaults(engram.id);
         let metadata = self.recall_metadata.get(engram.id).unwrap_or_default();
-        self.persistence
-            .read()
-            .observe_admission(&engram, metadata);
+        self.persistence.read().observe_admission(&engram, metadata);
         self.engrams.lock().push(engram.clone());
 
         Ok(AdmissionDecision::Admit {
@@ -373,9 +381,7 @@ impl AdmissionState {
                 // The metadata snapshot reflects the just-admitted
                 // default state (admit_with_defaults above).
                 let metadata = self.recall_metadata.get(engram.id).unwrap_or_default();
-                self.persistence
-                    .read()
-                    .observe_admission(engram, metadata);
+                self.persistence.read().observe_admission(engram, metadata);
             }
             AdmissionDecision::Quarantine { engram, .. } => {
                 // Replay-only recording — see method-doc Quarantine note.

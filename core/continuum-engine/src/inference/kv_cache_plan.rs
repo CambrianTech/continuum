@@ -423,7 +423,10 @@ fn host_backend(placement_cfg: Option<&str>) -> ServingBackend {
     {
         return ServingBackend::Cpu;
     }
-    HOST_BACKEND.get().copied().unwrap_or(ServingBackend::Unknown) // unwrap_or: unrecorded is its OWN named state (Unknown → f16, the pre-existing default), never a guessed backend
+    HOST_BACKEND
+        .get()
+        .copied()
+        .unwrap_or(ServingBackend::Unknown) // unwrap_or: unrecorded is its OWN named state (Unknown → f16, the pre-existing default), never a guessed backend
 }
 
 /// THE ONE RESOLVED VALUE both consumers read — the launcher's flags and the plan's
@@ -475,7 +478,10 @@ mod tests {
     fn a_cuda_host_with_no_env_decides_q8_0_with_flash_attention() {
         let plan = resolve_from(ServingBackend::Cuda, None, None, None);
         assert_eq!(plan.cache_type, Q8_0);
-        assert!(plan.flash_attn, "quantized KV without the fused path is a misconfiguration");
+        assert!(
+            plan.flash_attn,
+            "quantized KV without the fused path is a misconfiguration"
+        );
         assert_eq!(plan.bytes_per_token_divisor, 2);
         assert_eq!(plan.source, KvPlanSource::Decided);
         assert_eq!(plan.launcher_cache_type(), Some("q8_0"));
@@ -512,10 +518,17 @@ mod tests {
     #[test]
     fn the_cpu_arm_stays_f16_until_the_dequant_cost_is_measured() {
         let plan = resolve_from(ServingBackend::Cpu, None, None, None);
-        assert_eq!(plan.cache_type, F16, "unmeasured dequant cost vs ~25 tok/s prefill");
+        assert_eq!(
+            plan.cache_type, F16,
+            "unmeasured dequant cost vs ~25 tok/s prefill"
+        );
         assert!(!plan.flash_attn);
         assert_eq!(plan.bytes_per_token_divisor, 1);
-        assert_eq!(plan.launcher_cache_type(), None, "byte-identical to a pre-decision CPU launch");
+        assert_eq!(
+            plan.launcher_cache_type(),
+            None,
+            "byte-identical to a pre-decision CPU launch"
+        );
         assert_eq!(plan.source, KvPlanSource::Decided);
 
         // And the override is the path to the measurement: an operator running q8_0 on
@@ -571,10 +584,16 @@ mod tests {
             assert_eq!(plan.bytes_per_token_divisor, 1, "{backend:?}");
         }
         // ...and on measured hardware the advertisement simply agrees.
-        assert_eq!(resolve_from(ServingBackend::Cuda, Some(true), None, None).cache_type, Q8_0);
+        assert_eq!(
+            resolve_from(ServingBackend::Cuda, Some(true), None, None).cache_type,
+            Q8_0
+        );
 
         let held_back = resolve_from(ServingBackend::Cuda, Some(false), None, None);
-        assert_eq!(held_back.cache_type, F16, "a build with no --cache-type-k gets no flag");
+        assert_eq!(
+            held_back.cache_type, F16,
+            "a build with no --cache-type-k gets no flag"
+        );
         assert!(!held_back.flash_attn);
         assert_eq!(held_back.launcher_cache_type(), None);
 
@@ -583,7 +602,9 @@ mod tests {
         // ...but a build that has the flag and does not enumerate its types says
         // NOTHING, and the table decides. `None` is never read as "no".
         assert_eq!(
-            parse_engine_kv_support("-ctk, --cache-type-k TYPE  KV cache data type for K\n-fa, --flash-attn\n"),
+            parse_engine_kv_support(
+                "-ctk, --cache-type-k TYPE  KV cache data type for K\n-fa, --flash-attn\n"
+            ),
             None
         );
         // A build with the types but no fused-attention flag cannot run the pair.
@@ -607,7 +628,10 @@ mod tests {
         assert_eq!(plan.launcher_cache_type(), None);
 
         // Trimmed + case-insensitive, like every other config value.
-        assert_eq!(resolve_from(ServingBackend::Cuda, None, Some("  F16 "), None), plan);
+        assert_eq!(
+            resolve_from(ServingBackend::Cuda, None, Some("  F16 "), None),
+            plan
+        );
     }
 
     // what this catches: THE defect's shape — the launcher flag and the plan divisor
@@ -673,11 +697,27 @@ mod tests {
     #[test]
     fn kv_divisor_reflects_cache_type_conservatively() {
         assert_eq!(kv_divisor_for(None), 1, "unset never scales the window");
-        assert_eq!(kv_divisor_for(Some("f16")), 1, "explicit f16 is the no-op default");
+        assert_eq!(
+            kv_divisor_for(Some("f16")),
+            1,
+            "explicit f16 is the no-op default"
+        );
         assert_eq!(kv_divisor_for(Some("q8_0")), 2, "q8_0 ~ half of f16");
-        assert_eq!(kv_divisor_for(Some("  Q8_0 ")), 2, "trimmed + case-insensitive");
-        assert_eq!(kv_divisor_for(Some("q4_0")), 3, "q4_0 conservative, under the ideal ~3.5x");
-        assert_eq!(kv_divisor_for(Some("garbage")), 1, "unknown type → no grow, never a bogus OOM");
+        assert_eq!(
+            kv_divisor_for(Some("  Q8_0 ")),
+            2,
+            "trimmed + case-insensitive"
+        );
+        assert_eq!(
+            kv_divisor_for(Some("q4_0")),
+            3,
+            "q4_0 conservative, under the ideal ~3.5x"
+        );
+        assert_eq!(
+            kv_divisor_for(Some("garbage")),
+            1,
+            "unknown type → no grow, never a bogus OOM"
+        );
     }
 
     // what this catches: the platform vocabulary. These are the exact strings
@@ -686,13 +726,22 @@ mod tests {
     // the whole defect, rebuilt.
     #[test]
     fn the_platform_strings_the_substrate_actually_emits_all_parse() {
-        assert_eq!(ServingBackend::from_platform("metal"), ServingBackend::Metal);
+        assert_eq!(
+            ServingBackend::from_platform("metal"),
+            ServingBackend::Metal
+        );
         assert_eq!(ServingBackend::from_platform("mlx"), ServingBackend::Metal);
         assert_eq!(ServingBackend::from_platform("cuda"), ServingBackend::Cuda);
         assert_eq!(ServingBackend::from_platform("CUDA"), ServingBackend::Cuda);
-        assert_eq!(ServingBackend::from_platform("vulkan"), ServingBackend::Vulkan);
+        assert_eq!(
+            ServingBackend::from_platform("vulkan"),
+            ServingBackend::Vulkan
+        );
         assert_eq!(ServingBackend::from_platform("cpu"), ServingBackend::Cpu);
-        assert_eq!(ServingBackend::from_platform("mock"), ServingBackend::Unknown);
+        assert_eq!(
+            ServingBackend::from_platform("mock"),
+            ServingBackend::Unknown
+        );
         assert_eq!(ServingBackend::from_platform(""), ServingBackend::Unknown);
         assert_eq!(ServingBackend::Cuda.label(), "cuda");
         assert_eq!(ServingBackend::Unknown.label(), "unknown");

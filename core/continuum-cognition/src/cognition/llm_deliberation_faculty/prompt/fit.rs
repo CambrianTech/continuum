@@ -9,7 +9,9 @@ impl LlmDeliberationFaculty {
     /// What wrapping a non-empty assembled context costs: its header (it rides the tail after her
     /// view, never the system message; `deliberation_prompt::working_context_message`).
     pub fn working_context_header_cost() -> usize {
-        deliberation_prompt::WORKING_CONTEXT_HEADER.len().div_ceil(GUARD_CHARS_PER_TOKEN)
+        deliberation_prompt::WORKING_CONTEXT_HEADER
+            .len()
+            .div_ceil(GUARD_CHARS_PER_TOKEN)
     }
 
     /// The system message's estimate: its text. The chat template's own tokens around each message
@@ -50,7 +52,10 @@ impl LlmDeliberationFaculty {
     /// Never count base64 characters as image tokens. Native images require the finalized-body
     /// image quote before local generation.
     pub fn message_cost(message: &ChatMessage) -> usize {
-        super::super::super::token_budget::estimate_message_content_tokens(&message.content, estimate_guard_tokens)
+        super::super::super::token_budget::estimate_message_content_tokens(
+            &message.content,
+            estimate_guard_tokens,
+        )
     }
 
     /// Fit an already-built conversation to `budget_tokens`: required input whole, then optional
@@ -89,7 +94,10 @@ impl LlmDeliberationFaculty {
         let evidence = prompt.recent_move_evidence();
         let messages = &prompt.history;
         // Each message at the one estimate her view and the refit price with, so they charge identically.
-        let costs: Vec<usize> = messages.iter().map(|message| prompt.pricing.estimate(message)).collect();
+        let costs: Vec<usize> = messages
+            .iter()
+            .map(|message| prompt.pricing.estimate(message))
+            .collect();
         let total: usize = costs.iter().sum();
         let mut start = 0usize;
         if total > history_budget {
@@ -227,7 +235,9 @@ impl LlmDeliberationFaculty {
             history_len: prompt.history.len(),
             grounding_at,
             grounding_len: 0,
-            result_pointers: prompt.result_pointers.into_iter()
+            result_pointers: prompt
+                .result_pointers
+                .into_iter()
                 .filter_map(|(index, pointer)| index.checked_sub(start).map(|i| (i, pointer)))
                 .collect(),
         };
@@ -272,11 +282,14 @@ impl LlmDeliberationFaculty {
         }
         // Local admission requires prompt + reply < window (serving_guard).
         // The additional token represents that strict boundary, not a safety fudge.
-        let deficit = (measured as usize).saturating_add(reply as usize)
+        let deficit = (measured as usize)
+            .saturating_add(reply as usize)
             .saturating_sub((available as usize).saturating_sub(1));
-        let reduction = ((deficit as u128 * old_estimate as u128)
-            .div_ceil(measured as u128)).min(usize::MAX as u128) as usize;
-        if reduction == 0 { return Err(refusal()); }
+        let reduction = ((deficit as u128 * old_estimate as u128).div_ceil(measured as u128))
+            .min(usize::MAX as u128) as usize;
+        if reduction == 0 {
+            return Err(refusal());
+        }
         let input_budget = old_estimate.saturating_sub(reduction);
         let fixed_tokens = old_estimate.saturating_sub(view.pricing.estimate_all(&view.messages));
         // HER VIEW IS NOT THE REFIT'S TO CUT, as it is not the first fit's (`prompt/view.rs`): its
@@ -288,12 +301,23 @@ impl LlmDeliberationFaculty {
         let view_len = view.refit.view_len.min(view.messages.len());
         let held: Vec<_> = view.messages.drain(..view_len).collect();
         let held_tokens = view.pricing.estimate_all(&held);
-        let (held_pointers, tail_pointers): (Vec<_>, Vec<_>) =
-            view.refit.result_pointers.into_iter().partition(|(index, _)| *index < view_len);
-        let tail_pointers: Vec<_> = tail_pointers.into_iter().map(|(index, pointer)| (index - view_len, pointer)).collect();
+        let (held_pointers, tail_pointers): (Vec<_>, Vec<_>) = view
+            .refit
+            .result_pointers
+            .into_iter()
+            .partition(|(index, _)| *index < view_len);
+        let tail_pointers: Vec<_> = tail_pointers
+            .into_iter()
+            .map(|(index, pointer)| (index - view_len, pointer))
+            .collect();
         let grounding_at = view.refit.grounding_at.saturating_sub(view_len);
-        let grounding: Vec<_> = view.messages.drain(grounding_at..grounding_at + view.refit.grounding_len).collect();
-        let required = view.messages.split_off(view.refit.history_len.saturating_sub(view_len));
+        let grounding: Vec<_> = view
+            .messages
+            .drain(grounding_at..grounding_at + view.refit.grounding_len)
+            .collect();
+        let required = view
+            .messages
+            .split_off(view.refit.history_len.saturating_sub(view_len));
         let frozen_grounding_tokens = view.pricing.estimate_all(&grounding);
         let tail_reductions = view.messages.len().saturating_add(tail_pointers.len());
         let prompt = PromptMessages {
@@ -307,13 +331,20 @@ impl LlmDeliberationFaculty {
             action_statement: None,
             pricing: view.pricing,
         };
-        let mut fitted = self.fit_messages(prompt, input_budget
-            .saturating_sub(fixed_tokens).saturating_sub(frozen_grounding_tokens).saturating_sub(held_tokens))?;
+        let mut fitted = self.fit_messages(
+            prompt,
+            input_budget
+                .saturating_sub(fixed_tokens)
+                .saturating_sub(frozen_grounding_tokens)
+                .saturating_sub(held_tokens),
+        )?;
         if tail_reductions == 0 || fitted.refit.remaining_reductions() >= tail_reductions {
             return Err(refusal());
         }
         fitted.refit.grounding_len = grounding.len();
-        fitted.messages.splice(fitted.grounding_at..fitted.grounding_at, grounding);
+        fitted
+            .messages
+            .splice(fitted.grounding_at..fitted.grounding_at, grounding);
         fitted.messages.splice(0..0, held);
         fitted.grounding_at += view_len;
         fitted.refit.grounding_at = fitted.grounding_at;
@@ -324,7 +355,9 @@ impl LlmDeliberationFaculty {
         }
         fitted.refit.result_pointers.splice(0..0, held_pointers);
         let estimate = fixed_tokens.saturating_add(view.pricing.estimate_all(&fitted.messages));
-        if estimate >= old_estimate { return Err(refusal()); }
+        if estimate >= old_estimate {
+            return Err(refusal());
+        }
         view.messages = fitted.messages;
         view.refit = fitted.refit;
         view.estimated_prompt_tokens = estimate;

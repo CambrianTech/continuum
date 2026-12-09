@@ -1,9 +1,9 @@
 //! Workspace evidence reader: one filesystem/Git observation path for all root adapters.
 //! Allocation receipts are immutable; current checkout state and private refs are not.
 use super::WorkspaceLayout;
-use crate::cognition::faculty_ids::WORKSPACE_MAP;
 use crate::code::types::FsEntryKind;
 use crate::code::{FileEngine, PathSecurity};
+use crate::cognition::faculty_ids::WORKSPACE_MAP;
 use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq)]
 pub struct RepositoryEvidence {

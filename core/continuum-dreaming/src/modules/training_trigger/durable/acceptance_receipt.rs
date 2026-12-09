@@ -1,7 +1,5 @@
 use super::*;
 
-
-
 #[derive(Debug, Clone, Serialize, Deserialize, Entity)]
 #[serde(rename_all = "camelCase")]
 #[entity(collection = "training_trigger_submissions")]
@@ -77,7 +75,6 @@ pub(in crate::modules::training_trigger) struct Retirement {
     pub(super) retired_at_ms: u64,
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize, Entity)]
 #[serde(rename_all = "camelCase")]
 #[entity(collection = "training_trigger_dispatches")]
@@ -102,7 +99,6 @@ pub(in crate::modules::training_trigger) struct DispatchIntent {
     pub(super) attempt: Option<Uuid>,
 }
 
-
 pub(in crate::modules::training_trigger) struct DurableStore {
     pub(super) submissions: OrmStore<Submission>,
     pub(super) dispatches: OrmStore<DispatchIntent>,
@@ -124,8 +120,12 @@ impl DurableStore {
             retirements: OrmStore::new(adapter.clone())
                 .await
                 .map_err(|e| e.to_string())?,
-            policy_corrections: OrmStore::new(adapter.clone()).await.map_err(|e| e.to_string())?,
-            learn_checkpoints: OrmStore::new(adapter.clone()).await.map_err(|e| e.to_string())?,
+            policy_corrections: OrmStore::new(adapter.clone())
+                .await
+                .map_err(|e| e.to_string())?,
+            learn_checkpoints: OrmStore::new(adapter.clone())
+                .await
+                .map_err(|e| e.to_string())?,
             adapter,
         })
     }
@@ -214,7 +214,8 @@ impl DurableStore {
             if !result.success {
                 return Err(result
                     .error
-                    .unwrap_or_else(|| "training pending query refused".into())); // The query explicitly failed; this supplies its missing diagnostic, never rows.
+                    .unwrap_or_else(|| "training pending query refused".into()));
+                // The query explicitly failed; this supplies its missing diagnostic, never rows.
             }
             let rows = result.data.ok_or("training pending query omitted rows")?;
             let page = rows.len();
@@ -238,8 +239,6 @@ impl DurableStore {
             }
         }
     }
-
-
 }
 
 impl Submission {
@@ -252,7 +251,6 @@ impl Submission {
     }
 }
 
-
 impl BucketKey {
     pub(super) fn query(&self, collection: &str) -> QueryBuilder {
         QueryBuilder::new(collection)
@@ -261,7 +259,6 @@ impl BucketKey {
             .filter_eq("baseModel", self.base_model.clone())
     }
 }
-
 
 pub(super) fn entity_id(base: &BaseEntity) -> Result<Uuid, String> {
     Uuid::parse_str(&base.id).map_err(|e| format!("invalid training entity identity: {e}"))
@@ -295,8 +292,6 @@ impl PendingBatch {
     }
 }
 
-
-
 /// Her measured verdict surprise when it is BELOW the floor: the room confirms her
 /// expectations, memories suffice, and the bucket holds (`Took::Unsurprised`). `None`
 /// when she is surprised enough, or not yet judged at all (unknown never halts
@@ -305,7 +300,8 @@ impl PendingBatch {
 /// come back unsurprised is never dispatched.
 pub(super) fn unsurprised(persona: Uuid) -> Option<f32> {
     let now_ms = continuum_base::time::EpochMs::now().millis(); // pre-epoch clock: every tally reads outside its window = not measured
-    crate::persona::senses::of(persona).and_then(|senses| senses.awareness(now_ms))
+    crate::persona::senses::of(persona)
+        .and_then(|senses| senses.awareness(now_ms))
         .and_then(|a| a.verdict_surprise())
         .map(|v| v.s)
         .filter(|s| *s < crate::genome::competence::SURPRISE_FLOOR)

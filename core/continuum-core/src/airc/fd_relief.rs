@@ -26,7 +26,10 @@ impl FdRelief for DaemonRestartRelief {
                     freed,
                     "descriptor pressure: the airc daemon was restarted through airc's own stop and start"
                 );
-                ReliefOutcome { action: "daemon_restart", freed }
+                ReliefOutcome {
+                    action: "daemon_restart",
+                    freed,
+                }
             }
             Restart::Failed(e) => {
                 continuum_base::probe!(
@@ -35,7 +38,10 @@ impl FdRelief for DaemonRestartRelief {
                     open = before,
                     "descriptor pressure: the daemon restart did not come back"
                 );
-                ReliefOutcome { action: "daemon_restart_failed", freed: 0 }
+                ReliefOutcome {
+                    action: "daemon_restart_failed",
+                    freed: 0,
+                }
             }
         }
     }

@@ -13,8 +13,7 @@ use super::readback::{ensure_continuous_readback, request_snapshot_readback};
 use super::scene;
 use super::setup::{setup_render_slots, signal_ready};
 use super::stats::{
-    force_light_visibility, monitor_load_states, sync_idle_cadence,
-    update_memory_stats,
+    force_light_visibility, monitor_load_states, sync_idle_cadence, update_memory_stats,
 };
 use super::types::*;
 use super::AVATAR_FPS;

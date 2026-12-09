@@ -33,7 +33,11 @@ impl Sustained {
 
     /// Samples of the last `window`, at most `max_samples` of them (oldest dropped first).
     pub const fn bounded(window: Duration, max_samples: usize) -> Self {
-        Self { window_ms: window.as_millis() as u64, max_samples, samples: VecDeque::new() }
+        Self {
+            window_ms: window.as_millis() as u64,
+            max_samples,
+            samples: VecDeque::new(),
+        }
     }
 
     /// Record `value` at `now_ms`, drop what fell out of the window, and return the
@@ -76,12 +80,32 @@ mod tests {
     fn a_rise_waits_for_the_window_and_a_fall_shows_at_once() {
         const GB: u64 = 1 << 30;
         let mut s = Sustained::new(Duration::from_secs(90));
-        assert_eq!(s.observe(0, 42 * GB).min, 42 * GB, "the first reading stands alone");
-        assert_eq!(s.observe(5_000, 23 * GB).min, 23 * GB, "a fall is immediate");
-        assert_eq!(s.observe(10_000, 42 * GB).min, 23 * GB, "a rise waits: the fall is 5 s old");
-        assert_eq!(s.observe(60_000, 42 * GB).min, 23 * GB, "still inside the window");
+        assert_eq!(
+            s.observe(0, 42 * GB).min,
+            42 * GB,
+            "the first reading stands alone"
+        );
+        assert_eq!(
+            s.observe(5_000, 23 * GB).min,
+            23 * GB,
+            "a fall is immediate"
+        );
+        assert_eq!(
+            s.observe(10_000, 42 * GB).min,
+            23 * GB,
+            "a rise waits: the fall is 5 s old"
+        );
+        assert_eq!(
+            s.observe(60_000, 42 * GB).min,
+            23 * GB,
+            "still inside the window"
+        );
         let e = s.observe(95_001, 42 * GB);
-        assert_eq!((e.min, e.max), (42 * GB, 42 * GB), "the fall aged out: the rise is earned");
+        assert_eq!(
+            (e.min, e.max),
+            (42 * GB, 42 * GB),
+            "the fall aged out: the rise is earned"
+        );
         assert!(s.len() <= 4, "aged samples are dropped: {}", s.len());
     }
 
@@ -94,6 +118,10 @@ mod tests {
             s.observe(i as u64 * 1000, v);
         }
         assert_eq!(s.len(), 3);
-        assert_eq!(s.observe(4000, 4), Extremes { min: 1, max: 7 }, "the 9 fell off the front, the 5 before it");
+        assert_eq!(
+            s.observe(4000, 4),
+            Extremes { min: 1, max: 7 },
+            "the 9 fell off the front, the 5 before it"
+        );
     }
 }

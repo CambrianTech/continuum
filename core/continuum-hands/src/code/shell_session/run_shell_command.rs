@@ -28,7 +28,12 @@ pub(super) async fn run_shell_command(
     timeout_ms: Option<u64>,
     child: ChildSpec<'_>,
 ) {
-    let ChildSpec { confinement, who, cargo_grant, identity } = child;
+    let ChildSpec {
+        confinement,
+        who,
+        cargo_grant,
+        identity,
+    } = child;
     // Resolve a REAL POSIX shell. `TokioCommand::new("bash")` finds
     // C:\Windows\System32\bash.exe on Windows — the WSL launcher, not a shell —
     // and every persona's `code/shell` died with
@@ -53,7 +58,10 @@ pub(super) async fn run_shell_command(
         }
     };
     // The user's login environment, the language always bash (`continuum_host::login_shell`).
-    let continuum_host::login_shell::Invocation { program: shell_bin, args: shell_args } = continuum_host::login_shell::invocation(bash);
+    let continuum_host::login_shell::Invocation {
+        program: shell_bin,
+        args: shell_args,
+    } = continuum_host::login_shell::invocation(bash);
     let command_in_env = shell_args.len() == 2;
 
     // Layer the per-task PATH prefix (the era venv's bin) ON TOP of the login-loaded
@@ -138,8 +146,9 @@ pub(super) async fn run_shell_command(
         let _ = child.start_kill();
         if let Ok(mut s) = state.lock() {
             s.status = ShellExecutionStatus::Failed;
-            s.stderr_lines
-                .push("Failed to capture shell output: stdout/stderr pipes unavailable".to_string());
+            s.stderr_lines.push(
+                "Failed to capture shell output: stdout/stderr pipes unavailable".to_string(),
+            );
             s.finished_at = Some(continuum_base::time::EpochMs::now().millis());
             s.process_ended = true; // the child was told to die and nothing reads it
             s.output_notify.notify_one();
@@ -257,8 +266,16 @@ pub(super) async fn run_shell_command(
     // the shell started is found while the shell is alive and still their parent, and killed
     // deepest first, each only if its pid still names the same process; then the shell itself.
     // What survives is recorded, never assumed gone, and a release re-checks it.
-    let crate::system_resources::process_tree::TreeEnd { reaped, survivors, unwalked } = if exit_status.is_some() {
-        crate::system_resources::process_tree::TreeEnd { reaped: Ok(()), survivors: Vec::new(), unwalked: None }
+    let crate::system_resources::process_tree::TreeEnd {
+        reaped,
+        survivors,
+        unwalked,
+    } = if exit_status.is_some() {
+        crate::system_resources::process_tree::TreeEnd {
+            reaped: Ok(()),
+            survivors: Vec::new(),
+            unwalked: None,
+        }
     } else {
         continuum_process::end_tree(&mut child).await
     };
@@ -326,7 +343,8 @@ pub(super) async fn run_shell_command(
                                 "tail": tail,
                             })),
                         };
-                        if let Ok(payload) = serde_json::to_value(&ev) { // bus fan-out boundary — the same encode tracked dispatches pay
+                        if let Ok(payload) = serde_json::to_value(&ev) {
+                            // bus fan-out boundary — the same encode tracked dispatches pay
                             bus.publish_async_only(
                                 crate::runtime::command_events::COMMAND_COMPLETED_TOPIC,
                                 payload,
@@ -376,4 +394,3 @@ pub(super) async fn poll_kill_flag(state: Arc<Mutex<ExecutionState>>) {
 pub fn utf8_text_env(cmd: &mut TokioCommand) {
     cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
 }
-

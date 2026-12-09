@@ -179,8 +179,12 @@ pub(super) enum Outbound {
 // ============================================================================
 /// Send a length-prefixed JSON response frame.
 /// Frame format: [4 bytes u32 BE length][JSON payload bytes]
-pub(super) fn send_json_frame<S: Write>(stream: &mut S, response: &Response) -> std::io::Result<()> {
-    let json = match serde_json::to_string(response) { // boundary: the IPC socket's JSON frame
+pub(super) fn send_json_frame<S: Write>(
+    stream: &mut S,
+    response: &Response,
+) -> std::io::Result<()> {
+    let json = match serde_json::to_string(response) {
+        // boundary: the IPC socket's JSON frame
         Ok(j) => j,
         Err(e) => {
             log_error!("ipc", "server", "Failed to serialize response: {}", e);
@@ -203,7 +207,8 @@ pub(super) fn send_binary_frame<S: Write>(
     response: &Response,
     binary_data: &[u8],
 ) -> std::io::Result<()> {
-    let json = match serde_json::to_string(response) { // boundary: the IPC socket's binary frame header
+    let json = match serde_json::to_string(response) {
+        // boundary: the IPC socket's binary frame header
         Ok(j) => j,
         Err(e) => {
             log_error!(
@@ -242,7 +247,8 @@ pub(super) fn send_provide_call_frame<S: Write>(
         "command": command,
         "params": params,
     });
-    let json = match serde_json::to_string(&frame) { // boundary: the IPC socket's provideCall frame
+    let json = match serde_json::to_string(&frame) {
+        // boundary: the IPC socket's provideCall frame
         Ok(json) => json,
         Err(e) => {
             log_error!("ipc", "server", "Failed to serialize provideCall: {}", e);
@@ -260,7 +266,11 @@ pub(super) fn send_provide_call_frame<S: Write>(
 /// the log, never silently dropped.
 fn hand_to_writer(tx: &std::sync::mpsc::Sender<Outbound>, outbound: Outbound) {
     if tx.send(outbound).is_err() {
-        log_debug!("ipc", "server", "a response was ready after its client's writer had gone (the client disconnected)");
+        log_debug!(
+            "ipc",
+            "server",
+            "a response was ready after its client's writer had gone (the client disconnected)"
+        );
     }
 }
 
@@ -355,13 +365,17 @@ pub(super) fn handle_client<S: IpcStream>(
         }
 
         // Parse JSON to extract requestId and command
-        let json_value: serde_json::Value = match serde_json::from_str(&line) { // boundary: a request line read off the IPC socket
+        let json_value: serde_json::Value = match serde_json::from_str(&line) {
+            // boundary: a request line read off the IPC socket
             Ok(v) => v,
             Err(e) => {
-                hand_to_writer(&tx, Outbound::Response {
-                    request_id: None,
-                    result: HandleResult::Json(Response::error(format!("Invalid JSON: {e}"))),
-                });
+                hand_to_writer(
+                    &tx,
+                    Outbound::Response {
+                        request_id: None,
+                        result: HandleResult::Json(Response::error(format!("Invalid JSON: {e}"))),
+                    },
+                );
                 continue;
             }
         };
@@ -397,10 +411,13 @@ pub(super) fn handle_client<S: IpcStream>(
                 &json_value,
                 &mut my_registrations,
             );
-            hand_to_writer(&tx, Outbound::Response {
-                request_id,
-                result: HandleResult::Json(reply),
-            });
+            hand_to_writer(
+                &tx,
+                Outbound::Response {
+                    request_id,
+                    result: HandleResult::Json(reply),
+                },
+            );
             continue;
         }
 
@@ -589,7 +606,12 @@ pub(super) fn handle_client<S: IpcStream>(
     // Drop sender to signal writer thread to exit, then wait for it
     drop(tx);
     if writer_handle.join().is_err() {
-        log_error!("ipc", "server", "the writer thread for {} panicked; its last responses may not have been sent", peer_addr);
+        log_error!(
+            "ipc",
+            "server",
+            "the writer thread for {} panicked; its last responses may not have been sent",
+            peer_addr
+        );
     }
 
     log_debug!("ipc", "server", "Client disconnected: {}", peer_addr);

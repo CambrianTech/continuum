@@ -11,7 +11,8 @@ pub(super) const CARGO_CACHEDIR_SIGNATURE: &str = "Signature: 8a477f597d28d17278
 /// tool may write (Codex on #4528), so it must sit beside `.rustc_info.json`, the file cargo
 /// writes at the root of every target dir it owns.
 pub(crate) fn is_cargo_target(dir: &Path) -> bool {
-    std::fs::read_to_string(dir.join("CACHEDIR.TAG")).is_ok_and(|t| t.starts_with(CARGO_CACHEDIR_SIGNATURE))
+    std::fs::read_to_string(dir.join("CACHEDIR.TAG"))
+        .is_ok_and(|t| t.starts_with(CARGO_CACHEDIR_SIGNATURE))
         && dir.join(".rustc_info.json").is_file()
 }
 
@@ -56,7 +57,8 @@ impl ResidueKept {
 /// build-dir lock, `target/[<triple>/]<profile>/.cargo-lock`). Any read error is an `Err`:
 /// a lock this walk could not see is a build it cannot rule out.
 fn cargo_locks_in(target: &Path) -> Result<Vec<PathBuf>, ResidueKept> {
-    let unreadable = |p: &Path, e: std::io::Error| ResidueKept::Unreadable(format!("{}: {e}", p.display()));
+    let unreadable =
+        |p: &Path, e: std::io::Error| ResidueKept::Unreadable(format!("{}: {e}", p.display()));
     let mut out = Vec::new();
     let mut stack = vec![(target.to_path_buf(), 0u32)];
     while let Some((dir, depth)) = stack.pop() {
@@ -65,7 +67,12 @@ fn cargo_locks_in(target: &Path) -> Result<Vec<PathBuf>, ResidueKept> {
             let path = entry.path();
             if entry.file_name() == ".cargo-lock" {
                 out.push(path);
-            } else if depth < 2 && entry.file_type().map_err(|e| unreadable(&path, e))?.is_dir() {
+            } else if depth < 2
+                && entry
+                    .file_type()
+                    .map_err(|e| unreadable(&path, e))?
+                    .is_dir()
+            {
                 stack.push((path, depth + 1));
             }
         }
@@ -142,7 +149,8 @@ pub(super) fn take_target(target: &Path, locks: HeldCargoLocks) -> Result<(), Re
     std::fs::rename(target, &parked)
         .map_err(|e| ResidueKept::Unreadable(format!("park {}: {e}", target.display())))?;
     drop(locks);
-    std::fs::remove_dir_all(&parked).map_err(|e| ResidueKept::DeleteIncomplete(format!("{}: {e}", parked.display())))
+    std::fs::remove_dir_all(&parked)
+        .map_err(|e| ResidueKept::DeleteIncomplete(format!("{}: {e}", parked.display())))
 }
 
 #[cfg(not(unix))]

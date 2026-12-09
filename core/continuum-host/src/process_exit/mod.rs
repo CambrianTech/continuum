@@ -14,7 +14,10 @@
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), path = "other.rs")]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", windows)),
+    path = "other.rs"
+)]
 mod os;
 
 /// How awaiting a process's exit ended.
@@ -41,8 +44,12 @@ impl std::fmt::Display for Unobservable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unsupported => f.write_str("this OS offers no process-exit event to wait on"),
-            Self::Refused { pid, error } => write!(f, "the kernel refused to watch pid {pid}'s exit: {error}"),
-            Self::WatcherLost { pid } => write!(f, "the watcher of pid {pid}'s exit ended without an answer"),
+            Self::Refused { pid, error } => {
+                write!(f, "the kernel refused to watch pid {pid}'s exit: {error}")
+            }
+            Self::WatcherLost { pid } => {
+                write!(f, "the watcher of pid {pid}'s exit ended without an answer")
+            }
         }
     }
 }
@@ -101,11 +108,16 @@ impl ArmedExit {
         // A watch, not a oneshot: publishing replaces the value and cannot fail.
         let (tx, mut rx) = tokio::sync::watch::channel(None);
         let armed = self.armed;
-        let spawned = std::thread::Builder::new().name(format!("exit-watch-{pid}")).spawn(move || {
-            tx.send_replace(Some(os::wait(armed)));
-        });
+        let spawned = std::thread::Builder::new()
+            .name(format!("exit-watch-{pid}"))
+            .spawn(move || {
+                tx.send_replace(Some(os::wait(armed)));
+            });
         if let Err(error) = spawned {
-            return ExitObserved::Unobservable(Unobservable::Refused { pid, error: format!("no thread to watch from: {error}") });
+            return ExitObserved::Unobservable(Unobservable::Refused {
+                pid,
+                error: format!("no thread to watch from: {error}"),
+            });
         }
         let answered = match rx.wait_for(Option::is_some).await {
             Ok(answered) => (*answered).clone(),
@@ -160,14 +172,21 @@ mod tests {
         let exit = exited(pid);
         tokio::pin!(exit);
         std::future::poll_fn(|cx| {
-            assert!(exit.as_mut().poll(cx).is_pending(), "a running process has not exited");
+            assert!(
+                exit.as_mut().poll(cx).is_pending(),
+                "a running process has not exited"
+            );
             std::task::Poll::Ready(())
         })
         .await;
         let mut stdin = child.stdin.take().expect("test: piped stdin");
         stdin.write_all(b"done\n").await.expect("test: write");
         drop(stdin);
-        assert_eq!(exit.await, ExitObserved::Exited, "the exit arrives as the event");
+        assert_eq!(
+            exit.await,
+            ExitObserved::Exited,
+            "the exit arrives as the event"
+        );
         child.wait().await.expect("test: reap");
     }
 
@@ -177,14 +196,27 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn an_armed_watch_is_bound_before_the_identity_check_and_survives_exit_before_the_wait() {
-        let mut child = std::process::Command::new("sh").args(["-c", "sleep 30"]).spawn().expect("test: sh spawns");
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .spawn()
+            .expect("test: sh spawns");
         let pid = child.id();
-        assert!(matches!(arm(pid, || false), Err(ArmRefusal::NotThatProcess)), "an unproven process is refused");
+        assert!(
+            matches!(arm(pid, || false), Err(ArmRefusal::NotThatProcess)),
+            "an unproven process is refused"
+        );
         let armed = arm(pid, || true).expect("a running, proven process arms");
         child.kill().expect("test: end it");
         child.wait().expect("test: reap it before the wait begins");
-        assert_eq!(armed.exited().await, ExitObserved::Exited, "the held binding reports the exit, not the pid");
-        assert!(matches!(arm(u32::MAX >> 2, || true), Err(ArmRefusal::AlreadyExited)), "no process: already exited");
+        assert_eq!(
+            armed.exited().await,
+            ExitObserved::Exited,
+            "the held binding reports the exit, not the pid"
+        );
+        assert!(
+            matches!(arm(u32::MAX >> 2, || true), Err(ArmRefusal::AlreadyExited)),
+            "no process: already exited"
+        );
     }
 
     // what this catches: a stop that waits on a process that is already gone. No process has this
@@ -217,13 +249,25 @@ mod tests {
         );
         let pid = child.0.id();
         assert!(!exited_unreaped(pid), "a running child has not exited");
-        child.0.stdin.take().expect("test: piped stdin").write_all(b"done\n").expect("test: write");
+        child
+            .0
+            .stdin
+            .take()
+            .expect("test: piped stdin")
+            .write_all(b"done\n")
+            .expect("test: write");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while exited_unreaped(pid) != cfg!(target_os = "macos") {
-            assert!(std::time::Instant::now() < deadline, "test: the exited child never read as exited on macOS");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "test: the exited child never read as exited on macOS"
+            );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         // a pid that never existed is not proof of anything
-        assert!(!exited_unreaped(u32::MAX >> 1), "an absent pid is not an unreaped zombie");
+        assert!(
+            !exited_unreaped(u32::MAX >> 1),
+            "an absent pid is not an unreaped zombie"
+        );
     }
 }

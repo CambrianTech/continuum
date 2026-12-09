@@ -14,25 +14,34 @@ use super::*;
 pub fn kv_page_dir(model_id: &str) -> PathBuf {
     let sanitized: String = model_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     kv_pages_root().join(sanitized)
 }
-
 
 /// The root every page dir lives under — the ONE path the disk reporter tracks.
 pub fn kv_pages_root() -> PathBuf {
     // The registered `kv-pages` disk class's root (standard_tracked_dirs: <continuum home>/cache/
     // kv-pages), resolved through the one home owner: a test build's pages land in its own home,
     // never the node's (card 70da28bf; Windows dirs::home_dir ignores a test's pinned home).
-    crate::paths::continuum_root().join("cache").join("kv-pages")
+    crate::paths::continuum_root()
+        .join("cache")
+        .join("kv-pages")
 }
-
 
 /// The per-window dirs a model's pages lived in before one dir per model:
 /// `<model dir name>--c<digits>`, siblings of `current`.
 fn legacy_page_dirs(current: &Path) -> Vec<PathBuf> {
-    let (Some(parent), Some(name)) = (current.parent(), current.file_name().and_then(|n| n.to_str())) else {
+    let (Some(parent), Some(name)) = (
+        current.parent(),
+        current.file_name().and_then(|n| n.to_str()),
+    ) else {
         return Vec::new();
     };
     let prefix = format!("{name}--c");
@@ -42,14 +51,15 @@ fn legacy_page_dirs(current: &Path) -> Vec<PathBuf> {
     entries
         .flatten()
         .filter(|e| {
-            e.file_name().to_str().and_then(|n| n.strip_prefix(&prefix)).is_some_and(|step| {
-                !step.is_empty() && step.bytes().all(|b| b.is_ascii_digit())
-            }) && e.path().is_dir()
+            e.file_name()
+                .to_str()
+                .and_then(|n| n.strip_prefix(&prefix))
+                .is_some_and(|step| !step.is_empty() && step.bytes().all(|b| b.is_ascii_digit()))
+                && e.path().is_dir()
         })
         .map(|e| e.path())
         .collect()
 }
-
 
 /// Whether `dir` already holds pages or a ledger of its own (then nothing moves into it).
 fn holds_pages(dir: &Path) -> bool {
@@ -61,7 +71,6 @@ fn holds_pages(dir: &Path) -> bool {
         })
     })
 }
-
 
 /// Move the newest legacy per-window dir's files (pages, sidecars, ledger) into the model's
 /// dir, once: when that dir holds no pages yet. The legacy dir is chosen by its ledger's
@@ -116,7 +125,6 @@ pub fn migrate_legacy_page_dir(current: &Path, protect: &[PathBuf]) -> usize {
     moved
 }
 
-
 /// The revision evidence a saved KV page is keyed by: size and mtime of every file the
 /// launch resolved (model, adapters, engine). All of it, or the first path that could not
 /// be read and why: a page saved under unknown revisions is never restorable, and the
@@ -125,9 +133,11 @@ pub(super) fn revision_evidence(
     paths: impl Iterator<Item = PathBuf>,
 ) -> Result<Vec<(PathBuf, u64, std::time::SystemTime)>, (PathBuf, std::io::Error)> {
     paths
-        .map(|path| match std::fs::metadata(&path).and_then(|m| m.modified().map(|at| (m.len(), at))) {
-            Ok((len, modified)) => Ok((path, len, modified)),
-            Err(error) => Err((path, error)),
+        .map(|path| {
+            match std::fs::metadata(&path).and_then(|m| m.modified().map(|at| (m.len(), at))) {
+                Ok((len, modified)) => Ok((path, len, modified)),
+                Err(error) => Err((path, error)),
+            }
         })
         .collect()
 }
@@ -144,17 +154,16 @@ pub(super) fn revision_evidence(
 /// briefly, never across an await; `parking_lot` so a panic never poisons it.
 /// Process-local by design: two CORES spawning the same model at once is the
 /// split-brain class (card 27fd5870), not this seam.
-pub(super) static PAGE_DIR_GUARD: parking_lot::Mutex<PageDirState> = parking_lot::Mutex::new(PageDirState {
-    reservations: Vec::new(),
-    retiring: Vec::new(),
-});
-
+pub(super) static PAGE_DIR_GUARD: parking_lot::Mutex<PageDirState> =
+    parking_lot::Mutex::new(PageDirState {
+        reservations: Vec::new(),
+        retiring: Vec::new(),
+    });
 
 pub(super) struct PageDirState {
     pub(super) reservations: Vec<PathBuf>,
     pub(super) retiring: Vec<RetiringPageOwner>,
 }
-
 
 pub(super) struct RetiringPageOwner {
     pub(super) child: tokio::process::Child,
@@ -167,7 +176,6 @@ pub(super) struct RetiringPageOwner {
     pub(super) _engine_install: Option<crate::inference::engine_install::EngineInstallReceipt>,
     pub(super) _local_inputs: Option<crate::inference::launch_inputs::LocalLaunchInputs>,
 }
-
 
 impl PageDirState {
     pub(super) fn has_unknown_retiring_dir(&self) -> bool {
@@ -219,7 +227,11 @@ impl PageDirState {
     ) -> std::task::Poll<()> {
         use std::future::Future;
         use std::task::Poll;
-        let Some(index) = self.retiring.iter().position(|owner| owner.generation.same_engine(generation)) else {
+        let Some(index) = self
+            .retiring
+            .iter()
+            .position(|owner| owner.generation.same_engine(generation))
+        else {
             return Poll::Ready(());
         };
         // `Child::wait` is cancel-safe and keeps its OS registration in the child, so a fresh
@@ -245,7 +257,6 @@ async fn reap(generation: crate::inference::slots::EngineGeneration) {
         _ = exit.confirmed() => {}
     }
 }
-
 
 pub(super) fn retire_page_owner(
     owned: OwnedEngine,
@@ -287,13 +298,11 @@ pub(super) fn retire_page_owner(
     }
 }
 
-
 /// Poll the existing retained-child collector from the serving owner's tick.
 /// Unknown status retains both page ownership and the child's resource lease.
 pub fn collect_retired_engines() {
     PAGE_DIR_GUARD.lock().collect_exited();
 }
-
 
 /// RAII reservation of a page dir for a spawn in flight, taken the instant the dir is
 /// decided — BEFORE it is created or used ([`Self::take_and_create`]), so no sibling's
@@ -306,7 +315,6 @@ pub fn collect_retired_engines() {
 /// registry persistence failing never unprotects a running lane, and a `serve()`
 /// that returns (or is cancelled) does not drop the protection its child still needs.
 pub(super) struct PageDirReservation(pub(super) Option<PathBuf>);
-
 
 impl PageDirReservation {
     pub(super) fn take(dir: &Path) -> Self {
@@ -340,7 +348,10 @@ impl PageDirReservation {
         rec: &crate::inference::lane_registry::LaneRecord,
     ) -> std::io::Result<()> {
         let dir = crate::inference::lane_registry::lanes_dir().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "no home dir for lane registry")
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no home dir for lane registry",
+            )
         })?;
         self.handoff_in(rec, &dir)
     }
@@ -368,7 +379,6 @@ impl PageDirReservation {
     }
 }
 
-
 impl Drop for PageDirReservation {
     fn drop(&mut self) {
         if let Some(dir) = self.0.take() {
@@ -380,7 +390,6 @@ impl Drop for PageDirReservation {
     }
 }
 
-
 /// Census + migration under the guard: the protected set (live records ∪ reservations)
 /// is computed and consumed while no reservation can be inserted or handed off. `None` =
 /// nothing moved: the inventory was incomplete (a live record without a dir) or could not
@@ -391,9 +400,11 @@ pub(super) fn migrate_legacy_page_dir_guarded(current: &Path) -> Option<usize> {
     migrate_legacy_page_dir_guarded_in(current, &registry)
 }
 
-
 /// [`migrate_legacy_page_dir_guarded`] against an explicit registry dir (the test seam).
-pub(super) fn migrate_legacy_page_dir_guarded_in(current: &Path, registry_dir: &Path) -> Option<usize> {
+pub(super) fn migrate_legacy_page_dir_guarded_in(
+    current: &Path,
+    registry_dir: &Path,
+) -> Option<usize> {
     let mut guard = PAGE_DIR_GUARD.lock();
     guard.collect_exited();
     if guard.has_unknown_retiring_dir() {
@@ -423,7 +434,6 @@ pub(super) fn migrate_legacy_page_dir_guarded_in(current: &Path, registry_dir: &
     }
     Some(migrate_legacy_page_dir(current, &protect))
 }
-
 
 /// The pure half of the guarded census: of `records`, those `alive` contribute their
 /// dir; a live record WITHOUT one makes the inventory incomplete; dead records are
@@ -457,12 +467,19 @@ mod tests {
     fn kv_pages_root_is_the_registered_kv_pages_class_under_the_one_home() {
         let _home = crate::paths::test_home::HomeGuard::preserve_blocking();
         let continuum = crate::paths::continuum_root();
-        let home = continuum.parent().expect("test: the continuum home has a parent");
-        let class = crate::system_resources::disk_reporters::standard_tracked_dirs(home, &continuum)
-            .into_iter()
-            .find(|dir| dir.class() == "kv-pages")
-            .expect("test: kv-pages is a registered disk class");
+        let home = continuum
+            .parent()
+            .expect("test: the continuum home has a parent");
+        let class =
+            crate::system_resources::disk_reporters::standard_tracked_dirs(home, &continuum)
+                .into_iter()
+                .find(|dir| dir.class() == "kv-pages")
+                .expect("test: kv-pages is a registered disk class");
         assert_eq!(kv_pages_root(), class.path());
-        assert_ne!(dirs::home_dir().map(|h| h.join(".continuum")), Some(continuum), "a test build never resolves the node's own home");
+        assert_ne!(
+            dirs::home_dir().map(|h| h.join(".continuum")),
+            Some(continuum),
+            "a test build never resolves the node's own home"
+        );
     }
 }

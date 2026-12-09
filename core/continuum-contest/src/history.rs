@@ -20,7 +20,10 @@ use super::trial::{Attempt, ContestantId, Trial, TrialId};
 pub enum Entry<const N: usize> {
     Assigned(Trial),
     Attempted(Attempt),
-    Returned { attempt: Attempt, outcome: Observed<N> },
+    Returned {
+        attempt: Attempt,
+        outcome: Observed<N>,
+    },
 }
 
 /// Where a history's changes are kept, so they survive a crash.
@@ -57,7 +60,10 @@ pub enum Returned<const N: usize> {
     /// A later attempt's outcome, equal to the one that closed the trial.
     Agreed,
     /// A later attempt's outcome that differs: kept, and surfaced with the one that closed the trial.
-    Disagreed { closed: Observed<N>, late: Observed<N> },
+    Disagreed {
+        closed: Observed<N>,
+        late: Observed<N>,
+    },
     /// This attempt returned already: the first stands.
     Duplicate,
     /// No such trial, or no such attempt of it.
@@ -119,13 +125,19 @@ impl<J: Journal<N>, const N: usize> History<J, N> {
     /// it is back, the open ones still open.
     pub fn recover(journal: J) -> Self {
         let entries: Vec<Entry<N>> = journal.entries().to_vec(); // cold: once, at recovery
-        let mut history = Self { journal, index: HashMap::new(), records: Vec::new() };
+        let mut history = Self {
+            journal,
+            index: HashMap::new(),
+            records: Vec::new(),
+        };
         for entry in entries {
             // a journal holds only changes that were accepted when written, so each replays as accepted
             match entry {
                 Entry::Assigned(trial) => drop(history.apply_assigned(trial)),
                 Entry::Attempted(attempt) => drop(history.apply_attempted(attempt)),
-                Entry::Returned { attempt, outcome } => drop(history.apply_returned(attempt, outcome)),
+                Entry::Returned { attempt, outcome } => {
+                    drop(history.apply_returned(attempt, outcome))
+                }
             }
         }
         history
@@ -144,7 +156,9 @@ impl<J: Journal<N>, const N: usize> History<J, N> {
     pub fn attempt(&mut self, attempt: Attempt) -> Attempted {
         match self.record(attempt.trial) {
             None => return Attempted::Unknown,
-            Some(record) if record.runs.iter().any(|run| run.attempt.seq == attempt.seq) => return Attempted::Taken,
+            Some(record) if record.runs.iter().any(|run| run.attempt.seq == attempt.seq) => {
+                return Attempted::Taken
+            }
             Some(_) => {}
         }
         self.journal.append(&Entry::Attempted(attempt));
@@ -153,7 +167,9 @@ impl<J: Journal<N>, const N: usize> History<J, N> {
 
     /// What `attempt` returned, however late: the trial's first outcome closes it; a later one is agreed or disagreed.
     pub fn returned(&mut self, attempt: Attempt, outcome: Observed<N>) -> Returned<N> {
-        let Some(record) = self.record(attempt.trial) else { return Returned::Unknown };
+        let Some(record) = self.record(attempt.trial) else {
+            return Returned::Unknown;
+        };
         match record.runs.iter().find(|run| run.attempt == attempt) {
             None => return Returned::Unknown,
             Some(run) if run.outcome.is_some() => return Returned::Duplicate,
@@ -179,8 +195,14 @@ impl<J: Journal<N>, const N: usize> History<J, N> {
             // the closing attempt's outcome first, so this island closes the trial with the outcome the origin did;
             // every other attempt's after it, agreed or disagreed against that one
             let closed_by = record.closed.map(|closed| closed.by);
-            let closing = record.runs.iter().filter(|run| Some(run.attempt) == closed_by);
-            let others = record.runs.iter().filter(|run| Some(run.attempt) != closed_by);
+            let closing = record
+                .runs
+                .iter()
+                .filter(|run| Some(run.attempt) == closed_by);
+            let others = record
+                .runs
+                .iter()
+                .filter(|run| Some(run.attempt) != closed_by);
             for run in closing.chain(others) {
                 let Some(outcome) = run.outcome else { continue };
                 match self.returned(run.attempt, outcome) {
@@ -205,33 +227,60 @@ impl<J: Journal<N>, const N: usize> History<J, N> {
             return Assigned::Taken;
         }
         self.index.insert(trial.id, self.records.len());
-        self.records.push(Record { trial, runs: Vec::new(), closed: None });
+        self.records.push(Record {
+            trial,
+            runs: Vec::new(),
+            closed: None,
+        });
         Assigned::Accepted
     }
 
     fn apply_attempted(&mut self, attempt: Attempt) -> Attempted {
-        let Some(record) = self.index.get(&attempt.trial).and_then(|at| self.records.get_mut(*at)) else { return Attempted::Unknown };
+        let Some(record) = self
+            .index
+            .get(&attempt.trial)
+            .and_then(|at| self.records.get_mut(*at))
+        else {
+            return Attempted::Unknown;
+        };
         if record.runs.iter().any(|run| run.attempt.seq == attempt.seq) {
             return Attempted::Taken;
         }
-        record.runs.push(Run { attempt, outcome: None });
+        record.runs.push(Run {
+            attempt,
+            outcome: None,
+        });
         Attempted::Accepted
     }
 
     fn apply_returned(&mut self, attempt: Attempt, outcome: Observed<N>) -> Returned<N> {
-        let Some(record) = self.index.get(&attempt.trial).and_then(|at| self.records.get_mut(*at)) else { return Returned::Unknown };
-        let Some(run) = record.runs.iter_mut().find(|run| run.attempt == attempt) else { return Returned::Unknown };
+        let Some(record) = self
+            .index
+            .get(&attempt.trial)
+            .and_then(|at| self.records.get_mut(*at))
+        else {
+            return Returned::Unknown;
+        };
+        let Some(run) = record.runs.iter_mut().find(|run| run.attempt == attempt) else {
+            return Returned::Unknown;
+        };
         if run.outcome.is_some() {
             return Returned::Duplicate;
         }
         run.outcome = Some(outcome);
         match record.closed {
             None => {
-                record.closed = Some(Closing { by: attempt, outcome });
+                record.closed = Some(Closing {
+                    by: attempt,
+                    outcome,
+                });
                 Returned::Accepted
             }
             Some(closed) if closed.outcome == outcome => Returned::Agreed,
-            Some(closed) => Returned::Disagreed { closed: closed.outcome, late: outcome },
+            Some(closed) => Returned::Disagreed {
+                closed: closed.outcome,
+                late: outcome,
+            },
         }
     }
 
@@ -248,10 +297,22 @@ impl<J: Journal<N>, const N: usize> History<J, N> {
     /// Every trial whose attempts returned different outcomes: the attempt that closed it, and each that differed.
     pub fn disagreements(&self) -> impl Iterator<Item = Disagreement<N>> + '_ {
         self.records.iter().flat_map(|record| {
-            record.runs.iter().filter_map(move |run| match (record.closed, run.outcome) {
-                (Some(closed), Some(differed)) if run.attempt != closed.by && differed != closed.outcome => Some(Disagreement { closed_by: closed.by, closed: closed.outcome, late: run.attempt, differed }),
-                _ => None,
-            })
+            record
+                .runs
+                .iter()
+                .filter_map(move |run| match (record.closed, run.outcome) {
+                    (Some(closed), Some(differed))
+                        if run.attempt != closed.by && differed != closed.outcome =>
+                    {
+                        Some(Disagreement {
+                            closed_by: closed.by,
+                            closed: closed.outcome,
+                            late: run.attempt,
+                            differed,
+                        })
+                    }
+                    _ => None,
+                })
         })
     }
 
@@ -260,7 +321,10 @@ impl<J: Journal<N>, const N: usize> History<J, N> {
     /// judged, so a look's data is fixed once it is taken (a prefix of whatever had closed would change under a late
     /// completion, an extra look in disguise).
     pub fn settled(&self, contestant: ContestantId) -> impl Iterator<Item = Observed<N>> + '_ {
-        self.records.iter().filter(move |record| record.trial.contestant == contestant).map_while(|record| record.closed.map(|closed| closed.outcome))
+        self.records
+            .iter()
+            .filter(move |record| record.trial.contestant == contestant)
+            .map_while(|record| record.closed.map(|closed| closed.outcome))
     }
 
     pub fn journal(&self) -> &J {

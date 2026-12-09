@@ -104,7 +104,8 @@ pub fn is_transfer_target(origin: &str) -> bool {
     if let Some((scheme, rest)) = url.split_once("://") {
         return !scheme.eq_ignore_ascii_case("file") && !rest.trim().is_empty();
     }
-    if url.starts_with('/') || url.starts_with('.') || url.starts_with('~') || url.starts_with('\\') {
+    if url.starts_with('/') || url.starts_with('.') || url.starts_with('~') || url.starts_with('\\')
+    {
         return false;
     }
     // scp-style `user@host:path`. A Windows drive letter is one char before the colon;
@@ -151,7 +152,12 @@ pub async fn carry_of(root: &Path) -> Carry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PushOutcome {
     /// The branch is at `origin` at `sha`: pushed now (`pushed`), or already there.
-    Ok { branch: String, sha: String, committed: bool, pushed: bool },
+    Ok {
+        branch: String,
+        sha: String,
+        committed: bool,
+        pushed: bool,
+    },
     /// The remote could not be reached (network down, path gone, host unresolved).
     Unreachable { branch: String, error: String },
     /// The remote answered and refused (non-fast-forward, a hook, a protected branch).
@@ -215,13 +221,16 @@ impl PushOutcome {
 
 /// The branch HEAD is on, or `None` for a detached HEAD / not a repo.
 pub async fn current_branch(root: &Path) -> Option<String> {
-    let name = run_git(root, &["rev-parse", "--abbrev-ref", "HEAD"]).await.ok()?;
+    let name = run_git(root, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .await
+        .ok()?;
     let name = name.trim();
     (!name.is_empty() && name != "HEAD").then(|| name.to_string())
 }
 
 async fn head_sha(root: &Path) -> Option<String> {
-    run_git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).await
+    run_git(root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+        .await
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -229,7 +238,9 @@ async fn head_sha(root: &Path) -> Option<String> {
 
 /// Does the working tree differ from HEAD (tracked edits or untracked files)?
 pub(crate) async fn is_dirty(root: &Path) -> Result<bool, String> {
-    run_git(root, &["status", "--porcelain", "--untracked-files=all"]).await.map(|s| !s.trim().is_empty())
+    run_git(root, &["status", "--porcelain", "--untracked-files=all"])
+        .await
+        .map(|s| !s.trim().is_empty())
 }
 
 /// Does she hold work the branch does not carry? The same question `work/submit` asks before it
@@ -239,7 +250,14 @@ pub(crate) async fn is_dirty(root: &Path) -> Result<bool, String> {
 /// A submodule checkout that differs from the branch's pin is not her work either (card
 /// a7a37ce7): counted, it would make the autosave commit an unchanged tree every turn.
 pub(crate) async fn has_uncommitted_work(root: &Path) -> Result<bool, String> {
-    let mut status = vec!["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all", "--", "."];
+    let mut status = vec![
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--ignore-submodules=all",
+        "--",
+        ".",
+    ];
     status.extend_from_slice(crate::persona::staged_workspace::SOLUTION_PATH_EXCLUDES);
     run_git(root, &status).await.map(|s| !s.trim().is_empty())
 }
@@ -247,8 +265,19 @@ pub(crate) async fn has_uncommitted_work(root: &Path) -> Result<bool, String> {
 /// Count each side of two immutable tips. Arrival and branch publication use the
 /// same ancestry question; reachability from an unrelated branch is not delivery.
 async fn history_counts(root: &Path, remote: &str, local: &str) -> Result<(u64, u64), String> {
-    let output = run_git(root, &["rev-list", "--left-right", "--count", &format!("{remote}...{local}")]).await?;
-    let counts = output.split_whitespace().map(str::parse::<u64>)
+    let output = run_git(
+        root,
+        &[
+            "rev-list",
+            "--left-right",
+            "--count",
+            &format!("{remote}...{local}"),
+        ],
+    )
+    .await?;
+    let counts = output
+        .split_whitespace()
+        .map(str::parse::<u64>)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("rev-list counts unreadable ({error}): {output:?}"))?;
     match counts.as_slice() {
@@ -260,16 +289,30 @@ async fn history_counts(root: &Path, remote: &str, local: &str) -> Result<(u64, 
 /// The receiving node fetches THIS branch, not whichever origin ref contains HEAD.
 /// A missing branch needs publication even when its initial commit exists on main.
 async fn needs_branch_publication(root: &Path) -> Result<bool, String> {
-    let branch = current_branch(root).await.ok_or_else(|| "cannot read current branch".to_string())?;
+    let branch = current_branch(root)
+        .await
+        .ok_or_else(|| "cannot read current branch".to_string())?;
     let local = run_git(root, &["rev-parse", "--verify", "HEAD"]).await?;
     let remote_ref = format!("refs/remotes/origin/{branch}");
     // A successful empty listing means absent. Do not turn a failed git read into
     // absence; placement must retain its fail-closed error behavior.
-    let refs = run_git(root, &["for-each-ref", "--format=%(objectname) %(refname)", &remote_ref]).await?;
-    let remote = refs.lines().filter_map(|line| line.split_once(' '))
+    let refs = run_git(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            &remote_ref,
+        ],
+    )
+    .await?;
+    let remote = refs
+        .lines()
+        .filter_map(|line| line.split_once(' '))
         .find_map(|(sha, name)| (name == remote_ref).then_some(sha));
     match remote {
-        Some(remote) => history_counts(root, remote, local.trim()).await.map(|(_, local_only)| local_only > 0),
+        Some(remote) => history_counts(root, remote, local.trim())
+            .await
+            .map(|(_, local_only)| local_only > 0),
         None => Ok(true),
     }
 }
@@ -288,7 +331,10 @@ pub async fn has_unpushed_work(root: &Path) -> bool {
         // No origin refs exist to count commits against, so the dirty tree IS the work:
         // nothing ever commits into a checkout that cannot carry (see `sync_after_act`).
         Carry::NoOrigin => has_uncommitted_work(root).await.unwrap_or(true), // unwrap_or: unreadable = assume work, never move on a guess
-        Carry::Via(_) | Carry::LocalOrigin => match (has_uncommitted_work(root).await, needs_branch_publication(root).await) {
+        Carry::Via(_) | Carry::LocalOrigin => match (
+            has_uncommitted_work(root).await,
+            needs_branch_publication(root).await,
+        ) {
             (Ok(dirty), Ok(unpublished)) => dirty || unpublished,
             _ => true,
         },
@@ -303,7 +349,10 @@ pub async fn has_unpushed_work(root: &Path) -> bool {
 /// runner), so her name on the commits she made needs no trailer (card e5e72485 had to add it
 /// by hand when she was neither).
 pub fn wip_message(card: Uuid, node: &str) -> String {
-    format!("wip({}): continuum act on node {node}", airc_core::shown_id::shown_form(card))
+    format!(
+        "wip({}): continuum act on node {node}",
+        airc_core::shown_id::shown_form(card)
+    )
 }
 
 /// PURE: the node a [`wip_message`] names, or `None` for any other subject.
@@ -354,16 +403,38 @@ async fn commit_tree_no_hooks(
     // The acting citizen is author AND committer: the runner applies `actor` (e5e72485).
     use crate::code::git_bridge::run_git_input;
     let commit = match &parent {
-        Some(p) => run_git_input(root, Some(actor), &["commit-tree", &tree, "-p", p, "-m", message], &[], None).await?,
-        None => run_git_input(root, Some(actor), &["commit-tree", &tree, "-m", message], &[], None).await?,
+        Some(p) => {
+            run_git_input(
+                root,
+                Some(actor),
+                &["commit-tree", &tree, "-p", p, "-m", message],
+                &[],
+                None,
+            )
+            .await?
+        }
+        None => {
+            run_git_input(
+                root,
+                Some(actor),
+                &["commit-tree", &tree, "-m", message],
+                &[],
+                None,
+            )
+            .await?
+        }
     }
     .trim()
     .to_string();
     if advance_branch {
-        let branch = current_branch(root).await.ok_or("cannot advance a detached HEAD")?;
+        let branch = current_branch(root)
+            .await
+            .ok_or("cannot advance a detached HEAD")?;
         let reference = format!("refs/heads/{branch}");
         match &parent {
-            Some(p) => run_git(root, &["update-ref", "-m", message, &reference, &commit, p]).await?,
+            Some(p) => {
+                run_git(root, &["update-ref", "-m", message, &reference, &commit, p]).await?
+            }
             None => run_git(root, &["update-ref", "-m", message, &reference, &commit]).await?,
         };
     }
@@ -395,9 +466,20 @@ const LS_REMOTE_NO_MATCH: i32 = 2;
 /// Is `branch` absent from `origin`? Asked after a fetch of it failed, so the fetch's failure is
 /// told apart by git's exit code, never by its stderr: `Ok(true)` only when the remote answered
 /// and holds no such branch.
-async fn remote_branch_absent(root: &Path, branch: &str) -> Result<bool, crate::code::git_bridge::GitError> {
+async fn remote_branch_absent(
+    root: &Path,
+    branch: &str,
+) -> Result<bool, crate::code::git_bridge::GitError> {
     let reference = format!("refs/heads/{branch}");
-    match crate::code::git_bridge::run_git_input(root, None, &["ls-remote", "--exit-code", "origin", &reference], &[], None).await {
+    match crate::code::git_bridge::run_git_input(
+        root,
+        None,
+        &["ls-remote", "--exit-code", "origin", &reference],
+        &[],
+        None,
+    )
+    .await
+    {
         Ok(_) => Ok(false),
         Err(error) if error.code == Some(LS_REMOTE_NO_MATCH) => Ok(true),
         Err(error) => Err(error),
@@ -411,7 +493,15 @@ async fn remote_branch_absent(root: &Path, branch: &str) -> Result<bool, crate::
 /// turn path calls is [`sync_after_act_for`]. `node` is stamped into the WIP commit's
 /// subject so the receiving node can say where the work came from.
 pub async fn sync_after_act(root: &Path, card: Uuid, node: &str, actor: &GitActor) -> PushOutcome {
-    sync_after_act_over(root, card, node, carry_of(root).await, actor, CommitPolicy::TurnEnd).await
+    sync_after_act_over(
+        root,
+        card,
+        node,
+        carry_of(root).await,
+        actor,
+        CommitPolicy::TurnEnd,
+    )
+    .await
 }
 
 /// [`sync_after_act`] with the carry decision supplied — the POLICY (can this checkout
@@ -421,26 +511,48 @@ pub async fn sync_after_act(root: &Path, card: Uuid, node: &str, actor: &GitActo
 /// two real clones and a real remote, and an offline test's remote is necessarily a local
 /// path — the very thing the policy refuses. Injecting the decision lets each be tested as
 /// what it is, instead of a fixture quietly proving neither.
-async fn sync_after_act_over(root: &Path, card: Uuid, node: &str, carry: Carry, actor: &GitActor, commit: CommitPolicy) -> PushOutcome {
+async fn sync_after_act_over(
+    root: &Path,
+    card: Uuid,
+    node: &str,
+    carry: Carry,
+    actor: &GitActor,
+    commit: CommitPolicy,
+) -> PushOutcome {
     // Asked BEFORE anything is written: a checkout that cannot carry is left exactly as
     // her act left it. No WIP commit either — a commit whose push can never happen only
     // makes the work harder to see (and a benchmark copy's commits are its grade).
     match carry {
         Carry::Via(_) => {}
         Carry::Nothing(reason) => return PushOutcome::NotPushable { reason },
-        Carry::LocalOrigin => return PushOutcome::NotPushable { reason: LOCAL_ORIGIN_REASON },
-        Carry::NoOrigin => return PushOutcome::NotPushable { reason: NO_ORIGIN_REASON },
+        Carry::LocalOrigin => {
+            return PushOutcome::NotPushable {
+                reason: LOCAL_ORIGIN_REASON,
+            }
+        }
+        Carry::NoOrigin => {
+            return PushOutcome::NotPushable {
+                reason: NO_ORIGIN_REASON,
+            }
+        }
     }
     let Some(branch) = current_branch(root).await else {
-        return PushOutcome::NotPushable { reason: DETACHED_REASON };
+        return PushOutcome::NotPushable {
+            reason: DETACHED_REASON,
+        };
     };
     let mut committed = false;
     match has_uncommitted_work(root).await {
         Ok(true) if commit == CommitPolicy::Never => {
-            return PushOutcome::NotPushable { reason: DIRTY_CARRY_REASON };
+            return PushOutcome::NotPushable {
+                reason: DIRTY_CARRY_REASON,
+            };
         }
         Ok(true) => {
-            if let Err(error) = commit_tree_no_hooks(root, &wip_message(card, node), true, actor, TreeScope::Work).await {
+            if let Err(error) =
+                commit_tree_no_hooks(root, &wip_message(card, node), true, actor, TreeScope::Work)
+                    .await
+            {
                 return PushOutcome::CommitFailed { branch, error };
             }
             committed = true;
@@ -454,7 +566,15 @@ async fn sync_after_act_over(root: &Path, card: Uuid, node: &str, carry: Carry, 
         // remote's branch first, so publication is decided against what it holds, and a
         // push that landed isn't repeated as if it hadn't
         let spec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
-        if let Err(error) = crate::code::git_bridge::run_git_input(root, None, &["fetch", "--no-tags", "origin", &spec], &[], None).await {
+        if let Err(error) = crate::code::git_bridge::run_git_input(
+            root,
+            None,
+            &["fetch", "--no-tags", "origin", &spec],
+            &[],
+            None,
+        )
+        .await
+        {
             match remote_branch_absent(root, &branch).await {
                 Ok(true) => {} // it never landed: the branch isn't there
                 Ok(false) => return push_failure(branch, error),
@@ -468,13 +588,25 @@ async fn sync_after_act_over(root: &Path, card: Uuid, node: &str, carry: Carry, 
         Err(error) => return PushOutcome::CommitFailed { branch, error },
     };
     if !unpublished {
-        return PushOutcome::Ok { branch, sha, committed, pushed: false };
+        return PushOutcome::Ok {
+            branch,
+            sha,
+            committed,
+            pushed: false,
+        };
     }
     // unknown from BEFORE the push: a push cut off by its deadline or by a cancel (which
     // returns nothing here) leaves the remote unknown, and only a push that completed says what
     // the remote holds (Codex reviewer on #5037)
     REMOTE_UNKNOWN.insert(root.to_path_buf());
-    let pushed = crate::code::git_bridge::run_git_input(root, None, &["push", "--porcelain", "-u", "origin", &branch], &[], None).await;
+    let pushed = crate::code::git_bridge::run_git_input(
+        root,
+        None,
+        &["push", "--porcelain", "-u", "origin", &branch],
+        &[],
+        None,
+    )
+    .await;
     // only a push that answered, or one that never ran, settles what the remote holds. One git
     // refused may still have landed (the remote can take the ref and the connection fail before
     // git hears so), and one cut off or unreadable may too: the remote stays unknown, and the
@@ -482,11 +614,21 @@ async fn sync_after_act_over(root: &Path, card: Uuid, node: &str, carry: Carry, 
     match pushed {
         Ok(_) => {
             REMOTE_UNKNOWN.remove(root);
-            PushOutcome::Ok { branch, sha, committed, pushed: true }
+            PushOutcome::Ok {
+                branch,
+                sha,
+                committed,
+                pushed: true,
+            }
         }
         Err(error) => match error.end {
-            crate::code::git_bridge::GitEnd::Unknown | crate::code::git_bridge::GitEnd::Interrupted => PushOutcome::PushInterrupted { branch, error: error.into() },
-            crate::code::git_bridge::GitEnd::NeverRan | crate::code::git_bridge::GitEnd::NoActor => {
+            crate::code::git_bridge::GitEnd::Unknown
+            | crate::code::git_bridge::GitEnd::Interrupted => PushOutcome::PushInterrupted {
+                branch,
+                error: error.into(),
+            },
+            crate::code::git_bridge::GitEnd::NeverRan
+            | crate::code::git_bridge::GitEnd::NoActor => {
                 REMOTE_UNKNOWN.remove(root);
                 push_failure(branch, error)
             }
@@ -525,7 +667,10 @@ pub fn note_acted_root(persona: Uuid, root: PathBuf) {
 }
 
 fn acted_roots_of(persona: Uuid) -> Vec<PathBuf> {
-    ACTED_ROOTS.get(&persona).map(|s| s.iter().cloned().collect()).unwrap_or_default() // unwrap_or_default: never acted = no roots
+    ACTED_ROOTS
+        .get(&persona)
+        .map(|s| s.iter().cloned().collect())
+        .unwrap_or_default() // unwrap_or_default: never acted = no roots
 }
 
 /// Does any checkout this persona acted in hold work `origin` does not?
@@ -539,12 +684,19 @@ pub async fn persona_has_unpushed_work(persona: Uuid) -> bool {
 /// where the work sits. `acting_root` is passed in so the rule is testable without the
 /// process-wide hands registry.
 pub async fn move_blocker(persona: Uuid) -> Option<String> {
-    move_blocker_over(persona, crate::cognition::persona_workspace::acting_root_of(persona)).await
+    move_blocker_over(
+        persona,
+        crate::cognition::persona_workspace::acting_root_of(persona),
+    )
+    .await
 }
 
 async fn move_blocker_over(persona: Uuid, acting_root: Option<PathBuf>) -> Option<String> {
     if let Some(root) = acting_root {
-        return Some(format!("turn in flight: her hands stand at {}", root.display()));
+        return Some(format!(
+            "turn in flight: her hands stand at {}",
+            root.display()
+        ));
     }
     for root in acted_roots_of(persona) {
         if !root.exists() {
@@ -562,8 +714,9 @@ async fn move_blocker_over(persona: Uuid, acting_root: Option<PathBuf>) -> Optio
 
 /// The per-checkout lock [`sync_after_act_for`] holds around its git work: one entry per
 /// checkout with open claim hands, dropped when those hands close ([`forget_checkout`]).
-static CHECKOUT_SYNC: std::sync::LazyLock<dashmap::DashMap<PathBuf, std::sync::Arc<tokio::sync::Mutex<()>>>> =
-    std::sync::LazyLock::new(dashmap::DashMap::new);
+static CHECKOUT_SYNC: std::sync::LazyLock<
+    dashmap::DashMap<PathBuf, std::sync::Arc<tokio::sync::Mutex<()>>>,
+> = std::sync::LazyLock::new(dashmap::DashMap::new);
 
 /// Drop `root`'s sync lock once the claim hands standing in it are released, but ONLY when
 /// no sync holds it: a sync holding the lock keeps its clone, and removing the entry under it
@@ -578,16 +731,41 @@ pub fn forget_checkout(root: &std::path::Path) {
 /// parameter, so an unleased sync can't be written): each git it runs keeps that admission
 /// until the git's tree has ended, so a release never removes the checkout under it (Astra
 /// and Codex root on #5026), and the deadline ends the git instead of abandoning it.
-pub async fn sync_after_act_for(lease: std::sync::Arc<crate::identity::hands_gate::HandsLease>, persona: Uuid, persona_name: &str, root: PathBuf, card: Uuid) -> PushOutcome {
-    crate::identity::hands_gate::admitted(Some(lease), sync_admitted(persona, persona_name, root, card, CommitPolicy::TurnEnd)).await
+pub async fn sync_after_act_for(
+    lease: std::sync::Arc<crate::identity::hands_gate::HandsLease>,
+    persona: Uuid,
+    persona_name: &str,
+    root: PathBuf,
+    card: Uuid,
+) -> PushOutcome {
+    crate::identity::hands_gate::admitted(
+        Some(lease),
+        sync_admitted(persona, persona_name, root, card, CommitPolicy::TurnEnd),
+    )
+    .await
 }
 
-async fn sync_admitted(persona: Uuid, persona_name: &str, root: PathBuf, card: Uuid, commit: CommitPolicy) -> PushOutcome {
+async fn sync_admitted(
+    persona: Uuid,
+    persona_name: &str,
+    root: PathBuf,
+    card: Uuid,
+    commit: CommitPolicy,
+) -> PushOutcome {
     let node = crate::capacity::gossip::this_process_origin().to_string();
     let started = std::time::Instant::now();
     let outcome = sync_by(tokio::time::Instant::now() + SYNC_BOUND, &root, async {
-        sync_after_act_over(&root, card, &node, carry_of(&root).await, &GitActor::citizen(persona, Some(persona_name)), commit).await
-    }).await;
+        sync_after_act_over(
+            &root,
+            card,
+            &node,
+            carry_of(&root).await,
+            &GitActor::citizen(persona, Some(persona_name)),
+            commit,
+        )
+        .await
+    })
+    .await;
     // Recorded whenever this checkout could hold work a move would strand — INCLUDING a
     // local-path origin, which is exactly the case that must pin her. Only a checkout
     // with no branch of hers is forgotten.
@@ -595,7 +773,12 @@ async fn sync_admitted(persona: Uuid, persona_name: &str, root: PathBuf, card: U
         note_acted_root(persona, root.clone());
     }
     let (branch, sha, committed, pushed) = match &outcome {
-        PushOutcome::Ok { branch, sha, committed, pushed } => (branch.as_str(), sha.as_str(), *committed, *pushed),
+        PushOutcome::Ok {
+            branch,
+            sha,
+            committed,
+            pushed,
+        } => (branch.as_str(), sha.as_str(), *committed, *pushed),
         PushOutcome::Unreachable { branch, .. }
         | PushOutcome::Rejected { branch, .. }
         | PushOutcome::CommitFailed { branch, .. }
@@ -622,7 +805,11 @@ async fn sync_admitted(persona: Uuid, persona_name: &str, root: PathBuf, card: U
 /// `sync` (a [`sync_after_act`] of `root`) by ONE absolute `deadline`: waiting for the
 /// checkout's lock spends it too, and every git in it gets only what is left (Codex root on
 /// bfa87dd5).
-async fn sync_by(deadline: tokio::time::Instant, root: &Path, sync: impl std::future::Future<Output = PushOutcome>) -> PushOutcome {
+async fn sync_by(
+    deadline: tokio::time::Instant,
+    root: &Path,
+    sync: impl std::future::Future<Output = PushOutcome>,
+) -> PushOutcome {
     let lock = CHECKOUT_SYNC.entry(root.to_path_buf()).or_default().clone();
     let outcome = crate::code::git_bridge::within(deadline, async {
         // ONE sync per checkout at a time: two turns of one card claim can end together (card
@@ -651,7 +838,13 @@ async fn sync_by(deadline: tokio::time::Instant, root: &Path, sync: impl std::fu
 /// commits and carries it. The early checks only avoid unnecessary syncs; Never is
 /// enforced inside the locked sync, so becoming dirty while waiting returns a typed
 /// NotPushable outcome and cannot commit.
-pub async fn carry_committed(lease: std::sync::Arc<crate::identity::hands_gate::HandsLease>, persona: Uuid, persona_name: &str, root: PathBuf, card: Uuid) -> Option<PushOutcome> {
+pub async fn carry_committed(
+    lease: std::sync::Arc<crate::identity::hands_gate::HandsLease>,
+    persona: Uuid,
+    persona_name: &str,
+    root: PathBuf,
+    card: Uuid,
+) -> Option<PushOutcome> {
     match has_uncommitted_work(&root).await {
         Ok(false) => {}
         _ => return None,
@@ -659,7 +852,13 @@ pub async fn carry_committed(lease: std::sync::Arc<crate::identity::hands_gate::
     if !has_unpushed_work(&root).await {
         return None;
     }
-    Some(crate::identity::hands_gate::admitted(Some(lease), sync_admitted(persona, persona_name, root, card, CommitPolicy::Never)).await)
+    Some(
+        crate::identity::hands_gate::admitted(
+            Some(lease),
+            sync_admitted(persona, persona_name, root, card, CommitPolicy::Never),
+        )
+        .await,
+    )
 }
 
 /// [`move_blocker`] within [`BLOCKER_BOUND`]; unanswered in time = a blocker (fail
@@ -669,7 +868,10 @@ pub async fn move_blocker_bounded(persona: Uuid) -> Option<String> {
     let blocker = crate::code::git_bridge::within(deadline, move_blocker(persona)).await;
     if tokio::time::Instant::now() >= deadline {
         // a git question the deadline ended reads as work (fail closed); say why instead
-        return Some(format!("workspace question unanswered within {} s", BLOCKER_BOUND.as_secs()));
+        return Some(format!(
+            "workspace question unanswered within {} s",
+            BLOCKER_BOUND.as_secs()
+        ));
     }
     blocker
 }

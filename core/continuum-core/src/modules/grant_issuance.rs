@@ -17,9 +17,9 @@
 //! meaning only the local operator can call it. The operator owns all its personas
 //! and chooses which one issues; a remote peer can never reach this command.
 
-use continuum_base::time::EpochMs;
 use airc_core::PeerId;
 use async_trait::async_trait;
+use continuum_base::time::EpochMs;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;

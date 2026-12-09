@@ -10,7 +10,9 @@ use std::time::Duration;
 
 /// The engine's process keeps working: its CPU counter advanced at every read.
 fn always_busy() -> Option<CpuSample> {
-    Some(CpuSample::Alive { spent: Some(Duration::from_secs(1)) })
+    Some(CpuSample::Alive {
+        spent: Some(Duration::from_secs(1)),
+    })
 }
 
 /// These tests run on the REAL clock. A paused clock auto-advances whenever no task is ready,
@@ -89,15 +91,33 @@ async fn delayed_engine() -> DelayedEngine {
     // Keep fixture identity distinct even when the OS reuses a former port.
     let namespace = format!("/{}", Uuid::new_v4());
     let app = Router::new().nest(&namespace, app);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: bind");
-    let root = format!("http://{}{namespace}", listener.local_addr().expect("test: address"));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test: bind");
+    let root = format!(
+        "http://{}{namespace}",
+        listener.local_addr().expect("test: address")
+    );
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
-    DelayedEngine { root, release, landed, drops_reply, entered, cut, server }
+    DelayedEngine {
+        root,
+        release,
+        landed,
+        drops_reply,
+        entered,
+        cut,
+        server,
+    }
 }
 
 /// Wait for one of the fake engine's own events.
 async fn engine_event(event: &tokio::sync::Notify, never: &str) {
-    assert!(tokio::time::timeout(ARRIVES_WITHIN, event.notified()).await.is_ok(), "test: {never}");
+    assert!(
+        tokio::time::timeout(ARRIVES_WITHIN, event.notified())
+            .await
+            .is_ok(),
+        "test: {never}"
+    );
 }
 
 // what this catches (Codex's review on #5772): an unresolved switch that kept only its HTTP
@@ -121,37 +141,97 @@ async fn an_unresolved_switch_holds_its_slot_until_the_engine_answers() {
     let patience = AdmissionPatience::for_turn;
 
     // The restore outlives its measured bound while the engine's process works: unresolved.
-    let turn = admit_turn(&sem, crate::inference::slots::SlotClass::Turn, Some(held), Some(pool.clone()), &client, &engine.root, 100, patience()).await;
+    let turn = admit_turn(
+        &sem,
+        crate::inference::slots::SlotClass::Turn,
+        Some(held),
+        Some(pool.clone()),
+        &client,
+        &engine.root,
+        100,
+        patience(),
+    )
+    .await;
     assert!(turn.is_err(), "an unresolved switch admits no generation");
-    assert_eq!(engine.landed.load(Ordering::SeqCst), 0, "the engine has not answered yet");
-    assert_eq!(sem.available_permits(), 2, "physical custody holds no decode permit");
-    assert!(!directory.endpoint(&engine.root).paging_recovery_required(), "unresolved alone never quarantines");
+    assert_eq!(
+        engine.landed.load(Ordering::SeqCst),
+        0,
+        "the engine has not answered yet"
+    );
+    assert_eq!(
+        sem.available_permits(),
+        2,
+        "physical custody holds no decode permit"
+    );
+    assert!(
+        !directory.endpoint(&engine.root).paging_recovery_required(),
+        "unresolved alone never quarantines"
+    );
 
     // Same-slot reuse waits for the receipt, and gets the slot once the engine has answered.
-    let mut reuse = Box::pin(admit_turn(&sem, crate::inference::slots::SlotClass::Turn, Some(next), Some(pool.clone()), &client, &engine.root, 100, patience()));
-    assert!(tokio::time::timeout(ABSENT_FOR, &mut reuse).await.is_err(), "no turn takes a held slot");
+    let mut reuse = Box::pin(admit_turn(
+        &sem,
+        crate::inference::slots::SlotClass::Turn,
+        Some(next),
+        Some(pool.clone()),
+        &client,
+        &engine.root,
+        100,
+        patience(),
+    ));
+    assert!(
+        tokio::time::timeout(ABSENT_FOR, &mut reuse).await.is_err(),
+        "no turn takes a held slot"
+    );
     engine.release.notify_one();
     let mut reused = tokio::time::timeout(ARRIVES_WITHIN, reuse)
         .await
         .expect("test: the receipt releases the slot")
         .expect("test: the next turn is admitted");
-    assert_eq!(engine.landed.load(Ordering::SeqCst), 1, "the late restore landed before the slot was reused");
+    assert_eq!(
+        engine.landed.load(Ordering::SeqCst),
+        1,
+        "the late restore landed before the slot was reused"
+    );
     assert_eq!(reused.slot(), Some(0));
     reused.generation_completed();
     drop(reused);
 
     // The held activity again: unresolved again. An engine transition waits on the custody.
-    let turn = admit_turn(&sem, crate::inference::slots::SlotClass::Turn, Some(held), Some(pool.clone()), &client, &engine.root, 100, patience()).await;
+    let turn = admit_turn(
+        &sem,
+        crate::inference::slots::SlotClass::Turn,
+        Some(held),
+        Some(pool.clone()),
+        &client,
+        &engine.root,
+        100,
+        patience(),
+    )
+    .await;
     assert!(turn.is_err(), "unresolved again");
     let endpoint = directory.endpoint(&engine.root);
     let mut replacing = Box::pin(endpoint.transition());
-    assert!(tokio::time::timeout(ABSENT_FOR, &mut replacing).await.is_err(), "a replacement waits on the held custody");
+    assert!(
+        tokio::time::timeout(ABSENT_FOR, &mut replacing)
+            .await
+            .is_err(),
+        "a replacement waits on the held custody"
+    );
     engine.release.notify_one();
     let transition = tokio::time::timeout(ARRIVES_WITHIN, replacing)
         .await
         .expect("test: the receipt lets the replacement through");
-    assert_eq!(engine.landed.load(Ordering::SeqCst), 2, "the late restore landed before the replacement held the endpoint");
-    assert_eq!(sem.available_permits(), 2, "every lane is free once the receipt is in");
+    assert_eq!(
+        engine.landed.load(Ordering::SeqCst),
+        2,
+        "the late restore landed before the replacement held the endpoint"
+    );
+    assert_eq!(
+        sem.available_permits(),
+        2,
+        "every lane is free once the receipt is in"
+    );
     drop(transition);
     engine.server.abort();
 }
@@ -174,20 +254,53 @@ async fn a_reply_cut_mid_body_quarantines_before_the_slot_is_let_go() {
     let sem = crate::inference::slots::DecodeBound::with_permits(2);
     let client = reqwest::Client::new();
 
-    let turn = admit_turn(&sem, crate::inference::slots::SlotClass::Turn, Some(held), Some(pool.clone()), &client, &engine.root, 100, AdmissionPatience::for_turn()).await;
+    let turn = admit_turn(
+        &sem,
+        crate::inference::slots::SlotClass::Turn,
+        Some(held),
+        Some(pool.clone()),
+        &client,
+        &engine.root,
+        100,
+        AdmissionPatience::for_turn(),
+    )
+    .await;
     assert!(turn.is_err(), "the restore admits no generation");
     // The restore is IN the engine, held: wait on the engine's own event, never a virtual
     // timeout, which can pass before the request's bytes arrive.
     engine_event(&engine.entered, "the restore never reached the engine").await;
-    assert_eq!(sem.available_permits(), 2, "unresolved custody retains the slot, not decode capacity");
-    assert!(!directory.endpoint(&engine.root).paging_recovery_required(), "unresolved alone never quarantines");
-    let mut reuse = Box::pin(admit_turn(&sem, crate::inference::slots::SlotClass::Turn, Some(next), Some(pool.clone()), &client, &engine.root, 100, AdmissionPatience::for_turn()));
-    assert!(tokio::time::timeout(ABSENT_FOR, &mut reuse).await.is_err(), "no turn takes a held slot");
+    assert_eq!(
+        sem.available_permits(),
+        2,
+        "unresolved custody retains the slot, not decode capacity"
+    );
+    assert!(
+        !directory.endpoint(&engine.root).paging_recovery_required(),
+        "unresolved alone never quarantines"
+    );
+    let mut reuse = Box::pin(admit_turn(
+        &sem,
+        crate::inference::slots::SlotClass::Turn,
+        Some(next),
+        Some(pool.clone()),
+        &client,
+        &engine.root,
+        100,
+        AdmissionPatience::for_turn(),
+    ));
+    assert!(
+        tokio::time::timeout(ABSENT_FOR, &mut reuse).await.is_err(),
+        "no turn takes a held slot"
+    );
 
     engine.drops_reply.store(true, Ordering::SeqCst);
     engine.release.notify_one();
     engine_event(&engine.cut, "the engine never cut the released reply").await;
-    assert_eq!(engine.landed.load(Ordering::SeqCst), 1, "the engine was reached and cut its reply");
+    assert_eq!(
+        engine.landed.load(Ordering::SeqCst),
+        1,
+        "the engine was reached and cut its reply"
+    );
     // The held custody judges the cut reply when its bytes arrive.
     let judged = tokio::time::timeout(ARRIVES_WITHIN, async {
         while !directory.endpoint(&engine.root).paging_recovery_required() {
@@ -196,8 +309,14 @@ async fn a_reply_cut_mid_body_quarantines_before_the_slot_is_let_go() {
     });
     assert!(judged.await.is_ok(), "test: the cut reply was never judged");
     let reused = tokio::time::timeout(ABSENT_FOR, reuse).await;
-    assert!(!matches!(reused, Ok(Ok(_))), "a cut reply never lets the slot be reused");
-    assert!(directory.endpoint(&engine.root).paging_recovery_required(), "an unverified late reply quarantines the endpoint");
+    assert!(
+        !matches!(reused, Ok(Ok(_))),
+        "a cut reply never lets the slot be reused"
+    );
+    assert!(
+        directory.endpoint(&engine.root).paging_recovery_required(),
+        "an unverified late reply quarantines the endpoint"
+    );
     engine.server.abort();
 }
 
@@ -214,24 +333,46 @@ async fn a_checkpoint_left_unresolved_quarantines_the_endpoint() {
     let client = reqwest::Client::new();
     let sem = crate::inference::slots::DecodeBound::with_permits(2);
     let resident = PageKey::mind(Uuid::new_v4()).expect("test: resident activity");
-    let mut turn = admit_turn(&sem, crate::inference::slots::SlotClass::Turn, Some(resident), Some(pool), &client, &engine.root, 100, Duration::ZERO)
-        .await
-        .expect("test: a cold resident");
+    let mut turn = admit_turn(
+        &sem,
+        crate::inference::slots::SlotClass::Turn,
+        Some(resident),
+        Some(pool),
+        &client,
+        &engine.root,
+        100,
+        Duration::ZERO,
+    )
+    .await
+    .expect("test: a cold resident");
     turn.generation_completed();
     drop(turn);
 
     let mut writer = endpoint.transition().await;
-    assert!(writer.checkpoint_residents(&client, &engine.root).await.is_err(), "the save never answered");
+    assert!(
+        writer
+            .checkpoint_residents(&client, &engine.root)
+            .await
+            .is_err(),
+        "the save never answered"
+    );
     drop(writer);
-    assert!(endpoint.paging_recovery_required(), "an unresolved checkpoint quarantines: its error alone retires nothing");
-    assert!(!endpoint.is_ready(), "no turn is admitted until a verified replacement");
+    assert!(
+        endpoint.paging_recovery_required(),
+        "an unresolved checkpoint quarantines: its error alone retires nothing"
+    );
+    assert!(
+        !endpoint.is_ready(),
+        "no turn is admitted until a verified replacement"
+    );
     engine.release.notify_one();
     engine.server.abort();
 }
 // An unresolved restore owns one physical slot, not the decode capacity of the
 // endpoint. Another resident must use a different slot before the late receipt.
 #[tokio::test]
-async fn an_unresolved_page_releases_decode_capacity_but_keeps_physical_custody() -> Result<(), Box<dyn std::error::Error>> {
+async fn an_unresolved_page_releases_decode_capacity_but_keeps_physical_custody(
+) -> Result<(), Box<dyn std::error::Error>> {
     use crate::inference::resource_admission::{with_serving_lane, LaneAdmission, LanePriority};
     let engine = delayed_engine().await;
     watch_for_test(&engine.root, always_busy);
@@ -243,27 +384,72 @@ async fn an_unresolved_page_releases_decode_capacity_but_keeps_physical_custody(
     let sem = crate::inference::slots::DecodeBound::with_permits(1);
     let gate = Box::leak(Box::new(LaneAdmission::new()));
     gate.set_served_lane_count(1);
-    let lane = gate.acquire_serving_lane(None, LanePriority::Directed, None).await;
+    let lane = gate
+        .acquire_serving_lane(None, LanePriority::Directed, None)
+        .await;
     let client = reqwest::Client::new();
-    let turn = with_serving_lane(lane, admit_turn(&sem, crate::inference::slots::SlotClass::Turn,
-        Some(held), Some(pool.clone()), &client, &engine.root, 100, AdmissionPatience::for_turn())).await;
+    let turn = with_serving_lane(
+        lane,
+        admit_turn(
+            &sem,
+            crate::inference::slots::SlotClass::Turn,
+            Some(held),
+            Some(pool.clone()),
+            &client,
+            &engine.root,
+            100,
+            AdmissionPatience::for_turn(),
+        ),
+    )
+    .await;
     assert!(turn.is_err(), "unresolved paging admits no generation");
     let started = std::time::Instant::now();
     let next = async {
-        let lane = gate.acquire_serving_lane(None, LanePriority::Directed, None).await;
-        with_serving_lane(lane, admit_turn(&sem, crate::inference::slots::SlotClass::Turn,
-            Some(ready), Some(pool.clone()), &client, &engine.root, 100, AdmissionPatience::for_turn())).await
+        let lane = gate
+            .acquire_serving_lane(None, LanePriority::Directed, None)
+            .await;
+        with_serving_lane(
+            lane,
+            admit_turn(
+                &sem,
+                crate::inference::slots::SlotClass::Turn,
+                Some(ready),
+                Some(pool.clone()),
+                &client,
+                &engine.root,
+                100,
+                AdmissionPatience::for_turn(),
+            ),
+        )
+        .await
     };
     let mut admitted = tokio::time::timeout(ABSENT_FOR, next).await??;
-    assert_eq!(admitted.slot(), Some(1), "the other resident uses the other physical slot");
-    assert_eq!(engine.landed.load(Ordering::SeqCst), 0, "progress did not need the held restore's receipt");
-    assert!(pool.try_acquire_slot(0).is_none(), "the unresolved slot remains excluded");
-    eprintln!("unresolved replay: other_slot_admission_us={} pending_receipts=1 protected_slots=1", started.elapsed().as_micros());
+    assert_eq!(
+        admitted.slot(),
+        Some(1),
+        "the other resident uses the other physical slot"
+    );
+    assert_eq!(
+        engine.landed.load(Ordering::SeqCst),
+        0,
+        "progress did not need the held restore's receipt"
+    );
+    assert!(
+        pool.try_acquire_slot(0).is_none(),
+        "the unresolved slot remains excluded"
+    );
+    eprintln!(
+        "unresolved replay: other_slot_admission_us={} pending_receipts=1 protected_slots=1",
+        started.elapsed().as_micros()
+    );
     admitted.generation_completed();
     drop(admitted);
     let endpoint = directory.endpoint(&engine.root);
     let mut replacing = Box::pin(endpoint.transition());
-    assert!(futures::poll!(&mut replacing).is_pending(), "replacement still waits on physical custody");
+    assert!(
+        futures::poll!(&mut replacing).is_pending(),
+        "replacement still waits on physical custody"
+    );
     engine.release.notify_one();
     drop(tokio::time::timeout(ARRIVES_WITHIN, replacing).await?);
     assert_eq!(engine.landed.load(Ordering::SeqCst), 1);

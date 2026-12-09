@@ -1,11 +1,11 @@
 use crate::code::{FileEngine, ShellSession};
+use crate::cognition::conversation::types::PersonaState;
 use crate::gpu::GpuMemoryManager;
 use crate::modules::ai_provider::AIProviderModule;
 use crate::modules::airc::AircModule;
 use crate::modules::airc_bridge_directive::AircBridgeDirectiveModule;
 use crate::modules::airc_bridge_dispatch::AircBridgeDispatchModule;
 use crate::modules::auth::ExternalWebviewAuthModule;
-use continuum_live::consumers::avatar::AvatarModule;
 use crate::modules::channel::{ChannelModule, ChannelState};
 use crate::modules::code::{CodeModule, CodeState};
 use crate::modules::cognition::{CognitionModule, CognitionState};
@@ -23,7 +23,6 @@ use crate::modules::memory::{MemoryModule, MemoryState};
 use crate::modules::models::ModelsModule;
 use crate::modules::persona_allocator::PersonaAllocatorModule;
 use crate::modules::rag::{RagModule, RagState};
-use continuum_sentinel::SentinelModule;
 use crate::modules::system_resources::SystemResourceModule;
 use crate::modules::vision::VisionModule;
 /// IPC server for continuum-core
@@ -38,10 +37,11 @@ use crate::modules::vision::VisionModule;
 /// - Performance timing on every request
 /// - Modular runtime routes commands through ServiceModule trait (Phase 1+)
 use crate::persona::ChannelRegistry;
-use crate::cognition::conversation::types::PersonaState;
 use crate::runtime::{CommandResult, Runtime};
 use crate::system_resources::SystemResourceMonitor;
 use crate::{log_debug, log_error, log_info};
+use continuum_live::consumers::avatar::AvatarModule;
+use continuum_sentinel::SentinelModule;
 use dashmap::DashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -61,7 +61,6 @@ pub mod diagnostics;
 pub mod endpoint_paths;
 
 pub mod experience_resolver;
-
 
 pub mod positron_canvas_source;
 
@@ -91,14 +90,11 @@ pub mod provider_bridge;
 
 pub mod recipe_room_purpose;
 
-
-
 pub mod vitals_emitter;
 
 pub mod ws;
 
 use diagnostics::{current_rss_mb, dump_memory_report, log_command_rss_delta};
-
 
 use protocol::Response;
 

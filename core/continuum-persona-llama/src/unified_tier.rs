@@ -17,8 +17,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use continuum_persona_engine::persona::MindId;
-use continuum_persona_engine::residency::{Completion, Direction, Execute, Fence, FenceTag, Native, Tier, TierRefusal};
-use llama::{Batch, BindRefusal, ChatRefusal, Context, LoraAdapter, PersonaBlocks, PersonaCheckpoint, PersonaOwner, PersonaRefusal, Pos, TurnSampler};
+use continuum_persona_engine::residency::{
+    Completion, Direction, Execute, Fence, FenceTag, Native, Tier, TierRefusal,
+};
+use llama::{
+    Batch, BindRefusal, ChatRefusal, Context, LoraAdapter, PersonaBlocks, PersonaCheckpoint,
+    PersonaOwner, PersonaRefusal, Pos, TurnSampler,
+};
 
 mod kv_home;
 mod learn;
@@ -104,10 +109,17 @@ impl Blocks {
     /// mapping dropped and the file renamed to `kv`. Returns whether `kv` now holds her rows (otherwise her
     /// record does). Her unit is parked, never bound, when a caller holds her blocks; this consumes them,
     /// so nothing views her file after.
-    pub fn hand_over(self, record: &std::path::Path, kv: &std::path::Path, generation: u64) -> Result<bool, HandOverRefusal> {
+    pub fn hand_over(
+        self,
+        record: &std::path::Path,
+        kv: &std::path::Path,
+        generation: u64,
+    ) -> Result<bool, HandOverRefusal> {
         self.native.write_file(record, generation)?;
         continuum_host::durable::fence_path(record)?;
-        let Blocks { native, mut memory, .. } = self;
+        let Blocks {
+            native, mut memory, ..
+        } = self;
         drop(native); // the fork's tensors over her mapping go before the mapping does
         Ok(memory.hand_over(kv)?)
     }
@@ -115,7 +127,12 @@ impl Blocks {
     /// Hand her checkpoint over beside her blocks, before [`Self::hand_over`] consumes them: written to
     /// `path` for the stop's `generation` only while it is still valid against these blocks, and made
     /// durable, so a manifest names it only once it is whole.
-    pub fn hand_over_checkpoint(&self, checkpoint: &PersonaCheckpoint, path: &std::path::Path, generation: u64) -> Result<(), HandOverRefusal> {
+    pub fn hand_over_checkpoint(
+        &self,
+        checkpoint: &PersonaCheckpoint,
+        path: &std::path::Path,
+        generation: u64,
+    ) -> Result<(), HandOverRefusal> {
         checkpoint.write_file(&self.native, path, generation)?;
         continuum_host::durable::fence_path(path)?;
         Ok(())
@@ -124,7 +141,12 @@ impl Blocks {
     /// Her checkpoint back into `into` from what the stop of `generation` handed over, once these blocks
     /// were restored from her record of it ([`UnifiedTier::restore`]): bound to her restored cells, so it
     /// rewinds as one taken before the stop.
-    pub fn restore_checkpoint(&mut self, into: &mut PersonaCheckpoint, path: &std::path::Path, generation: u64) -> Result<(), PersonaRefusal> {
+    pub fn restore_checkpoint(
+        &mut self,
+        into: &mut PersonaCheckpoint,
+        path: &std::path::Path,
+        generation: u64,
+    ) -> Result<(), PersonaRefusal> {
         into.read_file(&mut self.native, path, generation)
     }
 }
@@ -134,7 +156,10 @@ impl Blocks {
 /// owner and epoch they were made for.
 fn owner_of(mind: MindId) -> PersonaOwner {
     let (high, low) = mind.persona.0.as_u64_pair();
-    PersonaOwner { persona: high ^ low, epoch: mind.epoch.0 }
+    PersonaOwner {
+        persona: high ^ low,
+        epoch: mind.epoch.0,
+    }
 }
 
 /// The persona engine's tier over one context's native persona blocks. Its own state is which stream
@@ -158,7 +183,15 @@ pub struct UnifiedTier<'c, 'm> {
 impl<'c, 'm> UnifiedTier<'c, 'm> {
     pub fn new(ctx: &'c mut Context<'m>, home: KvHome) -> Self {
         let batch = Batch::allocated(i32::try_from(ctx.n_batch()).unwrap_or(i32::MAX), 1); // unwrap_or: a batch past i32 is the most llama can address
-        Self { ctx, streams: [None; STREAMS], last_rebind: None, in_flight: None, applied_genes: None, home, batch }
+        Self {
+            ctx,
+            streams: [None; STREAMS],
+            last_rebind: None,
+            in_flight: None,
+            applied_genes: None,
+            home,
+            batch,
+        }
     }
 
     /// What the context holds now, per allocator (UNIFIED-PAGING.md, slice 3b).
@@ -170,12 +203,21 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
     /// device can view host memory. Where it cannot (a discrete GPU), none of her own: bound, her rows are
     /// the stream's own memory, and they move out and back by copy, so the context's one backing is the
     /// only device memory any mind uses (UNIFIED-PAGING.md, "A mind's memory").
-    fn kv_memory(&mut self, mind: MindId, native: &mut PersonaBlocks) -> Result<KvMemory, TierRefusal> {
-        let KvHome::Mapped { instance } = &mut self.home else { return Ok(KvMemory::Native) };
+    fn kv_memory(
+        &mut self,
+        mind: MindId,
+        native: &mut PersonaBlocks,
+    ) -> Result<KvMemory, TierRefusal> {
+        let KvHome::Mapped { instance } = &mut self.home else {
+            return Ok(KvMemory::Native);
+        };
         let dir = instance.dir().to_path_buf();
         let bytes = PersonaBlocks::storage_bytes(self.ctx);
         if bytes == 0 {
-            continuum_base::probe!(class = "persona.kv_home.native", "this context is not the Core's shape: minds' KV moves by row copy");
+            continuum_base::probe!(
+                class = "persona.kv_home.native",
+                "this context is not the Core's shape: minds' KV moves by row copy"
+            );
             self.home = KvHome::Native;
             return Ok(KvMemory::Native);
         }
@@ -183,16 +225,21 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
             return Ok(KvMemory::Native);
         }
         let path = dir.join(live_name(mind));
-        let (memory, at, len) = KvMemory::mapped(mind, path, bytes).map_err(|_| refused(mind, "her KV file could not be mapped"))?;
+        let (memory, at, len) = KvMemory::mapped(mind, path, bytes)
+            .map_err(|_| refused(mind, "her KV file could not be mapped"))?;
         // SAFETY: `memory` owns the mapping and is held in her `Blocks` after `native`, so it outlives the
         // fork blocks that view it; nothing but the fork writes it.
-        unsafe { native.attach_storage(self.ctx, at, len) }.map_err(|refusal| self::native(mind, "the fork refused her KV storage", refusal))?;
+        unsafe { native.attach_storage(self.ctx, at, len) }
+            .map_err(|refusal| self::native(mind, "the fork refused her KV storage", refusal))?;
         Ok(memory)
     }
 
     /// The stream `mind` is bound to, if she is in the execution stream.
     pub fn stream_of(&self, mind: MindId) -> Option<Stream> {
-        self.streams.iter().position(|held| *held == Some(mind)).map(stream_at)
+        self.streams
+            .iter()
+            .position(|held| *held == Some(mind))
+            .map(stream_at)
     }
 
     /// The logits of output `i` of the last decode (the batch index whose logits were asked for).
@@ -207,7 +254,8 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
 
     /// The last position `mind`'s stream holds, while she is bound.
     pub fn position_of(&self, mind: MindId) -> Option<Pos> {
-        self.stream_of(mind).and_then(|stream| self.ctx.memory_seq_pos_max(stream.seq()))
+        self.stream_of(mind)
+            .and_then(|stream| self.ctx.memory_seq_pos_max(stream.seq()))
     }
 
     /// How many decodes on this context reused a built graph (libllama's counter).
@@ -229,7 +277,8 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
 
     /// The bytes `mind`'s stream holds, while she is bound (her footprint in the context).
     pub fn state_bytes_of(&self, mind: MindId) -> Option<u64> {
-        self.stream_of(mind).map(|stream| self.ctx.seq_state_bytes(stream.seq()))
+        self.stream_of(mind)
+            .map(|stream| self.ctx.seq_state_bytes(stream.seq()))
     }
 
     /// The raw context, past every binding: only for custody replays that must put foreign state on a
@@ -250,50 +299,102 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
     /// before anything moves. Only then is the file renamed into this core's directory: a refused
     /// restore leaves it where the manifest names it. Without one, her record carries her rows (a device
     /// without attachable storage, or a format-1 record migrated once) and they are copied in.
-    pub fn restore(&mut self, mind: MindId, record: &std::path::Path, kv: Option<&std::path::Path>, generation: u64) -> Result<Blocks, TierRefusal> {
+    pub fn restore(
+        &mut self,
+        mind: MindId,
+        record: &std::path::Path,
+        kv: Option<&std::path::Path>,
+        generation: u64,
+    ) -> Result<Blocks, TierRefusal> {
         let Some(kv) = kv else {
             let mut blocks = self.blocks_for(mind)?;
-            blocks.native.read_file(record, generation).map_err(|e| native(mind, "the fork refused her record", e))?;
+            blocks
+                .native
+                .read_file(record, generation)
+                .map_err(|e| native(mind, "the fork refused her record", e))?;
             blocks.saved = Saved::Restored;
             return Ok(blocks);
         };
-        let KvHome::Mapped { instance, .. } = &self.home else { return Err(refused(mind, "her KV file needs a mapped home on this node")) };
+        let KvHome::Mapped { instance, .. } = &self.home else {
+            return Err(refused(
+                mind,
+                "her KV file needs a mapped home on this node",
+            ));
+        };
         let live = live_file(instance, mind);
         let bytes = PersonaBlocks::storage_bytes(self.ctx);
         if bytes == 0 || !PersonaBlocks::storage_viewable(self.ctx) {
             return Err(refused(mind, "this node's device cannot view her KV file"));
         }
         // her mapping first, so on any refusal below the fork's blocks over it drop before it does
-        let (mut memory, at, len) = KvMemory::handed(mind, kv.to_path_buf(), bytes).map_err(|_| refused(mind, "her KV file is absent or not the length her storage maps"))?;
-        let mut native = PersonaBlocks::new(self.ctx, owner_of(mind)).ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
+        let (mut memory, at, len) =
+            KvMemory::handed(mind, kv.to_path_buf(), bytes).map_err(|_| {
+                refused(
+                    mind,
+                    "her KV file is absent or not the length her storage maps",
+                )
+            })?;
+        let mut native = PersonaBlocks::new(self.ctx, owner_of(mind))
+            .ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
         // SAFETY: `memory` owns the mapping and is held in her `Blocks` after `native`, so it outlives the fork
         // blocks that view it; nothing but the fork writes it.
-        unsafe { native.attach_storage(self.ctx, at, len) }.map_err(|refusal| self::native(mind, "the fork refused her KV file as her storage", refusal))?;
-        native.read_file(record, generation).map_err(|e| self::native(mind, "the fork refused her record", e))?;
-        memory.adopt(&live).map_err(|_| refused(mind, "her KV file could not be moved into this core's directory"))?;
-        Ok(Blocks { native, saved: Saved::Restored, memory })
+        unsafe { native.attach_storage(self.ctx, at, len) }.map_err(|refusal| {
+            self::native(mind, "the fork refused her KV file as her storage", refusal)
+        })?;
+        native
+            .read_file(record, generation)
+            .map_err(|e| self::native(mind, "the fork refused her record", e))?;
+        memory.adopt(&live).map_err(|_| {
+            refused(
+                mind,
+                "her KV file could not be moved into this core's directory",
+            )
+        })?;
+        Ok(Blocks {
+            native,
+            saved: Saved::Restored,
+            memory,
+        })
     }
 
     fn move_in(&mut self, mind: MindId, blocks: &mut Blocks) -> Result<(), TierRefusal> {
-        if self.streams.iter().flatten().any(|held| held.persona == mind.persona) {
+        if self
+            .streams
+            .iter()
+            .flatten()
+            .any(|held| held.persona == mind.persona)
+        {
             return Err(refused(mind, "already bound"));
         }
-        let slot = self.streams.iter().position(Option::is_none).ok_or_else(|| refused(mind, "the occupant has not moved out"))?;
+        let slot = self
+            .streams
+            .iter()
+            .position(Option::is_none)
+            .ok_or_else(|| refused(mind, "the occupant has not moved out"))?;
         let stream = stream_at(slot);
         // A mind with nothing to bind starts on this stream as it is, so it must hold nothing (the
         // context may have been in use before this tier wrapped it). The engine's own memory is the
         // evidence, never this tier's bookkeeping.
         if blocks.saved == Saved::Never && self.ctx.memory_seq_pos_max(stream.seq()).is_some() {
-            return Err(refused(mind, "her stream already holds another sequence's state"));
+            return Err(refused(
+                mind,
+                "her stream already holds another sequence's state",
+            ));
         }
         self.last_rebind = None;
         // a mind with her own KV storage is bound even before her first save, so she decodes straight into
         // it from her first token (never into the stream's own memory, to be carried over at her first park)
         if blocks.saved == Saved::Never && blocks.memory.held() {
-            blocks.native.bind_fresh(self.ctx, stream.seq()).map_err(|e| bind_refused(mind, e))?;
+            blocks
+                .native
+                .bind_fresh(self.ctx, stream.seq())
+                .map_err(|e| bind_refused(mind, e))?;
         }
         if blocks.saved != Saved::Never {
-            blocks.native.bind(self.ctx, stream.seq(), owner_of(mind)).map_err(|e| bind_refused(mind, e))?;
+            blocks
+                .native
+                .bind(self.ctx, stream.seq(), owner_of(mind))
+                .map_err(|e| bind_refused(mind, e))?;
             self.last_rebind = Some(match blocks.saved {
                 Saved::From(from) if from == stream => Rebind::SameSequence,
                 Saved::Restored => Rebind::FromFile,
@@ -307,9 +408,16 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
     fn move_out(&mut self, mind: MindId, blocks: &mut Blocks) -> Result<(), TierRefusal> {
         // her save reads her cells: whatever was submitted for her must have landed first
         self.settle()?;
-        let slot = self.streams.iter().position(|held| *held == Some(mind)).ok_or_else(|| refused(mind, "not bound"))?;
+        let slot = self
+            .streams
+            .iter()
+            .position(|held| *held == Some(mind))
+            .ok_or_else(|| refused(mind, "not bound"))?;
         let stream = stream_at(slot);
-        blocks.native.save(self.ctx, stream.seq()).map_err(|e| native(mind, "the fork refused her save", e))?;
+        blocks
+            .native
+            .save(self.ctx, stream.seq())
+            .map_err(|e| native(mind, "the fork refused her save", e))?;
         blocks.saved = Saved::From(stream);
         self.streams[slot] = None;
         Ok(())
@@ -326,12 +434,22 @@ impl Tier for UnifiedTier<'_, '_> {
 
     /// New blocks for `mind`, stamped with her owner and epoch.
     fn blocks_for(&mut self, mind: MindId) -> Result<Blocks, TierRefusal> {
-        let mut native = PersonaBlocks::new(self.ctx, owner_of(mind)).ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
+        let mut native = PersonaBlocks::new(self.ctx, owner_of(mind))
+            .ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
         let memory = self.kv_memory(mind, &mut native)?;
-        Ok(Blocks { native, saved: Saved::Never, memory })
+        Ok(Blocks {
+            native,
+            saved: Saved::Never,
+            memory,
+        })
     }
 
-    fn begin(&mut self, mind: MindId, blocks: &mut Blocks, direction: Direction) -> Result<Landed, TierRefusal> {
+    fn begin(
+        &mut self,
+        mind: MindId,
+        blocks: &mut Blocks,
+        direction: Direction,
+    ) -> Result<Landed, TierRefusal> {
         match direction {
             Direction::In => self.move_in(mind, blocks)?,
             Direction::Out => self.move_out(mind, blocks)?,
@@ -358,14 +476,22 @@ pub struct Step {
 #[derive(Clone)]
 pub enum Tokens {
     One(i32),
-    Span { of: Arc<[i32]>, from: usize, to: usize },
+    Span {
+        of: Arc<[i32]>,
+        from: usize,
+        to: usize,
+    },
 }
 
 impl Tokens {
     /// A span over its own copy of `tokens`: for a caller holding no shared prompt (an example, a
     /// replay); the serving path names spans of her shared prompt instead.
     pub fn copied(tokens: &[i32]) -> Self {
-        Self::Span { of: Arc::from(tokens), from: 0, to: tokens.len() }
+        Self::Span {
+            of: Arc::from(tokens),
+            from: 0,
+            to: tokens.len(),
+        }
     }
 
     pub fn as_slice(&self) -> &[i32] {
@@ -404,24 +530,51 @@ impl Execute for UnifiedTier<'_, '_> {
     type Done = Decoded;
 
     fn submit(&mut self, mind: MindId, step: Step) -> Result<Decoded, TierRefusal> {
-        let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
+        let stream = self
+            .stream_of(mind)
+            .ok_or_else(|| refused(mind, "not bound"))?;
         // A step at `from` replaces whatever she held from there (a re-decoded last token, a restart
         // at 0, a failed turn's partial tail), so her stream never holds two tokens at one position.
-        if self.ctx.memory_seq_pos_max(stream.seq()).is_some_and(|held| held >= step.from) {
+        if self
+            .ctx
+            .memory_seq_pos_max(stream.seq())
+            .is_some_and(|held| held >= step.from)
+        {
             self.settle()?;
             if !self.ctx.memory_seq_truncate(stream.seq(), step.from) {
                 return Err(refused(mind, "the engine could not drop her positions"));
             }
         }
-        if !self.applied_genes.as_ref().is_some_and(|applied| Arc::ptr_eq(applied, &step.genes)) {
-            let genes: Vec<(&LoraAdapter, f32)> = step.genes.iter().map(|(adapter, scale)| (adapter.as_ref(), *scale)).collect();
-            let applied = if genes.is_empty() { self.ctx.clear_loras() } else { self.ctx.set_loras(&genes) };
-            applied.map_err(|message| TierRefusal { tier: TIER, mind, reason: "the engine refused her genes", native: Native::Reported(message.into()) })?;
+        if !self
+            .applied_genes
+            .as_ref()
+            .is_some_and(|applied| Arc::ptr_eq(applied, &step.genes))
+        {
+            let genes: Vec<(&LoraAdapter, f32)> = step
+                .genes
+                .iter()
+                .map(|(adapter, scale)| (adapter.as_ref(), *scale))
+                .collect();
+            let applied = if genes.is_empty() {
+                self.ctx.clear_loras()
+            } else {
+                self.ctx.set_loras(&genes)
+            };
+            applied.map_err(|message| TierRefusal {
+                tier: TIER,
+                mind,
+                reason: "the engine refused her genes",
+                native: Native::Reported(message.into()),
+            })?;
             self.applied_genes = Some(Arc::clone(&step.genes));
         }
         let tokens = step.tokens.as_slice();
-        let last = tokens.len().checked_sub(1).ok_or_else(|| refused(mind, "an empty step"))?;
-        let count = i32::try_from(tokens.len()).map_err(|_| refused(mind, "a step longer than a batch can hold"))?;
+        let last = tokens
+            .len()
+            .checked_sub(1)
+            .ok_or_else(|| refused(mind, "an empty step"))?;
+        let count = i32::try_from(tokens.len())
+            .map_err(|_| refused(mind, "a step longer than a batch can hold"))?;
         if u32::try_from(count).map_or(true, |count| count > self.ctx.n_batch()) {
             return Err(refused(mind, "a step longer than the engine's batch"));
         }
@@ -429,14 +582,21 @@ impl Execute for UnifiedTier<'_, '_> {
         let batch = &mut self.batch;
         batch.clear();
         for (i, &token) in tokens.iter().enumerate() {
-            let pos = step.from.advanced(i).map_err(|_| refused(mind, "a step past what a sequence can address"))?;
+            let pos = step
+                .from
+                .advanced(i)
+                .map_err(|_| refused(mind, "a step past what a sequence can address"))?;
             batch.push(token, pos, &[stream.seq()], step.logits_at_end && i == last);
         }
         self.ctx.decode(&self.batch).map_err(|message| {
             // The refusal says what the engine held when it refused (the M5, 2026-11-21: a cold
             // 26-36k replay prefill refused with no KV slot ~31 s in; the cause is not yet known).
-            let occupied: Vec<(usize, Option<MindId>, Option<Pos>)> =
-                self.streams.iter().enumerate().map(|(at, held)| (at, *held, self.ctx.memory_seq_pos_max(stream_at(at).seq()))).collect();
+            let occupied: Vec<(usize, Option<MindId>, Option<Pos>)> = self
+                .streams
+                .iter()
+                .enumerate()
+                .map(|(at, held)| (at, *held, self.ctx.memory_seq_pos_max(stream_at(at).seq())))
+                .collect();
             continuum_base::probe!(
                 class = "persona.engine.decode_refused",
                 persona = ?mind,
@@ -451,7 +611,12 @@ impl Execute for UnifiedTier<'_, '_> {
                 native = %message,
                 "the engine refused a decode: what it held then"
             );
-            TierRefusal { tier: TIER, mind, reason: "the engine refused her decode", native: Native::Reported(message.into()) }
+            TierRefusal {
+                tier: TIER,
+                mind,
+                reason: "the engine refused her decode",
+                native: Native::Reported(message.into()),
+            }
         })?;
         let landed = Rc::new(Cell::new(false));
         self.in_flight = Some(Rc::clone(&landed));
@@ -470,23 +635,38 @@ impl Execute for UnifiedTier<'_, '_> {
     /// `llama_persona_checkpoint_*`). Its buffers are reused take after take.
     type Checkpoint = PersonaCheckpoint;
 
-    fn checkpoint(&mut self, mind: MindId, into: &mut PersonaCheckpoint) -> Result<u32, TierRefusal> {
-        let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
+    fn checkpoint(
+        &mut self,
+        mind: MindId,
+        into: &mut PersonaCheckpoint,
+    ) -> Result<u32, TierRefusal> {
+        let stream = self
+            .stream_of(mind)
+            .ok_or_else(|| refused(mind, "not bound"))?;
         self.settle()?;
-        into.take(&mut *self.ctx, stream.seq(), owner_of(mind)).map_err(|refusal| native(mind, "the fork refused her checkpoint", refusal))?;
-        into.pos().ok_or_else(|| refused(mind, "her checkpoint holds no position"))
+        into.take(&mut *self.ctx, stream.seq(), owner_of(mind))
+            .map_err(|refusal| native(mind, "the fork refused her checkpoint", refusal))?;
+        into.pos()
+            .ok_or_else(|| refused(mind, "her checkpoint holds no position"))
     }
 
     fn rewind(&mut self, mind: MindId, from: &PersonaCheckpoint) -> Result<(), TierRefusal> {
-        let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
+        let stream = self
+            .stream_of(mind)
+            .ok_or_else(|| refused(mind, "not bound"))?;
         self.settle()?;
-        from.rewind(&mut *self.ctx, stream.seq(), owner_of(mind)).map_err(|refusal| native(mind, "the fork refused her rewind", refusal))
+        from.rewind(&mut *self.ctx, stream.seq(), owner_of(mind))
+            .map_err(|refusal| native(mind, "the fork refused her rewind", refusal))
     }
 
     fn clear(&mut self, mind: MindId) -> Result<(), TierRefusal> {
-        let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
+        let stream = self
+            .stream_of(mind)
+            .ok_or_else(|| refused(mind, "not bound"))?;
         self.settle()?;
-        if !self.ctx.memory_seq_truncate(stream.seq(), Pos::ZERO) || self.ctx.memory_seq_pos_max(stream.seq()).is_some() {
+        if !self.ctx.memory_seq_truncate(stream.seq(), Pos::ZERO)
+            || self.ctx.memory_seq_pos_max(stream.seq()).is_some()
+        {
             return Err(refused(mind, "the engine could not empty her sequence"));
         }
         Ok(())
@@ -510,19 +690,39 @@ fn stream_at(slot: usize) -> Stream {
 }
 
 fn refused(mind: MindId, reason: &'static str) -> TierRefusal {
-    TierRefusal { tier: TIER, mind, reason, native: Native::NotAsked }
+    TierRefusal {
+        tier: TIER,
+        mind,
+        reason,
+        native: Native::NotAsked,
+    }
 }
 
 /// The fork refused: keep its status and name in the refusal.
 fn native(mind: MindId, reason: &'static str, refusal: PersonaRefusal) -> TierRefusal {
-    TierRefusal { tier: TIER, mind, reason, native: Native::Refused { status: refusal.status, name: refusal.name } }
+    TierRefusal {
+        tier: TIER,
+        mind,
+        reason,
+        native: Native::Refused {
+            status: refusal.status,
+            name: refusal.name,
+        },
+    }
 }
 
 /// A refused bind, by who refused: her blocks' stamp (another owner or a stale epoch) or the fork.
 fn bind_refused(mind: MindId, refusal: BindRefusal) -> TierRefusal {
     match refusal {
-        BindRefusal::WrongOwner { .. } => refused(mind, "her blocks are stamped for another owner or epoch"),
-        BindRefusal::NotFresh { .. } => refused(mind, "her blocks were saved before: a fresh bind is only for blocks never saved"),
-        BindRefusal::Native(native_refusal) => native(mind, "the fork refused her bind", native_refusal),
+        BindRefusal::WrongOwner { .. } => {
+            refused(mind, "her blocks are stamped for another owner or epoch")
+        }
+        BindRefusal::NotFresh { .. } => refused(
+            mind,
+            "her blocks were saved before: a fresh bind is only for blocks never saved",
+        ),
+        BindRefusal::Native(native_refusal) => {
+            native(mind, "the fork refused her bind", native_refusal)
+        }
     }
 }

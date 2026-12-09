@@ -31,9 +31,7 @@ async fn a_reviewed_boundary_during_an_idle_pass_is_finished_once_without_doubli
         credit_unavailable: false,
         persona_id: persona,
         admission: admission.clone(),
-        adapter: Arc::new(
-            HeuristicInferenceAdapter::new().with_generate_observer(calls.clone()),
-        ),
+        adapter: Arc::new(HeuristicInferenceAdapter::new().with_generate_observer(calls.clone())),
     }));
     let park = Arc::new(tokio::sync::Notify::new());
     region.idle_wait = Some(park.clone());
@@ -42,7 +40,10 @@ async fn a_reviewed_boundary_during_an_idle_pass_is_finished_once_without_doubli
     assert!(region.dreaming(), "the idle pass is in flight");
     let review = Uuid::new_v4();
     assert!(region.request_reviewed_boundary(persona, review));
-    assert!(!region.request_reviewed_boundary(persona, review), "repeated delivery queues once");
+    assert!(
+        !region.request_reviewed_boundary(persona, review),
+        "repeated delivery queues once"
+    );
     park.notify_one();
     drain(&region).await;
     assert_eq!(
@@ -65,7 +66,10 @@ async fn a_reviewed_boundary_during_an_idle_pass_is_finished_once_without_doubli
             .count(),
         1
     );
-    assert!(!region.request_reviewed_boundary(persona, review), "a finished boundary is not queued again");
+    assert!(
+        !region.request_reviewed_boundary(persona, review),
+        "a finished boundary is not queued again"
+    );
     region.consolidate(persona).await;
     drain(&region).await;
     assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -92,12 +96,18 @@ async fn reviewed_boundary_retries_failed_distillation_with_bounded_receipt_stat
         .collect();
     let admission = seeded_admission(&seeds);
     let good = HeuristicInferenceAdapter::new()
-        .generate_text(TextGenerationRequest {
-            messages: vec![ChatMessage::text("user", "a reusable observation")],
-            // A distillation answers in the lesson's shape: the canned reply is one.
-            response_format: Some(super::super::lesson::DistilledLesson::format(0).expect("the lesson schema serializes")),
-            ..Default::default()
-        }, crate::ai::adapter::Dispatched::fixture())
+        .generate_text(
+            TextGenerationRequest {
+                messages: vec![ChatMessage::text("user", "a reusable observation")],
+                // A distillation answers in the lesson's shape: the canned reply is one.
+                response_format: Some(
+                    super::super::lesson::DistilledLesson::format(0)
+                        .expect("the lesson schema serializes"),
+                ),
+                ..Default::default()
+            },
+            crate::ai::adapter::Dispatched::fixture(),
+        )
         .await
         .unwrap();
     let mut empty = good.clone();
@@ -358,11 +368,20 @@ async fn quiet_day_dream_reviews_old_beliefs_then_sleeps() {
     // what this catches (card 07188783; the 5090, three review passes in 14 minutes):
     // the cooldown read had no writer. Another age-eligible belief arrives within the
     // cooldown: the rest gate holds, and no second review launches.
-    let mut another = episodic(Uuid::from_u128(42), "Cargo workspaces share one target directory", &["rust"]);
+    let mut another = episodic(
+        Uuid::from_u128(42),
+        "Cargo workspaces share one target directory",
+        &["rust"],
+    );
     another.kind = EngramKind::Semantic;
-    admission.admit_reflection(another).expect("test: an old belief");
+    admission
+        .admit_reflection(another)
+        .expect("test: an old belief");
     region.tick(&RegionContext::for_persona(2, persona)).await;
-    assert!(!region.dreaming(), "within the review cooldown, no second review pass");
+    assert!(
+        !region.dreaming(),
+        "within the review cooldown, no second review pass"
+    );
 }
 
 // what this catches: a lone episode is not yet a pattern — below

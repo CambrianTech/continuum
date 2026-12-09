@@ -8,23 +8,37 @@ use serde::Serialize;
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum LocalInboundAircAuthorization {
     Uncorrelated,
-    Unrecorded { effective_level: TrustLevel },
-    Recorded { effective_level: TrustLevel, decision: AccessDecision },
-    PolicyUnreadable { effective_level: TrustLevel },
+    Unrecorded {
+        effective_level: TrustLevel,
+    },
+    Recorded {
+        effective_level: TrustLevel,
+        decision: AccessDecision,
+    },
+    PolicyUnreadable {
+        effective_level: TrustLevel,
+    },
 }
 
 impl AccessPolicy {
     /// Explain one snapshot using the same inputs as the production AIRC gate.
     /// Legacy address trust and enrollment do not confer authenticated permissions.
-    pub fn local_inbound_airc_authorization(&self, peer: Option<Uuid>) -> LocalInboundAircAuthorization {
+    pub fn local_inbound_airc_authorization(
+        &self,
+        peer: Option<Uuid>,
+    ) -> LocalInboundAircAuthorization {
         let Some(peer) = peer else {
             return LocalInboundAircAuthorization::Uncorrelated;
         };
         let effective_level = self.citizen_trust(peer, false, None, None);
         if self.unreadable {
             LocalInboundAircAuthorization::PolicyUnreadable { effective_level }
-        } else if let Some(decision) = self.decisions.iter().find(|decision| decision.peer == peer) {
-            LocalInboundAircAuthorization::Recorded { effective_level, decision: decision.clone() }
+        } else if let Some(decision) = self.decisions.iter().find(|decision| decision.peer == peer)
+        {
+            LocalInboundAircAuthorization::Recorded {
+                effective_level,
+                decision: decision.clone(),
+            }
         } else {
             LocalInboundAircAuthorization::Unrecorded { effective_level }
         }

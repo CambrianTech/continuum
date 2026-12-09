@@ -294,7 +294,10 @@ pub(super) fn job_signal(pid: i32, signal: JobSignal) -> Result<(), String> {
         };
         // SAFETY: plain signal delivery to a positive pid (the callers exclude pid <= 0).
         if unsafe { libc::kill(pid, sig) } != 0 {
-            return Err(format!("signal to pid {pid} failed: {}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "signal to pid {pid} failed: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         Ok(())
     }

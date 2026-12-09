@@ -56,10 +56,10 @@ pub use liveness::{
 mod convergence_attempt;
 mod reconcile;
 mod shared_pool;
-pub use shared_pool::PoolLaunch;
-pub use reconcile::ensure_model_serving_if_current;
 #[cfg(test)]
 pub use reconcile::ensure_model_serving;
+pub use reconcile::ensure_model_serving_if_current;
+pub use shared_pool::PoolLaunch;
 
 mod smoke;
 use smoke::{
@@ -70,8 +70,8 @@ mod stream_layout;
 pub use stream_layout::StreamLayout;
 mod target;
 pub use target::{
-    cold_expert_offload_ot, main_lane_placement, placement_from_config, serving_pool_kind, AdapterEntry,
-    LanePlacement, ServingTarget,
+    cold_expert_offload_ot, main_lane_placement, placement_from_config, serving_pool_kind,
+    AdapterEntry, LanePlacement, ServingTarget,
 };
 mod kv_support;
 use kv_support::ensure_engine_kv_support_recorded;
@@ -85,39 +85,50 @@ use pages::{
 mod genome;
 pub mod genome_catalog;
 mod learn_ledger;
-pub use learn_ledger::{LearningEngine, GrantRefusal, LedgerAnswer, LedgerEngine, LedgerMemory, LedgerSnapshot, Registered, RegisteredGrant};
+pub use learn_ledger::{
+    GrantRefusal, LearningEngine, LedgerAnswer, LedgerEngine, LedgerMemory, LedgerSnapshot,
+    Registered, RegisteredGrant,
+};
 mod learn_residency;
-pub use learn_residency::{CoveringLease, LeaseKind, LoadedAdapter, MeasuredRow, RegisteredResidency, ResidencyId, ResidencyRefusal, ResidencyRow, ResidencySubject, ResidencyTerms, RowKind, WeightsPlan};
+pub use learn_residency::{
+    CoveringLease, LeaseKind, LoadedAdapter, MeasuredRow, RegisteredResidency, ResidencyId,
+    ResidencyRefusal, ResidencyRow, ResidencySubject, ResidencyTerms, RowKind, WeightsPlan,
+};
 mod gene_pages;
 pub use gene_pages::{gene_seats, page_gene, GeneMove, GenePageError, GeneSeat};
+use genome::engine_help_lists_train_dir;
 pub(crate) use genome::gene_stage_name;
 #[cfg(test)]
 use genome::genome_paths_of;
-pub use genome::{engine_accepts_train_dir, engine_train_dir, GenomeInPlace};
-use genome::engine_help_lists_train_dir;
 #[cfg(test)]
 use genome::{answer_for, needs_asking, train_dir_known, train_dir_support, ProbeOutcome};
-mod engine_install;
+pub use genome::{engine_accepts_train_dir, engine_train_dir, GenomeInPlace};
 mod engine_features;
+mod engine_install;
 mod template_overhead;
-pub use template_overhead::{probe_messages, serving_template_overhead, MessageKind, MessageShape, TemplateMeasurement, TemplateSample};
 pub use engine_features::serving_engine_takes_tail_tools;
-use engine_features::{observe_served_engine, serving_lane_evidence, LaunchedEvidence, ServedEvidence};
-pub(crate) use engine_install::{installed_engine_commit, lane_runs_installed_engine};
+use engine_features::{
+    observe_served_engine, serving_lane_evidence, LaunchedEvidence, ServedEvidence,
+};
 pub use engine_install::engine_override;
 pub use engine_install::engine_stale;
+pub(crate) use engine_install::{installed_engine_commit, lane_runs_installed_engine};
 use engine_install::{
     mark_engine_proven, roll_back_engine_after_failed_launch, server_bin, ENGINE_CONVERGE_TRIED,
     ENGINE_STALE,
 };
-mod snapshot;
+pub use template_overhead::{
+    probe_messages, serving_template_overhead, MessageKind, MessageShape, TemplateMeasurement,
+    TemplateSample,
+};
 mod serving_state;
+mod snapshot;
 pub use serving_state::ServingState;
 pub mod serving_hold;
 pub use snapshot::{
     await_ready_serving, await_snapshot_resettle, current_serving, has_reconciled,
     install_serving_state, mark_first_reconcile, serving_state_receiver, MultimodalSupport,
-    ServingSnapshot, SERVING_TOPIC, SnapshotSettle, DEFAULT_SERVING_WAIT, PROVIDER_ID,
+    ServingSnapshot, SnapshotSettle, DEFAULT_SERVING_WAIT, PROVIDER_ID, SERVING_TOPIC,
 };
 mod vision;
 pub use vision::vision_lane_ready;
@@ -127,33 +138,35 @@ pub use external::{external_serving_pin, probe_external_serving};
 
 mod progress;
 pub(crate) use progress::{
-    engine_probe, engine_props, restore_probe, slots_probe, unmoved_window, wait_while_engine_progresses, EngineProbe,
-    EngineProgress, WaitBounds, UNMOVED_CEILING,
+    engine_probe, engine_props, restore_probe, slots_probe, unmoved_window,
+    wait_while_engine_progresses, EngineProbe, EngineProgress, WaitBounds, UNMOVED_CEILING,
 };
 #[cfg(test)]
 pub(crate) use progress::{engine_probe_within, slots_progress, window_at_rate, window_rate};
 
 mod slot_work;
-pub use progress::{condemn, condemnations, engine_condemned, note_serving_ready, until_condemned};
+pub(crate) use progress::until_condemned_on;
 #[cfg(test)]
 pub(crate) use progress::Condemnations;
-pub(crate) use progress::until_condemned_on;
-pub use slot_work::{engine_work, in_flight_slot, slot_advanced, slot_work, GenerationKey, InFlightSlot, SlotWork};
-pub(crate) use slot_work::{engine_begin, engine_ended, engine_step};
-pub(crate) use slot_work::InFlightSlotGuard;
+pub use progress::{condemn, condemnations, engine_condemned, note_serving_ready, until_condemned};
 #[cfg(test)]
 pub(crate) use slot_work::slot_work_of;
+pub(crate) use slot_work::InFlightSlotGuard;
+pub(crate) use slot_work::{engine_begin, engine_ended, engine_step};
+pub use slot_work::{
+    engine_work, in_flight_slot, slot_advanced, slot_work, GenerationKey, InFlightSlot, SlotWork,
+};
 
 mod control;
 mod retirement_refusal;
 pub use retirement_refusal::RetirementRefusal;
 mod prompt_cache_limit;
-pub use prompt_cache_limit::{PromptCacheLimit, PromptCacheRefusal};
 pub use control::{
-    EngineRetirementError, EngineRetirementReceipt, EngineRetirementStatus, EnsureOutcome,
-    AdapterChangeRefusal, LlamaServerControl, LlamaServerError, OwnedEngineIdentity, OwnedRestoreSession,
-    ObservedGeometry, OwnedServingTarget, Reconciling, ServingLifecycleCheck,
+    AdapterChangeRefusal, EngineRetirementError, EngineRetirementReceipt, EngineRetirementStatus,
+    EnsureOutcome, LlamaServerControl, LlamaServerError, ObservedGeometry, OwnedEngineIdentity,
+    OwnedRestoreSession, OwnedServingTarget, Reconciling, ServingLifecycleCheck,
 };
+pub use prompt_cache_limit::{PromptCacheLimit, PromptCacheRefusal};
 mod prepared_launch;
 use prepared_launch::{unsupported_launch_environment, PreparedLocalLaunch};
 mod process;
@@ -165,14 +178,14 @@ pub use ephemeral::{
     LaneAdmissionAuthority,
 };
 
-mod control_impl;
-mod launch;
-mod ready_tail;
-mod late_ready;
-mod stderr_sink;
 mod adopted_retirement;
+mod control_impl;
+mod late_ready;
+mod launch;
 mod placement_stamp;
 mod prepare;
+mod ready_tail;
+mod stderr_sink;
 
 #[cfg(test)]
 mod tests;

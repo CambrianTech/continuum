@@ -25,9 +25,17 @@ fn identity(engine: &str) -> LedgerEngine {
 type Seen = Arc<Mutex<Vec<(&'static str, serde_json::Value)>>>;
 
 /// A fake engine whose incarnation is `serving`; it answers an unload with `unload_status`.
-async fn engine(serving: &'static str, unload_status: u16) -> (LearningEngine, Seen, tokio::task::JoinHandle<std::io::Result<()>>) {
+async fn engine(
+    serving: &'static str,
+    unload_status: u16,
+) -> (
+    LearningEngine,
+    Seen,
+    tokio::task::JoinHandle<std::io::Result<()>>,
+) {
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
-    let (load_seen, residency_seen, unload_seen) = (Arc::clone(&seen), Arc::clone(&seen), Arc::clone(&seen));
+    let (load_seen, residency_seen, unload_seen) =
+        (Arc::clone(&seen), Arc::clone(&seen), Arc::clone(&seen));
     let app = axum::Router::new()
         .route(
             "/lora-adapters/load",
@@ -68,27 +76,51 @@ async fn engine(serving: &'static str, unload_status: u16) -> (LearningEngine, S
         .route("/learn/residency/release", axum::routing::post(move || async move { axum::Json(ledger_of(serving)) }))
         // a release is confirmed only by the admitted incarnation's own ledger
         .route("/learn/grants", axum::routing::get(move || async move { axum::Json(ledger_of(serving)) }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: bind"); // test: a fixture step that cannot fail here
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test: bind"); // test: a fixture step that cannot fail here
     let port = listener.local_addr().expect("test: addr").port(); // test: a fixture step that cannot fail here
-    (LearningEngine::serving_here(port).expect("test: this process's start time is readable"), seen, tokio::spawn(async move { axum::serve(listener, app).await })) // test: a fixture step that cannot fail here
+    (
+        LearningEngine::serving_here(port).expect("test: this process's start time is readable"),
+        seen,
+        tokio::spawn(async move { axum::serve(listener, app).await }),
+    ) // test: a fixture step that cannot fail here
 }
 
-fn change<'a>(operation: &'a ServingOperation, engine: &LearningEngine, bound: &str) -> CatalogChange<'a> {
+fn change<'a>(
+    operation: &'a ServingOperation,
+    engine: &LearningEngine,
+    bound: &str,
+) -> CatalogChange<'a> {
     let engine = engine.to_owned();
     CatalogChange {
         operation,
         engine,
         ledger: identity(bound),
-        retire: vec![Retire { gene: "/genes/a.gguf".into(), id: 0 }],
-        add: vec![Add { gene: "/genes/b.gguf".into(), name: "gene-b.gguf".into(), staged: "/train/gene-b.gguf".into() }],
+        retire: vec![Retire {
+            gene: "/genes/a.gguf".into(),
+            id: 0,
+        }],
+        add: vec![Add {
+            gene: "/genes/b.gguf".into(),
+            name: "gene-b.gguf".into(),
+            staged: "/train/gene-b.gguf".into(),
+        }],
     }
 }
 
 /// An authority whose serving gate the test holds, as the serving daemon holds it through a
 /// reconcile; and its resource daemon, to read what stays leased.
-fn held_authority() -> (Authority, ServingOperation, Arc<crate::resources::ResourceDaemon>) {
+fn held_authority() -> (
+    Authority,
+    ServingOperation,
+    Arc<crate::resources::ResourceDaemon>,
+) {
     let authority = Authority::isolated(10_000_000);
-    let operation = authority.serving.try_operation().expect("test: a fresh gate is free"); // test: a fixture step that cannot fail here
+    let operation = authority
+        .serving
+        .try_operation()
+        .expect("test: a fresh gate is free"); // test: a fixture step that cannot fail here
     let resources = Arc::clone(&authority.resources);
     (authority, operation, resources)
 }
@@ -113,19 +145,44 @@ async fn an_adopted_engines_gene_change_unloads_bound_and_loads_inside_a_leased_
     let catalog = GeneCatalog::new(authority);
     let (engine, seen, server) = engine(ENGINE, 200).await;
     let outcome = catalog.converge(change(&operation, &engine, ENGINE)).await;
-    assert_eq!(outcome, CatalogOutcome {
-        applied: vec![CatalogStep::Retired("/genes/a.gguf".into()), CatalogStep::Added("/genes/b.gguf".into())],
-        end: CatalogEnd::Done,
-    });
+    assert_eq!(
+        outcome,
+        CatalogOutcome {
+            applied: vec![
+                CatalogStep::Retired("/genes/a.gguf".into()),
+                CatalogStep::Added("/genes/b.gguf".into())
+            ],
+            end: CatalogEnd::Done,
+        }
+    );
     let calls = calls(&seen);
     assert_eq!(calls[0].0, "unload");
-    assert_eq!((calls[0].1["engine"].as_str(), calls[0].1["id"].as_i64()), (Some(ENGINE), Some(0)), "bound to the engine read first");
-    assert_eq!((calls[1].0, calls[1].1["dry_run"].as_bool()), ("load", Some(true)), "measured before anything is leased");
+    assert_eq!(
+        (calls[0].1["engine"].as_str(), calls[0].1["id"].as_i64()),
+        (Some(ENGINE), Some(0)),
+        "bound to the engine read first"
+    );
+    assert_eq!(
+        (calls[1].0, calls[1].1["dry_run"].as_bool()),
+        ("load", Some(true)),
+        "measured before anything is leased"
+    );
     assert_eq!(calls[2].0, "residency");
-    assert_eq!(calls[2].1["leases"][0]["bytes"], WEIGHTS, "leased at exactly the measured bytes");
+    assert_eq!(
+        calls[2].1["leases"][0]["bytes"], WEIGHTS,
+        "leased at exactly the measured bytes"
+    );
     assert_eq!(calls[2].1["subject"]["load"]["name"], "gene-b.gguf");
-    assert_eq!((calls[3].0, &calls[3].1["residency"]), ("load", &calls[2].1["id"]), "loaded inside that residency");
-    assert_eq!(leased(&resources), WEIGHTS, "leased under the held gate, nothing bypassed");
+    assert_eq!(
+        (calls[3].0, &calls[3].1["residency"]),
+        ("load", &calls[2].1["id"]),
+        "loaded inside that residency"
+    );
+    assert_eq!(
+        leased(&resources),
+        WEIGHTS,
+        "leased under the held gate, nothing bypassed"
+    );
     server.abort();
 }
 
@@ -139,8 +196,19 @@ async fn a_replaced_engine_refuses_the_load_before_anything_is_leased() {
     let mut asked = change(&operation, &engine, ENGINE);
     asked.retire.clear();
     let outcome = catalog.converge(asked).await;
-    assert_eq!(outcome, CatalogOutcome { applied: vec![], end: CatalogEnd::Refused(CatalogRefusal::EngineReplaced) });
-    assert!(calls(&seen).iter().all(|(route, body)| *route == "load" && body["dry_run"] == true), "only measured: no residency, no load");
+    assert_eq!(
+        outcome,
+        CatalogOutcome {
+            applied: vec![],
+            end: CatalogEnd::Refused(CatalogRefusal::EngineReplaced)
+        }
+    );
+    assert!(
+        calls(&seen)
+            .iter()
+            .all(|(route, body)| *route == "load" && body["dry_run"] == true),
+        "only measured: no residency, no load"
+    );
     assert_eq!(leased(&resources), 0);
     server.abort();
 }
@@ -153,8 +221,17 @@ async fn a_busy_retire_stops_the_change_before_any_gene_joins() {
     let catalog = GeneCatalog::new(authority);
     let (engine, seen, server) = engine(ENGINE, 503).await;
     let outcome = catalog.converge(change(&operation, &engine, ENGINE)).await;
-    assert_eq!(outcome, CatalogOutcome { applied: vec![], end: CatalogEnd::Busy });
-    assert!(calls(&seen).iter().all(|(route, _)| *route == "unload"), "nothing loaded ahead of the busy retire");
+    assert_eq!(
+        outcome,
+        CatalogOutcome {
+            applied: vec![],
+            end: CatalogEnd::Busy
+        }
+    );
+    assert!(
+        calls(&seen).iter().all(|(route, _)| *route == "unload"),
+        "nothing loaded ahead of the busy retire"
+    );
     server.abort();
 }
 
@@ -175,19 +252,35 @@ async fn the_same_gene_on_two_engines_is_two_seats_and_retiring_one_keeps_the_ot
         asked.retire.clear();
         asked
     };
-    assert_eq!(catalog.converge(load(&first, ENGINE)).await.end, CatalogEnd::Done);
-    assert_eq!(catalog.converge(load(&second, SECOND)).await.end, CatalogEnd::Done);
-    assert_eq!(leased(&resources), 2 * WEIGHTS, "each engine's copy is leased");
+    assert_eq!(
+        catalog.converge(load(&first, ENGINE)).await.end,
+        CatalogEnd::Done
+    );
+    assert_eq!(
+        catalog.converge(load(&second, SECOND)).await.end,
+        CatalogEnd::Done
+    );
+    assert_eq!(
+        leased(&resources),
+        2 * WEIGHTS,
+        "each engine's copy is leased"
+    );
     let retire = CatalogChange {
         operation: &operation,
         engine: first,
         ledger: identity(ENGINE),
-        retire: vec![Retire { gene: "/genes/b.gguf".into(), id: 5 }],
+        retire: vec![Retire {
+            gene: "/genes/b.gguf".into(),
+            id: 5,
+        }],
         add: vec![],
     };
     assert_eq!(catalog.converge(retire).await.end, CatalogEnd::Done);
     assert!(!catalog.holds(first_process, "/genes/b.gguf").await);
-    assert!(catalog.holds(second_process, "/genes/b.gguf").await, "the other engine's seat stays");
+    assert!(
+        catalog.holds(second_process, "/genes/b.gguf").await,
+        "the other engine's seat stays"
+    );
     assert_eq!(leased(&resources), WEIGHTS, "and its lease stays held");
     first_server.abort();
     second_server.abort();

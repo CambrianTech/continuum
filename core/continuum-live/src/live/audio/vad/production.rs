@@ -239,7 +239,6 @@ impl ProductionVAD {
     }
 
     fn process_analysis_frame(&mut self, audio: &[i16]) -> Result<Option<Vec<i16>>, VADError> {
-
         self.frame_count += 1;
         let max_amp = audio.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
 
@@ -305,7 +304,9 @@ impl Default for ProductionVAD {
 
 fn take_analysis_frame(pending: &mut std::collections::VecDeque<i16>) -> Option<Vec<i16>> {
     let size = continuum_base::audio_constants::AUDIO_FRAME_SIZE;
-    if pending.len() < size { return None; }
+    if pending.len() < size {
+        return None;
+    }
     Some(pending.drain(..size).collect())
 }
 

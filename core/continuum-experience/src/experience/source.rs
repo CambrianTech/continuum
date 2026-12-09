@@ -70,14 +70,23 @@ static NODE_EXPERIENCE: std::sync::OnceLock<SharedExperienceSource> = std::sync:
 /// set is parsed from.
 const EMBEDDED_RECIPES: &[(&str, &str)] = &[
     ("benchmark.json", include_str!("recipes/benchmark.json")),
-    ("benchmark-round.json", include_str!("recipes/benchmark-round.json")),
-    ("coursework-round.json", include_str!("recipes/coursework-round.json")),
+    (
+        "benchmark-round.json",
+        include_str!("recipes/benchmark-round.json"),
+    ),
+    (
+        "coursework-round.json",
+        include_str!("recipes/coursework-round.json"),
+    ),
     ("chat.json", include_str!("recipes/chat.json")),
     ("category.json", include_str!("recipes/category.json")),
     ("video-chat.json", include_str!("recipes/video-chat.json")),
     ("profile.json", include_str!("recipes/profile.json")),
     ("project.json", include_str!("recipes/project.json")),
-    ("board-triage.json", include_str!("recipes/board-triage.json")),
+    (
+        "board-triage.json",
+        include_str!("recipes/board-triage.json"),
+    ),
 ];
 
 /// What can go wrong loading authored recipes off disk. Every variant names the
@@ -133,7 +142,10 @@ impl std::fmt::Display for RecipeLoadError {
                 path.display()
             ),
             Self::Embedded { file, source } => {
-                write!(f, "embedded recipe {file} is not a valid experience recipe: {source}")
+                write!(
+                    f,
+                    "embedded recipe {file} is not a valid experience recipe: {source}"
+                )
             }
             Self::ShippedMissing { id } => write!(f, "no embedded recipe has the shipped id {id}"),
         }
@@ -193,7 +205,14 @@ pub mod shipped {
         RecipeId::from_u128(0x7c0e5a3b_2f4d_4e61_9b8a_3d5c1e7f9a24);
 
     /// Every shipped id, for tests and for enumerating the prod-critical floor.
-    pub const ALL: &[RecipeId] = &[BENCHMARK_HARD_RS, BENCHMARK_ROUND, COURSEWORK_ROUND, CHAT, PROFILE, VIDEO_CHAT];
+    pub const ALL: &[RecipeId] = &[
+        BENCHMARK_HARD_RS,
+        BENCHMARK_ROUND,
+        COURSEWORK_ROUND,
+        CHAT,
+        PROFILE,
+        VIDEO_CHAT,
+    ];
 }
 
 /// An [`ExperienceSource`] backed entirely by recipe DATA: a `purpose → recipe`
@@ -283,9 +302,7 @@ impl RecipeExperienceSource {
     /// this to resolve a recipe's PARAM declarations (#433), not just its
     /// purpose — the same union the projection serves, so what validates is
     /// what resolves.
-    pub fn known_recipes(
-        dir: &std::path::Path,
-    ) -> Result<Vec<ExperienceRecipe>, RecipeLoadError> {
+    pub fn known_recipes(dir: &std::path::Path) -> Result<Vec<ExperienceRecipe>, RecipeLoadError> {
         let overlay = Self::load_dir(dir)?;
         Ok(Self::embedded()?.into_iter().chain(overlay).collect())
     }
@@ -298,7 +315,10 @@ impl RecipeExperienceSource {
     pub fn resident_roles(
         dir: &std::path::Path,
     ) -> Result<Vec<crate::experience::role::RoleId>, RecipeLoadError> {
-        Ok(Self::resident_citizens(dir)?.into_iter().map(|c| c.role).collect())
+        Ok(Self::resident_citizens(dir)?
+            .into_iter()
+            .map(|c| c.role)
+            .collect())
     }
 
     /// The node's resident citizens WITH what each declares of a lane
@@ -325,14 +345,23 @@ impl RecipeExperienceSource {
         dir: &std::path::Path,
     ) -> Result<Vec<crate::experience::recipe::CitizenRecipe>, RecipeLoadError> {
         let overlay = Self::load_dir(dir)?;
-        Ok(Self::embedded()?.into_iter().chain(overlay).flat_map(|r| r.citizens).collect())
+        Ok(Self::embedded()?
+            .into_iter()
+            .chain(overlay)
+            .flat_map(|r| r.citizens)
+            .collect())
     }
 
-    pub fn grid_citizens_embedded() -> Result<Vec<crate::experience::recipe::CitizenRecipe>, RecipeLoadError> {
-        Ok(Self::embedded()?.into_iter().flat_map(|r| r.citizens).collect())
+    pub fn grid_citizens_embedded(
+    ) -> Result<Vec<crate::experience::recipe::CitizenRecipe>, RecipeLoadError> {
+        Ok(Self::embedded()?
+            .into_iter()
+            .flat_map(|r| r.citizens)
+            .collect())
     }
 
-    pub fn resident_citizens_embedded() -> Result<Vec<crate::experience::recipe::CitizenRecipe>, RecipeLoadError> {
+    pub fn resident_citizens_embedded(
+    ) -> Result<Vec<crate::experience::recipe::CitizenRecipe>, RecipeLoadError> {
         Self::resident_citizens_from(Self::embedded()?.into_iter())
     }
 
@@ -340,8 +369,12 @@ impl RecipeExperienceSource {
     /// the documented loud-refusal arm when the overlay directory fails to load (same
     /// shape as the positron projection's #432 refusal: serve the shipped floor, never
     /// go dark over one bad file).
-    pub fn resident_roles_embedded() -> Result<Vec<crate::experience::role::RoleId>, RecipeLoadError> {
-        Ok(Self::resident_citizens_embedded()?.into_iter().map(|c| c.role).collect())
+    pub fn resident_roles_embedded() -> Result<Vec<crate::experience::role::RoleId>, RecipeLoadError>
+    {
+        Ok(Self::resident_citizens_embedded()?
+            .into_iter()
+            .map(|c| c.role)
+            .collect())
     }
 
     fn resident_citizens_from(
@@ -385,7 +418,8 @@ impl RecipeExperienceSource {
         EMBEDDED_RECIPES
             .iter()
             .map(|(file, json)| {
-                ExperienceRecipe::from_json(json).map_err(|source| RecipeLoadError::Embedded { file, source })
+                ExperienceRecipe::from_json(json)
+                    .map_err(|source| RecipeLoadError::Embedded { file, source })
             })
             .collect()
     }
@@ -419,7 +453,10 @@ impl RecipeExperienceSource {
         dir: &std::path::Path,
     ) -> Result<Self, RecipeLoadError> {
         let overlay = Self::load_dir(dir)?;
-        Ok(Self::new(purpose, Self::embedded()?.into_iter().chain(overlay)))
+        Ok(Self::new(
+            purpose,
+            Self::embedded()?.into_iter().chain(overlay),
+        ))
     }
 
     /// Read every `*.json` recipe in `dir`, in a stable (sorted) order so two nodes
@@ -510,7 +547,9 @@ mod tests {
         let source = builtins(crate::experience::room_purpose::default_source());
         let chat = source.recipe_for_purpose("chat").expect("chat ships");
         assert_eq!(chat.purpose, "chat");
-        assert!(source.recipe_for_purpose("campaign/never-authored").is_none());
+        assert!(source
+            .recipe_for_purpose("campaign/never-authored")
+            .is_none());
     }
 
     #[test]
@@ -524,11 +563,18 @@ mod tests {
         // make.
         // coursework/round is the same round with its own card source (ONE-RESIDENT §10.4).
         const ROUND_VERBS: &[&str] = &[
-            "benchmark/import", "coursework/import", "work/create", "activity/invite", "chat/send",
+            "benchmark/import",
+            "coursework/import",
+            "work/create",
+            "activity/invite",
+            "chat/send",
         ];
         for recipe in embedded() {
             if recipe.purpose == "benchmark/round" || recipe.purpose == "coursework/round" {
-                assert!(!recipe.pipeline.is_empty(), "the authored round declares its steps");
+                assert!(
+                    !recipe.pipeline.is_empty(),
+                    "the authored round declares its steps"
+                );
                 for step in &recipe.pipeline {
                     assert!(
                         ROUND_VERBS.contains(&step.command.as_str()),
@@ -562,7 +608,11 @@ mod tests {
                 "shipped::{id} has no recipe — constant and authored JSON id have drifted"
             );
         }
-        assert_eq!(shipped::ALL.len(), 6, "every named shipped recipe is listed");
+        assert_eq!(
+            shipped::ALL.len(),
+            6,
+            "every named shipped recipe is listed"
+        );
     }
 
     /// what this catches (#274): ids must be UNIQUE. Two recipes sharing an id would

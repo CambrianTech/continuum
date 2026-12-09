@@ -57,12 +57,20 @@ struct LimitReply {
 impl LimitReply {
     fn into_result(self) -> Result<PromptCacheLimit, LlamaServerError> {
         match (self.refusal, self.held_bytes, self.freed_bytes) {
-            (WireRefusal::None, Some(held_bytes), Some(freed_bytes)) => Ok(PromptCacheLimit { held_bytes, freed_bytes }),
+            (WireRefusal::None, Some(held_bytes), Some(freed_bytes)) => Ok(PromptCacheLimit {
+                held_bytes,
+                freed_bytes,
+            }),
             (WireRefusal::None, _, _) => Err(LlamaServerError::Unreachable(
-                "/prompt-cache/limit answered refusal none without held_bytes and freed_bytes".into(),
+                "/prompt-cache/limit answered refusal none without held_bytes and freed_bytes"
+                    .into(),
             )),
-            (WireRefusal::PromptCacheDisabled, _, _) => Err(LlamaServerError::PromptCacheRefused(PromptCacheRefusal::Disabled)),
-            (WireRefusal::Other(word), _, _) => Err(LlamaServerError::PromptCacheRefused(PromptCacheRefusal::Refused(word))),
+            (WireRefusal::PromptCacheDisabled, _, _) => Err(LlamaServerError::PromptCacheRefused(
+                PromptCacheRefusal::Disabled,
+            )),
+            (WireRefusal::Other(word), _, _) => Err(LlamaServerError::PromptCacheRefused(
+                PromptCacheRefusal::Refused(word),
+            )),
         }
     }
 }
@@ -89,13 +97,17 @@ pub(super) async fn post_prompt_cache_limit(
             .await
             .map_err(|e| LlamaServerError::Unreachable(format!("/prompt-cache/limit reply: {e}")))?
             .into_result(),
-        404 | 405 => Err(LlamaServerError::PromptCacheRefused(PromptCacheRefusal::RouteMissing)),
+        404 | 405 => Err(LlamaServerError::PromptCacheRefused(
+            PromptCacheRefusal::RouteMissing,
+        )),
         status => {
             let text = match resp.text().await {
                 Ok(text) => text,
                 Err(e) => format!("(body unreadable: {e})"),
             };
-            Err(LlamaServerError::Unreachable(format!("/prompt-cache/limit status {status}: {text}")))
+            Err(LlamaServerError::Unreachable(format!(
+                "/prompt-cache/limit status {status}: {text}"
+            )))
         }
     }
 }

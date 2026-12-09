@@ -16,7 +16,6 @@ struct Custody {
     runtime: tokio::runtime::Handle,
 }
 
-
 fn confirm_images_exited(images: &LegacyImageCustody) -> Result<(), String> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let held: std::collections::HashSet<PathBuf> =
@@ -71,7 +70,6 @@ impl ContainerMigrationCustody for Custody {
         confirm_images_exited(&self.images)
     }
 }
-
 
 pub(super) async fn run(args: Vec<String>) -> Result<(), String> {
     let abort = args.first().is_some_and(|arg| arg == "abort");

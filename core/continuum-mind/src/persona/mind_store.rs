@@ -13,7 +13,8 @@ pub fn seal_continuation(
     persona: Uuid,
     continuation: Option<&crate::cognition::attention::Continuation>,
 ) -> Result<bool, String> {
-    let Some(runtime) = PersonaAircRuntimeRegistry::try_global().and_then(|r| r.get(persona)) else {
+    let Some(runtime) = PersonaAircRuntimeRegistry::try_global().and_then(|r| r.get(persona))
+    else {
         return Ok(false);
     };
     let store = runtime.airc().mind_store().map_err(|e| e.to_string())?;
@@ -44,7 +45,12 @@ pub fn sealed_continuation(persona: Uuid) -> Option<crate::cognition::attention:
     if !store.list().ok()?.contains(&id) {
         return None;
     }
-    match store.get(id).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string())) { // disk boundary: read back from her sealed mind store
+    match store
+        .get(id)
+        .map_err(|e| e.to_string())
+        .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+    {
+        // disk boundary: read back from her sealed mind store
         Ok(c) => Some(c),
         Err(e) => {
             continuum_base::probe!(class = "mind.private.continuation_unreadable", persona = %persona, error = %e, "her sealed continuation did not read back; not restored");

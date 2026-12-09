@@ -194,13 +194,21 @@ impl LaneWait {
                         ledger.next
                     }
                 };
-                if let Some(persona) = resident { ledger.ambient_ticket.insert(persona, ticket); }
+                if let Some(persona) = resident {
+                    ledger.ambient_ticket.insert(persona, ticket);
+                }
                 ledger.entries.get_mut(&self.id)?.ticket = Some(ticket);
                 ticket
             }
         };
-        let head = ledger.entries.iter().filter_map(|(id, e)| e.ticket.map(|t| (t, *id))).min();
-        if head != Some((ticket, self.id)) { return None; }
+        let head = ledger
+            .entries
+            .iter()
+            .filter_map(|(id, e)| e.ticket.map(|t| (t, *id)))
+            .min();
+        if head != Some((ticket, self.id)) {
+            return None;
+        }
         let permit = self.gate.try_acquire_resized(
             self.gate.nondirected_lanes(),
             &self.gate.nondirected_installed,
@@ -218,13 +226,20 @@ impl LaneWait {
         let now = ledger.budget_grants;
         let persona = ledger.entries.get(&self.id).and_then(|entry| entry.persona);
         match persona {
-            Some(persona) if ledger.seated.contains(&persona) =>
-                *ledger.ambient_age.entry(persona).or_insert((now, cohort.max(1))),
+            Some(persona) if ledger.seated.contains(&persona) => *ledger
+                .ambient_age
+                .entry(persona)
+                .or_insert((now, cohort.max(1))),
             _ => (now, cohort.max(1)),
         }
     }
 
     pub(super) fn ambient_aged(&self, origin: (u64, u64)) -> bool {
-        self.gate.progress.lock().budget_grants.wrapping_sub(origin.0) >= origin.1
+        self.gate
+            .progress
+            .lock()
+            .budget_grants
+            .wrapping_sub(origin.0)
+            >= origin.1
     }
 }

@@ -509,7 +509,10 @@ mod tests {
     /// A fixed 16 GiB device, never the runner's: `detect()` panics on a host with no
     /// GPU and sizes the allocation to whatever card the runner has (card c4d84be3).
     fn test_gpu_manager() -> Arc<GpuMemoryManager> {
-        Arc::new(GpuMemoryManager::simulated("test:synthetic", 16 * 1024 * 1024 * 1024))
+        Arc::new(GpuMemoryManager::simulated(
+            "test:synthetic",
+            16 * 1024 * 1024 * 1024,
+        ))
     }
 
     #[test]

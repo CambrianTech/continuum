@@ -42,7 +42,12 @@ pub struct Assigner {
 impl Assigner {
     /// Trials are issued on `first.island`, from `first.seq`, so a recovered contest continues its ids where it left off.
     pub fn new(contestants: &[ContestantId], seed: Seed, first: TrialId) -> Self {
-        Self { contestants: contestants.to_vec(), seed, block: Vec::new(), next: first } // cold: an assigner is built once, with its contest
+        Self {
+            contestants: contestants.to_vec(),
+            seed,
+            block: Vec::new(),
+            next: first,
+        } // cold: an assigner is built once, with its contest
     }
 
     /// The next trial's id and its contestant; `None` with no contestants.

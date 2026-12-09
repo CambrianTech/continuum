@@ -14,5 +14,7 @@ pub(super) fn login_name() -> Result<String, super::NoLoginName> {
     }
     // SAFETY: a non-NULL record's pw_name is a NUL-terminated string.
     let name = unsafe { std::ffi::CStr::from_ptr((*entry).pw_name) };
-    name.to_str().map(str::to_owned).map_err(|_| super::NoLoginName::NotUtf8 { uid })
+    name.to_str()
+        .map(str::to_owned)
+        .map_err(|_| super::NoLoginName::NotUtf8 { uid })
 }

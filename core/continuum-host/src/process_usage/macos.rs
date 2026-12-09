@@ -19,7 +19,11 @@ struct MachTimebaseInfo {
 }
 
 extern "C" {
-    fn proc_pid_rusage(pid: libc::c_int, flavor: libc::c_int, buffer: *mut RusageInfoV4) -> libc::c_int;
+    fn proc_pid_rusage(
+        pid: libc::c_int,
+        flavor: libc::c_int,
+        buffer: *mut RusageInfoV4,
+    ) -> libc::c_int;
     fn mach_timebase_info(info: *mut MachTimebaseInfo) -> libc::c_int;
 }
 
@@ -33,7 +37,10 @@ const SYSTEM_TIME: usize = 1;
 const PHYS_FOOTPRINT: usize = 7;
 
 pub(super) fn cpu_time(pid: u32) -> Option<Duration> {
-    let mut info = RusageInfoV4 { uuid: [0; 16], fields: [0; 35] };
+    let mut info = RusageInfoV4 {
+        uuid: [0; 16],
+        fields: [0; 35],
+    };
     // SAFETY: the buffer is a correctly sized, writable rusage_info_v4; libproc only writes
     // within it for flavor V4.
     if unsafe { proc_pid_rusage(pid as libc::c_int, RUSAGE_INFO_V4, &mut info) } != 0 {
@@ -50,7 +57,10 @@ pub(super) fn cpu_time(pid: u32) -> Option<Duration> {
 }
 
 pub(super) fn footprint(pid: u32) -> Option<u64> {
-    let mut info = RusageInfoV4 { uuid: [0; 16], fields: [0; 35] };
+    let mut info = RusageInfoV4 {
+        uuid: [0; 16],
+        fields: [0; 35],
+    };
     // SAFETY: the buffer is a correctly sized, writable rusage_info_v4; libproc only writes
     // within it for flavor V4.
     if unsafe { proc_pid_rusage(pid as libc::c_int, RUSAGE_INFO_V4, &mut info) } != 0 {

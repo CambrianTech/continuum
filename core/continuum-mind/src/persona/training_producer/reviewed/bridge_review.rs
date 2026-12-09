@@ -24,7 +24,11 @@ pub(crate) async fn bridge_review(event: &airc_core::TranscriptEvent, observer: 
         // An ordinary submission review settles ONLY through the exact binding (Codex
         // root, #5017): a card-wide settle credited every resident's staged rows before
         // exact validation. Card-wide settlement stays for bounded benchmark evidence.
-        let VerifiedReview { review, room, board } = verified;
+        let VerifiedReview {
+            review,
+            room,
+            board,
+        } = verified;
         let admission = self_review(runtime.airc(), &room).await;
         let conn = credit_connection(observer)?;
         consume_observed_review(
@@ -131,23 +135,41 @@ pub(crate) async fn verified_review(
     let airc_work::WorkEvent::WorkSubmissionReviewed(review) = item.event else {
         return Ok(None);
     };
-    let room = crate::persona::room_resolve::resolve_room(airc, Some(&event.room_id.as_uuid().to_string())).await?;
+    let room = crate::persona::room_resolve::resolve_room(
+        airc,
+        Some(&event.room_id.as_uuid().to_string()),
+    )
+    .await?;
     let board = airc
         .work_board_in(&room)
         .await
         .map_err(|e| crate::sdk_codegen::CommandError::Internal(e.to_string()))?;
-    check_review(event.peer_id, &review, board.submission_review(review.review_id)).map_err(|refusal| {
+    check_review(
+        event.peer_id,
+        &review,
+        board.submission_review(review.review_id),
+    )
+    .map_err(|refusal| {
         // The projection keeps WHY it refused a review (lease expired, not the review card's
         // owner, a settled card...): name it, or say it has not folded the review yet, so a
         // deferred credit is diagnosable from the probe alone.
-        let why = match board.last_review_rejection(review.card_id).filter(|rejected| rejected.review_id == review.review_id) {
+        let why = match board
+            .last_review_rejection(review.card_id)
+            .filter(|rejected| rejected.review_id == review.review_id)
+        {
             Some(rejected) => format!("{refusal}: {}", rejected.reason),
-            None if refusal == ReviewRefusal::NotAccepted => format!("{refusal}: not folded into this projection yet"),
+            None if refusal == ReviewRefusal::NotAccepted => {
+                format!("{refusal}: not folded into this projection yet")
+            }
             None => refusal.to_string(),
         };
         crate::sdk_codegen::CommandError::Invalid(why)
     })?;
-    Ok(Some(VerifiedReview { review, room, board }))
+    Ok(Some(VerifiedReview {
+        review,
+        room,
+        board,
+    }))
 }
 
 /// The in-process connection a persona's credit store is reached through.
@@ -159,7 +181,9 @@ pub fn credit_connection(
     })?;
     Ok(Connection::new(InProcessTransport::new(
         executor,
-        Some(CallerIdentity::local_persona(crate::identity::PeerId::from_uuid(persona))),
+        Some(CallerIdentity::local_persona(
+            crate::identity::PeerId::from_uuid(persona),
+        )),
     )))
 }
 
@@ -258,7 +282,9 @@ pub async fn consume_as_publisher(
         ));
     }
     // The publisher must actually inhabit this activity; never substitute focus.
-    let room = crate::persona::room_resolve::resolve_room(runtime.airc(), Some(&room_id.to_string())).await?;
+    let room =
+        crate::persona::room_resolve::resolve_room(runtime.airc(), Some(&room_id.to_string()))
+            .await?;
     let admission = self_review(runtime.airc(), &room).await;
     let conn = Connection::new(InProcessTransport::new(
         executor,
@@ -518,7 +544,9 @@ pub enum CreditBindingError {
         "generation {0} must identify exactly one staged revision for this persona, card and claim"
     )]
     AmbiguousGeneration(String),
-    #[error("generation {generation} was staged as evidence for card {card}, not this submission's")]
+    #[error(
+        "generation {generation} was staged as evidence for card {card}, not this submission's"
+    )]
     StagedElsewhere { generation: String, card: Uuid },
     #[error("selected credit does not belong to this persona, card and accepted claim")]
     WrongSelection,
@@ -597,8 +625,16 @@ pub async fn consume_review_with_boundary<T: Transport>(
     self_review: &SelfReview,
     dream: Option<&crate::cognition::dream_consolidation::DreamConsolidationRegion>,
 ) -> Result<ReviewedCredit, CreditBindingError> {
-    let credit =
-        consume_review_credit(conn, persona_name, persona_id, room_id, board, review_id, self_review).await?;
+    let credit = consume_review_credit(
+        conn,
+        persona_name,
+        persona_id,
+        room_id,
+        board,
+        review_id,
+        self_review,
+    )
+    .await?;
     if credit.state == ReviewedCreditState::Accepted
         && credit.decision_review_id == Some(review_id.as_uuid())
     {

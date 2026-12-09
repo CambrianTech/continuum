@@ -205,7 +205,11 @@ impl PersonaAircRuntimeRegistry {
             Ok(handle) => {
                 let rt = runtime_arc.clone();
                 let task = handle.spawn(async move {
-                    crate::persona::training_producer::reconcile_reviews(rt.agent_name(), rt.airc()).await;
+                    crate::persona::training_producer::reconcile_reviews(
+                        rt.agent_name(),
+                        rt.airc(),
+                    )
+                    .await;
                 });
                 crate::persona::airc_citizen::AircCitizen::own_task(runtime_arc.as_ref(), task);
             }
@@ -334,7 +338,9 @@ impl PersonaAircRuntimeRegistry {
 
     /// The role she was spawned for; `None` if she is not online or was never stamped.
     pub fn role_of(&self, persona_id: Uuid) -> Option<crate::experience::role::RoleId> {
-        self.inner.get(&persona_id).and_then(|e| e.role.get().copied())
+        self.inner
+            .get(&persona_id)
+            .and_then(|e| e.role.get().copied())
     }
 
     /// The persona's autonomic-quiesce flag (a shared handle). The service loop
@@ -377,10 +383,7 @@ impl PersonaAircRuntimeRegistry {
     /// would deadlock waiting on a warm slot she is forbidden to take — is unit-testable
     /// without a live airc daemon (a real `PersonaSlot` needs one). One truth for both
     /// verbs; the only difference is whether `except` is `Some`.
-    fn quiesce_lease_over(
-        pairs: Vec<(Uuid, Arc<AtomicBool>)>,
-        except: &[Uuid],
-    ) -> QuiesceLease {
+    fn quiesce_lease_over(pairs: Vec<(Uuid, Arc<AtomicBool>)>, except: &[Uuid]) -> QuiesceLease {
         let total = pairs.len();
         let flags: Vec<Arc<AtomicBool>> = pairs
             .into_iter()
@@ -637,11 +640,19 @@ impl crate::cognition::channel_digest_region::PersonaChannelReader for PersonaAi
         PersonaAircRuntimeRegistry::live_personas(self)
     }
 
-    fn reader_and_room(&self, persona_id: Uuid) -> Option<(Arc<dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader>, Uuid)> {
+    fn reader_and_room(
+        &self,
+        persona_id: Uuid,
+    ) -> Option<(
+        Arc<dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader>,
+        Uuid,
+    )> {
         let runtime = self.get(persona_id)?;
         let room = runtime.default_room().as_uuid();
         // PersonaAircRuntime: AircTranscriptReader — upcast the Arc.
-        let reader: Arc<dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader> = runtime;
+        let reader: Arc<
+            dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader,
+        > = runtime;
         Some((reader, room))
     }
 }

@@ -24,10 +24,7 @@ use crate::cognition::card_facts::short8;
 /// so the first hit is the only hit. A caller can only read boards of rooms it is
 /// SUBSCRIBED to, so this widens no visibility — it only stops discarding what
 /// the caller can already see.
-pub async fn room_holding_card(
-    airc: &Arc<Airc>,
-    card_id: WorkCardId,
-) -> Option<airc_lib::Room> {
+pub async fn room_holding_card(airc: &Arc<Airc>, card_id: WorkCardId) -> Option<airc_lib::Room> {
     card_in_subscribed_rooms(airc, card_id)
         .await
         .map(|(room, _)| room)
@@ -113,20 +110,29 @@ pub struct BoardHorizon {
 /// (`Shown::resolve_in`). Each board names its own cards (airc-work's `BoardSnapshot` scope).
 impl ShownScope<WorkCardId> for BoardHorizon {
     fn shown_ids(&self) -> Vec<WorkCardId> {
-        self.boards.iter().flat_map(|(_, board)| ShownScope::<WorkCardId>::shown_ids(&board.snapshot())).collect()
+        self.boards
+            .iter()
+            .flat_map(|(_, board)| ShownScope::<WorkCardId>::shown_ids(&board.snapshot()))
+            .collect()
     }
 }
 
 /// Every live claim on her subscribed boards: where a claim handle she was shown resolves.
 impl ShownScope<ClaimId> for BoardHorizon {
     fn shown_ids(&self) -> Vec<ClaimId> {
-        self.boards.iter().flat_map(|(_, board)| ShownScope::<ClaimId>::shown_ids(&board.snapshot())).collect()
+        self.boards
+            .iter()
+            .flat_map(|(_, board)| ShownScope::<ClaimId>::shown_ids(&board.snapshot()))
+            .collect()
     }
 }
 
 impl BoardHorizon {
     pub(crate) fn readable_room_names(&self) -> Vec<String> {
-        self.boards.iter().map(|(room, _)| room.name.clone()).collect()
+        self.boards
+            .iter()
+            .map(|(room, _)| room.name.clone())
+            .collect()
     }
 
     /// The truthful "not found" for this walk — see [`not_found_in`]. `label` is the

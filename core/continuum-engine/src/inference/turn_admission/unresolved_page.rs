@@ -102,21 +102,40 @@ impl UnresolvedPage {
         self.retain(custody, |_, custody| drop(custody));
     }
 
-    pub(crate) fn resume<C: Send + 'static>(self, custody: C) -> tokio::sync::oneshot::Receiver<PageResolution<C>> {
+    pub(crate) fn resume<C: Send + 'static>(
+        self,
+        custody: C,
+    ) -> tokio::sync::oneshot::Receiver<PageResolution<C>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.retain(custody, move |released, custody| {
             let outcome = match released {
                 Released::Verified(Terminal::Completed) => PageResolution::Completed(custody),
                 Released::Verified(Terminal::Rejected) => PageResolution::Rejected(custody),
-                Released::Fenced(_) | Released::Condemned => { drop(custody); PageResolution::Fenced }
+                Released::Fenced(_) | Released::Condemned => {
+                    drop(custody);
+                    PageResolution::Fenced
+                }
             };
             let _ = tx.send(outcome); // dropped continuation releases custody only after its proof
         });
         rx
     }
 
-    fn retain<C: Send + 'static>(self, custody: C, complete: impl FnOnce(Released, C) + Send + 'static) {
-        let Self { root, action, slot, filename, cpu_spent: _, checkpoint, mut pending, liveness } = self;
+    fn retain<C: Send + 'static>(
+        self,
+        custody: C,
+        complete: impl FnOnce(Released, C) + Send + 'static,
+    ) {
+        let Self {
+            root,
+            action,
+            slot,
+            filename,
+            cpu_spent: _,
+            checkpoint,
+            mut pending,
+            liveness,
+        } = self;
         let endpoint = crate::inference::slots::directory().endpoint(&root);
         // Subscribed before the check, so a condemnation between them is never missed.
         let mut condemned = liveness.condemnation().next();

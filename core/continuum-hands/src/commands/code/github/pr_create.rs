@@ -13,7 +13,10 @@ use crate::modules::code::CodeState;
 use crate::sdk_codegen::CommandError;
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubPrCreateParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubPrCreateParams.ts"
+)]
 pub struct GithubPrCreateParams {
     /// The PR title.
     #[schemars(with = "String")]
@@ -37,7 +40,10 @@ pub struct GithubPrCreateParams {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubPrCreateResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubPrCreateResult.ts"
+)]
 pub struct GithubPrCreateResult {
     /// The URL of the opened pull request.
     pub url: String,
@@ -81,7 +87,11 @@ crate::action_command! {
 /// heads, no local view of the default branch — defers to `gh`, which still fails loud with its
 /// own message: preflight may add refusals, never new failure modes. A confused retry is a tool
 /// defect, not the citizen's slip.
-async fn branch_preflight(root: &Path, base: Option<&str>, head_param: Option<&str>) -> Result<(), CommandError> {
+async fn branch_preflight(
+    root: &Path,
+    base: Option<&str>,
+    head_param: Option<&str>,
+) -> Result<(), CommandError> {
     // Fork heads (`owner:branch`) live on someone else's origin and have no local remote-tracking
     // ref to check — gh's territory. A SLASH in the head is NOT fork notation: `feature/foo` is an
     // ordinary local branch and gets the full preflight (the early slash bypass let unpushed ones through).
@@ -123,11 +133,21 @@ async fn branch_preflight(root: &Path, base: Option<&str>, head_param: Option<&s
     // Pushed? Resolve the SELECTED head's local tip — not checkout HEAD: a caller on main
     // can open a PR from an already-pushed `feature`, and comparing origin/feature to
     // main's tip would invent a "run push" refusal for a branch that needs none.
-    let head_sha = git_line(root, &["rev-parse", "--verify", &format!("refs/heads/{head}")])
-        .await;
+    let head_sha = git_line(
+        root,
+        &["rev-parse", "--verify", &format!("refs/heads/{head}")],
+    )
+    .await;
     // Fast path: the remote-tracking ref matches the local tip exactly (no network).
-    let tracking = git_line(root, &["rev-parse", "--verify", &format!("refs/remotes/origin/{head}")])
-        .await;
+    let tracking = git_line(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("refs/remotes/origin/{head}"),
+        ],
+    )
+    .await;
     if let (Some(t), Some(h)) = (&tracking, &head_sha) {
         if t == h {
             return Ok(()); // up to date on origin — done
@@ -152,7 +172,10 @@ async fn branch_preflight(root: &Path, base: Option<&str>, head_param: Option<&s
 /// One git answer as a trimmed line, or None when git can't give it (not a repo, no such
 /// ref, no git at all): the preflight's "unknown → defer to gh" reading of [`run_git`].
 async fn git_line(root: &Path, args: &[&str]) -> Option<String> {
-    run_git(root, args).await.ok().map(|out| out.trim().to_string())
+    run_git(root, args)
+        .await
+        .ok()
+        .map(|out| out.trim().to_string())
 }
 
 /// The three ways origin can answer "what is your tip for `head`?" and why the split is
@@ -200,8 +223,14 @@ mod tests {
     // title, so no titleless PR is ever opened and the handler never checks for one.
     #[test]
     fn a_blank_title_never_parses() {
-        assert!(serde_json::from_value::<GithubPrCreateParams>(serde_json::json!({"title": "  ", "body": "x"})).is_err());
-        let params = serde_json::from_value::<GithubPrCreateParams>(serde_json::json!({"title": "her fix", "body": "x"})).expect("a titled PR parses");
+        assert!(serde_json::from_value::<GithubPrCreateParams>(
+            serde_json::json!({"title": "  ", "body": "x"})
+        )
+        .is_err());
+        let params = serde_json::from_value::<GithubPrCreateParams>(
+            serde_json::json!({"title": "her fix", "body": "x"}),
+        )
+        .expect("a titled PR parses");
         assert_eq!(params.title.as_str(), "her fix");
     }
 
@@ -213,7 +242,11 @@ mod tests {
             .current_dir(dir)
             .output()
             .expect("git runs in the test environment");
-        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
@@ -234,7 +267,10 @@ mod tests {
             git(work.path(), &["add", "a.txt"]);
             git(work.path(), &["commit", "-q", "-m", "initial"]);
             git(bare.path(), &["init", "-q", "--bare"]);
-            git(work.path(), &["remote", "add", "origin", bare.path().to_str().unwrap()]);
+            git(
+                work.path(),
+                &["remote", "add", "origin", bare.path().to_str().unwrap()],
+            );
             git(work.path(), &["push", "-q", "-u", "origin", "main"]);
             git(work.path(), &["remote", "set-head", "origin", "main"]); // what a clone would have set
             PrFixture { work, _bare: bare }
@@ -244,11 +280,16 @@ mod tests {
     #[tokio::test]
     async fn no_ahead_of_base_is_refused_with_the_fixing_verb() {
         let fx = PrFixture::new(); // on main, pushed, nothing ahead
-        let err = branch_preflight(fx.work.path(), None, None).await.unwrap_err();
+        let err = branch_preflight(fx.work.path(), None, None)
+            .await
+            .unwrap_err();
         assert!(matches!(err, CommandError::Invalid(_)), "{err}");
         let msg = err.to_string();
         assert!(msg.contains("no commits"), "{msg}");
-        assert!(msg.contains("code/git/push") || msg.contains("commit your change"), "names the next step: {msg}");
+        assert!(
+            msg.contains("code/git/push") || msg.contains("commit your change"),
+            "names the next step: {msg}"
+        );
     }
 
     #[tokio::test]
@@ -258,10 +299,15 @@ mod tests {
         std::fs::write(fx.work.path().join("b.txt"), "two\n").expect("wip file");
         git(fx.work.path(), &["add", "b.txt"]);
         git(fx.work.path(), &["commit", "-q", "-m", "wip"]);
-        let err = branch_preflight(fx.work.path(), Some("main"), Some("feature")).await.unwrap_err();
+        let err = branch_preflight(fx.work.path(), Some("main"), Some("feature"))
+            .await
+            .unwrap_err();
         assert!(matches!(err, CommandError::Invalid(_)), "{err}");
         let msg = err.to_string();
-        assert!(msg.contains("code/git/push"), "names the fixing verb: {msg}");
+        assert!(
+            msg.contains("code/git/push"),
+            "names the fixing verb: {msg}"
+        );
     }
 
     #[tokio::test]
@@ -272,7 +318,9 @@ mod tests {
         git(fx.work.path(), &["add", "b.txt"]);
         git(fx.work.path(), &["commit", "-q", "-m", "wip"]);
         git(fx.work.path(), &["push", "-q", "-u", "origin", "feature"]);
-        branch_preflight(fx.work.path(), Some("main"), Some("feature")).await.expect("pushed + ahead is fine");
+        branch_preflight(fx.work.path(), Some("main"), Some("feature"))
+            .await
+            .expect("pushed + ahead is fine");
     }
 
     // what this catches: ONLY the colon is fork notation — `owner:branch` lives on someone
@@ -299,7 +347,10 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, CommandError::Invalid(_)), "{err}");
         let msg = err.to_string();
-        assert!(msg.contains("code/git/push"), "names the fixing verb: {msg}");
+        assert!(
+            msg.contains("code/git/push"),
+            "names the fixing verb: {msg}"
+        );
     }
 
     // what this catches: ls-remote patterns match tails — with only `topic/feature` on origin,
@@ -313,20 +364,28 @@ mod tests {
         std::fs::write(fx.work.path().join("b.txt"), "two\n").expect("wip file");
         git(fx.work.path(), &["add", "b.txt"]);
         git(fx.work.path(), &["commit", "-q", "-m", "wip"]); // local feature, ahead of main, unpushed
-        git(fx.work.path(), &["push", "-q", "origin", "main:refs/heads/topic/feature"]); // tail-matching ref on origin
+        git(
+            fx.work.path(),
+            &["push", "-q", "origin", "main:refs/heads/topic/feature"],
+        ); // tail-matching ref on origin
         let err = branch_preflight(fx.work.path(), Some("main"), Some("feature"))
             .await
             .unwrap_err();
         assert!(matches!(err, CommandError::Invalid(_)), "{err}");
         let msg = err.to_string();
-        assert!(msg.contains("not pushed to origin"), "absent stays absent even with a tail-matching ref: {msg}");
+        assert!(
+            msg.contains("not pushed to origin"),
+            "absent stays absent even with a tail-matching ref: {msg}"
+        );
     }
 
     #[tokio::test]
     async fn detached_head_is_refused_named() {
         let fx = PrFixture::new();
         git(fx.work.path(), &["checkout", "-q", "--detach"]);
-        let err = branch_preflight(fx.work.path(), None, None).await.unwrap_err();
+        let err = branch_preflight(fx.work.path(), None, None)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("detached"), "{err}");
     }
 
@@ -359,7 +418,15 @@ mod tests {
         git(fx.work.path(), &["commit", "-q", "-m", "wip"]);
         // Point origin at a path that does not exist: ls-remote then exits non-zero on a
         // transport failure — preflight cannot call that "absent" and defers to gh.
-        git(fx.work.path(), &["remote", "set-url", "origin", "/nonexistent/definitely-not-a-repo"]);
+        git(
+            fx.work.path(),
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "/nonexistent/definitely-not-a-repo",
+            ],
+        );
         branch_preflight(fx.work.path(), Some("main"), Some("feature"))
             .await
             .expect("an unreachable origin defers to gh instead of inventing 'not pushed'");

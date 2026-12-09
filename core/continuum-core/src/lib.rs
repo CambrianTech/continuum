@@ -9,7 +9,10 @@
 //!
 //! Architecture: Rust is the brain, TypeScript is the face.
 //! Target: 60-70% Rust (cognition, compute, real-time), 30-40% TypeScript (UI only)
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 #![deny(clippy::await_holding_lock)] // clean on 2026-11-08 (#5858 CI); CI's clippy step enforces it
 
@@ -24,29 +27,31 @@ extern crate self as continuum_core;
 // The microkernel (core/continuum-kernel): re-exported module by module so `crate::runtime::…`
 // paths, and `continuum_core::runtime::…` for every other crate, keep resolving to the one
 // owner. New code may name `continuum_kernel` directly.
-pub use continuum_engine::{ai, capacity, inference, inference_capability, model_registry, sensory};
+pub use continuum_engine::{
+    ai, capacity, inference, inference_capability, model_registry, sensory,
+};
 pub use continuum_hands::code;
+pub use continuum_kernel::{
+    action_command, clog_debug, clog_error, clog_info, clog_warn, log_debug, log_error, log_info,
+    log_warn, register_command, register_event, register_outcome, register_stateless_command,
+    stack, time_async, time_section,
+};
+pub use continuum_kernel::{
+    concurrency, docker_tier, docker_tier_pool, entity_schemas, governor, gpu, identity, logging,
+    orm, paging, paths, probe_query, probe_stream, resource_broker, resources, routing, runtime,
+    sdk_codegen, system_resources,
+};
 pub use continuum_live::{live, media};
 pub use continuum_mind::{
     cognition, context, experience, genome, memory, perception, persona, recipe, vdd,
 };
-pub use continuum_kernel::{
-    concurrency, docker_tier, docker_tier_pool, entity_schemas, governor, gpu, identity, logging, orm,
-    paging, paths, probe_query, probe_stream, resource_broker, resources, routing, runtime,
-    sdk_codegen, system_resources,
-};
-pub use continuum_kernel::{
-    action_command, clog_debug, clog_error, clog_info, clog_warn, log_debug, log_error, log_info,
-    log_warn, register_command, register_event, register_outcome, register_stateless_command, stack,
-    time_async, time_section,
-};
 pub mod airc;
+pub mod boot_plan;
 pub mod commands;
 pub mod comms;
 pub mod contracts;
 pub mod forge;
 pub mod http;
-pub mod boot_plan;
 pub mod interface;
 pub mod ipc;
 pub mod modules;
@@ -54,10 +59,11 @@ pub mod provisioning;
 #[cfg(test)]
 pub(crate) mod test_env;
 
-
+pub use cognition::conversation::types::{
+    InboxMessage, InboxTask, Modality, Mood, PersonaState, QueueItem, SenderType,
+};
 pub use continuum_kernel::concurrency::*;
 pub use live::VoiceOrchestrator;
-pub use cognition::conversation::types::{InboxMessage, InboxTask, Modality, Mood, PersonaState, QueueItem, SenderType};
 pub use persona::{CognitionDecision, PersonaCognitionEngine, PersonaInbox, PriorityScore};
 // Easy logging macros - auto-route to proper log files based on module_path!()
 // Usage: clog_info!("Session started"); clog_warn!("Warning"); etc.

@@ -8,7 +8,8 @@ use super::*;
 pub(super) enum CheckpointCommand {
     Inspect {
         source: PathBuf,
-        persona_id: continuum_core::cognition::persona_workspace::checkpoint_adoption::DeclaredPersona,
+        persona_id:
+            continuum_core::cognition::persona_workspace::checkpoint_adoption::DeclaredPersona,
         plan: PathBuf,
     },
     Adopt {

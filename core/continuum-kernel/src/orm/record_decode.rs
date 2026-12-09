@@ -56,19 +56,35 @@ mod tests {
     // null still reads as null; a required field that is NULL still refuses.
     #[test]
     fn a_column_the_row_predates_reads_as_absent_and_a_written_null_as_null() {
-        let older = serde_json::json!({ "sequence": 7, "learned": null, "note": null, "payload": 1 });
+        let older =
+            serde_json::json!({ "sequence": 7, "learned": null, "note": null, "payload": 1 });
         assert_eq!(
             decode_row::<Row>(older).expect("test: an older row decodes"), // JUSTIFIED: test fixture
-            Row { sequence: 7, learned: 0, note: None, payload: Value::from(1) },
+            Row {
+                sequence: 7,
+                learned: 0,
+                note: None,
+                payload: Value::from(1)
+            },
             "learned defaults"
         );
-        let written = serde_json::json!({ "sequence": 7, "learned": 2, "note": null, "payload": null });
+        let written =
+            serde_json::json!({ "sequence": 7, "learned": 2, "note": null, "payload": null });
         assert_eq!(
             decode_row::<Row>(written).expect("test: a written null decodes"), // JUSTIFIED: test fixture
-            Row { sequence: 7, learned: 2, note: None, payload: Value::Null },
+            Row {
+                sequence: 7,
+                learned: 2,
+                note: None,
+                payload: Value::Null
+            },
             "the written null payload stays null"
         );
-        let required = serde_json::json!({ "sequence": null, "learned": 3, "note": null, "payload": 1 });
-        assert!(decode_row::<Row>(required).is_err(), "a required field NULL is still refused");
+        let required =
+            serde_json::json!({ "sequence": null, "learned": 3, "note": null, "payload": 1 });
+        assert!(
+            decode_row::<Row>(required).is_err(),
+            "a required field NULL is still refused"
+        );
     }
 }

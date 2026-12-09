@@ -198,7 +198,6 @@ impl GpuDeviceProbe for MetalProbe {
     }
 }
 
-
 /// Read (free_bytes, process_bytes) for the current tick. Branches
 /// on memory mode:
 ///
@@ -236,7 +235,6 @@ fn sample_memory(
         }
     }
 }
-
 
 // ─── Tests ──────────────────────────────────────────────────────────────
 //
@@ -449,8 +447,12 @@ mod tests {
         assert_eq!(snap.device_name, monitor.device_name());
         // Both sides must be readings — a snapshot taken after a live tick that
         // carried no free value would mean the snapshot path lost it.
-        let snap_free = snap.free_bytes.expect("snapshot carries the live free reading") as i64;
-        let live_free = monitor.free_bytes().expect("monitor has a live free reading") as i64;
+        let snap_free = snap
+            .free_bytes
+            .expect("snapshot carries the live free reading") as i64;
+        let live_free = monitor
+            .free_bytes()
+            .expect("monitor has a live free reading") as i64;
         let dt = (snap_free - live_free).unsigned_abs();
         assert!(
             dt < 1_000_000_000,

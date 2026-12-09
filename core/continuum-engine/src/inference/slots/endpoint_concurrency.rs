@@ -57,7 +57,10 @@ impl EndpointConcurrency {
         Self {
             circulation: Arc::new(Circulation {
                 permits: Arc::new(Semaphore::new(0)),
-                counts: Mutex::new(Counts { issued: 0, target: 0 }),
+                counts: Mutex::new(Counts {
+                    issued: 0,
+                    target: 0,
+                }),
                 returned: Arc::new(Notify::new()),
                 turns_waiting: Arc::new(AtomicUsize::new(0)),
             }),
@@ -83,7 +86,9 @@ impl EndpointConcurrency {
     /// Generations decoding beside one more, for the speculation draft limit.
     pub fn decoding_others(&self) -> usize {
         let counts = self.circulation.counts.lock();
-        counts.issued.saturating_sub(self.circulation.permits.available_permits() + 1)
+        counts
+            .issued
+            .saturating_sub(self.circulation.permits.available_permits() + 1)
     }
 
     /// Size the endpoint to `slots` (its installed generation's pool), at once in both directions:
@@ -97,8 +102,12 @@ impl EndpointConcurrency {
         counts.target = slots;
         if slots > counts.issued {
             circulation.permits.add_permits(slots - counts.issued);
-            continuum_base::probe!(class = "inference.permits.grown", from = counts.issued as u64, to = slots as u64,
-                "the endpoint's decode permits grew to its generation's slot count");
+            continuum_base::probe!(
+                class = "inference.permits.grown",
+                from = counts.issued as u64,
+                to = slots as u64,
+                "the endpoint's decode permits grew to its generation's slot count"
+            );
             counts.issued = slots;
             drop(counts);
             circulation.returned.notify_waiters(); // the boot's waiters had no permit to wait for
@@ -113,8 +122,12 @@ impl EndpointConcurrency {
                 Err(_) => break, // the rest are held: each retires as it returns
             }
         }
-        continuum_base::probe!(class = "inference.permits.shrunk", issued = counts.issued as u64, target = slots as u64,
-            "the endpoint's free surplus permits retired; held ones retire as they return");
+        continuum_base::probe!(
+            class = "inference.permits.shrunk",
+            issued = counts.issued as u64,
+            target = slots as u64,
+            "the endpoint's free surplus permits retired; held ones retire as they return"
+        );
     }
 }
 
@@ -169,7 +182,10 @@ pub struct DecodeClaim {
 
 impl DecodeClaim {
     pub fn new(class: super::SlotClass) -> Self {
-        Self { class, waiting: None }
+        Self {
+            class,
+            waiting: None,
+        }
     }
 }
 
@@ -185,8 +201,13 @@ struct ForegroundWaiting {
 
 impl Drop for ForegroundWaiting {
     fn drop(&mut self) {
-        continuum_base::probe!(class = "inference.decode_permit.turn_waited", request = self.class.as_str(), ms = self.since.elapsed().as_millis() as u64,
-            waiting = self.turns_waiting.load(Ordering::Acquire) as u64, "a foreground request's wait for the decode permit ended");
+        continuum_base::probe!(
+            class = "inference.decode_permit.turn_waited",
+            request = self.class.as_str(),
+            ms = self.since.elapsed().as_millis() as u64,
+            waiting = self.turns_waiting.load(Ordering::Acquire) as u64,
+            "a foreground request's wait for the decode permit ended"
+        );
         if self.turns_waiting.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.returned.notify_waiters();
         }
@@ -214,7 +235,11 @@ impl DecodeBound {
     /// A free permit within the endpoint's size, or `NoPermits`.
     pub fn try_acquire(&self) -> Result<DecodePermit, TryAcquireError> {
         let permit = Arc::clone(&self.permits).try_acquire_owned()?;
-        Ok(DecodePermit { permit: Some(permit), returned: Arc::clone(&self.returned), retire: self.retire.clone() })
+        Ok(DecodePermit {
+            permit: Some(permit),
+            returned: Arc::clone(&self.returned),
+            retire: self.retire.clone(),
+        })
     }
 
     /// The ONE priority decision, for a caller holding something it must not keep across a wait (a
@@ -271,14 +296,20 @@ pub struct DecodePermit {
 
 impl Drop for DecodePermit {
     fn drop(&mut self) {
-        let Some(permit) = self.permit.take() else { return };
+        let Some(permit) = self.permit.take() else {
+            return;
+        };
         if let Some(circulation) = &self.retire {
             let mut counts = circulation.counts.lock();
             if counts.issued > counts.target {
                 permit.forget();
                 counts.issued -= 1;
-                continuum_base::probe!(class = "inference.permits.retired", issued = counts.issued as u64, target = counts.target as u64,
-                    "a returning decode permit retired toward the endpoint's smaller generation");
+                continuum_base::probe!(
+                    class = "inference.permits.retired",
+                    issued = counts.issued as u64,
+                    target = counts.target as u64,
+                    "a returning decode permit retired toward the endpoint's smaller generation"
+                );
                 return;
             }
             drop(permit); // returned under the lock, so a concurrent shrink counts it
@@ -291,8 +322,8 @@ impl Drop for DecodePermit {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::SlotClass;
+    use super::*;
 
     /// A caller of `class` waiting for a permit, holding nothing.
     async fn waiting(bound: &DecodeBound, class: SlotClass) -> DecodePermit {
@@ -318,7 +349,11 @@ mod tests {
         endpoint.retarget(1);
         let bound = endpoint.bound();
         let admitted: Vec<_> = (0..4).filter_map(|_| bound.try_acquire().ok()).collect();
-        assert_eq!(admitted.len(), 1, "the smaller generation admits its one slot, at once");
+        assert_eq!(
+            admitted.len(),
+            1,
+            "the smaller generation admits its one slot, at once"
+        );
         assert_eq!(issued(&endpoint), 1);
     }
 
@@ -331,19 +366,31 @@ mod tests {
         let endpoint = EndpointConcurrency::new();
         endpoint.retarget(4);
         let bound = endpoint.bound();
-        let mut held: Vec<_> = (0..4).map(|_| bound.try_acquire().expect("test: a free permit")).collect();
+        let mut held: Vec<_> = (0..4)
+            .map(|_| bound.try_acquire().expect("test: a free permit"))
+            .collect();
         let waiter = waiting(&bound, SlotClass::Background);
         tokio::pin!(waiter);
-        assert!(futures::poll!(&mut waiter).is_pending(), "queued behind four held permits");
+        assert!(
+            futures::poll!(&mut waiter).is_pending(),
+            "queued behind four held permits"
+        );
         endpoint.retarget(1);
         for returned in 1..=3 {
             drop(held.pop());
-            assert!(futures::poll!(&mut waiter).is_pending(), "returned permit {returned} retired, not handed on");
+            assert!(
+                futures::poll!(&mut waiter).is_pending(),
+                "returned permit {returned} retired, not handed on"
+            );
             assert_eq!(issued(&endpoint), 4 - returned);
         }
         drop(held.pop());
         let admitted = waiter.await;
-        assert_eq!(issued(&endpoint), 1, "the last held permit was the one slot, and it went to the waiter");
+        assert_eq!(
+            issued(&endpoint),
+            1,
+            "the last held permit was the one slot, and it went to the waiter"
+        );
         drop(admitted);
         assert_eq!(available(&endpoint), 1);
     }
@@ -358,15 +405,30 @@ mod tests {
         endpoint.retarget(1);
         let bound = endpoint.bound();
         let held = bound.try_acquire().expect("test: a free permit");
-        let returned = bound.try_claim(&mut DecodeClaim::new(SlotClass::Background)).err().expect("test: none free while it is held");
+        let returned = bound
+            .try_claim(&mut DecodeClaim::new(SlotClass::Background))
+            .err()
+            .expect("test: none free while it is held");
         let waiter = waiting(&bound, SlotClass::Background);
         tokio::pin!(waiter);
-        assert!(futures::poll!(&mut waiter).is_pending(), "queued behind the held permit");
+        assert!(
+            futures::poll!(&mut waiter).is_pending(),
+            "queued behind the held permit"
+        );
         drop(held);
         returned.await; // registered before the return: never missed
-        assert_eq!(available(&endpoint), 1, "returned to the semaphore, not assigned to the waiter");
-        let tried = bound.try_acquire().expect("test: a try takes the returned permit");
-        assert!(futures::poll!(&mut waiter).is_pending(), "the waiter woke, found it taken, and waits again");
+        assert_eq!(
+            available(&endpoint),
+            1,
+            "returned to the semaphore, not assigned to the waiter"
+        );
+        let tried = bound
+            .try_acquire()
+            .expect("test: a try takes the returned permit");
+        assert!(
+            futures::poll!(&mut waiter).is_pending(),
+            "the waiter woke, found it taken, and waits again"
+        );
         drop(tried);
         drop(waiter.await);
     }
@@ -379,7 +441,10 @@ mod tests {
         let bound = endpoint.bound();
         let waiter = waiting(&bound, SlotClass::Background);
         tokio::pin!(waiter);
-        assert!(futures::poll!(&mut waiter).is_pending(), "no permits before a generation");
+        assert!(
+            futures::poll!(&mut waiter).is_pending(),
+            "no permits before a generation"
+        );
         endpoint.retarget(1);
         drop(waiter.await);
         assert_eq!(issued(&endpoint), 1);
@@ -395,10 +460,18 @@ mod tests {
         let bound = endpoint.bound();
         let held = bound.try_acquire().expect("test: a free permit");
         endpoint.retarget(0);
-        assert_eq!((issued(&endpoint), available(&endpoint)), (1, 0), "the free one retired, the held one kept");
+        assert_eq!(
+            (issued(&endpoint), available(&endpoint)),
+            (1, 0),
+            "the free one retired, the held one kept"
+        );
         endpoint.retarget(3);
         drop(held);
-        assert_eq!((issued(&endpoint), available(&endpoint)), (3, 3), "the held permit returned into the larger size");
+        assert_eq!(
+            (issued(&endpoint), available(&endpoint)),
+            (3, 3),
+            "the held permit returned into the larger size"
+        );
     }
 
     // what this catches: an adapter's own bound (cloud) treated as an endpoint's, retiring its permits.
@@ -417,7 +490,10 @@ mod tests {
         let held = bound.try_acquire().expect("test: a free permit"); // expect: the test's own precondition
         let waiter = waiting(&bound, SlotClass::Background);
         tokio::pin!(waiter);
-        assert!(futures::poll!(&mut waiter).is_pending(), "queued behind the held permit");
+        assert!(
+            futures::poll!(&mut waiter).is_pending(),
+            "queued behind the held permit"
+        );
         drop(held);
         drop(waiter.await);
         assert_eq!(bound.available_permits(), 1);
@@ -440,9 +516,18 @@ mod tests {
         tokio::pin!(dream);
         assert!(futures::poll!(&mut dream).is_pending());
         drop(held);
-        assert!(futures::poll!(&mut dream).is_pending(), "the returned permit is left for the turn");
-        let admitted = bound.try_claim(&mut turn).ok().expect("test: the turn takes it"); // expect: the test's own precondition
-        assert!(turn.waiting.is_none(), "holding a permit, she no longer waits");
+        assert!(
+            futures::poll!(&mut dream).is_pending(),
+            "the returned permit is left for the turn"
+        );
+        let admitted = bound
+            .try_claim(&mut turn)
+            .ok()
+            .expect("test: the turn takes it"); // expect: the test's own precondition
+        assert!(
+            turn.waiting.is_none(),
+            "holding a permit, she no longer waits"
+        );
         assert!(futures::poll!(&mut dream).is_pending(), "the turn holds it");
         drop(admitted);
         drop(dream.await);
@@ -461,13 +546,30 @@ mod tests {
         let bound = endpoint.bound();
         let held = bound.try_acquire().expect("test: the one permit"); // expect: the test's own precondition
         let mut turn = DecodeClaim::new(SlotClass::Turn); // a turn, whether or not it names a page
-        assert!(bound.try_claim(&mut turn).is_err(), "the turn finds none and waits");
+        assert!(
+            bound.try_claim(&mut turn).is_err(),
+            "the turn finds none and waits"
+        );
         drop(held);
         let mut dream = DecodeClaim::new(SlotClass::Dream);
-        assert!(bound.try_claim(&mut dream).is_err(), "the free permit is not the dream's while the turn waits");
-        assert!(dream.waiting.is_none(), "background work is never counted waiting");
-        drop(bound.try_claim(&mut turn).ok().expect("test: the turn takes it")); // expect: the test's own precondition
-        assert!(bound.try_claim(&mut dream).is_ok(), "no foreground claim waits: the dream goes");
+        assert!(
+            bound.try_claim(&mut dream).is_err(),
+            "the free permit is not the dream's while the turn waits"
+        );
+        assert!(
+            dream.waiting.is_none(),
+            "background work is never counted waiting"
+        );
+        drop(
+            bound
+                .try_claim(&mut turn)
+                .ok()
+                .expect("test: the turn takes it"),
+        ); // expect: the test's own precondition
+        assert!(
+            bound.try_claim(&mut dream).is_ok(),
+            "no foreground claim waits: the dream goes"
+        );
     }
 
     // what this catches (Codex on #6159): one adapter's priority split across conversions of its
@@ -479,10 +581,23 @@ mod tests {
         let mine = DecodeBound::with_permits(1);
         let held = mine.try_acquire().expect("test: the one permit"); // expect: the test's own precondition
         let mut turn = DecodeClaim::new(SlotClass::Turn);
-        assert!(DecodeBound::from(&mine).try_claim(&mut turn).is_err(), "a turn waits on mine");
+        assert!(
+            DecodeBound::from(&mine).try_claim(&mut turn).is_err(),
+            "a turn waits on mine"
+        );
         drop(held);
-        assert!(mine.clone().try_claim(&mut DecodeClaim::new(SlotClass::Dream)).is_err(), "a dream through another clone defers to it");
+        assert!(
+            mine.clone()
+                .try_claim(&mut DecodeClaim::new(SlotClass::Dream))
+                .is_err(),
+            "a dream through another clone defers to it"
+        );
         let theirs = DecodeBound::with_permits(1);
-        assert!(theirs.try_claim(&mut DecodeClaim::new(SlotClass::Dream)).is_ok(), "their work is not held back by my turn");
+        assert!(
+            theirs
+                .try_claim(&mut DecodeClaim::new(SlotClass::Dream))
+                .is_ok(),
+            "their work is not held back by my turn"
+        );
     }
 }

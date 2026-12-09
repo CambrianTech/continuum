@@ -26,7 +26,11 @@ pub fn from_proc_text(
         compressed_bytes: kib("Zswap:").unwrap_or(0), // unwrap_or: a kernel without zswap accounting compresses nothing in RAM (zram is swap)
         swapped_in_bytes: pages("pswpin")?,
         swapped_out_bytes: pages("pswpout")?,
-        free_target_bytes: min_free_kbytes.trim().parse::<u64>().ok()?.saturating_mul(1024),
+        free_target_bytes: min_free_kbytes
+            .trim()
+            .parse::<u64>()
+            .ok()?
+            .saturating_mul(1024),
         pressure: psi_memory.and_then(pressure_from_psi),
     })
 }
@@ -54,7 +58,10 @@ fn psi_avg10(text: &str, kind: &str) -> Option<f64> {
         if parts.next() != Some(kind) {
             return None;
         }
-        parts.find_map(|part| part.strip_prefix("avg10="))?.parse().ok()
+        parts
+            .find_map(|part| part.strip_prefix("avg10="))?
+            .parse()
+            .ok()
     })
 }
 
@@ -79,27 +86,56 @@ mod tests {
     fn proc_text_is_read_in_bytes_and_a_missing_counter_is_no_reading() {
         let meminfo = "MemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 400 kB\nZswap: 50 kB\n";
         let vmstat = "nr_free_pages 1\npswpin 10\npswpout 30\npgfault 9\n";
-        let reading = from_proc_text(meminfo, vmstat, "8\n", None, 4096).expect("test: every field present");
+        let reading =
+            from_proc_text(meminfo, vmstat, "8\n", None, 4096).expect("test: every field present");
         assert_eq!(reading.free_bytes, 100 * 1024);
         assert_eq!(reading.reclaimable_bytes, 300 * 1024);
         assert_eq!(reading.compressed_bytes, 50 * 1024);
-        assert_eq!((reading.swapped_in_bytes, reading.swapped_out_bytes), (10 * 4096, 30 * 4096));
+        assert_eq!(
+            (reading.swapped_in_bytes, reading.swapped_out_bytes),
+            (10 * 4096, 30 * 4096)
+        );
         assert_eq!(reading.free_target_bytes, 8 * 1024);
-        assert_eq!(reading.pressure, None, "a kernel without PSI gives no verdict");
-        assert_eq!(from_proc_text(meminfo, "pswpin 10\n", "8", None, 4096), None, "a missing counter is no reading");
+        assert_eq!(
+            reading.pressure, None,
+            "a kernel without PSI gives no verdict"
+        );
+        assert_eq!(
+            from_proc_text(meminfo, "pswpin 10\n", "8", None, 4096),
+            None,
+            "a missing counter is no reading"
+        );
         let no_zswap = "MemFree: 100 kB\nMemAvailable: 400 kB\n";
-        assert_eq!(from_proc_text(no_zswap, vmstat, "8", None, 4096).map(|r| r.compressed_bytes), Some(0));
+        assert_eq!(
+            from_proc_text(no_zswap, vmstat, "8", None, 4096).map(|r| r.compressed_bytes),
+            Some(0)
+        );
     }
 
     // what this catches: the PSI verdict misread: a stall read as calm, `full` (everyone stalled)
     // read as merely Warn, or a malformed file read as Normal.
     #[test]
     fn psi_stalls_are_the_kernels_verdict_and_a_malformed_file_is_none() {
-        let psi = |some: &str, full: &str| format!("some avg10={some} avg60=0.00 avg300=0.00 total=1\nfull avg10={full} avg60=0.00 avg300=0.00 total=0\n");
-        assert_eq!(pressure_from_psi(&psi("0.00", "0.00")), Some(OsMemoryPressure::Normal));
-        assert_eq!(pressure_from_psi(&psi("3.21", "0.00")), Some(OsMemoryPressure::Warn));
-        assert_eq!(pressure_from_psi(&psi("40.00", "12.50")), Some(OsMemoryPressure::Critical));
-        assert_eq!(pressure_from_psi("some avg10=1.00 total=3\n"), None, "no full line: no verdict");
+        let psi = |some: &str, full: &str| {
+            format!("some avg10={some} avg60=0.00 avg300=0.00 total=1\nfull avg10={full} avg60=0.00 avg300=0.00 total=0\n")
+        };
+        assert_eq!(
+            pressure_from_psi(&psi("0.00", "0.00")),
+            Some(OsMemoryPressure::Normal)
+        );
+        assert_eq!(
+            pressure_from_psi(&psi("3.21", "0.00")),
+            Some(OsMemoryPressure::Warn)
+        );
+        assert_eq!(
+            pressure_from_psi(&psi("40.00", "12.50")),
+            Some(OsMemoryPressure::Critical)
+        );
+        assert_eq!(
+            pressure_from_psi("some avg10=1.00 total=3\n"),
+            None,
+            "no full line: no verdict"
+        );
         assert_eq!(pressure_from_psi("some avg10=x\nfull avg10=0.00\n"), None);
     }
 }

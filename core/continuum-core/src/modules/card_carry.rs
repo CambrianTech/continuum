@@ -58,16 +58,30 @@ impl ServiceModule for CardCarryModule {
             loop {
                 wait_for_request().await;
                 let carried = sweep().await;
-                continuum_base::probe!(class = "workspace.carry.sweep", trigger = "request", carried = carried as u64, "carry owner swept on request");
+                continuum_base::probe!(
+                    class = "workspace.carry.sweep",
+                    trigger = "request",
+                    carried = carried as u64,
+                    "carry owner swept on request"
+                );
             }
         });
-        continuum_base::probe!(class = "workspace.carry.ready", sweep_secs = CARRY_SWEEP.as_secs(), "card carry owner up");
+        continuum_base::probe!(
+            class = "workspace.carry.ready",
+            sweep_secs = CARRY_SWEEP.as_secs(),
+            "card carry owner up"
+        );
         Ok(())
     }
 
     async fn tick(&self) -> Result<(), String> {
         let carried = sweep().await;
-        continuum_base::probe!(class = "workspace.carry.sweep", trigger = "tick", carried = carried as u64, "carry owner swept on its tick");
+        continuum_base::probe!(
+            class = "workspace.carry.sweep",
+            trigger = "tick",
+            carried = carried as u64,
+            "carry owner swept on its tick"
+        );
         Ok(())
     }
 

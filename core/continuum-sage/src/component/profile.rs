@@ -25,7 +25,11 @@ pub struct Profiler {
 
 impl Profiler {
     pub(super) fn add(&self, owner: OwnerId, name: &'static str, telemetry: Reader<Telemetry>) {
-        self.gauges.write().push(Gauge { owner, name, telemetry });
+        self.gauges.write().push(Gauge {
+            owner,
+            name,
+            telemetry,
+        });
     }
 
     /// An owner's parts leave with it; another owner's sharing this profiler (the node's) stay.
@@ -40,9 +44,22 @@ impl Profiler {
             .gauges
             .read()
             .iter()
-            .map(|gauge| (gauge.name, gauge.telemetry.latest().map(|snapshot| *snapshot.value).unwrap_or_default())) // JUSTIFIED: nothing handled yet is zero time, not a missing fact
+            .map(|gauge| {
+                (
+                    gauge.name,
+                    gauge
+                        .telemetry
+                        .latest()
+                        .map(|snapshot| *snapshot.value)
+                        .unwrap_or_default(),
+                )
+            }) // JUSTIFIED: nothing handled yet is zero time, not a missing fact
             .collect();
-        profile.sort_by(|a, b| b.1.max_wait.cmp(&a.1.max_wait).then(b.1.max_handle.cmp(&a.1.max_handle)));
+        profile.sort_by(|a, b| {
+            b.1.max_wait
+                .cmp(&a.1.max_wait)
+                .then(b.1.max_handle.cmp(&a.1.max_handle))
+        });
         profile
     }
 }

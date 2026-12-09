@@ -87,11 +87,19 @@ mod tests {
         assert!(!has_operator_work(drift));
         assert!(has_operator_work(inside));
         assert!(has_operator_work(file));
-        assert!(has_operator_work("u UU N... 100644 100644 100644 100644 a b c core/x.rs\n"));
+        assert!(has_operator_work(
+            "u UU N... 100644 100644 100644 100644 a b c core/x.rs\n"
+        ));
         let staged = "1 M. SC.. 160000 160000 160000 7d8b 741b core/vendor/llama.cpp\n";
-        assert!(has_operator_work(staged), "a staged gitlink is an operator's work");
+        assert!(
+            has_operator_work(staged),
+            "a staged gitlink is an operator's work"
+        );
         let renamed = "2 R. S... 160000 160000 160000 7d8b 7d8b R100 core/vendor/llama.cpp\tvendor/llama.cpp\n";
-        assert!(has_operator_work(renamed), "a renamed submodule is an operator's work");
+        assert!(
+            has_operator_work(renamed),
+            "a renamed submodule is an operator's work"
+        );
         assert!(!has_operator_work(""));
     }
 
@@ -114,11 +122,22 @@ mod tests {
     fn run(dir: &Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
             .current_dir(dir)
-            .args(["-c", "user.email=fixture@continuum", "-c", "user.name=fixture", "-c", "protocol.file.allow=always"])
+            .args([
+                "-c",
+                "user.email=fixture@continuum",
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "protocol.file.allow=always",
+            ])
             .args(args)
             .output()
             .expect("git runs in the fixture");
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
@@ -127,7 +146,9 @@ mod tests {
     // reads as dirty; and an absent submodule being cloned by a deploy.
     #[test]
     fn a_present_unregistered_checkout_follows_the_pin_both_ways() {
-        let _git_running = crate::GIT_PROCESSES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()); // unwrap_or_else: a neighbour's failure must not fail this test too
+        let _git_running = crate::GIT_PROCESSES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()); // unwrap_or_else: a neighbour's failure must not fail this test too
         let root = tempfile::tempdir().expect("tempdir");
         let engine = root.path().join("engine");
         std::fs::create_dir(&engine).expect("engine dir");
@@ -156,26 +177,63 @@ mod tests {
 
         // The deploy tree, as enrico had it: the engine checked out, its registration gone.
         let deploy = root.path().join("deploy");
-        run(root.path(), &["clone", "-q", &origin.to_string_lossy(), "deploy"]);
+        run(
+            root.path(),
+            &["clone", "-q", &origin.to_string_lossy(), "deploy"],
+        );
         run(&deploy, &["submodule", "update", "-q", "--init"]);
-        let name = run(&deploy, &["config", "-f", ".gitmodules", "--get-regexp", "path"]);
-        let name = name.split_whitespace().next().expect("a submodule entry").trim_start_matches("submodule.").trim_end_matches(".path").to_string();
-        run(&deploy, &["config", "--remove-section", &format!("submodule.{name}")]);
-        assert_eq!(uninitialized(&run(&deploy, &["submodule", "status"])).len(), 1, "unregistered, as on enrico");
+        let name = run(
+            &deploy,
+            &["config", "-f", ".gitmodules", "--get-regexp", "path"],
+        );
+        let name = name
+            .split_whitespace()
+            .next()
+            .expect("a submodule entry")
+            .trim_start_matches("submodule.")
+            .trim_end_matches(".path")
+            .to_string();
+        run(
+            &deploy,
+            &["config", "--remove-section", &format!("submodule.{name}")],
+        );
+        assert_eq!(
+            uninitialized(&run(&deploy, &["submodule", "status"])).len(),
+            1,
+            "unregistered, as on enrico"
+        );
         let engine_head = || run(&deploy.join("vendor/engine"), &["rev-parse", "HEAD"]);
 
-        for (core, pin) in [(&old_core, &old_pin), (&new_core, &new_pin), (&old_core, &old_pin)] {
+        for (core, pin) in [
+            (&old_core, &old_pin),
+            (&new_core, &new_pin),
+            (&old_core, &old_pin),
+        ] {
             run(&deploy, &["checkout", "-q", "--detach", core]);
-            assert!(!has_operator_work(&run(&deploy, &STATUS_ARGS)), "a moved pointer is the deploy's to align, not dirt");
+            assert!(
+                !has_operator_work(&run(&deploy, &STATUS_ARGS)),
+                "a moved pointer is the deploy's to align, not dirt"
+            );
             align(&deploy, &runner(&deploy)).expect("align");
-            assert_eq!(&engine_head(), pin, "the engine checkout follows the core's pin");
-            assert_eq!(run(&deploy, &STATUS_ARGS), "", "aligned: the tree reads clean");
+            assert_eq!(
+                &engine_head(),
+                pin,
+                "the engine checkout follows the core's pin"
+            );
+            assert_eq!(
+                run(&deploy, &STATUS_ARGS),
+                "",
+                "aligned: the tree reads clean"
+            );
         }
 
         // A gitlink STAGED by hand is an operator's work, though nothing inside changed.
         run(&deploy.join("vendor/engine"), &["checkout", "-q", &new_pin]);
         run(&deploy, &["add", "vendor/engine"]);
-        assert!(has_operator_work(&run(&deploy, &STATUS_ARGS)), "a staged pointer is not the deploy's to move");
+        assert!(
+            has_operator_work(&run(&deploy, &STATUS_ARGS)),
+            "a staged pointer is not the deploy's to move"
+        );
         run(&deploy, &["reset", "-q", "--", "vendor/engine"]);
         align(&deploy, &runner(&deploy)).expect("align");
 
@@ -185,9 +243,15 @@ mod tests {
 
         // An absent submodule is never cloned by a deploy.
         let bare = root.path().join("bare");
-        run(root.path(), &["clone", "-q", &origin.to_string_lossy(), "bare"]);
+        run(
+            root.path(),
+            &["clone", "-q", &origin.to_string_lossy(), "bare"],
+        );
         align(&bare, &runner(&bare)).expect("align with nothing present");
-        assert!(!bare.join("vendor/engine/.git").exists(), "no clone started");
+        assert!(
+            !bare.join("vendor/engine/.git").exists(),
+            "no clone started"
+        );
     }
 
     // what this catches (the IntelMac, 2026-11-25 03:06Z): a deploy that cannot fetch because
@@ -197,7 +261,9 @@ mod tests {
     // the same repository keeps its own setting (Codex on #6270: config is shared by worktrees).
     #[test]
     fn another_branch_pinning_a_missing_submodule_commit_does_not_stop_a_deploy() {
-        let _git_running = crate::GIT_PROCESSES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()); // unwrap_or_else: a neighbour's failure must not fail this test too
+        let _git_running = crate::GIT_PROCESSES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()); // unwrap_or_else: a neighbour's failure must not fail this test too
         let root = tempfile::tempdir().expect("tempdir");
         let engine = root.path().join("engine");
         std::fs::create_dir(&engine).expect("engine dir");
@@ -209,7 +275,16 @@ mod tests {
         let origin = root.path().join("origin");
         std::fs::create_dir(&origin).expect("origin dir");
         run(&origin, &["init", "-q", "-b", "canary"]);
-        run(&origin, &["submodule", "add", "-q", &engine.to_string_lossy(), "vendor/engine"]);
+        run(
+            &origin,
+            &[
+                "submodule",
+                "add",
+                "-q",
+                &engine.to_string_lossy(),
+                "vendor/engine",
+            ],
+        );
         run(&origin, &["commit", "-qm", "core on the published pin"]);
 
         // Deploy trees as nodes have them, every one cloned before the bad branch exists: each
@@ -218,22 +293,47 @@ mod tests {
         // IntelMac's tree does; one sets `fetch.recurseSubmodules` itself; one keeps git's on-demand default.
         let tree = |name: &str, config: Option<(&str, &str)>| {
             let dir = root.path().join(name);
-            run(root.path(), &["clone", "-q", &origin.to_string_lossy(), name]);
+            run(
+                root.path(),
+                &["clone", "-q", &origin.to_string_lossy(), name],
+            );
             run(&dir, &["submodule", "update", "-q", "--init"]);
             if let Some((key, value)) = config {
                 run(&dir, &["config", key, value]);
             }
             dir
         };
-        let configs = [Some(("submodule.recurse", "true")), Some(("fetch.recurseSubmodules", "on-demand")), None];
-        let trees: Vec<_> = configs.iter().enumerate().map(|(i, config)| (tree(&format!("plain-{i}"), *config), tree(&format!("deploy-{i}"), *config))).collect();
+        let configs = [
+            Some(("submodule.recurse", "true")),
+            Some(("fetch.recurseSubmodules", "on-demand")),
+            None,
+        ];
+        let trees: Vec<_> = configs
+            .iter()
+            .enumerate()
+            .map(|(i, config)| {
+                (
+                    tree(&format!("plain-{i}"), *config),
+                    tree(&format!("deploy-{i}"), *config),
+                )
+            })
+            .collect();
         // Another branch pins an engine commit that only its author's checkout ever had.
-        run(&origin.join("vendor/engine"), &["checkout", "-q", "-b", "unpushed"]);
+        run(
+            &origin.join("vendor/engine"),
+            &["checkout", "-q", "-b", "unpushed"],
+        );
         std::fs::write(origin.join("vendor/engine/a"), "never pushed").expect("write");
-        run(&origin.join("vendor/engine"), &["commit", "-qam", "a pin its remote never got"]);
+        run(
+            &origin.join("vendor/engine"),
+            &["commit", "-qam", "a pin its remote never got"],
+        );
         run(&origin, &["checkout", "-q", "-b", "resident"]);
         run(&origin, &["add", "vendor/engine"]);
-        run(&origin, &["commit", "-qm", "a branch pinning the unpushed commit"]);
+        run(
+            &origin,
+            &["commit", "-qm", "a branch pinning the unpushed commit"],
+        );
         run(&origin, &["checkout", "-q", "canary"]);
         // The tip moves its pin to a newly PUBLISHED engine commit, which no deploy tree has yet:
         // `align` must still fetch it with recursion off.
@@ -241,27 +341,63 @@ mod tests {
         run(&engine, &["commit", "-qam", "the next published pin"]);
         let published = run(&engine, &["rev-parse", "HEAD"]);
         run(&origin.join("vendor/engine"), &["fetch", "-q", "origin"]);
-        run(&origin.join("vendor/engine"), &["checkout", "-q", &published]);
+        run(
+            &origin.join("vendor/engine"),
+            &["checkout", "-q", &published],
+        );
         run(&origin, &["add", "vendor/engine"]);
-        run(&origin, &["commit", "-qm", "the tip a node deploys, on the next pin"]);
+        run(
+            &origin,
+            &["commit", "-qm", "the tip a node deploys, on the next pin"],
+        );
         let tip = run(&origin, &["rev-parse", "HEAD"]);
 
         for (plain, deploy) in &trees {
             // the engine commit lives only in origin's checkout, never in the engine remote
-            assert!(runner(plain)(&["fetch", "--quiet", "origin"]).is_err(), "test: a plain fetch reaches the missing pin ({})", plain.display());
+            assert!(
+                runner(plain)(&["fetch", "--quiet", "origin"]).is_err(),
+                "test: a plain fetch reaches the missing pin ({})",
+                plain.display()
+            );
             // a sibling worktree on the deploy tree's repository, as an operator's checkout is
             let sibling = deploy.with_extension("sibling");
-            run(deploy, &["worktree", "add", "-q", "--detach", &sibling.to_string_lossy()]);
+            run(
+                deploy,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "--detach",
+                    &sibling.to_string_lossy(),
+                ],
+            );
             let setting = |dir: &Path| runner(dir)(&["config", "--get", "submodule.recurse"]).ok();
             let before = setting(&sibling);
             // the deploy's runner, as `git_in` runs git: NO_RECURSION before every command
             let plain_git = runner(deploy);
-            let git = |args: &[&str]| plain_git(&NO_RECURSION.iter().copied().chain(args.iter().copied()).collect::<Vec<_>>());
-            git(&["fetch", "--quiet", "origin"]).expect("the deploy's fetch never reaches into submodules");
+            let git = |args: &[&str]| {
+                plain_git(
+                    &NO_RECURSION
+                        .iter()
+                        .copied()
+                        .chain(args.iter().copied())
+                        .collect::<Vec<_>>(),
+                )
+            };
+            git(&["fetch", "--quiet", "origin"])
+                .expect("the deploy's fetch never reaches into submodules");
             git(&["checkout", "--quiet", "--detach", &tip]).expect("the deploy checks out its tip");
             align(deploy, &git).expect("align the tip's own pin");
-            assert_eq!(run(&deploy.join("vendor/engine"), &["rev-parse", "HEAD"]), published, "the tip's pin, as published");
-            assert_eq!(setting(&sibling), before, "a sibling worktree keeps its submodule.recurse");
+            assert_eq!(
+                run(&deploy.join("vendor/engine"), &["rev-parse", "HEAD"]),
+                published,
+                "the tip's pin, as published"
+            );
+            assert_eq!(
+                setting(&sibling),
+                before,
+                "a sibling worktree keeps its submodule.recurse"
+            );
         }
     }
 }

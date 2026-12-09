@@ -225,10 +225,14 @@ impl TryFrom<Vec<u8>> for PiecesText {
                 let mut bytes = error.into_bytes();
                 let cut_bytes = bytes.len() - valid;
                 bytes.truncate(valid);
-                let text = String::from_utf8(bytes).map_err(|error| TextRefused::NotUtf8 { at: error.utf8_error().valid_up_to() })?;
+                let text = String::from_utf8(bytes).map_err(|error| TextRefused::NotUtf8 {
+                    at: error.utf8_error().valid_up_to(),
+                })?;
                 Ok(Self { text, cut_bytes })
             }
-            Err(error) => Err(TextRefused::NotUtf8 { at: error.utf8_error().valid_up_to() }),
+            Err(error) => Err(TextRefused::NotUtf8 {
+                at: error.utf8_error().valid_up_to(),
+            }),
         }
     }
 }
@@ -236,7 +240,11 @@ impl TryFrom<Vec<u8>> for PiecesText {
 /// The bytes native code wrote into `buf` for one render: `first` is its answer to `buf` as given;
 /// a negative answer names the length it needs, so `buf` grows to that once and `render` runs
 /// again.
-fn rendered(first: i32, buf: &mut Vec<u8>, render: impl Fn(&mut Vec<u8>) -> i32) -> Result<usize, RenderRefused> {
+fn rendered(
+    first: i32,
+    buf: &mut Vec<u8>,
+    render: impl Fn(&mut Vec<u8>) -> i32,
+) -> Result<usize, RenderRefused> {
     if let Ok(written) = usize::try_from(first) {
         return Ok(written);
     }
@@ -400,7 +408,9 @@ pub enum ModelLoadError {
 }
 
 impl From<ModelLoadError> for String {
-    fn from(error: ModelLoadError) -> Self { error.to_string() }
+    fn from(error: ModelLoadError) -> Self {
+        error.to_string()
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -437,7 +447,10 @@ impl Weights {
 
 impl PooledContextPlanner {
     pub fn open(path: &Path, n_gpu_layers: i32) -> Result<Self, ModelLoadError> {
-        let params = ModelParams { n_gpu_layers, use_mmap: false };
+        let params = ModelParams {
+            n_gpu_layers,
+            use_mmap: false,
+        };
         Model::load_impl(path, params, Weights::Unallocated).map(Self)
     }
 
@@ -446,7 +459,10 @@ impl PooledContextPlanner {
         let mut bytes = sys::llama_context_buffer_bytes { host: 0, device: 0 };
         // SAFETY: the context and writable result both outlive this synchronous query.
         if unsafe { sys::llama_context_get_buffer_bytes(context.ptr.as_ptr(), &mut bytes) } {
-            Ok(ContextBufferBytes { host: bytes.host, device: bytes.device })
+            Ok(ContextBufferBytes {
+                host: bytes.host,
+                device: bytes.device,
+            })
         } else {
             Err(ContextQuoteError::BufferAccounting)
         }
@@ -457,7 +473,10 @@ impl Model {
     pub fn weight_allocation(&self) -> WeightAllocation {
         // SAFETY: the model stays loaded throughout this immutable allocation query.
         let allocation = unsafe { sys::llama_model_weight_allocation(self.ptr.as_ptr()) };
-        WeightAllocation { host: allocation.host as u64, device: allocation.device as u64 }
+        WeightAllocation {
+            host: allocation.host as u64,
+            device: allocation.device as u64,
+        }
     }
 
     /// Load a GGUF model from disk.
@@ -469,11 +488,18 @@ impl Model {
     /// model with its weights left on disk): tokenizing and rendering pieces, nothing to run.
     #[cfg(test)]
     pub(super) fn load_vocab(path: impl AsRef<Path>) -> Result<Self, ModelLoadError> {
-        let params = ModelParams { n_gpu_layers: 0, use_mmap: true };
+        let params = ModelParams {
+            n_gpu_layers: 0,
+            use_mmap: true,
+        };
         Self::load_impl(path.as_ref(), params, Weights::None)
     }
 
-    fn load_impl(path: &Path, params: ModelParams, weights: Weights) -> Result<Self, ModelLoadError> {
+    fn load_impl(
+        path: &Path,
+        params: ModelParams,
+        weights: Weights,
+    ) -> Result<Self, ModelLoadError> {
         backend_init();
 
         let c_path = CString::new(path.to_string_lossy().as_bytes())?;
@@ -491,8 +517,7 @@ impl Model {
         };
 
         let raw = unsafe { sys::llama_model_load_from_file(c_path.as_ptr(), ffi_params) };
-        let ptr = NonNull::new(raw)
-            .ok_or_else(|| ModelLoadError::LoadRefused(path.to_owned()))?;
+        let ptr = NonNull::new(raw).ok_or_else(|| ModelLoadError::LoadRefused(path.to_owned()))?;
 
         Ok(Self { ptr })
     }
@@ -517,7 +542,10 @@ impl Model {
     /// cut back to an earlier position, only restored from a checkpoint taken there.
     pub fn has_recurrent_state(&self) -> bool {
         // SAFETY: `self.ptr` is a live model.
-        unsafe { sys::llama_model_is_recurrent(self.ptr.as_ptr()) || sys::llama_model_is_hybrid(self.ptr.as_ptr()) }
+        unsafe {
+            sys::llama_model_is_recurrent(self.ptr.as_ptr())
+                || sys::llama_model_is_hybrid(self.ptr.as_ptr())
+        }
     }
 
     pub fn n_ctx_train(&self) -> u32 {
@@ -581,12 +609,19 @@ impl Model {
     }
 
     /// Create a context that produces pooled embeddings without allocating logits.
-    pub fn new_pooled_context(&self, mut params: ContextParams) -> Result<Context<'_>, ContextCreationRefused> {
+    pub fn new_pooled_context(
+        &self,
+        mut params: ContextParams,
+    ) -> Result<Context<'_>, ContextCreationRefused> {
         params.embeddings = true;
         self.build_context(params, true)
     }
 
-    fn build_context(&self, params: ContextParams, pooled_only: bool) -> Result<Context<'_>, ContextCreationRefused> {
+    fn build_context(
+        &self,
+        params: ContextParams,
+        pooled_only: bool,
+    ) -> Result<Context<'_>, ContextCreationRefused> {
         let mut ffi = unsafe { sys::llama_context_default_params() };
         ffi.n_ctx = params.n_ctx;
         ffi.n_batch = params.n_batch;
@@ -654,7 +689,8 @@ impl Model {
     /// Tokenize a string.
     pub fn tokenize(&self, text: &str, add_bos: bool, special: bool) -> Result<Vec<i32>, String> {
         let vocab = unsafe { sys::llama_model_get_vocab(self.ptr.as_ptr()) };
-        let text_len = i32::try_from(text.len()).map_err(|_| "tokenizer input exceeds native length")?;
+        let text_len =
+            i32::try_from(text.len()).map_err(|_| "tokenizer input exceeds native length")?;
         // llama_tokenize borrows exactly text_len bytes, including embedded NULs.
         let bytes = text.as_ptr().cast();
 
@@ -670,7 +706,9 @@ impl Model {
                 special,
             )
         };
-        let size = required.checked_abs().ok_or("tokenizer output exceeds native capacity")? as usize;
+        let size = required
+            .checked_abs()
+            .ok_or("tokenizer output exceeds native capacity")? as usize;
         let mut tokens = vec![0i32; size];
         let n = unsafe {
             sys::llama_tokenize(
@@ -736,10 +774,21 @@ impl Model {
     /// `token`'s piece as bytes, rendered into `buf`, which the caller owns and reuses. `buf` grows
     /// only to the longest piece seen, so a caller rendering every token allocates only then. A
     /// control token's piece is empty (rendered without special text).
-    pub fn piece_into<'b>(&self, token: i32, buf: &'b mut Vec<u8>) -> Result<&'b [u8], RenderRefused> {
+    pub fn piece_into<'b>(
+        &self,
+        token: i32,
+        buf: &'b mut Vec<u8>,
+    ) -> Result<&'b [u8], RenderRefused> {
         let vocab = unsafe { sys::llama_model_get_vocab(self.ptr.as_ptr()) };
         let render = |buf: &mut Vec<u8>| unsafe {
-            sys::llama_token_to_piece(vocab, token, buf.as_mut_ptr() as *mut c_char, buf.len().min(i32::MAX as usize) as i32, 0, false)
+            sys::llama_token_to_piece(
+                vocab,
+                token,
+                buf.as_mut_ptr() as *mut c_char,
+                buf.len().min(i32::MAX as usize) as i32,
+                0,
+                false,
+            )
         };
         let written = rendered(render(buf), buf, render)?;
         Ok(&buf[..written])
@@ -751,9 +800,15 @@ impl Model {
     /// the fact, so a stop matched on the pieces could survive in its text (Codex on #6279). A
     /// multi-byte character split across tokens stays whole; an answer cut inside one ends before it.
     pub fn pieces_text(&self, tokens: &[i32]) -> Result<PiecesText, TextRefused> {
-        let (mut bytes, mut piece) = (Vec::with_capacity(tokens.len().saturating_mul(4)), Vec::new());
+        let (mut bytes, mut piece) = (
+            Vec::with_capacity(tokens.len().saturating_mul(4)),
+            Vec::new(),
+        );
         for &token in tokens {
-            bytes.extend_from_slice(self.piece_into(token, &mut piece).map_err(TextRefused::Render)?);
+            bytes.extend_from_slice(
+                self.piece_into(token, &mut piece)
+                    .map_err(TextRefused::Render)?,
+            );
         }
         PiecesText::try_from(bytes)
     }
@@ -806,7 +861,11 @@ impl Model {
         up: &[u8],
         down: &[u8],
     ) -> Result<(), String> {
-        for (proj, bytes) in [("ffn_gate_exps", gate), ("ffn_up_exps", up), ("ffn_down_exps", down)] {
+        for (proj, bytes) in [
+            ("ffn_gate_exps", gate),
+            ("ffn_up_exps", up),
+            ("ffn_down_exps", down),
+        ] {
             let name = std::ffi::CString::new(format!("blk.{layer}.{proj}"))
                 .map_err(|e| format!("upload_expert: bad tensor name: {e}"))?;
             // SAFETY: `as_ptr` is a live model for its lifetime; the fork's accessor returns a

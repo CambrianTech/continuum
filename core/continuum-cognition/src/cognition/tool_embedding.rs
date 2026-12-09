@@ -34,12 +34,12 @@
 //! - No silent default-on-error elsewhere — caller in PR-2 surfaces
 //!   typed errors.
 
-use continuum_base::time::EpochMs;
+use crate::ai::adapter::global_registry;
 use crate::ai::adapter::InferenceDevice;
 use crate::ai::types::{EmbeddingInput, EmbeddingRequest, EmbeddingResponse};
-use crate::ai::adapter::global_registry;
-use serde::{Deserialize, Serialize};
+use continuum_base::time::EpochMs;
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 use ts_rs::TS;
 
@@ -330,8 +330,7 @@ pub async fn embed_tools(
         .collect();
 
     {
-        let mut cache = TOOL_EMBEDDING_CACHE
-            .lock();
+        let mut cache = TOOL_EMBEDDING_CACHE.lock();
         *cache = Some(ToolEmbeddingCache {
             embeddings: embeddings.clone(),
             descriptions: request.tools.clone(),
@@ -363,8 +362,7 @@ pub async fn semantic_search_tools(
     request: SemanticSearchToolsRequest,
 ) -> Result<Vec<SemanticSearchResult>, ToolEmbeddingError> {
     let (cached_embeddings, cached_descriptions, cache_model) = {
-        let cache = TOOL_EMBEDDING_CACHE
-            .lock();
+        let cache = TOOL_EMBEDDING_CACHE.lock();
         let entry = cache.as_ref().ok_or(ToolEmbeddingError::CacheEmpty)?;
         (
             entry.embeddings.clone(),
@@ -436,8 +434,7 @@ pub async fn semantic_search_tools(
 /// rebuild via `embed_tools`, never silently clear.
 #[cfg(test)]
 pub fn _clear_cache_for_tests() {
-    let mut cache = TOOL_EMBEDDING_CACHE
-        .lock();
+    let mut cache = TOOL_EMBEDDING_CACHE.lock();
     *cache = None;
 }
 
@@ -450,8 +447,7 @@ pub fn _install_cache_for_tests(
     descriptions: Vec<ToolDescription>,
     model: String,
 ) {
-    let mut cache = TOOL_EMBEDDING_CACHE
-        .lock();
+    let mut cache = TOOL_EMBEDDING_CACHE.lock();
     *cache = Some(ToolEmbeddingCache {
         embeddings,
         descriptions,

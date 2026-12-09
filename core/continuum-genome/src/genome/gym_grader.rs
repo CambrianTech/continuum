@@ -59,7 +59,12 @@ impl Grade {
 
     fn refused(text: impl Into<String>) -> Self {
         let text = text.into();
-        Grade { stage: GradeStage::Refused, failures: BTreeSet::from([text.clone()]), test_line: None, text }
+        Grade {
+            stage: GradeStage::Refused,
+            failures: BTreeSet::from([text.clone()]),
+            test_line: None,
+            text,
+        }
     }
 }
 
@@ -215,7 +220,11 @@ pub async fn grade(answer: &str, lang: &str, test: &str) -> Grade {
     // fails LOUD with a named reason, never a silent pass.
     match lang {
         "rust" | "rs" => {}
-        other => return Grade::refused(format!("unsupported lang '{other}' (Rust gym: lang must be 'rust')")),
+        other => {
+            return Grade::refused(format!(
+                "unsupported lang '{other}' (Rust gym: lang must be 'rust')"
+            ))
+        }
     }
     grade_in_scratch(&code, test).await
 }
@@ -241,7 +250,11 @@ pub async fn grade_file(
 ) -> Grade {
     match lang {
         "rust" | "rs" => {}
-        other => return Grade::refused(format!("unsupported lang '{other}' (Rust gym: lang must be 'rust')")),
+        other => {
+            return Grade::refused(format!(
+                "unsupported lang '{other}' (Rust gym: lang must be 'rust')"
+            ))
+        }
     }
     // Resolve against the RUN'S ROOT, never the process CWD. The grader read
     // bare `rel_path` from the core's cwd (the repo checkout) while her hands
@@ -251,7 +264,9 @@ pub async fn grade_file(
     // correct IN the clone, grade said not-found). `None` = cwd-relative, for
     // callers that genuinely run in the target directory (tests).
     if std::path::Path::new(rel_path).is_absolute() || rel_path.contains("..") {
-        return Grade::refused(format!("solution_file must be a relative in-workspace path, got '{rel_path}'"));
+        return Grade::refused(format!(
+            "solution_file must be a relative in-workspace path, got '{rel_path}'"
+        ));
     }
     let path = match root {
         Some(r) => r.join(rel_path),
@@ -261,7 +276,9 @@ pub async fn grade_file(
         Ok(c) if !c.trim().is_empty() => c,
         Ok(_) => {
             let _ = std::fs::remove_file(path);
-            return Grade::refused(format!("solution_file '{rel_path}' is empty — she wrote no code"));
+            return Grade::refused(format!(
+                "solution_file '{rel_path}' is empty — she wrote no code"
+            ));
         }
         Err(_) => {
             return Grade::refused(
@@ -323,7 +340,10 @@ async fn grade_rust(scratch: &ClassWriter, code: &str, test: &str) -> Grade {
     // nested item main never calls — the assertions never run, the process exits 0, and
     // WRONG CODE FALSE-PASSES. A benchmark that green-lights broken code is worse than no
     // benchmark. Fail LOUD with the fix, never a silent green. [[fallbacks-are-illegal-fail-loud]]
-    if let Some(bad) = ["#[test]", "#[cfg(test)]", "fn main"].into_iter().find(|m| test.contains(m)) {
+    if let Some(bad) = ["#[test]", "#[cfg(test)]", "fn main"]
+        .into_iter()
+        .find(|m| test.contains(m))
+    {
         return Grade::refused(format!(
             "gym test format error: `test` contains `{bad}`, which the harness splices into a \
              generated `fn main()` where it is NEVER CALLED — the assertions would not run and \
@@ -344,13 +364,24 @@ async fn grade_rust(scratch: &ClassWriter, code: &str, test: &str) -> Grade {
     if let Err(e) = scratch.replace(Path::new(SOURCE), full.as_bytes()) {
         return Grade::refused(format!("grader scratch write failed: {e}"));
     }
-    let (src, bin): (PathBuf, PathBuf) = match (scratch.path(Path::new(SOURCE)), scratch.path(Path::new(BINARY))) {
+    let (src, bin): (PathBuf, PathBuf) = match (
+        scratch.path(Path::new(SOURCE)),
+        scratch.path(Path::new(BINARY)),
+    ) {
         (Ok(src), Ok(bin)) => (src, bin),
-        (Err(e), _) | (_, Err(e)) => return Grade::refused(format!("grader scratch path refused: {e}")),
+        (Err(e), _) | (_, Err(e)) => {
+            return Grade::refused(format!("grader scratch path refused: {e}"))
+        }
     };
 
     let mut rustc = tokio::process::Command::new("rustc");
-    rustc.arg("--edition").arg("2021").arg("--error-format=json").arg("-o").arg(&bin).arg(&src);
+    rustc
+        .arg("--edition")
+        .arg("2021")
+        .arg("--error-format=json")
+        .arg("-o")
+        .arg(&bin)
+        .arg(&src);
     let compiled = match run_capped(rustc, "compile", COMPILE_TIMEOUT_SECS).await {
         Ok(out) => out,
         Err(e) => return failed(GradeStage::Compile, BTreeSet::from([e.clone()]), None, e),
@@ -364,13 +395,28 @@ async fn grade_rust(scratch: &ClassWriter, code: &str, test: &str) -> Grade {
         Err(e) => return failed(GradeStage::Run, BTreeSet::from([e.clone()]), None, e),
     };
     if ran.status.success() {
-        return Grade { stage: GradeStage::Pass, failures: BTreeSet::new(), test_line: None, text: "tests passed".into() };
+        return Grade {
+            stage: GradeStage::Pass,
+            failures: BTreeSet::new(),
+            test_line: None,
+            text: "tests passed".into(),
+        };
     }
     run_failure(&ran.stderr, main_line)
 }
 
-fn failed(stage: GradeStage, failures: BTreeSet<String>, test_line: Option<u32>, text: String) -> Grade {
-    Grade { stage, failures, test_line, text }
+fn failed(
+    stage: GradeStage,
+    failures: BTreeSet<String>,
+    test_line: Option<u32>,
+    text: String,
+) -> Grade {
+    Grade {
+        stage,
+        failures,
+        test_line,
+        text,
+    }
 }
 
 /// A failed compile from rustc's own diagnostics (`--error-format=json`): each error's identity is
@@ -390,9 +436,15 @@ fn compile_failure(stderr: &[u8]) -> Grade {
         // "aborting due to N previous errors" has neither and only counts the others.
         let is_error = diagnostic.get("level").and_then(|l| l.as_str()) == Some("error");
         let code = diagnostic.pointer("/code/code").and_then(|c| c.as_str());
-        let located = diagnostic.get("spans").and_then(|s| s.as_array()).is_some_and(|s| !s.is_empty());
+        let located = diagnostic
+            .get("spans")
+            .and_then(|s| s.as_array())
+            .is_some_and(|s| !s.is_empty());
         if is_error && (code.is_some() || located) {
-            let message = diagnostic.get("message").and_then(|m| m.as_str()).unwrap_or_default(); // unwrap_or_default: a diagnostic without a message is still identified by its code
+            let message = diagnostic
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or_default(); // unwrap_or_default: a diagnostic without a message is still identified by its code
             failures.insert(format!("{}: {message}", code.unwrap_or("error"))); // unwrap_or: an uncoded error is identified by its message
         }
     }
@@ -401,7 +453,12 @@ fn compile_failure(stderr: &[u8]) -> Grade {
         failures.insert("compile failed".into());
         rendered = raw.into_owned();
     }
-    failed(GradeStage::Compile, failures, None, format!("compile error:\n{}", rendered.trim_end()))
+    failed(
+        GradeStage::Compile,
+        failures,
+        None,
+        format!("compile error:\n{}", rendered.trim_end()),
+    )
 }
 
 /// A failed run: the panic's site names it. A panic inside the generated `main` is in the test,
@@ -411,37 +468,78 @@ fn run_failure(stderr: &[u8], main_line: u32) -> Grade {
     let text = String::from_utf8_lossy(stderr).trim_end().to_string();
     // `thread 'main' panicked at <path>/sol.rs:<line>:<column>:` then the message on the next line.
     let site = text.split("panicked at ").nth(1).and_then(|rest| {
-        let location = rest.split_once('\n').map_or(rest, |(site, _)| site).trim_end_matches(':'); // map_or: a site with no message line is the whole rest
+        let location = rest
+            .split_once('\n')
+            .map_or(rest, |(site, _)| site)
+            .trim_end_matches(':'); // map_or: a site with no message line is the whole rest
         let mut parts = location.rsplitn(3, ':');
         let _column = parts.next()?;
         parts.next()?.parse::<u32>().ok()
     });
-    let message = text.lines().skip_while(|l| !l.contains("panicked at ")).nth(1).unwrap_or("").trim().to_string(); // unwrap_or: a panic with no message line is named by its site alone
+    let message = text
+        .lines()
+        .skip_while(|l| !l.contains("panicked at "))
+        .nth(1)
+        .unwrap_or("")
+        .trim()
+        .to_string(); // unwrap_or: a panic with no message line is named by its site alone
     match site {
         Some(line) if line > main_line => {
             let test_line = line - main_line;
-            failed(GradeStage::Run, BTreeSet::from([format!("test line {test_line}")]), Some(test_line), text)
+            failed(
+                GradeStage::Run,
+                BTreeSet::from([format!("test line {test_line}")]),
+                Some(test_line),
+                text,
+            )
         }
-        Some(_) => failed(GradeStage::Run, BTreeSet::from([format!("solution panicked: {message}")]), None, text),
-        None => failed(GradeStage::Run, BTreeSet::from(["exited without a panic site".to_string()]), None, text),
+        Some(_) => failed(
+            GradeStage::Run,
+            BTreeSet::from([format!("solution panicked: {message}")]),
+            None,
+            text,
+        ),
+        None => failed(
+            GradeStage::Run,
+            BTreeSet::from(["exited without a panic site".to_string()]),
+            None,
+            text,
+        ),
     }
 }
 
 /// Run one grader subprocess under the grade timeout, OWNED (`continuum_process::run_owned`): a
 /// step that overruns, or whose grade is dropped, is ended with everything it started (model
 /// code can spawn), never orphaned to init burning a core.
-async fn run_capped(cmd: tokio::process::Command, label: &str, timeout_secs: u64) -> Result<std::process::Output, String> {
+async fn run_capped(
+    cmd: tokio::process::Command,
+    label: &str,
+    timeout_secs: u64,
+) -> Result<std::process::Output, String> {
     use continuum_process::{run_owned, Ended};
-    let out = run_owned(cmd, Some(std::time::Duration::from_secs(timeout_secs)), "gym-grader", std::sync::Arc::default())
-        .await
-        .map_err(|e| format!("{label} spawn failed: {e}"))?;
+    let out = run_owned(
+        cmd,
+        Some(std::time::Duration::from_secs(timeout_secs)),
+        "gym-grader",
+        std::sync::Arc::default(),
+    )
+    .await
+    .map_err(|e| format!("{label} spawn failed: {e}"))?;
     if let (Ended::Exited(_), Some(note)) = (&out.ended, out.capture_note()) {
         return Err(format!("{label} exited but {note}"));
     }
     match out.ended {
-        Ended::Exited(status) => Ok(std::process::Output { status, stdout: out.stdout.bytes, stderr: out.stderr.bytes }),
-        Ended::TimedOut { unconfirmed } if unconfirmed.is_empty() => Err(format!("{label} timeout ({timeout_secs}s)")),
-        Ended::TimedOut { unconfirmed } => Err(format!("{label} timeout ({timeout_secs}s); not confirmed gone: {unconfirmed:?}")),
+        Ended::Exited(status) => Ok(std::process::Output {
+            status,
+            stdout: out.stdout.bytes,
+            stderr: out.stderr.bytes,
+        }),
+        Ended::TimedOut { unconfirmed } if unconfirmed.is_empty() => {
+            Err(format!("{label} timeout ({timeout_secs}s)"))
+        }
+        Ended::TimedOut { unconfirmed } => Err(format!(
+            "{label} timeout ({timeout_secs}s); not confirmed gone: {unconfirmed:?}"
+        )),
     }
 }
 
@@ -459,12 +557,15 @@ mod tests {
         continuum_kernel::system_resources::disk_reporters::prepare_writer_fixture().await;
         let _home = crate::paths::test_home::HomeGuard::preserve().await;
         // WRONG sum_evens + a #[test]-wrapped test: must FAIL loud (format error), never pass.
-        let (ok, msg) = { let g = grade(
-            "```rust\nfn sum_evens(nums: &[i32]) -> i32 { 0 }\n```",
-            "rust",
-            "#[test]\nfn t() { assert_eq!(sum_evens(&[2,4]), 6); }",
-        )
-        .await; (g.passed(), g.text) };
+        let (ok, msg) = {
+            let g = grade(
+                "```rust\nfn sum_evens(nums: &[i32]) -> i32 { 0 }\n```",
+                "rust",
+                "#[test]\nfn t() { assert_eq!(sum_evens(&[2,4]), 6); }",
+            )
+            .await;
+            (g.passed(), g.text)
+        };
         assert!(
             !ok,
             "a #[test]-wrapped test must NOT pass — that is the false-pass bug"
@@ -479,7 +580,8 @@ mod tests {
             "rust",
             "assert_eq!(sum_evens(&[2,4]), 6);",
         )
-        .await.passed();
+        .await
+        .passed();
         assert!(
             !ok2,
             "wrong code with a bare-assert test must fail on the assertion"
@@ -545,7 +647,10 @@ mod tests {
         continuum_kernel::system_resources::disk_reporters::prepare_writer_fixture().await;
         let _home = crate::paths::test_home::HomeGuard::preserve().await;
         let answer = "```rust\nfn add(a: i32, b: i32) -> i32 { a + b }\n```";
-        let (ok, grade) = { let g = grade(answer, "rust", "assert_eq!(add(2, 3), 5);").await; (g.passed(), g.text) };
+        let (ok, grade) = {
+            let g = grade(answer, "rust", "assert_eq!(add(2, 3), 5);").await;
+            (g.passed(), g.text)
+        };
         assert!(ok, "grade was: {grade}");
         assert_eq!(grade, "tests passed");
     }
@@ -557,7 +662,10 @@ mod tests {
         continuum_kernel::system_resources::disk_reporters::prepare_writer_fixture().await;
         let _home = crate::paths::test_home::HomeGuard::preserve().await;
         let answer = "```rust\nfn add(a: i32, b: i32) -> i32 { a - b }\n```";
-        let (ok, grade) = { let g = grade(answer, "rust", "assert_eq!(add(2, 3), 5);").await; (g.passed(), g.text) };
+        let (ok, grade) = {
+            let g = grade(answer, "rust", "assert_eq!(add(2, 3), 5);").await;
+            (g.passed(), g.text)
+        };
         assert!(!ok);
         assert!(
             grade.contains("assert") || grade.contains("panic") || grade.contains("left"),
@@ -572,7 +680,10 @@ mod tests {
         continuum_kernel::system_resources::disk_reporters::prepare_writer_fixture().await;
         let _home = crate::paths::test_home::HomeGuard::preserve().await;
         let answer = "```rust\nfn add(a: i32, b: i32) -> i32 { a + }\n```";
-        let (ok, grade) = { let g = grade(answer, "rust", "let _ = add(2, 3);").await; (g.passed(), g.text) };
+        let (ok, grade) = {
+            let g = grade(answer, "rust", "let _ = add(2, 3);").await;
+            (g.passed(), g.text)
+        };
         assert!(!ok);
         assert!(grade.contains("compile error"), "grade was: {grade}");
     }
@@ -588,13 +699,19 @@ mod tests {
         let _home = crate::paths::test_home::HomeGuard::preserve().await;
         let rel = format!("cu-gym-artifact-{}.rs", uuid::Uuid::new_v4());
         std::fs::write(&rel, "pub fn dbl(x: i32) -> i32 { x * 2 }\n").unwrap();
-        let (ok, grade) = { let g = grade_file(None, &rel, "rust", "assert_eq!(dbl(3), 6);").await; (g.passed(), g.text) };
+        let (ok, grade) = {
+            let g = grade_file(None, &rel, "rust", "assert_eq!(dbl(3), 6);").await;
+            (g.passed(), g.text)
+        };
         assert!(ok, "a correct solution file should pass: {grade}");
         assert!(
             !std::path::Path::new(&rel).exists(),
             "the file must be removed after grading so it can't false-pass a later task"
         );
-        let (ok2, grade2) = { let g = grade_file(None, &rel, "rust", "assert_eq!(dbl(3), 6);").await; (g.passed(), g.text) };
+        let (ok2, grade2) = {
+            let g = grade_file(None, &rel, "rust", "assert_eq!(dbl(3), 6);").await;
+            (g.passed(), g.text)
+        };
         assert!(
             !ok2 && grade2.contains("never wrote it"),
             "a missing file must fail loud, not silently pass: {grade2}"
@@ -606,15 +723,21 @@ mod tests {
         // eval root graded "not found" (a manufactured lie about the solver)
         // when resolution used bare rel_path. Regression for 2026-08-23.
         let rooted = tempfile::tempdir().expect("tempdir");
-        std::fs::write(rooted.path().join("sol_rooted.rs"), "pub fn dbl(x: i32) -> i32 { x * 2 }")
-            .expect("write");
-        let (ok4, grade4) = { let g = grade_file(
-            Some(rooted.path()),
-            "sol_rooted.rs",
-            "rust",
-            "assert_eq!(dbl(4), 8);",
+        std::fs::write(
+            rooted.path().join("sol_rooted.rs"),
+            "pub fn dbl(x: i32) -> i32 { x * 2 }",
         )
-        .await; (g.passed(), g.text) };
+        .expect("write");
+        let (ok4, grade4) = {
+            let g = grade_file(
+                Some(rooted.path()),
+                "sol_rooted.rs",
+                "rust",
+                "assert_eq!(dbl(4), 8);",
+            )
+            .await;
+            (g.passed(), g.text)
+        };
         assert!(ok4, "rooted resolution must grade the real file: {grade4}");
         assert!(!ok3, "a path escaping the workspace must be refused");
     }
@@ -638,12 +761,15 @@ mod tests {
             fn main() {\n\
             \x20   println!(\"{}\", is_prime(7));\n\
             }\n```";
-        let (ok, grade) = { let g = grade(
+        let (ok, grade) = {
+            let g = grade(
             answer,
             "rust",
             "assert!(is_prime(7)); assert!(!is_prime(9)); assert!(is_prime(2)); assert!(!is_prime(1));",
         )
-        .await; (g.passed(), g.text) };
+        .await;
+            (g.passed(), g.text)
+        };
         assert!(ok, "grade was: {grade}");
     }
 
@@ -664,7 +790,10 @@ mod tests {
     #[tokio::test]
     async fn unsupported_lang_fails_loud() {
         continuum_kernel::system_resources::disk_reporters::prepare_writer_fixture().await;
-        let (ok, grade) = { let g = grade("print('x')", "python", "// test").await; (g.passed(), g.text) };
+        let (ok, grade) = {
+            let g = grade("print('x')", "python", "// test").await;
+            (g.passed(), g.text)
+        };
         assert!(!ok);
         assert!(
             grade.contains("unsupported lang 'python'"),
@@ -679,10 +808,23 @@ mod tests {
     async fn a_grade_is_typed_by_stage_identity_and_test_line() {
         continuum_kernel::system_resources::disk_reporters::prepare_writer_fixture().await;
         let _home = crate::paths::test_home::HomeGuard::preserve().await;
-        let typed = grade("```rust\nfn add(a: i32, b: i32) -> i32 { \"no\" }\n```", "rust", "assert_eq!(add(1, 1), 2);").await;
+        let typed = grade(
+            "```rust\nfn add(a: i32, b: i32) -> i32 { \"no\" }\n```",
+            "rust",
+            "assert_eq!(add(1, 1), 2);",
+        )
+        .await;
         assert_eq!(typed.stage, GradeStage::Compile, "{typed:?}");
-        assert!(typed.failures.iter().all(|f| f.starts_with("E0308")), "{:?}", typed.failures);
-        assert!(typed.text.contains("mismatched types") && typed.text.len() > 180, "whole text: {}", typed.text);
+        assert!(
+            typed.failures.iter().all(|f| f.starts_with("E0308")),
+            "{:?}",
+            typed.failures
+        );
+        assert!(
+            typed.text.contains("mismatched types") && typed.text.len() > 180,
+            "whole text: {}",
+            typed.text
+        );
         let padding = "// a longer candidate\n".repeat(30);
         let ran = grade(
             &format!("```rust\n{padding}fn add(a: i32, b: i32) -> i32 {{ a * b }}\n```"),
@@ -690,7 +832,11 @@ mod tests {
             "assert_eq!(add(2, 2), 4);\nassert_eq!(add(1, 1), 2);",
         )
         .await;
-        assert_eq!((ran.stage, ran.test_line), (GradeStage::Run, Some(2)), "{ran:?}");
+        assert_eq!(
+            (ran.stage, ran.test_line),
+            (GradeStage::Run, Some(2)),
+            "{ran:?}"
+        );
         assert!(ran.failures.contains("test line 2"));
     }
 }

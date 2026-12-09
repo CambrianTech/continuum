@@ -63,10 +63,16 @@ mod tests {
         assert_eq!(CognitionNamesPersona.check(&f).len(), 3);
         let outside = SourceFile::for_test("persona/x.rs", "use crate::persona::engram::Engram;\n");
         assert!(CognitionNamesPersona.check(&outside).is_empty());
-        let moved = SourceFile::for_test("cognition/x/tests.rs", "#![cfg(test)]\nuse crate::persona::engram::Engram;\n");
+        let moved = SourceFile::for_test(
+            "cognition/x/tests.rs",
+            "#![cfg(test)]\nuse crate::persona::engram::Engram;\n",
+        );
         assert!(CognitionNamesPersona.check(&moved).is_empty());
         let near = SourceFile::for_test("cognition/x.rs", "use crate::cognition::persona_tools::x;\nfn f() { super::super::persona_workspace::y(); }\n");
-        assert!(CognitionNamesPersona.check(&near).is_empty(), "persona_tools and persona_workspace are cognition's own");
+        assert!(
+            CognitionNamesPersona.check(&near).is_empty(),
+            "persona_tools and persona_workspace are cognition's own"
+        );
     }
 
     // what this catches: cognition coupling back up into persona after the split started.
@@ -76,7 +82,11 @@ mod tests {
         let violations = scan(&[&CognitionNamesPersona]);
         let mut files: Vec<&str> = violations.iter().map(|v| v.file.as_str()).collect();
         files.dedup();
-        eprintln!("cognition names persona: {} lines in {} files", violations.len(), files.len());
+        eprintln!(
+            "cognition names persona: {} lines in {} files",
+            violations.len(),
+            files.len()
+        );
         crate::ratchet::zero("cognition_names_persona", &violations, || {
             "cognition names persona. Move the fact down into cognition, or invert the verb \
              through cognition::extensions (persona installs it at boot)."

@@ -29,9 +29,11 @@ pub(super) async fn stop(options: StopOptions) -> Result<(), String> {
         #[cfg(not(windows))]
         {
             let _ = (plan, sha);
-            return Err("stop --elevated is the Windows consent child; this platform's \
+            return Err(
+                "stop --elevated is the Windows consent child; this platform's \
                         teardown needs no borrowed privilege"
-                .to_string());
+                    .to_string(),
+            );
         }
     }
     // The operator verb answers with its EXIT CODE. `stop` returning 0 has meant only
@@ -86,14 +88,22 @@ pub(super) async fn stop_with(keep_lanes: bool) -> Result<GracefulStop, String> 
 }
 
 /// Discover receipt-acknowledged exit without beginning shutdown.
-pub(super) async fn probe_shutdown_target(pids: &[i32]) -> Result<Option<continuum_core::commands::system::shutdown::ShutdownTarget>, String> {
+pub(super) async fn probe_shutdown_target(
+    pids: &[i32],
+) -> Result<Option<continuum_core::commands::system::shutdown::ShutdownTarget>, String> {
     use continuum_core::commands::system::shutdown::ShutdownTarget;
     let conn = connection();
     let cmds = conn.commands();
-    let reply = tokio::time::timeout(Duration::from_secs(3), cmds.execute_value("system/shutdown-target", serde_json::json!({}))).await;
+    let reply = tokio::time::timeout(
+        Duration::from_secs(3),
+        cmds.execute_value("system/shutdown-target", serde_json::json!({})),
+    )
+    .await;
     // Capability discovery does not drain. An older/unreachable core still goes
     // through the existing terminate-authority preflight, never a guessed grant.
-    let Ok(Ok(value)) = reply else { return Ok(None) };
+    let Ok(Ok(value)) = reply else {
+        return Ok(None);
+    };
     let target: ShutdownTarget = serde_json::from_value(value) // Decode the core process identity received over lifecycle IPC.
         .map_err(|e| format!("invalid shutdown capability: {e}"))?;
     if target.pid > i32::MAX as u32 || target.instance.is_empty() {
@@ -102,15 +112,24 @@ pub(super) async fn probe_shutdown_target(pids: &[i32]) -> Result<Option<continu
     Ok((pids == [target.pid as i32]).then_some(target))
 }
 
-pub(super) async fn commit_graceful_shutdown(target: continuum_core::commands::system::shutdown::ShutdownTarget, require_durable: bool) -> Result<GracefulStop, String> {
+pub(super) async fn commit_graceful_shutdown(
+    target: continuum_core::commands::system::shutdown::ShutdownTarget,
+    require_durable: bool,
+) -> Result<GracefulStop, String> {
     use continuum_core::commands::system::shutdown::{ShutdownCommitParams, ShutdownResult};
     let conn = connection();
     let cmds = conn.commands();
     say_turns_may_settle();
-    let drain = tokio::time::timeout(GRACEFUL_STOP_BUDGET,
-        cmds.execute_value("system/shutdown-drain", serde_json::to_value(&target).map_err(|e| e.to_string())?)) // Encode the process binding for the lifecycle IPC request.
-        .await.map_err(|_| "bound shutdown is still running; no exit acknowledgment sent".to_string())?
-        .map_err(|e| format!("bound shutdown failed; no exit acknowledgment sent: {e}"))?;
+    let drain = tokio::time::timeout(
+        GRACEFUL_STOP_BUDGET,
+        cmds.execute_value(
+            "system/shutdown-drain",
+            serde_json::to_value(&target).map_err(|e| e.to_string())?,
+        ),
+    ) // Encode the process binding for the lifecycle IPC request.
+    .await
+    .map_err(|_| "bound shutdown is still running; no exit acknowledgment sent".to_string())?
+    .map_err(|e| format!("bound shutdown failed; no exit acknowledgment sent: {e}"))?;
     let result: ShutdownResult = serde_json::from_value(drain) // Decode the completed save receipt returned over lifecycle IPC.
         .map_err(|e| format!("invalid shutdown receipt; no exit acknowledgment sent: {e}"))?;
     // We HAVE the receipt before sending commit. A successful commit has no RPC
@@ -126,30 +145,49 @@ pub(super) async fn commit_graceful_shutdown(target: continuum_core::commands::s
     let pid = target.pid as i32;
     let commit = ShutdownCommitParams {
         target,
-        receipt_sha256: continuum_core::commands::system::shutdown::shutdown_receipt_digest(&result.receipt)
-            .map_err(|e| e.to_string())?,
+        receipt_sha256: continuum_core::commands::system::shutdown::shutdown_receipt_digest(
+            &result.receipt,
+        )
+        .map_err(|e| e.to_string())?,
     };
-    let reply = tokio::time::timeout(TEARDOWN_EXIT_DEADLINE,
-        cmds.execute_value("system/shutdown-commit", serde_json::to_value(commit).map_err(|e| e.to_string())?)).await; // Encode the receipt acknowledgment for lifecycle IPC.
-    exited_within(pid, TEARDOWN_EXIT_DEADLINE).await.map_err(|why| {
-        format!("acknowledged shutdown did not exit: {why}; commit result: {reply:?}")
-    })?;
+    let reply = tokio::time::timeout(
+        TEARDOWN_EXIT_DEADLINE,
+        cmds.execute_value(
+            "system/shutdown-commit",
+            serde_json::to_value(commit).map_err(|e| e.to_string())?,
+        ),
+    )
+    .await; // Encode the receipt acknowledgment for lifecycle IPC.
+    exited_within(pid, TEARDOWN_EXIT_DEADLINE)
+        .await
+        .map_err(|why| {
+            format!("acknowledged shutdown did not exit: {why}; commit result: {reply:?}")
+        })?;
     let evidence = core_process_evidence()
         .map_err(|e| format!("cannot verify processes after acknowledged exit: {e}"))?;
     if !evidence.core_pids.is_empty() {
-        return Err("another core is present after acknowledged exit; refusing replacement teardown".into());
+        return Err(
+            "another core is present after acknowledged exit; refusing replacement teardown".into(),
+        );
     }
     Ok(graceful)
 }
 
 /// `stop_with`, plus whether the operator can answer a required consent prompt.
-pub(super) async fn stop_with_authority(keep_lanes: bool, operator_present: bool) -> Result<GracefulStop, String> {
+pub(super) async fn stop_with_authority(
+    keep_lanes: bool,
+    operator_present: bool,
+) -> Result<GracefulStop, String> {
     stop_with_policy(keep_lanes, operator_present, false).await
 }
 
 // Maintenance may not turn a missing save receipt into permission to force an
 // exit. Ordinary stop keeps its existing explicit forced-stop behavior.
-pub(super) async fn stop_with_policy(keep_lanes: bool, operator_present: bool, require_durable: bool) -> Result<GracefulStop, String> {
+pub(super) async fn stop_with_policy(
+    keep_lanes: bool,
+    operator_present: bool,
+    require_durable: bool,
+) -> Result<GracefulStop, String> {
     // ASK BEFORE KILLING. Everything below this point is a kill, and a kill runs no
     // module's `save_state` — so before it, the core gets the chance to stop itself and
     // report what reached disk. The kill still runs afterwards either way: a core that
@@ -179,7 +217,8 @@ pub(super) async fn stop_with_policy(keep_lanes: bool, operator_present: bool, r
     let graceful = if let Some(target) = target {
         commit_graceful_shutdown(target, require_durable).await?
     } else {
-        let may_drain = preflight_teardown(&cores_to_tear_down(), operator_present, teardown_authority)?;
+        let may_drain =
+            preflight_teardown(&cores_to_tear_down(), operator_present, teardown_authority)?;
         if require_durable && may_drain.borrow_authority_for.is_some() {
             return Err("maintenance requires owned durable shutdown authority; the legacy elevated stop cannot attest its save receipt".into());
         }
@@ -245,7 +284,9 @@ pub(super) async fn stop_with_policy(keep_lanes: bool, operator_present: bool, r
         // the native result before the registry can bind its exit proof.
         continuum_core::inference::lane_registry::records_checked()
             .map_err(|e| format!("cannot establish lane teardown ownership: {e}"))?
-            .into_iter().map(|r| r.pid as i32).collect()
+            .into_iter()
+            .map(|r| r.pid as i32)
+            .collect()
     };
 
     let mut pidfile_core: Option<i32> = None;
@@ -313,7 +354,9 @@ pub(super) async fn stop_with_policy(keep_lanes: bool, operator_present: bool, r
         .filter(|pid| pid_alive(*pid))
         .collect();
     if self_exited.is_some() && !survivors.is_empty() {
-        return Err("a core appeared after acknowledged exit; refusing replacement teardown".into());
+        return Err(
+            "a core appeared after acknowledged exit; refusing replacement teardown".into(),
+        );
     }
     if survivors.is_empty() {
         if !stopped {
@@ -378,8 +421,14 @@ pub(super) async fn stop_with_policy(keep_lanes: bool, operator_present: bool, r
     for outcome in continuum_core::inference::lane_registry::sweep_all(teardown_deadline).await? {
         use continuum_core::inference::lane_registry::SweepOutcome as S;
         match outcome {
-            S::ExitUnconfirmed { pid, .. } => unconfirmed_lanes.push(format!("pid={pid}: exit deadline elapsed")),
-            S::TerminationRefused { pid, started_s, reason } => unconfirmed_lanes.push(format!("pid={pid} started={started_s}: {reason}")),
+            S::ExitUnconfirmed { pid, .. } => {
+                unconfirmed_lanes.push(format!("pid={pid}: exit deadline elapsed"))
+            }
+            S::TerminationRefused {
+                pid,
+                started_s,
+                reason,
+            } => unconfirmed_lanes.push(format!("pid={pid} started={started_s}: {reason}")),
             S::ReapedLive { pid, port } => {
                 println!("  reaping serving lane (pid {pid}, port {port}) — live lane, this core is stopping")
             }

@@ -8,7 +8,12 @@ use crate::closed::Slug;
 
 /// A field the capture either recorded or did not. `Unavailable` is never read as zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", content = "value", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "state",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum Known<T> {
     Recorded(T),
     Unavailable,
@@ -70,7 +75,12 @@ pub enum Measured<T> {
 /// difference exceeds this on that metric for that node (THE-PROVING-GROUND 10.2), so an error not
 /// yet measured is said, never assumed small.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "state", content = "value", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "state",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum Spread<T> {
     /// One standard deviation of the samples, in the value's unit.
     StdDev(T),
@@ -87,10 +97,19 @@ mod tests {
     fn unavailable_is_not_zero_on_the_wire() {
         let none: Known<u64> = Known::Unavailable;
         let zero: Known<u64> = Known::Recorded(0);
-        let (a, b) = (serde_json::to_string(&none).expect("ser"), serde_json::to_string(&zero).expect("ser"));
+        let (a, b) = (
+            serde_json::to_string(&none).expect("ser"),
+            serde_json::to_string(&zero).expect("ser"),
+        );
         assert_ne!(a, b);
-        assert_eq!(serde_json::from_str::<Known<u64>>(&a).expect("de"), Known::Unavailable);
-        assert!(serde_json::from_str::<Known<u64>>("0").is_err(), "a bare number is not a Known");
+        assert_eq!(
+            serde_json::from_str::<Known<u64>>(&a).expect("de"),
+            Known::Unavailable
+        );
+        assert!(
+            serde_json::from_str::<Known<u64>>("0").is_err(),
+            "a bare number is not a Known"
+        );
     }
 
     // what this catches: an ambiguous join yielding a value, which would attribute a concurrent
@@ -108,10 +127,25 @@ mod tests {
     #[test]
     fn nothing_rides_beside_an_empty_variant() {
         let w = "\"the words\"";
-        assert!(serde_json::from_str::<Joined<u32>>(&format!(r#"{{"join":"unresolved","note":{w}}}"#)).is_err());
-        assert!(serde_json::from_str::<Measured<u64>>(&format!(r#"{{"state":"unmeasured","note":{w}}}"#)).is_err());
-        assert!(serde_json::from_str::<Known<u32>>(&format!(r#"{{"state":"unavailable","value":{w}}}"#)).is_err());
-        assert!(serde_json::from_str::<Spread<f64>>(&format!(r#"{{"state":"not_yet_measured","note":{w}}}"#)).is_err());
-        assert!(serde_json::from_str::<Joined<u32>>(r#"{"join":"unresolved"}"#).is_ok(), "the clean form parses");
+        assert!(serde_json::from_str::<Joined<u32>>(&format!(
+            r#"{{"join":"unresolved","note":{w}}}"#
+        ))
+        .is_err());
+        assert!(serde_json::from_str::<Measured<u64>>(&format!(
+            r#"{{"state":"unmeasured","note":{w}}}"#
+        ))
+        .is_err());
+        assert!(serde_json::from_str::<Known<u32>>(&format!(
+            r#"{{"state":"unavailable","value":{w}}}"#
+        ))
+        .is_err());
+        assert!(serde_json::from_str::<Spread<f64>>(&format!(
+            r#"{{"state":"not_yet_measured","note":{w}}}"#
+        ))
+        .is_err());
+        assert!(
+            serde_json::from_str::<Joined<u32>>(r#"{"join":"unresolved"}"#).is_ok(),
+            "the clean form parses"
+        );
     }
 }

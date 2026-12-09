@@ -25,7 +25,11 @@ pub struct Snapshot<T> {
 
 impl<T> Clone for Snapshot<T> {
     fn clone(&self) -> Self {
-        Self { value: Arc::clone(&self.value), revision: self.revision, provenance: self.provenance.clone() }
+        Self {
+            value: Arc::clone(&self.value),
+            revision: self.revision,
+            provenance: self.provenance.clone(),
+        }
     }
 }
 
@@ -47,27 +51,45 @@ pub struct Reader<T> {
 
 impl<T> Clone for Reader<T> {
     fn clone(&self) -> Self {
-        Self { rx: self.rx.clone() }
+        Self {
+            rx: self.rx.clone(),
+        }
     }
 }
 
 /// A state topic with nothing published yet.
 pub fn state<T: Send + Sync + 'static>(topic: TopicName) -> (Publisher<T>, Reader<T>) {
     let (tx, rx) = watch::channel(None);
-    (Publisher { topic, published: 0, tx }, Reader { rx })
+    (
+        Publisher {
+            topic,
+            published: 0,
+            tx,
+        },
+        Reader { rx },
+    )
 }
 
 impl<T: Send + Sync + 'static> Publisher<T> {
     /// Replace the value; every reader sees it, every attached worker is woken. Returns its revision.
     pub fn publish(&mut self, value: T, provenance: Provenance) -> InputRevision {
         self.published += 1;
-        let revision = InputRevision { topic: self.topic, through: self.published };
-        self.tx.send_replace(Some(Snapshot { value: Arc::new(value), revision, provenance }));
+        let revision = InputRevision {
+            topic: self.topic,
+            through: self.published,
+        };
+        self.tx.send_replace(Some(Snapshot {
+            value: Arc::new(value),
+            revision,
+            provenance,
+        }));
         revision
     }
 
     pub fn reader(&self) -> Reader<T> {
-        Reader { rx: self.tx.subscribe() }
+        Reader {
+            rx: self.tx.subscribe(),
+        }
     }
 }
 

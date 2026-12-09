@@ -68,8 +68,8 @@
 //! ships the primitive in isolation so its single concern (per-kind
 //! watch fan-out) is testable on its own.
 
-use std::collections::HashMap;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use positron_core::wire::StateEnvelope;

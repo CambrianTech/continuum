@@ -95,8 +95,12 @@ static CURRENT_DISK_LEVEL: std::sync::atomic::AtomicU8 = std::sync::atomic::Atom
 /// The last published snapshot, for the command surface (`system/resources`). A
 /// brief `RwLock` written once per 30 s poll and read on demand — never across an
 /// await.
-static CURRENT_DISK_SNAPSHOT: parking_lot::RwLock<Option<(DiskPressureSnapshot, Vec<crate::system_resources::drives::DriveInfo>)>> =
-    parking_lot::RwLock::new(None);
+static CURRENT_DISK_SNAPSHOT: parking_lot::RwLock<
+    Option<(
+        DiskPressureSnapshot,
+        Vec<crate::system_resources::drives::DriveInfo>,
+    )>,
+> = parking_lot::RwLock::new(None);
 
 /// Check if the disk gate is closed (critical pressure sustained).
 /// Subsystems should refuse new bulk writes when this returns true.
@@ -415,8 +419,8 @@ fn volume_reading(
     drives: &[crate::system_resources::drives::DriveInfo],
     home: &std::path::Path,
 ) -> VolumeReading {
-    if let Some(d) = crate::system_resources::drives::drive_holding(drives, home)
-        .filter(|d| d.total_bytes > 0)
+    if let Some(d) =
+        crate::system_resources::drives::drive_holding(drives, home).filter(|d| d.total_bytes > 0)
     {
         return VolumeReading {
             total: d.total_bytes,
@@ -425,14 +429,11 @@ fn volume_reading(
             level_override: None,
         };
     }
-    let hottest = drives
-        .iter()
-        .filter(|d| d.total_bytes > 0)
-        .max_by(|a, b| {
-            let pa = 1.0 - a.available_bytes as f64 / a.total_bytes as f64;
-            let pb = 1.0 - b.available_bytes as f64 / b.total_bytes as f64;
-            pa.partial_cmp(&pb).unwrap_or(std::cmp::Ordering::Equal) // unwrap_or: a NaN pressure (total 0 is filtered above) ranks as equal, never panics the poll
-        });
+    let hottest = drives.iter().filter(|d| d.total_bytes > 0).max_by(|a, b| {
+        let pa = 1.0 - a.available_bytes as f64 / a.total_bytes as f64;
+        let pb = 1.0 - b.available_bytes as f64 / b.total_bytes as f64;
+        pa.partial_cmp(&pb).unwrap_or(std::cmp::Ordering::Equal) // unwrap_or: a NaN pressure (total 0 is filtered above) ranks as equal, never panics the poll
+    });
     match hottest {
         Some(d) => VolumeReading {
             total: d.total_bytes,
@@ -499,11 +500,16 @@ impl DiskPressureMonitor {
     /// beside cpu/memory/gpu. `None` before the first poll: "not measured yet", never
     /// a zero-sized volume.
     pub fn current_snapshot() -> Option<DiskPressureSnapshot> {
-        CURRENT_DISK_SNAPSHOT.read().as_ref().map(|(snapshot, _)| snapshot.clone())
+        CURRENT_DISK_SNAPSHOT
+            .read()
+            .as_ref()
+            .map(|(snapshot, _)| snapshot.clone())
     }
 
     /// Same mount sample as the monitor snapshot; no caller starts another probe.
-    pub fn volume_for(path: &std::path::Path) -> Option<crate::system_resources::drives::DriveInfo> {
+    pub fn volume_for(
+        path: &std::path::Path,
+    ) -> Option<crate::system_resources::drives::DriveInfo> {
         let current = CURRENT_DISK_SNAPSHOT.read();
         let (_, drives) = current.as_ref()?;
         crate::system_resources::drives::drive_holding(drives, path).cloned()
@@ -568,7 +574,17 @@ impl DiskPressureMonitor {
     /// an await; `self.channel.publish` happens last, lock-free.
     async fn poll(&self) {
         // --- Phase 1: brief lock — ingest + plan. ---
-        let (total, available, used, pressure, level, consecutive_at_level, live, volume_source, drives) = {
+        let (
+            total,
+            available,
+            used,
+            pressure,
+            level,
+            consecutive_at_level,
+            live,
+            volume_source,
+            drives,
+        ) = {
             let mut st = self.state.lock();
 
             // Drain dynamically-added reporters.
@@ -635,7 +651,9 @@ impl DiskPressureMonitor {
             } else {
                 0.0
             };
-            let level = reading.level_override.unwrap_or_else(|| DiskPressureLevel::from_pressure(pressure)); // unwrap_or_else: a measured volume derives its level from pressure; only "no volume at all" overrides to Unknown
+            let level = reading
+                .level_override
+                .unwrap_or_else(|| DiskPressureLevel::from_pressure(pressure)); // unwrap_or_else: a measured volume derives its level from pressure; only "no volume at all" overrides to Unknown
 
             // Atomic publish — lock-free reads from anywhere.
             self.current_pressure
@@ -786,7 +804,9 @@ impl DiskPressureMonitor {
             let should_log = match level {
                 DiskPressureLevel::Normal => st.log_counter.is_multiple_of(10),
                 DiskPressureLevel::Warning => st.log_counter.is_multiple_of(3),
-                DiskPressureLevel::High | DiskPressureLevel::Critical | DiskPressureLevel::Unknown => true,
+                DiskPressureLevel::High
+                | DiskPressureLevel::Critical
+                | DiskPressureLevel::Unknown => true,
             };
             if should_log {
                 let total_gb = total / (1024 * 1024 * 1024);

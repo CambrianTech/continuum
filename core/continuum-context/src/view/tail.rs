@@ -38,10 +38,13 @@ impl<T: Block> Judged<T> {
     /// yet): every item at `level`, as a view that holds nothing judges it (nothing is held, so
     /// nothing is a repeat or already shown).
     pub fn unheld(tail: &dyn Source<T>, level: impl Fn(&Item<T>) -> Level) -> Vec<Self> {
-        tail.items().into_iter().map(|item| {
-            let level = level(&item);
-            Self::at(tail, item, level)
-        }).collect()
+        tail.items()
+            .into_iter()
+            .map(|item| {
+                let level = level(&item);
+                Self::at(tail, item, level)
+            })
+            .collect()
     }
 
     /// `item` of `tail` at `level`: a page is the item's summary (the page the act's allocation cut).
@@ -49,10 +52,18 @@ impl<T: Block> Judged<T> {
         let id = key(tail.name(), &item.key);
         let element = item.id();
         let text = match level {
-            Level::Page => item.summary.clone().unwrap_or_else(|| crate::source::whole(tail, item.clone())), // JUSTIFIED: a page the source did not render is her whole result: the newest is never cut by a missing page
+            Level::Page => item
+                .summary
+                .clone()
+                .unwrap_or_else(|| crate::source::whole(tail, item.clone())), // JUSTIFIED: a page the source did not render is her whole result: the newest is never cut by a missing page
             _ => crate::source::whole(tail, item),
         };
-        Self { id, element, level, text }
+        Self {
+            id,
+            element,
+            level,
+            text,
+        }
     }
 
     /// The occurrence it shows: which item of her tail it is.
@@ -72,7 +83,12 @@ impl<T: Block> View<T> {
     /// its items are what a repeat may point at, never judged here. `level` is each item's level as
     /// the act's allocation decided it (`Level::Page` for a paged result, its page carried as the
     /// item's summary; `Level::Full` otherwise); a repeat overrides it.
-    pub fn judge_tail(&self, tail: &dyn Source<T>, history: &dyn Source<T>, level: impl Fn(&Item<T>) -> Level) -> Vec<Judged<T>> {
+    pub fn judge_tail(
+        &self,
+        tail: &dyn Source<T>,
+        history: &dyn Source<T>,
+        level: impl Fn(&Item<T>) -> Level,
+    ) -> Vec<Judged<T>> {
         let name = tail.name().to_owned();
         let arriving: Vec<Item<T>> = tail.items();
         let arriving_keys: Vec<String> = arriving.iter().map(|item| item.key.clone()).collect();
@@ -88,18 +104,35 @@ impl<T: Block> View<T> {
             |earlier| self.epoch.holds_element_whole(earlier.id()),
             |item| arriving_keys.contains(&item.key) && !self.epoch.holds(&key(&name, &item.key)),
         );
-        let arrived: Vec<(Item<T>, Option<ElementId>)> = items.into_iter().zip(repeats).skip(earlier_n).collect();
+        let arrived: Vec<(Item<T>, Option<ElementId>)> =
+            items.into_iter().zip(repeats).skip(earlier_n).collect();
         // Sent already under its own key: never again. Shown already as another source's element:
         // not again, unless an item it is linked to (one follows the other, as her result follows
         // her call) is sent now: an exchange is one unit, so a call never arrives without its result
         // (Benchy on the M5, 2026-11-25: her view held her newest act at a pointer after a restart, her
         // result was dropped and her call kept, and every act refused the unpaired batch).
-        let sent_before: Vec<bool> = arrived.iter().map(|(item, _)| self.epoch.holds(&key(&name, &item.key))).collect();
-        let shown: Vec<bool> = arrived.iter().map(|(item, _)| self.epoch.holds_element(item.id())).collect();
+        let sent_before: Vec<bool> = arrived
+            .iter()
+            .map(|(item, _)| self.epoch.holds(&key(&name, &item.key)))
+            .collect();
+        let shown: Vec<bool> = arrived
+            .iter()
+            .map(|(item, _)| self.epoch.holds_element(item.id()))
+            .collect();
         let sent_now = |at: usize| !sent_before[at] && !shown[at];
-        let linked = |a: &Item<T>, b: &Item<T>| a.cause() == Cause::Of(b.id()) || b.cause() == Cause::Of(a.id());
+        let linked = |a: &Item<T>, b: &Item<T>| {
+            a.cause() == Cause::Of(b.id()) || b.cause() == Cause::Of(a.id())
+        };
         let keep: Vec<bool> = (0..arrived.len())
-            .map(|at| !sent_before[at] && (!shown[at] || (0..arrived.len()).any(|other| other != at && sent_now(other) && linked(&arrived[at].0, &arrived[other].0))))
+            .map(|at| {
+                !sent_before[at]
+                    && (!shown[at]
+                        || (0..arrived.len()).any(|other| {
+                            other != at
+                                && sent_now(other)
+                                && linked(&arrived[at].0, &arrived[other].0)
+                        }))
+            })
             .collect();
         let mut judged = Vec::new();
         for ((item, repeat_of), keep) in arrived.into_iter().zip(keep) {
@@ -119,7 +152,13 @@ impl<T: Block> View<T> {
     /// it is held, so her next prompt extends this one.
     pub fn append_tail(&mut self, judged: Vec<Judged<T>>) -> Advance {
         let mut advance = Advance::default();
-        for Judged { id, element, level, text } in judged {
+        for Judged {
+            id,
+            element,
+            level,
+            text,
+        } in judged
+        {
             if matches!(level, Level::Repeat { .. }) {
                 self.repeats.insert(id.clone());
                 advance.repeats += 1;

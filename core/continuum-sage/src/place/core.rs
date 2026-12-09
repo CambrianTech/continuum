@@ -60,7 +60,10 @@ impl<D: Domain> Default for PlacerCore<D> {
 impl<D: Domain> PlacerCore<D> {
     /// A core that keeps its last `capacity` acts as a field recording ([`super::replay`] reproduces it anywhere).
     pub fn recording(capacity: usize) -> Self {
-        Self { recording: Recording::new(capacity), ..Self::default() }
+        Self {
+            recording: Recording::new(capacity),
+            ..Self::default()
+        }
     }
 
     /// The acts recorded so far.
@@ -75,7 +78,12 @@ impl<D: Domain> PlacerCore<D> {
 
     /// Where `ask` stands now, if its owner's table holds it.
     pub fn status(&self, ask: AskId) -> Option<&Status<D::Place, D::Quantity>> {
-        self.owners.get(&ask.owner)?.entries.iter().find(|entry| entry.seq == ask.seq).map(|entry| &entry.status)
+        self.owners
+            .get(&ask.owner)?
+            .entries
+            .iter()
+            .find(|entry| entry.seq == ask.seq)
+            .map(|entry| &entry.status)
     }
 
     /// Whether `owner` has a table (its first ask has been prepared).
@@ -87,7 +95,10 @@ impl<D: Domain> PlacerCore<D> {
     pub fn apply(&mut self, act: &Act<D::Place, D::Quantity>) {
         if self.recording.on() {
             if let Act::Commit(ask) = act {
-                let spent = match self.status(*ask) { Some(Status::Granted(claim)) => Some(claim.spent().collect()), _ => None };
+                let spent = match self.status(*ask) {
+                    Some(Status::Granted(claim)) => Some(claim.spent().collect()),
+                    _ => None,
+                };
                 if let Some(spent) = spent {
                     self.recording.record(Recorded::Spent { ask: *ask, spent });
                 }
@@ -95,32 +106,57 @@ impl<D: Domain> PlacerCore<D> {
             self.recording.record(Recorded::Act(act.clone())); // the recording owns its copy: the replay reads it back
         }
         match act {
-            &Act::Prepare { ask, generation, ref needs } => self.prepare(ask, generation, needs),
-            &Act::Commit(ask) => self.settle_ask(ask, |ledger, id| ledger.commit(id), Some(Status::Committed)),
+            &Act::Prepare {
+                ask,
+                generation,
+                ref needs,
+            } => self.prepare(ask, generation, needs),
+            &Act::Commit(ask) => {
+                self.settle_ask(ask, |ledger, id| ledger.commit(id), Some(Status::Committed))
+            }
             &Act::Unwind(ask) => self.settle_ask(ask, |ledger, id| ledger.unwind(id), None),
             &Act::Release(ask) => self.settle_ask(ask, |ledger, id| ledger.release(id), None),
             &Act::Forget(ask) => {
                 if let Some(table) = self.owners.get_mut(&ask.owner) {
-                    table.entries.retain(|entry| entry.seq != ask.seq || entry.claim.is_some());
+                    table
+                        .entries
+                        .retain(|entry| entry.seq != ask.seq || entry.claim.is_some());
                     table.changed = true;
                 }
             }
-            &Act::Room { place, capacity, budget } => self.ledger.place(place, capacity, budget, &mut self.never),
-            &Act::Elastic { ask, place, floor, priority } => {
+            &Act::Room {
+                place,
+                capacity,
+                budget,
+            } => self.ledger.place(place, capacity, budget, &mut self.never),
+            &Act::Elastic {
+                ask,
+                place,
+                floor,
+                priority,
+            } => {
                 self.told(ask, |ledger, id| ledger.elastic(id, place, floor, priority));
                 // a holding declared anew answers to the law afresh: a shrink asked before no longer stands,
                 // so the next one is said even at the same target
                 if let Some(table) = self.owners.get_mut(&ask.owner) {
-                    if let Some(entry) = table.entries.iter_mut().find(|entry| entry.seq == ask.seq && matches!(entry.status, Status::Shrink { .. })) {
+                    if let Some(entry) = table.entries.iter_mut().find(|entry| {
+                        entry.seq == ask.seq && matches!(entry.status, Status::Shrink { .. })
+                    }) {
                         entry.status = Status::Committed;
                         table.changed = true;
                     }
                 }
             }
-            &Act::Prioritize { ask, priority } => self.told(ask, |ledger, id| ledger.prioritize(id, priority)),
+            &Act::Prioritize { ask, priority } => {
+                self.told(ask, |ledger, id| ledger.prioritize(id, priority))
+            }
             &Act::Shrunk { ask, place, by } => {
                 let freed = by.units();
-                self.settle_ask(ask, |ledger, id| ledger.shrink(id, place, by).map(|_left| ()), Some(Status::Committed));
+                self.settle_ask(
+                    ask,
+                    |ledger, id| ledger.shrink(id, place, by).map(|_left| ()),
+                    Some(Status::Committed),
+                );
                 continuum_base::probe!(class = "place.shrunk", placer = D::NAME, owner = ask.owner.0, place = ?place, freed,
                     "a holding gave back what the law asked, after its fence");
             }
@@ -133,32 +169,58 @@ impl<D: Domain> PlacerCore<D> {
     pub fn settle(&mut self) -> bool {
         self.ledger.grant_waiting(&mut self.granted);
         for claim in self.granted.drain(..) {
-            let Some(ask) = self.asks_of.get(&claim.id()).copied() else { continue };
+            let Some(ask) = self.asks_of.get(&claim.id()).copied() else {
+                continue;
+            };
             if let Some(entry) = entry_of(&mut self.owners, ask) {
                 entry.status = Status::Granted(claim);
             }
         }
         for never in self.never.drain(..) {
-            let Some(ask) = self.asks_of.remove(&never.id) else { continue };
+            let Some(ask) = self.asks_of.remove(&never.id) else {
+                continue;
+            };
             if let Some(entry) = entry_of(&mut self.owners, ask) {
-                (entry.claim, entry.status) = (None, Status::Never { place: never.place, need: never.need, capacity: never.capacity });
+                (entry.claim, entry.status) = (
+                    None,
+                    Status::Never {
+                        place: never.place,
+                        need: never.need,
+                        capacity: never.capacity,
+                    },
+                );
             }
         }
         // room by priority: each holding a higher wait outranks is asked to shrink, on its own table
         self.ledger.shrinks(&mut self.shrinks);
         for shrink in &self.shrinks {
-            let Some(ask) = self.asks_of.get(&shrink.id).copied() else { continue };
-            let Some(table) = self.owners.get_mut(&ask.owner) else { continue };
-            let Some(entry) = table.entries.iter_mut().find(|entry| entry.seq == ask.seq) else { continue };
-            if matches!(entry.status, Status::Shrink { place, to } if place == shrink.place && to == shrink.to) {
+            let Some(ask) = self.asks_of.get(&shrink.id).copied() else {
+                continue;
+            };
+            let Some(table) = self.owners.get_mut(&ask.owner) else {
+                continue;
+            };
+            let Some(entry) = table.entries.iter_mut().find(|entry| entry.seq == ask.seq) else {
+                continue;
+            };
+            if matches!(entry.status, Status::Shrink { place, to } if place == shrink.place && to == shrink.to)
+            {
                 continue; // already asked: said once
             }
-            entry.status = Status::Shrink { place: shrink.place, to: shrink.to };
+            entry.status = Status::Shrink {
+                place: shrink.place,
+                to: shrink.to,
+            };
             table.changed = true;
             continuum_base::probe!(class = "place.shrink.asked", placer = D::NAME, owner = ask.owner.0, place = ?shrink.place, to = shrink.to.units(),
                 "a holding was asked to shrink so a higher wait fits: the law's feedback, with place.shrunk when it lands");
         }
-        let short = Shortfall(self.ledger.shortfalls().filter(|need| need.amount.units() > 0).collect());
+        let short = Shortfall(
+            self.ledger
+                .shortfalls()
+                .filter(|need| need.amount.units() > 0)
+                .collect(),
+        );
         let changed = short != self.short;
         self.short = short;
         changed
@@ -170,7 +232,16 @@ impl<D: Domain> PlacerCore<D> {
         out.clear();
         for (owner, table) in self.owners.iter_mut().filter(|(_, table)| table.changed) {
             table.changed = false;
-            out.push((*owner, Asks(table.entries.iter().map(|entry| (entry.seq, entry.status.clone())).collect())));
+            out.push((
+                *owner,
+                Asks(
+                    table
+                        .entries
+                        .iter()
+                        .map(|entry| (entry.seq, entry.status.clone()))
+                        .collect(),
+                ),
+            ));
         }
     }
 
@@ -181,9 +252,17 @@ impl<D: Domain> PlacerCore<D> {
 
     /// Tell the ledger something about `ask`'s claim that leaves where it stands unchanged; a refusal is
     /// recorded on it.
-    fn told(&mut self, ask: AskId, apply: impl FnOnce(&mut Ledger<D::Place, D::Quantity>, ClaimId) -> Result<(), Refusal>) {
-        let Some(table) = self.owners.get_mut(&ask.owner) else { return };
-        let Some(entry) = table.entries.iter_mut().find(|entry| entry.seq == ask.seq) else { return };
+    fn told(
+        &mut self,
+        ask: AskId,
+        apply: impl FnOnce(&mut Ledger<D::Place, D::Quantity>, ClaimId) -> Result<(), Refusal>,
+    ) {
+        let Some(table) = self.owners.get_mut(&ask.owner) else {
+            return;
+        };
+        let Some(entry) = table.entries.iter_mut().find(|entry| entry.seq == ask.seq) else {
+            return;
+        };
         let Some(id) = entry.claim else { return };
         if let Err(refused) = apply(&mut self.ledger, id) {
             entry.status = Status::Refused(refused);
@@ -191,9 +270,18 @@ impl<D: Domain> PlacerCore<D> {
         }
     }
 
-    fn prepare(&mut self, ask: AskId, generation: Generation, needs: &[Need<D::Place, D::Quantity>]) {
+    fn prepare(
+        &mut self,
+        ask: AskId,
+        generation: Generation,
+        needs: &[Need<D::Place, D::Quantity>],
+    ) {
         let answer = self.ledger.prepare(ask.owner, generation, needs);
-        let table = self.owners.entry(ask.owner).or_insert_with(|| Table { generation: Generation(0), entries: Vec::new(), changed: false });
+        let table = self.owners.entry(ask.owner).or_insert_with(|| Table {
+            generation: Generation(0),
+            entries: Vec::new(),
+            changed: false,
+        });
         if generation > table.generation {
             // a later incarnation: its predecessor's holdings stay charged as retired, everything else of it is gone
             table.generation = generation;
@@ -209,11 +297,26 @@ impl<D: Domain> PlacerCore<D> {
         let (claim, status) = match answer {
             Answer::Granted(claim) => (Some(claim.id()), Status::Granted(claim)),
             Answer::Waiting { id, short } => (Some(id), Status::Waiting { short }),
-            Answer::Never { place, need, capacity } => (None, Status::Never { place, need, capacity }),
+            Answer::Never {
+                place,
+                need,
+                capacity,
+            } => (
+                None,
+                Status::Never {
+                    place,
+                    need,
+                    capacity,
+                },
+            ),
             Answer::Unknown { place } => (None, Status::Unknown { place }),
             Answer::Stale { .. } => (None, Status::Stale),
         };
-        table.entries.push(Entry { seq: ask.seq, claim, status });
+        table.entries.push(Entry {
+            seq: ask.seq,
+            claim,
+            status,
+        });
         table.changed = true;
         if let Some(id) = claim {
             self.asks_of.insert(id, ask);
@@ -228,9 +331,15 @@ impl<D: Domain> PlacerCore<D> {
         apply: impl FnOnce(&mut Ledger<D::Place, D::Quantity>, ClaimId) -> Result<(), Refusal>,
         then: Option<Status<D::Place, D::Quantity>>,
     ) {
-        let Some(table) = self.owners.get_mut(&ask.owner) else { return };
-        let Some(at) = table.entries.iter().position(|entry| entry.seq == ask.seq) else { return };
-        let Some(id) = table.entries[at].claim else { return };
+        let Some(table) = self.owners.get_mut(&ask.owner) else {
+            return;
+        };
+        let Some(at) = table.entries.iter().position(|entry| entry.seq == ask.seq) else {
+            return;
+        };
+        let Some(id) = table.entries[at].claim else {
+            return;
+        };
         table.changed = true;
         match (apply(&mut self.ledger, id), then) {
             (Ok(()), Some(status)) => table.entries[at].status = status,
@@ -244,7 +353,10 @@ impl<D: Domain> PlacerCore<D> {
 }
 
 /// `ask`'s entry, its table marked changed.
-fn entry_of<P, Q>(owners: &mut HashMap<Owner, Table<P, Q>>, ask: AskId) -> Option<&mut Entry<P, Q>> {
+fn entry_of<P, Q>(
+    owners: &mut HashMap<Owner, Table<P, Q>>,
+    ask: AskId,
+) -> Option<&mut Entry<P, Q>> {
     let table = owners.get_mut(&ask.owner)?;
     table.changed = true;
     table.entries.iter_mut().find(|entry| entry.seq == ask.seq)

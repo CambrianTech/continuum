@@ -183,7 +183,10 @@ fn keep_tail_of_oversized(path: &Path, max_bytes: u64) -> io::Result<()> {
         file.take(max_bytes).read_to_end(&mut tail)?;
     }
     // start at a line boundary: a partial first line is not a record
-    let start = tail.iter().position(|&b| b == b'\n').map_or(tail.len(), |i| i + 1);
+    let start = tail
+        .iter()
+        .position(|&b| b == b'\n')
+        .map_or(tail.len(), |i| i + 1);
     let mut staged = path.as_os_str().to_os_string();
     staged.push(".tail");
     let staged = PathBuf::from(staged);
@@ -289,13 +292,26 @@ mod tests {
         let path = dir.path().join("legacy.jsonl");
         let lines: String = (0..200).map(|i| format!("{{\"n\":{i}}}\n")).collect();
         std::fs::write(&path, &lines).expect("seed");
-        let appender = CappedAppender::with_limits(dir.path(), "legacy.jsonl", 256, 1).expect("open");
+        let appender =
+            CappedAppender::with_limits(dir.path(), "legacy.jsonl", 256, 1).expect("open");
         let kept = std::fs::read_to_string(&path).expect("read");
         assert!(kept.len() <= 256, "within the cap: {} bytes", kept.len());
         assert!(kept.ends_with("{\"n\":199}\n"), "the newest line survives");
-        assert!(kept.lines().all(|l| l.starts_with("{\"n\":") && l.ends_with('}')), "every line whole: {kept}");
-        assert_eq!(appender.written, kept.len() as u64, "accounting adopts what was kept");
-        assert_eq!(std::fs::read_dir(dir.path()).expect("dir").count(), 1, "no generation and no staging file left behind");
+        assert!(
+            kept.lines()
+                .all(|l| l.starts_with("{\"n\":") && l.ends_with('}')),
+            "every line whole: {kept}"
+        );
+        assert_eq!(
+            appender.written,
+            kept.len() as u64,
+            "accounting adopts what was kept"
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path()).expect("dir").count(),
+            1,
+            "no generation and no staging file left behind"
+        );
     }
 
     // what this catches: a restart must not reset the byte accounting. Re-opening with a

@@ -125,7 +125,9 @@ fn board_read_mark_due(room: uuid::Uuid) -> bool {
         std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
     let now = EpochMs::now().millis();
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner()); // poisoned lock = read the last state, same policy as every lock in this crate
-    let due = last.get(&room).is_none_or(|t| now.saturating_sub(*t) >= 60_000);
+    let due = last
+        .get(&room)
+        .is_none_or(|t| now.saturating_sub(*t) >= 60_000);
     if due {
         last.insert(room, now);
     }
@@ -195,14 +197,14 @@ impl RoomBoardReader for airc_lib::Airc {
                 .await?;
                 let project_ms = project_started.elapsed().as_millis() as u64;
                 if mark_due || resolve_ms + project_ms > SLOW_BOARD_READ_MS {
-                continuum_base::probe!(
-                    class = "board.read.phase",
-                    room = %id,
-                    phase = "complete",
-                    resolve_ms,
-                    project_ms,
-                    "both halves finished — the pair of durations is the distribution a                      stalled tick is measured against"
-                );
+                    continuum_base::probe!(
+                        class = "board.read.phase",
+                        room = %id,
+                        phase = "complete",
+                        resolve_ms,
+                        project_ms,
+                        "both halves finished — the pair of durations is the distribution a                      stalled tick is measured against"
+                    );
                 }
                 projection
             }
@@ -314,26 +316,32 @@ impl RoomBoardSource {
     /// Reuse the submission owner's next-action semantics and evidence address.
     fn submission_guidance(card: &airc_work::WorkCard, board: &BoardSnapshot) -> Option<String> {
         let candidate = card.latest_submission()?;
-        let reviews: Vec<_> = board.submission_reviews.iter().filter(|review| {
-            review.card_id == card.card_id && review.submission_id == candidate.submission_id
-        }).collect();
+        let reviews: Vec<_> = board
+            .submission_reviews
+            .iter()
+            .filter(|review| {
+                review.card_id == card.card_id && review.submission_id == candidate.submission_id
+            })
+            .collect();
         let review = reviews.first()?;
         // Derived, never "some verdict passed" (card 5a94e88e: d89256ed read "passed review" on one
         // verdict while its PR's CI was red). This render holds no wall read, so it counts under the
         // default policy, the floor: one independent pass, no self-review.
         let state = crate::cognition::review_verdict::derive(
-            candidate, reviews.iter().copied(), &crate::experience::binding::ReviewPolicy::default(),
+            candidate,
+            reviews.iter().copied(),
+            &crate::experience::binding::ReviewPolicy::default(),
             &crate::persona::work_board::review::minds(),
         );
         let next = crate::persona::work_board::submissions::next_after_submission(
-            Some(candidate.submission_id.as_uuid()), state,
+            Some(candidate.submission_id.as_uuid()),
+            state,
             crate::recipe::benchmark_catalog::graded_at_submit(&card.title),
             Some(review.review_card_id),
             card.pull_request.as_ref(),
         )?;
         Some(format!("{next} Read work/submission card_id={} submission_id={} for all {} signed verdicts, reviewers, and evidence.", card.card_id, candidate.submission_id, reviews.len()))
     }
-
 }
 
 /// Mirror of airc-lib's `is_active_claim` (work_roster.rs) — the lease truth this
@@ -359,7 +367,8 @@ fn fields(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value
 }
 
 fn claim_is_live(card: &airc_work::WorkCard, now_ms: u64) -> bool {
-    crate::cognition::card_holder::hold_of(card, now_ms) == crate::cognition::card_holder::Hold::Held
+    crate::cognition::card_holder::hold_of(card, now_ms)
+        == crate::cognition::card_holder::Hold::Held
 }
 
 /// One held card in the `[your work]` lead: its id, title and state, and the absolute path
@@ -396,10 +405,10 @@ impl RagSource for RoomBoardSource {
     }
 
     async fn deliver(&self, ctx: &RagContext) -> RagDelivery {
-        let working = crate::cognition::persona_workspace::acting_root_of(self.persona_id).is_some();
+        let working =
+            crate::cognition::persona_workspace::acting_root_of(self.persona_id).is_some();
         self.deliver_with_workspace(ctx, working).await
     }
-
 }
 
 impl RoomBoardSource {
@@ -610,7 +619,8 @@ impl RoomBoardSource {
             let titles = mine
                 .iter()
                 .map(|c| {
-                    let checkout = crate::persona::card_checkout::checkout_path_for(&self.persona_id, c);
+                    let checkout =
+                        crate::persona::card_checkout::checkout_path_for(&self.persona_id, c);
                     held_card_line(c, checkout.as_deref())
                 })
                 .collect::<Vec<_>>()
@@ -622,8 +632,15 @@ impl RoomBoardSource {
                 n = mine.len(),
             );
             your_lead = Some(
-                RagRenderUnit::new("lead:yours", lead, fields(json!({ "kind": "your-work-lead" })))
-                    .pointer(format!("[your work] you hold {} card(s) here — work/list", mine.len())),
+                RagRenderUnit::new(
+                    "lead:yours",
+                    lead,
+                    fields(json!({ "kind": "your-work-lead" })),
+                )
+                .pointer(format!(
+                    "[your work] you hold {} card(s) here — work/list",
+                    mine.len()
+                )),
             );
         }
 
@@ -655,7 +672,10 @@ impl RoomBoardSource {
                     lead,
                     fields(json!({ "kind": "available-work-lead", "open_count": open.len() })),
                 )
-                .pointer(format!("[available work] {} card(s) claimable here — work/list", open.len()))
+                .pointer(format!(
+                    "[available work] {} card(s) claimable here — work/list",
+                    open.len()
+                ))
                 .tally(),
             );
         }
@@ -685,15 +705,36 @@ impl RoomBoardSource {
         // claim anywhere appended the whole board again (Benchy, the M5, 2026-11-07: 7 snapshots of
         // ~30k chars, 47% of her prompt), and 840 closed cards were 31,185 chars of it (2026-10-31).
         // The shape is `board_nav`'s, shared with `work/list`, so her tool and her view agree.
-        let hers = |card: &airc_work::WorkCard| card.owner.map(|o| o.as_uuid()) == Some(self.persona_id);
-        let group = |card: &airc_work::WorkCard| super::board_nav::group_of(card, self.persona_id, now_ms).map(super::board_nav::BoardGroup::nav);
+        let hers =
+            |card: &airc_work::WorkCard| card.owner.map(|o| o.as_uuid()) == Some(self.persona_id);
+        let group = |card: &airc_work::WorkCard| {
+            super::board_nav::group_of(card, self.persona_id, now_ms)
+                .map(super::board_nav::BoardGroup::nav)
+        };
         let card_entry = |card: &airc_work::WorkCard| {
             let id8 = airc_core::shown_id::shown_form(card.card_id.as_uuid());
-            let holder = crate::cognition::card_holder::holder(card, self.persona_id, now_ms, &names);
-            let full = Self::render(card, &board, self.persona_id, now_ms, &names, focused_submission != Some(card.card_id));
+            let holder =
+                crate::cognition::card_holder::holder(card, self.persona_id, now_ms, &names);
+            let full = Self::render(
+                card,
+                &board,
+                self.persona_id,
+                now_ms,
+                &names,
+                focused_submission != Some(card.card_id),
+            );
             // What a teammate decides on: the card, its takeable/held tag, its title, who holds it.
-            let glance = format!("card {id8} [{}] \"{}\" ({})", holder.state_tag(), card.title, holder.render());
-            let pointer = if hers(card) { format!("[card {id8}] [{}] — work/get {id8}", holder.state_tag()) } else { format!("[card {id8}] [{}]", holder.state_tag()) };
+            let glance = format!(
+                "card {id8} [{}] \"{}\" ({})",
+                holder.state_tag(),
+                card.title,
+                holder.render()
+            );
+            let pointer = if hers(card) {
+                format!("[card {id8}] [{}] — work/get {id8}", holder.state_tag())
+            } else {
+                format!("[card {id8}] [{}]", holder.state_tag())
+            };
             let entry = RagRenderUnit::new(
                 format!("card:{}", card.card_id.as_uuid()),
                 full,
@@ -720,9 +761,19 @@ impl RoomBoardSource {
         };
         // Her focus in the order she reads it, after the groups: her lead, her cards (the focused one
         // last), the focused card's submission.
-        let mut mine_any: Vec<&airc_work::WorkCard> = board.cards.iter().filter(|c| hers(c) && group(c).is_none()).collect();
+        let mut mine_any: Vec<&airc_work::WorkCard> = board
+            .cards
+            .iter()
+            .filter(|c| hers(c) && group(c).is_none())
+            .collect();
         mine_any.sort_by_key(|c| (focused_submission == Some(c.card_id), c.updated_at_ms));
-        items.extend(board.cards.iter().filter(|c| group(c).is_some()).map(card_entry));
+        items.extend(
+            board
+                .cards
+                .iter()
+                .filter(|c| group(c).is_some())
+                .map(card_entry),
+        );
         items.extend(your_lead);
         items.extend(mine_any.into_iter().map(card_entry));
         items.extend(submission);

@@ -6,7 +6,10 @@
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), path = "other.rs")]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", windows)),
+    path = "other.rs"
+)]
 mod os;
 
 /// The basename of `pid`'s executable or command, so a match is on the binary's name, never its
@@ -24,7 +27,10 @@ pub fn args(pid: u32) -> Option<Vec<String>> {
 
 fn basename(name: &str) -> Option<String> {
     let name = name.trim();
-    let base = name.rsplit(['/', '\\']).next().filter(|base| !base.is_empty())?;
+    let base = name
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|base| !base.is_empty())?;
     Some(base.to_string())
 }
 
@@ -38,11 +44,20 @@ mod tests {
     #[test]
     fn our_own_pid_is_named_by_its_binary_and_a_gone_pid_is_not() {
         let named = command_name(std::process::id()).expect("test: our own pid is named"); // expect: the test's own precondition
-        assert!(!named.contains('/') && !named.contains('\\'), "a basename: {named}");
+        assert!(
+            !named.contains('/') && !named.contains('\\'),
+            "a basename: {named}"
+        );
         assert!(!named.is_empty());
         assert_eq!(command_name(i32::MAX as u32), None);
-        assert_eq!(basename("/usr/local/bin/llama-server\n").as_deref(), Some("llama-server"));
-        assert_eq!(basename(r"C:\continuum\bin\llama-server.exe").as_deref(), Some("llama-server.exe"));
+        assert_eq!(
+            basename("/usr/local/bin/llama-server\n").as_deref(),
+            Some("llama-server")
+        );
+        assert_eq!(
+            basename(r"C:\continuum\bin\llama-server.exe").as_deref(),
+            Some("llama-server.exe")
+        );
         assert_eq!(basename("  "), None);
     }
 
@@ -70,7 +85,10 @@ mod tests {
         drop(child.stdin.take()); // its `read` ends and it exits
         let _ = child.wait();
         let read = read.expect("test: a live child's argv is readable");
-        assert!(read.ends_with(&["-m".to_owned(), String::new(), "/w/a.gguf".to_owned()]), "{read:?}");
+        assert!(
+            read.ends_with(&["-m".to_owned(), String::new(), "/w/a.gguf".to_owned()]),
+            "{read:?}"
+        );
         assert_eq!(args(i32::MAX as u32), None);
     }
 }

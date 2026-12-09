@@ -33,7 +33,8 @@ impl PrAddress<'_> {
     /// The repository segment of a `gh api` path: the one named, or `gh`'s own placeholders, which
     /// it fills from the workspace's remote.
     pub fn api_repo(&self) -> String {
-        self.repo.map_or_else(|| "{owner}/{repo}".to_string(), str::to_string)
+        self.repo
+            .map_or_else(|| "{owner}/{repo}".to_string(), str::to_string)
     }
 }
 
@@ -41,7 +42,10 @@ impl PrAddress<'_> {
 /// first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubCheckState.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubCheckState.ts"
+)]
 pub enum GithubCheckState {
     Failed,
     Pending,
@@ -51,7 +55,10 @@ pub enum GithubCheckState {
 
 /// One annotation a failed job left: a compiler's or test runner's own line, at its file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubCheckAnnotation.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubCheckAnnotation.ts"
+)]
 pub struct GithubCheckAnnotation {
     pub path: String,
     #[ts(type = "number")]
@@ -65,17 +72,27 @@ pub struct GithubCheckAnnotation {
 /// A failed job's annotations, or why GitHub did not serve them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "state", rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubAnnotationsRead.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubAnnotationsRead.ts"
+)]
 pub enum GithubAnnotationsRead {
-    Read { annotations: Vec<GithubCheckAnnotation> },
-    Unavailable { why: String },
+    Read {
+        annotations: Vec<GithubCheckAnnotation>,
+    },
+    Unavailable {
+        why: String,
+    },
 }
 
 /// A failed job's failing-step log, or why GitHub did not serve it (a log is served some time after
 /// the job ends; the annotations are there sooner).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "state", rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubFailedLogRead.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubFailedLogRead.ts"
+)]
 pub enum GithubFailedLogRead {
     Read { log: String },
     Unavailable { why: String },
@@ -84,7 +101,10 @@ pub enum GithubFailedLogRead {
 /// What a failed workflow job left to read, whole: your view shows what fits, and the rest stays
 /// reachable through the result's handle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubCheckFailure.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubCheckFailure.ts"
+)]
 pub struct GithubCheckFailure {
     pub annotations: GithubAnnotationsRead,
     pub log: GithubFailedLogRead,
@@ -175,7 +195,8 @@ pub enum PrHeadUnread {
 }
 
 /// The fields of `gh pr view --json` this read takes.
-const VIEW_FIELDS: &str = "number,url,state,mergeable,mergeStateStatus,baseRefName,headRefOid,statusCheckRollup";
+const VIEW_FIELDS: &str =
+    "number,url,state,mergeable,mergeStateStatus,baseRefName,headRefOid,statusCheckRollup";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -243,14 +264,41 @@ fn job_of(link: &str) -> Option<u64> {
 impl From<Rolled> for RolledCheck {
     fn from(rolled: Rolled) -> Self {
         match rolled {
-            Rolled::CheckRun { name, status, conclusion, details_url, workflow_name } => {
+            Rolled::CheckRun {
+                name,
+                status,
+                conclusion,
+                details_url,
+                workflow_name,
+            } => {
                 let conclusion = conclusion.filter(|c| !c.is_empty());
                 let state = run_state(&status, conclusion.as_deref());
                 let job = details_url.as_deref().and_then(job_of);
-                RolledCheck { check: GithubCheck { name, workflow: workflow_name, state, conclusion, link: details_url, failure: None }, job }
+                RolledCheck {
+                    check: GithubCheck {
+                        name,
+                        workflow: workflow_name,
+                        state,
+                        conclusion,
+                        link: details_url,
+                        failure: None,
+                    },
+                    job,
+                }
             }
-            Rolled::StatusContext { context, state, target_url } => RolledCheck {
-                check: GithubCheck { name: context, workflow: None, state: status_state(&state), conclusion: Some(state), link: target_url, failure: None },
+            Rolled::StatusContext {
+                context,
+                state,
+                target_url,
+            } => RolledCheck {
+                check: GithubCheck {
+                    name: context,
+                    workflow: None,
+                    state: status_state(&state),
+                    conclusion: Some(state),
+                    link: target_url,
+                    failure: None,
+                },
                 job: None,
             },
         }
@@ -268,7 +316,12 @@ fn at_head(viewed: &str) -> Result<PrAtHead, PrHeadUnread> {
         merge_state: v.merge_state_status,
         base: v.base_ref_name,
         head: GitObjectId::new(v.head_ref_oid)?,
-        checks: v.status_check_rollup.into_iter().flatten().map(RolledCheck::from).collect(),
+        checks: v
+            .status_check_rollup
+            .into_iter()
+            .flatten()
+            .map(RolledCheck::from)
+            .collect(),
     })
 }
 
@@ -277,7 +330,11 @@ pub async fn read_at_head(root: &Path, pr: &PrAddress<'_>) -> Result<PrAtHead, G
     let mut args = pr.gh_args(&["pr", "view"]);
     args.extend(["--json".to_string(), VIEW_FIELDS.to_string()]);
     let viewed = run_gh_owned(root, &args, None).await?;
-    at_head(&viewed).map_err(|unread| GhRunError::Incomplete { args: args.join(" "), code: Some(0), note: unread.to_string() })
+    at_head(&viewed).map_err(|unread| GhRunError::Incomplete {
+        args: args.join(" "),
+        code: Some(0),
+        note: unread.to_string(),
+    })
 }
 
 #[cfg(test)]
@@ -306,7 +363,11 @@ mod tests {
             {"__typename":"StatusContext","context":"deploy/preview","state":"PENDING","targetUrl":"https://preview.example"}
         ]"#;
         let pr = at_head(&viewed(rollup)).expect("a pull request");
-        let states: Vec<_> = pr.checks.iter().map(|c| (c.check.name.as_str(), c.check.state, c.job)).collect();
+        let states: Vec<_> = pr
+            .checks
+            .iter()
+            .map(|c| (c.check.name.as_str(), c.check.state, c.job))
+            .collect();
         assert_eq!(
             states,
             [
@@ -317,7 +378,10 @@ mod tests {
                 ("deploy/preview", GithubCheckState::Pending, None),
             ]
         );
-        assert_eq!(pr.checks[2].check.conclusion, None, "a running job has no conclusion yet");
+        assert_eq!(
+            pr.checks[2].check.conclusion, None,
+            "a running job has no conclusion yet"
+        );
         assert_eq!(pr.head, GitObjectId::new(HEAD).expect("a commit id"));
         assert_eq!(pr.repo().as_deref(), Some("acme/widgets"));
     }
@@ -326,8 +390,14 @@ mod tests {
     // (or carries no commit at its head) read as one with no checks.
     #[test]
     fn no_checks_is_an_empty_list_and_a_bad_answer_is_said() {
-        assert!(at_head(&viewed("null")).expect("a PR without CI").checks.is_empty());
-        assert!(at_head(&viewed("[]")).expect("a PR without CI").checks.is_empty());
+        assert!(at_head(&viewed("null"))
+            .expect("a PR without CI")
+            .checks
+            .is_empty());
+        assert!(at_head(&viewed("[]"))
+            .expect("a PR without CI")
+            .checks
+            .is_empty());
         assert!(matches!(at_head("{}"), Err(PrHeadUnread::Json(_))));
         let headless = viewed("[]").replace(HEAD, "");
         assert!(matches!(at_head(&headless), Err(PrHeadUnread::Head(_))));
@@ -337,11 +407,20 @@ mod tests {
     // spelled as a literal name instead of `gh`'s placeholders.
     #[test]
     fn an_address_names_its_repository_only_when_given() {
-        let here = PrAddress { repo: None, number: 7 };
+        let here = PrAddress {
+            repo: None,
+            number: 7,
+        };
         assert_eq!(here.gh_args(&["pr", "view"]), ["pr", "view", "7"]);
         assert_eq!(here.api_repo(), "{owner}/{repo}");
-        let there = PrAddress { repo: Some("acme/widgets"), number: 7 };
-        assert_eq!(there.gh_args(&["pr", "diff"]), ["pr", "diff", "7", "--repo", "acme/widgets"]);
+        let there = PrAddress {
+            repo: Some("acme/widgets"),
+            number: 7,
+        };
+        assert_eq!(
+            there.gh_args(&["pr", "diff"]),
+            ["pr", "diff", "7", "--repo", "acme/widgets"]
+        );
         assert_eq!(there.api_repo(), "acme/widgets");
     }
 }

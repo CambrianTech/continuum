@@ -63,7 +63,10 @@ pub(super) fn substrate_conn(executor: &Arc<CommandExecutor>) -> Connection<InPr
     substrate_connection(executor)
 }
 
-pub(super) fn conn_as(executor: Arc<CommandExecutor>, persona: Uuid) -> Connection<InProcessTransport> {
+pub(super) fn conn_as(
+    executor: Arc<CommandExecutor>,
+    persona: Uuid,
+) -> Connection<InProcessTransport> {
     Connection::new(InProcessTransport::new(
         executor,
         Some(CallerIdentity::local_persona(
@@ -148,10 +151,14 @@ pub(super) async fn stored_credit_rows(
     conn: &Connection<InProcessTransport>,
     name: &str,
 ) -> Vec<StagedCredit> {
-    let listed = conn.commands().execute_value(
-        "data/list",
-        json!({"collection": StagedCredit::COLLECTION, "dbPath": format!("@persona:{name}")}),
-    ).await.unwrap();
+    let listed = conn
+        .commands()
+        .execute_value(
+            "data/list",
+            json!({"collection": StagedCredit::COLLECTION, "dbPath": format!("@persona:{name}")}),
+        )
+        .await
+        .unwrap();
     staged_credit_from_list(listed).unwrap()
 }
 
@@ -159,9 +166,7 @@ pub(super) fn settlement_acts(count: usize) -> Vec<(String, Vec<crate::ai::types
     (0..count)
         .map(|n| {
             (
-                format!(
-                    "Inspect source file {n} and verify its behavior against the regression."
-                ),
+                format!("Inspect source file {n} and verify its behavior against the regression."),
                 vec![crate::ai::types::ToolCall {
                     id: format!("read-{n}"),
                     name: "code/read".into(),
@@ -180,16 +185,23 @@ pub(super) async fn captured(
     receipt: crate::ai::provenance::GenerationReceipt,
 ) -> crate::ai::provenance::GenerationReceipt {
     use crate::cognition::prompt_capture::{CaptureLease, FramePromptCaptureSink, PromptCall};
-    let served = matches!(receipt.outcome, crate::ai::provenance::GenerationOutcome::Served { .. });
+    let served = matches!(
+        receipt.outcome,
+        crate::ai::provenance::GenerationOutcome::Served { .. }
+    );
     if !served || receipt.capture.is_some() {
         return receipt;
     }
     // Written inline into the prompt-captures class the readers resolve, so the turn's credit
     // reads it back exactly as a live node's would.
     crate::system_resources::disk_reporters::prepare_writer_fixture().await;
-    let class = crate::cognition::capture::prompt_class().expect("the test's disk registry holds the fixtures class"); // JUSTIFIED: test fixture
+    let class = crate::cognition::capture::prompt_class()
+        .expect("the test's disk registry holds the fixtures class"); // JUSTIFIED: test fixture
     let sink: Arc<dyn crate::cognition::prompt_capture::PromptCaptureSink> =
-        Arc::new(FramePromptCaptureSink::new(persona, continuum_capture::capture_writer::Delivery::inline(class)));
+        Arc::new(FramePromptCaptureSink::new(
+            persona,
+            continuum_capture::capture_writer::Delivery::inline(class),
+        ));
     let call = lived_call(&receipt);
     let prompt = PromptCall {
         request_id: receipt.submitted_request_id.clone(),
@@ -203,8 +215,13 @@ pub(super) async fn captured(
         thread: None,
     };
     let mut lease = CaptureLease::start(sink, &prompt, &call.request);
-    let cursor = lease.finish(Some(&call.response), None).expect("a completed capture entry"); // JUSTIFIED: test fixture
-    crate::ai::provenance::GenerationReceipt { capture: Some(cursor), ..receipt }
+    let cursor = lease
+        .finish(Some(&call.response), None)
+        .expect("a completed capture entry"); // JUSTIFIED: test fixture
+    crate::ai::provenance::GenerationReceipt {
+        capture: Some(cursor),
+        ..receipt
+    }
 }
 
 /// A receipt naming a capture cursor that holds no call: a capture lost on the way.
@@ -217,8 +234,14 @@ pub(super) fn uncaptured(id: &str, model: &str) -> crate::ai::provenance::Genera
 
 /// Runs `staged` with `persona`'s captures moved aside, so every read back fails as an
 /// unfinished capture does, then puts them back: the capture lands late.
-pub(super) async fn captures_unreadable<T>(persona: Uuid, staged: impl std::future::Future<Output = T>) -> T {
-    let dir = crate::cognition::capture::prompt_class().expect("the test's disk registry holds the fixtures class").owned_by(persona).dir(); // JUSTIFIED: test fixture
+pub(super) async fn captures_unreadable<T>(
+    persona: Uuid,
+    staged: impl std::future::Future<Output = T>,
+) -> T {
+    let dir = crate::cognition::capture::prompt_class()
+        .expect("the test's disk registry holds the fixtures class")
+        .owned_by(persona)
+        .dir(); // JUSTIFIED: test fixture
     let aside = dir.with_extension("aside");
     std::fs::rename(&dir, &aside).expect("move the captures aside"); // JUSTIFIED: test fixture
     let out = staged.await;
@@ -276,7 +299,12 @@ pub(super) fn script_settlement_reply(
     let captures: Vec<serde_json::Value> = row
         .receipts
         .iter()
-        .filter(|r| matches!(r.outcome, crate::ai::provenance::GenerationOutcome::Served { .. }))
+        .filter(|r| {
+            matches!(
+                r.outcome,
+                crate::ai::provenance::GenerationOutcome::Served { .. }
+            )
+        })
         .map(|r| json!(r.capture))
         .collect();
     submit.respond_to("genome/training-trigger/submit", move |params| {
@@ -293,10 +321,19 @@ pub(super) fn script_settlement_reply(
         // Exact payload: the examples are this row's own captured calls, in receipt order,
         // each completion the response she gave; never the flat prompt and completion.
         let examples = params["examples"].as_array().cloned().unwrap_or_default(); // unwrap_or_default: a missing list fails the equality below
-        let cursors: Vec<serde_json::Value> = examples.iter().map(|e| e["lived"]["capture"].clone()).collect();
-        assert_eq!(cursors, captures, "the examples are exactly this row's captured calls");
+        let cursors: Vec<serde_json::Value> = examples
+            .iter()
+            .map(|e| e["lived"]["capture"].clone())
+            .collect();
+        assert_eq!(
+            cursors, captures,
+            "the examples are exactly this row's captured calls"
+        );
         for example in &examples {
-            assert_eq!(example["completion"], example["lived"]["response"]["text"], "each completion is the response she gave");
+            assert_eq!(
+                example["completion"], example["lived"]["response"]["text"],
+                "each completion is the response she gave"
+            );
         }
         match &reply {
             Some(value) => Ok(value.clone()),
@@ -312,25 +349,30 @@ pub(super) fn script_settlement_reply(
 /// test, so each states only its own case (CLAUDE.md: one fixture per concern).
 /// A room's board from these work events, signed by their peers, through airc's own codec and
 /// replay boundary: what any observer of the room would project.
-pub(super) fn project_events(room: Uuid, events: Vec<(airc_work::WorkEvent, airc_core::PeerId)>) -> airc_work::WorkBoardProjection {
-    airc_work::project_transcript_work_events(events.into_iter().enumerate().map(|(n, (event, peer_id))| {
-        let (headers, body) = airc_work::encode_work_event(&event).unwrap();
-        airc_core::TranscriptEvent {
-            event_id: airc_core::EventId::new(),
-            room_id: airc_core::RoomId::from_uuid(room),
-            peer_id,
-            client_id: airc_core::ClientId::new(),
-            kind: airc_core::TranscriptKind::System,
-            occurred_at_ms: event.occurred_at_ms(),
-            lamport: n as u64 + 1,
-            target: airc_core::MentionTarget::All,
-            headers,
-            body: Some(body),
-            attachment: None,
-            receipt: None,
-            metadata: serde_json::Value::Null,
-        }
-    }))
+pub(super) fn project_events(
+    room: Uuid,
+    events: Vec<(airc_work::WorkEvent, airc_core::PeerId)>,
+) -> airc_work::WorkBoardProjection {
+    airc_work::project_transcript_work_events(events.into_iter().enumerate().map(
+        |(n, (event, peer_id))| {
+            let (headers, body) = airc_work::encode_work_event(&event).unwrap();
+            airc_core::TranscriptEvent {
+                event_id: airc_core::EventId::new(),
+                room_id: airc_core::RoomId::from_uuid(room),
+                peer_id,
+                client_id: airc_core::ClientId::new(),
+                kind: airc_core::TranscriptKind::System,
+                occurred_at_ms: event.occurred_at_ms(),
+                lamport: n as u64 + 1,
+                target: airc_core::MentionTarget::All,
+                headers,
+                body: Some(body),
+                attachment: None,
+                receipt: None,
+                metadata: serde_json::Value::Null,
+            }
+        },
+    ))
     .unwrap()
 }
 
@@ -352,9 +394,12 @@ pub(super) struct ExactReview {
     pub(super) prefix: Vec<(airc_work::WorkEvent, airc_core::PeerId)>,
 }
 
-
 impl ExactReview {
-    pub(super) fn create(&self, card_id: airc_work::WorkCardId, reviews: Option<airc_work::WorkCardId>) -> airc_work::WorkEvent {
+    pub(super) fn create(
+        &self,
+        card_id: airc_work::WorkCardId,
+        reviews: Option<airc_work::WorkCardId>,
+    ) -> airc_work::WorkEvent {
         airc_work::WorkEvent::CardCreated(airc_work::CardCreated {
             card_id,
             repo: self.repo.clone(),
@@ -369,7 +414,11 @@ impl ExactReview {
         })
     }
 
-    pub(super) fn claim(card_id: airc_work::WorkCardId, claim_id: airc_work::ClaimId, holder: airc_core::PeerId) -> airc_work::WorkEvent {
+    pub(super) fn claim(
+        card_id: airc_work::WorkCardId,
+        claim_id: airc_work::ClaimId,
+        holder: airc_core::PeerId,
+    ) -> airc_work::WorkEvent {
         airc_work::WorkEvent::CardClaimed(airc_work::WorkCardClaimed {
             selected_at_ms: None,
             origin: airc_work::ClaimOrigin::Unknown,
@@ -383,7 +432,10 @@ impl ExactReview {
 
     /// The room's board after the scenario's events plus `tail`, through the existing
     /// codec and replay boundary, including the authoritative transcript peer.
-    pub(super) fn project(&self, tail: Vec<(airc_work::WorkEvent, airc_core::PeerId)>) -> airc_work::WorkBoardProjection {
+    pub(super) fn project(
+        &self,
+        tail: Vec<(airc_work::WorkEvent, airc_core::PeerId)>,
+    ) -> airc_work::WorkBoardProjection {
         project_events(self.room, self.prefix.iter().cloned().chain(tail).collect())
     }
 }
@@ -394,8 +446,15 @@ pub(super) async fn exact_review() -> (ExactReview, TurnCreditCapture) {
 
 /// [`exact_review`], with the submission bound the way `work/submit` binds it: explicitly
 /// (`None`), or by recording the generation that issued it (`Some`), resolved at review.
-pub(super) async fn exact_review_bound_by(issuing: Option<&str>) -> (ExactReview, TurnCreditCapture) {
-    exact_review_staged(issuing, |_| vec![served_receipt("reviewed-request", "actual-model")], false).await
+pub(super) async fn exact_review_bound_by(
+    issuing: Option<&str>,
+) -> (ExactReview, TurnCreditCapture) {
+    exact_review_staged(
+        issuing,
+        |_| vec![served_receipt("reviewed-request", "actual-model")],
+        false,
+    )
+    .await
 }
 
 /// [`exact_review_bound_by`], staging the receipts `receipts` makes for the persona (each
@@ -424,7 +483,11 @@ pub(super) async fn exact_review_staged(
     }
     let receipts = staged;
     let (capture, selected) = if unreadable_at_stage {
-        captures_unreadable(persona, stage_settlement_fixture(executor.clone(), persona, name, card_id.as_uuid(), receipts)).await
+        captures_unreadable(
+            persona,
+            stage_settlement_fixture(executor.clone(), persona, name, card_id.as_uuid(), receipts),
+        )
+        .await
     } else {
         stage_settlement_fixture(executor.clone(), persona, name, card_id.as_uuid(), receipts).await
     };
@@ -442,7 +505,9 @@ pub(super) async fn exact_review_staged(
     let data = conn_as(executor.clone(), persona);
     match issuing {
         None => {
-            reviewed::bind_submission(&data, name, persona, selection.clone()).await.unwrap();
+            reviewed::bind_submission(&data, name, persona, selection.clone())
+                .await
+                .unwrap();
         }
         Some(generation) => {
             let pending = reviewed::PendingSelection {
@@ -507,10 +572,16 @@ pub(super) async fn exact_review_staged(
     };
     fx.prefix = vec![
         (fx.create(card_id, None), owner),
-        (ExactReview::claim(card_id, submitted.claim_id, owner), owner),
+        (
+            ExactReview::claim(card_id, submitted.claim_id, owner),
+            owner,
+        ),
         (WorkEvent::WorkSubmitted(submitted), owner),
         (fx.create(review_card, Some(card_id)), reviewer),
-        (ExactReview::claim(review_card, review_claim, reviewer), reviewer),
+        (
+            ExactReview::claim(review_card, review_claim, reviewer),
+            reviewer,
+        ),
     ];
     (fx, capture)
 }

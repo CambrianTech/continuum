@@ -30,7 +30,12 @@ impl ServingState {
         let mut said = Source::on(bus, SERVING_TOPIC, Key::ONE, "serving-state")?;
         let (value, _) = watch::channel(initial);
         say_now(&mut said, &value);
-        Ok(Self { inner: Arc::new(Inner { said: parking_lot::Mutex::new(said), value }) })
+        Ok(Self {
+            inner: Arc::new(Inner {
+                said: parking_lot::Mutex::new(said),
+                value,
+            }),
+        })
     }
 
     /// Replace the state; returns the one it replaced.
@@ -80,7 +85,10 @@ mod tests {
     use super::*;
 
     fn named(model: &str) -> ServingSnapshot {
-        ServingSnapshot { active_model: Some(model.to_owned()), ..ServingSnapshot::empty() }
+        ServingSnapshot {
+            active_model: Some(model.to_owned()),
+            ..ServingSnapshot::empty()
+        }
     }
 
     // what this catches: a serving topic a late reader finds empty, a change the bus never hears
@@ -88,20 +96,42 @@ mod tests {
     #[test]
     fn every_change_is_said_once_in_order_and_a_late_reader_reads_the_newest() {
         let bus = Bus::new();
-        let state = ServingState::on(&bus, ServingSnapshot::empty()).expect("test: the first writer");
-        assert!(ServingState::on(&bus, ServingSnapshot::empty()).is_err(), "a second writer is refused");
+        let state =
+            ServingState::on(&bus, ServingSnapshot::empty()).expect("test: the first writer");
+        assert!(
+            ServingState::on(&bus, ServingSnapshot::empty()).is_err(),
+            "a second writer is refused"
+        );
         let early = bus.reader::<ServingSnapshot>(SERVING_TOPIC, Key::ONE);
-        assert_eq!(early.latest().map(|s| s.provenance.by.seq), Some(1), "the initial value is said before anyone reads");
+        assert_eq!(
+            early.latest().map(|s| s.provenance.by.seq),
+            Some(1),
+            "the initial value is said before anyone reads"
+        );
 
         state.send_replace(named("a"));
         state.send_modify(|s| s.ready = true);
-        assert!(!state.send_if_modified(|_| false), "an unchanged value is not said again");
+        assert!(
+            !state.send_if_modified(|_| false),
+            "an unchanged value is not said again"
+        );
 
         let late = bus.reader::<ServingSnapshot>(SERVING_TOPIC, Key::ONE);
         let newest = late.latest().expect("test: a late reader reads a value");
-        assert_eq!(newest.provenance.by.seq, 3, "three sayings: initial, replace, modify");
-        assert_eq!((newest.value.active_model.as_deref(), newest.value.ready), (Some("a"), true), "the newest change, as made");
-        assert_eq!(*state.borrow(), *newest.value, "the bus and the state agree");
+        assert_eq!(
+            newest.provenance.by.seq, 3,
+            "three sayings: initial, replace, modify"
+        );
+        assert_eq!(
+            (newest.value.active_model.as_deref(), newest.value.ready),
+            (Some("a"), true),
+            "the newest change, as made"
+        );
+        assert_eq!(
+            *state.borrow(),
+            *newest.value,
+            "the bus and the state agree"
+        );
     }
 
     // what this catches: two writers whose changes reach the bus in the reverse of the order they
@@ -123,8 +153,19 @@ mod tests {
         for writer in writers {
             writer.join().expect("test: a writer finished");
         }
-        let newest = bus.reader::<ServingSnapshot>(SERVING_TOPIC, Key::ONE).latest().expect("test: said");
-        assert_eq!(*state.borrow(), *newest.value, "the bus ends where the state ends");
-        assert_eq!(newest.provenance.by.seq, 1 + 8 * 200, "every change said exactly once");
+        let newest = bus
+            .reader::<ServingSnapshot>(SERVING_TOPIC, Key::ONE)
+            .latest()
+            .expect("test: said");
+        assert_eq!(
+            *state.borrow(),
+            *newest.value,
+            "the bus ends where the state ends"
+        );
+        assert_eq!(
+            newest.provenance.by.seq,
+            1 + 8 * 200,
+            "every change said exactly once"
+        );
     }
 }

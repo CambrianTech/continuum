@@ -21,7 +21,10 @@ pub(crate) async fn select(model: &str) -> Result<Arc<dyn AIProviderAdapter>, Ro
     let registry = registry.read().await;
     match registry.select_arc(Some("local"), Some(model), InferenceDevice::Auto) {
         Some((_, adapter)) => Ok(adapter),
-        None => Err(RouteError::UnknownModel { model: model.to_owned(), served: served_models_of(&registry) }),
+        None => Err(RouteError::UnknownModel {
+            model: model.to_owned(),
+            served: served_models_of(&registry),
+        }),
     }
 }
 
@@ -47,12 +50,20 @@ fn served_models_of(registry: &continuum_engine::ai::AdapterRegistry) -> Vec<Str
 /// An external client's request passes through with no think term of ours: the model's own
 /// default, the client's body deciding.
 fn passthrough() -> continuum_engine::ai::types::DispatchTerms {
-    continuum_engine::ai::types::DispatchTerms::thinking(continuum_engine::ai::types::Think::ModelDefault)
+    continuum_engine::ai::types::DispatchTerms::thinking(
+        continuum_engine::ai::types::Think::ModelDefault,
+    )
 }
 
 /// Generate the whole answer.
-pub(crate) async fn generate(adapter: &Arc<dyn AIProviderAdapter>, request: TextGenerationRequest) -> Result<TextGenerationResponse, RouteError> {
-    adapter.generate_under(request, passthrough()).await.map_err(|e| RouteError::Engine(e.to_string()))
+pub(crate) async fn generate(
+    adapter: &Arc<dyn AIProviderAdapter>,
+    request: TextGenerationRequest,
+) -> Result<TextGenerationResponse, RouteError> {
+    adapter
+        .generate_under(request, passthrough())
+        .await
+        .map_err(|e| RouteError::Engine(e.to_string()))
 }
 
 /// Generate, sending each chunk to `sink` as the engine decodes it.
@@ -61,5 +72,8 @@ pub(crate) async fn stream(
     request: TextGenerationRequest,
     sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
 ) -> Result<TextGenerationResponse, RouteError> {
-    adapter.generate_admitted(request, passthrough(), sink).await.map_err(|e| RouteError::Engine(e.to_string()))
+    adapter
+        .generate_admitted(request, passthrough(), sink)
+        .await
+        .map_err(|e| RouteError::Engine(e.to_string()))
 }

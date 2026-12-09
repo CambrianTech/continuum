@@ -9,7 +9,6 @@ pub(super) struct OwnedEngine {
     pub(super) local_inputs: Option<crate::inference::launch_inputs::LocalLaunchInputs>,
 }
 
-
 /// Owns the supervised `llama-server` child. One per host. `serve` kills any
 /// prior child before launching the new model, so there is never more than one
 /// llama-server competing for the GPU. `Drop` kills the child — the core owning
@@ -25,17 +24,20 @@ pub struct LlamaServerProcess {
     /// it is held only for the brief swap/kill, never across an await.
     pub(super) child: Arc<StdMutex<Option<OwnedEngine>>>,
     /// Before OS spawn only; transferred atomically to the actual owned child.
-    pub(super) pending_resource_reservation: parking_lot::Mutex<Option<crate::resources::LeaseGuard>>,
+    pub(super) pending_resource_reservation:
+        parking_lot::Mutex<Option<crate::resources::LeaseGuard>>,
     // Retains the exact startup generation even when readiness already retired it.
     pub(super) last_started: parking_lot::Mutex<Option<crate::inference::slots::EngineGeneration>>,
     /// A launch whose readiness wait ended while its engine still loaded ([`super::late_ready`]):
     /// the next launch finishes that engine instead of replacing it, when it is still the same.
     pub(super) loading: parking_lot::Mutex<Option<super::late_ready::LoadingLaunch>>,
     /// A signalled adopted predecessor stays fenced across timeout/cancellation.
-    pub(super) retiring_adopted: parking_lot::Mutex<Option<crate::inference::engine_residency::EngineIncarnation>>,
+    pub(super) retiring_adopted:
+        parking_lot::Mutex<Option<crate::inference::engine_residency::EngineIncarnation>>,
     /// The residents that predecessor loses unsaved, recorded only once its exit is observed
     /// (card 6b28a445). Held with `retiring_adopted`, so a re-entered wait still records it.
-    pub(super) retiring_discard: parking_lot::Mutex<Option<crate::inference::slots::PendingDiscard>>,
+    pub(super) retiring_discard:
+        parking_lot::Mutex<Option<crate::inference::slots::PendingDiscard>>,
     /// The LoRA genome set (sorted paths) the CURRENT child was launched with —
     /// the truthful record of what `/lora-adapters` holds, since llama.cpp has no
     /// API to query it. `ensure_model_serving` compares this against the desired
@@ -95,7 +97,6 @@ pub struct LlamaServerProcess {
     pub(super) launched_prompt_cache_mib: std::sync::atomic::AtomicU32,
 }
 
-
 impl LlamaServerProcess {
     pub(super) async fn props_json(&self) -> Result<serde_json::Value, LlamaServerError> {
         engine_props(&self.root, &self.client).await
@@ -116,7 +117,10 @@ impl LlamaServerProcess {
     /// daemon's sight check reads this fact; the grow-check relaunches a lane whose
     /// fact is below today's decision.
     pub fn mmproj_on_lane(&self) -> Option<bool> {
-        match self.mmproj_on_lane.load(std::sync::atomic::Ordering::Relaxed) {
+        match self
+            .mmproj_on_lane
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
             2 => Some(true),
             1 => Some(false),
             _ => None,
@@ -126,7 +130,10 @@ impl LlamaServerProcess {
     /// The `--cache-ram` grant THIS handle's spawn passed (MiB); `None` until this
     /// core has spawned the child (an adopted lane's grant is unknown).
     pub fn launched_prompt_cache_mib(&self) -> Option<u32> {
-        match self.launched_prompt_cache_mib.load(std::sync::atomic::Ordering::Relaxed) {
+        match self
+            .launched_prompt_cache_mib
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
             0 => None,
             n => Some(n),
         }
@@ -359,7 +366,6 @@ impl LlamaServerProcess {
     }
 }
 
-
 /// The last lines of an llama-server stderr log, OR — when the log is empty — a
 /// diagnostic marker naming what an empty log MEANS: the child produced NO output
 /// before it stopped. Read alongside the exit-status arm in `wait_ready`, that
@@ -383,13 +389,11 @@ pub(super) fn tail_or_hang_marker(log_path: &str, contents: &str) -> String {
     }
 }
 
-
 impl Default for LlamaServerProcess {
     fn default() -> Self {
         Self::new()
     }
 }
-
 
 impl Drop for LlamaServerProcess {
     fn drop(&mut self) {
@@ -401,7 +405,6 @@ impl Drop for LlamaServerProcess {
 }
 
 impl LlamaServerProcess {
-
     pub(super) fn record_verified_target(
         &self,
         generation: &crate::inference::slots::EngineGeneration,
@@ -438,4 +441,3 @@ impl LlamaServerProcess {
         }
     }
 }
-

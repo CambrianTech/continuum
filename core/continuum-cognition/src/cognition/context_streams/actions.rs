@@ -11,8 +11,8 @@ use continuum_context::cause::{Cause, Content, Origin};
 use continuum_context::source::{Item, Source, StoredWhole};
 
 use super::{element, priority, ContextMessage, Producer};
-use crate::cognition::working_memory::{ActRendering, WorkingMemory};
 use crate::cognition::result_store::reopen::Reopen;
+use crate::cognition::working_memory::{ActRendering, WorkingMemory};
 
 /// The source's name: her view's fold edge for it is what bounds her resident log
 /// (`WorkingMemory::release_folded`).
@@ -35,11 +35,21 @@ impl Actions<'_> {
 
     /// One act as this source's item, following `cause`: every act's the same way.
     fn item(&self, act: ActRendering, cause: Cause) -> Item<ContextMessage> {
-        let stored = act.stored.map(|(chars, handle)| StoredWhole { chars, handle, content: Content::Absent });
-        let item = Item::rendered(self.act(act.seq), cause, act.seq.to_string(), ContextMessage::user(act.full), act.content)
-            .with_summary(act.summary.map(ContextMessage::user))
-            .with_pointer(ContextMessage::user(act.pointer))
-            .with_stored(stored);
+        let stored = act.stored.map(|(chars, handle)| StoredWhole {
+            chars,
+            handle,
+            content: Content::Absent,
+        });
+        let item = Item::rendered(
+            self.act(act.seq),
+            cause,
+            act.seq.to_string(),
+            ContextMessage::user(act.full),
+            act.content,
+        )
+        .with_summary(act.summary.map(ContextMessage::user))
+        .with_pointer(ContextMessage::user(act.pointer))
+        .with_stored(stored);
         match act.act {
             Some(identity) => item.with_act(identity),
             None => item,
@@ -57,7 +67,9 @@ impl Actions<'_> {
             .iter()
             .rev()
             .find(|before| before.room == act.room)
-            .map_or(Cause::Root(Origin::ActivityStart), |before| Cause::Of(self.act(before.seq)));
+            .map_or(Cause::Root(Origin::ActivityStart), |before| {
+                Cause::Of(self.act(before.seq))
+            });
         Some(self.item(act, cause))
     }
 }
@@ -65,13 +77,22 @@ impl Actions<'_> {
 /// How act `seq` (`item`) reads when it repeats `ancestor`, one of her earlier acts (keyed by its
 /// `#n`): her actions and her act's tail word a repeat the same way. `None` when the ancestor is
 /// not an act.
-pub(super) fn repeat_line(seq: &str, item: &Item<ContextMessage>, ancestor: &Item<ContextMessage>) -> Option<String> {
+pub(super) fn repeat_line(
+    seq: &str,
+    item: &Item<ContextMessage>,
+    ancestor: &Item<ContextMessage>,
+) -> Option<String> {
     let earlier: u64 = ancestor.key().parse().ok()?;
-    let reopened = item.act().is_some_and(|act| matches!(act.effect, continuum_base::tool_effect::ToolEffect::Reopens));
+    let reopened = item
+        .act()
+        .is_some_and(|act| matches!(act.effect, continuum_base::tool_effect::ToolEffect::Reopens));
     Some(if reopened {
         format!("[result #{seq}: repeat of #{earlier}, the same saved output, unchanged; its whole is #{earlier} above]")
     } else {
-        format!("[result #{seq}: repeat of #{earlier}, outcome unchanged; reopen with {}]", Reopen::Act(earlier))
+        format!(
+            "[result #{seq}: repeat of #{earlier}, outcome unchanged; reopen with {}]",
+            Reopen::Act(earlier)
+        )
     })
 }
 
@@ -130,12 +151,19 @@ impl Source<ContextMessage> for Actions<'_> {
         items.extend(archived);
         // Her acts in one room are one chain: each follows the act before it there; the first is
         // where that activity's chain starts.
-        let mut last_in_room: std::collections::HashMap<Option<uuid::Uuid>, u64> = std::collections::HashMap::new();
+        let mut last_in_room: std::collections::HashMap<Option<uuid::Uuid>, u64> =
+            std::collections::HashMap::new();
         // The reads of the files she is editing: whole through a turnover while the edit is open.
         let in_hand = self.memory.in_hand();
         for act in acts {
-            let cause = last_in_room.insert(act.room, act.seq).map_or(Cause::Root(Origin::ActivityStart), |prev| Cause::Of(self.act(prev)));
-            let held = in_hand.reads.contains(&crate::cognition::working_memory::ActSeq(act.seq));
+            let cause = last_in_room
+                .insert(act.room, act.seq)
+                .map_or(Cause::Root(Origin::ActivityStart), |prev| {
+                    Cause::Of(self.act(prev))
+                });
+            let held = in_hand
+                .reads
+                .contains(&crate::cognition::working_memory::ActSeq(act.seq));
             let item = self.item(act, cause);
             items.push(if held { item.in_hand() } else { item });
         }
@@ -149,7 +177,8 @@ impl Source<ContextMessage> for Actions<'_> {
         let stored = item.stored()?;
         let seq: u64 = item.key().parse().ok()?;
         let label = self.memory.action_whole_label(seq)?;
-        let body = crate::cognition::result_store::saved_whole(self.persona, &stored.handle).ok()?;
+        let body =
+            crate::cognition::result_store::saved_whole(self.persona, &stored.handle).ok()?;
         Some(ContextMessage::user(format!("{label}{body}")))
     }
 
@@ -176,7 +205,11 @@ impl Source<ContextMessage> for Actions<'_> {
     /// A repeated reopen (the same saved output reopened again, its whole still in front of her)
     /// names that whole and never invites a further reopen: the reopen was the repeat (IntelMac,
     /// 2026-11-11: one saved output reopened 20+ times, each arriving byte-identical).
-    fn repeat(&self, item: &Item<ContextMessage>, ancestor: &Item<ContextMessage>) -> Option<ContextMessage> {
+    fn repeat(
+        &self,
+        item: &Item<ContextMessage>,
+        ancestor: &Item<ContextMessage>,
+    ) -> Option<ContextMessage> {
         repeat_line(item.key(), item, ancestor).map(ContextMessage::user)
     }
 
@@ -187,6 +220,9 @@ impl Source<ContextMessage> for Actions<'_> {
         if acts.is_empty() && !in_flight {
             return Vec::new();
         }
-        vec![self.standing("none", "(that was before my first act; my acts follow)".to_owned())]
+        vec![self.standing(
+            "none",
+            "(that was before my first act; my acts follow)".to_owned(),
+        )]
     }
 }

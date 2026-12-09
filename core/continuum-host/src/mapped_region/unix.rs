@@ -16,11 +16,22 @@ pub(super) fn extend(file: &File, len: u64) -> io::Result<()> {
 
 pub(super) fn map(file: &File, len: usize) -> io::Result<(Map, NonNull<u8>)> {
     // SAFETY: a fresh shared mapping of an open file descriptor; the kernel chooses the address.
-    let at = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, file.as_raw_fd(), 0) };
+    let at = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            file.as_raw_fd(),
+            0,
+        )
+    };
     if at == libc::MAP_FAILED {
         return Err(io::Error::last_os_error());
     }
-    NonNull::new(at.cast::<u8>()).map(|base| (Map, base)).ok_or_else(|| io::Error::other("mmap returned a null address"))
+    NonNull::new(at.cast::<u8>())
+        .map(|base| (Map, base))
+        .ok_or_else(|| io::Error::other("mmap returned a null address"))
 }
 
 pub(super) fn flush(_map: &Map, _file: &File, base: NonNull<u8>, len: usize) -> io::Result<()> {

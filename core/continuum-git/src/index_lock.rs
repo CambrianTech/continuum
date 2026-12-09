@@ -51,9 +51,16 @@ pub fn lock_path(root: &Path) -> Option<PathBuf> {
         return Some(dot_git.join("index.lock"));
     }
     let text = std::fs::read_to_string(&dot_git).ok()?;
-    let gitdir = text.lines().find_map(|line| line.strip_prefix("gitdir:"))?.trim();
+    let gitdir = text
+        .lines()
+        .find_map(|line| line.strip_prefix("gitdir:"))?
+        .trim();
     let gitdir = Path::new(gitdir);
-    Some(if gitdir.is_absolute() { gitdir.join("index.lock") } else { root.join(gitdir).join("index.lock") })
+    Some(if gitdir.is_absolute() {
+        gitdir.join("index.lock")
+    } else {
+        root.join(gitdir).join("index.lock")
+    })
 }
 
 /// What one running process says about where it works: its command line, its cwd (`None` when
@@ -92,8 +99,16 @@ fn resolve(base: &Path, path: &str) -> PathBuf {
 /// Paths compare as given and canonical. An unreadable cwd is never evidence of absence.
 pub fn may_work_on(git: &GitProcess<'_>, root: &Path, gitdir: &Path) -> bool {
     let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()); // unwrap_or_else: an uncanonicalizable path still compares as given
-    let dirs = [root.to_path_buf(), canonical(root), gitdir.to_path_buf(), canonical(gitdir)];
-    let inside = |p: &Path| dirs.iter().any(|d| p.starts_with(d) || canonical(p).starts_with(d));
+    let dirs = [
+        root.to_path_buf(),
+        canonical(root),
+        gitdir.to_path_buf(),
+        canonical(gitdir),
+    ];
+    let inside = |p: &Path| {
+        dirs.iter()
+            .any(|d| p.starts_with(d) || canonical(p).starts_with(d))
+    };
     let Some(cwd) = git.cwd else {
         return true; // unreadable: it may be working here
     };
@@ -107,8 +122,14 @@ pub fn may_work_on(git: &GitProcess<'_>, root: &Path, gitdir: &Path) -> bool {
                 base = resolve(&base, dir);
                 named.push(base.clone());
             }
-        } else if let Some(option) = ["--git-dir", "--work-tree"].iter().find(|o| arg == **o || arg.starts_with(&format!("{o}="))) {
-            let value = arg.strip_prefix(&format!("{option}=")).map(str::to_string).or_else(|| args.next().cloned());
+        } else if let Some(option) = ["--git-dir", "--work-tree"]
+            .iter()
+            .find(|o| arg == **o || arg.starts_with(&format!("{o}=")))
+        {
+            let value = arg
+                .strip_prefix(&format!("{option}="))
+                .map(str::to_string)
+                .or_else(|| args.next().cloned());
             if let Some(value) = value {
                 // git applies every -C before resolving this, so the FINAL directory decides;
                 // the directory at this point is kept too, conservatively (Codex on #5464)
@@ -119,7 +140,10 @@ pub fn may_work_on(git: &GitProcess<'_>, root: &Path, gitdir: &Path) -> bool {
     }
     named.extend(options.iter().map(|value| resolve(&base, value)));
     for var in git.env {
-        if let Some(value) = var.strip_prefix("GIT_DIR=").or_else(|| var.strip_prefix("GIT_WORK_TREE=")) {
+        if let Some(value) = var
+            .strip_prefix("GIT_DIR=")
+            .or_else(|| var.strip_prefix("GIT_WORK_TREE="))
+        {
             named.push(resolve(cwd, value));
             named.push(resolve(&base, value));
         }
@@ -144,9 +168,25 @@ pub fn git_running_in(root: &Path, gitdir: &Path) -> bool {
         if name != "git" && name != "git.exe" {
             return false;
         }
-        let cmd: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
-        let env: Vec<String> = p.environ().iter().map(|v| v.to_string_lossy().into_owned()).collect();
-        may_work_on(&GitProcess { cmd: &cmd, cwd: p.cwd(), env: &env }, root, gitdir)
+        let cmd: Vec<String> = p
+            .cmd()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let env: Vec<String> = p
+            .environ()
+            .iter()
+            .map(|v| v.to_string_lossy().into_owned())
+            .collect();
+        may_work_on(
+            &GitProcess {
+                cmd: &cmd,
+                cwd: p.cwd(),
+                env: &env,
+            },
+            root,
+            gitdir,
+        )
     })
 }
 
@@ -160,7 +200,11 @@ pub enum Settled {
     /// A dead process's lock was removed.
     Cleared { lock: PathBuf, age: Duration },
     /// A stale lock could not be removed.
-    Failed { lock: PathBuf, age: Duration, error: String },
+    Failed {
+        lock: PathBuf,
+        age: Duration,
+        error: String,
+    },
 }
 
 /// Judge `root`'s index lock and remove it when no git holds it. The process scan runs only
@@ -171,7 +215,11 @@ pub fn settle(root: &Path, stale_after: Duration) -> Settled {
     let Some(lock) = lock_path(root) else {
         return Settled::Absent;
     };
-    let Some(age) = std::fs::metadata(&lock).ok().and_then(|m| m.modified().ok()).map(|t| t.elapsed().unwrap_or_default()) // unwrap_or_default: an mtime in the future reads as brand new, never as stale
+    let Some(age) = std::fs::metadata(&lock)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .map(|t| t.elapsed().unwrap_or_default())
+    // unwrap_or_default: an mtime in the future reads as brand new, never as stale
     else {
         return Settled::Absent;
     };
@@ -187,13 +235,23 @@ pub fn settle(root: &Path, stale_after: Duration) -> Settled {
         return Settled::Held { lock, age };
     };
     let gitdir = lock.parent().unwrap_or(root); // unwrap_or: a lock path always has a parent directory
-    match verdict(Some(age), stale_after, age >= stale_after && git_running_in(root, gitdir)) {
+    match verdict(
+        Some(age),
+        stale_after,
+        age >= stale_after && git_running_in(root, gitdir),
+    ) {
         IndexLock::Absent => Settled::Absent,
         IndexLock::Held => Settled::Held { lock, age },
-        IndexLock::Stale if open_identity(&lock).map(|(_, id)| id) != Some(judged.1) => Settled::Held { lock, age },
+        IndexLock::Stale if open_identity(&lock).map(|(_, id)| id) != Some(judged.1) => {
+            Settled::Held { lock, age }
+        }
         IndexLock::Stale => match std::fs::remove_file(&lock) {
             Ok(()) => Settled::Cleared { lock, age },
-            Err(error) => Settled::Failed { lock, age, error: error.to_string() },
+            Err(error) => Settled::Failed {
+                lock,
+                age,
+                error: error.to_string(),
+            },
         },
     }
 }
@@ -201,7 +259,9 @@ pub fn settle(root: &Path, stale_after: Duration) -> Settled {
 /// The lock file, opened, with its identity on its volume. `None` when it cannot be opened (gone,
 /// or unreadable: either way it is not removed on this pass). The handle is returned so the
 /// caller keeps the judged file alive while it decides.
-fn open_identity(lock: &Path) -> Option<(std::fs::File, continuum_host::file_identity::FileIdentity)> {
+fn open_identity(
+    lock: &Path,
+) -> Option<(std::fs::File, continuum_host::file_identity::FileIdentity)> {
     let file = std::fs::File::open(lock).ok()?;
     let identity = continuum_host::file_identity::of(&file).ok()?;
     Some((file, identity))
@@ -218,33 +278,81 @@ mod tests {
         let old = Some(STALE_INDEX_LOCK + Duration::from_secs(1));
         let young = Some(Duration::from_secs(5));
         assert_eq!(verdict(None, STALE_INDEX_LOCK, false), IndexLock::Absent);
-        assert_eq!(verdict(old, STALE_INDEX_LOCK, false), IndexLock::Stale, "abandoned: remove it");
-        assert_eq!(verdict(old, STALE_INDEX_LOCK, true), IndexLock::Held, "a git that may own it: leave it");
-        assert_eq!(verdict(young, STALE_INDEX_LOCK, false), IndexLock::Held, "young: a live write");
-        assert_eq!(verdict(Some(STALE_INDEX_LOCK), STALE_INDEX_LOCK, false), IndexLock::Stale, "the bound itself is stale");
-        assert_eq!(verdict(young, Duration::ZERO, false), IndexLock::Stale, "a lock of a git this process just ended");
-        assert_eq!(verdict(young, Duration::ZERO, true), IndexLock::Held, "unless another git now works in the tree");
+        assert_eq!(
+            verdict(old, STALE_INDEX_LOCK, false),
+            IndexLock::Stale,
+            "abandoned: remove it"
+        );
+        assert_eq!(
+            verdict(old, STALE_INDEX_LOCK, true),
+            IndexLock::Held,
+            "a git that may own it: leave it"
+        );
+        assert_eq!(
+            verdict(young, STALE_INDEX_LOCK, false),
+            IndexLock::Held,
+            "young: a live write"
+        );
+        assert_eq!(
+            verdict(Some(STALE_INDEX_LOCK), STALE_INDEX_LOCK, false),
+            IndexLock::Stale,
+            "the bound itself is stale"
+        );
+        assert_eq!(
+            verdict(young, Duration::ZERO, false),
+            IndexLock::Stale,
+            "a lock of a git this process just ended"
+        );
+        assert_eq!(
+            verdict(young, Duration::ZERO, true),
+            IndexLock::Held,
+            "unless another git now works in the tree"
+        );
     }
 
     // what this catches (card d7765b90): a dead git's lock in a clone, and in a worktree whose
     // `.git` is a file, is found without running git and removed; a tree without one is untouched.
     #[test]
     fn a_dead_gits_lock_is_found_in_a_clone_and_a_worktree_and_removed() {
-        let _no_git_running = crate::GIT_PROCESSES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()); // unwrap_or_else: a neighbour's failure must not fail this test too
+        let _no_git_running = crate::GIT_PROCESSES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()); // unwrap_or_else: a neighbour's failure must not fail this test too
         let clone = tempfile::tempdir().expect("clone");
         std::fs::create_dir(clone.path().join(".git")).expect(".git");
-        assert!(matches!(settle(clone.path(), Duration::ZERO), Settled::Absent), "no lock");
+        assert!(
+            matches!(settle(clone.path(), Duration::ZERO), Settled::Absent),
+            "no lock"
+        );
         let lock = clone.path().join(".git/index.lock");
         std::fs::write(&lock, b"").expect("lock");
-        assert!(matches!(settle(clone.path(), Duration::ZERO), Settled::Cleared { .. }), "no git runs in a fresh tempdir");
+        assert!(
+            matches!(
+                settle(clone.path(), Duration::ZERO),
+                Settled::Cleared { .. }
+            ),
+            "no git runs in a fresh tempdir"
+        );
         assert!(!lock.exists());
 
         let worktree = tempfile::tempdir().expect("worktree");
         let gitdir = tempfile::tempdir().expect("gitdir");
-        std::fs::write(worktree.path().join(".git"), format!("gitdir: {}\n", gitdir.path().display())).expect(".git file");
-        assert_eq!(lock_path(worktree.path()), Some(gitdir.path().join("index.lock")));
+        std::fs::write(
+            worktree.path().join(".git"),
+            format!("gitdir: {}\n", gitdir.path().display()),
+        )
+        .expect(".git file");
+        assert_eq!(
+            lock_path(worktree.path()),
+            Some(gitdir.path().join("index.lock"))
+        );
         std::fs::write(gitdir.path().join("index.lock"), b"").expect("lock");
-        assert!(matches!(settle(worktree.path(), STALE_INDEX_LOCK), Settled::Held { .. }), "young under the default bound: left");
+        assert!(
+            matches!(
+                settle(worktree.path(), STALE_INDEX_LOCK),
+                Settled::Held { .. }
+            ),
+            "young under the default bound: left"
+        );
         assert!(gitdir.path().join("index.lock").exists());
 
         // the same lock re-created while the judged one is still held open is another file (the held
@@ -252,8 +360,12 @@ mod tests {
         let (held, first) = open_identity(&gitdir.path().join("index.lock")).expect("judged lock");
         std::fs::remove_file(gitdir.path().join("index.lock")).expect("remove");
         std::fs::write(gitdir.path().join("index.lock"), b"").expect("re-create");
-        let (_, second) = open_identity(&gitdir.path().join("index.lock")).expect("re-created lock");
-        assert_ne!(first, second, "a lock re-created while the judged one is open is another file");
+        let (_, second) =
+            open_identity(&gitdir.path().join("index.lock")).expect("re-created lock");
+        assert_ne!(
+            first, second,
+            "a lock re-created while the judged one is open is another file"
+        );
         drop(held);
 
         let plain = tempfile::tempdir().expect("plain");
@@ -270,24 +382,138 @@ mod tests {
         let git = |cmd: &[&str], cwd: Option<&Path>, env: &[&str]| {
             let cmd: Vec<String> = cmd.iter().map(|s| s.to_string()).collect();
             let env: Vec<String> = env.iter().map(|s| s.to_string()).collect();
-            may_work_on(&GitProcess { cmd: &cmd, cwd, env: &env }, root, gitdir)
+            may_work_on(
+                &GitProcess {
+                    cmd: &cmd,
+                    cwd,
+                    env: &env,
+                },
+                root,
+                gitdir,
+            )
         };
-        assert!(git(&["git", "--git-dir=/repo/.git/worktrees/tree", "status"], Some(elsewhere), &[]), "--git-dir names the gitdir");
-        assert!(git(&["git", "status"], Some(elsewhere), &["GIT_DIR=/repo/.git/worktrees/tree"]), "GIT_DIR names the gitdir");
-        assert!(git(&["git", "-C", "/w/tree", "add", "."], Some(elsewhere), &[]), "-C names the root");
-        assert!(git(&["git", "commit"], Some(Path::new("/w/tree/src")), &[]), "cwd inside the root");
-        assert!(git(&["git", "gc"], Some(Path::new("/repo/.git/worktrees/tree")), &[]), "cwd inside the gitdir");
-        assert!(git(&["git", "status"], None, &[]), "unreadable cwd: may be working here");
-        assert!(!git(&["git", "status"], Some(elsewhere), &["GIT_DIR=/other/.git"]), "a git on another tree");
+        assert!(
+            git(
+                &["git", "--git-dir=/repo/.git/worktrees/tree", "status"],
+                Some(elsewhere),
+                &[]
+            ),
+            "--git-dir names the gitdir"
+        );
+        assert!(
+            git(
+                &["git", "status"],
+                Some(elsewhere),
+                &["GIT_DIR=/repo/.git/worktrees/tree"]
+            ),
+            "GIT_DIR names the gitdir"
+        );
+        assert!(
+            git(&["git", "-C", "/w/tree", "add", "."], Some(elsewhere), &[]),
+            "-C names the root"
+        );
+        assert!(
+            git(&["git", "commit"], Some(Path::new("/w/tree/src")), &[]),
+            "cwd inside the root"
+        );
+        assert!(
+            git(
+                &["git", "gc"],
+                Some(Path::new("/repo/.git/worktrees/tree")),
+                &[]
+            ),
+            "cwd inside the gitdir"
+        );
+        assert!(
+            git(&["git", "status"], None, &[]),
+            "unreadable cwd: may be working here"
+        );
+        assert!(
+            !git(
+                &["git", "status"],
+                Some(elsewhere),
+                &["GIT_DIR=/other/.git"]
+            ),
+            "a git on another tree"
+        );
         // relative paths, resolved as git resolves them (Codex on #5464)
         let repo = Path::new("/repo");
-        assert!(git(&["git", "--git-dir=.git/worktrees/tree", "status"], Some(repo), &[]), "relative --git-dir=");
-        assert!(git(&["git", "--git-dir", ".git/worktrees/tree", "status"], Some(repo), &[]), "relative --git-dir, separate value");
-        assert!(git(&["git", "status"], Some(repo), &["GIT_DIR=.git/worktrees/tree"]), "relative GIT_DIR");
-        assert!(git(&["git", "-C", "/repo", "--git-dir=.git/worktrees/tree", "add", "."], Some(elsewhere), &[]), "-C then relative --git-dir");
-        assert!(git(&["git", "-C", "/w", "-C", "tree", "status"], Some(elsewhere), &[]), "ordered -C into the root");
-        assert!(git(&["git", "--git-dir=.git/worktrees/tree", "-C", "/repo", "status"], Some(elsewhere), &[]), "a -C after --git-dir still applies to it");
-        assert!(git(&["git", "--git-dir=../repo/.git/worktrees/tree", "log"], Some(Path::new("/w")), &[]), "a .. path normalizes");
-        assert!(!git(&["git", "--git-dir=.git", "status"], Some(Path::new("/other")), &[]), "relative to another tree");
+        assert!(
+            git(
+                &["git", "--git-dir=.git/worktrees/tree", "status"],
+                Some(repo),
+                &[]
+            ),
+            "relative --git-dir="
+        );
+        assert!(
+            git(
+                &["git", "--git-dir", ".git/worktrees/tree", "status"],
+                Some(repo),
+                &[]
+            ),
+            "relative --git-dir, separate value"
+        );
+        assert!(
+            git(
+                &["git", "status"],
+                Some(repo),
+                &["GIT_DIR=.git/worktrees/tree"]
+            ),
+            "relative GIT_DIR"
+        );
+        assert!(
+            git(
+                &[
+                    "git",
+                    "-C",
+                    "/repo",
+                    "--git-dir=.git/worktrees/tree",
+                    "add",
+                    "."
+                ],
+                Some(elsewhere),
+                &[]
+            ),
+            "-C then relative --git-dir"
+        );
+        assert!(
+            git(
+                &["git", "-C", "/w", "-C", "tree", "status"],
+                Some(elsewhere),
+                &[]
+            ),
+            "ordered -C into the root"
+        );
+        assert!(
+            git(
+                &[
+                    "git",
+                    "--git-dir=.git/worktrees/tree",
+                    "-C",
+                    "/repo",
+                    "status"
+                ],
+                Some(elsewhere),
+                &[]
+            ),
+            "a -C after --git-dir still applies to it"
+        );
+        assert!(
+            git(
+                &["git", "--git-dir=../repo/.git/worktrees/tree", "log"],
+                Some(Path::new("/w")),
+                &[]
+            ),
+            "a .. path normalizes"
+        );
+        assert!(
+            !git(
+                &["git", "--git-dir=.git", "status"],
+                Some(Path::new("/other")),
+                &[]
+            ),
+            "relative to another tree"
+        );
     }
 }

@@ -40,7 +40,9 @@ impl Decided {
 /// The window of mind `persona`, whose requests go to `adapter` and whose binding says `bound`.
 pub fn mind_window(persona: uuid::Uuid, adapter: &dyn AIProviderAdapter, bound: u32) -> MindWindow {
     if adapter.serves_on_shared_pool() {
-        if super::window_grant::is_grant_retiring(persona) { return MindWindow::Ungranted; }
+        if super::window_grant::is_grant_retiring(persona) {
+            return MindWindow::Ungranted;
+        }
         return match super::window_grant::current_grant(persona).and_then(Tokens::new) {
             Some(granted) => MindWindow::Decided(Decided::Granted(granted)),
             None => MindWindow::Ungranted,
@@ -55,7 +57,12 @@ pub fn mind_window(persona: uuid::Uuid, adapter: &dyn AIProviderAdapter, bound: 
 /// Decide her window and, when it is a grant, hold it for the act about to render against it
 /// ([`super::window_grant::ActHold`]). A grant taken between the decision and the hold is waited for (the next grants
 /// evaluation, then she decides again), never a failed turn (card d50e8e66).
-pub async fn decide_and_hold<D, M, E, F>(persona: uuid::Uuid, decide: D, mut measure: M, evaluation_after: E) -> Result<(Decided, Option<super::window_grant::ActHold>), WindowRefused>
+pub async fn decide_and_hold<D, M, E, F>(
+    persona: uuid::Uuid,
+    decide: D,
+    mut measure: M,
+    evaluation_after: E,
+) -> Result<(Decided, Option<super::window_grant::ActHold>), WindowRefused>
 where
     D: Fn() -> MindWindow,
     M: FnMut(),
@@ -90,7 +97,9 @@ pub struct GrantsUnavailable;
 
 impl std::fmt::Display for GrantsUnavailable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("no grants are published in this process: a mind on the shared pool has no window")
+        f.write_str(
+            "no grants are published in this process: a mind on the shared pool has no window",
+        )
     }
 }
 
@@ -99,8 +108,11 @@ impl std::fmt::Display for GrantsUnavailable {
 ///
 /// Take it BEFORE deciding (`grants_waiter`), so a grant published between the decision and the wait
 /// still wakes her.
-pub fn grants_waiter() -> Result<impl std::future::Future<Output = Result<(), GrantsUnavailable>>, GrantsUnavailable> {
-    super::window_grant::grants_receiver().map(|rx| GrantsWaiter::new(rx).changed()).ok_or(GrantsUnavailable)
+pub fn grants_waiter(
+) -> Result<impl std::future::Future<Output = Result<(), GrantsUnavailable>>, GrantsUnavailable> {
+    super::window_grant::grants_receiver()
+        .map(|rx| GrantsWaiter::new(rx).changed())
+        .ok_or(GrantsUnavailable)
 }
 
 /// A wait for grants NEWER than those current when it was made. The receiver is a clone of the
@@ -132,7 +144,9 @@ pub enum WindowRefused {
     /// The publisher missed a beat of its own cadence (a stalled serving tick): named, never waited
     /// out to the act floor (Fable on #5890). `silent_for` is since its last evaluation began; `None`
     /// when it has never evaluated.
-    PublisherSilent { silent_for: Option<std::time::Duration> },
+    PublisherSilent {
+        silent_for: Option<std::time::Duration>,
+    },
 }
 
 impl std::fmt::Display for WindowRefused {
@@ -140,10 +154,14 @@ impl std::fmt::Display for WindowRefused {
         match self {
             Self::Unavailable(why) => why.fmt(f),
             Self::Ungranted(why) => write!(f, "no window granted after her measure: {why}"),
-            Self::PublisherSilent { silent_for: Some(silent) } => {
+            Self::PublisherSilent {
+                silent_for: Some(silent),
+            } => {
                 write!(f, "the grants publisher missed its cadence: no evaluation began in the last {silent:?}")
             }
-            Self::PublisherSilent { silent_for: None } => f.write_str("the grants publisher has not evaluated yet"),
+            Self::PublisherSilent { silent_for: None } => {
+                f.write_str("the grants publisher has not evaluated yet")
+            }
         }
     }
 }
@@ -160,27 +178,40 @@ impl From<GrantsUnavailable> for WindowRefused {
 /// two cadences of the last) is `PublisherSilent`, so a stalled serving tick is named, not waited out.
 pub fn evaluation_after(
     measured: std::time::Instant,
-) -> Result<impl std::future::Future<Output = Result<super::window_grant::GrantEvaluation, WindowRefused>>, GrantsUnavailable> {
-    super::window_grant::evaluations_receiver().map(|rx| next_evaluation(rx, measured)).ok_or(GrantsUnavailable)
+) -> Result<
+    impl std::future::Future<Output = Result<super::window_grant::GrantEvaluation, WindowRefused>>,
+    GrantsUnavailable,
+> {
+    super::window_grant::evaluations_receiver()
+        .map(|rx| next_evaluation(rx, measured))
+        .ok_or(GrantsUnavailable)
 }
 
 fn next_evaluation(
     mut rx: tokio::sync::watch::Receiver<Option<super::window_grant::GrantEvaluation>>,
     measured: std::time::Instant,
-) -> impl std::future::Future<Output = Result<super::window_grant::GrantEvaluation, WindowRefused>> {
+) -> impl std::future::Future<Output = Result<super::window_grant::GrantEvaluation, WindowRefused>>
+{
     async move {
         loop {
             // Cloned out, so no watch borrow is held across the match or the wait.
             let latest = rx.borrow_and_update().clone();
             let (due, last) = match latest {
                 Some(evaluation) if evaluation.started > measured => return Ok(evaluation),
-                Some(evaluation) => (evaluation.started + evaluation.cadence * 2, evaluation.started),
+                Some(evaluation) => (
+                    evaluation.started + evaluation.cadence * 2,
+                    evaluation.started,
+                ),
                 None => return Err(WindowRefused::PublisherSilent { silent_for: None }),
             };
             match tokio::time::timeout_at(tokio::time::Instant::from_std(due), rx.changed()).await {
                 Ok(Ok(())) => {}
                 Ok(Err(_)) => return Err(WindowRefused::Unavailable(GrantsUnavailable)),
-                Err(_) => return Err(WindowRefused::PublisherSilent { silent_for: Some(last.elapsed()) }),
+                Err(_) => {
+                    return Err(WindowRefused::PublisherSilent {
+                        silent_for: Some(last.elapsed()),
+                    })
+                }
             }
         }
     }
@@ -194,7 +225,12 @@ fn next_evaluation(
 /// re-measured instead, 186 failed turns an hour. Any other reason refuses her turn with the
 /// evaluation's own words, so a defect is named within one publisher cadence, never parked (card
 /// 5e79e1c1). No evaluations are a refusal only when she is ungranted: a decided window needs none.
-pub async fn decide_window<D, M, E, F>(persona: uuid::Uuid, decide: D, mut measure: M, evaluation_after: E) -> Result<Decided, WindowRefused>
+pub async fn decide_window<D, M, E, F>(
+    persona: uuid::Uuid,
+    decide: D,
+    mut measure: M,
+    evaluation_after: E,
+) -> Result<Decided, WindowRefused>
 where
     D: Fn() -> MindWindow,
     M: FnMut(),
@@ -266,12 +302,19 @@ mod tests {
         let waiter = GrantsWaiter::new(installed.clone());
         let mut waiting = Box::pin(waiter.changed());
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        assert!(std::future::Future::poll(waiting.as_mut(), &mut cx).is_pending(), "unchanged grants: it parks");
+        assert!(
+            std::future::Future::poll(waiting.as_mut(), &mut cx).is_pending(),
+            "unchanged grants: it parks"
+        );
         let _ = sender.send(grants(&[(uuid::Uuid::from_u128(4), 14_860)])); // the receiver is held above
         assert_eq!(waiting.await, Ok(()), "a newer publish wakes it");
     }
 
-    fn evaluation(started: std::time::Instant, grants: Option<super::super::window_grant::PoolGrants>, nobody: Option<super::super::window_grant::NoGrants>) -> Option<super::super::window_grant::GrantEvaluation> {
+    fn evaluation(
+        started: std::time::Instant,
+        grants: Option<super::super::window_grant::PoolGrants>,
+        nobody: Option<super::super::window_grant::NoGrants>,
+    ) -> Option<super::super::window_grant::GrantEvaluation> {
         Some(super::super::window_grant::GrantEvaluation {
             seq: 1,
             started,
@@ -290,7 +333,8 @@ mod tests {
     #[tokio::test]
     async fn an_ungranted_mind_is_measured_then_runs_at_the_first_evaluation_after_it() {
         let her = uuid::Uuid::from_u128(4);
-        let (sender, installed) = tokio::sync::watch::channel(evaluation(std::time::Instant::now(), grants(&[]), None));
+        let (sender, installed) =
+            tokio::sync::watch::channel(evaluation(std::time::Instant::now(), grants(&[]), None));
         let measured = Cell::new(0);
         let granted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let publisher = {
@@ -299,7 +343,9 @@ mod tests {
                 tokio::task::yield_now().await;
                 granted.store(true, std::sync::atomic::Ordering::SeqCst);
                 let after = std::time::Instant::now() + std::time::Duration::from_millis(1);
-                sender.send(evaluation(after, grants(&[(her, 14_860)]), None)).expect("the waiter holds a receiver");
+                sender
+                    .send(evaluation(after, grants(&[(her, 14_860)]), None))
+                    .expect("the waiter holds a receiver");
             })
         };
         let decided = decide_window(
@@ -324,20 +370,37 @@ mod tests {
     async fn an_evaluation_that_grants_her_nothing_ends_the_wait_with_its_reason() {
         use super::super::window_grant::{NoGrants, Ungranted};
         let her = uuid::Uuid::from_u128(4);
-        let (sender, installed) = tokio::sync::watch::channel(evaluation(std::time::Instant::now(), None, Some(NoGrants::NotReady)));
+        let (sender, installed) = tokio::sync::watch::channel(evaluation(
+            std::time::Instant::now(),
+            None,
+            Some(NoGrants::NotReady),
+        ));
         let publisher = tokio::spawn(async move {
             tokio::task::yield_now().await;
             let after = std::time::Instant::now() + std::time::Duration::from_millis(1);
-            sender.send(evaluation(after, None, Some(NoGrants::ModelUnresolved))).expect("the waiter holds a receiver");
+            sender
+                .send(evaluation(after, None, Some(NoGrants::ModelUnresolved)))
+                .expect("the waiter holds a receiver");
         });
         let refused = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            decide_window(her, || MindWindow::Ungranted, || {}, |at| Ok(next_evaluation(installed.clone(), at))),
+            decide_window(
+                her,
+                || MindWindow::Ungranted,
+                || {},
+                |at| Ok(next_evaluation(installed.clone(), at)),
+            ),
         )
         .await
         .expect("one evaluation ends the wait");
         publisher.await.expect("publisher");
-        assert_eq!(refused, Err(WindowRefused::Ungranted(Ungranted::Nobody(NoGrants::ModelUnresolved))), "the newer evaluation's reason, not the stale one's");
+        assert_eq!(
+            refused,
+            Err(WindowRefused::Ungranted(Ungranted::Nobody(
+                NoGrants::ModelUnresolved
+            ))),
+            "the newer evaluation's reason, not the stale one's"
+        );
     }
 
     // what this catches (card d50e8e66; the M5 under P3, 26512dc03, 2026-11-16: Aris's turn ended three
@@ -364,14 +427,29 @@ mod tests {
                 reseated.set(evaluations.get() >= 2);
                 match evaluations.get() {
                     n if n > 3 => Err(GrantsUnavailable), // a wait that never ends would show here, not hang
-                    _ => Ok(std::future::ready(evaluation(at, grants(&[(her, 30_000)]), None).ok_or(WindowRefused::Unavailable(GrantsUnavailable)))),
+                    _ => Ok(std::future::ready(
+                        evaluation(at, grants(&[(her, 30_000)]), None)
+                            .ok_or(WindowRefused::Unavailable(GrantsUnavailable)),
+                    )),
                 }
             },
         )
         .await;
-        assert_eq!(decided, Ok(Decided::Granted(t(30_000))), "she waited while her seat was reclaimed and ran");
-        assert_eq!(measured.get(), 1, "her demand stood while she waited: measured once");
-        assert_eq!(evaluations.get(), 2, "one evaluation saw her seat retiring, the next seated her");
+        assert_eq!(
+            decided,
+            Ok(Decided::Granted(t(30_000))),
+            "she waited while her seat was reclaimed and ran"
+        );
+        assert_eq!(
+            measured.get(),
+            1,
+            "her demand stood while she waited: measured once"
+        );
+        assert_eq!(
+            evaluations.get(),
+            2,
+            "one evaluation saw her seat retiring, the next seated her"
+        );
     }
 
     // what this catches (Codex on #5890; the M5 on 26960c09d, 186 failed turns an hour): a demand
@@ -382,7 +460,12 @@ mod tests {
         use super::super::window_grant::{Ungranted, Waiting};
         let her = uuid::Uuid::from_u128(4);
         let queued_at = move |acting| {
-            let mut queued = evaluation(std::time::Instant::now() + std::time::Duration::from_millis(1), grants(&[]), None).expect("evaluation");
+            let mut queued = evaluation(
+                std::time::Instant::now() + std::time::Duration::from_millis(1),
+                grants(&[]),
+                None,
+            )
+            .expect("evaluation");
             queued.waiting.insert(her, Waiting::BehindActs { acting });
             queued
         };
@@ -394,12 +477,16 @@ mod tests {
             tokio::spawn(async move {
                 for position in [2, 1] {
                     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                    sender.send(Some(queued_at(position))).expect("the waiter holds a receiver");
+                    sender
+                        .send(Some(queued_at(position)))
+                        .expect("the waiter holds a receiver");
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                 granted.store(true, std::sync::atomic::Ordering::SeqCst);
                 let after = std::time::Instant::now() + std::time::Duration::from_millis(1);
-                sender.send(evaluation(after, grants(&[(her, 14_860)]), None)).expect("the waiter holds a receiver");
+                sender
+                    .send(evaluation(after, grants(&[(her, 14_860)]), None))
+                    .expect("the waiter holds a receiver");
             })
         };
         let decided = tokio::time::timeout(
@@ -417,14 +504,35 @@ mod tests {
         .await
         .expect("granted within the publisher's beats");
         publisher.await.expect("publisher");
-        assert_eq!(decided, Ok(Decided::Granted(t(14_860))), "she waited her turn and ran");
-        assert_eq!(measured.get(), 1, "her demand stood while she waited: measured once");
+        assert_eq!(
+            decided,
+            Ok(Decided::Granted(t(14_860))),
+            "she waited her turn and ran"
+        );
+        assert_eq!(
+            measured.get(),
+            1,
+            "her demand stood while she waited: measured once"
+        );
         assert!(Ungranted::Waiting(Waiting::BehindActs { acting: 2 }).awaits_room());
-        assert!(Ungranted::Waiting(Waiting::ForReclaim).awaits_room(), "cells reclaimed for her: she waits for the receipt");
-        assert!(!Ungranted::Waiting(Waiting::NeedAbovePool { need: 9, pool: 8 }).awaits_room(), "a need above the pool is a defect, named");
-        assert!(Ungranted::Waiting(Waiting::Reclaiming).awaits_room(), "her seat being reclaimed: she waits within her turn (card d50e8e66)");
+        assert!(
+            Ungranted::Waiting(Waiting::ForReclaim).awaits_room(),
+            "cells reclaimed for her: she waits for the receipt"
+        );
+        assert!(
+            !Ungranted::Waiting(Waiting::NeedAbovePool { need: 9, pool: 8 }).awaits_room(),
+            "a need above the pool is a defect, named"
+        );
+        assert!(
+            Ungranted::Waiting(Waiting::Reclaiming).awaits_room(),
+            "her seat being reclaimed: she waits within her turn (card d50e8e66)"
+        );
         let absent = evaluation(std::time::Instant::now(), grants(&[]), None).expect("evaluation");
-        assert_eq!(absent.ungranted(her), Some(Ungranted::NotADemand), "no demand of hers reached it");
+        assert_eq!(
+            absent.ungranted(her),
+            Some(Ungranted::NotADemand),
+            "no demand of hers reached it"
+        );
     }
 
     // what this catches (Fable on #5890): a stalled publisher (its tick blocked, its sender alive)
@@ -439,26 +547,65 @@ mod tests {
         let (_sender, installed) = tokio::sync::watch::channel(Some(stale));
         let refused = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            decide_window(her, || MindWindow::Ungranted, || {}, |at| Ok(next_evaluation(installed.clone(), at))),
+            decide_window(
+                her,
+                || MindWindow::Ungranted,
+                || {},
+                |at| Ok(next_evaluation(installed.clone(), at)),
+            ),
         )
         .await
         .expect("bounded by the publisher's cadence");
-        assert!(matches!(refused, Err(WindowRefused::PublisherSilent { silent_for: Some(_) })), "{refused:?}");
+        assert!(
+            matches!(
+                refused,
+                Err(WindowRefused::PublisherSilent {
+                    silent_for: Some(_)
+                })
+            ),
+            "{refused:?}"
+        );
 
         let (_sender, never) = tokio::sync::watch::channel(None);
-        let refused = decide_window(her, || MindWindow::Ungranted, || {}, |at| Ok(next_evaluation(never.clone(), at))).await;
-        assert_eq!(refused, Err(WindowRefused::PublisherSilent { silent_for: None }));
+        let refused = decide_window(
+            her,
+            || MindWindow::Ungranted,
+            || {},
+            |at| Ok(next_evaluation(never.clone(), at)),
+        )
+        .await;
+        assert_eq!(
+            refused,
+            Err(WindowRefused::PublisherSilent { silent_for: None })
+        );
     }
 
     // what this catches: a turn hanging on a watch that can never fire, and a decided window refused
     // only because no watch exists.
     #[tokio::test]
     async fn no_evaluations_refuse_only_an_ungranted_mind() {
-        type Never = std::future::Ready<Result<super::super::window_grant::GrantEvaluation, WindowRefused>>;
+        type Never =
+            std::future::Ready<Result<super::super::window_grant::GrantEvaluation, WindowRefused>>;
         let her = uuid::Uuid::from_u128(4);
-        let refused = decide_window(her, || MindWindow::Ungranted, || {}, |_| Err::<Never, _>(GrantsUnavailable)).await;
+        let refused = decide_window(
+            her,
+            || MindWindow::Ungranted,
+            || {},
+            |_| Err::<Never, _>(GrantsUnavailable),
+        )
+        .await;
         assert_eq!(refused, Err(WindowRefused::Unavailable(GrantsUnavailable)));
-        let bound = decide_window(her, || MindWindow::Decided(Decided::Bound(8_192)), || {}, |_| Err::<Never, _>(GrantsUnavailable)).await;
-        assert_eq!(bound, Ok(Decided::Bound(8_192)), "a bound window needs no evaluations");
+        let bound = decide_window(
+            her,
+            || MindWindow::Decided(Decided::Bound(8_192)),
+            || {},
+            |_| Err::<Never, _>(GrantsUnavailable),
+        )
+        .await;
+        assert_eq!(
+            bound,
+            Ok(Decided::Bound(8_192)),
+            "a bound window needs no evaluations"
+        );
     }
 }

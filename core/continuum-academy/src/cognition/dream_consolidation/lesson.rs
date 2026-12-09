@@ -43,11 +43,19 @@ impl DistilledLesson {
     /// (`maxItems` = `listed`, `uniqueItems`), so the list is bounded by the request's own data.
     pub(super) fn format(listed: usize) -> Result<ResponseFormat, serde_json::Error> {
         let mut schema = crate::sdk_codegen::input_schema::<Self>()?;
-        if let Some(supersedes) = schema.pointer_mut("/properties/supersedes").and_then(serde_json::Value::as_object_mut) {
+        if let Some(supersedes) = schema
+            .pointer_mut("/properties/supersedes")
+            .and_then(serde_json::Value::as_object_mut)
+        {
             supersedes.insert("maxItems".into(), listed.into());
             supersedes.insert("uniqueItems".into(), true.into());
         }
-        Ok(ResponseFormat::JsonSchema { json_schema: JsonSchemaFormat { name: "dream_lesson".into(), schema } })
+        Ok(ResponseFormat::JsonSchema {
+            json_schema: JsonSchemaFormat {
+                name: "dream_lesson".into(),
+                schema,
+            },
+        })
     }
 
     /// What the model reads about the shape, the same fields the schema holds it to. Its
@@ -66,14 +74,27 @@ impl DistilledLesson {
     /// prior belief it names.
     pub(super) fn read(raw: &str, prior_beliefs: &[Engram]) -> Result<Lesson, UnreadableLesson> {
         let lesson: Self = serde_json::from_str(raw)?; // boundary: the engine's schema-held answer
-        let content = lesson.sentences.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+        let content = lesson
+            .sentences
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
         let (mut supersedes, mut unlisted) = (Vec::new(), Vec::new());
         for number in lesson.supersedes {
-            match (number as usize).checked_sub(1).and_then(|i| prior_beliefs.get(i)) {
+            match (number as usize)
+                .checked_sub(1)
+                .and_then(|i| prior_beliefs.get(i))
+            {
                 Some(belief) => supersedes.push(belief.id),
                 None => unlisted.push(number),
             }
         }
-        Ok(Lesson { content, supersedes, unlisted })
+        Ok(Lesson {
+            content,
+            supersedes,
+            unlisted,
+        })
     }
 }

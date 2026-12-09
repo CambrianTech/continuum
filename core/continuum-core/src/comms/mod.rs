@@ -94,8 +94,7 @@ pub enum PayloadClass {
     GpuFrameHandle,
 }
 
-impl PayloadClass {
-}
+impl PayloadClass {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -524,5 +523,4 @@ mod tests {
     fn minted_message_ids_are_unique() {
         assert_ne!(MessageId::new(), MessageId::new());
     }
-
 }

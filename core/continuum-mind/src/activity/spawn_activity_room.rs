@@ -46,7 +46,10 @@ pub async fn spawn_activity_room(
     let resolved_params = resolve_params(&recipe_def, params)?;
     // The pipeline reads the SAME resolved params the binding records (`$args.*`).
     let pipeline_args = serde_json::Value::Object(
-        resolved_params.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        resolved_params
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
     );
     // Read before `resolved_params` moves into the binding below.
     let child_suite = resolved_params
@@ -65,7 +68,14 @@ pub async fn spawn_activity_room(
         // OPENING NEVER MOVES FOCUS: `subscribe_room` joins without setting the caller's
         // current room (airc `Focus::Keep`). Creating a room and looking at it are different
         // acts; a daemon opening a benchmark must not move a human's or a resident's focus.
-        let room = open_path_room(airc, &path, recipe, parent_room.as_ref(), child_suite.clone()).await?;
+        let room = open_path_room(
+            airc,
+            &path,
+            recipe,
+            parent_room.as_ref(),
+            child_suite.clone(),
+        )
+        .await?;
         // A reused name resolves to the SAME room. Read its type before publishing
         // anything: a benchmark spawn once rebound the live project room, after which
         // benchmark cleanup evicted its coding peers as "finished".
@@ -84,7 +94,16 @@ pub async fn spawn_activity_room(
             crate::experience::spawned_rooms::record(room.channel.as_uuid(), path.as_str());
             let standing = standing_in(airc, &room).await?;
             if standing.archived {
-                publish_standing_in(airc, &room, &RoomStanding { archived: false, note: Some("resumed".into()), ..standing }).await?;
+                publish_standing_in(
+                    airc,
+                    &room,
+                    &RoomStanding {
+                        archived: false,
+                        note: Some("resumed".into()),
+                        ..standing
+                    },
+                )
+                .await?;
             }
             continuum_base::probe!(
                 class = "activity.resumed",
@@ -123,8 +142,11 @@ pub async fn spawn_activity_room(
             params: resolved_params,
             path: Some(path.clone()),
         };
-        let body = serde_json::to_string(&binding) // boundary: the recipe binding wall record — airc's wire + store
-            .map_err(|source| CommandError::Internal(format!("encode recipe binding: {source}")))?;
+        let body =
+            serde_json::to_string(&binding) // boundary: the recipe binding wall record — airc's wire + store
+                .map_err(|source| {
+                    CommandError::Internal(format!("encode recipe binding: {source}"))
+                })?;
         let post_id = airc
             .publish_wall_post_in(&room, RECIPE_WALL_CATEGORY.to_string(), body, None)
             .await
@@ -166,7 +188,11 @@ pub async fn spawn_activity_room(
                     // whoever resumes the activity reads the bundle, not a process map.
                     let sink: std::sync::Arc<dyn crate::experience::activity_state::StepStateSink> =
                         std::sync::Arc::new(crate::experience::activity_state::BoundStateSink::new(
-                            std::sync::Arc::new(crate::experience::activity_state::WallActivityStateStore::new(std::sync::Arc::new(airc.clone()))),
+                            std::sync::Arc::new(
+                                crate::experience::activity_state::WallActivityStateStore::new(
+                                    std::sync::Arc::new(airc.clone()),
+                                ),
+                            ),
                             room.clone(),
                             recipe_def.purpose.clone(),
                         ));
@@ -177,7 +203,12 @@ pub async fn spawn_activity_room(
                             room: Some(room.channel.as_uuid()),
                         })
                         .with_state_sink(sink)
-                        .run_with(&recipe_def.purpose, &recipe_def.pipeline, pipeline_args, seed)
+                        .run_with(
+                            &recipe_def.purpose,
+                            &recipe_def.pipeline,
+                            pipeline_args,
+                            seed,
+                        )
                         .await
                     {
                         Ok(r) => r,
@@ -186,11 +217,21 @@ pub async fn spawn_activity_room(
                             // rail lists and the reconciler reseats (2026-09-12: three Rust rounds
                             // and a seed-4 round born with zero cards, card 5f36ce37).
                             let note = format!("birth failed: {e}");
-                            let standing = RoomStanding { archived: true, protected: false, note: Some(note.clone()) };
-                            match serde_json::to_string(&standing) { // boundary: the standing wall record — airc's wire + store
+                            let standing = RoomStanding {
+                                archived: true,
+                                protected: false,
+                                note: Some(note.clone()),
+                            };
+                            match serde_json::to_string(&standing) {
+                                // boundary: the standing wall record — airc's wire + store
                                 Ok(body) => {
                                     let _ = airc
-                                        .publish_wall_post_in(&room, STANDING_WALL_CATEGORY.to_string(), body, None)
+                                        .publish_wall_post_in(
+                                            &room,
+                                            STANDING_WALL_CATEGORY.to_string(),
+                                            body,
+                                            None,
+                                        )
                                         .await;
                                 }
                                 Err(_) => {}
@@ -263,7 +304,9 @@ pub(super) async fn activity_path(
     let under = match parent {
         Some(id) => {
             let set = airc.subscription_set().await.map_err(|e| {
-                CommandError::Internal(format!("cannot read this peer's rooms to place {name:?}: {e}"))
+                CommandError::Internal(format!(
+                    "cannot read this peer's rooms to place {name:?}: {e}"
+                ))
             })?;
             let parent = set.all().map(|sub| sub.as_room()).find(|room| room.channel == id).ok_or_else(|| {
                 CommandError::Invalid(format!(
@@ -288,30 +331,51 @@ async fn place_of(airc: &Airc, room: &airc_lib::Room) -> Result<RoomPath, Comman
     let posts = airc
         .wall_posts_in(room, Some(RECIPE_WALL_CATEGORY))
         .await
-        .map_err(|e| CommandError::Internal(format!("cannot read recipe for room #{}: {e}", room.name)))?;
+        .map_err(|e| {
+            CommandError::Internal(format!("cannot read recipe for room #{}: {e}", room.name))
+        })?;
     let recorded = crate::experience::binding::project_binding(&posts)
         .map_err(|e| CommandError::Internal(e.to_string()))?
         .and_then(|binding| binding.path);
     match recorded {
         Some(path) => Ok(path),
-        None => RoomPath::parse(&room.name)
-            .map_err(|e| CommandError::Invalid(format!("room #{} has no place in the room tree: {e}", room.name))),
+        None => RoomPath::parse(&room.name).map_err(|e| {
+            CommandError::Invalid(format!(
+                "room #{} has no place in the room tree: {e}",
+                room.name
+            ))
+        }),
     }
 }
 
 /// Open every room `path` sits inside (outermost first) and return its direct parent. One nothing
 /// has opened yet is bound as a [`CATEGORY_RECIPE`] room at its place and announced on its own
 /// parent, so the whole tree is walkable from its root. Never moves focus.
-pub(super) async fn open_ancestors(airc: &Airc, path: &RoomPath) -> Result<Option<airc_lib::Room>, CommandError> {
+pub(super) async fn open_ancestors(
+    airc: &Airc,
+    path: &RoomPath,
+) -> Result<Option<airc_lib::Room>, CommandError> {
     let mut parent: Option<airc_lib::Room> = None;
     for ancestor in path.ancestors() {
-        let room = airc.subscribe_room(&ancestor.channel_key()).await.map_err(|source| {
-            CommandError::Invalid(format!("could not open {}, a room above {}: {source}", ancestor.uri(), path.uri()))
-        })?;
+        let room = airc
+            .subscribe_room(&ancestor.channel_key())
+            .await
+            .map_err(|source| {
+                CommandError::Invalid(format!(
+                    "could not open {}, a room above {}: {source}",
+                    ancestor.uri(),
+                    path.uri()
+                ))
+            })?;
         let bound = airc
             .wall_posts_in(&room, Some(RECIPE_WALL_CATEGORY))
             .await
-            .map_err(|e| CommandError::Internal(format!("cannot read recipe for room {}: {e}", ancestor.uri())))?;
+            .map_err(|e| {
+                CommandError::Internal(format!(
+                    "cannot read recipe for room {}: {e}",
+                    ancestor.uri()
+                ))
+            })?;
         if bound.is_empty() {
             let binding = RoomRecipeBinding {
                 recipe: CATEGORY_RECIPE.to_string(),
@@ -320,10 +384,17 @@ pub(super) async fn open_ancestors(airc: &Airc, path: &RoomPath) -> Result<Optio
                 path: Some(ancestor.clone()),
             };
             let body = serde_json::to_string(&binding) // boundary: the category's recipe binding wall record — airc's wire + store
-                .map_err(|source| CommandError::Internal(format!("encode recipe binding: {source}")))?;
+                .map_err(|source| {
+                    CommandError::Internal(format!("encode recipe binding: {source}"))
+                })?;
             airc.publish_wall_post_in(&room, RECIPE_WALL_CATEGORY.to_string(), body, None)
                 .await
-                .map_err(|source| CommandError::Internal(format!("could not bind {} as a category: {source}", ancestor.uri())))?;
+                .map_err(|source| {
+                    CommandError::Internal(format!(
+                        "could not bind {} as a category: {source}",
+                        ancestor.uri()
+                    ))
+                })?;
             crate::experience::spawned_rooms::record(room.channel.as_uuid(), ancestor.as_str());
             if let Some(above) = parent.as_ref() {
                 announce_child(airc, above, &room, &ancestor, CATEGORY_RECIPE, None).await;
@@ -356,20 +427,38 @@ async fn open_path_room(
     }
     if let Some(pre_tree) = path.pre_tree_channel() {
         if let Some(room) = held_room(airc, pre_tree).await? {
-            let posts = airc.wall_posts_in(&room, Some(RECIPE_WALL_CATEGORY)).await.map_err(|e| {
+            let posts = airc
+                .wall_posts_in(&room, Some(RECIPE_WALL_CATEGORY))
+                .await
+                .map_err(|e| {
+                    CommandError::Internal(format!("cannot read recipe for room {pre_tree:?}: {e}"))
+                })?;
+            let binding = crate::experience::binding::project_binding(&posts).map_err(|e| {
                 CommandError::Internal(format!("cannot read recipe for room {pre_tree:?}: {e}"))
             })?;
-            let binding = crate::experience::binding::project_binding(&posts)
-                .map_err(|e| CommandError::Internal(format!("cannot read recipe for room {pre_tree:?}: {e}")))?;
             match binding {
-                Some(binding) if binding.recipe == recipe && binding.path.as_ref() == Some(path) => return Ok(room),
+                Some(binding)
+                    if binding.recipe == recipe && binding.path.as_ref() == Some(path) =>
+                {
+                    return Ok(room)
+                }
                 Some(binding) if binding.recipe == recipe && binding.path.is_none() => {
-                    let adopted = RoomRecipeBinding { path: Some(path.clone()), ..binding };
+                    let adopted = RoomRecipeBinding {
+                        path: Some(path.clone()),
+                        ..binding
+                    };
                     let body = serde_json::to_string(&adopted) // boundary: the recipe binding wall record — airc's wire + store
-                        .map_err(|source| CommandError::Internal(format!("encode recipe binding: {source}")))?;
-                    airc.publish_wall_post_in(&room, RECIPE_WALL_CATEGORY.to_string(), body, None).await.map_err(|source| {
-                        CommandError::Internal(format!("room {pre_tree:?} could not take its path {}: {source}", path.uri()))
-                    })?;
+                        .map_err(|source| {
+                            CommandError::Internal(format!("encode recipe binding: {source}"))
+                        })?;
+                    airc.publish_wall_post_in(&room, RECIPE_WALL_CATEGORY.to_string(), body, None)
+                        .await
+                        .map_err(|source| {
+                            CommandError::Internal(format!(
+                                "room {pre_tree:?} could not take its path {}: {source}",
+                                path.uri()
+                            ))
+                        })?;
                     if let Some(parent) = parent {
                         announce_child(airc, parent, &room, path, recipe, suite).await;
                     }
@@ -394,9 +483,9 @@ async fn open_path_room(
         Some(channel) => channel,
         None => key,
     };
-    airc.subscribe_room(&channel)
-        .await
-        .map_err(|source| CommandError::Invalid(format!("could not open room {}: {source}", path.uri())))
+    airc.subscribe_room(&channel).await.map_err(|source| {
+        CommandError::Invalid(format!("could not open room {}: {source}", path.uri()))
+    })
 }
 
 /// The channel the parent's wall announces for `path`, when another node opened it first: any
@@ -404,11 +493,20 @@ async fn open_path_room(
 /// adopted keeps its old channel), never makes a second one beside it. A record names the room
 /// by id, so the channel is the candidate name whose derived id (airc's own derivation) matches; `None` when the wall
 /// names no room at this path. A record naming a room by neither name is refused, never guessed.
-async fn announced_channel(airc: &Airc, parent: &airc_lib::Room, path: &RoomPath) -> Result<Option<String>, CommandError> {
+async fn announced_channel(
+    airc: &Airc,
+    parent: &airc_lib::Room,
+    path: &RoomPath,
+) -> Result<Option<String>, CommandError> {
     let posts = airc
-        .wall_posts_in(parent, Some(crate::experience::children::CHILD_WALL_CATEGORY))
+        .wall_posts_in(
+            parent,
+            Some(crate::experience::children::CHILD_WALL_CATEGORY),
+        )
         .await
-        .map_err(|e| CommandError::Internal(format!("cannot read the children of {}: {e}", parent.name)))?;
+        .map_err(|e| {
+            CommandError::Internal(format!("cannot read the children of {}: {e}", parent.name))
+        })?;
     let Some(announced) = crate::experience::children::project_children(&posts)
         .into_iter()
         .filter(|record| record.name == path.as_str())
@@ -418,11 +516,12 @@ async fn announced_channel(airc: &Airc, parent: &airc_lib::Room, path: &RoomPath
     };
     // A subscribed room's id is airc's derive_room_id(mesh identity, channel), the id the record
     // carries; Room::from_name is a different (unscoped) derivation and never matches it.
-    let mesh = airc
-        .mesh_identity()
-        .await
-        .map_err(|e| CommandError::Internal(format!("cannot read this scope's mesh identity: {e}")))?;
-    for candidate in std::iter::once(path.channel_key()).chain(path.pre_tree_channel().map(str::to_string)) {
+    let mesh = airc.mesh_identity().await.map_err(|e| {
+        CommandError::Internal(format!("cannot read this scope's mesh identity: {e}"))
+    })?;
+    for candidate in
+        std::iter::once(path.channel_key()).chain(path.pre_tree_channel().map(str::to_string))
+    {
         let channel = airc_lib::ChannelName::new(&candidate)
             .map_err(|e| CommandError::Internal(format!("channel name {candidate:?}: {e}")))?;
         if airc_lib::derive_room_id(&mesh, &channel).as_uuid() == announced.room_id {
@@ -440,14 +539,26 @@ async fn announced_channel(airc: &Airc, parent: &airc_lib::Room, path: &RoomPath
 /// The room this scope already holds under `channel`, without joining it: `None` when it holds
 /// none (airc refuses an unheld channel as a route error), any other failure surfaced.
 async fn held_room(airc: &Airc, channel: &str) -> Result<Option<airc_lib::Room>, CommandError> {
-    match airc.room_by_name_or_channel(channel, "open the activity room").await {
+    match airc
+        .room_by_name_or_channel(channel, "open the activity room")
+        .await
+    {
         Ok(room) => Ok(Some(room)),
         Err(airc_lib::AircError::Route(_)) => Ok(None),
-        Err(source) => Err(CommandError::Internal(format!("cannot read this scope's rooms for {channel:?}: {source}"))),
+        Err(source) => Err(CommandError::Internal(format!(
+            "cannot read this scope's rooms for {channel:?}: {source}"
+        ))),
     }
 }
 
-async fn announce_child(airc: &Airc, parent: &airc_lib::Room, room: &airc_lib::Room, path: &RoomPath, recipe: &str, suite: Option<String>) {
+async fn announce_child(
+    airc: &Airc,
+    parent: &airc_lib::Room,
+    room: &airc_lib::Room,
+    path: &RoomPath,
+    recipe: &str,
+    suite: Option<String>,
+) {
     let record = crate::experience::children::RoomChildRecord {
         room_id: room.channel.as_uuid(),
         name: path.as_str().to_string(),
@@ -455,9 +566,15 @@ async fn announce_child(airc: &Airc, parent: &airc_lib::Room, room: &airc_lib::R
         suite,
         spawned_at_ms: continuum_base::time::EpochMs::now().millis(), // pre-1970 reads 0: a pre-epoch clock stamps 0 — the record still names the room
     };
-    let outcome = match serde_json::to_string(&record) { // boundary: the child record on the parent's wall — airc's wire + store
+    let outcome = match serde_json::to_string(&record) {
+        // boundary: the child record on the parent's wall — airc's wire + store
         Ok(body) => airc
-            .publish_wall_post_in(parent, crate::experience::children::CHILD_WALL_CATEGORY.to_string(), body, None)
+            .publish_wall_post_in(
+                parent,
+                crate::experience::children::CHILD_WALL_CATEGORY.to_string(),
+                body,
+                None,
+            )
             .await
             .map(|_| ())
             .map_err(|source| source.to_string()),
@@ -490,7 +607,10 @@ async fn announce_child(airc: &Airc, parent: &airc_lib::Room, room: &airc_lib::R
 /// to say so; the pointer default silently archives a plausible wrong room and
 /// nothing in the receipt says which. Same split airc makes for
 /// `wall_posts` / `wall_posts_in` and `work_board` / `work_board_in`.
-pub(super) async fn standing_in(airc: &Airc, room: &airc_lib::Room) -> Result<RoomStanding, CommandError> {
+pub(super) async fn standing_in(
+    airc: &Airc,
+    room: &airc_lib::Room,
+) -> Result<RoomStanding, CommandError> {
     let posts = airc
         .wall_posts_in(room, Some(STANDING_WALL_CATEGORY))
         .await
@@ -565,7 +685,8 @@ impl ActionCommand for ActivityArchive {
     const NAME: &'static str = "activity/archive";
     const ALIASES: &'static [&'static str] = &["conclude_activity"];
     const NATIVE: bool = true;
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::OnDemand;
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
         "Mark this room's activity concluded (or reopen it with archived=false). The \
@@ -623,7 +744,8 @@ impl ActionCommand for ActivityProtect {
     const NAME: &'static str = "activity/protect";
     const ALIASES: &'static [&'static str] = &[];
     const NATIVE: bool = true;
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::OnDemand;
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
         "Protect this room from deletion (or release it with protected=false). Use it \
@@ -671,7 +793,10 @@ pub struct ActivityState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/experience/ActivityStateParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/experience/ActivityStateParams.ts"
+)]
 pub struct ActivityStateParams {
     /// Room name or id; the caller's current room when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -685,7 +810,10 @@ pub struct ActivityStateParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/experience/ActivityStateResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/experience/ActivityStateResult.ts"
+)]
 pub struct ActivityStateResult {
     #[ts(type = "string")]
     pub room_id: uuid::Uuid,
@@ -709,8 +837,14 @@ impl ActionCommand for ActivityState {
     type Params = ActivityStateParams;
     type Output = ActivityStateResult;
 
-    async fn run(&self, ctx: &Ctx, p: ActivityStateParams) -> Result<ActivityStateResult, CommandError> {
-        use crate::experience::activity_state::{project_activity_state, ACTIVITY_STATE_WALL_CATEGORY};
+    async fn run(
+        &self,
+        ctx: &Ctx,
+        p: ActivityStateParams,
+    ) -> Result<ActivityStateResult, CommandError> {
+        use crate::experience::activity_state::{
+            project_activity_state, ACTIVITY_STATE_WALL_CATEGORY,
+        };
         let airc = caller_airc(&self.registry, ctx)?;
         let room = resolve_room(&airc, p.room.as_deref()).await?;
         let posts = airc
@@ -722,7 +856,11 @@ impl ActionCommand for ActivityState {
             None => {
                 let mut seen = Vec::new();
                 for post in posts.iter().rev() {
-                    if let Ok(rec) = serde_json::from_str::<crate::experience::activity_state::ActivityStateRecord>(&post.body) { // ORM boundary: a record another writer could not encode is not a bundle
+                    if let Ok(rec) = serde_json::from_str::<
+                        crate::experience::activity_state::ActivityStateRecord,
+                    >(&post.body)
+                    {
+                        // ORM boundary: a record another writer could not encode is not a bundle
                         if !seen.contains(&rec.kind) {
                             seen.push(rec.kind);
                         }
@@ -735,7 +873,11 @@ impl ActionCommand for ActivityState {
             .iter()
             .filter_map(|k| project_activity_state(&posts, k))
             .collect();
-        Ok(ActivityStateResult { room_id: room.channel.as_uuid(), room: room.name.clone(), bundles })
+        Ok(ActivityStateResult {
+            room_id: room.channel.as_uuid(),
+            room: room.name.clone(),
+            bundles,
+        })
     }
 }
 

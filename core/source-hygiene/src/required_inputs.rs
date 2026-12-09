@@ -85,7 +85,7 @@ mod tests {
     fn required_input_complaints_only_fall() {
         let violations = scan(&[&RequiredInputComplaints]);
         let count = violations.len();
-                let advice = || {
+        let advice = || {
             format!(
                 "required_input_complaints rose to {count}: a required input is enforced by its \
                  type, never an Option plus a run-time 'missing'/'required'/'not installed' \
@@ -99,7 +99,12 @@ mod tests {
                     .join("\n")
             )
         };
-        crate::ratchet::hold_sites("required_input_complaints", &violations, crate::ratchet::Touched::EndsClean, advice);
+        crate::ratchet::hold_sites(
+            "required_input_complaints",
+            &violations,
+            crate::ratchet::Touched::EndsClean,
+            advice,
+        );
     }
 
     // what this catches: the predicate drifting either way. It flags a complaint about a
@@ -114,8 +119,15 @@ mod tests {
         assert_eq!(violations.len(), 1);
         let by_repo: std::collections::BTreeSet<&str> = [file.repo.as_str()].into();
         let by_rel: std::collections::BTreeSet<&str> = [file.rel.as_str()].into();
-        assert_eq!(crate::ratchet::dirty_sites(&violations, &by_repo).len(), 1, "the touched repository path is judged");
-        assert!(crate::ratchet::dirty_sites(&violations, &by_rel).is_empty(), "a src-relative entry is not a touched file");
+        assert_eq!(
+            crate::ratchet::dirty_sites(&violations, &by_repo).len(),
+            1,
+            "the touched repository path is judged"
+        );
+        assert!(
+            crate::ratchet::dirty_sites(&violations, &by_rel).is_empty(),
+            "a src-relative entry is not a touched file"
+        );
     }
 
     #[test]

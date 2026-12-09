@@ -30,8 +30,8 @@ use uuid::Uuid;
 use crate::persona::training_producer::reviewed;
 use crate::persona::training_producer::settle_slots::{self, Admit, SettleSlots};
 use crate::runtime::{
-    BrainRegion, CadenceHint, ComputeClass, MemoryClass, Orientation, PressureProfile, PressureSignalKind, RegionContext,
-    RegionId, TickOutcome,
+    BrainRegion, CadenceHint, ComputeClass, MemoryClass, Orientation, PressureProfile,
+    PressureSignalKind, RegionContext, RegionId, TickOutcome,
 };
 
 /// Decision ids read per tick. The page bounds one tick's store reads; the cursor reaches every
@@ -52,8 +52,15 @@ pub struct CreditAcceptanceRegion<T: Transport + Send + Sync + 'static> {
 
 impl<T: Transport + Send + Sync + 'static> CreditAcceptanceRegion<T> {
     pub fn new(resolve: Resolve<T>) -> Self {
-        let slots = SettleSlots::shared(PAGE, crate::persona::substrate_governor::REGION_TICK_TIMEOUT);
-        Self { resolve, cursors: parking_lot::Mutex::new(HashMap::new()), slots }
+        let slots = SettleSlots::shared(
+            PAGE,
+            crate::persona::substrate_governor::REGION_TICK_TIMEOUT,
+        );
+        Self {
+            resolve,
+            cursors: parking_lot::Mutex::new(HashMap::new()),
+            slots,
+        }
     }
 
     /// Settle one owed decision again, under the submission id it was issued with: run off the
@@ -84,7 +91,9 @@ impl<T: Transport + Send + Sync + 'static> CreditAcceptanceRegion<T> {
     pub async fn step(&self, persona: Uuid) -> CadenceHint {
         // whoever has left, swept on any pass (she may never be ticked again): her settles go with her
         settle_slots::release_departed(&self.slots, |p| (self.resolve)(p).is_some());
-        let Some((name, conn)) = (self.resolve)(persona) else { return CadenceHint::Sleep };
+        let Some((name, conn)) = (self.resolve)(persona) else {
+            return CadenceHint::Sleep;
+        };
         let after = self.cursors.lock().get(&persona).cloned();
         let (ids, full) = match reviewed::decided_page(&conn, &name, after.as_deref(), PAGE).await {
             Ok(page) => page,
@@ -112,9 +121,16 @@ impl<T: Transport + Send + Sync + 'static> CreditAcceptanceRegion<T> {
                         let (conn, name, id) = (conn.clone(), name.clone(), id.clone());
                         async move { Self::settle(&conn, &name, persona, &id, owed).await }
                     };
-                    match settle_slots::try_start(&self.slots, &(persona, id.clone()), tokio::time::Instant::now(), settle) {
+                    match settle_slots::try_start(
+                        &self.slots,
+                        &(persona, id.clone()),
+                        tokio::time::Instant::now(),
+                        settle,
+                    ) {
                         Admit::Running | Admit::Start { .. } => {}
-                        Admit::Cut { victim: (_, decision) } => {
+                        Admit::Cut {
+                            victim: (_, decision),
+                        } => {
                             continuum_base::probe!(class = "training.credit.settle_cut", persona = %name, decision = %decision, for_decision = %id,
                                 "a settle outran its quantum: aborted, and replayed under its submission id once its task has ended, with a doubled quantum");
                             if decision != *id {
@@ -170,6 +186,9 @@ impl<T: Transport + Send + Sync + 'static> BrainRegion for CreditAcceptanceRegio
             Some(persona) => self.step(persona).await,
             None => CadenceHint::Sleep,
         };
-        TickOutcome { cadence_hint: Some(hint), ..TickOutcome::idle() }
+        TickOutcome {
+            cadence_hint: Some(hint),
+            ..TickOutcome::idle()
+        }
     }
 }

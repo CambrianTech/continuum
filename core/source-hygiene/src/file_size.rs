@@ -13,7 +13,6 @@ use super::{SourceFile, SourceRule, Violation};
 /// Lines a file may carry before every further line counts against the crate.
 pub const READABLE_FILE_LINES: usize = 1_000;
 
-
 pub struct FileSize;
 
 impl SourceRule for FileSize {
@@ -30,7 +29,10 @@ impl SourceRule for FileSize {
             rule: "file-size",
             file: file.repo.clone(),
             line: READABLE_FILE_LINES + 1,
-            source: format!("{lines} lines: {} past {READABLE_FILE_LINES}", lines - READABLE_FILE_LINES),
+            source: format!(
+                "{lines} lines: {} past {READABLE_FILE_LINES}",
+                lines - READABLE_FILE_LINES
+            ),
         }]
     }
 }
@@ -55,7 +57,10 @@ mod tests {
     #[test]
     fn a_file_past_the_readable_size_is_one_violation_carrying_its_excess() {
         let small = SourceFile::for_test("x/small.rs", &"fn a() {}\n".repeat(1_000));
-        assert!(FileSize.check(&small).is_empty(), "1,000 lines is still one read");
+        assert!(
+            FileSize.check(&small).is_empty(),
+            "1,000 lines is still one read"
+        );
         let big = SourceFile::for_test("x/big.rs", &"fn a() {}\n".repeat(1_250));
         let v = FileSize.check(&big);
         assert_eq!(v.len(), 1);
@@ -68,9 +73,15 @@ mod tests {
     fn lines_past_the_readable_size_never_rise() {
         let violations = scan(&[&FileSize]);
         let total: usize = violations.iter().map(excess).sum();
-        let mut worst: Vec<_> = violations.iter().map(|v| (excess(v), v.file.as_str())).collect();
+        let mut worst: Vec<_> = violations
+            .iter()
+            .map(|v| (excess(v), v.file.as_str()))
+            .collect();
         worst.sort_by(|a, b| b.0.cmp(&a.0));
-        eprintln!("lines past {READABLE_FILE_LINES}: {total} across {} files", violations.len());
+        eprintln!(
+            "lines past {READABLE_FILE_LINES}: {total} across {} files",
+            violations.len()
+        );
         for (n, f) in worst.iter().take(6) {
             eprintln!("  {f}: +{n}");
         }

@@ -22,7 +22,13 @@ pub struct Response {
 impl Response {
     pub fn json(&self) -> Result<serde_json::Value, TargetError> {
         serde_json::from_slice(&self.body) // BOUNDARY: the engine's HTTP response body.
-            .map_err(|e| TargetError(format!("engine answered {} with non-JSON ({e}): {}", self.status, self.text())))
+            .map_err(|e| {
+                TargetError(format!(
+                    "engine answered {} with non-JSON ({e}): {}",
+                    self.status,
+                    self.text()
+                ))
+            })
     }
 
     pub fn text(&self) -> String {
@@ -42,23 +48,41 @@ impl Endpoint {
     }
 
     /// POST and require a 2xx JSON answer.
-    pub fn post_ok(&self, path: &str, body: &serde_json::Value) -> Result<serde_json::Value, TargetError> {
+    pub fn post_ok(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, TargetError> {
         let response = self.post(path, body)?;
         if !(200..300).contains(&response.status) {
-            return Err(TargetError(format!("{path} answered {}: {}", response.status, response.text())));
+            return Err(TargetError(format!(
+                "{path} answered {}: {}",
+                response.status,
+                response.text()
+            )));
         }
         response.json()
     }
 
     fn send(&self, method: &str, path: &str, body: Option<&[u8]>) -> Result<Response, TargetError> {
-        let fail = |what: &str, e: std::io::Error| TargetError(format!("{method} {}{path}: {what}: {e}", self.0));
+        let fail = |what: &str, e: std::io::Error| {
+            TargetError(format!("{method} {}{path}: {what}: {e}", self.0))
+        };
         let mut stream = TcpStream::connect(&self.0).map_err(|e| fail("connect", e))?;
-        let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n", self.0);
+        let mut head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+            self.0
+        );
         if let Some(body) = body {
-            head.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", body.len()));
+            head.push_str(&format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                body.len()
+            ));
         }
         head.push_str("\r\n");
-        stream.write_all(head.as_bytes()).map_err(|e| fail("write", e))?;
+        stream
+            .write_all(head.as_bytes())
+            .map_err(|e| fail("write", e))?;
         if let Some(body) = body {
             stream.write_all(body).map_err(|e| fail("write", e))?;
         }
@@ -88,17 +112,25 @@ pub fn parse_response(raw: &[u8]) -> Result<Response, String> {
         l.starts_with("transfer-encoding:") && l.contains("chunked")
     });
     let rest = &raw[split + 4..];
-    let body = if chunked { dechunk(rest)? } else { rest.to_vec() };
+    let body = if chunked {
+        dechunk(rest)?
+    } else {
+        rest.to_vec()
+    };
     Ok(Response { status, body })
 }
 
 fn dechunk(mut rest: &[u8]) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
     loop {
-        let eol = rest.windows(2).position(|w| w == b"\r\n").ok_or("chunk size line is unterminated")?;
+        let eol = rest
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .ok_or("chunk size line is unterminated")?;
         let size_text = String::from_utf8_lossy(&rest[..eol]);
         let size_hex = size_text.split(';').next().unwrap_or_default().trim(); // unwrap_or_default: split always yields a first item
-        let size = usize::from_str_radix(size_hex, 16).map_err(|_| format!("bad chunk size {size_text:?}"))?;
+        let size = usize::from_str_radix(size_hex, 16)
+            .map_err(|_| format!("bad chunk size {size_text:?}"))?;
         rest = &rest[eol + 2..];
         if size == 0 {
             return Ok(body);

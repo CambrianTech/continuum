@@ -108,7 +108,11 @@ impl<T: Transport> Connection<T> {
     /// `contextId` is stamped into the payload (the same third-tier scope the
     /// command path stamps), so an emitted event carries the conversation it
     /// belongs to.
-    pub async fn emit(&self, class: &str, mut payload: serde_json::Value) -> Result<(), ClientError> {
+    pub async fn emit(
+        &self,
+        class: &str,
+        mut payload: serde_json::Value,
+    ) -> Result<(), ClientError> {
         if let Some(context_id) = self.context_id {
             if let serde_json::Value::Object(map) = &mut payload {
                 map.insert(
@@ -185,7 +189,11 @@ mod tests {
             .await
             .expect("execute");
 
-        let sent = captured.lock().unwrap().clone().expect("handler saw params");
+        let sent = captured
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("handler saw params");
         assert_eq!(sent["text"], "hi", "command params survive intact");
         assert_eq!(
             sent["contextId"],
@@ -207,9 +215,17 @@ mod tests {
         });
 
         let conn = Connection::new(mock); // not scoped
-        let _: serde_json::Value = conn.commands().execute("ping", json!({})).await.expect("execute");
+        let _: serde_json::Value = conn
+            .commands()
+            .execute("ping", json!({}))
+            .await
+            .expect("execute");
 
-        let sent = captured.lock().unwrap().clone().expect("handler saw params");
+        let sent = captured
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("handler saw params");
         assert!(
             sent.get("contextId").is_none(),
             "unscoped connection must not stamp contextId"
@@ -252,7 +268,9 @@ mod tests {
         let conn = Connection::new(mock.clone()).scoped(ctx);
 
         let mut stream = mock.subscribe("room:msg").await.expect("subscribe");
-        conn.emit("room:msg", json!({ "text": "hi" })).await.expect("emit");
+        conn.emit("room:msg", json!({ "text": "hi" }))
+            .await
+            .expect("emit");
 
         let ev = stream.next().await.expect("event").expect("ok");
         assert_eq!(ev["text"], "hi");

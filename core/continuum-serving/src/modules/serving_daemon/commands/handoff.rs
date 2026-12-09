@@ -14,7 +14,10 @@ use crate::inference::serving_lifecycle::{HandoffCloseOutcome, LifecycleGate};
 /// (its death releases it).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/serving/ServingHandoffCloseParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/serving/ServingHandoffCloseParams.ts"
+)]
 pub struct ServingHandoffCloseParams {
     pub owner_pid: u32,
 }
@@ -22,7 +25,10 @@ pub struct ServingHandoffCloseParams {
 /// What the close came to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/serving/ServingHandoffClose.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/serving/ServingHandoffClose.ts"
+)]
 pub enum ServingHandoffClose {
     /// Admission is closed until `serving/handoff-reopen` with this token, or the owner's death.
     Closed {
@@ -66,7 +72,10 @@ crate::action_command! {
 /// Params for `serving/handoff-reopen`: the token its close returned.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/serving/ServingHandoffReopenParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/serving/ServingHandoffReopenParams.ts"
+)]
 pub struct ServingHandoffReopenParams {
     #[ts(type = "string")]
     pub token: uuid::Uuid,
@@ -76,7 +85,10 @@ pub struct ServingHandoffReopenParams {
 /// restarted or restored core boots open) or after a newer close replaced it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/serving/ServingHandoffReopen.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/serving/ServingHandoffReopen.ts"
+)]
 pub struct ServingHandoffReopen {
     pub reopened: bool,
 }
@@ -106,7 +118,13 @@ mod tests {
         use crate::sdk_codegen::{AccessLevel, ActionCommand};
         assert_eq!(ServingHandoffCloseCommand::NAME, "serving/handoff-close");
         assert_eq!(ServingHandoffReopenCommand::NAME, "serving/handoff-reopen");
-        assert!(matches!(ServingHandoffCloseCommand::ACCESS, AccessLevel::Privileged));
-        assert!(matches!(ServingHandoffReopenCommand::ACCESS, AccessLevel::Privileged));
+        assert!(matches!(
+            ServingHandoffCloseCommand::ACCESS,
+            AccessLevel::Privileged
+        ));
+        assert!(matches!(
+            ServingHandoffReopenCommand::ACCESS,
+            AccessLevel::Privileged
+        ));
     }
 }

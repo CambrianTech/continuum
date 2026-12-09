@@ -119,14 +119,30 @@ impl ToolHead {
 
     /// Her calls of one act. A `commands/help` call naming a verb loads that verb into the
     /// tail; so do the verbs a help query returned (`found`).
-    pub fn note(&self, at: EpochMs, room: Option<Uuid>, verbs: &[String], found: &[String], text: &str) {
+    pub fn note(
+        &self,
+        at: EpochMs,
+        room: Option<Uuid>,
+        verbs: &[String],
+        found: &[String],
+        text: &str,
+    ) {
         let mut state = self.state.lock();
         let epoch = state.epochs.last().map_or(0, |start| start.epoch); // map_or: calls before any turnover fall in epoch 0
         if state.epochs.is_empty() {
-            state.epochs.push(EpochStart { epoch, start_ms: at.millis() });
+            state.epochs.push(EpochStart {
+                epoch,
+                start_ms: at.millis(),
+            });
         }
         for verb in verbs {
-            state.uses.push(UseRecord { at_ms: at.millis(), verb: verb.clone(), room, text: text.to_owned(), epoch });
+            state.uses.push(UseRecord {
+                at_ms: at.millis(),
+                verb: verb.clone(),
+                room,
+                text: text.to_owned(),
+                epoch,
+            });
         }
         load_into(&mut state, found);
     }
@@ -141,7 +157,13 @@ impl ToolHead {
     /// The head the next epoch would hold, were it to turn over now (her current epoch counted
     /// as ended), reserved for a turnover in this act to adopt. `None` when there is no
     /// vocabulary or no call to learn from yet.
-    pub fn next(&self, at: EpochMs, activity: Option<Uuid>, budget_tokens: u32, cost: &CostModel) -> Option<HeadSet> {
+    pub fn next(
+        &self,
+        at: EpochMs,
+        activity: Option<Uuid>,
+        budget_tokens: u32,
+        cost: &CostModel,
+    ) -> Option<HeadSet> {
         let live = self.live.lock();
         let live = live.as_ref()?;
         let state = self.state.lock();
@@ -176,15 +198,25 @@ impl ToolHead {
     pub fn turn_over(&self, at: EpochMs, next: Option<&HeadSet>) -> Option<EpochCost> {
         let live = self.live.lock();
         let mut state = self.state.lock();
-        let receipt = live.as_ref().and_then(|live| learn_from_ended(&mut state, live));
+        let receipt = live
+            .as_ref()
+            .and_then(|live| learn_from_ended(&mut state, live));
         if let Some(live) = live.as_ref() {
             if let Some(next) = next {
-                state.held = Some(next.tools().iter().map(|tool| live.vocab.name(*tool).to_owned()).collect());
+                state.held = Some(
+                    next.tools()
+                        .iter()
+                        .map(|tool| live.vocab.name(*tool).to_owned())
+                        .collect(),
+                );
             }
         }
         state.loaded.clear();
         let epoch = state.epochs.last().map_or(0, |start| start.epoch + 1); // map_or: the first turnover opens epoch 0
-        state.epochs.push(EpochStart { epoch, start_ms: at.millis() });
+        state.epochs.push(EpochStart {
+            epoch,
+            start_ms: at.millis(),
+        });
         prune(&mut state, at);
         receipt
     }
@@ -204,7 +236,10 @@ impl ToolHead {
     pub fn attach(self: &std::sync::Arc<Self>, store: entity::ToolHeadStore) {
         *self.store.lock() = Some(store.clone());
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            continuum_base::probe!(class = "delib.tool_head.unpersisted", "no runtime to read her saved tool head on");
+            continuum_base::probe!(
+                class = "delib.tool_head.unpersisted",
+                "no runtime to read her saved tool head on"
+            );
             return;
         };
         let head = std::sync::Arc::clone(self);
@@ -266,7 +301,9 @@ fn load_into(state: &mut ToolHeadState, verbs: &[String]) {
 
 /// The verbs a batch of calls found with the finder: `commands/help(name=X)` loads `X`, by its
 /// canonical name whichever dialect she asked in (`read_file` loads `code/read`).
-pub fn found_by_finder<'a>(calls: impl Iterator<Item = &'a crate::ai::types::ToolCall>) -> Vec<String> {
+pub fn found_by_finder<'a>(
+    calls: impl Iterator<Item = &'a crate::ai::types::ToolCall>,
+) -> Vec<String> {
     calls
         .filter(|call| call.name == FINDER)
         .filter_map(|call| call.input.get("name").and_then(serde_json::Value::as_str))
@@ -277,7 +314,11 @@ pub fn found_by_finder<'a>(calls: impl Iterator<Item = &'a crate::ai::types::Too
 /// Her calls as the policy reads them, and her epochs before `before` (an epoch seq; `None`:
 /// every epoch, the current one counted as ended). Calls of verbs the vocabulary lacks are
 /// left out (a verb her tool set no longer has cannot be held).
-fn replayable(state: &ToolHeadState, vocab: &Vocabulary, before: Option<u64>) -> (Vec<Call>, Vec<Epoch>) {
+fn replayable(
+    state: &ToolHeadState,
+    vocab: &Vocabulary,
+    before: Option<u64>,
+) -> (Vec<Call>, Vec<Epoch>) {
     let mut calls = Vec::new();
     let mut epochs: Vec<Epoch> = Vec::new();
     for start in &state.epochs {
@@ -285,7 +326,11 @@ fn replayable(state: &ToolHeadState, vocab: &Vocabulary, before: Option<u64>) ->
             break;
         }
         let first = calls.len();
-        for record in state.uses.iter().filter(|record| record.epoch == start.epoch) {
+        for record in state
+            .uses
+            .iter()
+            .filter(|record| record.epoch == start.epoch)
+        {
             if let Some(tool) = vocab.id(&record.verb) {
                 calls.push(Call {
                     at: EpochMs::from_millis(record.at_ms),
@@ -296,17 +341,32 @@ fn replayable(state: &ToolHeadState, vocab: &Vocabulary, before: Option<u64>) ->
             }
         }
         if calls.len() > first {
-            epochs.push(Epoch { start: EpochMs::from_millis(start.start_ms), calls: first..calls.len() });
+            epochs.push(Epoch {
+                start: EpochMs::from_millis(start.start_ms),
+                calls: first..calls.len(),
+            });
         }
     }
     (calls, epochs)
 }
 
 /// The head the blend chooses for `history`, the finder always held.
-fn head_from(history: &History<'_>, lexical: &Lexical, model: &Logistic, cost: &CostModel, budget_tokens: u32) -> HeadSet {
+fn head_from(
+    history: &History<'_>,
+    lexical: &Lexical,
+    model: &Logistic,
+    cost: &CostModel,
+    budget_tokens: u32,
+) -> HeadSet {
     let signals = Signals::of(history, lexical);
     let chance: Vec<f32> = (0..history.vocab.len())
-        .map(|tool| if signals.any(tool) { model.chance(&signals.row(tool)) } else { 0.0 })
+        .map(|tool| {
+            if signals.any(tool) {
+                model.chance(&signals.row(tool))
+            } else {
+                0.0
+            }
+        })
         .collect();
     let pinned: Vec<ToolId> = history.vocab.id(FINDER).into_iter().collect();
     choose(history.vocab, &chance, cost, budget_tokens, &pinned)
@@ -316,8 +376,12 @@ fn head_from(history: &History<'_>, lexical: &Lexical, model: &Logistic, cost: &
 /// head it held. `None` when no epoch has ended with a call in it.
 fn learn_from_ended(state: &mut ToolHeadState, live: &Live) -> Option<EpochCost> {
     let ended = *state.epochs.last()?;
-    let mut used: Vec<ToolId> =
-        state.uses.iter().filter(|record| record.epoch == ended.epoch).filter_map(|record| live.vocab.id(&record.verb)).collect();
+    let mut used: Vec<ToolId> = state
+        .uses
+        .iter()
+        .filter(|record| record.epoch == ended.epoch)
+        .filter_map(|record| live.vocab.id(&record.verb))
+        .collect();
     let calls = used.len() as u64;
     if used.is_empty() {
         return None;
@@ -340,13 +404,25 @@ fn learn_from_ended(state: &mut ToolHeadState, live: &Live) -> Option<EpochCost>
     };
     let signals = Signals::of(&history, &live.lexical);
     state.model.learn(&examples(&signals, &used), ONLINE_RATE);
-    let held: Vec<ToolId> =
-        state.held.iter().flatten().filter_map(|verb| live.vocab.id(verb)).collect();
+    let held: Vec<ToolId> = state
+        .held
+        .iter()
+        .flatten()
+        .filter_map(|verb| live.vocab.id(verb))
+        .collect();
     let held_set = HeadSet::of(&live.vocab, held);
     Some(EpochCost {
         calls,
-        misses: used.iter().filter(|tool| !held_set.contains(**tool)).count() as u64,
-        waste_tokens: held_set.tools().iter().filter(|tool| used.binary_search(tool).is_err()).map(|tool| u64::from(live.vocab.tokens(*tool))).sum(),
+        misses: used
+            .iter()
+            .filter(|tool| !held_set.contains(**tool))
+            .count() as u64,
+        waste_tokens: held_set
+            .tools()
+            .iter()
+            .filter(|tool| used.binary_search(tool).is_err())
+            .map(|tool| u64::from(live.vocab.tokens(*tool)))
+            .sum(),
         head_tokens: held_set.tokens(),
         learned: state.held.is_some(),
     })
@@ -359,5 +435,7 @@ fn prune(state: &mut ToolHeadState, at: EpochMs) {
     state.uses.retain(|record| record.at_ms >= horizon);
     let current = state.epochs.last().map(|start| start.epoch);
     let uses = &state.uses;
-    state.epochs.retain(|start| Some(start.epoch) == current || uses.iter().any(|record| record.epoch == start.epoch));
+    state.epochs.retain(|start| {
+        Some(start.epoch) == current || uses.iter().any(|record| record.epoch == start.epoch)
+    });
 }

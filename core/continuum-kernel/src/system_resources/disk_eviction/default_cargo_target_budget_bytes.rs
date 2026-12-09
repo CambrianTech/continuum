@@ -36,8 +36,7 @@ pub(super) fn gap_is_thrash(gap_ms: u64) -> bool {
 /// the threshold, then only every further multiple — a sustained pathology must not
 /// become per-eviction noise (@Astra, #3910 review).
 pub(super) fn thrash_warning_due(run: u32) -> bool {
-    run >= CONSECUTIVE_FAST_GAPS_BEFORE_WARNING
-        && run % CONSECUTIVE_FAST_GAPS_BEFORE_WARNING == 0
+    run >= CONSECUTIVE_FAST_GAPS_BEFORE_WARNING && run % CONSECUTIVE_FAST_GAPS_BEFORE_WARNING == 0
 }
 
 /// THRASH IS A CADENCE, NOT A COUNT.
@@ -191,9 +190,16 @@ pub enum DeclinedEviction {
     /// SIGKILL when its next page faults in (the M5, 2026-10-05: three test runs killed
     /// at launch while the pool sat 14 GB over budget). The profile rung is declined while
     /// it is in use; the earlier rungs still cut.
-    ProfileInUse { pid: u32, exe: String },
-    ActiveArtifact { path: PathBuf },
-    ReleaseInputsRetained { bytes: u64 },
+    ProfileInUse {
+        pid: u32,
+        exe: String,
+    },
+    ActiveArtifact {
+        path: PathBuf,
+    },
+    ReleaseInputsRetained {
+        bytes: u64,
+    },
     AwaitingMeasurement,
     /// The lock could not be opened or queried — permissions, a vanished path, a
     /// filesystem that cannot lock. @Astra, #3910 review: the first version folded
@@ -272,10 +278,11 @@ pub struct CargoTargetPool {
     pub(super) active_artifacts: Arc<ActiveArtifactSet>,
     /// Read the owning volume's already-published sample; never probe here.
     pub(super) volume_sample: fn(&Path) -> Option<crate::system_resources::drives::DriveInfo>,
-    pub(super) citizen_quiescence: fn(
-        &Path,
-        &mut crate::system_resources::process_tree::PassTable,
-    ) -> Result<(), crate::system_resources::citizen_workspace_pool::NotQuiescent>,
+    pub(super) citizen_quiescence:
+        fn(
+            &Path,
+            &mut crate::system_resources::process_tree::PassTable,
+        ) -> Result<(), crate::system_resources::citizen_workspace_pool::NotQuiescent>,
     /// The last decline reason (as a discriminant) and how many times it has
     /// repeated unchanged — so a persistent condition is reported once and then
     /// rarely, instead of once per broker tick (@Astra, #3910 review).
@@ -299,17 +306,26 @@ pub struct CargoTargetPool {
     /// Images found executing under a profile, by that profile: while one runs its profile
     /// alone stands down, asked by identity, never by re-reading the table.
     pub(super) profile_images: parking_lot::Mutex<
-        Vec<(PathBuf, crate::system_resources::process_tree::ProcessRow, DeclinedEviction)>,
+        Vec<(
+            PathBuf,
+            crate::system_resources::process_tree::ProcessRow,
+            DeclinedEviction,
+        )>,
     >,
     /// A compiler that made the node not quiescent: citizen trees stay shut node-wide while it
     /// runs, asked by identity.
     pub(super) compiler_standing: parking_lot::Mutex<
-        Option<(crate::system_resources::process_tree::ProcessRow, DeclinedEviction)>,
+        Option<(
+            crate::system_resources::process_tree::ProcessRow,
+            DeclinedEviction,
+        )>,
     >,
 }
 
 impl CargoTargetPool {
-    pub(crate) fn empty_root_custody(root: &Path) -> Result<Option<Vec<continuum_host::durable::Lock>>, String> {
+    pub(crate) fn empty_root_custody(
+        root: &Path,
+    ) -> Result<Option<Vec<continuum_host::durable::Lock>>, String> {
         Self::owned_metadata(root, root)?;
         let mut locks = Vec::new();
         for relative in [".cargo-lock", "debug/.cargo-lock", "release/.cargo-lock"] {
@@ -350,14 +366,26 @@ impl CargoTargetPool {
         }
     }
 
-    pub(super) fn budget_for_volume(&self, volume: Option<&crate::system_resources::drives::DriveInfo>) -> u64 {
-        volume.map(|volume| cargo_target_budget_bytes(volume.total_bytes)).unwrap_or(self.budget_bytes)
+    pub(super) fn budget_for_volume(
+        &self,
+        volume: Option<&crate::system_resources::drives::DriveInfo>,
+    ) -> u64 {
+        volume
+            .map(|volume| cargo_target_budget_bytes(volume.total_bytes))
+            .unwrap_or(self.budget_bytes)
     }
 
-    pub(super) fn pressure_for_volume(&self, volume: Option<&crate::system_resources::drives::DriveInfo>) -> f64 {
+    pub(super) fn pressure_for_volume(
+        &self,
+        volume: Option<&crate::system_resources::drives::DriveInfo>,
+    ) -> f64 {
         let own = self.tracked.bytes() as f64 / self.budget_for_volume(volume).max(1) as f64;
-        let volume = volume.filter(|volume| volume.total_bytes > 0)
-            .map(|volume| volume.total_bytes.saturating_sub(volume.available_bytes) as f64 / volume.total_bytes as f64)
+        let volume = volume
+            .filter(|volume| volume.total_bytes > 0)
+            .map(|volume| {
+                volume.total_bytes.saturating_sub(volume.available_bytes) as f64
+                    / volume.total_bytes as f64
+            })
             .unwrap_or(0.0);
         cache_pool_pressure(own, volume)
     }
@@ -377,7 +405,9 @@ impl CargoTargetPool {
             fast_gaps: std::sync::atomic::AtomicU32::new(0),
             settled_at: std::sync::atomic::AtomicU64::new(u64::MAX),
             process_table: crate::system_resources::process_tree::ProcessTable::read,
-            process_alive: |who| !crate::system_resources::process_tree::still_present(&[who]).is_empty(),
+            process_alive: |who| {
+                !crate::system_resources::process_tree::still_present(&[who]).is_empty()
+            },
             profile_images: parking_lot::Mutex::new(Vec::new()),
             compiler_standing: parking_lot::Mutex::new(None),
             tracked,
@@ -504,17 +534,23 @@ impl CargoTargetPool {
     /// redirects. Cargo's locks exclude cooperating writers during this check
     /// and removal; they are not a security boundary against a hostile OS user.
     pub(super) fn owned_metadata(path: &Path, root: &Path) -> Result<std::fs::Metadata, String> {
-        let relative = path.strip_prefix(root).map_err(|_| "cache path escaped its root")?;
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|_| "cache path escaped its root")?;
         let mut current = root.to_path_buf();
         let check = |path: &Path| -> Result<std::fs::Metadata, String> {
             let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
-            if Self::is_redirect(&metadata) { return Err(format!("redirected cache path: {}", path.display())); }
+            if Self::is_redirect(&metadata) {
+                return Err(format!("redirected cache path: {}", path.display()));
+            }
             Ok(metadata)
         };
         let mut metadata = check(&current)?;
         // A durable root was physical when admitted. Refuse if an ancestor has
         // since been redirected instead of silently reclaiming its destination.
-        for ancestor in root.ancestors().skip(1) { check(ancestor)?; }
+        for ancestor in root.ancestors().skip(1) {
+            check(ancestor)?;
+        }
         for component in relative.components() {
             if !matches!(component, std::path::Component::Normal(_)) {
                 return Err("cache path contains a non-child component".into());
@@ -567,7 +603,9 @@ impl CargoTargetPool {
     /// is never touched. A Windows junction is a directory entry, so it takes `remove_dir`.
     pub(super) fn unlink_redirect(path: &Path, root: &Path) {
         let Some(parent) = path.parent() else { return };
-        if path == root || Self::owned_metadata(parent, root).is_err() { return; }
+        if path == root || Self::owned_metadata(parent, root).is_err() {
+            return;
+        }
         if std::fs::symlink_metadata(path).is_ok_and(|metadata| Self::is_redirect(&metadata))
             && std::fs::remove_file(path).is_err()
         {
@@ -578,15 +616,23 @@ impl CargoTargetPool {
     /// Recheck each child during removal and never traverse a redirected entry.
     /// Count only successfully removed file bytes, including a partial IO failure.
     pub(super) fn free_owned_tree(path: &Path, root: &Path, preserve: Option<&Path>) -> u64 {
-        if preserve == Some(path) { return 0; }
+        if preserve == Some(path) {
+            return 0;
+        }
         let Ok(metadata) = Self::owned_metadata(path, root) else {
             Self::unlink_redirect(path, root);
             return 0;
         };
         if !metadata.is_dir() {
-            return if metadata.is_file() && std::fs::remove_file(path).is_ok() { metadata.len() } else { 0 };
+            return if metadata.is_file() && std::fs::remove_file(path).is_ok() {
+                metadata.len()
+            } else {
+                0
+            };
         }
-        let Ok(entries) = std::fs::read_dir(path) else { return 0; };
+        let Ok(entries) = std::fs::read_dir(path) else {
+            return 0;
+        };
         let mut freed = 0u64;
         for entry in entries.flatten() {
             freed = freed.saturating_add(Self::free_owned_tree(&entry.path(), root, preserve));
@@ -620,12 +666,16 @@ impl CargoTargetPool {
             // grant no ownership. Each producer must explicitly certify its
             // static-only children. Generic OUT_DIR data and deps may be runtime
             // inputs of programs outside this profile and remain untouched.
-            let Ok(units) = std::fs::read_dir(rung.join("build")) else { return 0; };
+            let Ok(units) = std::fs::read_dir(rung.join("build")) else {
+                return 0;
+            };
             let mut freed = 0u64;
             for unit in units.flatten() {
                 let out = unit.path().join("out");
                 let receipt = out.join(custody::RECEIPT);
-                if Self::validate_tree(&out, root).is_err() || !custody::declared_static_inputs(&out) {
+                if Self::validate_tree(&out, root).is_err()
+                    || !custody::declared_static_inputs(&out)
+                {
                     continue;
                 }
                 // Cargo's own captured producer output is its freshness input.
@@ -633,13 +683,18 @@ impl CargoTargetPool {
                 // rerun build.rs, while watching a self-written receipt loops.
                 let output = unit.path().join("output");
                 let output_bytes = Self::free_owned_tree(&output, root, None);
-                if output.exists() || output_bytes == 0 { continue; }
+                if output.exists() || output_bytes == 0 {
+                    continue;
+                }
                 freed = freed.saturating_add(output_bytes);
                 let receipt_bytes = Self::free_owned_tree(&receipt, root, None);
-                if receipt.exists() || receipt_bytes == 0 { continue; }
+                if receipt.exists() || receipt_bytes == 0 {
+                    continue;
+                }
                 freed = freed.saturating_add(receipt_bytes);
                 for child in custody::CHILDREN {
-                    freed = freed.saturating_add(Self::free_owned_tree(&out.join(child), root, None));
+                    freed =
+                        freed.saturating_add(Self::free_owned_tree(&out.join(child), root, None));
                 }
             }
             return freed;

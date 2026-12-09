@@ -50,7 +50,12 @@ fn main() {
     let mut batch = Batch::allocated(512, 1);
     let last_idx = (prompt_tokens.len() - 1) as i32;
     for (i, tok) in prompt_tokens.iter().enumerate() {
-        batch.push(*tok, Pos::try_from(i).expect("a prompt a sequence can address"), &[0], i as i32 == last_idx);
+        batch.push(
+            *tok,
+            Pos::try_from(i).expect("a prompt a sequence can address"),
+            &[0],
+            i as i32 == last_idx,
+        );
     }
     ctx.decode(&batch).expect("prefill decode");
     let prefill_elapsed = prefill_start.elapsed();
@@ -80,7 +85,9 @@ fn main() {
         batch.push(token, n_cur, &[0], true);
         ctx.decode(&batch).expect("gen decode");
 
-        n_cur = n_cur.advanced(1).expect("a generation a sequence can address");
+        n_cur = n_cur
+            .advanced(1)
+            .expect("a generation a sequence can address");
         n_decoded += 1;
     }
 

@@ -28,7 +28,9 @@ async fn a_stream_without_its_requested_usage_frame_is_a_protocol_refusal() {
             ([("content-type", "text/event-stream")], format!("{content}{frame}data: [DONE]\n\n"))
         }
     }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("isolated HTTP fixture"); // JUSTIFIED: test fixture
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("isolated HTTP fixture"); // JUSTIFIED: test fixture
     let address = listener.local_addr().expect("bound address"); // JUSTIFIED: test fixture
     let _server = tokio::spawn(async move { axum::serve(listener, app).await });
     let mut adapter = test_adapter();
@@ -37,14 +39,22 @@ async fn a_stream_without_its_requested_usage_frame_is_a_protocol_refusal() {
         messages: vec![ChatMessage::text("user", "act")],
         ..Default::default()
     };
-    let generate = |request| adapter.generate_text(request, crate::ai::adapter::Dispatched::fixture());
+    let generate =
+        |request| adapter.generate_text(request, crate::ai::adapter::Dispatched::fixture());
 
     let answered = tokio::time::timeout(std::time::Duration::from_secs(5), generate(request()))
         .await
         .expect("test: the fixture answers")
         .expect("a stream carrying its usage frame is a response");
-    assert_eq!((answered.usage.input_tokens, answered.usage.output_tokens, answered.usage.total_tokens), (7, 2, 9),
-        "the provider's numbers, total by definition when omitted");
+    assert_eq!(
+        (
+            answered.usage.input_tokens,
+            answered.usage.output_tokens,
+            answered.usage.total_tokens
+        ),
+        (7, 2, 9),
+        "the provider's numbers, total by definition when omitted"
+    );
 
     with_usage.store(false, Ordering::SeqCst);
     let refused = tokio::time::timeout(std::time::Duration::from_secs(5), generate(request()))
@@ -55,6 +65,9 @@ async fn a_stream_without_its_requested_usage_frame_is_a_protocol_refusal() {
             why.contains("Test Gateway") && why.contains("without the usage frame"),
             "a protocol refusal naming the provider and the frame: {why}"
         ),
-        Ok(response) => panic!("a stream without its usage frame must be refused, got usage {:?}", response.usage),
+        Ok(response) => panic!(
+            "a stream without its usage frame must be refused, got usage {:?}",
+            response.usage
+        ),
     }
 }

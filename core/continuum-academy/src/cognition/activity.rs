@@ -168,7 +168,6 @@ impl Outcome {
     pub fn channel(&self, channel: Channel) -> Option<&ChannelValue> {
         self.channels.get(&channel)
     }
-
 }
 
 /// One activity's verdict on one task — did it pass, how well, and WHY.
@@ -186,12 +185,20 @@ pub struct Verdict {
 impl Verdict {
     /// A passing verdict with a reason.
     pub fn pass(reason: impl Into<String>) -> Self {
-        Self { passed: true, score: 1.0, reason: reason.into() }
+        Self {
+            passed: true,
+            score: 1.0,
+            reason: reason.into(),
+        }
     }
 
     /// A failing verdict with a reason.
     pub fn fail(reason: impl Into<String>) -> Self {
-        Self { passed: false, score: 0.0, reason: reason.into() }
+        Self {
+            passed: false,
+            score: 0.0,
+            reason: reason.into(),
+        }
     }
 }
 
@@ -376,8 +383,14 @@ mod tests {
             Ok(_) => panic!("an unresolvable judge must be an error, never a silent skip"),
             Err(e) => e,
         };
-        assert!(err.contains("ghost-judge"), "must name the offending key: {err}");
-        assert!(err.contains("stub-activity"), "must list what IS known: {err}");
+        assert!(
+            err.contains("ghost-judge"),
+            "must name the offending key: {err}"
+        );
+        assert!(
+            err.contains("stub-activity"),
+            "must list what IS known: {err}"
+        );
     }
 
     // what this catches: the default judge defers to the harness verdict, so an activity
@@ -385,7 +398,10 @@ mod tests {
     #[tokio::test]
     async fn default_judge_defers_to_the_harness() {
         let task = EvalTask::default();
-        let passed = Outcome { harness_passed: true, ..Default::default() };
+        let passed = Outcome {
+            harness_passed: true,
+            ..Default::default()
+        };
         assert!(Stub.judge(&task, &passed).await.passed);
         let failed = Outcome {
             harness_passed: false,
@@ -396,5 +412,4 @@ mod tests {
         assert!(!v.passed);
         assert_eq!(v.reason, "tests failed");
     }
-
 }

@@ -14,15 +14,25 @@ use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
-use crate::genome::signature::SignatureStore;
 use crate::ai::embedding::vector_math::detect_clusters;
+use crate::genome::signature::SignatureStore;
 
 /// A gene's identity, as the two places a gene can live spell it: an adapter PATH on
 /// this node (what the manifest, the serving daemon and the signature store key by),
 /// or a REPO on the hub (what `genome/pull` takes). An enum, never a string that is
 /// sometimes a path and sometimes a repo: the variant says which, and the stores keep
 /// their own key types.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, ts_rs::TS, schemars::JsonSchema)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    ts_rs::TS,
+    schemars::JsonSchema,
+)]
 #[ts(export, export_to = "../../../protocol/typescript/genome/GeneRef.ts")]
 #[serde(tag = "at", rename_all = "snake_case")]
 pub enum GeneRef {
@@ -30,7 +40,9 @@ pub enum GeneRef {
         #[ts(type = "string")]
         path: PathBuf,
     },
-    Hub { repo: String },
+    Hub {
+        repo: String,
+    },
 }
 
 impl std::fmt::Display for GeneRef {
@@ -91,7 +103,12 @@ pub fn competences(embeddings: &[Vec<f32>]) -> Vec<Competence> {
                 *m /= k;
             }
             normalize(&mut centroid);
-            Competence { centroid, members: c.indices, cohesion: c.strength, representative: c.representative }
+            Competence {
+                centroid,
+                members: c.indices,
+                cohesion: c.strength,
+                representative: c.representative,
+            }
         })
         .collect()
 }
@@ -125,7 +142,13 @@ pub fn nearest_in_store(
         .filter_map(|(path, sig)| {
             let similarity = sig.similarity_in(embedder_id, &competence.centroid)?;
             let resident = resident.iter().any(|r| r.as_path() == Path::new(path));
-            Some(NearestGene { gene: GeneRef::Local { path: PathBuf::from(path) }, similarity, resident })
+            Some(NearestGene {
+                gene: GeneRef::Local {
+                    path: PathBuf::from(path),
+                },
+                similarity,
+                resident,
+            })
         })
         .max_by(|a, b| a.similarity.total_cmp(&b.similarity))
 }
@@ -219,22 +242,36 @@ pub fn decide_with_pending(
     on_trial: Option<&Pending>,
 ) -> Decision {
     if let Some(j) = in_flight.filter(|j| j.similarity >= SIM_REUSE) {
-        return Decision::Join { job: j.id, similarity: j.similarity };
+        return Decision::Join {
+            job: j.id,
+            similarity: j.similarity,
+        };
     }
     if let Some(t) = on_trial.filter(|t| t.similarity >= SIM_REUSE) {
-        return Decision::Await { trial: t.id, similarity: t.similarity };
+        return Decision::Await {
+            trial: t.id,
+            similarity: t.similarity,
+        };
     }
     if let Surprise::Measured { s } = surprise {
         if s < SURPRISE_FLOOR {
-            return Decision::Nothing { why: NothingBecause::SurpriseLow { s } };
+            return Decision::Nothing {
+                why: NothingBecause::SurpriseLow { s },
+            };
         }
     }
     match nearest {
         // Near enough to BE this competence's gene, and not yet in her: reuse.
-        Some(n) if n.similarity >= SIM_REUSE && !n.resident => Decision::Reuse { gene: n.gene.clone(), similarity: n.similarity },
+        Some(n) if n.similarity >= SIM_REUSE && !n.resident => Decision::Reuse {
+            gene: n.gene.clone(),
+            similarity: n.similarity,
+        },
         // Near, but either already resident (and she is still surprised) or a cousin:
         // a child of it, with lineage.
-        Some(n) if n.similarity >= SIM_FORK => Decision::Fork { parent: n.gene.clone(), similarity: n.similarity },
+        Some(n) if n.similarity >= SIM_FORK => Decision::Fork {
+            parent: n.gene.clone(),
+            similarity: n.similarity,
+        },
         _ => Decision::Mint,
     }
 }
@@ -287,7 +324,10 @@ mod tests {
         assert_eq!(two.len(), 2, "two skills, two competences");
         for c in &two {
             let own = ex[c.representative].clone();
-            assert!(cosine(&c.centroid, &own) > 0.95, "the centroid sits with its members");
+            assert!(
+                cosine(&c.centroid, &own) > 0.95,
+                "the centroid sits with its members"
+            );
         }
     }
 
@@ -297,36 +337,128 @@ mod tests {
     // mint. Each branch carries the numbers that decided it.
     #[test]
     fn the_decision_reuses_before_forking_and_forks_before_minting() {
-        let g = GeneRef::Local { path: PathBuf::from("/genes/rust-tests.gguf") };
-        let near = |similarity, resident| NearestGene { gene: g.clone(), similarity, resident };
+        let g = GeneRef::Local {
+            path: PathBuf::from("/genes/rust-tests.gguf"),
+        };
+        let near = |similarity, resident| NearestGene {
+            gene: g.clone(),
+            similarity,
+            resident,
+        };
         let s = |x| Surprise::Measured { s: x };
         // The size of a competence is settled by whoever made it (the clustering floor, or
         // the bucket's threshold): the decision takes no competence and never second-guesses it.
-        assert_eq!(decide(s(0.9), Some(&near(0.95, false))), Decision::Reuse { gene: g.clone(), similarity: 0.95 });
-        assert_eq!(decide(s(0.1), None), Decision::Nothing { why: NothingBecause::SurpriseLow { s: 0.1 } });
-        assert_eq!(decide(Surprise::NotYetMeasured, None), Decision::Mint, "not yet measured is not low: distance decides, as before");
-        assert_eq!(decide(s(0.5), Some(&near(0.95, false))), Decision::Reuse { gene: g.clone(), similarity: 0.95 });
-        assert_eq!(decide(s(0.5), Some(&near(0.95, true))), Decision::Fork { parent: g.clone(), similarity: 0.95 }, "resident and still surprised: a child");
-        assert_eq!(decide(s(0.5), Some(&near(0.80, false))), Decision::Fork { parent: g.clone(), similarity: 0.80 }, "a cousin: a child with lineage");
+        assert_eq!(
+            decide(s(0.9), Some(&near(0.95, false))),
+            Decision::Reuse {
+                gene: g.clone(),
+                similarity: 0.95
+            }
+        );
+        assert_eq!(
+            decide(s(0.1), None),
+            Decision::Nothing {
+                why: NothingBecause::SurpriseLow { s: 0.1 }
+            }
+        );
+        assert_eq!(
+            decide(Surprise::NotYetMeasured, None),
+            Decision::Mint,
+            "not yet measured is not low: distance decides, as before"
+        );
+        assert_eq!(
+            decide(s(0.5), Some(&near(0.95, false))),
+            Decision::Reuse {
+                gene: g.clone(),
+                similarity: 0.95
+            }
+        );
+        assert_eq!(
+            decide(s(0.5), Some(&near(0.95, true))),
+            Decision::Fork {
+                parent: g.clone(),
+                similarity: 0.95
+            },
+            "resident and still surprised: a child"
+        );
+        assert_eq!(
+            decide(s(0.5), Some(&near(0.80, false))),
+            Decision::Fork {
+                parent: g.clone(),
+                similarity: 0.80
+            },
+            "a cousin: a child with lineage"
+        );
         assert_eq!(decide(s(0.5), Some(&near(0.40, false))), Decision::Mint);
         assert_eq!(decide(s(0.5), None), Decision::Mint);
         assert!(SIM_FORK < SIM_REUSE, "the thresholds order the branches");
         // A job of hers already training this competence: join it, whatever the store says
         // (the four-Mints-for-one-card shape); a distant job in flight changes nothing.
         let flying_id = Uuid::from_u128(0xbcb7316f);
-        let flying = Pending { id: flying_id, similarity: 0.97 };
-        assert_eq!(decide_with_pending(s(0.5), None, Some(&flying), None), Decision::Join { job: flying_id, similarity: 0.97 });
-        assert_eq!(decide_with_pending(s(0.5), Some(&near(0.95, false)), Some(&flying), None), Decision::Join { job: flying_id, similarity: 0.97 }, "join before reuse: the gene being born is hers");
-        let far = Pending { id: Uuid::from_u128(0x0f), similarity: 0.3 };
-        assert_eq!(decide_with_pending(s(0.5), None, Some(&far), None), Decision::Mint);
+        let flying = Pending {
+            id: flying_id,
+            similarity: 0.97,
+        };
+        assert_eq!(
+            decide_with_pending(s(0.5), None, Some(&flying), None),
+            Decision::Join {
+                job: flying_id,
+                similarity: 0.97
+            }
+        );
+        assert_eq!(
+            decide_with_pending(s(0.5), Some(&near(0.95, false)), Some(&flying), None),
+            Decision::Join {
+                job: flying_id,
+                similarity: 0.97
+            },
+            "join before reuse: the gene being born is hers"
+        );
+        let far = Pending {
+            id: Uuid::from_u128(0x0f),
+            similarity: 0.3,
+        };
+        assert_eq!(
+            decide_with_pending(s(0.5), None, Some(&far), None),
+            Decision::Mint
+        );
         // A gene on trial for this competence: await her verdict. The resident gene the
         // trial is judging would otherwise read as resident-and-still-surprised and fork.
         let trial_id = Uuid::from_u128(0x17dc0a7b);
-        let judged = Pending { id: trial_id, similarity: 0.96 };
-        assert_eq!(decide_with_pending(s(0.5), Some(&near(0.96, true)), None, Some(&judged)), Decision::Await { trial: trial_id, similarity: 0.96 }, "await before fork: the gene is being judged");
-        assert_eq!(decide_with_pending(s(0.5), Some(&near(0.96, true)), Some(&flying), Some(&judged)), Decision::Join { job: flying_id, similarity: 0.97 }, "a job in flight outranks a trial");
-        let cousin_trial = Pending { id: trial_id, similarity: 0.8 };
-        assert_eq!(decide_with_pending(s(0.5), None, None, Some(&cousin_trial)), Decision::Mint, "a cousin's trial does not settle this competence");
+        let judged = Pending {
+            id: trial_id,
+            similarity: 0.96,
+        };
+        assert_eq!(
+            decide_with_pending(s(0.5), Some(&near(0.96, true)), None, Some(&judged)),
+            Decision::Await {
+                trial: trial_id,
+                similarity: 0.96
+            },
+            "await before fork: the gene is being judged"
+        );
+        assert_eq!(
+            decide_with_pending(
+                s(0.5),
+                Some(&near(0.96, true)),
+                Some(&flying),
+                Some(&judged)
+            ),
+            Decision::Join {
+                job: flying_id,
+                similarity: 0.97
+            },
+            "a job in flight outranks a trial"
+        );
+        let cousin_trial = Pending {
+            id: trial_id,
+            similarity: 0.8,
+        };
+        assert_eq!(
+            decide_with_pending(s(0.5), None, None, Some(&cousin_trial)),
+            Decision::Mint,
+            "a cousin's trial does not settle this competence"
+        );
     }
 
     // what this catches: the nearest gene is read from the signature store in the SAME
@@ -334,31 +466,58 @@ mod tests {
     // mis-scored), the max over the store wins, and residency is read from the loaded set.
     #[test]
     fn the_nearest_gene_comes_from_the_store_in_the_same_space() {
-        use crate::genome::signature::GeneSignature;
         use crate::genome::corpus_ref::CorpusRef;
+        use crate::genome::signature::GeneSignature;
         let sig = |embedder: &str, centroid: Vec<f32>| GeneSignature {
             embedder: embedder.into(),
             dim: centroid.len(),
             centroid,
             subspaces: vec![],
-            corpus: CorpusRef { name: "t".into(), content_hash: "sha256:0".into(), size_bytes: 0, source_url: None },
+            corpus: CorpusRef {
+                name: "t".into(),
+                content_hash: "sha256:0".into(),
+                size_bytes: 0,
+                source_url: None,
+            },
             minted_at_ms: 0,
             parent: None,
             region: None,
         };
         let mut store = SignatureStore::default();
-        store.by_path.insert("/g/far.gguf".into(), sig("e1", vec![0.0, 1.0]));
-        store.by_path.insert("/g/near.gguf".into(), sig("e1", vec![0.96, 0.28]));
-        store.by_path.insert("/g/other-space.gguf".into(), sig("e2", vec![1.0, 0.0]));
-        let c = Competence { centroid: vec![1.0, 0.0], members: (0..MIN_EXAMPLES).collect(), cohesion: 0.9, representative: 0 };
+        store
+            .by_path
+            .insert("/g/far.gguf".into(), sig("e1", vec![0.0, 1.0]));
+        store
+            .by_path
+            .insert("/g/near.gguf".into(), sig("e1", vec![0.96, 0.28]));
+        store
+            .by_path
+            .insert("/g/other-space.gguf".into(), sig("e2", vec![1.0, 0.0]));
+        let c = Competence {
+            centroid: vec![1.0, 0.0],
+            members: (0..MIN_EXAMPLES).collect(),
+            cohesion: 0.9,
+            representative: 0,
+        };
         let near = PathBuf::from("/g/near.gguf");
-        let n = nearest_in_store(&c, &store, "e1", std::slice::from_ref(&near), &[]).expect("a nearest gene");
+        let n = nearest_in_store(&c, &store, "e1", std::slice::from_ref(&near), &[])
+            .expect("a nearest gene");
         assert_eq!(n.gene, GeneRef::Local { path: near.clone() });
         assert!(n.similarity > 0.9 && n.resident, "{n:?}");
-        assert!(nearest_in_store(&c, &store, "e3", &[], &[]).is_none(), "nothing comparable in another space");
+        assert!(
+            nearest_in_store(&c, &store, "e3", &[], &[]).is_none(),
+            "nothing comparable in another space"
+        );
         // A gene her work retired keeps its signature but is never offered back: the
         // next nearest wins (here the far one, below fork distance, so the caller mints).
-        let n = nearest_in_store(&c, &store, "e1", &[], std::slice::from_ref(&near)).expect("the far gene");
-        assert_eq!(n.gene, GeneRef::Local { path: PathBuf::from("/g/far.gguf") }, "a retired gene is not a candidate");
+        let n = nearest_in_store(&c, &store, "e1", &[], std::slice::from_ref(&near))
+            .expect("the far gene");
+        assert_eq!(
+            n.gene,
+            GeneRef::Local {
+                path: PathBuf::from("/g/far.gguf")
+            },
+            "a retired gene is not a candidate"
+        );
     }
 }

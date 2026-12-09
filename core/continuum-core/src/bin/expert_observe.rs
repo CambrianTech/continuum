@@ -173,7 +173,9 @@ fn top_share(counts_desc: &[u64], total: u64, frac: f64) -> f64 {
     if counts_desc.is_empty() || total == 0 {
         return 0.0;
     }
-    let k = ((counts_desc.len() as f64 * frac).ceil() as usize).max(1).min(counts_desc.len());
+    let k = ((counts_desc.len() as f64 * frac).ceil() as usize)
+        .max(1)
+        .min(counts_desc.len());
     let s: u64 = counts_desc.iter().take(k).sum();
     100.0 * s as f64 / total as f64
 }
@@ -187,7 +189,10 @@ fn main() -> Result<(), String> {
 
     let model = Model::load(
         PathBuf::from(model_path),
-        ModelParams { n_gpu_layers: -1, use_mmap: true },
+        ModelParams {
+            n_gpu_layers: -1,
+            use_mmap: true,
+        },
     )
     .map_err(|e| format!("load model: {e:?}"))?;
     println!("Loaded {model_path} (vocab={})", model.n_vocab());
@@ -210,12 +215,19 @@ fn main() -> Result<(), String> {
 
     // ---- PER-DOMAIN concentration (the coherent-session paging headroom) ----
     println!("\n=== PER-DOMAIN CONCENTRATION (top-K% share vs uniform null) ===");
-    println!("{:<10} {:>8} {:>8} {:>8}  {:>7} {:>7} {:>7}", "domain", "total", "fired", "mean", "top1%", "top10%", "top25%");
+    println!(
+        "{:<10} {:>8} {:>8} {:>8}  {:>7} {:>7} {:>7}",
+        "domain", "total", "fired", "mean", "top1%", "top10%", "top25%"
+    );
     for (label, hits) in &per_domain {
         let total: u64 = hits.values().sum();
         let mut counts: Vec<u64> = hits.values().copied().collect();
         counts.sort_unstable_by(|a, b| b.cmp(a));
-        let mean = if counts.is_empty() { 0.0 } else { total as f64 / counts.len() as f64 };
+        let mean = if counts.is_empty() {
+            0.0
+        } else {
+            total as f64 / counts.len() as f64
+        };
         println!(
             "{label:<10} {total:>8} {:>8} {mean:>8.1}  {:>6.1}% {:>6.1}% {:>6.1}%",
             counts.len(),
@@ -230,24 +242,40 @@ fn main() -> Result<(), String> {
     // THE engineering number for #180: the resident working set you must keep hot; the rest
     // pages to CPU/disk (misses on the cold tail are low-mass = infrequent).
     let experts_for_mass = |counts_desc: &[u64], total: u64, frac: f64| -> usize {
-        if total == 0 { return 0; }
+        if total == 0 {
+            return 0;
+        }
         let target = frac * total as f64;
         let mut acc = 0u64;
         for (i, c) in counts_desc.iter().enumerate() {
             acc += c;
-            if acc as f64 >= target { return i + 1; }
+            if acc as f64 >= target {
+                return i + 1;
+            }
         }
         counts_desc.len()
     };
     println!("\n=== WORKING-SET SIZE (experts resident for X% of a domain's mass; % of fired) ===");
-    println!("{:<10} {:>10} {:>12} {:>12} {:>12}", "domain", "50%mass", "80%mass", "90%mass", "95%mass");
+    println!(
+        "{:<10} {:>10} {:>12} {:>12} {:>12}",
+        "domain", "50%mass", "80%mass", "90%mass", "95%mass"
+    );
     for (label, hits) in &per_domain {
         let total: u64 = hits.values().sum();
         let mut counts: Vec<u64> = hits.values().copied().collect();
         counts.sort_unstable_by(|a, b| b.cmp(a));
         let n = counts.len().max(1);
-        let cell = |f: f64| { let k = experts_for_mass(&counts, total, f); format!("{k} ({:.0}%)", 100.0 * k as f64 / n as f64) };
-        println!("{label:<10} {:>10} {:>12} {:>12} {:>12}", cell(0.50), cell(0.80), cell(0.90), cell(0.95));
+        let cell = |f: f64| {
+            let k = experts_for_mass(&counts, total, f);
+            format!("{k} ({:.0}%)", 100.0 * k as f64 / n as f64)
+        };
+        println!(
+            "{label:<10} {:>10} {:>12} {:>12} {:>12}",
+            cell(0.50),
+            cell(0.80),
+            cell(0.90),
+            cell(0.95)
+        );
     }
     println!("(the 50%-mass column = the tight resident set; 95%-mass = keep-everything-hot floor; the GAP is the pageable tail)");
 
@@ -268,8 +296,10 @@ fn main() -> Result<(), String> {
         }
         set
     };
-    let hot_sets: Vec<(String, HashSet<_>)> =
-        per_domain.iter().map(|(l, h)| (l.clone(), hot_set(h))).collect();
+    let hot_sets: Vec<(String, HashSet<_>)> = per_domain
+        .iter()
+        .map(|(l, h)| (l.clone(), hot_set(h)))
+        .collect();
 
     // Jaccard overlap matrix of hot sets.
     println!("\n=== CROSS-DOMAIN HOT-SET JACCARD (top-experts-to-50%-mass) ===");
@@ -283,7 +313,11 @@ fn main() -> Result<(), String> {
         for (_lb, sb) in &hot_sets {
             let inter = sa.intersection(sb).count();
             let uni = sa.union(sb).count();
-            let j = if uni > 0 { inter as f64 / uni as f64 } else { 0.0 };
+            let j = if uni > 0 {
+                inter as f64 / uni as f64
+            } else {
+                0.0
+            };
             print!("{:>8.2} ", j);
         }
         println!();
@@ -319,7 +353,10 @@ fn main() -> Result<(), String> {
     // The money number: per domain, what fraction of activation MASS lands on the shared base
     // vs on experts NOT in any OTHER domain's hot set (the pageable eviction win).
     println!("\n=== ACTIVATION MASS: shared-base vs pageable-specialized (the eviction win) ===");
-    println!("{:<10} {:>14} {:>22}", "domain", "on shared base", "on own-only specialists");
+    println!(
+        "{:<10} {:>14} {:>22}",
+        "domain", "on shared base", "on own-only specialists"
+    );
     for (li, (label, hits)) in per_domain.iter().enumerate() {
         let total: u64 = hits.values().sum();
         // experts that are in THIS domain's hot set and NO other domain's hot set
@@ -339,7 +376,13 @@ fn main() -> Result<(), String> {
                 own_mass += v;
             }
         }
-        let pct = |m: u64| if total > 0 { 100.0 * m as f64 / total as f64 } else { 0.0 };
+        let pct = |m: u64| {
+            if total > 0 {
+                100.0 * m as f64 / total as f64
+            } else {
+                0.0
+            }
+        };
         println!(
             "{label:<10} {:>13.1}% {:>21.1}%",
             pct(base_mass),

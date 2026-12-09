@@ -23,7 +23,6 @@ pub const fn default_chunk() -> u32 {
 /// the 5090 (Fable, 2026-10-11), so a window that holds her whole lived turns fits beside serving.
 pub const TRAINING_CHUNK_MIN: u32 = 64;
 
-
 /// The chunk the engine will actually train at for `window` when asked for `asked`: the
 /// largest multiple of 256 that divides the window and is at most `asked` — the engine's
 /// `train_chunk_for`, mirrored so the shape the core keys its footprint under is the shape
@@ -54,11 +53,19 @@ pub fn train_chunk_for(window: u32, asked: u32) -> u32 {
 /// measured too large for what is free is halved and the next shape asked. The smallest
 /// chunk's measurement stands even when it does not fit: the governor then waits for the
 /// capacity rather than this guessing smaller than the engine can run.
-pub fn choose_chunk(window: u32, available: u64, measured_at: impl Fn(u32) -> Option<u64>) -> (u32, Option<u64>) {
+pub fn choose_chunk(
+    window: u32,
+    available: u64,
+    measured_at: impl Fn(u32) -> Option<u64>,
+) -> (u32, Option<u64>) {
     let mut chunk = train_chunk_for(window, TRAINING_CHUNK);
     loop {
         let measured = measured_at(chunk);
-        let next = if chunk / 2 >= TRAINING_CHUNK_MIN { Some(train_chunk_for(window, chunk / 2)) } else { None };
+        let next = if chunk / 2 >= TRAINING_CHUNK_MIN {
+            Some(train_chunk_for(window, chunk / 2))
+        } else {
+            None
+        };
         match (measured, next) {
             (None, _) => return (chunk, None),
             (Some(bytes), _) if bytes <= available => return (chunk, Some(bytes)),
@@ -74,7 +81,10 @@ pub fn choose_chunk(window: u32, available: u64, measured_at: impl Fn(u32) -> Op
 /// which the fit never reads), or the fit predicted it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/genome/fine_tuning/NeedSource.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/genome/fine_tuning/NeedSource.ts"
+)]
 pub enum NeedSource {
     WholeRun,
     LowerBound,
@@ -105,7 +115,8 @@ impl Need {
     /// over it, or a lower bound over it. A lower bound under it proves nothing, so it never rules
     /// a shape out (card de9e1342: a parked job wakes to re-plan exactly when this turns false).
     pub fn rules_out(self, available: u64) -> bool {
-        self.decides(available).is_some_and(|bytes| bytes > available)
+        self.decides(available)
+            .is_some_and(|bytes| bytes > available)
     }
 }
 
@@ -114,14 +125,30 @@ impl Need {
 /// even where the fit is optimistic (card 030d70f0: the 5090 held a graph-only row of 18.6 GB at
 /// window 68,608 and re-planned that shape run after run). `None` when nothing is known: the
 /// shape is a calibration run.
-pub fn need(whole_run: Option<u64>, lower_bound: Option<u64>, predicted: Option<u64>) -> Option<Need> {
+pub fn need(
+    whole_run: Option<u64>,
+    lower_bound: Option<u64>,
+    predicted: Option<u64>,
+) -> Option<Need> {
     let known = whole_run
-        .map(|bytes| Need { bytes, source: NeedSource::WholeRun })
-        .or(predicted.map(|bytes| Need { bytes, source: NeedSource::Predicted }));
+        .map(|bytes| Need {
+            bytes,
+            source: NeedSource::WholeRun,
+        })
+        .or(predicted.map(|bytes| Need {
+            bytes,
+            source: NeedSource::Predicted,
+        }));
     match (known, lower_bound) {
-        (Some(k), Some(bound)) if bound > k.bytes => Some(Need { bytes: bound, source: NeedSource::LowerBound }),
+        (Some(k), Some(bound)) if bound > k.bytes => Some(Need {
+            bytes: bound,
+            source: NeedSource::LowerBound,
+        }),
         (Some(k), _) => Some(k),
-        (None, bound) => bound.map(|bytes| Need { bytes, source: NeedSource::LowerBound }),
+        (None, bound) => bound.map(|bytes| Need {
+            bytes,
+            source: NeedSource::LowerBound,
+        }),
     }
 }
 
@@ -164,7 +191,11 @@ impl GraphModel {
     /// physical (a negative term). Features are scaled to similar magnitudes (a window of tens of
     /// thousands times a chunk of hundreds) so the normal equations stay well conditioned.
     pub(crate) fn fit_with_kv(rows: &[(u32, u32, u64)]) -> Option<Self> {
-        let pts: Vec<(f64, f64, f64)> = rows.iter().filter(|(_, c, _)| *c > 0).map(|&(w, c, b)| (f64::from(w), f64::from(c), b as f64)).collect();
+        let pts: Vec<(f64, f64, f64)> = rows
+            .iter()
+            .filter(|(_, c, _)| *c > 0)
+            .map(|&(w, c, b)| (f64::from(w), f64::from(c), b as f64))
+            .collect();
         let distinct = |f: &dyn Fn(&(f64, f64, f64)) -> u64| {
             let mut v: Vec<u64> = pts.iter().map(f).collect();
             v.sort_unstable();
@@ -190,8 +221,17 @@ impl GraphModel {
         }
         let x = solve3(ata, aty)?;
         let (per_pos, per_token, per_token_per_pos) = (x[0] / W, x[1] / C, x[2] / (C * W));
-        (per_pos >= 0.0 && per_token >= 0.0 && per_token_per_pos > 0.0 && [per_pos, per_token, per_token_per_pos].iter().all(|v| v.is_finite()))
-            .then_some(Self { per_pos, per_token, per_token_per_pos })
+        (per_pos >= 0.0
+            && per_token >= 0.0
+            && per_token_per_pos > 0.0
+            && [per_pos, per_token, per_token_per_pos]
+                .iter()
+                .all(|v| v.is_finite()))
+        .then_some(Self {
+            per_pos,
+            per_token,
+            per_token_per_pos,
+        })
     }
 
     /// A least-squares line through `bytes / chunk` against `window`, over rows at two or more
@@ -222,11 +262,17 @@ impl GraphModel {
             return None;
         }
         let per_token = (mean_g - per_token_per_pos * mean_w).max(0.0);
-        Some(Self { per_pos: 0.0, per_token, per_token_per_pos })
+        Some(Self {
+            per_pos: 0.0,
+            per_token,
+            per_token_per_pos,
+        })
     }
 
     pub fn bytes(&self, window: u32, chunk: u32) -> u64 {
-        (self.per_pos * f64::from(window) + f64::from(chunk) * (self.per_token + self.per_token_per_pos * f64::from(window))) as u64
+        (self.per_pos * f64::from(window)
+            + f64::from(chunk) * (self.per_token + self.per_token_per_pos * f64::from(window)))
+            as u64
     }
 }
 
@@ -290,14 +336,19 @@ pub fn refit_middle(rows: Vec<MeasuredExample>, window: u32) -> Vec<MeasuredExam
 /// a row at a larger window or chunk, or of the other walk, bounds nothing for this candidate and
 /// would keep it from ever calibrating (Astra on #4949). `None`: nothing bounds it.
 pub fn calibration_floor(rows: &[(u32, u32, u64)], window: u32, chunk: u32) -> Option<u64> {
-    rows.iter().filter(|&&(w, c, _)| w <= window && c <= chunk).map(|&(_, _, bytes)| bytes).max()
+    rows.iter()
+        .filter(|&&(w, c, _)| w <= window && c <= chunk)
+        .map(|&(_, _, bytes)| bytes)
+        .max()
 }
 
 /// PURE: whether the exact walk is measured NOT to fit `window` in `available`: a whole-run row of
 /// its family at this window or a smaller one, at any chunk, already exceeded it. Its graph grows
 /// with the window and not the chunk, so no smaller chunk rescues it (the 5090, 2026-10-11).
 pub fn exact_ruled_out(exact_rows: &[(u32, u32, u64)], window: u32, available: u64) -> bool {
-    exact_rows.iter().any(|&(w, _, bytes)| w <= window && bytes > available)
+    exact_rows
+        .iter()
+        .any(|&(w, _, bytes)| w <= window && bytes > available)
 }
 
 /// PURE: the training window an example set NEEDS: the window that trains every one of them
@@ -309,8 +360,14 @@ pub fn exact_ruled_out(exact_rows: &[(u32, u32, u64)], window: u32, available: u
 /// data, and the chunk for the window (Fable, 2026-10-11).
 pub fn window_for_need(rows: &[MeasuredExample], served: u32) -> u32 {
     // in u64 throughout, clamped to `served` (a u32) before narrowing, so the cast cannot truncate
-    let need = rows.iter().fold(0u64, |most, r| most.max(r.tokens_full.saturating_sub(1)));
-    let window = need.div_ceil(256).saturating_mul(256).max(u64::from(TRAINING_WINDOW_MIN)).min(u64::from(served));
+    let need = rows
+        .iter()
+        .fold(0u64, |most, r| most.max(r.tokens_full.saturating_sub(1)));
+    let window = need
+        .div_ceil(256)
+        .saturating_mul(256)
+        .max(u64::from(TRAINING_WINDOW_MIN))
+        .min(u64::from(served));
     window as u32
 }
 
@@ -372,7 +429,10 @@ pub fn choose_window(
         .min()
         .map_or(served, |cap| cap.min(served));
     let Some(model) = GraphModel::fit(rows) else {
-        return WindowPlan { window: cap, fit: WindowFit::Unmodelled };
+        return WindowPlan {
+            window: cap,
+            fit: WindowFit::Unmodelled,
+        };
     };
     let mut window = cap;
     while window > TRAINING_WINDOW_MIN && model.bytes(window, TRAINING_CHUNK_MIN) > available {
@@ -381,7 +441,9 @@ pub fn choose_window(
     let at_window = model.bytes(window, TRAINING_CHUNK_MIN);
     let fit = if at_window > available {
         // the loop only stops above `available` at the floor: the model predicts no window fits
-        WindowFit::PredictedNoFit { predicted_at_floor: at_window }
+        WindowFit::PredictedNoFit {
+            predicted_at_floor: at_window,
+        }
     } else {
         WindowFit::Fits
     };
@@ -417,7 +479,9 @@ pub fn choose_depth(
     need: u32,
     plan_at: impl Fn(Option<u32>) -> WindowPlan,
 ) -> (Option<u32>, WindowPlan) {
-    let holds = |plan: &WindowPlan| plan.window >= need && !matches!(plan.fit, WindowFit::PredictedNoFit { .. });
+    let holds = |plan: &WindowPlan| {
+        plan.window >= need && !matches!(plan.fit, WindowFit::PredictedNoFit { .. })
+    };
     let at_asked = plan_at(asked);
     if holds(&at_asked) {
         return (asked, at_asked);
@@ -485,9 +549,22 @@ pub enum ExampleFit {
 /// it whole: she learns from whole experiences only, on every path (Codex on #4988; Joel: no
 /// clipping).
 pub fn partition_of(window: u32, rows: Vec<MeasuredExample>) -> Partition {
-    let sent = rows.iter().filter(|r| r.fit == ExampleFit::Kept).map(|r| r.index).collect();
-    let parked = rows.iter().filter(|r| r.fit != ExampleFit::Kept).map(|r| r.index).collect();
-    Partition { window, sent, parked, rows }
+    let sent = rows
+        .iter()
+        .filter(|r| r.fit == ExampleFit::Kept)
+        .map(|r| r.index)
+        .collect();
+    let parked = rows
+        .iter()
+        .filter(|r| r.fit != ExampleFit::Kept)
+        .map(|r| r.index)
+        .collect();
+    Partition {
+        window,
+        sent,
+        parked,
+        rows,
+    }
 }
 
 /// PURE: `partition` amended with the examples the RUN skipped (its own indices, into `sent`):
@@ -515,22 +592,74 @@ mod tests {
     #[test]
     fn a_need_is_the_larger_of_what_is_known_and_its_measured_bound() {
         let refused = 18_587_879_424;
-        assert_eq!(need(None, Some(refused), Some(1 << 30)), Some(Need { bytes: refused, source: NeedSource::LowerBound }), "a refusal outranks an optimistic fit");
-        assert_eq!(need(Some(3 << 30), Some(3 << 30), None), Some(Need { bytes: 3 << 30, source: NeedSource::WholeRun }), "a whole run is its own bound");
-        assert_eq!(need(None, None, Some(5 << 30)), Some(Need { bytes: 5 << 30, source: NeedSource::Predicted }));
-        assert_eq!(need(None, Some(1 << 30), Some(5 << 30)).map(|n| n.source), Some(NeedSource::Predicted), "a smaller bound adds nothing");
+        assert_eq!(
+            need(None, Some(refused), Some(1 << 30)),
+            Some(Need {
+                bytes: refused,
+                source: NeedSource::LowerBound
+            }),
+            "a refusal outranks an optimistic fit"
+        );
+        assert_eq!(
+            need(Some(3 << 30), Some(3 << 30), None),
+            Some(Need {
+                bytes: 3 << 30,
+                source: NeedSource::WholeRun
+            }),
+            "a whole run is its own bound"
+        );
+        assert_eq!(
+            need(None, None, Some(5 << 30)),
+            Some(Need {
+                bytes: 5 << 30,
+                source: NeedSource::Predicted
+            })
+        );
+        assert_eq!(
+            need(None, Some(1 << 30), Some(5 << 30)).map(|n| n.source),
+            Some(NeedSource::Predicted),
+            "a smaller bound adds nothing"
+        );
         assert_eq!(need(None, None, None), None, "nothing known: calibrate");
         // what this catches (Codex on #4985): a lower bound under what is free leased as the
         // need, or read by serving eligibility as proof the reserve suffices.
-        let bound = Need { bytes: 3 << 30, source: NeedSource::LowerBound };
-        assert_eq!(bound.decides(4 << 30), None, "under free, a bound proves nothing: calibrate");
-        assert_eq!(bound.decides(2 << 30), Some(3 << 30), "over free, it disqualifies");
-        assert_eq!(Need { bytes: 3 << 30, source: NeedSource::Predicted }.decides(4 << 30), Some(3 << 30));
+        let bound = Need {
+            bytes: 3 << 30,
+            source: NeedSource::LowerBound,
+        };
+        assert_eq!(
+            bound.decides(4 << 30),
+            None,
+            "under free, a bound proves nothing: calibrate"
+        );
+        assert_eq!(
+            bound.decides(2 << 30),
+            Some(3 << 30),
+            "over free, it disqualifies"
+        );
+        assert_eq!(
+            Need {
+                bytes: 3 << 30,
+                source: NeedSource::Predicted
+            }
+            .decides(4 << 30),
+            Some(3 << 30)
+        );
         // what this catches (card de9e1342): a parked job that wakes on a bound it has not
         // cleared, or never wakes once capacity clears its bound.
-        assert!(bound.rules_out(2 << 30), "a bound over free rules the shape out");
-        assert!(!bound.rules_out(4 << 30), "a bound under free does not: the job may re-plan");
-        assert!(Need { bytes: 5 << 30, source: NeedSource::Predicted }.rules_out(4 << 30));
+        assert!(
+            bound.rules_out(2 << 30),
+            "a bound over free rules the shape out"
+        );
+        assert!(
+            !bound.rules_out(4 << 30),
+            "a bound under free does not: the job may re-plan"
+        );
+        assert!(Need {
+            bytes: 5 << 30,
+            source: NeedSource::Predicted
+        }
+        .rules_out(4 << 30));
     }
 
     // what this catches (Fable, 2026-10-11): the window planned as the largest memory allowed at a
@@ -539,11 +668,33 @@ mod tests {
     // capped at the served window and floored at the smallest servable one.
     #[test]
     fn the_window_is_what_the_examples_need() {
-        let row = |tokens_full| MeasuredExample { index: 0, tokens_full, tokens_min: 64, tokens_trained: 0, fit: ExampleFit::Kept };
-        assert_eq!(window_for_need(&[row(15_000), row(20_433), row(9_707)], 68_608), 20_480, "the longest example whole, rounded up to 256");
-        assert_eq!(window_for_need(&[row(42_456)], 16_896), 16_896, "never above the served window");
-        assert_eq!(window_for_need(&[row(64)], 68_608), TRAINING_WINDOW_MIN, "never below the smallest servable window");
-        assert_eq!(window_for_need(&[row(20_481)], 68_608), 20_480, "tokens_min - 1 fits a window of exactly 20,480");
+        let row = |tokens_full| MeasuredExample {
+            index: 0,
+            tokens_full,
+            tokens_min: 64,
+            tokens_trained: 0,
+            fit: ExampleFit::Kept,
+        };
+        assert_eq!(
+            window_for_need(&[row(15_000), row(20_433), row(9_707)], 68_608),
+            20_480,
+            "the longest example whole, rounded up to 256"
+        );
+        assert_eq!(
+            window_for_need(&[row(42_456)], 16_896),
+            16_896,
+            "never above the served window"
+        );
+        assert_eq!(
+            window_for_need(&[row(64)], 68_608),
+            TRAINING_WINDOW_MIN,
+            "never below the smallest servable window"
+        );
+        assert_eq!(
+            window_for_need(&[row(20_481)], 68_608),
+            20_480,
+            "tokens_min - 1 fits a window of exactly 20,480"
+        );
     }
 
     // what this catches (Cormac on #4940): a second ~5 s render per example to partition at a
@@ -551,11 +702,37 @@ mod tests {
     // lengths: whole, cut to its head and last exchange, or skipped, as the engine would decide.
     #[test]
     fn a_fit_at_a_smaller_window_is_arithmetic_on_the_measured_lengths() {
-        let row = |index, full, min| MeasuredExample { index, tokens_full: full, tokens_min: min, tokens_trained: full, fit: ExampleFit::Kept };
-        let refit = refit_middle(vec![row(0, 10_000, 4_000), row(1, 30_000, 8_000), row(2, 30_000, 25_000), row(3, 20_481, 9_000)], 20_480);
+        let row = |index, full, min| MeasuredExample {
+            index,
+            tokens_full: full,
+            tokens_min: min,
+            tokens_trained: full,
+            fit: ExampleFit::Kept,
+        };
+        let refit = refit_middle(
+            vec![
+                row(0, 10_000, 4_000),
+                row(1, 30_000, 8_000),
+                row(2, 30_000, 25_000),
+                row(3, 20_481, 9_000),
+            ],
+            20_480,
+        );
         let fits: Vec<ExampleFit> = refit.iter().map(|r| r.fit).collect();
-        assert_eq!(fits, vec![ExampleFit::Kept, ExampleFit::Truncated, ExampleFit::Skipped, ExampleFit::Kept], "20,481 tokens fit a 20,480 window (window + 1)");
-        assert_eq!(refit[1].tokens_trained, 8_000, "a truncated one reports its smallest length");
+        assert_eq!(
+            fits,
+            vec![
+                ExampleFit::Kept,
+                ExampleFit::Truncated,
+                ExampleFit::Skipped,
+                ExampleFit::Kept
+            ],
+            "20,481 tokens fit a 20,480 window (window + 1)"
+        );
+        assert_eq!(
+            refit[1].tokens_trained, 8_000,
+            "a truncated one reports its smallest length"
+        );
         assert_eq!(refit[2].tokens_trained, 0);
     }
 
@@ -565,10 +742,26 @@ mod tests {
     // candidate from ever calibrating.
     #[test]
     fn a_calibration_floor_comes_only_from_rows_no_larger_than_the_candidate() {
-        let rows = [(16_896, 64, 3_000), (16_896, 256, 9_000), (67_584, 64, 20_000)];
-        assert_eq!(calibration_floor(&rows, 40_960, 64), Some(3_000), "the w16896 c64 row bounds a w40960 c64 run; w67584's does not");
-        assert_eq!(calibration_floor(&rows, 40_960, 256), Some(9_000), "the largest of the rows no larger than it");
-        assert_eq!(calibration_floor(&rows, 8_192, 64), None, "every row is at a larger window: nothing bounds it");
+        let rows = [
+            (16_896, 64, 3_000),
+            (16_896, 256, 9_000),
+            (67_584, 64, 20_000),
+        ];
+        assert_eq!(
+            calibration_floor(&rows, 40_960, 64),
+            Some(3_000),
+            "the w16896 c64 row bounds a w40960 c64 run; w67584's does not"
+        );
+        assert_eq!(
+            calibration_floor(&rows, 40_960, 256),
+            Some(9_000),
+            "the largest of the rows no larger than it"
+        );
+        assert_eq!(
+            calibration_floor(&rows, 8_192, 64),
+            None,
+            "every row is at a larger window: nothing bounds it"
+        );
         assert_eq!(calibration_floor(&[], 67_584, 64), None);
     }
 
@@ -581,11 +774,26 @@ mod tests {
     fn the_exact_walk_is_ruled_out_by_a_measurement_at_or_under_the_window() {
         let gib = 1024u64 * 1024 * 1024;
         let measured = [(67_584, 512, 20 * gib), (67_584, 128, 20 * gib)];
-        assert!(exact_ruled_out(&measured, 67_584, 4 * gib), "measured at the needed window, over what is free");
-        assert!(exact_ruled_out(&[(20_000, 64, 6 * gib)], 48_000, 4 * gib), "over at a smaller window: a larger one is over too");
-        assert!(!exact_ruled_out(&[(67_584, 512, 20 * gib)], 16_896, 4 * gib), "over at a LARGER window says nothing about a smaller one");
-        assert!(!exact_ruled_out(&[(1_536, 256, gib)], 67_584, 4 * gib), "a run that fit rules nothing out");
-        assert!(!exact_ruled_out(&[], 67_584, 4 * gib), "nothing measured: the exact walk calibrates");
+        assert!(
+            exact_ruled_out(&measured, 67_584, 4 * gib),
+            "measured at the needed window, over what is free"
+        );
+        assert!(
+            exact_ruled_out(&[(20_000, 64, 6 * gib)], 48_000, 4 * gib),
+            "over at a smaller window: a larger one is over too"
+        );
+        assert!(
+            !exact_ruled_out(&[(67_584, 512, 20 * gib)], 16_896, 4 * gib),
+            "over at a LARGER window says nothing about a smaller one"
+        );
+        assert!(
+            !exact_ruled_out(&[(1_536, 256, gib)], 67_584, 4 * gib),
+            "a run that fit rules nothing out"
+        );
+        assert!(
+            !exact_ruled_out(&[], 67_584, 4 * gib),
+            "nothing measured: the exact walk calibrates"
+        );
     }
 
     // what this catches (Fable, 2026-10-11): the KV cache grows with the window, not the chunk.
@@ -595,18 +803,40 @@ mod tests {
     // and keeps the two-term fit.
     #[test]
     fn the_graph_model_separates_the_kv_cache_from_the_chunk_once_two_chunks_are_measured() {
-        let truth = GraphModel { per_pos: 35_000.0, per_token: 9.6e6, per_token_per_pos: 380.0 };
+        let truth = GraphModel {
+            per_pos: 35_000.0,
+            per_token: 9.6e6,
+            per_token_per_pos: 380.0,
+        };
         let row = |w: u32, c: u32| (w, c, truth.bytes(w, c));
         let rows = [row(1_536, 256), row(68_608, 512), row(16_896, 256)];
         let fitted = GraphModel::fit(&rows).expect("test: fits");
-        let (want, got) = (truth.bytes(40_960, 64) as f64, fitted.bytes(40_960, 64) as f64);
-        assert!((got - want).abs() / want < 0.01, "a chunk-64 graph predicted within 1%: {got} vs {want}");
+        let (want, got) = (
+            truth.bytes(40_960, 64) as f64,
+            fitted.bytes(40_960, 64) as f64,
+        );
+        assert!(
+            (got - want).abs() / want < 0.01,
+            "a chunk-64 graph predicted within 1%: {got} vs {want}"
+        );
         assert!(fitted.per_pos > 0.0, "the KV term is identified");
         let one_chunk = [row(1_536, 256), row(68_608, 256)];
-        assert_eq!(GraphModel::fit(&one_chunk).map(|m| m.per_pos), Some(0.0), "one chunk cannot separate it: the two-term fit stands");
+        assert_eq!(
+            GraphModel::fit(&one_chunk).map(|m| m.per_pos),
+            Some(0.0),
+            "one chunk cannot separate it: the two-term fit stands"
+        );
         assert_eq!(train_chunk_for(68_608, 64), 64);
-        assert_eq!(train_chunk_for(68_608, 255), 128, "under 256: 128 or 64, never 192");
-        assert_eq!(train_chunk_for(68_608, 512), 512, "256 and up: the old divisor rule, so old keys hold");
+        assert_eq!(
+            train_chunk_for(68_608, 255),
+            128,
+            "under 256: 128 or 64, never 192"
+        );
+        assert_eq!(
+            train_chunk_for(68_608, 512),
+            512,
+            "256 and up: the old divisor rule, so old keys hold"
+        );
     }
 
     // what this catches (card 030d70f0; the 5090, 2026-10-11): the floor window reported as a plan
@@ -626,13 +856,30 @@ mod tests {
         ];
         let free = 4_552_916_992;
         let plan = choose_window(67_584, free, &rows, &rows);
-        assert_eq!(plan.window, TRAINING_WINDOW_MIN, "the window bottoms out at the floor");
+        assert_eq!(
+            plan.window, TRAINING_WINDOW_MIN,
+            "the window bottoms out at the floor"
+        );
         let WindowFit::PredictedNoFit { predicted_at_floor } = plan.fit else {
-            panic!("the 5090's rows: the model predicts no window fits beside serving, got {:?}", plan.fit);
+            panic!(
+                "the 5090's rows: the model predicts no window fits beside serving, got {:?}",
+                plan.fit
+            );
         };
-        assert!(predicted_at_floor > free, "the prediction at the floor exceeds what is free: {predicted_at_floor}");
-        assert_eq!(choose_window(67_584, free, &rows[..4], &rows[..4]).fit, WindowFit::Unmodelled, "one window measured: no model, no claim");
-        assert_eq!(choose_window(67_584, u64::MAX, &rows, &rows).fit, WindowFit::Fits, "with room for it, the window fits");
+        assert!(
+            predicted_at_floor > free,
+            "the prediction at the floor exceeds what is free: {predicted_at_floor}"
+        );
+        assert_eq!(
+            choose_window(67_584, free, &rows[..4], &rows[..4]).fit,
+            WindowFit::Unmodelled,
+            "one window measured: no model, no claim"
+        );
+        assert_eq!(
+            choose_window(67_584, u64::MAX, &rows, &rows).fit,
+            WindowFit::Fits,
+            "with room for it, the window fits"
+        );
     }
 
     // what this catches (card d6dae498, and the 5090 2026-10-10 job 00431d4d): the chunk the core
@@ -644,7 +891,11 @@ mod tests {
         // the engine's rule, mirrored: the largest multiple of 256 dividing the window
         assert_eq!(train_chunk_for(1536, 512), 512);
         assert_eq!(train_chunk_for(1536, 256), 256);
-        assert_eq!(train_chunk_for(1280, 512), 256, "1280 = 5 x 256: 512 does not divide it");
+        assert_eq!(
+            train_chunk_for(1280, 512),
+            256,
+            "1280 = 5 x 256: 512 does not divide it"
+        );
         assert_eq!(train_chunk_for(66_560, 512), 512);
         assert_eq!(train_chunk_for(256, 512), 256);
         // what this catches (the 5090, 2026-10-10, job 00431d4d): a lived 68k-window batch was
@@ -655,34 +906,103 @@ mod tests {
         // three rows across two chunks, so the KV term is identified and the floor chunk's graph
         // is predicted, not extrapolated (with rows at one chunk the two-term fit is optimistic
         // under it, and the engine's preflight refusal files the row that corrects it)
-        let truth = GraphModel { per_pos: 35_000.0, per_token: 9.6e6, per_token_per_pos: 380.0 };
-        let rows = [(1536, 256, truth.bytes(1536, 256)), (68608, 512, truth.bytes(68608, 512)), (16896, 256, truth.bytes(16896, 256))];
+        let truth = GraphModel {
+            per_pos: 35_000.0,
+            per_token: 9.6e6,
+            per_token_per_pos: 380.0,
+        };
+        let rows = [
+            (1536, 256, truth.bytes(1536, 256)),
+            (68608, 512, truth.bytes(68608, 512)),
+            (16896, 256, truth.bytes(16896, 256)),
+        ];
         let model = GraphModel::fit(&rows).expect("test: rows fit");
-        assert!(model.per_token_per_pos > 0.0 && model.per_pos > 0.0, "the window and KV terms are real");
+        assert!(
+            model.per_token_per_pos > 0.0 && model.per_pos > 0.0,
+            "the window and KV terms are real"
+        );
         let free = 4142 * mib;
         let w = choose_window(68608, free, &rows, &rows).window;
-        assert!(w % 256 == 0 && w < 68608 && w >= TRAINING_WINDOW_MIN, "a smaller 256-multiple window: {w}");
+        assert!(
+            w % 256 == 0 && w < 68608 && w >= TRAINING_WINDOW_MIN,
+            "a smaller 256-multiple window: {w}"
+        );
         assert!(model.bytes(w, TRAINING_CHUNK_MIN) <= free, "that fits");
-        assert!(model.bytes(w + 256, TRAINING_CHUNK_MIN) > free || w == 68608, "and is the largest that does");
-        assert_eq!(choose_window(68608, free, &rows[..1], &rows[..1]).window, 68608, "one window measured: nothing to calculate, served");
+        assert!(
+            model.bytes(w + 256, TRAINING_CHUNK_MIN) > free || w == 68608,
+            "and is the largest that does"
+        );
+        assert_eq!(
+            choose_window(68608, free, &rows[..1], &rows[..1]).window,
+            68608,
+            "one window measured: nothing to calculate, served"
+        );
         // and the chunk at that window comes from the same model, never the default 512 that the
         // window was not sized for (Cormac on #4920)
         let (c, _) = choose_chunk(w, free, |c| Some(model.bytes(w, c)));
-        assert!(model.bytes(w, c) <= free, "the chunk at the calculated window fits too: {c}");
-        assert_eq!(choose_window(1536, free, &rows, &rows).window, 1536, "never above served");
-        assert_eq!(choose_window(68608, 1, &rows, &rows).window, TRAINING_WINDOW_MIN, "never under the floor");
+        assert!(
+            model.bytes(w, c) <= free,
+            "the chunk at the calculated window fits too: {c}"
+        );
+        assert_eq!(
+            choose_window(1536, free, &rows, &rows).window,
+            1536,
+            "never above served"
+        );
+        assert_eq!(
+            choose_window(68608, 1, &rows, &rows).window,
+            TRAINING_WINDOW_MIN,
+            "never under the floor"
+        );
         // the chunk: unmeasured calibrates at the default; a measurement that fits leases;
         // one that does not fit halves the chunk and asks that shape; the smallest stands
         let gib = 1024u64 * 1024 * 1024;
-        assert_eq!(choose_chunk(1536, 6 * gib, |_| None), (512, None), "never measured: calibrate at the default");
-        assert_eq!(choose_chunk(1536, 6 * gib, |c| (c == 512).then_some(3 * gib)), (512, Some(3 * gib)));
-        let measured = |c: u32| match c { 512 => Some(12 * gib), 256 => Some(5 * gib), _ => None };
-        assert_eq!(choose_chunk(1536, 6 * gib, measured), (256, Some(5 * gib)), "the 5090: 12.6 GB at 512 does not fit 6.2 GB free; 256 does");
-        assert_eq!(choose_chunk(1536, 6 * gib, |c| (c == 512).then_some(12 * gib)), (256, None), "512 too big, 256 never measured: calibrate at 256");
-        assert_eq!(choose_chunk(1536, gib, measured), (128, None), "512 and 256 too big, 128 never measured: calibrate at 128 (fork #52)");
-        let every = |c: u32| match c { 512 => Some(12 * gib), 256 => Some(5 * gib), 128 => Some(3 * gib), 64 => Some(2 * gib), _ => None };
-        assert_eq!(choose_chunk(1536, gib, every), (64, Some(2 * gib)), "nothing fits: the smallest chunk's number stands and the governor waits");
-        assert_eq!(choose_chunk(256, gib, |_| Some(5 * gib)), (64, Some(5 * gib)), "a 256 window steps down to 64 too");
+        assert_eq!(
+            choose_chunk(1536, 6 * gib, |_| None),
+            (512, None),
+            "never measured: calibrate at the default"
+        );
+        assert_eq!(
+            choose_chunk(1536, 6 * gib, |c| (c == 512).then_some(3 * gib)),
+            (512, Some(3 * gib))
+        );
+        let measured = |c: u32| match c {
+            512 => Some(12 * gib),
+            256 => Some(5 * gib),
+            _ => None,
+        };
+        assert_eq!(
+            choose_chunk(1536, 6 * gib, measured),
+            (256, Some(5 * gib)),
+            "the 5090: 12.6 GB at 512 does not fit 6.2 GB free; 256 does"
+        );
+        assert_eq!(
+            choose_chunk(1536, 6 * gib, |c| (c == 512).then_some(12 * gib)),
+            (256, None),
+            "512 too big, 256 never measured: calibrate at 256"
+        );
+        assert_eq!(
+            choose_chunk(1536, gib, measured),
+            (128, None),
+            "512 and 256 too big, 128 never measured: calibrate at 128 (fork #52)"
+        );
+        let every = |c: u32| match c {
+            512 => Some(12 * gib),
+            256 => Some(5 * gib),
+            128 => Some(3 * gib),
+            64 => Some(2 * gib),
+            _ => None,
+        };
+        assert_eq!(
+            choose_chunk(1536, gib, every),
+            (64, Some(2 * gib)),
+            "nothing fits: the smallest chunk's number stands and the governor waits"
+        );
+        assert_eq!(
+            choose_chunk(256, gib, |_| Some(5 * gib)),
+            (64, Some(5 * gib)),
+            "a 256 window steps down to 64 too"
+        );
     }
 
     // what this catches: Kimi's job 598e183c (the 5090 windows box, 2026-10-28): refused at window
@@ -691,10 +1011,26 @@ mod tests {
     // whole; a depth is chosen by its plan, never assumed to fit; and the search is bounded.
     #[test]
     fn a_shallower_depth_holds_her_whole_examples_before_any_window_shrinks() {
-        assert_eq!(shallower_depths(None, 64), vec![32, 16, 8, 4, 2, 1], "halving to one block: log2 rungs");
-        assert_eq!(shallower_depths(Some(8), 64), vec![4, 2, 1], "from an asked depth");
-        assert_eq!(shallower_depths(Some(1), 64), Vec::<u32>::new(), "one block has no rung below it");
-        assert_eq!(shallower_depths(Some(99), 4), vec![2, 1], "an asked depth past the model is the model");
+        assert_eq!(
+            shallower_depths(None, 64),
+            vec![32, 16, 8, 4, 2, 1],
+            "halving to one block: log2 rungs"
+        );
+        assert_eq!(
+            shallower_depths(Some(8), 64),
+            vec![4, 2, 1],
+            "from an asked depth"
+        );
+        assert_eq!(
+            shallower_depths(Some(1), 64),
+            Vec::<u32>::new(),
+            "one block has no rung below it"
+        );
+        assert_eq!(
+            shallower_depths(Some(99), 4),
+            vec![2, 1],
+            "an asked depth past the model is the model"
+        );
 
         let need = 45_312;
         let plan = |window: u32, fit: WindowFit| WindowPlan { window, fit };
@@ -704,21 +1040,46 @@ mod tests {
             Some(32) => plan(40_960, WindowFit::Fits),
             Some(_) => plan(need, WindowFit::Unmodelled),
         };
-        assert_eq!(choose_depth(None, Some(64), need, refused_until_16), (Some(16), plan(need, WindowFit::Unmodelled)), "the first depth that holds her whole examples; its run measures it");
+        assert_eq!(
+            choose_depth(None, Some(64), need, refused_until_16),
+            (Some(16), plan(need, WindowFit::Unmodelled)),
+            "the first depth that holds her whole examples; its run measures it"
+        );
         let holds_at_full = |_: Option<u32>| plan(need, WindowFit::Fits);
-        assert_eq!(choose_depth(None, Some(64), need, holds_at_full).0, None, "a depth that holds stands: no step");
+        assert_eq!(
+            choose_depth(None, Some(64), need, holds_at_full).0,
+            None,
+            "a depth that holds stands: no step"
+        );
         let predicted_no_fit = |depth: Option<u32>| match depth {
             None => plan(30_720, WindowFit::Fits),
-            Some(_) => plan(need, WindowFit::PredictedNoFit { predicted_at_floor: 1 }),
+            Some(_) => plan(
+                need,
+                WindowFit::PredictedNoFit {
+                    predicted_at_floor: 1,
+                },
+            ),
         };
-        assert_eq!(choose_depth(None, Some(64), need, predicted_no_fit), (None, plan(30_720, WindowFit::Fits)), "no depth holds it: the asked depth's smaller window stands");
-        assert_eq!(choose_depth(None, None, need, refused_until_16), (None, plan(30_720, WindowFit::Fits)), "the block count unreported: no rung is offered");
+        assert_eq!(
+            choose_depth(None, Some(64), need, predicted_no_fit),
+            (None, plan(30_720, WindowFit::Fits)),
+            "no depth holds it: the asked depth's smaller window stands"
+        );
+        assert_eq!(
+            choose_depth(None, None, need, refused_until_16),
+            (None, plan(30_720, WindowFit::Fits)),
+            "the block count unreported: no rung is offered"
+        );
         let asked = std::cell::Cell::new(0);
         let counting = |depth: Option<u32>| {
             asked.set(asked.get() + 1);
             predicted_no_fit(depth)
         };
         choose_depth(None, Some(64), need, counting);
-        assert_eq!(asked.get(), 7, "bounded: the asked depth and six rungs, then the window");
+        assert_eq!(
+            asked.get(),
+            7,
+            "bounded: the asked depth and six rungs, then the window"
+        );
     }
 }

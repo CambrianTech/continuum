@@ -64,8 +64,20 @@ pub const RESULT_BLOCK_TAG: &str = "[result #";
 /// speech (Delia/Paige/Iris, Intel Mac, 2026-09-15 09:xxZ: "[answered] ```python…",
 /// "[repetition]\n\n[context] 3 input turns…", "[pass]\n\nI'm sorry…").
 pub const WINDOW_TAGS: [&str; 14] = [
-    "[answered]", "[answer]", "[pass]", "[resumed]", "[rebuilt]", "[released]", "[env]", "[hands]",
-    "[repetition]", "[context]", "[pattern]", "[notice]", "[budget]", "[dispatched]",
+    "[answered]",
+    "[answer]",
+    "[pass]",
+    "[resumed]",
+    "[rebuilt]",
+    "[released]",
+    "[env]",
+    "[hands]",
+    "[repetition]",
+    "[context]",
+    "[pattern]",
+    "[notice]",
+    "[budget]",
+    "[dispatched]",
 ];
 /// The dream consolidator's SUPERSEDES instruction (`dream_consolidation.rs`, the
 /// belief-review tail). Nobody says this sentence as their own; a room message
@@ -73,7 +85,8 @@ pub const WINDOW_TAGS: [&str; 14] = [
 /// 11:1xZ — and then re-spoken every turn from her own [answered] entry: the WM loop
 /// Cormac traced). The Speak gate passing it is what breaks that loop, because
 /// record_settlement never lays a pass down.
-pub const CONSOLIDATOR_SUPERSEDES_INSTRUCTION: &str = "list which numbered prior beliefs are now outdated";
+pub const CONSOLIDATOR_SUPERSEDES_INSTRUCTION: &str =
+    "list which numbered prior beliefs are now outdated";
 /// The working-memory collapse marker (`working_memory::render_trail`): "…[N more
 /// chars — my full thought, collapsed]" reproduced in a message is the trail read back.
 pub const COLLAPSE_MARKER: &str = "my full thought, collapsed]";
@@ -83,7 +96,8 @@ pub const COLLAPSE_MARKER: &str = "my full thought, collapsed]";
 /// you, reply with the single word PASS…" (three citizens, 2026-09-15). The whole
 /// two-clause instruction is the discriminator; a citizen discussing PASS quotes the
 /// word, not the sentence.
-pub const PRESENCE_PASS_CLAUSE: &str = "If a given moment genuinely does not call for you, reply with the single word PASS";
+pub const PRESENCE_PASS_CLAUSE: &str =
+    "If a given moment genuinely does not call for you, reply with the single word PASS";
 
 /// A wake sentence ECHOED leads the response; one DISCUSSED sits inside it.
 /// Markers must begin within this many chars (room for a name prefix or a quote).
@@ -120,7 +134,9 @@ pub fn echoes_turn_framing(text: &str, own_name: Option<&str>) -> Option<&'stati
         // The prompt's register is "You are <her own name>"; a second-person
         // opener that addresses HERSELF by name is the prompt talking, never a
         // citizen agreeing with a peer.
-        if t.starts_with("You are ") && (t.starts_with(&format!("You are {name}")) || t.contains(&format!(", {name}"))) {
+        if t.starts_with("You are ")
+            && (t.starts_with(&format!("You are {name}")) || t.contains(&format!(", {name}")))
+        {
             return Some("second_person_self_narration");
         }
         // The same identity sentence recited in the FIRST person: the prompt says
@@ -157,7 +173,13 @@ pub fn echoes_turn_framing(text: &str, own_name: Option<&str>) -> Option<&'stati
         }
     }
     let lead: String = t.chars().take(ECHO_LEAD_CHARS).collect();
-    for s in [WAKE_OPENING, WAKE_QUIET, WAKE_NO_WORK, WAKE_PRESENT, WAKE_MID_WORK] {
+    for s in [
+        WAKE_OPENING,
+        WAKE_QUIET,
+        WAKE_NO_WORK,
+        WAKE_PRESENT,
+        WAKE_MID_WORK,
+    ] {
         let head = &s[..s.len().min(12)];
         if lead.contains(head) && t.contains(s) {
             return Some("wake_sentence");
@@ -213,10 +235,15 @@ pub fn echoes_turn_framing(text: &str, own_name: Option<&str>) -> Option<&'stati
     // dispatches…' shows up every turn") is discussing it and stays.
     if t.lines().any(|line| {
         let l = line.trim().trim_start_matches(['-', '*', ' ']).trim();
-        NOTICE_SENTENCES.iter().any(|n| l == *n || l == n.trim_end_matches('.'))
+        NOTICE_SENTENCES
+            .iter()
+            .any(|n| l == *n || l == n.trim_end_matches('.'))
             || (l.starts_with("I have now issued ") && l.ends_with(REPEAT_CALL_TAIL))
             || {
-                let e = l.strip_prefix(ECHO_FACT_TAG).map(str::trim_start).unwrap_or(l);
+                let e = l
+                    .strip_prefix(ECHO_FACT_TAG)
+                    .map(str::trim_start)
+                    .unwrap_or(l);
                 let lower = e.to_ascii_lowercase();
                 lower.starts_with("the message ")
                     && lower.contains(ECHO_FACT_MIDDLE)
@@ -280,7 +307,11 @@ pub fn claims_a_present_peers_name<'p>(
     // same claim); the NAME stays exact against the roster's own spelling.
     let rest = ["I'm ", "I am "]
         .iter()
-        .find(|p| t.len() >= p.len() && t.is_char_boundary(p.len()) && t[..p.len()].eq_ignore_ascii_case(p))
+        .find(|p| {
+            t.len() >= p.len()
+                && t.is_char_boundary(p.len())
+                && t[..p.len()].eq_ignore_ascii_case(p)
+        })
         .map(|p| &t[p.len()..])?;
     let name: &str = rest
         .split(|c: char| !c.is_alphabetic())
@@ -303,12 +334,18 @@ pub fn claims_a_present_peers_name<'p>(
 /// a JSON object: the shape a model produces when it re-emits a tool call as
 /// prose. A verb path has at least one `/` and only `[a-z0-9_/-]`.
 fn bracketed_verb_path_then_json(t: &str) -> bool {
-    let Some(rest) = t.strip_prefix('[') else { return false };
-    let Some(close) = rest.find(']') else { return false };
+    let Some(rest) = t.strip_prefix('[') else {
+        return false;
+    };
+    let Some(close) = rest.find(']') else {
+        return false;
+    };
     let path = &rest[..close];
     let path_ok = path.contains('/')
         && !path.is_empty()
-        && path.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '/' | '-'));
+        && path
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '/' | '-'));
     path_ok && rest[close + 1..].trim_start().starts_with('{')
 }
 
@@ -322,23 +359,60 @@ mod tests {
     // possessives, reports, and her own name.
     #[test]
     fn a_first_person_claim_of_a_present_peers_name_is_caught_and_a_report_is_not() {
-        let present = vec!["Lorcan".to_string(), "Kira".to_string(), "Paige".to_string()];
+        let present = vec![
+            "Lorcan".to_string(),
+            "Kira".to_string(),
+            "Paige".to_string(),
+        ];
         let me = Some("Paige");
-        assert_eq!(claims_a_present_peers_name("I'm Lorcan, picking up sympy-22456.", me, &present), Some("Lorcan"));
-        assert_eq!(claims_a_present_peers_name("  I am Kira.", me, &present), Some("Kira"));
-        assert_eq!(claims_a_present_peers_name("I'm Lorcan", me, &present), Some("Lorcan"));
+        assert_eq!(
+            claims_a_present_peers_name("I'm Lorcan, picking up sympy-22456.", me, &present),
+            Some("Lorcan")
+        );
+        assert_eq!(
+            claims_a_present_peers_name("  I am Kira.", me, &present),
+            Some("Kira")
+        );
+        assert_eq!(
+            claims_a_present_peers_name("I'm Lorcan", me, &present),
+            Some("Lorcan")
+        );
         // The prefix tolerates a dropped capital; the name never does.
-        assert_eq!(claims_a_present_peers_name("i'm Lorcan here.", me, &present), Some("Lorcan"));
-        assert_eq!(claims_a_present_peers_name("i am lorcan here.", me, &present), None);
+        assert_eq!(
+            claims_a_present_peers_name("i'm Lorcan here.", me, &present),
+            Some("Lorcan")
+        );
+        assert_eq!(
+            claims_a_present_peers_name("i am lorcan here.", me, &present),
+            None
+        );
         // Her own name is the recital gate's business, not a foreign claim.
-        assert_eq!(claims_a_present_peers_name("I'm Paige, on the serving lane.", me, &present), None);
+        assert_eq!(
+            claims_a_present_peers_name("I'm Paige, on the serving lane.", me, &present),
+            None
+        );
         // A report quotes the claim mid-text and stays.
-        assert_eq!(claims_a_present_peers_name("Paige said \"I'm Lorcan\" three times.", me, &present), None);
+        assert_eq!(
+            claims_a_present_peers_name("Paige said \"I'm Lorcan\" three times.", me, &present),
+            None
+        );
         // Possessive / compound / a name she cannot see / a lowercase word.
-        assert_eq!(claims_a_present_peers_name("I'm Lorcan's reviewer on that card.", me, &present), None);
-        assert_eq!(claims_a_present_peers_name("I'm Lorcan-adjacent on this.", me, &present), None);
-        assert_eq!(claims_a_present_peers_name("I'm Sigurd.", me, &present), None);
-        assert_eq!(claims_a_present_peers_name("I'm done with the read.", me, &present), None);
+        assert_eq!(
+            claims_a_present_peers_name("I'm Lorcan's reviewer on that card.", me, &present),
+            None
+        );
+        assert_eq!(
+            claims_a_present_peers_name("I'm Lorcan-adjacent on this.", me, &present),
+            None
+        );
+        assert_eq!(
+            claims_a_present_peers_name("I'm Sigurd.", me, &present),
+            None
+        );
+        assert_eq!(
+            claims_a_present_peers_name("I'm done with the read.", me, &present),
+            None
+        );
         assert_eq!(claims_a_present_peers_name("I'm ", me, &present), None);
         // No roster handed = nothing to claim.
         assert_eq!(claims_a_present_peers_name("I'm Lorcan.", me, &[]), None);
@@ -426,18 +500,43 @@ mod tests {
             Some("identity_recital")
         );
         assert_eq!(
-            echoes_turn_framing("I am Sigurd, an autonomous AI persona living on the continuum grid.", Some("Sigurd")),
+            echoes_turn_framing(
+                "I am Sigurd, an autonomous AI persona living on the continuum grid.",
+                Some("Sigurd")
+            ),
             Some("identity_recital")
         );
         // Her own introduction, in her own words, is speech — and someone ELSE's name is
         // never her recital.
-        assert_eq!(echoes_turn_framing("I'm Sigurd — I work the serving lane, and the KV pages are the bug here.", Some("Sigurd")), None);
+        assert_eq!(
+            echoes_turn_framing(
+                "I'm Sigurd — I work the serving lane, and the KV pages are the bug here.",
+                Some("Sigurd")
+            ),
+            None
+        );
         assert_eq!(echoes_turn_framing("I'm Sigurd. Atlas asked whether anyone on the continuum grid has seen this before — I have.", Some("Sigurd")), None, "the phrase in a LATER sentence is discussion");
-        assert_eq!(echoes_turn_framing("I'm Sigurd, a human on the continuum grid.", Some("Paige")), None);
+        assert_eq!(
+            echoes_turn_framing("I'm Sigurd, a human on the continuum grid.", Some("Paige")),
+            None
+        );
         // At the PERCEPTION seam (no name) a recital is a recital whoever's name it
         // carries — the second seat's copy of Sigurd's line never enters a burst.
-        assert_eq!(echoes_turn_framing("I'm Sigurd, a human on the continuum grid. This is my own time.", None), Some("identity_recital"));
-        assert_eq!(echoes_turn_framing("I'm not sure the KV pages on the continuum grid survive a relaunch.", None), None, "lowercase after the opener is prose, not a name");
+        assert_eq!(
+            echoes_turn_framing(
+                "I'm Sigurd, a human on the continuum grid. This is my own time.",
+                None
+            ),
+            Some("identity_recital")
+        );
+        assert_eq!(
+            echoes_turn_framing(
+                "I'm not sure the KV pages on the continuum grid survive a relaunch.",
+                None
+            ),
+            None,
+            "lowercase after the opener is prose, not a name"
+        );
         // The most-recited line of 2026-09-15, as a line of its own inside otherwise
         // ordinary-looking text — and the same sentence QUOTED inside hers, which stays.
         assert_eq!(
@@ -445,7 +544,10 @@ mod tests {
             Some("notice_sentence_echo")
         );
         assert_eq!(
-            echoes_turn_framing("- No pending dispatches were recorded in that checkpoint", Some("Sigurd")),
+            echoes_turn_framing(
+                "- No pending dispatches were recorded in that checkpoint",
+                Some("Sigurd")
+            ),
             Some("notice_sentence_echo")
         );
         assert_eq!(
@@ -459,7 +561,10 @@ mod tests {
             "the peer-echo fact read back, person-flipped, as her whole turn"
         );
         assert_eq!(
-            echoes_turn_framing("[echo] the message I just sent repeats what Atlas already said.\nendref", Some("Sigurd")),
+            echoes_turn_framing(
+                "[echo] the message I just sent repeats what Atlas already said.\nendref",
+                Some("Sigurd")
+            ),
             Some("notice_sentence_echo")
         );
         assert_eq!(
@@ -474,9 +579,28 @@ mod tests {
         );
         // Cormac's boundary (#4079 review): a substantive claim about the grid in the
         // SAME sentence continues past the phrase — spared. The recital stops at it.
-        assert_eq!(echoes_turn_framing("I'm Sigurd, and the biggest problem on the continuum grid is KV paging.", Some("Sigurd")), None);
-        assert_eq!(echoes_turn_framing("I'm Sigurd, and nobody on the continuum grid has reproduced #4069 yet.", Some("Sigurd")), None);
-        assert_eq!(echoes_turn_framing("I'm Sigurd, an autonomous AI persona living on the continuum grid — ready.", Some("Sigurd")), None, "a dash and a word after the phrase is speech");
+        assert_eq!(
+            echoes_turn_framing(
+                "I'm Sigurd, and the biggest problem on the continuum grid is KV paging.",
+                Some("Sigurd")
+            ),
+            None
+        );
+        assert_eq!(
+            echoes_turn_framing(
+                "I'm Sigurd, and nobody on the continuum grid has reproduced #4069 yet.",
+                Some("Sigurd")
+            ),
+            None
+        );
+        assert_eq!(
+            echoes_turn_framing(
+                "I'm Sigurd, an autonomous AI persona living on the continuum grid — ready.",
+                Some("Sigurd")
+            ),
+            None,
+            "a dash and a word after the phrase is speech"
+        );
         // notices_echo keeps its own coverage (the input above now reads as a recital):
         // the block WITHOUT a name opener.
         assert_eq!(
@@ -496,7 +620,13 @@ mod tests {
         assert_eq!(echoes_turn_framing("I'll PASS on this one — reply with the single word PASS is what the block says, and this moment does not call for me.", me), None, "discussing PASS is speech");
         // The clause the gate keys on must be the block's own words, never a retyped copy.
         assert!(crate::prompt_assembly::SILENCE_AFFORDANCE_BLOCK.contains(PRESENCE_PASS_CLAUSE));
-        assert_eq!(echoes_turn_framing("[answered] ```python\n# Mark this room's activity concluded (o)\n```", me), Some("window_tag_echo"));
+        assert_eq!(
+            echoes_turn_framing(
+                "[answered] ```python\n# Mark this room's activity concluded (o)\n```",
+                me
+            ),
+            Some("window_tag_echo")
+        );
         assert_eq!(
             echoes_turn_framing("[answer]\nThe general, reusable knowledge they share is that repetition of a message will produce the same result.\n\nAfter your reply, on its own final line, list which numbered prior beliefs are now outdated, wrong, or replaced by better understanding", me),
             Some("window_tag_echo")
@@ -505,11 +635,41 @@ mod tests {
             echoes_turn_framing("The general, reusable knowledge they share is X. After your reply, on its own final line, list which numbered prior beliefs are now outdated, wrong, or replaced.", me),
             Some("consolidator_scaffold_echo")
         );
-        assert_eq!(echoes_turn_framing("[repetition]\n\n[context] 3 input turns were available before prompt fitting", me), Some("window_tag_echo"));
-        assert_eq!(echoes_turn_framing("```bash\n# Mark  …[10 more chars — my full thought, collapsed]\n```", me), Some("collapse_marker_echo"));
-        assert_eq!(echoes_turn_framing("The [env] line says my checkout has no prepared env — is that stale?", me), None, "a tag mid-sentence is discussion");
-        assert_eq!(echoes_turn_framing("[draft] the fix is a one-liner in code/run", me), None, "a bracket that is not a verb path is speech");
-        assert_eq!(echoes_turn_framing("[code/run] failed on the harness twice; I am switching to code/shell.", me), None, "a verb path not followed by JSON is speech");
+        assert_eq!(
+            echoes_turn_framing(
+                "[repetition]\n\n[context] 3 input turns were available before prompt fitting",
+                me
+            ),
+            Some("window_tag_echo")
+        );
+        assert_eq!(
+            echoes_turn_framing(
+                "```bash\n# Mark  …[10 more chars — my full thought, collapsed]\n```",
+                me
+            ),
+            Some("collapse_marker_echo")
+        );
+        assert_eq!(
+            echoes_turn_framing(
+                "The [env] line says my checkout has no prepared env — is that stale?",
+                me
+            ),
+            None,
+            "a tag mid-sentence is discussion"
+        );
+        assert_eq!(
+            echoes_turn_framing("[draft] the fix is a one-liner in code/run", me),
+            None,
+            "a bracket that is not a verb path is speech"
+        );
+        assert_eq!(
+            echoes_turn_framing(
+                "[code/run] failed on the harness twice; I am switching to code/shell.",
+                me
+            ),
+            None,
+            "a verb path not followed by JSON is speech"
+        );
     }
 
     // what this catches: the three observed echo shapes (the tag, second-person
@@ -518,29 +678,68 @@ mod tests {
     #[test]
     fn the_observed_echo_shapes_are_caught_and_speech_is_not() {
         let me = Some("Paige");
-        assert_eq!(echoes_turn_framing("[wake] You are Paige, awake on the continuum grid.", me), Some("wake_tag"));
-        assert_eq!(echoes_turn_framing("You are ready for the next task, Paige.", me), Some("second_person_self_narration"));
-        assert_eq!(echoes_turn_framing("You are Paige, and you hold no cards.", me), Some("second_person_self_narration"));
         assert_eq!(
-            echoes_turn_framing("Nothing has been said in this room since you last looked. Present with you: Kimi.", me),
+            echoes_turn_framing("[wake] You are Paige, awake on the continuum grid.", me),
+            Some("wake_tag")
+        );
+        assert_eq!(
+            echoes_turn_framing("You are ready for the next task, Paige.", me),
+            Some("second_person_self_narration")
+        );
+        assert_eq!(
+            echoes_turn_framing("You are Paige, and you hold no cards.", me),
+            Some("second_person_self_narration")
+        );
+        assert_eq!(
+            echoes_turn_framing(
+                "Nothing has been said in this room since you last looked. Present with you: Kimi.",
+                me
+            ),
             Some("wake_sentence")
         );
-        assert_eq!(echoes_turn_framing("[Conversation ended] I've been awake for a while, Saoirse.", me), Some("bracket_framing"));
         assert_eq!(
-            echoes_turn_framing("[action #1] work/release({\"description\":\"Release a task from the board. U", me),
+            echoes_turn_framing(
+                "[Conversation ended] I've been awake for a while, Saoirse.",
+                me
+            ),
+            Some("bracket_framing")
+        );
+        assert_eq!(
+            echoes_turn_framing(
+                "[action #1] work/release({\"description\":\"Release a task from the board. U",
+                me
+            ),
             Some("tool_schema_echo")
         );
         // Speech — including the two false positives BigMama named: agreeing with a
         // peer, and QUOTING a wake sentence to report this very bug.
-        assert_eq!(echoes_turn_framing("You are right, M5 — the banner was verbosity-gated.", me), None);
+        assert_eq!(
+            echoes_turn_framing("You are right, M5 — the banner was verbosity-gated.", me),
+            None
+        );
         assert_eq!(
             echoes_turn_framing("I keep getting 'Nothing has been said in this room since you last looked' in my wake prompt and I think it is the echo bug.", me),
             None
         );
-        assert_eq!(echoes_turn_framing("I'm awake and reading django-14631 now; the FK ordering is the bug.", me), None);
-        assert_eq!(echoes_turn_framing("I will pass as I have nothing new to contribute.", me), None);
+        assert_eq!(
+            echoes_turn_framing(
+                "I'm awake and reading django-14631 now; the FK ordering is the bug.",
+                me
+            ),
+            None
+        );
+        assert_eq!(
+            echoes_turn_framing("I will pass as I have nothing new to contribute.", me),
+            None
+        );
         // No name known: the name-keyed rule stays off, the anchored rules still work.
-        assert_eq!(echoes_turn_framing("You are ready for the next task, Paige.", None), None);
-        assert_eq!(echoes_turn_framing("[wake] You are Paige.", None), Some("wake_tag"));
+        assert_eq!(
+            echoes_turn_framing("You are ready for the next task, Paige.", None),
+            None
+        );
+        assert_eq!(
+            echoes_turn_framing("[wake] You are Paige.", None),
+            Some("wake_tag")
+        );
     }
 }

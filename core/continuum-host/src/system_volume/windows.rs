@@ -11,7 +11,9 @@ pub(super) fn mount_comparison_path(path: &Path) -> PathBuf {
         return path.to_path_buf();
     };
     let mut normalized = match prefix.kind() {
-        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => PathBuf::from(format!("{}:", char::from(letter.to_ascii_uppercase()))),
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            PathBuf::from(format!("{}:", char::from(letter.to_ascii_uppercase())))
+        }
         Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
             let mut root = PathBuf::from(r"\\");
             root.push(server);

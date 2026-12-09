@@ -14,7 +14,9 @@ use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use livekit_api::access_token::{AccessToken, VideoGrants};
 
-use continuum_bridge_protocol::{ParticipantMetadata, ParticipantRole, SAMPLE_RATE, SAMPLES_PER_10MS};
+use continuum_bridge_protocol::{
+    ParticipantMetadata, ParticipantRole, SAMPLES_PER_10MS, SAMPLE_RATE,
+};
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -68,7 +70,10 @@ impl Agent {
             .await
             .map_err(|e| format!("Failed to connect agent: {}", e))?;
 
-        info!("🔊 Agent '{}' connected to room '{}'", persona_name, call_id);
+        info!(
+            "🔊 Agent '{}' connected to room '{}'",
+            persona_name, call_id
+        );
 
         // Create and publish audio track
         let audio_source = NativeAudioSource::new(
@@ -94,7 +99,10 @@ impl Agent {
             .map_err(|e| format!("Failed to publish audio track: {}", e))?;
 
         let audio_track_sid: String = audio_pub.sid().into();
-        info!("🔊 Audio track published: {}", &audio_track_sid[..8.min(audio_track_sid.len())]);
+        info!(
+            "🔊 Audio track published: {}",
+            &audio_track_sid[..8.min(audio_track_sid.len())]
+        );
 
         let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
 
@@ -139,10 +147,7 @@ impl Agent {
             Some(s) => s,
             None => {
                 // Lazily create video source on first frame
-                let new_source = NativeVideoSource::new(VideoResolution {
-                    width,
-                    height,
-                }, false);
+                let new_source = NativeVideoSource::new(VideoResolution { width, height }, false);
                 let video_track = LocalVideoTrack::create_video_track(
                     &format!("{}-avatar", self.identity),
                     RtcVideoSource::Native(new_source.clone()),
@@ -278,7 +283,11 @@ impl AgentManager {
     pub async fn leave_all(&self, call_id: &str) {
         let keys: Vec<AgentKey> = {
             let agents = self.agents.read().await;
-            agents.keys().filter(|(c, _)| c == call_id).cloned().collect()
+            agents
+                .keys()
+                .filter(|(c, _)| c == call_id)
+                .cloned()
+                .collect()
         };
         for (c, u) in keys {
             self.leave_room(&c, &u).await;
@@ -332,7 +341,10 @@ impl AgentManager {
         {
             let listeners = self.listeners.read().await;
             if listeners.contains_key(call_id) {
-                info!("🎤 STT listener already active for {}", &call_id[..8.min(call_id.len())]);
+                info!(
+                    "🎤 STT listener already active for {}",
+                    &call_id[..8.min(call_id.len())]
+                );
                 return Ok(());
             }
         }
@@ -341,14 +353,21 @@ impl AgentManager {
         let metadata = ParticipantMetadata::new(ParticipantRole::SttListener);
         let token = generate_token(&listener_id, "STT", call_id, true, &metadata)?;
 
-        let (room, mut room_events) = Room::connect(&self.livekit_url, &token, RoomOptions::default())
-            .await
-            .map_err(|e| format!("Failed to connect STT listener: {}", e))?;
+        let (room, mut room_events) =
+            Room::connect(&self.livekit_url, &token, RoomOptions::default())
+                .await
+                .map_err(|e| format!("Failed to connect STT listener: {}", e))?;
 
-        info!("🎤 STT listener connected to room '{}'", &call_id[..8.min(call_id.len())]);
+        info!(
+            "🎤 STT listener connected to room '{}'",
+            &call_id[..8.min(call_id.len())]
+        );
 
         let room = Arc::new(room);
-        self.listeners.write().await.insert(call_id.to_string(), room.clone());
+        self.listeners
+            .write()
+            .await
+            .insert(call_id.to_string(), room.clone());
 
         // Notify core that listener is ready
         let _ = self.audio_tx.send(EventWithPayload {
@@ -366,7 +385,11 @@ impl AgentManager {
         tokio::spawn(async move {
             while let Some(event) = room_events.recv().await {
                 match event {
-                    RoomEvent::TrackSubscribed { track, publication, participant } => {
+                    RoomEvent::TrackSubscribed {
+                        track,
+                        publication,
+                        participant,
+                    } => {
                         let speaker_id = participant.identity().to_string();
                         let speaker_name = participant.name().to_string();
                         let meta = ParticipantMetadata::from_json(&participant.metadata());
@@ -384,7 +407,11 @@ impl AgentManager {
                                 }
 
                                 let track_sid: String = publication.sid().into();
-                                info!("🎤 Subscribed to audio from '{}' ({})", speaker_name, &speaker_id[..8.min(speaker_id.len())]);
+                                info!(
+                                    "🎤 Subscribed to audio from '{}' ({})",
+                                    speaker_name,
+                                    &speaker_id[..8.min(speaker_id.len())]
+                                );
 
                                 let tx = audio_tx.clone();
                                 let mtx = media_plane_tx.clone();
@@ -397,19 +424,34 @@ impl AgentManager {
                                 // and sends raw PCM to core for VAD/STT processing
                                 tokio::spawn(async move {
                                     forward_audio_to_core(
-                                        audio_track, tx, mtx, cid, sid, sname, tsid,
-                                    ).await;
+                                        audio_track,
+                                        tx,
+                                        mtx,
+                                        cid,
+                                        sid,
+                                        sname,
+                                        tsid,
+                                    )
+                                    .await;
                                 });
                             }
                             RemoteTrack::Video(video_track) => {
-                                let is_visible = meta.as_ref().map(|m| {
-                                    m.role == ParticipantRole::Human || m.role == ParticipantRole::AiPersona
-                                }).unwrap_or(true);
+                                let is_visible = meta
+                                    .as_ref()
+                                    .map(|m| {
+                                        m.role == ParticipantRole::Human
+                                            || m.role == ParticipantRole::AiPersona
+                                    })
+                                    .unwrap_or(true);
                                 if !is_visible {
                                     continue;
                                 }
 
-                                info!("👁 Subscribed to video from '{}' ({})", speaker_name, &speaker_id[..8.min(speaker_id.len())]);
+                                info!(
+                                    "👁 Subscribed to video from '{}' ({})",
+                                    speaker_name,
+                                    &speaker_id[..8.min(speaker_id.len())]
+                                );
 
                                 let tx = audio_tx.clone();
                                 let mtx = media_plane_tx.clone();
@@ -426,9 +468,13 @@ impl AgentManager {
                     }
                     RoomEvent::ParticipantConnected(p) => {
                         let meta = ParticipantMetadata::from_json(&p.metadata());
-                        let is_visible = meta.as_ref().map(|m| {
-                            m.role == ParticipantRole::Human || m.role == ParticipantRole::AiPersona
-                        }).unwrap_or(true);
+                        let is_visible = meta
+                            .as_ref()
+                            .map(|m| {
+                                m.role == ParticipantRole::Human
+                                    || m.role == ParticipantRole::AiPersona
+                            })
+                            .unwrap_or(true);
                         if is_visible {
                             let _ = audio_tx.send(EventWithPayload {
                                 event: continuum_bridge_protocol::BridgeEvent::ParticipantJoined {
@@ -471,7 +517,10 @@ impl AgentManager {
     /// Stop STT listener for a call.
     pub async fn stop_listener(&self, call_id: &str) {
         if let Some(room) = self.listeners.write().await.remove(call_id) {
-            info!("🎤 Stopping STT listener for {}", &call_id[..8.min(call_id.len())]);
+            info!(
+                "🎤 Stopping STT listener for {}",
+                &call_id[..8.min(call_id.len())]
+            );
             let _ = room.close().await;
         }
     }
@@ -492,8 +541,8 @@ async fn forward_audio_to_core(
     speaker_name: String,
     track_sid: String,
 ) {
-    use livekit::webrtc::audio_stream::native::NativeAudioStream;
     use futures_util::StreamExt;
+    use livekit::webrtc::audio_stream::native::NativeAudioStream;
 
     let mut stream = NativeAudioStream::new(
         audio_track.rtc_track(),
@@ -526,7 +575,10 @@ async fn forward_audio_to_core(
         if frame_count == 1 {
             info!(
                 "🎤 First audio frame from '{}': {} samples, sr={} → binary ch {}",
-                speaker_name, samples.len(), frame.sample_rate, channel
+                speaker_name,
+                samples.len(),
+                frame.sample_rate,
+                channel
             );
         }
 
@@ -568,8 +620,8 @@ async fn forward_video_to_core(
     speaker_id: String,
     speaker_name: String,
 ) {
-    use livekit::webrtc::video_stream::native::NativeVideoStream;
     use futures_util::StreamExt;
+    use livekit::webrtc::video_stream::native::NativeVideoStream;
 
     let video_stream = NativeVideoStream::new(video_track.rtc_track());
     let mut pinned_stream = std::pin::pin!(video_stream);
@@ -650,7 +702,9 @@ async fn forward_video_to_core(
             }
 
             let mut jpeg_buf = std::io::Cursor::new(Vec::new());
-            rgb_img.write_to(&mut jpeg_buf, image::ImageFormat::Jpeg).ok();
+            rgb_img
+                .write_to(&mut jpeg_buf, image::ImageFormat::Jpeg)
+                .ok();
             let jpeg = jpeg_buf.into_inner();
 
             if jpeg.is_empty() {
@@ -676,7 +730,10 @@ async fn forward_video_to_core(
         last_capture = std::time::Instant::now();
 
         if frame_count == 1 {
-            info!("👁 First video frame from '{}': {}x{}", speaker_name, width, height);
+            info!(
+                "👁 First video frame from '{}': {}x{}",
+                speaker_name, width, height
+            );
         }
     }
 
@@ -695,7 +752,8 @@ fn generate_token(
     metadata: &ParticipantMetadata,
 ) -> Result<String, String> {
     let api_key = std::env::var("LIVEKIT_API_KEY").unwrap_or_else(|_| DEV_API_KEY.to_string());
-    let api_secret = std::env::var("LIVEKIT_API_SECRET").unwrap_or_else(|_| DEV_API_SECRET.to_string());
+    let api_secret =
+        std::env::var("LIVEKIT_API_SECRET").unwrap_or_else(|_| DEV_API_SECRET.to_string());
     AccessToken::with_api_key(&api_key, &api_secret)
         .with_identity(identity)
         .with_name(name)
@@ -729,8 +787,10 @@ fn rgba_to_i420_into(rgba: &[u8], buffer: &mut I420Buffer, width: u32, height: u
 
             if y % 2 == 0 && x % 2 == 0 {
                 let uv_idx = (y / 2) * (w / 2) + (x / 2);
-                data_u[uv_idx] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
-                data_v[uv_idx] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+                data_u[uv_idx] =
+                    (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+                data_v[uv_idx] =
+                    (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
             }
         }
     }

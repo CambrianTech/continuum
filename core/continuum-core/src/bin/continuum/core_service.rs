@@ -8,9 +8,12 @@ pub(super) async fn require_service_medium() -> Result<Option<i32>, String> {
     if !continuum_cli_lifecycle::installed_release::needs_medium_relaunch(
         unelevated_service::token_integrity(),
         std::env::var_os(unelevated_service::UNELEVATED_MARKER).is_some(),
-    )? { return Ok(None); }
+    )? {
+        return Ok(None);
+    }
     let code = tokio::task::spawn_blocking(unelevated_service::relaunch_unelevated)
-        .await.map_err(|e| format!("service privilege drop failed: {e}"))??;
+        .await
+        .map_err(|e| format!("service privilege drop failed: {e}"))??;
     Ok(Some(code))
 }
 
@@ -18,7 +21,10 @@ pub(super) async fn require_service_medium() -> Result<Option<i32>, String> {
 /// A prebuilt reboot already owns the install lease: refuse here instead of
 /// recursively relaunching the CLI and deadlocking on that same lease.
 #[cfg(any(windows, test))]
-pub(super) fn require_prebuilt_runtime_medium(integrity: Result<u32, String>, marker: bool) -> Result<(), String> {
+pub(super) fn require_prebuilt_runtime_medium(
+    integrity: Result<u32, String>,
+    marker: bool,
+) -> Result<(), String> {
     if continuum_cli_lifecycle::installed_release::needs_medium_relaunch(integrity, marker)? {
         return Err("explicit prebuilt reboot must run from a normal-user terminal; no shutdown or media launch was performed".into());
     }
@@ -28,48 +34,89 @@ pub(super) fn require_prebuilt_runtime_medium(integrity: Result<u32, String>, ma
 /// Fixed protected task action: verify normal-user integrity BEFORE reading the
 /// caller-owned selection. Core and deploy share this boundary and receipt owner.
 pub(super) async fn installed_service(args: Vec<String>) -> Result<i32, String> {
-    if args == ["--protocol"] { println!("{}", continuum_cli_lifecycle::installed_release::SUPERVISOR_PROTOCOL_VERSION); return Ok(0); }
+    if args == ["--protocol"] {
+        println!(
+            "{}",
+            continuum_cli_lifecycle::installed_release::SUPERVISOR_PROTOCOL_VERSION
+        );
+        return Ok(0);
+    }
     #[cfg(not(windows))]
-    { let _ = args; Err("installed-service is supported only on Windows".into()) }
+    {
+        let _ = args;
+        Err("installed-service is supported only on Windows".into())
+    }
     #[cfg(windows)]
     {
         use continuum_cli_lifecycle::installed_release;
-        if args.len()!=2 || !matches!(args[0].as_str(), "core"|"deploy") {
+        if args.len() != 2 || !matches!(args[0].as_str(), "core" | "deploy") {
             return Err("installed-service requires core|deploy <active-receipt>".into());
         }
-        if let Some(code) = require_service_medium().await? { return Ok(code); }
+        if let Some(code) = require_service_medium().await? {
+            return Ok(code);
+        }
         let home = PathBuf::from(home_dir()?).join(".continuum");
         let sid = supervisor_install::caller_sid().await?;
-        let program_files = PathBuf::from(std::env::var_os("ProgramFiles").ok_or("ProgramFiles is unset")?);
-        let executable = std::env::current_exe().map_err(|e|e.to_string())?;
-        let envelope = installed_release::Envelope { schema:2, active_release:args[1].clone(), bootstrap:executable.to_string_lossy().into_owned() };
-        envelope.validate(&home,&program_files,&sid)?;
+        let program_files =
+            PathBuf::from(std::env::var_os("ProgramFiles").ok_or("ProgramFiles is unset")?);
+        let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+        let envelope = installed_release::Envelope {
+            schema: 2,
+            active_release: args[1].clone(),
+            bootstrap: executable.to_string_lossy().into_owned(),
+        };
+        envelope.validate(&home, &program_files, &sid)?;
         let startup = supervisor_install::maintenance::StartupPermit::acquire(&home).await?;
         let path = Path::new(&envelope.active_release);
         let text = installed_release::read_receipt(path)?;
         let payload = continuum_core::paths::payload_root(&home)?;
-        let selected = installed_release::validate_receipt(&text,&home,&payload,&sid)?;
+        let selected = installed_release::validate_receipt(&text, &home, &payload, &sid)?;
         let release = &selected.release;
         let mut command = if args[0] == "core" {
             // The validated launcher owns media startup as well as the core host.
             // Select it only after the shared Medium gate and receipt validation.
-            installed_runtime_command(&PreparedCoreService::shell()?, release, Path::new(&release.artifact), &release.socket)
+            installed_runtime_command(
+                &PreparedCoreService::shell()?,
+                release,
+                Path::new(&release.artifact),
+                &release.socket,
+            )
         } else {
             let mut command = std::process::Command::new(&release.cli);
             command.arg("deploy-consume");
             command
         };
-        command.current_dir(Path::new(&release.cli).parent().ok_or("release has no directory")?);
+        command.current_dir(
+            Path::new(&release.cli)
+                .parent()
+                .ok_or("release has no directory")?,
+        );
         command.env("CONTINUUM_CORE_SOCKET", &release.socket);
-        std::fs::create_dir_all(&release.log_directory).map_err(|e|e.to_string())?;
-        let logfile = Path::new(&release.log_directory).join(if args[0]=="core" { "service-bootstrap.log" } else { "deploy-bootstrap.log" });
-        let log = std::fs::OpenOptions::new().create(true).append(true).open(logfile).map_err(|e|e.to_string())?;
+        std::fs::create_dir_all(&release.log_directory).map_err(|e| e.to_string())?;
+        let logfile = Path::new(&release.log_directory).join(if args[0] == "core" {
+            "service-bootstrap.log"
+        } else {
+            "deploy-bootstrap.log"
+        });
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(logfile)
+            .map_err(|e| e.to_string())?;
         // Atomic selection may advance after this final read; pins guarantee this
         // selected generation remains valid. The installing parent checks its SHA.
-        if installed_release::read_receipt(path)? != text { return Err("active release changed during supervisor selection".into()); }
-        let tree = continuum_cli_lifecycle::windows_launch::spawn_owned_logged(&command,&log,&log,0x0800_0000).map_err(|e|e.to_string())?;
+        if installed_release::read_receipt(path)? != text {
+            return Err("active release changed during supervisor selection".into());
+        }
+        let tree = continuum_cli_lifecycle::windows_launch::spawn_owned_logged(
+            &command,
+            &log,
+            &log,
+            0x0800_0000,
+        )
+        .map_err(|e| e.to_string())?;
         drop(startup); // Maintenance must drain this already-created child.
-        let status = tree.wait().await.map_err(|e|e.to_string())?;
+        let status = tree.wait().await.map_err(|e| e.to_string())?;
         drop(selected);
         Ok(status.code().unwrap_or(1)) // No normal exit code means the supervised child failed.
     }
@@ -87,9 +134,13 @@ pub(super) async fn service_host(args: Vec<String>) -> Result<i32, String> {
     {
         use std::os::windows::process::CommandExt;
         if !(3..=4).contains(&args.len()) || args.iter().any(|arg| arg.is_empty()) {
-            return Err("service-host requires <core-path> <socket> <engine-path> [eye-root]".to_string());
+            return Err(
+                "service-host requires <core-path> <socket> <engine-path> [eye-root]".to_string(),
+            );
         }
-        if let Some(code) = require_service_medium().await? { return Ok(code); }
+        if let Some(code) = require_service_medium().await? {
+            return Ok(code);
+        }
         let mut command = direct_core_command(Path::new(&args[0]), &args[1]);
         apply_core_runtime_env(&mut command)?;
         // The engine the core runs is the slot `current` names, never an injected
@@ -107,10 +158,16 @@ pub(super) async fn service_host(args: Vec<String>) -> Result<i32, String> {
             let home = continuum_core::paths::continuum_home()?;
             let root = continuum_core::inference::engine_slots::root(&home)?;
             match continuum_core::inference::engine_slots::bootstrap_service_engine(&root, engine) {
-                Ok(true) => eprintln!("service-host: {} is now the current engine", engine.display()),
+                Ok(true) => eprintln!(
+                    "service-host: {} is now the current engine",
+                    engine.display()
+                ),
                 Ok(false) => {}
                 Err(why) => {
-                    return Err(format!("service-host cannot register managed engine {}: {why}", engine.display()));
+                    return Err(format!(
+                        "service-host cannot register managed engine {}: {why}",
+                        engine.display()
+                    ));
                 }
             }
         }
@@ -118,8 +175,12 @@ pub(super) async fn service_host(args: Vec<String>) -> Result<i32, String> {
         // Use the effective CHILD environment, including config.env, exactly as
         // the core listener will. Task-host environment can differ from it.
         let tcp = command_env(&command, "CONTINUUM_CORE_TCP");
-        let endpoint = format!("tcp://127.0.0.1:{}",
-            continuum_core::ipc::endpoint_paths::tcp_port_from(tcp.as_deref().and_then(|s| s.to_str())));
+        let endpoint = format!(
+            "tcp://127.0.0.1:{}",
+            continuum_core::ipc::endpoint_paths::tcp_port_from(
+                tcp.as_deref().and_then(|s| s.to_str())
+            )
+        );
         command.stdin(Stdio::null()).creation_flags(0x0800_0000);
         let mut command = tokio::process::Command::from(command);
         command.kill_on_drop(true);
@@ -205,9 +266,17 @@ pub(super) struct CoreServiceTask {
 pub(super) fn resolve_service_path(path: impl AsRef<Path>) -> Result<PathBuf, String> {
     let path = path.as_ref();
     if !path.is_absolute() {
-        return Err(format!("ContinuumCore path must be absolute: {}", path.display()));
+        return Err(format!(
+            "ContinuumCore path must be absolute: {}",
+            path.display()
+        ));
     }
-    std::fs::canonicalize(path).map_err(|e| format!("ContinuumCore path {} cannot be resolved: {e}", path.display()))
+    std::fs::canonicalize(path).map_err(|e| {
+        format!(
+            "ContinuumCore path {} cannot be resolved: {e}",
+            path.display()
+        )
+    })
 }
 
 #[cfg(any(windows, test))]
@@ -245,14 +314,23 @@ impl CoreServiceTask {
         Ok(description)
     }
 
-    pub(super) fn validate(&self, candidate: &PrebuiltCore, socket: &str, shell: &Path) -> Result<(), String> {
+    pub(super) fn validate(
+        &self,
+        candidate: &PrebuiltCore,
+        socket: &str,
+        shell: &Path,
+    ) -> Result<(), String> {
         let description = self.runtime_paths_resolve()?;
-        if self.installed.is_some() { description.installer_root()?; }
+        if self.installed.is_some() {
+            description.installer_root()?;
+        }
         let resolve = resolve_service_path;
         // Each refusal names its condition and both values: one message for four conditions
         // left the 5090's deploy log unable to say which held (card f5fd64ad).
         if !self.enabled {
-            return Err("ContinuumCore's scheduled task is disabled; rerun the installer".to_string());
+            return Err(
+                "ContinuumCore's scheduled task is disabled; rerun the installer".to_string(),
+            );
         }
         let selected = resolve(&description.artifact)?;
         if selected != candidate.path {
@@ -316,13 +394,20 @@ impl CoreServiceTask {
             description.socket, description.engine, description.log_directory,
         );
         if let Some(root) = &description.eye_root {
-            if !Path::new(root).is_absolute() || root.contains(['"', '\r', '\n']) || root.ends_with('\\') {
-                return Err("ContinuumCore eyeRoot must be an absolute, quotable asset directory".into());
+            if !Path::new(root).is_absolute()
+                || root.contains(['"', '\r', '\n'])
+                || root.ends_with('\\')
+            {
+                return Err(
+                    "ContinuumCore eyeRoot must be an absolute, quotable asset directory".into(),
+                );
             }
             expected.push_str(&format!(" -EyeRoot \"{root}\""));
         }
         if let Some(envelope) = &self.installed {
-            if resolve(&self.command)? != resolve(&envelope.bootstrap)? || self.arguments != envelope.arguments("core") {
+            if resolve(&self.command)? != resolve(&envelope.bootstrap)?
+                || self.arguments != envelope.arguments("core")
+            {
                 return Err("ContinuumCore stable bootstrap action differs".into());
             }
         } else if self.arguments != expected {
@@ -345,24 +430,35 @@ pub(super) struct PreparedCoreService {
 impl PreparedCoreService {
     #[cfg(windows)]
     pub(super) async fn unwind_engine_promotion(&self, failed: String) -> String {
-        let Some(selection) = &self.engine_selection else { return failed; };
+        let Some(selection) = &self.engine_selection else {
+            return failed;
+        };
         match Self::query().await {
-            Ok(current) if current.description == self.task.description => match selection.restore() {
-                Ok(()) => failed,
-                Err(reason) => format!("{failed}; engine recovery refused: {reason}"),
-            },
+            Ok(current) if current.description == self.task.description => {
+                match selection.restore() {
+                    Ok(()) => failed,
+                    Err(reason) => format!("{failed}; engine recovery refused: {reason}"),
+                }
+            }
             _ => format!("{failed}; preserved changed or uninspectable supervisor selection"),
         }
     }
 
     #[cfg(windows)]
     pub(super) async fn installer_root() -> Result<PathBuf, String> {
-        Self::query().await?.runtime_paths_resolve()?.installer_root()
+        Self::query()
+            .await?
+            .runtime_paths_resolve()?
+            .installer_root()
     }
     #[cfg(windows)]
     pub(super) async fn browser_release(repo: &Path, check: bool) -> Result<String, String> {
         let repo = repo.to_string_lossy().replace('\'', "''");
-        let action = if check { "Get-CoreBrowserReleaseDrift" } else { "Update-CoreBrowserRelease" };
+        let action = if check {
+            "Get-CoreBrowserReleaseDrift"
+        } else {
+            "Update-CoreBrowserRelease"
+        };
         let script = format!(
             "$ErrorActionPreference='Stop'; . '{repo}/tools/scripts/lib/install-common.ps1'; . '{repo}/tools/scripts/lib/windows-service.ps1'; . '{repo}/tools/scripts/lib/win-modules.ps1'; {action} -RepoRoot '{repo}'"
         );
@@ -402,16 +498,25 @@ impl PreparedCoreService {
     }
 
     #[cfg(windows)]
-    pub(super) async fn prepare_engine(repo: &Path, prebuilt_only: bool) -> Result<Option<(String, PathBuf)>, String> {
+    pub(super) async fn prepare_engine(
+        repo: &Path,
+        prebuilt_only: bool,
+    ) -> Result<Option<(String, PathBuf)>, String> {
         if !prebuilt_only && Self::engine_drift(repo).await?.is_empty() {
             return Ok(None);
         }
         let original = Self::query().await?.description;
         let receipt = BuildReceipt::create()?;
         let repo_arg = repo.to_string_lossy().replace('\'', "''");
-        let environment = if prebuilt_only { String::new() } else {
+        let environment = if prebuilt_only {
+            String::new()
+        } else {
             let cuda = build_env_cuda(repo)?;
-            format!("$env:CUDA_PATH='{}'; $env:NVCC_PREPEND_FLAGS='{}';", cuda.cuda_path.replace('\'', "''"), cuda.nvcc_prepend_flags.replace('\'', "''"))
+            format!(
+                "$env:CUDA_PATH='{}'; $env:NVCC_PREPEND_FLAGS='{}';",
+                cuda.cuda_path.replace('\'', "''"),
+                cuda.nvcc_prepend_flags.replace('\'', "''")
+            )
         };
         let mode = if prebuilt_only { " -PrebuiltOnly" } else { "" };
         let script = format!(
@@ -431,7 +536,11 @@ impl PreparedCoreService {
     }
 
     #[cfg(windows)]
-    pub(super) async fn register_engine(repo: &Path, original: &str, engine: &Path) -> Result<(), String> {
+    pub(super) async fn register_engine(
+        repo: &Path,
+        original: &str,
+        engine: &Path,
+    ) -> Result<(), String> {
         if Self::query().await?.description != original {
             return Err("installed release changed before engine handoff".into());
         }
@@ -466,10 +575,13 @@ impl PreparedCoreService {
             let Some(job) = launchd::live::job()? else {
                 return Ok(None);
             };
-            let path = job
-                .slot
-                .canonicalize()
-                .map_err(|e| format!("launchd job {} execs {} but it cannot be resolved: {e}", job.domain.target(), job.slot.display()))?;
+            let path = job.slot.canonicalize().map_err(|e| {
+                format!(
+                    "launchd job {} execs {} but it cannot be resolved: {e}",
+                    job.domain.target(),
+                    job.slot.display()
+                )
+            })?;
             let sha = binary_build_sha(&path).await?;
             let candidate = PrebuiltCore::from_report(path, sha, None)?;
             Ok(Some((Self { job }, candidate)))
@@ -492,7 +604,13 @@ impl PreparedCoreService {
             let sha = binary_build_sha(&path).await?;
             let candidate = PrebuiltCore::from_report(path, sha, None)?;
             task.validate(&candidate, socket, &Self::shell()?)?;
-            Ok(Some((Self { task, engine_selection: None }, candidate)))
+            Ok(Some((
+                Self {
+                    task,
+                    engine_selection: None,
+                },
+                candidate,
+            )))
         }
     }
 
@@ -503,7 +621,10 @@ impl PreparedCoreService {
     /// `--prebuilt <slot>` — the old files move aside as `.prev.exe` (a running exe can
     /// be renamed, never overwritten), the new ones copy in, and the slot's CLI follows
     /// the core so the two never drift (#422's STALE CLI). Nothing here stops the core.
-    pub(super) async fn stage(built: &PrebuiltCore, socket: &str) -> Result<PrebuiltCore, PublishedCoreError> {
+    pub(super) async fn stage(
+        built: &PrebuiltCore,
+        socket: &str,
+    ) -> Result<PrebuiltCore, PublishedCoreError> {
         #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = (built, socket);
@@ -527,7 +648,11 @@ impl PreparedCoreService {
                     built.build_sha
                 ).into());
             }
-            println!("✓ staged build {} into the launchd slot: {}", built.build_sha, staged.display());
+            println!(
+                "✓ staged build {} into the launchd slot: {}",
+                built.build_sha,
+                staged.display()
+            );
             PrebuiltCore::from_report(staged, sha, None).map_err(Into::into)
         }
         #[cfg(windows)]
@@ -535,7 +660,10 @@ impl PreparedCoreService {
             // One staging owner: preserve the active slot, carry the declared DLL
             // closure, and atomically select the validated inactive release.
             let repo = tracked_repo_dir()?;
-            let source = built.path.parent().ok_or("prebuilt artifact has no directory")?;
+            let source = built
+                .path
+                .parent()
+                .ok_or("prebuilt artifact has no directory")?;
             let existing = Self::query().await?.runtime_paths_resolve()?;
             let receipt = BuildReceipt::create().map_err(PublishedCoreError::OperationalBlocked)?;
             let quote = |p: &Path| p.to_string_lossy().replace('\'', "''");
@@ -551,10 +679,16 @@ impl PreparedCoreService {
             if let Err(reason) = Self::run_installer_script(&script) {
                 return Err(receipt.classify_deployment_failure(reason));
             }
-            let staged_path=resolve_service_path(receipt.artifact().map_err(PublishedCoreError::OperationalBlocked)?)?;
-            let sha=binary_build_sha(&staged_path).await?;
-            if !sha_matches(&sha,&built.build_sha) { return Err("staged core revision differs from validated prebuilt".into()); }
-            PrebuiltCore::from_report(staged_path,sha,None).map_err(Into::into)
+            let staged_path = resolve_service_path(
+                receipt
+                    .artifact()
+                    .map_err(PublishedCoreError::OperationalBlocked)?,
+            )?;
+            let sha = binary_build_sha(&staged_path).await?;
+            if !sha_matches(&sha, &built.build_sha) {
+                return Err("staged core revision differs from validated prebuilt".into());
+            }
+            PrebuiltCore::from_report(staged_path, sha, None).map_err(Into::into)
         }
     }
 
@@ -571,8 +705,16 @@ impl PreparedCoreService {
             let _ = socket;
             let job = launchd::live::job()?
                 .ok_or("no launchd job for the core is registered; run install-service.sh install --system")?;
-            let slot = job.slot.canonicalize().map_err(|e| format!("slot {} cannot be resolved: {e}", job.slot.display()))?;
-            let cand = candidate.path.canonicalize().map_err(|e| format!("candidate {} cannot be resolved: {e}", candidate.path.display()))?;
+            let slot = job
+                .slot
+                .canonicalize()
+                .map_err(|e| format!("slot {} cannot be resolved: {e}", job.slot.display()))?;
+            let cand = candidate.path.canonicalize().map_err(|e| {
+                format!(
+                    "candidate {} cannot be resolved: {e}",
+                    candidate.path.display()
+                )
+            })?;
             if slot != cand {
                 return Err(format!(
                     "candidate {} is not the launchd slot {} — stage it first; the supervisor only ever runs the slot",
@@ -586,7 +728,10 @@ impl PreparedCoreService {
         {
             let task = Self::query().await?;
             task.validate(candidate, socket, &Self::shell()?)?;
-            Ok(Self { task, engine_selection: None })
+            Ok(Self {
+                task,
+                engine_selection: None,
+            })
         }
     }
 
@@ -615,19 +760,33 @@ impl PreparedCoreService {
         let json = Self::powershell(
             "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $t=Get-ScheduledTask | Where-Object { $_.TaskName -eq 'ContinuumCore' -and $_.TaskPath -eq '\\' }; if ($null -eq $t) { 'null'; exit 0 }; if (@($t.Actions).Count -ne 1) { throw 'Expected one core action' }; [pscustomobject]@{description=$t.Description; command=$t.Actions[0].Execute; arguments=$t.Actions[0].Arguments; workingDirectory=$t.Actions[0].WorkingDirectory; enabled=[bool]$t.Settings.Enabled; state=[string]$t.State} | ConvertTo-Json -Compress",
         ).await?;
-        let mut task: Option<CoreServiceTask> = serde_json::from_str(&json).map_err(|e| format!("cannot read ContinuumCore task: {e}"))?;
+        let mut task: Option<CoreServiceTask> = serde_json::from_str(&json)
+            .map_err(|e| format!("cannot read ContinuumCore task: {e}"))?;
         if let Some(task) = &mut task {
-            if let Some(envelope) = continuum_cli_lifecycle::installed_release::envelope(&task.description)? {
+            if let Some(envelope) =
+                continuum_cli_lifecycle::installed_release::envelope(&task.description)?
+            {
                 let home = PathBuf::from(home_dir()?).join(".continuum");
                 let sid = supervisor_install::caller_sid().await?;
-                let program_files = PathBuf::from(std::env::var_os("ProgramFiles").ok_or("ProgramFiles is unset")?);
+                let program_files =
+                    PathBuf::from(std::env::var_os("ProgramFiles").ok_or("ProgramFiles is unset")?);
                 envelope.validate(&home, &program_files, &sid)?;
-                if task.command.to_lowercase() != envelope.bootstrap.to_lowercase() || task.arguments != envelope.arguments("core") || Path::new(&task.working_directory) != Path::new(&envelope.bootstrap).parent().ok_or("bootstrap has no directory")? {
+                if task.command.to_lowercase() != envelope.bootstrap.to_lowercase()
+                    || task.arguments != envelope.arguments("core")
+                    || Path::new(&task.working_directory)
+                        != Path::new(&envelope.bootstrap)
+                            .parent()
+                            .ok_or("bootstrap has no directory")?
+                {
                     return Err("ContinuumCore stable task action differs from its envelope".into());
                 }
-                let text = continuum_cli_lifecycle::installed_release::read_receipt(Path::new(&envelope.active_release))?;
+                let text = continuum_cli_lifecycle::installed_release::read_receipt(Path::new(
+                    &envelope.active_release,
+                ))?;
                 let payload = continuum_core::paths::payload_root(&home)?;
-                let _resolved = continuum_cli_lifecycle::installed_release::resolve_receipt(&text,&home,&payload,&sid)?;
+                let _resolved = continuum_cli_lifecycle::installed_release::resolve_receipt(
+                    &text, &home, &payload, &sid,
+                )?;
                 // Preserve PowerShell's descriptor field ordering for the existing SHA handoff.
                 // This serializes the SAME validated bytes, never a second racy file read.
                 use base64::Engine;
@@ -653,7 +812,10 @@ impl PreparedCoreService {
             let deadline = std::time::Instant::now() + Duration::from_secs(60);
             while wait_for_death.iter().any(|pid| pid_alive(*pid)) {
                 if std::time::Instant::now() >= deadline {
-                    return Err("the old core did not exit within 60 s; no kickstart was issued".to_string());
+                    return Err(
+                        "the old core did not exit within 60 s; no kickstart was issued"
+                            .to_string(),
+                    );
                 }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
@@ -671,9 +833,15 @@ impl PreparedCoreService {
             // already stopped, so either one with nothing answering is a dark node.
             let runs_before = launchd::live::spawn_runs(&self.job.domain);
             let started_new = match launchd::live::kickstart(&self.job.domain) {
-                Ok(()) => launchd::live::wait_owned(&self.job, runs_before, core_pid, core_is_up, Duration::from_secs(5 * 60))
-                    .await
-                    .map(|_| ()),
+                Ok(()) => launchd::live::wait_owned(
+                    &self.job,
+                    runs_before,
+                    core_pid,
+                    core_is_up,
+                    Duration::from_secs(5 * 60),
+                )
+                .await
+                .map(|_| ()),
                 Err(refused) => Err(refused),
             };
             let staged_failed = match launchd::after_staged_start(started_new, core_is_up().await) {
@@ -712,13 +880,19 @@ impl PreparedCoreService {
             match self.launch_windows_once(wait_for_death).await {
                 Ok(elapsed) => Ok(elapsed),
                 Err(failed) => {
-                    if self.task.installed.is_none() || core_is_up().await { return Err(failed); }
+                    if self.task.installed.is_none() || core_is_up().await {
+                        return Err(failed);
+                    }
                     let current = Self::query().await?;
                     if current.state == "Running" || current.description != self.task.description {
-                        return Err(format!("{failed}; preserved running or concurrently changed supervisor"));
+                        return Err(format!(
+                            "{failed}; preserved running or concurrently changed supervisor"
+                        ));
                     }
                     if let Some(selection) = &self.engine_selection {
-                        selection.restore().map_err(|e| format!("{failed}; engine recovery refused: {e}"))?;
+                        selection
+                            .restore()
+                            .map_err(|e| format!("{failed}; engine recovery refused: {e}"))?;
                     }
                     // The caller still holds the install lease. Restoration validates
                     // the prior payload and refuses a changed active selection.
@@ -727,12 +901,20 @@ impl PreparedCoreService {
                     let expected = self.task.description.replace('\'', "''");
                     Self::run_installer_script(&format!("$ErrorActionPreference='Stop'; . '{root}/tools/scripts/lib/install-common.ps1'; . '{root}/tools/scripts/lib/windows-service.ps1'; Restore-CoreActiveRelease -ExpectedDescription '{expected}' | Out-Null"))
                         .map_err(|e|format!("{failed}; previous release recovery refused: {e}"))?;
-                    let restored = Self { task:Self::query().await?, engine_selection: None };
+                    let restored = Self {
+                        task: Self::query().await?,
+                        engine_selection: None,
+                    };
                     let release = restored.task.runtime_paths_resolve()?;
-                    restored.launch_windows_once(wait_for_death).await
-                        .map_err(|e|format!("{failed}; previous release also failed: {e}"))?;
-                    let sha = restored_build_identity(Path::new(&release.artifact)).await
-                        .map_err(|e|format!("{failed}; restored service identity unproven: {e}"))?;
+                    restored
+                        .launch_windows_once(wait_for_death)
+                        .await
+                        .map_err(|e| format!("{failed}; previous release also failed: {e}"))?;
+                    let sha = restored_build_identity(Path::new(&release.artifact))
+                        .await
+                        .map_err(|e| {
+                            format!("{failed}; restored service identity unproven: {e}")
+                        })?;
                     Err(format!("{failed}; recovered previous installed build {sha} under the same supervisor; candidate was not adopted"))
                 }
             }
@@ -740,49 +922,47 @@ impl PreparedCoreService {
     }
 
     #[cfg(windows)]
-    pub(super) async fn launch_windows_once(&self, wait_for_death: &[i32]) -> Result<u64,String> {
-
-            let started = std::time::Instant::now();
-            // A task may still be finishing its foreground host after the core
-            // exits. IgnoreNew would silently swallow our start in that window.
-            let mut ticks = tokio::time::interval(Duration::from_secs(1));
-            loop {
-                ticks.tick().await;
-                let task = Self::query().await?;
-                if task.description != self.task.description
-                    || task.command != self.task.command
-                    || task.arguments != self.task.arguments
-                    || !task.enabled
-                {
-                    return Err("ContinuumCore task changed during reboot; refusing to launch a different action".to_string());
-                }
-                if !wait_for_death.iter().any(|pid| pid_alive(*pid)) && task.state == "Ready" {
-                    break;
-                }
-                if started.elapsed() >= Duration::from_secs(60) {
-                    return Err("ContinuumCore old process/task did not finish within 60 s; no second core was launched".to_string());
-                }
+    pub(super) async fn launch_windows_once(&self, wait_for_death: &[i32]) -> Result<u64, String> {
+        let started = std::time::Instant::now();
+        // A task may still be finishing its foreground host after the core
+        // exits. IgnoreNew would silently swallow our start in that window.
+        let mut ticks = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            ticks.tick().await;
+            let task = Self::query().await?;
+            if task.description != self.task.description
+                || task.command != self.task.command
+                || task.arguments != self.task.arguments
+                || !task.enabled
+            {
+                return Err("ContinuumCore task changed during reboot; refusing to launch a different action".to_string());
             }
-            Self::powershell("$ErrorActionPreference='Stop'; Start-ScheduledTask -TaskName 'ContinuumCore' -TaskPath '\\'").await?;
-            eprintln!("▶ supervisor=ContinuumCore: starting the prepared installed artifact");
-            let ready = std::time::Instant::now();
-            let mut ticks = tokio::time::interval(Duration::from_secs(2));
-            loop {
-                ticks.tick().await;
-                if !wait_for_death.iter().any(|pid| pid_alive(*pid)) && core_is_up().await {
-                    if Self::query().await?.state != "Running" {
-                        return Err("A core answered but ContinuumCore is not running; refusing an unsupervised startup receipt".to_string());
-                    }
-                    return Ok(started.elapsed().as_secs());
-                }
-                if ready.elapsed() >= Duration::from_secs(5 * 60) {
-                    return Err("ContinuumCore did not answer within 5 minutes; inspect its task result and service logs".to_string());
-                }
-                if ready.elapsed() >= Duration::from_secs(5)
-                    && Self::query().await?.state != "Running"
-                {
-                    return Err("ContinuumCore task stopped before the core answered; inspect its task result and service logs".to_string());
-                }
+            if !wait_for_death.iter().any(|pid| pid_alive(*pid)) && task.state == "Ready" {
+                break;
             }
+            if started.elapsed() >= Duration::from_secs(60) {
+                return Err("ContinuumCore old process/task did not finish within 60 s; no second core was launched".to_string());
+            }
+        }
+        Self::powershell("$ErrorActionPreference='Stop'; Start-ScheduledTask -TaskName 'ContinuumCore' -TaskPath '\\'").await?;
+        eprintln!("▶ supervisor=ContinuumCore: starting the prepared installed artifact");
+        let ready = std::time::Instant::now();
+        let mut ticks = tokio::time::interval(Duration::from_secs(2));
+        loop {
+            ticks.tick().await;
+            if !wait_for_death.iter().any(|pid| pid_alive(*pid)) && core_is_up().await {
+                if Self::query().await?.state != "Running" {
+                    return Err("A core answered but ContinuumCore is not running; refusing an unsupervised startup receipt".to_string());
+                }
+                return Ok(started.elapsed().as_secs());
+            }
+            if ready.elapsed() >= Duration::from_secs(5 * 60) {
+                return Err("ContinuumCore did not answer within 5 minutes; inspect its task result and service logs".to_string());
+            }
+            if ready.elapsed() >= Duration::from_secs(5) && Self::query().await?.state != "Running"
+            {
+                return Err("ContinuumCore task stopped before the core answered; inspect its task result and service logs".to_string());
+            }
+        }
     }
 }

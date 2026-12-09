@@ -57,7 +57,11 @@ pub enum HoldOwner {
     Operator,
     /// A measurer's lease on the node for one run: renewed or released only with the token `acquire`
     /// returned for this acquisition, so a delayed cleanup never releases a newer run (Codex on #6288).
-    Measurer { who: String, build: String, token: uuid::Uuid },
+    Measurer {
+        who: String,
+        build: String,
+        token: uuid::Uuid,
+    },
 }
 
 /// A hold not cleared or expired within this long is surfaced as a warning: the fleet
@@ -443,13 +447,28 @@ mod tests {
         // otherwise so the request can follow it; a pending or dirty tip names nothing.
         let mut i = base();
         i.build_in_flight = true;
-        assert_eq!(decide(&i), DeployVerdict::BuildInFlight { deployable_tip: Some(base().tip_sha.expect("base has a tip")) });
+        assert_eq!(
+            decide(&i),
+            DeployVerdict::BuildInFlight {
+                deployable_tip: Some(base().tip_sha.expect("base has a tip"))
+            }
+        );
         i.checks = Checks::Pending;
-        assert_eq!(decide(&i), DeployVerdict::BuildInFlight { deployable_tip: None });
+        assert_eq!(
+            decide(&i),
+            DeployVerdict::BuildInFlight {
+                deployable_tip: None
+            }
+        );
         let mut i = base();
         i.build_in_flight = true;
         i.tree_dirty = true;
-        assert_eq!(decide(&i), DeployVerdict::BuildInFlight { deployable_tip: None });
+        assert_eq!(
+            decide(&i),
+            DeployVerdict::BuildInFlight {
+                deployable_tip: None
+            }
+        );
         // Green but dirty tree → refuse (the deploy tree is the deploy tree).
         let mut i = base();
         i.tree_dirty = true;

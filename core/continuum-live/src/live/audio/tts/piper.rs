@@ -288,5 +288,4 @@ mod tests {
         assert_eq!(voices.len(), 1);
         assert_eq!(voices[0].id, "default");
     }
-
 }

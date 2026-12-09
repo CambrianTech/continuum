@@ -3,7 +3,9 @@
 //! print what each agent sets.
 
 use async_trait::async_trait;
-use continuum_engine::runtime::{CommandResult, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
+use continuum_engine::runtime::{
+    CommandResult, ModuleConfig, ModuleContext, ModulePriority, ServiceModule,
+};
 use serde_json::{json, Value};
 
 use crate::listener::Listener;
@@ -26,10 +28,17 @@ impl GatewayModule {
 
     /// Bind `port` and serve `routes` on it. Refused while a listener still serves; one that
     /// exited is joined first, so a reinitialize after a stop or a failure binds cleanly.
-    async fn listen_with(&self, port: u16, routes: impl FnOnce(crate::stop::Signal) -> axum::Router) -> Result<u16, String> {
+    async fn listen_with(
+        &self,
+        port: u16,
+        routes: impl FnOnce(crate::stop::Signal) -> axum::Router,
+    ) -> Result<u16, String> {
         let mut slot = self.listener.lock().await;
         if let Some(live) = slot.as_ref().filter(|listener| listener.is_live()) {
-            return Err(format!("the gateway is already listening on port {}", live.port()));
+            return Err(format!(
+                "the gateway is already listening on port {}",
+                live.port()
+            ));
         }
         if let Some(ended) = slot.take() {
             ended.join().await?;
@@ -39,7 +48,11 @@ impl GatewayModule {
                 "the gateway could not bind its port; agents cannot reach this node until it does");
         })?;
         let bound = listener.port();
-        continuum_base::probe!(class = "gateway.listening", port = bound as u64, "agents can call this node's engine");
+        continuum_base::probe!(
+            class = "gateway.listening",
+            port = bound as u64,
+            "agents can call this node's engine"
+        );
         *slot = Some(listener);
         Ok(bound)
     }
@@ -47,14 +60,22 @@ impl GatewayModule {
     /// Where agents reach the gateway, while its listener serves.
     async fn url(&self) -> Option<String> {
         let slot = self.listener.lock().await;
-        slot.as_ref().filter(|listener| listener.is_live()).map(|listener| format!("http://127.0.0.1:{}", listener.port()))
+        slot.as_ref()
+            .filter(|listener| listener.is_live())
+            .map(|listener| format!("http://127.0.0.1:{}", listener.port()))
     }
 }
 
 /// `CONTINUUM_GATEWAY_PORT` from the environment, then config.env, then the default.
 fn configured_port() -> Result<u16, String> {
-    match std::env::var("CONTINUUM_GATEWAY_PORT").ok().or_else(|| continuum_base::config_env::read("CONTINUUM_GATEWAY_PORT")) {
-        Some(raw) => raw.trim().parse().map_err(|_| format!("CONTINUUM_GATEWAY_PORT={raw} is not a port")),
+    match std::env::var("CONTINUUM_GATEWAY_PORT")
+        .ok()
+        .or_else(|| continuum_base::config_env::read("CONTINUUM_GATEWAY_PORT"))
+    {
+        Some(raw) => raw
+            .trim()
+            .parse()
+            .map_err(|_| format!("CONTINUUM_GATEWAY_PORT={raw} is not a port")),
         None => Ok(DEFAULT_PORT),
     }
 }
@@ -98,7 +119,10 @@ impl ServiceModule for GatewayModule {
             }))),
             "gateway/env" => match base {
                 Some(base) => Ok(CommandResult::Json(env(&base))),
-                None => Err("the gateway is not listening; see probe gateway.unbound or gateway.stopped".into()),
+                None => Err(
+                    "the gateway is not listening; see probe gateway.unbound or gateway.stopped"
+                        .into(),
+                ),
             },
             _ => Err(format!("unknown gateway command: {command}")),
         }
@@ -151,14 +175,34 @@ mod tests {
     async fn a_stopped_gateway_reports_it_and_rebinds_its_port() {
         let gateway = GatewayModule::default();
         let port = gateway.listen(0).await.expect("test: binds a free port");
-        assert_eq!(gateway.url().await, Some(format!("http://127.0.0.1:{port}")));
-        assert!(gateway.listen(0).await.is_err(), "a second listener while one serves is refused");
+        assert_eq!(
+            gateway.url().await,
+            Some(format!("http://127.0.0.1:{port}"))
+        );
+        assert!(
+            gateway.listen(0).await.is_err(),
+            "a second listener while one serves is refused"
+        );
         assert_eq!(gateway.drain().await, Ok(0), "nothing in flight: drained");
         assert_eq!(gateway.url().await, None, "admission closed: not listening");
         assert_eq!(gateway.shutdown().await, Ok(()));
-        assert_eq!(gateway.listen(port).await, Ok(port), "the same port binds again after a stop");
-        assert_eq!(gateway.shutdown().await, Ok(()), "a stop without a drain abandons and joins");
-        assert!(gateway.handle_command("gateway/env", Value::Null).await.is_err(), "stopped: no env to print");
+        assert_eq!(
+            gateway.listen(port).await,
+            Ok(port),
+            "the same port binds again after a stop"
+        );
+        assert_eq!(
+            gateway.shutdown().await,
+            Ok(()),
+            "a stop without a drain abandons and joins"
+        );
+        assert!(
+            gateway
+                .handle_command("gateway/env", Value::Null)
+                .await
+                .is_err(),
+            "stopped: no env to print"
+        );
     }
 
     // what this catches: a port that cannot be bound logged and initialization reported Ok,
@@ -168,8 +212,14 @@ mod tests {
         let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("test: a port to occupy");
         let port = taken.local_addr().expect("test: its address").port();
         let gateway = GatewayModule::default();
-        let refused = gateway.listen(port).await.expect_err("test: the port is taken");
-        assert!(refused.contains(&port.to_string()), "names the port: {refused}");
+        let refused = gateway
+            .listen(port)
+            .await
+            .expect_err("test: the port is taken");
+        assert!(
+            refused.contains(&port.to_string()),
+            "names the port: {refused}"
+        );
         assert_eq!(gateway.url().await, None);
     }
 
@@ -186,8 +236,15 @@ mod tests {
             listener.exited()
         };
         exited.await;
-        assert_eq!(gateway.url().await, None, "an exited listener is not listening");
-        assert!(gateway.listen(0).await.is_ok(), "an exited listener is joined and a new one binds");
+        assert_eq!(
+            gateway.url().await,
+            None,
+            "an exited listener is not listening"
+        );
+        assert!(
+            gateway.listen(0).await.is_ok(),
+            "an exited listener is joined and a new one binds"
+        );
     }
 
     /// Sets its flag when dropped: stands for the capture lease, which rides in the same
@@ -224,7 +281,12 @@ mod tests {
             axum::Router::new().route(
                 "/v1/long",
                 axum::routing::get(move || {
-                    let (held, recorded, counted, abandoned) = (held.clone(), recorded.clone(), counted.clone(), abandoned.clone());
+                    let (held, recorded, counted, abandoned) = (
+                        held.clone(),
+                        recorded.clone(),
+                        counted.clone(),
+                        abandoned.clone(),
+                    );
                     async move {
                         let admission = held.try_acquire_owned().expect("test: one free slot");
                         let (sink, received) = tokio::sync::mpsc::unbounded_channel();
@@ -236,17 +298,29 @@ mod tests {
                                 counted.fetch_add(1, Ordering::SeqCst);
                                 deliver(&sink, GenerationChunk::Token(token.clone())).await;
                             }
-                            Err(crate::route::RouteError::Engine("test: a decode longer than the test".into()))
+                            Err(crate::route::RouteError::Engine(
+                                "test: a decode longer than the test".into(),
+                            ))
                         };
-                        let encoder = <crate::wire::chat::Chat as crate::wire::Wire>::streamer("qwen", "chatcmpl_1");
-                        crate::server::streamed(crate::answer::Answer::new(encoder, generation, received, abandoned.raised()))
+                        let encoder = <crate::wire::chat::Chat as crate::wire::Wire>::streamer(
+                            "qwen",
+                            "chatcmpl_1",
+                        );
+                        crate::server::streamed(crate::answer::Answer::new(
+                            encoder,
+                            generation,
+                            received,
+                            abandoned.raised(),
+                        ))
                     }
                 }),
             )
         };
         let gateway = GatewayModule::default();
         let port = gateway.listen_with(0, routes).await.expect("test: binds");
-        let mut agent = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.expect("test: connects");
+        let mut agent = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("test: connects");
         agent
             .write_all(b"GET /v1/long HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n")
             .await
@@ -263,19 +337,41 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(still, 4, "test: the stream must stall against a client that does not read");
-        assert_eq!(slots.available_permits(), 0, "the stalled generation holds its slot");
+        assert_eq!(
+            still, 4,
+            "test: the stream must stall against a client that does not read"
+        );
+        assert_eq!(
+            slots.available_permits(),
+            0,
+            "the stalled generation holds its slot"
+        );
         assert!(!settled.load(Ordering::SeqCst));
 
         let bound = continuum_engine::runtime::runtime::SHUTDOWN_PHASE;
         let drained = tokio::time::timeout(bound, gateway.drain()).await;
-        assert!(drained.is_err(), "the agent is still connected: the drain runs to its bound");
+        assert!(
+            drained.is_err(),
+            "the agent is still connected: the drain runs to its bound"
+        );
         let stopped = tokio::time::timeout(bound, gateway.shutdown()).await;
-        assert!(matches!(stopped, Ok(Ok(()))), "the stop completes within its bound: {stopped:?}");
-        assert_eq!(slots.available_permits(), 1, "the generation's admission was released before the stop returned");
-        assert!(settled.load(Ordering::SeqCst), "its capture lease settled before the stop returned");
+        assert!(
+            matches!(stopped, Ok(Ok(()))),
+            "the stop completes within its bound: {stopped:?}"
+        );
         assert_eq!(
-            tokio::runtime::Handle::current().metrics().num_alive_tasks(),
+            slots.available_permits(),
+            1,
+            "the generation's admission was released before the stop returned"
+        );
+        assert!(
+            settled.load(Ordering::SeqCst),
+            "its capture lease settled before the stop returned"
+        );
+        assert_eq!(
+            tokio::runtime::Handle::current()
+                .metrics()
+                .num_alive_tasks(),
             0,
             "no connection task survives the stop"
         );

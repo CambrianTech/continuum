@@ -12,24 +12,22 @@ pub mod artifact;
 pub use continuum_grid::forge::custodian_client;
 pub mod custodian_supervisor;
 pub use continuum_grid::forge::endpoint;
-pub mod gene_handle;
-pub mod grid_custodian;
 pub mod gene_bundle;
+pub mod gene_handle;
 pub mod gh_publisher;
+pub mod grid_custodian;
 pub mod hf_publisher;
 pub mod lora_convert;
 pub mod mlx_job;
 pub use continuum_grid::forge::protocol;
+pub mod provenance;
 pub mod publish_request;
 pub mod publish_tags;
 pub mod publisher;
-pub mod provenance;
 pub mod recipe;
 
 pub use artifact::{ForgeArtifact, HardwareProfile};
 pub use endpoint::{can_accept_gguf_lora, ForgeEndpoint, ForgeHealth, ForgeLocator};
 pub use gene_handle::{AlloyHash, GeneHandle, GeneLocator};
 pub use grid_custodian::{GridDispatch, GridDispatchError, GridForgeCustodian};
-pub use recipe::{
-    AlloyHardware, AlloySource, BenchmarkDef, ForgeRecipe, PriorBaseline, QuantTier,
-};
+pub use recipe::{AlloyHardware, AlloySource, BenchmarkDef, ForgeRecipe, PriorBaseline, QuantTier};

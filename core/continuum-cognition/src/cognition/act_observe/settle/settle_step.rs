@@ -139,21 +139,42 @@ pub async fn settle_step(
         );
     }
     let step = match ws.decision().cloned() {
-        Some(Decision::Act { calls, intent, origin }) => {
+        Some(Decision::Act {
+            calls,
+            intent,
+            origin,
+        }) => {
             if !may_act {
-                SettleStep::WouldAct { calls, intent, origin }
+                SettleStep::WouldAct {
+                    calls,
+                    intent,
+                    origin,
+                }
             } else {
                 // The typed outcome: `Acted` (any act ran or was short-circuited) →
                 // re-perceive next step; `NoHands`/`ExecutorError` → unfulfilled. Behavior
                 // identical to the old `Some`/`None`, but `ExecutorError` is now
                 // distinguishable for a future backstop.
-                if apply_act(cycle, &calls, origin, &intent, ws.activity_room_id, chain, hands, ws.decision_generation())
-                    .await
-                    .produced_an_act()
+                if apply_act(
+                    cycle,
+                    &calls,
+                    origin,
+                    &intent,
+                    ws.activity_room_id,
+                    chain,
+                    hands,
+                    ws.decision_generation(),
+                )
+                .await
+                .produced_an_act()
                 {
                     SettleStep::Acted { calls, intent }
                 } else {
-                    SettleStep::ActUnfulfilled { calls, intent, origin }
+                    SettleStep::ActUnfulfilled {
+                        calls,
+                        intent,
+                        origin,
+                    }
                 }
             }
         }
@@ -175,7 +196,8 @@ pub async fn settle_step(
                 let pre_settle = body.working_memory.recent_entries();
                 // Whole: what of it her trail shows is the trail's levels in her view's one
                 // allocation, never a head cut at a window share here (FLOW §2d).
-                body.working_memory.record_settlement(&text, Some(ws.activity_room_id));
+                body.working_memory
+                    .record_settlement(&text, Some(ws.activity_room_id));
                 // Unfulfilled-promise backstop (#122): a Speak that NARRATES action
                 // (first-person intent + fence) which nothing lifted/executed —
                 // reaching this arm means no format recognized it — leaves her

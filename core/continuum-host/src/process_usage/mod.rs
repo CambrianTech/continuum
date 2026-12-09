@@ -8,7 +8,10 @@
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), path = "other.rs")]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", windows)),
+    path = "other.rs"
+)]
 mod os;
 
 /// The CPU time `pid` has accumulated since it started. `None` = no reading (no such pid, or an
@@ -46,7 +49,10 @@ mod tests {
             spun = std::hint::black_box(spun.wrapping_add(1));
         }
         let after = cpu_time(std::process::id()).expect("test: read once, readable again");
-        assert!(after > before, "the counter advanced: {before:?} -> {after:?}");
+        assert!(
+            after > before,
+            "the counter advanced: {before:?} -> {after:?}"
+        );
     }
 
     // what this catches (card b30d985c): a footprint that does not see memory this process touches (the
@@ -57,14 +63,22 @@ mod tests {
         // where an adapter exists our own pid MUST read (Codex on #6320 at fb1fb3b99: an adapter answering None
         // for every pid passed); elsewhere unknown is the contract
         if !cfg!(any(target_os = "macos", target_os = "linux", windows)) {
-            assert_eq!(footprint(std::process::id()), None, "no adapter on this OS: unknown, never a number");
+            assert_eq!(
+                footprint(std::process::id()),
+                None,
+                "no adapter on this OS: unknown, never a number"
+            );
             return;
         }
-        let before = footprint(std::process::id()).expect("test: our own pid reads on macOS and Linux");
+        let before =
+            footprint(std::process::id()).expect("test: our own pid reads on macOS and Linux");
         const TOUCHED: usize = 64 << 20;
         let held = std::hint::black_box(vec![1u8; TOUCHED]);
         let after = footprint(std::process::id()).expect("test: read once, readable again");
-        assert!(after >= before + (TOUCHED as u64) / 2, "64 MiB touched shows: {before} -> {after}");
+        assert!(
+            after >= before + (TOUCHED as u64) / 2,
+            "64 MiB touched shows: {before} -> {after}"
+        );
         drop(held);
     }
 }

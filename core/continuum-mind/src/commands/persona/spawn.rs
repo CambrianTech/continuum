@@ -38,9 +38,9 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::persona::instance_manager::PersonaBirth;
 use crate::live::avatar::names::agent_name_from_identity;
 use crate::persona::identity_provider::{PersonaIdentityIntent, PersonaIdentitySource};
+use crate::persona::instance_manager::PersonaBirth;
 
 /// Optional inputs to a spawn. All optional — the zero-arg call births ONE persona
 /// with a random name and everything else derived from her id.

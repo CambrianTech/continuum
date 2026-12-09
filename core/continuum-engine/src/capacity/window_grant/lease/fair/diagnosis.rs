@@ -60,7 +60,11 @@ impl DispatchDiagnosis {
                 (mind, holder)
             })
             .collect();
-        let mut owed: Vec<_> = dispatch.owed.iter().map(|(mind, at)| (*mind, *at)).collect();
+        let mut owed: Vec<_> = dispatch
+            .owed
+            .iter()
+            .map(|(mind, at)| (*mind, *at))
+            .collect();
         owed.sort_by_key(|(_, at)| *at);
         Self { owed, holders }
     }
@@ -100,17 +104,41 @@ mod tests {
         state.entries.insert(
             holder,
             vec![
-                Entry { id: 1, tokens: 60, engine: None, custody: Custody::Unresolved },
-                Entry { id: 2, tokens: 60, engine: None, custody: Custody::Live },
+                Entry {
+                    id: 1,
+                    tokens: 60,
+                    engine: None,
+                    custody: Custody::Unresolved,
+                },
+                Entry {
+                    id: 2,
+                    tokens: 60,
+                    engine: None,
+                    custody: Custody::Live,
+                },
             ],
         );
         state.receipts.insert(holder, (None, 8));
-        let next = PoolGrants { pool_tokens: 100, per_sequence_cap: 100, by_mind: BTreeMap::from([(holder, 60)]), engine: None, revisions: BTreeMap::new(), owed: BTreeMap::new() };
+        let next = PoolGrants {
+            pool_tokens: 100,
+            per_sequence_cap: 100,
+            by_mind: BTreeMap::from([(holder, 60)]),
+            engine: None,
+            revisions: BTreeMap::new(),
+            owed: BTreeMap::new(),
+        };
         let snapshot = DispatchDiagnosis::capture(&dispatch, &state, &next);
         assert_eq!(snapshot.owed, vec![(waiter, 3)]);
         let held = &snapshot.holders[&holder];
-        assert_eq!((held.live, held.unresolved, held.terminal_revision), (1, 1, Some(8)));
-        assert_eq!(state.entries[&holder].len(), 2, "observation releases no custody");
+        assert_eq!(
+            (held.live, held.unresolved, held.terminal_revision),
+            (1, 1, Some(8))
+        );
+        assert_eq!(
+            state.entries[&holder].len(),
+            2,
+            "observation releases no custody"
+        );
         assert_eq!(state.receipts[&holder], (None, 8));
     }
 }

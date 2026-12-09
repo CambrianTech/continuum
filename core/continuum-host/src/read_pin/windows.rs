@@ -17,7 +17,10 @@ use super::Component;
 pub(super) const FORBIDS_REPLACEMENT: bool = true;
 
 pub(super) fn open_file(path: &Path) -> io::Result<File> {
-    OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(path)
+    OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
 }
 
 pub(super) fn hold_component(path: &Path, role: Component) -> io::Result<File> {

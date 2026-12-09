@@ -36,8 +36,8 @@ use crate::capacity::window_grant::{Demand, PoolGrants};
 use crate::inference::engine_residency::EngineIncarnation;
 use crate::inference::planning::MIN_SERVE_CTX;
 use crate::system_resources::{
-    MemoryBudgetSpec, MemoryPressureMonitor, MemoryPriority, MemoryReporter, ModuleMemoryReport, PressureLevel,
-    PressureSnapshot,
+    MemoryBudgetSpec, MemoryPressureMonitor, MemoryPriority, MemoryReporter, ModuleMemoryReport,
+    PressureLevel, PressureSnapshot,
 };
 
 /// The priority the minds' pool gives back at: after every cache, before what runs in real time.
@@ -123,9 +123,16 @@ impl LivePool {
         };
         let next = match after >= served {
             true => Self::Launched,
-            false => Self::Lowered { tokens: after, on: now.engine },
+            false => Self::Lowered {
+                tokens: after,
+                on: now.engine,
+            },
         };
-        Followed { next, before, after }
+        Followed {
+            next,
+            before,
+            after,
+        }
     }
 }
 
@@ -142,9 +149,17 @@ pub(super) fn need_floor(demands: &[Demand<uuid::Uuid>], granted: Option<&PoolGr
     let acting = demands
         .iter()
         .filter(|d| d.in_flight)
-        .map(|d| granted.and_then(|g| g.grant_for(d.mind)).map_or(d.need.get(), |grant| grant.max(d.need.get()))) // map_or: an act in flight with no grant on record holds her need
+        .map(|d| {
+            granted
+                .and_then(|g| g.grant_for(d.mind))
+                .map_or(d.need.get(), |grant| grant.max(d.need.get()))
+        }) // map_or: an act in flight with no grant on record holds her need
         .fold(0, u32::saturating_add);
-    let next = demands.iter().filter(|d| !d.in_flight).map(|d| d.need.get()).fold(0, u32::max);
+    let next = demands
+        .iter()
+        .filter(|d| !d.in_flight)
+        .map(|d| d.need.get())
+        .fold(0, u32::max);
     acting.saturating_add(next).max(MIN_SERVE_CTX)
 }
 
@@ -156,7 +171,12 @@ impl ServingDaemonModule {
         let served = NonZeroU32::new(self.served_pool.load(Ordering::Relaxed))?;
         let kv_per_token = self.kv_per_token()?;
         let floor = self.grant_inputs().ok()?.floor;
-        Some(PoolNow { engine, served, kv_per_token, floor })
+        Some(PoolNow {
+            engine,
+            served,
+            kv_per_token,
+            floor,
+        })
     }
 
     /// One token's KV bytes on the serving model, from its footprint.
@@ -171,7 +191,9 @@ impl ServingDaemonModule {
         let served = self.served_pool.load(Ordering::Relaxed);
         let engine = self.server.served_incarnation();
         let ceiling = self.live_pool.borrow().ceiling(served, engine);
-        NonZeroU32::new(ceiling).zip(self.kv_per_token()).map(|(tokens, kv)| u64::from(tokens.get()) * kv.get())
+        NonZeroU32::new(ceiling)
+            .zip(self.kv_per_token())
+            .map(|(tokens, kv)| u64::from(tokens.get()) * kv.get())
     }
 
     /// Move the pool by one poll of the room and publish where it moved to; the grant publisher
@@ -202,8 +224,15 @@ impl ServingDaemonModule {
     /// Register the minds' pool, then the engine's host prompt cache, with the memory monitor: the
     /// one reclaim path for host RAM. The cache gives back first (its priority yields first); the
     /// minds are offered the headroom first. Cache steps run on `runtime`.
-    pub fn give_host_memory_back_first(self: &Arc<Self>, monitor: &MemoryPressureMonitor, runtime: tokio::runtime::Handle) {
-        let pool = KvPoolShedder { module: Arc::downgrade(self), pressure: monitor.subscribe() };
+    pub fn give_host_memory_back_first(
+        self: &Arc<Self>,
+        monitor: &MemoryPressureMonitor,
+        runtime: tokio::runtime::Handle,
+    ) {
+        let pool = KvPoolShedder {
+            module: Arc::downgrade(self),
+            pressure: monitor.subscribe(),
+        };
         monitor.add_reporter(Arc::new(pool));
         self.publish_grants_on_events(&runtime);
         self.register_prompt_cache(monitor, runtime);
@@ -224,7 +253,9 @@ impl ServingDaemonModule {
                     pool = moved.changed() => if pool.is_err() { break },
                     demand = demands.changed() => if demand.is_err() { break },
                 }
-                let Some(module) = module.upgrade() else { break };
+                let Some(module) = module.upgrade() else {
+                    break;
+                };
                 module.publish_grants();
             }
         });
@@ -250,15 +281,29 @@ impl MemoryReporter for KvPoolShedder {
 
     fn budget(&self) -> MemoryBudgetSpec {
         let held = self.report().bytes;
-        MemoryBudgetSpec { name: NAME.to_string(), priority: PRIORITY, min_bytes: 0, preferred_bytes: held, max_bytes: held }
+        MemoryBudgetSpec {
+            name: NAME.to_string(),
+            priority: PRIORITY,
+            min_bytes: 0,
+            preferred_bytes: held,
+            max_bytes: held,
+        }
     }
 
     fn report(&self) -> ModuleMemoryReport {
         let (bytes, detail) = match self.held_bytes() {
-            Some(bytes) => (bytes, "the KV the minds' grants may fill, at the footprint's bytes per token".to_string()),
+            Some(bytes) => (
+                bytes,
+                "the KV the minds' grants may fill, at the footprint's bytes per token".to_string(),
+            ),
             None => (0, "no engine reports a pool".to_string()),
         };
-        ModuleMemoryReport { name: NAME.to_string(), bytes, detail, can_shed: true }
+        ModuleMemoryReport {
+            name: NAME.to_string(),
+            bytes,
+            detail,
+            can_shed: true,
+        }
     }
 
     fn priority(&self) -> MemoryPriority {
@@ -272,8 +317,12 @@ impl MemoryReporter for KvPoolShedder {
     /// Lower the pool by its share of the host's deficit. Only the OS's own deficit lowers it, as it
     /// alone lowers the cache: the fixed RAM gates read pressure on a host the OS calls normal.
     fn shed_load(&self, _level: PressureLevel) {
-        let Some(module) = self.module.upgrade() else { return };
-        let Some(held) = module.live_pool_bytes() else { return };
+        let Some(module) = self.module.upgrade() else {
+            return;
+        };
+        let Some(held) = module.live_pool_bytes() else {
+            return;
+        };
         let share = {
             let snapshot = self.pressure.borrow();
             match snapshot.deficit_bytes {
@@ -289,7 +338,9 @@ impl MemoryReporter for KvPoolShedder {
     /// Raise the pool by at most the OS's measured headroom; the bytes claimed come off what the
     /// monitor offers the next holder.
     fn take_again(&self, headroom: NonZeroU64) -> u64 {
-        let Some(module) = self.module.upgrade() else { return 0 };
+        let Some(module) = self.module.upgrade() else {
+            return 0;
+        };
         if *module.live_pool.borrow() == LivePool::Launched {
             return 0;
         }
@@ -312,7 +363,11 @@ mod tests {
     const M5_KV_PER_TOKEN: u64 = 15_163;
     /// The M5's free target: `vm.vm_page_free_target` 4,000 pages of 16 KiB (2026-11-13).
     const M5_FREE_TARGET: u64 = 4_000 * 16_384;
-    const ENGINE: EngineIncarnation = EngineIncarnation { pid: 4_242, started_s: 1_794_000_000, port: 8_090 };
+    const ENGINE: EngineIncarnation = EngineIncarnation {
+        pid: 4_242,
+        started_s: 1_794_000_000,
+        port: 8_090,
+    };
 
     fn t(n: u32) -> Tokens {
         Tokens::new(n).expect("test: a nonzero size") // expect: every size here is a positive literal
@@ -331,7 +386,15 @@ mod tests {
     }
 
     fn demand(mind: u128, need: u32, in_flight: bool) -> Demand<uuid::Uuid> {
-        Demand { mind: uuid::Uuid::from_u128(mind), need: t(need), target: t(need), wish: t(need), in_flight, settled: true, ceiling: 262_144 }
+        Demand {
+            mind: uuid::Uuid::from_u128(mind),
+            need: t(need),
+            target: t(need),
+            wish: t(need),
+            in_flight,
+            settled: true,
+            ceiling: 262_144,
+        }
     }
 
     // what this catches (the M5, 2026-11-14 09:52Z: 0.2 GB free, compressor 29.3 GB and climbing,
@@ -344,11 +407,27 @@ mod tests {
         let kv = NonZeroU64::new(M5_KV_PER_TOKEN).expect("test: a nonzero cost"); // expect: a positive literal
         let served = NonZeroU32::new(480_430).expect("test: the M5's pool after #5989"); // expect: a positive literal
         let (her, other) = (1, 2);
-        let granted = PoolGrants { pool_tokens: served.get(), per_sequence_cap: 262_144, by_mind: [(uuid::Uuid::from_u128(her), 140_000)].into(), engine: None, revisions: Default::default(), owed: Default::default() };
-        let demands = [demand(her, 100_000, true), demand(other, 60_000, false), demand(3, 40_000, false)];
+        let granted = PoolGrants {
+            pool_tokens: served.get(),
+            per_sequence_cap: 262_144,
+            by_mind: [(uuid::Uuid::from_u128(her), 140_000)].into(),
+            engine: None,
+            revisions: Default::default(),
+            owed: Default::default(),
+        };
+        let demands = [
+            demand(her, 100_000, true),
+            demand(other, 60_000, false),
+            demand(3, 40_000, false),
+        ];
         let floor = need_floor(&demands, Some(&granted));
         assert_eq!(floor, 140_000 + 60_000, "her act in flight keeps the grant it began on; the largest waiting need is held for the next seat, the smaller waiter holds no standing share");
-        let now = PoolNow { engine: ENGINE, served, kv_per_token: kv, floor };
+        let now = PoolNow {
+            engine: ENGINE,
+            served,
+            kv_per_token: kv,
+            floor,
+        };
 
         let mut host = HostDeficit::default();
         let mut live = LivePool::default();
@@ -372,20 +451,46 @@ mod tests {
                 continue;
             };
             let followed = live.follow(change, now);
-            assert!(followed.after >= floor, "never below what the minds need: {followed:?}");
-            assert!(followed.after <= served.get(), "never above the engine's pool: {followed:?}");
+            assert!(
+                followed.after >= floor,
+                "never below what the minds need: {followed:?}"
+            );
+            assert!(
+                followed.after <= served.get(),
+                "never above the engine's pool: {followed:?}"
+            );
             match change {
-                RoomChange::Owed(_) => assert!(followed.after <= followed.before, "an owed poll never raises"),
-                RoomChange::Headroom(room) => assert!(followed.claimed_bytes(kv) <= room.get(), "a raise claims no more than the headroom"),
+                RoomChange::Owed(_) => assert!(
+                    followed.after <= followed.before,
+                    "an owed poll never raises"
+                ),
+                RoomChange::Headroom(room) => assert!(
+                    followed.claimed_bytes(kv) <= room.get(),
+                    "a raise claims no more than the headroom"
+                ),
             }
             live = followed.next;
             pools.push(followed.after);
         }
-        assert_eq!(pools[0], served.get(), "calm with room: the launched pool stands");
+        assert_eq!(
+            pools[0],
+            served.get(),
+            "calm with room: the launched pool stands"
+        );
         assert!(pools[1] < pools[0], "the host owes memory: the pool falls");
-        assert_eq!(pools[3], floor, "held starvation: down to the minds' needs, and no lower");
-        assert!(pools[4] > floor && pools[4] < served.get(), "the OS reads normal with ~2 GB: back only by what fits in it ({pools:?})");
-        assert_eq!(pools[5], served.get(), "room returned: the whole launched pool, back to Launched");
+        assert_eq!(
+            pools[3], floor,
+            "held starvation: down to the minds' needs, and no lower"
+        );
+        assert!(
+            pools[4] > floor && pools[4] < served.get(),
+            "the OS reads normal with ~2 GB: back only by what fits in it ({pools:?})"
+        );
+        assert_eq!(
+            pools[5],
+            served.get(),
+            "room returned: the whole launched pool, back to Launched"
+        );
         assert_eq!(live, LivePool::Launched);
     }
 
@@ -394,13 +499,40 @@ mod tests {
     // engine's pool read as a pool larger than the engine, and an empty roster lowering it to nothing.
     #[test]
     fn a_replacement_engine_starts_whole_and_the_pool_never_leaves_the_engines_bounds() {
-        let lowered = LivePool::Lowered { tokens: 200_000, on: ENGINE };
-        let replacement = EngineIncarnation { pid: ENGINE.pid + 1, started_s: ENGINE.started_s + 60, ..ENGINE };
+        let lowered = LivePool::Lowered {
+            tokens: 200_000,
+            on: ENGINE,
+        };
+        let replacement = EngineIncarnation {
+            pid: ENGINE.pid + 1,
+            started_s: ENGINE.started_s + 60,
+            ..ENGINE
+        };
         assert_eq!(lowered.pool(480_430, 0, Some(ENGINE)), 200_000);
-        assert_eq!(lowered.pool(480_430, 0, Some(replacement)), 480_430, "a replacement at the same pool size starts whole");
-        assert_eq!(lowered.pool(480_430, 0, None), 480_430, "an unknown engine is never taken for the lowered one");
-        assert_eq!(lowered.pool(150_000, 0, Some(ENGINE)), 150_000, "never above the engine's pool");
-        assert_eq!(lowered.pool(480_430, 900_000, Some(ENGINE)), 480_430, "a floor past the engine is the engine's pool");
-        assert_eq!(need_floor(&[], None), MIN_SERVE_CTX, "no mind measured: one prompt's least window");
+        assert_eq!(
+            lowered.pool(480_430, 0, Some(replacement)),
+            480_430,
+            "a replacement at the same pool size starts whole"
+        );
+        assert_eq!(
+            lowered.pool(480_430, 0, None),
+            480_430,
+            "an unknown engine is never taken for the lowered one"
+        );
+        assert_eq!(
+            lowered.pool(150_000, 0, Some(ENGINE)),
+            150_000,
+            "never above the engine's pool"
+        );
+        assert_eq!(
+            lowered.pool(480_430, 900_000, Some(ENGINE)),
+            480_430,
+            "a floor past the engine is the engine's pool"
+        );
+        assert_eq!(
+            need_floor(&[], None),
+            MIN_SERVE_CTX,
+            "no mind measured: one prompt's least window"
+        );
     }
 }

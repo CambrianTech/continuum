@@ -28,23 +28,61 @@ async fn every_ready_shared_pool_admission_names_its_engine() {
     let sem = crate::inference::slots::DecodeBound::with_permits(2);
     let client = reqwest::Client::new();
     let key = PageKey::mind(Uuid::from_u128(7)).expect("test: a non-nil id"); // JUSTIFIED: test fixture
-    let unstamped = admit_turn(&sem, crate::inference::slots::SlotClass::Turn, Some(key), Some(pool.clone()), &client, &root, 100, std::time::Duration::ZERO)
-        .await
-        .expect("test: admitted"); // JUSTIFIED: test fixture
-    assert_eq!(unstamped.engine_incarnation(), None, "precondition: no engine has been readied here yet");
+    let unstamped = admit_turn(
+        &sem,
+        crate::inference::slots::SlotClass::Turn,
+        Some(key),
+        Some(pool.clone()),
+        &client,
+        &root,
+        100,
+        std::time::Duration::ZERO,
+    )
+    .await
+    .expect("test: admitted"); // JUSTIFIED: test fixture
+    assert_eq!(
+        unstamped.engine_incarnation(),
+        None,
+        "precondition: no engine has been readied here yet"
+    );
     drop(unstamped);
     // The owned engine verified ready, with no page ledger attached.
     crate::inference::slots::stamp_engine_incarnation(&root, 4_242, 1_800_000_000);
-    let admitted = admit_turn(&sem, crate::inference::slots::SlotClass::Turn, Some(key), Some(pool.clone()), &client, &root, 100, std::time::Duration::ZERO)
-        .await
-        .expect("test: admitted"); // JUSTIFIED: test fixture
-    assert_eq!(admitted.engine_incarnation(), Some((4_242, 1_800_000_000)), "an act on a ready pool names its engine");
+    let admitted = admit_turn(
+        &sem,
+        crate::inference::slots::SlotClass::Turn,
+        Some(key),
+        Some(pool.clone()),
+        &client,
+        &root,
+        100,
+        std::time::Duration::ZERO,
+    )
+    .await
+    .expect("test: admitted"); // JUSTIFIED: test fixture
+    assert_eq!(
+        admitted.engine_incarnation(),
+        Some((4_242, 1_800_000_000)),
+        "an act on a ready pool names its engine"
+    );
     pool.mark_incarnation((9_999, 1));
-    assert_eq!(pool.incarnation(), Some((4_242, 1_800_000_000)), "a pool names one engine for its life");
+    assert_eq!(
+        pool.incarnation(),
+        Some((4_242, 1_800_000_000)),
+        "a pool names one engine for its life"
+    );
     drop(admitted);
     // A replacement engine (the growth relaunch) comes with a new pool, stamped by its own ready.
     let replacement = KvSlotPool::new(&root, 2);
-    assert_eq!(replacement.incarnation(), None, "the old engine's stamp never carries over");
+    assert_eq!(
+        replacement.incarnation(),
+        None,
+        "the old engine's stamp never carries over"
+    );
     replacement.mark_incarnation((4_243, 1_800_000_100));
-    assert_eq!(replacement.incarnation(), Some((4_243, 1_800_000_100)), "the relaunched engine's own stamp");
+    assert_eq!(
+        replacement.incarnation(),
+        Some((4_243, 1_800_000_100)),
+        "the relaunched engine's own stamp"
+    );
 }

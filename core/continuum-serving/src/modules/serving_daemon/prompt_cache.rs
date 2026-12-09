@@ -59,11 +59,12 @@ pub(super) fn derived_prompt_cache_mib(
         crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global()
             .map(|r| r.live_personas().into_iter().collect())
             .unwrap_or_default();
-    let planned: Vec<uuid::Uuid> =
-        crate::persona::seed::persona_ids_with_seeds_in(&crate::identity::citizen_path::citizens_kind_dir(
+    let planned: Vec<uuid::Uuid> = crate::persona::seed::persona_ids_with_seeds_in(
+        &crate::identity::citizen_path::citizens_kind_dir(
             &crate::paths::continuum_root(),
             crate::identity::IdentityKind::Persona,
-        ));
+        ),
+    );
     let resident: std::collections::HashSet<uuid::Uuid> = live
         .iter()
         .copied()
@@ -112,7 +113,11 @@ pub(super) fn derived_prompt_cache_mib(
         &crate::inference::llama_server::kv_page_dir(model_id),
     );
     let estimated = active_cache_states(&population, served_ctx, active, population_floor);
-    let demands = with_measured_state(estimated.clone(), fp.map(|f| f.kv_per_token), measured_state);
+    let demands = with_measured_state(
+        estimated.clone(),
+        fp.map(|f| f.kv_per_token),
+        measured_state,
+    );
     let serve_host_bytes = serve_host_bytes(fp, served_ctx, lanes, memory_mode);
     let mut decision = prompt_cache_decision(
         fp,
@@ -304,7 +309,12 @@ pub fn admitted_lanes(live_ready: bool, live_lanes: u32, plan_lanes: u32) -> u32
     }
 }
 
-pub fn active_cache_states(population: &[(u32, u32)], served_ctx: u32, active: usize, floor: usize) -> Vec<u32> {
+pub fn active_cache_states(
+    population: &[(u32, u32)],
+    served_ctx: u32,
+    active: usize,
+    floor: usize,
+) -> Vec<u32> {
     let mut states: Vec<u32> = population
         .iter()
         .map(|&(sent_peak, peak_tokens)| {
@@ -424,9 +434,7 @@ pub(super) fn prompt_cache_decision(
         // 17 GB grant was handed out again. The grant leaves the Eco EXIT band free
         // after it fills, so a full cache can never step the mode down by itself.
         let afford = if available_bytes > 0 {
-            afford.min(
-                available_bytes.saturating_sub(crate::capacity::power_mode::ECO_EXIT_BYTES),
-            )
+            afford.min(available_bytes.saturating_sub(crate::capacity::power_mode::ECO_EXIT_BYTES))
         } else {
             afford
         };
@@ -437,8 +445,9 @@ pub(super) fn prompt_cache_decision(
         // 25 GB in the compressor an hour later. The cache keeps this fraction back; the
         // planner's window no longer does (the mode's fraction and the board's live
         // subtraction are its headroom — `CACHE_GRANT_HEADROOM`).
-        let afford =
-            (afford as f64 * (1.0 - crate::inference::planning::serving_plan::CACHE_GRANT_HEADROOM)) as u64;
+        let afford = (afford as f64
+            * (1.0 - crate::inference::planning::serving_plan::CACHE_GRANT_HEADROOM))
+            as u64;
         decision.reason = "resident_demand_kv_estimate";
         decision.affordable_bytes = Some(afford);
         decision.desired_mib =
@@ -469,8 +478,23 @@ mod tests {
     #[test]
     fn a_measured_state_sizing_says_so_and_a_prior_is_never_relabeled() {
         let raised = with_measured_state(vec![1_000, 2_000], Some(32_768), Some(5_050_734_260));
-        assert_eq!(sized_by(&[1_000, 2_000], &raised, "resident_demand_kv_estimate"), "resident_demand_measured_state");
-        assert_eq!(sized_by(&[1_000, 2_000], &[1_000, 2_000], "resident_demand_kv_estimate"), "resident_demand_kv_estimate", "no measured state, no claim");
-        assert_eq!(sized_by(&[], &raised, "prior_missing_footprint"), "prior_missing_footprint", "a prior is never relabeled");
+        assert_eq!(
+            sized_by(&[1_000, 2_000], &raised, "resident_demand_kv_estimate"),
+            "resident_demand_measured_state"
+        );
+        assert_eq!(
+            sized_by(
+                &[1_000, 2_000],
+                &[1_000, 2_000],
+                "resident_demand_kv_estimate"
+            ),
+            "resident_demand_kv_estimate",
+            "no measured state, no claim"
+        );
+        assert_eq!(
+            sized_by(&[], &raised, "prior_missing_footprint"),
+            "prior_missing_footprint",
+            "a prior is never relabeled"
+        );
     }
 }

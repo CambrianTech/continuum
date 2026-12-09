@@ -28,8 +28,13 @@ pub struct PersonaRefusal {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BindRefusal {
     #[error("these blocks are stamped {held:?}, not the expected {expected:?}")]
-    WrongOwner { expected: PersonaOwner, held: Option<PersonaOwner> },
-    #[error("these blocks were already saved by {held:?}: a fresh bind is only for blocks never saved")]
+    WrongOwner {
+        expected: PersonaOwner,
+        held: Option<PersonaOwner>,
+    },
+    #[error(
+        "these blocks were already saved by {held:?}: a fresh bind is only for blocks never saved"
+    )]
     NotFresh { held: PersonaOwner },
     #[error(transparent)]
     Native(#[from] PersonaRefusal),
@@ -57,8 +62,10 @@ fn status(code: i32) -> Result<(), PersonaRefusal> {
 
 /// A file path as the fork takes it; a path with an interior NUL is refused by name.
 fn path_c(path: &std::path::Path) -> Result<std::ffi::CString, PersonaRefusal> {
-    std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
-        .map_err(|_| PersonaRefusal { status: -1, name: format!("path {} holds a NUL byte", path.display()) })
+    std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).map_err(|_| PersonaRefusal {
+        status: -1,
+        name: format!("path {} holds a NUL byte", path.display()),
+    })
 }
 
 /// One persona's blocks and token history, owned once (freed with her).
@@ -75,7 +82,8 @@ impl PersonaBlocks {
     /// sized by nothing. `None` when that memory has no persona move.
     pub fn new(ctx: &mut Context<'_>, owner: PersonaOwner) -> Option<Self> {
         // SAFETY: `ctx` is a live context; the fork returns an owned persona or NULL.
-        NonNull::new(unsafe { sys::llama_persona_init(ctx.as_ptr(), owner.persona, owner.epoch) }).map(|ptr| Self { ptr })
+        NonNull::new(unsafe { sys::llama_persona_init(ctx.as_ptr(), owner.persona, owner.epoch) })
+            .map(|ptr| Self { ptr })
     }
 
     /// Grow her history by `tokens` ids and `receipts` appends, keeping what she holds. Her owner
@@ -103,10 +111,16 @@ impl PersonaBlocks {
     /// stale generation), are refused before the fork is asked, so a wrong but intact handle never
     /// binds and the destination is untouched (Codex on #6132; the fork checks only that a handle's
     /// blocks match the handle itself).
-    pub fn bind(&mut self, ctx: &mut Context<'_>, seq: i32, expected: PersonaOwner) -> Result<(), BindRefusal> {
+    pub fn bind(
+        &mut self,
+        ctx: &mut Context<'_>,
+        seq: i32,
+        expected: PersonaOwner,
+    ) -> Result<(), BindRefusal> {
         owner_matches(self.owner(), expected)?;
         // SAFETY: both pointers are live; the fork validates before writing and refuses whole.
-        status(unsafe { sys::llama_persona_bind(ctx.as_ptr(), seq, self.ptr.as_ptr()) }).map_err(BindRefusal::Native)
+        status(unsafe { sys::llama_persona_bind(ctx.as_ptr(), seq, self.ptr.as_ptr()) })
+            .map_err(BindRefusal::Native)
     }
 
     /// Whether her KV storage can be memory the caller owns (the KV device wraps host memory).
@@ -123,7 +137,8 @@ impl PersonaBlocks {
             return Err(BindRefusal::NotFresh { held });
         }
         // SAFETY: both pointers are live; the fork validates before writing and refuses whole.
-        status(unsafe { sys::llama_persona_bind(ctx.as_ptr(), seq, self.ptr.as_ptr()) }).map_err(BindRefusal::Native)
+        status(unsafe { sys::llama_persona_bind(ctx.as_ptr(), seq, self.ptr.as_ptr()) })
+            .map_err(BindRefusal::Native)
     }
 
     /// Bytes one mind's KV storage takes on `ctx`; 0 when its memory has no storage a stream can view
@@ -140,9 +155,21 @@ impl PersonaBlocks {
     /// # Safety
     /// `memory..memory+len` must stay valid, and be written by nothing but the fork, for as long as
     /// these blocks live: the owner holds the memory beside the blocks and drops the blocks first.
-    pub unsafe fn attach_storage(&mut self, ctx: &mut Context<'_>, memory: NonNull<u8>, len: usize) -> Result<(), PersonaRefusal> {
+    pub unsafe fn attach_storage(
+        &mut self,
+        ctx: &mut Context<'_>,
+        memory: NonNull<u8>,
+        len: usize,
+    ) -> Result<(), PersonaRefusal> {
         // SAFETY: both pointers are live; the caller keeps `memory` valid for the blocks' life.
-        status(unsafe { sys::llama_persona_storage_attach(ctx.as_ptr(), self.ptr.as_ptr(), memory.as_ptr().cast(), len) })
+        status(unsafe {
+            sys::llama_persona_storage_attach(
+                ctx.as_ptr(),
+                self.ptr.as_ptr(),
+                memory.as_ptr().cast(),
+                len,
+            )
+        })
     }
 
     /// Write her record to `path` (through `<path>.tmp` and a rename, so a crash never leaves a torn
@@ -150,10 +177,16 @@ impl PersonaBlocks {
     /// (her mapped file) her attention rows are already in it, so the record names the storage's bytes
     /// and holds none of them; otherwise it holds her raw rows (UNIFIED-PAGING slice 2). The caller
     /// makes it durable ([`continuum_host`]'s fence) before naming it in a manifest.
-    pub fn write_file(&self, path: &std::path::Path, generation: u64) -> Result<(), PersonaRefusal> {
+    pub fn write_file(
+        &self,
+        path: &std::path::Path,
+        generation: u64,
+    ) -> Result<(), PersonaRefusal> {
         let path = path_c(path)?;
         // SAFETY: `self.ptr` is live; the fork only reads her blocks and writes the file.
-        status(unsafe { sys::llama_persona_write_file(self.ptr.as_ptr(), path.as_ptr(), generation) })
+        status(unsafe {
+            sys::llama_persona_write_file(self.ptr.as_ptr(), path.as_ptr(), generation)
+        })
     }
 
     /// Fill these blocks (made by [`Self::new`] for the same owner on a context of the same layout)
@@ -161,10 +194,16 @@ impl PersonaBlocks {
     /// storage takes only storage attached at exactly its bytes, so attach her file first. A record of
     /// another owner, epoch, generation or memory layout is refused and leaves these blocks as they
     /// were. A format-1 record (rows inside, no generation) is read as one holding her rows.
-    pub fn read_file(&mut self, path: &std::path::Path, generation: u64) -> Result<(), PersonaRefusal> {
+    pub fn read_file(
+        &mut self,
+        path: &std::path::Path,
+        generation: u64,
+    ) -> Result<(), PersonaRefusal> {
         let path = path_c(path)?;
         // SAFETY: `self.ptr` is live; the fork checks the whole record before committing anything.
-        status(unsafe { sys::llama_persona_read_file(self.ptr.as_ptr(), path.as_ptr(), generation) })
+        status(unsafe {
+            sys::llama_persona_read_file(self.ptr.as_ptr(), path.as_ptr(), generation)
+        })
     }
 
     /// The owner stamped by the last completed save; `None` before one.
@@ -217,16 +256,42 @@ impl PersonaCheckpoint {
 
     /// Take sequence `seq`'s state at her current position. A refusal leaves no checkpoint (a later
     /// rewind refuses), never a stale one.
-    pub fn take(&mut self, ctx: &mut Context<'_>, seq: i32, owner: PersonaOwner) -> Result<(), PersonaRefusal> {
+    pub fn take(
+        &mut self,
+        ctx: &mut Context<'_>,
+        seq: i32,
+        owner: PersonaOwner,
+    ) -> Result<(), PersonaRefusal> {
         // SAFETY: both pointers are live; the fork reserves before copying and refuses whole.
-        status(unsafe { sys::llama_persona_checkpoint_take(ctx.as_ptr(), seq, owner.persona, owner.epoch, self.ptr.as_ptr()) })
+        status(unsafe {
+            sys::llama_persona_checkpoint_take(
+                ctx.as_ptr(),
+                seq,
+                owner.persona,
+                owner.epoch,
+                self.ptr.as_ptr(),
+            )
+        })
     }
 
     /// Put sequence `seq` back at [`Self::pos`]: what she holds past it is cut. A refusal (nothing
     /// taken, or a checkpoint ahead of what she holds) leaves her exactly as she was.
-    pub fn rewind(&self, ctx: &mut Context<'_>, seq: i32, owner: PersonaOwner) -> Result<(), PersonaRefusal> {
+    pub fn rewind(
+        &self,
+        ctx: &mut Context<'_>,
+        seq: i32,
+        owner: PersonaOwner,
+    ) -> Result<(), PersonaRefusal> {
         // SAFETY: both pointers are live; the fork checks before writing and refuses whole.
-        status(unsafe { sys::llama_persona_checkpoint_rewind(ctx.as_ptr(), seq, owner.persona, owner.epoch, self.ptr.as_ptr()) })
+        status(unsafe {
+            sys::llama_persona_checkpoint_rewind(
+                ctx.as_ptr(),
+                seq,
+                owner.persona,
+                owner.epoch,
+                self.ptr.as_ptr(),
+            )
+        })
     }
 
     /// Her last position the checkpoint holds through; `None` when nothing is taken.
@@ -245,19 +310,43 @@ impl PersonaCheckpoint {
     /// rename), with the parked `blocks` it is still valid against: her owner, the cells it was taken
     /// from, uncut at or below it since. Anything else is refused and nothing is written. The caller
     /// makes it durable before naming it in a manifest.
-    pub fn write_file(&self, blocks: &PersonaBlocks, path: &std::path::Path, generation: u64) -> Result<(), PersonaRefusal> {
+    pub fn write_file(
+        &self,
+        blocks: &PersonaBlocks,
+        path: &std::path::Path,
+        generation: u64,
+    ) -> Result<(), PersonaRefusal> {
         let path = path_c(path)?;
         // SAFETY: both pointers are live; the fork only reads them and writes the file.
-        status(unsafe { sys::llama_persona_checkpoint_write_file(blocks.ptr.as_ptr(), self.ptr.as_ptr(), path.as_ptr(), generation) })
+        status(unsafe {
+            sys::llama_persona_checkpoint_write_file(
+                blocks.ptr.as_ptr(),
+                self.ptr.as_ptr(),
+                path.as_ptr(),
+                generation,
+            )
+        })
     }
 
     /// Fill it from `path`, written by the stop of `generation`, for `blocks` already read back from
     /// her record of that generation: checked against them, then bound to their restored cells, so it
     /// rewinds as one taken before the stop. A refusal leaves nothing taken.
-    pub fn read_file(&mut self, blocks: &mut PersonaBlocks, path: &std::path::Path, generation: u64) -> Result<(), PersonaRefusal> {
+    pub fn read_file(
+        &mut self,
+        blocks: &mut PersonaBlocks,
+        path: &std::path::Path,
+        generation: u64,
+    ) -> Result<(), PersonaRefusal> {
         let path = path_c(path)?;
         // SAFETY: both pointers are live; the fork checks the whole file before committing anything.
-        status(unsafe { sys::llama_persona_checkpoint_read_file(blocks.ptr.as_ptr(), path.as_ptr(), generation, self.ptr.as_ptr()) })
+        status(unsafe {
+            sys::llama_persona_checkpoint_read_file(
+                blocks.ptr.as_ptr(),
+                path.as_ptr(),
+                generation,
+                self.ptr.as_ptr(),
+            )
+        })
     }
 }
 
@@ -272,17 +361,44 @@ impl Drop for PersonaCheckpoint {
 mod tests {
     use super::*;
 
-    const HER: PersonaOwner = PersonaOwner { persona: 7, epoch: 3 };
+    const HER: PersonaOwner = PersonaOwner {
+        persona: 7,
+        epoch: 3,
+    };
 
     // what this catches (Codex on #6132): two intact handles at one reusable sequence. The bind of
     // the wrong one, or of a stale epoch of the right one, is refused before the fork is asked.
     #[test]
     fn only_the_expected_owner_and_epoch_bind() {
         assert_eq!(owner_matches(Some(HER), HER), Ok(()));
-        let other = PersonaOwner { persona: 8, epoch: 3 };
-        assert_eq!(owner_matches(Some(other), HER), Err(BindRefusal::WrongOwner { expected: HER, held: Some(other) }));
-        let stale = PersonaOwner { persona: 7, epoch: 2 };
-        assert_eq!(owner_matches(Some(stale), HER), Err(BindRefusal::WrongOwner { expected: HER, held: Some(stale) }));
-        assert_eq!(owner_matches(None, HER), Err(BindRefusal::WrongOwner { expected: HER, held: None }));
+        let other = PersonaOwner {
+            persona: 8,
+            epoch: 3,
+        };
+        assert_eq!(
+            owner_matches(Some(other), HER),
+            Err(BindRefusal::WrongOwner {
+                expected: HER,
+                held: Some(other)
+            })
+        );
+        let stale = PersonaOwner {
+            persona: 7,
+            epoch: 2,
+        };
+        assert_eq!(
+            owner_matches(Some(stale), HER),
+            Err(BindRefusal::WrongOwner {
+                expected: HER,
+                held: Some(stale)
+            })
+        );
+        assert_eq!(
+            owner_matches(None, HER),
+            Err(BindRefusal::WrongOwner {
+                expected: HER,
+                held: None
+            })
+        );
     }
 }

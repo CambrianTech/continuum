@@ -36,12 +36,17 @@ impl WorkingMemory {
     pub(crate) fn release_folded(&self, persona: Uuid, view: &mut ContextView) {
         self.release_folded_thoughts(persona, view);
         let actions_source = crate::cognition::context_streams::actions::NAME;
-        let Some(edge) = view.fold_edge(actions_source).and_then(|key| key.parse::<u64>().ok()) else {
+        let Some(edge) = view
+            .fold_edge(actions_source)
+            .and_then(|key| key.parse::<u64>().ok())
+        else {
             return;
         };
         let edge = self.release_edge(edge);
         if self.release_through(edge) > 0 {
-            view.release(actions_source, |key| key.parse::<u64>().is_ok_and(|seq| seq <= edge));
+            view.release(actions_source, |key| {
+                key.parse::<u64>().is_ok_and(|seq| seq <= edge)
+            });
         }
     }
 
@@ -53,7 +58,9 @@ impl WorkingMemory {
             return;
         };
         let kept = self.in_hand().notes;
-        let key_of = |occurrence| crate::cognition::context_streams::thoughts::Thoughts::key_of(persona, occurrence);
+        let key_of = |occurrence| {
+            crate::cognition::context_streams::thoughts::Thoughts::key_of(persona, occurrence)
+        };
         let released = self.thoughts.lock().drain_through(key_of, &edge, &kept);
         if !released.is_empty() {
             self.touch();
@@ -67,7 +74,10 @@ impl WorkingMemory {
     fn release_edge(&self, edge: u64) -> u64 {
         let in_flight = self.last_action.lock().as_ref().map(|(seq, _)| *seq);
         let in_hand = self.working_reads().into_iter().min();
-        in_flight.into_iter().chain(in_hand.map(|ActSeq(seq)| seq)).fold(edge, |edge, seq| edge.min(seq.saturating_sub(1)))
+        in_flight
+            .into_iter()
+            .chain(in_hand.map(|ActSeq(seq)| seq))
+            .fold(edge, |edge, seq| edge.min(seq.saturating_sub(1)))
     }
 
     /// Move every resident act up to `edge` into her archive's outbox (written by the next
@@ -148,10 +158,15 @@ impl WorkingMemory {
                     error = %error,
                     "an archived act's segment could not be read"
                 );
-                return Some(Err(ActOutputRefusal::Unreadable { act: seq, error: error.to_string() }));
+                return Some(Err(ActOutputRefusal::Unreadable {
+                    act: seq,
+                    error: error.to_string(),
+                }));
             }
         };
-        self.archive.lock().note_reopen(self.actions_taken().saturating_sub(seq));
+        self.archive
+            .lock()
+            .note_reopen(self.actions_taken().saturating_sub(seq));
         Some(match found {
             archive::Found::Act(act) => act.handle.ok_or(ActOutputRefusal::Unsaved { act: seq }),
             archive::Found::Compacted(span) => Err(ActOutputRefusal::Compacted { act: seq, span }),

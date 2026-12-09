@@ -36,7 +36,9 @@ impl CollapsedReceipt {
     /// A line this owner rendered, read back: its fields, accepted only when they render to
     /// exactly `text`. Anything else (a body, a protocol part, an edited line) is `None`.
     pub(crate) fn read(text: &str) -> Option<Self> {
-        let body = text.strip_prefix("[result #")?.strip_suffix(" — collapsed]")?;
+        let body = text
+            .strip_prefix("[result #")?
+            .strip_suffix(" — collapsed]")?;
         let (seq, rest) = body.split_once("; room ")?;
         let (room, rest) = rest.split_once("; operation ")?;
         let (operation, rest) = rest.split_once("; saved: ")?;

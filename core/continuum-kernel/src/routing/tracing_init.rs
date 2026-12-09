@@ -324,14 +324,13 @@ pub fn install_probe_tracing<K: ClogSink>(
                 path: dir.clone(),
                 source: e,
             })?;
-            let file_appender = crate::routing::capped_appender::CappedAppender::new(
-                dir,
-                CORE_LOG_FILE,
-            )
-            .map_err(|source| ProbeFileSinkError::OpenFailed {
-                path: dir.clone(),
-                source,
-            })?;
+            let file_appender =
+                crate::routing::capped_appender::CappedAppender::new(dir, CORE_LOG_FILE).map_err(
+                    |source| ProbeFileSinkError::OpenFailed {
+                        path: dir.clone(),
+                        source,
+                    },
+                )?;
             let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
             let fmt_layer = tracing_subscriber::fmt::layer().with_writer(non_blocking);
             let probe_file_sink =
@@ -510,7 +509,9 @@ mod tests {
             .expect("CI/dev environments have a home — default must resolve");
         assert_eq!(
             Some(log_dir.to_path_buf()),
-            crate::paths::continuum_home().ok().map(|home| home.join("logs")),
+            crate::paths::continuum_home()
+                .ok()
+                .map(|home| home.join("logs")),
             "default log_dir is the continuum home's logs"
         );
 

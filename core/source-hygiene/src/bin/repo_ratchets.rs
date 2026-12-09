@@ -51,11 +51,24 @@ fn run(root: &Path, base_ref: Option<&str>) -> Result<bool, String> {
     };
     let mut held = true;
     for (rule, violations) in &head.by_rule {
-        let before = base.as_ref().map(|b| b.by_rule.get(rule).map_or(0, Vec::len)); // map_or: a rule the base never tripped counts zero there
-        let movement = before.map_or_else(|| "unjudged (no base ref)".to_owned(), |b| format!("{b} -> {}", violations.len())); // map_or_else: without a base the count is reported, not judged
+        let before = base
+            .as_ref()
+            .map(|b| b.by_rule.get(rule).map_or(0, Vec::len)); // map_or: a rule the base never tripped counts zero there
+        let movement = before.map_or_else(
+            || "unjudged (no base ref)".to_owned(),
+            |b| format!("{b} -> {}", violations.len()),
+        ); // map_or_else: without a base the count is reported, not judged
         println!("{rule}: {movement}");
         for (owner, count) in by_crate(violations) {
-            let was = base.as_ref().map_or_else(String::new, |b| format!("{} -> ", by_crate(b.by_rule.get(rule).map_or(&[][..], Vec::as_slice)).get(owner).copied().unwrap_or(0))); // unwrap_or: a crate absent from the base had none there
+            let was = base.as_ref().map_or_else(String::new, |b| {
+                format!(
+                    "{} -> ",
+                    by_crate(b.by_rule.get(rule).map_or(&[][..], Vec::as_slice))
+                        .get(owner)
+                        .copied()
+                        .unwrap_or(0)
+                )
+            }); // unwrap_or: a crate absent from the base had none there
             println!("  {owner:<28} {was}{count}");
         }
         for v in violations {
@@ -69,7 +82,10 @@ fn run(root: &Path, base_ref: Option<&str>) -> Result<bool, String> {
             held = false;
         }
     }
-    println!("bounded_exemptions: {} (each is a reviewed claim)", head.exemptions.len());
+    println!(
+        "bounded_exemptions: {} (each is a reviewed claim)",
+        head.exemptions.len()
+    );
     for v in &head.exemptions {
         println!("    {}:{}  {}", v.file, v.line, v.source);
     }
@@ -84,7 +100,10 @@ fn print_reads(root: &Path) {
     for file in files(root) {
         for read in store_reads::reads::reads(&file.production) {
             let bound = read.bound.as_deref().unwrap_or("NONE"); // unwrap_or: an unbounded read prints as such
-            println!("read {}:{} {:?} entity={} bound={bound} store_filters={:?} rust_filter={:?}", file.repo, read.line, read.shape, read.entity, read.filters, read.filtered_in_rust);
+            println!(
+                "read {}:{} {:?} entity={} bound={bound} store_filters={:?} rust_filter={:?}",
+                file.repo, read.line, read.shape, read.entity, read.filters, read.filtered_in_rust
+            );
         }
     }
 }
@@ -99,7 +118,11 @@ struct Measured {
 fn measure(root: &Path) -> Result<Measured, String> {
     let files = files(root);
     if files.is_empty() {
-        return Err(format!("no Rust sources under {}/{{{}}}/*/src or src: nothing would be audited", root.display(), CRATE_GROUPS.join(",")));
+        return Err(format!(
+            "no Rust sources under {}/{{{}}}/*/src or src: nothing would be audited",
+            root.display(),
+            CRATE_GROUPS.join(",")
+        ));
     }
     let mut by_rule: BTreeMap<&'static str, Vec<Violation>> = BTreeMap::new();
     for rule in store_reads::portable_rules() {
@@ -110,7 +133,10 @@ fn measure(root: &Path) -> Result<Measured, String> {
         entry.sort_by(|a, b| (a.file.as_str(), a.line).cmp(&(b.file.as_str(), b.line)));
     }
     let exemptions = files.iter().flat_map(store_reads::exemptions).collect();
-    Ok(Measured { by_rule, exemptions })
+    Ok(Measured {
+        by_rule,
+        exemptions,
+    })
 }
 
 fn files(root: &Path) -> Vec<SourceFile> {
@@ -119,7 +145,11 @@ fn files(root: &Path) -> Vec<SourceFile> {
         let Ok(entries) = std::fs::read_dir(root.join(group)) else {
             continue;
         };
-        let mut crates: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.join("src").is_dir()).collect();
+        let mut crates: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.join("src").is_dir())
+            .collect();
         crates.sort();
         for krate in crates {
             let Some(name) = krate.file_name().map(|n| n.to_string_lossy().into_owned()) else {
@@ -145,8 +175,11 @@ fn is_test_module(repo: &str) -> bool {
 /// The merge base of `base_ref` and HEAD in `root`, checked out detached and measured.
 fn measure_base(root: &Path, base_ref: &str) -> Result<Measured, String> {
     let base = git(root, &["merge-base", base_ref, "HEAD"])?;
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos()); // map_or: a clock before the epoch only loses the name's uniqueness suffix
-    let scratch = std::env::temp_dir().join(format!("repo-ratchets-base-{}-{nanos}", std::process::id()));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos()); // map_or: a clock before the epoch only loses the name's uniqueness suffix
+    let scratch =
+        std::env::temp_dir().join(format!("repo-ratchets-base-{}-{nanos}", std::process::id()));
     let scratch_arg = scratch.to_string_lossy().into_owned();
     git(root, &["worktree", "add", "--detach", &scratch_arg, &base])?;
     eprintln!("repo_ratchets: base {base} ({base_ref}) at {scratch_arg}");
@@ -176,9 +209,17 @@ fn by_crate(violations: &[Violation]) -> BTreeMap<&str, usize> {
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git").arg("-C").arg(root).args(args).output().map_err(|e| format!("cannot run git {args:?}: {e}"))?;
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .map_err(|e| format!("cannot run git {args:?}: {e}"))?;
     if !out.status.success() {
-        return Err(format!("git {args:?}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }

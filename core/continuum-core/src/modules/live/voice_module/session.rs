@@ -3,7 +3,10 @@
 use super::super::*;
 
 impl VoiceModule {
-    pub(super) async fn cmd_register_session(&self, p: &Params<'_>) -> Result<CommandResult, String> {
+    pub(super) async fn cmd_register_session(
+        &self,
+        p: &Params<'_>,
+    ) -> Result<CommandResult, String> {
         let _timer = TimingGuard::new("module", "voice_register_session");
         let session_id = p.str("session_id")?;
         let room_id = p.str("room_id")?;
@@ -175,15 +178,14 @@ impl VoiceModule {
                             let pump_user_id = user_id.clone();
                             let pump_display = display_name.clone();
                             tokio::spawn(async move {
-                                if let Err(e) =
-                                    crate::live::avatar::spawn_avatar_video_pump(
-                                        pump_manager,
-                                        pump_call_manager,
-                                        pump_call_id,
-                                        pump_user_id,
-                                        pump_display.clone(),
-                                    )
-                                    .await
+                                if let Err(e) = crate::live::avatar::spawn_avatar_video_pump(
+                                    pump_manager,
+                                    pump_call_manager,
+                                    pump_call_id,
+                                    pump_user_id,
+                                    pump_display.clone(),
+                                )
+                                .await
                                 {
                                     log_error!(
                                         "module",
@@ -227,10 +229,7 @@ impl VoiceModule {
             sessions.remove(&call_id);
         }
         {
-            let mut aliases = self
-                .state
-                .legacy_call_aliases
-                .lock();
+            let mut aliases = self.state.legacy_call_aliases.lock();
             aliases.retain(|_, canonical| canonical != &call_id);
         }
 

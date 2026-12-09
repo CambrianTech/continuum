@@ -103,7 +103,6 @@ pub const ENV_PROBE_CLASSES: &str = "CONTINUUM_PROBE_CLASSES";
 /// rotation pool budgets against, never a second count (this sink kept 7 against its 8).
 pub use crate::routing::capped_appender::KEEP as DEFAULT_MAX_LOG_FILES;
 
-
 /// The live probe ledger; the rotation pool that governs its generations names it too.
 pub const PROBE_LEDGER_FILE: &str = "continuum-probes.jsonl";
 
@@ -203,7 +202,12 @@ impl JsonlProbeFileSink {
         // load-bearing decision across every tokio task), so a clock-based "bound" is even
         // less of one here than for the fmt log. A generation has the appender's size; how many
         // survive is `max_log_files` (`DEFAULT_MAX_LOG_FILES` is the appender's `KEEP`).
-        let appender = crate::routing::capped_appender::CappedAppender::with_limits(&dir, PROBE_LEDGER_FILE, crate::routing::capped_appender::MAX_LOG_BYTES, max_log_files)
+        let appender = crate::routing::capped_appender::CappedAppender::with_limits(
+            &dir,
+            PROBE_LEDGER_FILE,
+            crate::routing::capped_appender::MAX_LOG_BYTES,
+            max_log_files,
+        )
         .map_err(|source| ProbeFileSinkError::OpenFailed {
             path: dir.clone(),
             source,
@@ -273,13 +277,16 @@ impl JsonlProbeFileSink {
             fields: &ev.fields,
         };
 
-        let Ok(line) = serde_json::to_string(&envelope) else { // disk format: the JSONL line this sink exists to write
+        let Ok(line) = serde_json::to_string(&envelope) else {
+            // disk format: the JSONL line this sink exists to write
             return false;
         };
         let Ok(mut guard) = self.writer.lock() else {
             return false; // poisoned lock — sink is effectively dead; don't crash callers
         };
-        writeln!(guard, "{line}").and_then(|()| guard.flush()).is_ok()
+        writeln!(guard, "{line}")
+            .and_then(|()| guard.flush())
+            .is_ok()
     }
 }
 

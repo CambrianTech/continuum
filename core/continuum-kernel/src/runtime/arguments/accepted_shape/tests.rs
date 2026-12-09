@@ -40,9 +40,13 @@ struct Mixed {
 }
 
 /// The dispatch seam itself: the declared schema, the envelope's decoder.
-fn dispatch<P: serde::de::DeserializeOwned + schemars::JsonSchema>(sent: &Value) -> Result<(P, Cow<'_, Value>), ArgumentsRefusal> {
+fn dispatch<P: serde::de::DeserializeOwned + schemars::JsonSchema>(
+    sent: &Value,
+) -> Result<(P, Cow<'_, Value>), ArgumentsRefusal> {
     let schema = crate::sdk_codegen::input_schema::<P>().expect("a fixture schema serializes");
-    decode_accepting("test/accepted-shape", &schema, sent, |v| CommandRequest::<P>::decode(v).map(|r| r.params))
+    decode_accepting("test/accepted-shape", &schema, sent, |v| {
+        CommandRequest::<P>::decode(v).map(|r| r.params)
+    })
 }
 
 fn accepted<P: serde::de::DeserializeOwned + schemars::JsonSchema>(sent: Value) -> P {
@@ -53,7 +57,9 @@ fn accepted<P: serde::de::DeserializeOwned + schemars::JsonSchema>(sent: Value) 
     }
 }
 
-fn refused_field<P: serde::de::DeserializeOwned + schemars::JsonSchema + std::fmt::Debug>(sent: Value) -> (String, FieldProblem) {
+fn refused_field<P: serde::de::DeserializeOwned + schemars::JsonSchema + std::fmt::Debug>(
+    sent: Value,
+) -> (String, FieldProblem) {
     match dispatch::<P>(&sent) {
         Err(ArgumentsRefusal::Field(field)) => (field.path.to_string(), field.problem),
         other => panic!("{sent} must refuse on a field, got {other:?}"),
@@ -65,7 +71,13 @@ fn refused_field<P: serde::de::DeserializeOwned + schemars::JsonSchema + std::fm
 #[test]
 fn sahars_shell_call_wrapped_in_its_own_name_runs() {
     let shell: Shell = accepted(json!({"cmd": {"cmd": "Get-Content C:\\work\\notes.txt"}}));
-    assert_eq!(shell, Shell { cmd: "Get-Content C:\\work\\notes.txt".into(), wait_ms: None });
+    assert_eq!(
+        shell,
+        Shell {
+            cmd: "Get-Content C:\\work\\notes.txt".into(),
+            wait_ms: None
+        }
+    );
 }
 
 // what this catches: Sahar's `get_task` `card_id: {..}`, under its own name and under `id`.
@@ -73,7 +85,12 @@ fn sahars_shell_call_wrapped_in_its_own_name_runs() {
 fn sahars_get_task_card_id_object_runs() {
     let own: GetTask = accepted(json!({"card_id": {"card_id": "08ece9e8"}}));
     let other: GetTask = accepted(json!({"card_id": {"id": "08ece9e8"}}));
-    assert_eq!(own, GetTask { card_id: CardRef("08ece9e8".into()) });
+    assert_eq!(
+        own,
+        GetTask {
+            card_id: CardRef("08ece9e8".into())
+        }
+    );
     assert_eq!(other, own);
 }
 
@@ -88,7 +105,14 @@ fn exact_scalar_readings_convert() {
     let card: GetTask = accepted(json!({"card_id": 8}));
     assert_eq!(card.card_id, CardRef("8".into()));
     let mixed: Mixed = accepted(json!({"name": {"name": "spec"}, "force": "true", "ratio": "0.5"}));
-    assert_eq!(mixed, Mixed { name: CardName("spec".into()), force: Some(true), ratio: Some(0.5) });
+    assert_eq!(
+        mixed,
+        Mixed {
+            name: CardName("spec".into()),
+            force: Some(true),
+            ratio: Some(0.5)
+        }
+    );
 }
 
 // what this catches: a call that decodes as sent is never rewritten (the reading runs only after
@@ -96,7 +120,10 @@ fn exact_scalar_readings_convert() {
 #[test]
 fn a_call_that_decodes_is_untouched() {
     let sent = json!({"cmd": "ls", "wait_ms": 10});
-    assert!(matches!(dispatch::<Shell>(&sent), Ok((_, Cow::Borrowed(_)))));
+    assert!(matches!(
+        dispatch::<Shell>(&sent),
+        Ok((_, Cow::Borrowed(_)))
+    ));
 }
 
 // what this catches: every shape with more than one plausible reading still refuses, with the
@@ -105,7 +132,7 @@ fn a_call_that_decodes_is_untouched() {
 fn ambiguous_shapes_still_refuse() {
     for sent in [
         json!({"cmd": {"cmd": "ls", "cwd": "C:\\"}}), // two keys
-        json!({"cmd": {"command": {"text": "ls"}}}), // one key holding an object
+        json!({"cmd": {"command": {"text": "ls"}}}),  // one key holding an object
         json!({"cmd": {"command": 5}}),               // another name, not the declared kind
         json!({"cmd": ["ls"]}),                       // a list where a string is declared
     ] {
@@ -139,11 +166,21 @@ struct Write {
 // the field's name refuses; an encoding key never unwraps, even when it IS a word of the name.
 #[test]
 fn a_key_that_is_not_a_word_of_the_field_refuses() {
-    assert_eq!(refused_field::<Write>(json!({"content": {"base64": "aGk="}})).0, "content");
-    assert_eq!(refused_field::<Write>(json!({"content": "x", "title": {"text": "Spec"}})).0, "title");
+    assert_eq!(
+        refused_field::<Write>(json!({"content": {"base64": "aGk="}})).0,
+        "content"
+    );
+    assert_eq!(
+        refused_field::<Write>(json!({"content": "x", "title": {"text": "Spec"}})).0,
+        "title"
+    );
     for encoding in ["base64", "b64", "hex", "Base64"] {
-        let (field, _) = refused_field::<Write>(json!({"content": "x", "content_base64": {encoding: "aGk="}}));
-        assert_eq!(field, "content_base64", "`{encoding}` is how a value is encoded, never what it is");
+        let (field, _) =
+            refused_field::<Write>(json!({"content": "x", "content_base64": {encoding: "aGk="}}));
+        assert_eq!(
+            field, "content_base64",
+            "`{encoding}` is how a value is encoded, never what it is"
+        );
     }
 }
 
@@ -166,7 +203,10 @@ fn a_key_that_is_a_word_of_the_field_unwraps() {
 fn a_read_call_refuses_on_the_field_still_wrong() {
     let (field, problem) = refused_field::<Shell>(json!({"cmd": {"cmd": "ls"}, "wait_ms": [1]}));
     assert_eq!(field, "wait_ms");
-    assert!(matches!(problem, FieldProblem::WrongType { .. }), "{problem:?}");
+    assert!(
+        matches!(problem, FieldProblem::WrongType { .. }),
+        "{problem:?}"
+    );
 }
 
 // what this catches: each reading is recorded with its property, from-shape and to-shape, the
@@ -175,14 +215,27 @@ fn a_read_call_refuses_on_the_field_still_wrong() {
 fn readings_name_property_and_shapes() {
     let schema = crate::sdk_codegen::input_schema::<Shell>().expect("a fixture schema serializes");
     let read = read(&schema, &json!({"cmd": {"cmd": "ls"}, "wait_ms": "7"})).expect("two readings"); // test: no reading here is the failure being caught
-    let mut shapes: Vec<(String, Reading, JsonKind, Scalar)> =
-        read.shapes.into_iter().map(|s| (s.property, s.reading, s.from, s.to)).collect();
+    let mut shapes: Vec<(String, Reading, JsonKind, Scalar)> = read
+        .shapes
+        .into_iter()
+        .map(|s| (s.property, s.reading, s.from, s.to))
+        .collect();
     shapes.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(
         shapes,
         vec![
-            ("cmd".into(), Reading::WrappedInOwnName, JsonKind::Object, Scalar::String),
-            ("wait_ms".into(), Reading::TextAsScalar, JsonKind::String, Scalar::Integer),
+            (
+                "cmd".into(),
+                Reading::WrappedInOwnName,
+                JsonKind::Object,
+                Scalar::String
+            ),
+            (
+                "wait_ms".into(),
+                Reading::TextAsScalar,
+                JsonKind::String,
+                Scalar::Integer
+            ),
         ]
     );
 }
@@ -248,7 +301,9 @@ mod wrapped {
                 CommandDescriptor::of::<Claim>().expect("a describable fixture"),
             ]
         });
-        ALL.iter().find(|d| d.name == name || d.aliases.contains(&name) || d.name.replace('/', "_") == name)
+        ALL.iter().find(|d| {
+            d.name == name || d.aliases.contains(&name) || d.name.replace('/', "_") == name
+        })
     }
 
     // what this catches: `code/read(file_path: {"tool_call": {"name": "read_file", ...}})`, the
@@ -256,12 +311,17 @@ mod wrapped {
     #[test]
     fn a_wrapped_call_to_the_same_command_by_alias_runs_with_its_arguments() {
         let sent = json!({"file_path": {"tool_call": {"name": "read_file", "arguments": {"file_path": "src/lib.rs", "start_line": 1, "end_line": 100}}}});
-        let Some(WrappedCall::Same { property, arguments }) = wrapped_call("code/read", &sent, resolve) else {
+        let Some(WrappedCall::Same {
+            property,
+            arguments,
+        }) = wrapped_call("code/read", &sent, resolve)
+        else {
             panic!("the same command, by alias");
         };
         assert_eq!(property, "file_path");
         let read = resolve("code/read").expect("fixture"); // test: the fixture registry holds code/read
-        assert_eq!(read.accept(arguments).expect("decodes").as_ref(), arguments); // test: a refusal here is the failure being caught
+        assert_eq!(read.accept(arguments).expect("decodes").as_ref(), arguments);
+        // test: a refusal here is the failure being caught
     }
 
     // what this catches: `work/claim(card_id: {"tool_call": {"name": "work/claim", ...}})`, named
@@ -271,7 +331,13 @@ mod wrapped {
         for name in ["work/claim", "work_claim"] {
             let sent = json!({"card_id": {"tool_call": {"name": name, "arguments": {"card_id": "7af6c2d1"}}}});
             assert!(
-                matches!(wrapped_call("work/claim", &sent, resolve), Some(WrappedCall::Same { property: "card_id", .. })),
+                matches!(
+                    wrapped_call("work/claim", &sent, resolve),
+                    Some(WrappedCall::Same {
+                        property: "card_id",
+                        ..
+                    })
+                ),
                 "{name}"
             );
         }
@@ -282,20 +348,31 @@ mod wrapped {
     #[test]
     fn a_wrapped_call_to_another_command_is_that_call() {
         let sent = json!({"cmd": {"tool_call": {"name": "code/list", "arguments": {"path": "."}}}});
-        let Some(WrappedCall::Other { property, command, arguments }) = wrapped_call("code/shell", &sent, resolve) else {
+        let Some(WrappedCall::Other {
+            property,
+            command,
+            arguments,
+        }) = wrapped_call("code/shell", &sent, resolve)
+        else {
             panic!("another command");
         };
         assert_eq!((property, command.name), ("cmd", "code/list"));
-        assert!(command.accept(arguments).is_ok(), "the inner arguments are code/list's own");
+        assert!(
+            command.accept(arguments).is_ok(),
+            "the inner arguments are code/list's own"
+        );
     }
 
     // what this catches: an inner name in nobody's hands refused with the inner call as her next
     // call, never run under a guessed name.
     #[test]
     fn a_wrapped_call_naming_nothing_refuses_with_the_inner_call_next() {
-        let sent = json!({"cmd": {"tool_call": {"name": "list_files", "arguments": {"path": "."}}}});
+        let sent =
+            json!({"cmd": {"tool_call": {"name": "list_files", "arguments": {"path": "."}}}});
         let wrapped = wrapped_call("code/shell", &sent, resolve).expect("a wrapped call"); // test: no shape here is the failure being caught
-        let WrappedCall::Unknown(unknown) = wrapped else { panic!("list_files names nothing") };
+        let WrappedCall::Unknown(unknown) = wrapped else {
+            panic!("list_files names nothing")
+        };
         assert_eq!((unknown.property, unknown.name), ("cmd", "list_files"));
         let said = unknown.refusal().to_string();
         assert!(said.contains(r#"list_files({"path":"."})"#), "{said}");
@@ -311,7 +388,10 @@ mod wrapped {
             json!({"cmd": {"tool_call": {"name": "code/list", "arguments": "."}}}),
             json!({"cmd": {"tool_call": {"name": "code/list", "arguments": {}}, "other": 1}}),
         ] {
-            assert!(wrapped_call("code/shell", &sent, resolve).is_none(), "{sent}");
+            assert!(
+                wrapped_call("code/shell", &sent, resolve).is_none(),
+                "{sent}"
+            );
         }
     }
 }

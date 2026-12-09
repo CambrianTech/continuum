@@ -10,20 +10,20 @@
 
 pub mod adapter_manifest;
 pub mod candidate_source_store;
+pub mod competence;
+pub mod composer;
+pub mod corpus_ref;
+pub mod examiner;
 pub mod fine_tuning;
 pub mod fitness;
-pub mod competence;
-pub mod corpus_ref;
-pub mod gym_grader;
 pub mod fitness_ledger;
-pub mod examiner;
 pub mod gene_residency;
 pub mod gene_trial;
+pub mod gym_grader;
 pub mod learner;
-pub mod composer;
-pub mod signature;
 pub mod recall;
 pub mod recall_trait;
+pub mod signature;
 pub mod teach;
 pub mod tier;
 pub mod training_outcome;

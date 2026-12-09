@@ -199,7 +199,12 @@ pub struct HeldCustody {
 impl HeldCustody {
     /// As settled by the participant named `participant`.
     pub fn settled_by(self, participant: &'static str) -> SettledCustody {
-        SettledCustody { participant: participant.to_owned(), endpoint: self.endpoint, process: self.process, state: self.state }
+        SettledCustody {
+            participant: participant.to_owned(),
+            endpoint: self.endpoint,
+            process: self.process,
+            state: self.state,
+        }
     }
 }
 
@@ -252,7 +257,9 @@ impl ShutdownReceipt {
     pub fn custody_of(&self, endpoint: &str, pid: u32, started_s: u64) -> Option<CustodyState> {
         self.custody
             .iter()
-            .filter(|c| c.endpoint == endpoint && c.process == Some(SettledProcess { pid, started_s }))
+            .filter(|c| {
+                c.endpoint == endpoint && c.process == Some(SettledProcess { pid, started_s })
+            })
             .map(|c| c.state)
             .reduce(CustodyState::combine)
     }
@@ -274,7 +281,10 @@ impl ShutdownReceipt {
     /// Processes whose custody a participant retained: state the stop did not prove saved and
     /// that only the live process still holds (CONTINUUM-ENGINE 4.9, I1; Codex on #6042).
     pub fn retained(&self) -> Vec<&SettledCustody> {
-        self.custody.iter().filter(|c| !c.state.ends_safely()).collect()
+        self.custody
+            .iter()
+            .filter(|c| !c.state.ends_safely())
+            .collect()
     }
 
     /// One line a human can act on, without reading the process's log after it exited.
@@ -294,17 +304,27 @@ impl ShutdownReceipt {
                 .iter()
                 .map(|m| format!("{} (drain {:?}, save {:?})", m.module, m.drain, m.outcome))
                 .collect();
-            lines.push(format!("{} of {} modules did NOT save: {}", unsaved.len(), self.modules.len(), names.join(", ")));
+            lines.push(format!(
+                "{} of {} modules did NOT save: {}",
+                unsaved.len(),
+                self.modules.len(),
+                names.join(", ")
+            ));
         }
         if !retained.is_empty() {
             let held: Vec<String> = retained
                 .iter()
                 .map(|c| match c.process {
-                    Some(process) => format!("{} at {} (pid {})", c.participant, c.endpoint, process.pid),
+                    Some(process) => {
+                        format!("{} at {} (pid {})", c.participant, c.endpoint, process.pid)
+                    }
                     None => format!("{} at {} (process unidentified)", c.participant, c.endpoint),
                 })
                 .collect();
-            lines.push(format!("state NOT saved, still held only by the live process: {}", held.join(", ")));
+            lines.push(format!(
+                "state NOT saved, still held only by the live process: {}",
+                held.join(", ")
+            ));
         }
         lines.join("; ")
     }
@@ -396,7 +416,10 @@ pub(super) fn process_shutdown() -> &'static ShutdownOperation {
 ///
 /// Delegates to the process's single [`ShutdownOperation`]. See that type for why the
 /// operation is owned rather than free-standing.
-pub fn begin_shutdown(rt: &Arc<Runtime>, settle: std::time::Duration) -> tokio::sync::watch::Receiver<Option<ShutdownReceipt>> {
+pub fn begin_shutdown(
+    rt: &Arc<Runtime>,
+    settle: std::time::Duration,
+) -> tokio::sync::watch::Receiver<Option<ShutdownReceipt>> {
     process_shutdown().begin(rt, settle)
 }
 

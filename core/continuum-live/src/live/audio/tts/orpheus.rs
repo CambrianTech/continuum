@@ -156,9 +156,9 @@ impl OrpheusTts {
             .build()
             .map_err(|e| TTSError::ModelNotLoaded(format!("BPE build from GGUF: {e}")))?;
         let mut tk = Tokenizer::new(tokenizers::ModelWrapper::BPE(bpe));
-        tk.with_pre_tokenizer(Some(tokenizers::pre_tokenizers::byte_level::ByteLevel::new(
-            false, true, true,
-        )));
+        tk.with_pre_tokenizer(Some(
+            tokenizers::pre_tokenizers::byte_level::ByteLevel::new(false, true, true),
+        ));
         tk.with_decoder(Some(tokenizers::decoders::byte_level::ByteLevel::new(
             false, true, true,
         )));
@@ -322,7 +322,8 @@ impl OrpheusTts {
         }
 
         // ── Step 1: Build the id-level prompt (real canopylabs framing) ───
-        let prompt_tokens: Vec<u32> = Self::build_prompt_ids(&model.tokenizer, &model.protocol, text, voice)?;
+        let prompt_tokens: Vec<u32> =
+            Self::build_prompt_ids(&model.tokenizer, &model.protocol, text, voice)?;
         let prompt_len = prompt_tokens.len();
         clog_info!(
             "Orpheus: Prompt tokenized to {} tokens for voice '{}'",
@@ -537,7 +538,9 @@ impl OrpheusTts {
         // honest trade until a dynamic-axis export replaces this decoder.
         let total_frames = layers[0].len();
         if total_frames == 0 {
-            return Err(TTSError::SynthesisFailed("No audio frames to decode".into()));
+            return Err(TTSError::SynthesisFailed(
+                "No audio frames to decode".into(),
+            ));
         }
         // PAD the final partial window by repeating the last frame's codes —
         // a held codec frame briefly extends the last sound (benign), unlike

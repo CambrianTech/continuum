@@ -26,8 +26,8 @@ pub use receipt::{receipt_id, ExamOutcome, GeneExamReceipt, RestartEvidence};
 pub use run::Examiner;
 pub use schedule::{due, ExamDue, ExamKind};
 pub use verdict::{
-    decide, p_gene_better, ArmTally, ArmsEvidence, CorrectionSummary, ExamSitting, ExamVerdict, NllEvidence,
-    ADMIT_AT, UNRELATED_TASKS_TOLERATED,
+    decide, p_gene_better, ArmTally, ArmsEvidence, CorrectionSummary, ExamSitting, ExamVerdict,
+    NllEvidence, ADMIT_AT, UNRELATED_TASKS_TOLERATED,
 };
 
 /// Published when a gene trial opens: the examiner's wake.

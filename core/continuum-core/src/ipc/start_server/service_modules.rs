@@ -31,7 +31,9 @@ pub(super) fn register_code_data_and_service_modules(
     ));
     // The merge gate's card verdicts read the caller's boards as her airc identity, which the mind
     // holds (card 5a94e88e: a linked PR merges only on a recorded independent pass at its head).
-    code_state.card_boards.install(Arc::new(continuum_mind::work::card_boards::CallerCardBoards));
+    code_state.card_boards.install(Arc::new(
+        continuum_mind::work::card_boards::CallerCardBoards,
+    ));
     runtime.register(Arc::new(CodeModule::new(code_state.clone())));
 
     // Phase 4: DataModule (database-agnostic storage via ORM adapters)
@@ -39,7 +41,9 @@ pub(super) fn register_code_data_and_service_modules(
     runtime.register(Arc::new(crate::modules::data_wiring::data_module()));
     // RecipeModule: the node's durable recipe runs (`recipe_runs`) and the recipe/*
     // verbs. Its store opens through DataModule's adapter at initialize.
-    runtime.register(Arc::new(crate::modules::recipe::RecipeService(crate::recipe::runs_owner::RecipeModule::new())));
+    runtime.register(Arc::new(crate::modules::recipe::RecipeService(
+        crate::recipe::runs_owner::RecipeModule::new(),
+    )));
 
     // ChatModule: the kernel `chat/send` + `chat/poll` surface (aliases of
     // `collaboration/chat/*`). Unlike `search/*` these DynCommands are NOT
@@ -71,9 +75,9 @@ pub(super) fn register_code_data_and_service_modules(
     // is then a stated fact, not a mystery "Unknown command".
     match crate::routing::installed_probe_router() {
         Some(router) => {
-            runtime.register(Arc::new(
-                crate::probe_stream::ProbeStreamModule::new(router),
-            ));
+            runtime.register(Arc::new(crate::probe_stream::ProbeStreamModule::new(
+                router,
+            )));
         }
         None => {
             tracing::error!(

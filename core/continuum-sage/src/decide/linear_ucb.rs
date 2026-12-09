@@ -47,7 +47,11 @@ pub const NAME: &str = "linear-ucb";
 impl<U, const D: usize, const M: usize> LinearUcb<U, D, M> {
     /// It remembers about `memory` outcomes (each older one weighs `1/e` less per `memory`).
     pub fn new(memory: NonZeroUsize) -> Self {
-        Self { model: Ridge::new(memory), revision: 0, use_case: PhantomData }
+        Self {
+            model: Ridge::new(memory),
+            revision: 0,
+            use_case: PhantomData,
+        }
     }
 
     fn scale(&self, target: usize) -> f64 {
@@ -61,7 +65,10 @@ impl<U, const D: usize, const M: usize> LinearUcb<U, D, M> {
 
 impl<U: Featured<D, M>, const D: usize, const M: usize> Policy<U> for LinearUcb<U, D, M> {
     fn id(&self) -> PolicyId {
-        PolicyId { name: NAME, parameters: self.revision }
+        PolicyId {
+            name: NAME,
+            parameters: self.revision,
+        }
     }
 
     fn choose(&mut self, situation: &U::Situation, admissible: &[U::Action]) -> Choice {
@@ -70,7 +77,9 @@ impl<U: Featured<D, M>, const D: usize, const M: usize> Policy<U> for LinearUcb<
         let mut safest: Option<(usize, f64, f64)> = None;
         for (index, action) in admissible.iter().enumerate() {
             let predicted = self.model.predict(&U::features(situation, *action));
-            let load = (1..M).map(|m| predicted.mean[m] + self.scale(m) * predicted.width).fold(f64::NEG_INFINITY, f64::max);
+            let load = (1..M)
+                .map(|m| predicted.mean[m] + self.scale(m) * predicted.width)
+                .fold(f64::NEG_INFINITY, f64::max);
             let value = predicted.mean[0] + self.scale(0) * predicted.width;
             if load <= 1.0 && best.is_none_or(|(_, top, _)| value > top) {
                 best = Some((index, value, predicted.mean[0]));
@@ -80,17 +89,32 @@ impl<U: Featured<D, M>, const D: usize, const M: usize> Policy<U> for LinearUcb<
             }
         }
         match best.or(safest) {
-            Some((index, _, expected)) => Choice { index, expected: Some(expected) },
-            None => Choice { index: 0, expected: None },
+            Some((index, _, expected)) => Choice {
+                index,
+                expected: Some(expected),
+            },
+            None => Choice {
+                index: 0,
+                expected: None,
+            },
         }
     }
 
     fn learn(&mut self, record: &Record<U>) {
-        let (Some(action), Some(outcome)) = (record.action(), &record.outcome) else { return };
-        let Some(measured) = U::measured(outcome) else { return };
-        match self.model.observe(&U::features(&record.situation, action), &measured) {
+        let (Some(action), Some(outcome)) = (record.action(), &record.outcome) else {
+            return;
+        };
+        let Some(measured) = U::measured(outcome) else {
+            return;
+        };
+        match self
+            .model
+            .observe(&U::features(&record.situation, action), &measured)
+        {
             Ok(()) => self.revision += 1,
-            Err(refused) => continuum_base::probe!(class = "sage.decide.unlearned", use_case = U::NAME, refused = ?refused, "an outcome the linear learner could not take"),
+            Err(refused) => {
+                continuum_base::probe!(class = "sage.decide.unlearned", use_case = U::NAME, refused = ?refused, "an outcome the linear learner could not take")
+            }
         }
     }
 

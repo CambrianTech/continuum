@@ -109,10 +109,8 @@ impl NodeCapabilityRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::inference_capability::types::{kinds, InferenceCapability, LatencyClass};
     use crate::system_resources::hardware_profile::HardwareProfile;
-    use crate::inference_capability::types::{
-        kinds, InferenceCapability, LatencyClass,
-    };
 
     fn mk_node(
         node_id: &str,

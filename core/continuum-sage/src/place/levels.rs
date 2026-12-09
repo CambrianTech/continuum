@@ -14,7 +14,9 @@
 use std::time::Duration;
 
 use super::quantity::Quantity;
-use super::resident::{Cost, Given, GrowGrant, Report, Resident, Row, ShrinkAsk, Varies, Way, Ways};
+use super::resident::{
+    Cost, Given, GrowGrant, Report, Resident, Row, ShrinkAsk, Varies, Way, Ways,
+};
 use continuum_flow::Qos;
 
 /// Where a row stands: the facts every level reports the same way.
@@ -38,8 +40,20 @@ pub struct Fixed<P, Q> {
 
 impl<P: Copy, Q: Quantity> Resident<P, Q> for Fixed<P, Q> {
     fn report(&self, into: &mut Report<P, Q>) {
-        let Facts { place, held, qos, waited } = self.facts;
-        into.row(Row { place, held, want: held, varies: Varies::Fixed { why: self.why }, qos, waited });
+        let Facts {
+            place,
+            held,
+            qos,
+            waited,
+        } = self.facts;
+        into.row(Row {
+            place,
+            held,
+            want: held,
+            varies: Varies::Fixed { why: self.why },
+            qos,
+            waited,
+        });
     }
     fn shrink(&mut self, _: ShrinkAsk<P, Q>) -> Given<Q> {
         Given::Refused { why: self.why }
@@ -93,7 +107,11 @@ impl<P: Copy + PartialEq, Q: Quantity, W: Resize<Q>> Resizing<P, Q, W> {
             Moved::Done { now, took } => {
                 self.facts.held = now;
                 let amount = Q::of(from.units().abs_diff(now.units()));
-                Given::Done { way: Way::Resize, amount, took }
+                Given::Done {
+                    way: Way::Resize,
+                    amount,
+                    took,
+                }
             }
             Moved::Pending => Given::Pending { way: Way::Resize },
             Moved::Refused { why } => Given::Refused { why },
@@ -103,19 +121,42 @@ impl<P: Copy + PartialEq, Q: Quantity, W: Resize<Q>> Resizing<P, Q, W> {
 
 impl<P: Copy + PartialEq, Q: Quantity, W: Resize<Q>> Resident<P, Q> for Resizing<P, Q, W> {
     fn report(&self, into: &mut Report<P, Q>) {
-        let Facts { place, held, qos, waited } = self.facts;
-        let ways = Ways { resize: Some(self.cost), cache_out: None, collapse: None };
-        into.row(Row { place, held, want: self.want, varies: Varies::Elastic { floor: self.floor, ways }, qos, waited });
+        let Facts {
+            place,
+            held,
+            qos,
+            waited,
+        } = self.facts;
+        let ways = Ways {
+            resize: Some(self.cost),
+            cache_out: None,
+            collapse: None,
+        };
+        into.row(Row {
+            place,
+            held,
+            want: self.want,
+            varies: Varies::Elastic {
+                floor: self.floor,
+                ways,
+            },
+            qos,
+            waited,
+        });
     }
 
     /// Down to the ask, never below its floor; an ask for another place is not its own.
     fn shrink(&mut self, ask: ShrinkAsk<P, Q>) -> Given<Q> {
         if ask.place != self.facts.place {
-            return Given::Refused { why: "it holds nothing on that place" };
+            return Given::Refused {
+                why: "it holds nothing on that place",
+            };
         }
         let to = ask.to.max(self.floor);
         if to >= self.facts.held {
-            return Given::Refused { why: "it holds no more than its floor" };
+            return Given::Refused {
+                why: "it holds no more than its floor",
+            };
         }
         self.moved(to)
     }
@@ -123,11 +164,15 @@ impl<P: Copy + PartialEq, Q: Quantity, W: Resize<Q>> Resident<P, Q> for Resizing
     /// Up to the grant, never past its want.
     fn grow(&mut self, grant: GrowGrant<P, Q>) -> Given<Q> {
         if grant.place != self.facts.place {
-            return Given::Refused { why: "it holds nothing on that place" };
+            return Given::Refused {
+                why: "it holds nothing on that place",
+            };
         }
         let to = grant.to.min(self.want);
         if to <= self.facts.held {
-            return Given::Refused { why: "it already holds its want" };
+            return Given::Refused {
+                why: "it already holds its want",
+            };
         }
         self.moved(to)
     }

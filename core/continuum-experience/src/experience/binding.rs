@@ -129,7 +129,11 @@ impl ReviewPolicy {
 
 impl Default for ReviewPolicy {
     fn default() -> Self {
-        Self { required: 1, roles: Vec::new(), self_review: false }
+        Self {
+            required: 1,
+            roles: Vec::new(),
+            self_review: false,
+        }
     }
 }
 
@@ -141,9 +145,13 @@ impl RoomRecipeBinding {
     pub fn declared_review(&self) -> Result<Option<ReviewPolicy>, String> {
         match self.params.get("review") {
             None | Some(serde_json::Value::Null) => Ok(None),
-            Some(v) => serde_json::from_value(v.clone()) // boundary: the binding's params arrive as JSON in the recipe wall record (airc's wire + store)
-                .map(Some)
-                .map_err(|e| format!("the room's review policy is not {{required, roles, self}}: {e}")),
+            Some(v) => {
+                serde_json::from_value(v.clone()) // boundary: the binding's params arrive as JSON in the recipe wall record (airc's wire + store)
+                    .map(Some)
+                    .map_err(|e| {
+                        format!("the room's review policy is not {{required, roles, self}}: {e}")
+                    })
+            }
         }
     }
 
@@ -194,21 +202,42 @@ mod tests {
     #[test]
     fn a_room_declares_its_review_policy() {
         let with = |v: serde_json::Value| {
-            let mut b: RoomRecipeBinding = serde_json::from_value(serde_json::json!({"recipe": "project"}))
-                .expect("a minimal binding");
+            let mut b: RoomRecipeBinding =
+                serde_json::from_value(serde_json::json!({"recipe": "project"}))
+                    .expect("a minimal binding");
             b.params.insert("review".into(), v);
             b
         };
         let full = with(serde_json::json!({"required": 2, "roles": ["reviewer"], "self": true}));
         assert_eq!(
             full.declared_review().unwrap(),
-            Some(ReviewPolicy { required: 2, roles: vec!["reviewer".into()], self_review: true })
+            Some(ReviewPolicy {
+                required: 2,
+                roles: vec!["reviewer".into()],
+                self_review: true
+            })
         );
-        assert_eq!(with(serde_json::json!({"self": true})).declared_review().unwrap(),
-            Some(ReviewPolicy { required: 1, roles: vec![], self_review: true }), "omitted fields default");
-        let none: RoomRecipeBinding = serde_json::from_value(serde_json::json!({"recipe": "project"})).unwrap();
-        assert_eq!(none.declared_review().unwrap(), None, "no policy declared = no gate");
-        assert!(with(serde_json::json!("two please")).declared_review().is_err());
+        assert_eq!(
+            with(serde_json::json!({"self": true}))
+                .declared_review()
+                .unwrap(),
+            Some(ReviewPolicy {
+                required: 1,
+                roles: vec![],
+                self_review: true
+            }),
+            "omitted fields default"
+        );
+        let none: RoomRecipeBinding =
+            serde_json::from_value(serde_json::json!({"recipe": "project"})).unwrap();
+        assert_eq!(
+            none.declared_review().unwrap(),
+            None,
+            "no policy declared = no gate"
+        );
+        assert!(with(serde_json::json!("two please"))
+            .declared_review()
+            .is_err());
     }
 
     use super::*;
@@ -233,7 +262,10 @@ mod tests {
     /// entire grid and resolve nothing.
     #[test]
     fn a_room_with_no_binding_is_simply_unbound() {
-        assert_eq!(project_binding(&[]).expect("empty wall is not an error"), None);
+        assert_eq!(
+            project_binding(&[]).expect("empty wall is not an error"),
+            None
+        );
     }
 
     /// what this catches: the supersede order inverting. Posts arrive in
@@ -298,10 +330,13 @@ mod tests {
             params: std::collections::BTreeMap::from([
                 ("suite".to_string(), serde_json::json!("swe-lite")),
                 ("instances".to_string(), serde_json::json!(2)),
-            ]), path: None,
+            ]),
+            path: None,
         };
         let body = serde_json::to_string(&written).expect("encode");
-        let read = project_binding(&[post(&body)]).expect("decode").expect("bound");
+        let read = project_binding(&[post(&body)])
+            .expect("decode")
+            .expect("bound");
         assert_eq!(read, written);
     }
 
@@ -313,11 +348,27 @@ mod tests {
         let bound = |params: serde_json::Value| RoomRecipeBinding {
             recipe: "project".into(),
             parent: None,
-            params: serde_json::from_value(params).expect("a params map"), path: None,
+            params: serde_json::from_value(params).expect("a params map"),
+            path: None,
         };
-        assert_eq!(bound(serde_json::json!({"repo": "CambrianTech/career-wrangler"})).declared_repo(), Some("CambrianTech/career-wrangler"));
-        assert_eq!(bound(serde_json::json!({"repo": "  "})).declared_repo(), None, "the blank default declares none");
-        assert_eq!(bound(serde_json::json!({})).declared_repo(), None, "a recipe without the param declares none");
-        assert_eq!(bound(serde_json::json!({"repo": 7})).declared_repo(), None, "a non-string is not a repo");
+        assert_eq!(
+            bound(serde_json::json!({"repo": "CambrianTech/career-wrangler"})).declared_repo(),
+            Some("CambrianTech/career-wrangler")
+        );
+        assert_eq!(
+            bound(serde_json::json!({"repo": "  "})).declared_repo(),
+            None,
+            "the blank default declares none"
+        );
+        assert_eq!(
+            bound(serde_json::json!({})).declared_repo(),
+            None,
+            "a recipe without the param declares none"
+        );
+        assert_eq!(
+            bound(serde_json::json!({"repo": 7})).declared_repo(),
+            None,
+            "a non-string is not a repo"
+        );
     }
 }

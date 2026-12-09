@@ -23,8 +23,9 @@ pub fn evaluate(cond: &str, state: &ExecutionState) -> Result<bool, String> {
     for (op, negate) in [("==", false), ("!=", true)] {
         if let Some((lhs, rhs)) = cond.split_once(op) {
             let lhs = resolve(lhs.trim(), state)?;
-            let rhs: Value = serde_json::from_str(rhs.trim())
-                .map_err(|_| format!("recipe condition `{cond}`: right side must be a JSON literal"))?;
+            let rhs: Value = serde_json::from_str(rhs.trim()).map_err(|_| {
+                format!("recipe condition `{cond}`: right side must be a JSON literal")
+            })?;
             let eq = lhs == Some(&rhs);
             return Ok(eq != negate);
         }
@@ -67,7 +68,10 @@ mod tests {
         // that an unresolved path SKIPS (falsy) instead of erroring — that is
         // what lets conditions guard optional bindings.
         let mut s = ExecutionState::default();
-        s.bind("decision", serde_json::json!({"shouldRespond": true, "count": 0}));
+        s.bind(
+            "decision",
+            serde_json::json!({"shouldRespond": true, "count": 0}),
+        );
         assert!(evaluate("$decision.shouldRespond", &s).unwrap());
         assert!(!evaluate("$decision.count", &s).unwrap());
         assert!(evaluate("!$decision.count", &s).unwrap());

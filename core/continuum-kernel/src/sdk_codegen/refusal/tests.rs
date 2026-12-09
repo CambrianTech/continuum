@@ -50,7 +50,10 @@ fn a_refusal_renders_its_cause_chain_and_a_next_call_she_can_make() {
         panic!("a struct of named fields is a next call's arguments")
     };
     let refusal = Refusal::new(
-        UnknownAct { act: 9, because: std::io::Error::other("the record ends at #3") },
+        UnknownAct {
+            act: 9,
+            because: std::io::Error::other("the record ends at #3"),
+        },
         NextMoves::call(next),
     );
     assert_eq!(refusal.category(), Category::NotFound);
@@ -58,12 +61,21 @@ fn a_refusal_renders_its_cause_chain_and_a_next_call_she_can_make() {
         refusal.to_string(),
         "act #9 is not on your record: because the record ends at #3. Next: fixture_refusal-reopen({\"act\":3}): your latest act;"
     );
-    let Some(call) = refusal.next().calls().next() else { panic!("one next call") };
+    let Some(call) = refusal.next().calls().next() else {
+        panic!("one next call")
+    };
     assert_eq!(call.verb().canonical(), "fixture/refusal-reopen");
-    let decoded: Result<reopen::P, _> = serde_json::from_value(serde_json::Value::Object(call.args().clone())); // boundary: her tool-call wire, decoded as the verb's params
-    assert!(matches!(decoded, Ok(reopen::P { act: 3 })), "the next call's arguments decode as the verb's params");
+    let decoded: Result<reopen::P, _> =
+        serde_json::from_value(serde_json::Value::Object(call.args().clone())); // boundary: her tool-call wire, decoded as the verb's params
+    assert!(
+        matches!(decoded, Ok(reopen::P { act: 3 })),
+        "the next call's arguments decode as the verb's params"
+    );
     let error: crate::sdk_codegen::CommandError = refusal.into();
-    assert!(matches!(&error, crate::sdk_codegen::CommandError::Refused(refused) if refused.category() == Category::NotFound), "{error}");
+    assert!(
+        matches!(&error, crate::sdk_codegen::CommandError::Refused(refused) if refused.category() == Category::NotFound),
+        "{error}"
+    );
 }
 
 // what this catches: a refusal with nothing she can do still says why, typed, never an empty
@@ -71,11 +83,19 @@ fn a_refusal_renders_its_cause_chain_and_a_next_call_she_can_make() {
 #[test]
 fn a_refusal_with_no_move_says_why() {
     let refusal = Refusal::new(
-        UnknownAct { act: 2, because: std::io::Error::other("its save failed") },
+        UnknownAct {
+            act: 2,
+            because: std::io::Error::other("its save failed"),
+        },
         NextMoves::None(NoMove::NothingMoreExists),
     );
     assert_eq!(refusal.next().calls().count(), 0);
-    assert!(refusal.to_string().ends_with(". no call recovers it; what you were shown is all there is"), "{refusal}");
+    assert!(
+        refusal
+            .to_string()
+            .ends_with(". no call recovers it; what you were shown is all there is"),
+        "{refusal}"
+    );
 }
 
 // what this catches: a refusal losing its next move or its cause chain where it crosses a seam
@@ -87,15 +107,31 @@ fn a_refusal_crosses_a_seam_with_its_chain_and_next_call() {
         panic!("a struct of named fields is a next call's arguments")
     };
     let wire = Refusal::new(
-        UnknownAct { act: 9, because: std::io::Error::other("the record ends at #3") },
+        UnknownAct {
+            act: 9,
+            because: std::io::Error::other("the record ends at #3"),
+        },
         NextMoves::call(next),
     )
     .to_wire();
-    assert_eq!(wire.cause, ["act #9 is not on your record", "the record ends at #3"]);
-    let continuum_airc_protocol::NextMoves::Calls(calls) = &wire.next else { panic!("one next call") };
-    assert_eq!(calls.all()[0].command, "fixture/refusal-reopen", "the canonical name crosses; the offered name is her renderer's");
-    let Ok(text) = serde_json::to_value(&wire) else { panic!("a refusal serializes") }; // boundary: the grid wire a refusal crosses, round-tripped
-    assert!(matches!(serde_json::from_value::<continuum_airc_protocol::CommandRefusal>(text), Ok(back) if back == wire));
+    assert_eq!(
+        wire.cause,
+        ["act #9 is not on your record", "the record ends at #3"]
+    );
+    let continuum_airc_protocol::NextMoves::Calls(calls) = &wire.next else {
+        panic!("one next call")
+    };
+    assert_eq!(
+        calls.all()[0].command,
+        "fixture/refusal-reopen",
+        "the canonical name crosses; the offered name is her renderer's"
+    );
+    let Ok(text) = serde_json::to_value(&wire) else {
+        panic!("a refusal serializes")
+    }; // boundary: the grid wire a refusal crosses, round-tripped
+    assert!(
+        matches!(serde_json::from_value::<continuum_airc_protocol::CommandRefusal>(text), Ok(back) if back == wire)
+    );
 }
 
 /// A command whose handler refuses with a next call: never registered, dispatched directly.
@@ -119,8 +155,17 @@ impl crate::sdk_codegen::CommandHandler for Refusing {
         p: reopen::P,
     ) -> Result<crate::sdk_codegen::Outcome<reopen::R>, crate::sdk_codegen::CommandError> {
         let next = NextCall::new(reopen::REOPEN, &reopen::P { act: 3 }, "your latest act")
-            .map_err(|unwritable| crate::sdk_codegen::CommandError::Internal(unwritable.to_string()))?;
-        Err(Refusal::new(UnknownAct { act: p.act, because: std::io::Error::other("the record ends at #3") }, NextMoves::call(next)).into())
+            .map_err(|unwritable| {
+                crate::sdk_codegen::CommandError::Internal(unwritable.to_string())
+            })?;
+        Err(Refusal::new(
+            UnknownAct {
+                act: p.act,
+                because: std::io::Error::other("the record ends at #3"),
+            },
+            NextMoves::call(next),
+        )
+        .into())
     }
 }
 
@@ -130,15 +175,43 @@ impl crate::sdk_codegen::CommandHandler for Refusing {
 // The failure keeps the sentence she reads and the refusal typed, each next call by its command.
 #[tokio::test]
 async fn a_refusal_leaves_dispatch_with_its_next_moves_typed() {
-    let failure = match crate::sdk_codegen::dispatch_with_caller(&Refusing, serde_json::json!({ "act": 9 }), None).await {
+    let failure = match crate::sdk_codegen::dispatch_with_caller(
+        &Refusing,
+        serde_json::json!({ "act": 9 }),
+        None,
+    )
+    .await
+    {
         Err(failure) => failure,
         Ok(_) => panic!("the handler refuses"),
     };
     let sentence = &failure.message;
-    assert!(sentence.contains("fixture_refusal-reopen({\"act\":3})"), "the sentence renders the call as offered: {sentence}");
-    let Some(refusal) = failure.refusal else { panic!("a refusal with next moves crosses typed: {}", failure.message) };
+    assert!(
+        sentence.contains("fixture_refusal-reopen({\"act\":3})"),
+        "the sentence renders the call as offered: {sentence}"
+    );
+    let Some(refusal) = failure.refusal else {
+        panic!(
+            "a refusal with next moves crosses typed: {}",
+            failure.message
+        )
+    };
     assert_eq!(refusal.category, Category::NotFound);
-    assert_eq!(refusal.next.commands().collect::<Vec<_>>(), ["fixture/refusal-reopen"]);
-    let plain = crate::sdk_codegen::dispatch_with_caller(&Refusing, serde_json::json!({ "act": "nine" }), None).await;
-    assert!(matches!(plain, Err(crate::sdk_codegen::CommandFailure { refusal: None, .. })), "a refusal without next moves carries none");
+    assert_eq!(
+        refusal.next.commands().collect::<Vec<_>>(),
+        ["fixture/refusal-reopen"]
+    );
+    let plain = crate::sdk_codegen::dispatch_with_caller(
+        &Refusing,
+        serde_json::json!({ "act": "nine" }),
+        None,
+    )
+    .await;
+    assert!(
+        matches!(
+            plain,
+            Err(crate::sdk_codegen::CommandFailure { refusal: None, .. })
+        ),
+        "a refusal without next moves carries none"
+    );
 }

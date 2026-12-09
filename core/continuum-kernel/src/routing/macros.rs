@@ -146,8 +146,8 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("current-thread runtime");
-        let result =
-            runtime.block_on(async { continuum_base::time_probe!("test_phase", produces_forty_two()) });
+        let result = runtime
+            .block_on(async { continuum_base::time_probe!("test_phase", produces_forty_two()) });
         assert_eq!(result, 42);
     }
 
@@ -183,8 +183,9 @@ mod tests {
             .build()
             .expect("current-thread runtime");
         let result = runtime.block_on(async {
-            let outer =
-                continuum_base::time_probe!("outer", async { continuum_base::time_probe!("inner", doubled(21)) });
+            let outer = continuum_base::time_probe!("outer", async {
+                continuum_base::time_probe!("inner", doubled(21))
+            });
             outer
         });
         assert_eq!(result, 42);

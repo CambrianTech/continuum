@@ -134,22 +134,42 @@ impl ResponseEmission {
     /// cut at the limit is an answer (the call IS her answer): its arguments count as answer bytes
     /// ([`answer_payload_bytes`]) and its presence makes the cut a [`EmissionStop::CutMidAnswer`],
     /// whatever its text.
-    pub fn of(resp: &TextGenerationResponse, reasoning_budget: Option<u32>, allowance: u32) -> Self {
+    pub fn of(
+        resp: &TextGenerationResponse,
+        reasoning_budget: Option<u32>,
+        allowance: u32,
+    ) -> Self {
         // The calls' bytes, when the content parts do not already mirror them (an adapter that
         // carries calls only in `tool_calls`): never an open call counted as think.
-        let mirrored = resp.content.iter().flatten().any(|part| matches!(part, ContentPart::ToolUse { .. }));
+        let mirrored = resp
+            .content
+            .iter()
+            .flatten()
+            .any(|part| matches!(part, ContentPart::ToolUse { .. }));
         let unmirrored_calls = match mirrored {
             true => 0,
-            false => resp.tool_calls.iter().flatten().map(|call| call.name.len().saturating_add(call.input.to_string().len())).sum(),
+            false => resp
+                .tool_calls
+                .iter()
+                .flatten()
+                .map(|call| call.name.len().saturating_add(call.input.to_string().len()))
+                .sum(),
         };
         let (reasoning_tokens, _) = reasoning_answer_split(
             resp.usage.output_tokens,
             resp.reasoning.as_ref().map_or(0, |r| r.len()), // map_or: no reasoning channel carried zero bytes
-            answer_payload_bytes(&resp.text, resp.content.as_deref()).saturating_add(unmirrored_calls),
+            answer_payload_bytes(&resp.text, resp.content.as_deref())
+                .saturating_add(unmirrored_calls),
         );
         let answered = answer_payload_bytes(resp.text.trim(), resp.content.as_deref()) > 0
-            || resp.tool_calls.as_ref().is_some_and(|calls| !calls.is_empty());
-        let reasoned = resp.reasoning.as_deref().is_some_and(|r| !r.trim().is_empty());
+            || resp
+                .tool_calls
+                .as_ref()
+                .is_some_and(|calls| !calls.is_empty());
+        let reasoned = resp
+            .reasoning
+            .as_deref()
+            .is_some_and(|r| !r.trim().is_empty());
         let stop = EmissionStop::classify_with_budget(
             matches!(resp.finish_reason, FinishReason::Length),
             answered,
@@ -157,14 +177,23 @@ impl ResponseEmission {
             reasoning_budget,
             allowance,
         );
-        Self { reasoning_tokens, answered, reasoned, stop }
+        Self {
+            reasoning_tokens,
+            answered,
+            reasoned,
+            stop,
+        }
     }
 }
 
 /// Apportion the server's output count between the reasoning channel and the answer
 /// by the bytes each channel carried — the server counts tokens, the adapter splits
 /// text. No channel text at all (a native tool call) is all answer.
-pub fn reasoning_answer_split(output_tokens: u32, reasoning_chars: usize, answer_chars: usize) -> (u32, u32) {
+pub fn reasoning_answer_split(
+    output_tokens: u32,
+    reasoning_chars: usize,
+    answer_chars: usize,
+) -> (u32, u32) {
     let total = reasoning_chars.saturating_add(answer_chars);
     if total == 0 || reasoning_chars == 0 {
         return (0, output_tokens);
@@ -178,12 +207,13 @@ pub fn reasoning_answer_split(output_tokens: u32, reasoning_chars: usize, answer
 /// plain-text projection, so counting it alone turns thinking + tools into a
 /// think-only sample. Do not count Text parts again: they mirror that projection.
 pub fn answer_payload_bytes(text: &str, parts: Option<&[ContentPart]>) -> usize {
-    parts.unwrap_or_default().iter().fold(text.len(), |bytes, part| {
-        match part {
-            ContentPart::ToolUse { name, input, .. } => {
-                bytes.saturating_add(name.len()).saturating_add(input.to_string().len())
-            }
+    parts
+        .unwrap_or_default()
+        .iter()
+        .fold(text.len(), |bytes, part| match part {
+            ContentPart::ToolUse { name, input, .. } => bytes
+                .saturating_add(name.len())
+                .saturating_add(input.to_string().len()),
             _ => bytes,
-        }
-    })
+        })
 }

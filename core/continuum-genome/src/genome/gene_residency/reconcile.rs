@@ -1,7 +1,9 @@
 //! A turn changes the desired residency. One queued wake covers all changes
 //! since the worker last read the phenotype state.
 use super::GeneResidency;
-use continuum_flow::{spawn_stage, Capacity, Overflow, PushError, Qos, Stage, StageInput, StageWorker};
+use continuum_flow::{
+    spawn_stage, Capacity, Overflow, PushError, Qos, Stage, StageInput, StageWorker,
+};
 use parking_lot::Mutex;
 use std::sync::{Arc, Weak};
 
@@ -46,8 +48,14 @@ impl GeneResidency {
         }
         let (input, worker) = spawn_stage(Reconcile(Arc::downgrade(self)), Capacity::latest());
         if let Err(PushError::Stopped(())) = input.push(()) {
-            continuum_base::probe!(class = "genome.page.worker_stopped", "executor stopped during gene worker startup");
+            continuum_base::probe!(
+                class = "genome.page.worker_stopped",
+                "executor stopped during gene worker startup"
+            );
         }
-        *running = Some(Running { input, _worker: worker });
+        *running = Some(Running {
+            input,
+            _worker: worker,
+        });
     }
 }

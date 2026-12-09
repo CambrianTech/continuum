@@ -2,11 +2,23 @@ use super::*;
 use crate::genome::composer::Phenotype;
 
 fn gene(path: &str, scale: f64) -> ActiveAdapterRequest {
-    ActiveAdapterRequest { name: path.to_owned(), path: path.to_owned(), domain: String::new(), scale }
+    ActiveAdapterRequest {
+        name: path.to_owned(),
+        path: path.to_owned(),
+        domain: String::new(),
+        scale,
+    }
 }
 
 fn composed(proposed: &[ActiveAdapterRequest], held: Option<&[ActiveAdapterRequest]>) -> Composed {
-    Composed { proposed: Phenotype { genes: proposed.to_vec() }, held: held.map(|genes| Phenotype { genes: genes.to_vec() }) }
+    Composed {
+        proposed: Phenotype {
+            genes: proposed.to_vec(),
+        },
+        held: held.map(|genes| Phenotype {
+            genes: genes.to_vec(),
+        }),
+    }
 }
 
 // what this catches (card c4905d7f; Benchy on the M5, 2026-11-29: 131,083 tokens re-prefilled at a
@@ -16,16 +28,35 @@ fn composed(proposed: &[ActiveAdapterRequest], held: Option<&[ActiveAdapterReque
 fn a_changed_proposal_waits_for_her_view_to_start_while_the_request_carries_the_held_set() {
     let slot = GenomeSlot::default();
     let held = [gene("code/owner", 0.5), gene("speech", 0.5)];
-    assert_eq!(slot.propose(composed(&held, None)), Proposed::Applied, "cold: nothing to keep");
+    assert_eq!(
+        slot.propose(composed(&held, None)),
+        Proposed::Applied,
+        "cold: nothing to keep"
+    );
     for turn in 0..20 {
         let drifted = [gene("code/owner", 0.3 + f64::from(turn) / 100.0)];
-        assert_eq!(slot.propose(composed(&drifted, Some(&held))), Proposed::Deferred);
-        assert_eq!(*slot.applied(), held, "turn {turn}: the request carries the held set bit-identical");
+        assert_eq!(
+            slot.propose(composed(&drifted, Some(&held))),
+            Proposed::Deferred
+        );
+        assert_eq!(
+            *slot.applied(),
+            held,
+            "turn {turn}: the request carries the held set bit-identical"
+        );
     }
     let adopted = slot.adopt_at_start().expect("test: a proposal was pending"); // JUSTIFIED: test fixture
-    assert_eq!(*adopted, [gene("code/owner", 0.49)], "the start adopts the latest proposal");
+    assert_eq!(
+        *adopted,
+        [gene("code/owner", 0.49)],
+        "the start adopts the latest proposal"
+    );
     assert_eq!(*slot.applied(), *adopted);
-    assert_eq!(slot.adopt_at_start(), None, "a start with nothing pending changes nothing");
+    assert_eq!(
+        slot.adopt_at_start(),
+        None,
+        "a start with nothing pending changes nothing"
+    );
 }
 
 // what this catches: the restart case, where the cycle starts empty while the engine resumed her
@@ -34,9 +65,18 @@ fn a_changed_proposal_waits_for_her_view_to_start_while_the_request_carries_the_
 #[test]
 fn a_proposal_equal_to_her_held_basis_applies_at_once() {
     let slot = GenomeSlot::default();
-    let held = [gene("speech", f64::from(0.179_f32)), gene("code/owner", f64::from(0.149_f32))];
-    let same_reordered = [gene("code/owner", f64::from(0.149_f32)), gene("speech", f64::from(0.179_f32))];
-    assert_eq!(slot.propose(composed(&same_reordered, Some(&held))), Proposed::Applied);
+    let held = [
+        gene("speech", f64::from(0.179_f32)),
+        gene("code/owner", f64::from(0.149_f32)),
+    ];
+    let same_reordered = [
+        gene("code/owner", f64::from(0.149_f32)),
+        gene("speech", f64::from(0.179_f32)),
+    ];
+    assert_eq!(
+        slot.propose(composed(&same_reordered, Some(&held))),
+        Proposed::Applied
+    );
     assert_eq!(*slot.applied(), same_reordered);
     assert_eq!(slot.adopt_at_start(), None);
 }
@@ -61,10 +101,18 @@ fn a_page_in_and_an_adoption_are_ordered_steps() {
     slot.propose(composed(&[gene("routed", 1.0)], Some(&[gene("held", 1.0)])));
     assert!(slot.adopt_at_start().is_some());
     slot.page_in(Arc::new(vec![gene("exam", 1.0)]));
-    assert_eq!(*slot.applied(), [gene("exam", 1.0)], "the page-in after the adoption is carried");
+    assert_eq!(
+        *slot.applied(),
+        [gene("exam", 1.0)],
+        "the page-in after the adoption is carried"
+    );
     slot.propose(composed(&[gene("routed", 1.0)], Some(&[gene("exam", 1.0)])));
     slot.page_in(Arc::new(vec![gene("exam2", 1.0)]));
-    assert_eq!(slot.adopt_at_start(), None, "the page-in dropped the pending set");
+    assert_eq!(
+        slot.adopt_at_start(),
+        None,
+        "the page-in dropped the pending set"
+    );
     assert_eq!(*slot.applied(), [gene("exam2", 1.0)]);
 }
 
@@ -92,7 +140,11 @@ mod stress {
                     slot.page_in(Arc::new(vec![gene("exam", 1.0)]));
                 });
             });
-            assert_eq!(*slot.applied(), [gene("exam", 1.0)], "round {round}: the exam's page-in was overwritten");
+            assert_eq!(
+                *slot.applied(),
+                [gene("exam", 1.0)],
+                "round {round}: the exam's page-in was overwritten"
+            );
         }
     }
 
@@ -102,7 +154,12 @@ mod stress {
     fn a_mirror_copies_one_revision_of_its_source() {
         let live = GenomeSlot::default();
         let mind = GenomeSlot::default();
-        let revision = |i: u32| composed(&[gene(&format!("p{i}"), 1.0)], Some(&[gene(&format!("h{i}"), 1.0)]));
+        let revision = |i: u32| {
+            composed(
+                &[gene(&format!("p{i}"), 1.0)],
+                Some(&[gene(&format!("h{i}"), 1.0)]),
+            )
+        };
         live.propose(revision(0));
         let done = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|scope| {
@@ -115,8 +172,16 @@ mod stress {
             while !done.load(std::sync::atomic::Ordering::Acquire) {
                 mind.mirror(&live);
                 let held = mind.applied()[0].path.trim_start_matches('h').to_owned();
-                let pending = mind.pending.lock().as_ref().map(|genes| genes[0].path.trim_start_matches('p').to_owned());
-                assert_eq!(pending.as_deref(), Some(held.as_str()), "the mirror paired two revisions");
+                let pending = mind
+                    .pending
+                    .lock()
+                    .as_ref()
+                    .map(|genes| genes[0].path.trim_start_matches('p').to_owned());
+                assert_eq!(
+                    pending.as_deref(),
+                    Some(held.as_str()),
+                    "the mirror paired two revisions"
+                );
             }
         });
     }

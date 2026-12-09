@@ -298,7 +298,11 @@ mod tests {
     #[test]
     fn unknown_is_not_zero_bytes() {
         let r = FootprintReading::unknown(ResourceKind::Vram);
-        assert_eq!(r.usable_bytes(), None, "unknown must not read as a quantity");
+        assert_eq!(
+            r.usable_bytes(),
+            None,
+            "unknown must not read as a quantity"
+        );
         assert!(!r.provenance.is_usable());
         // A real zero IS usable — a holder can legitimately hold nothing.
         let empty = FootprintReading::measured(ResourceKind::Vram, 0);
@@ -317,7 +321,10 @@ mod tests {
             FootprintReading::measured(ResourceKind::Ram, 5).provenance,
             Provenance::Measured
         );
-        assert!(Provenance::Estimated.is_usable(), "an estimate is still an answer");
+        assert!(
+            Provenance::Estimated.is_usable(),
+            "an estimate is still an answer"
+        );
     }
 
     // what this catches: the fallback ladder fabricating a value before any real read.
@@ -383,11 +390,18 @@ mod tests {
         let guess = FootprintReading::estimated(ResourceKind::Vram, 99);
         let nothing = FootprintReading::unknown(ResourceKind::Vram).because("no source");
 
-        assert_eq!(good.bounded_by(stale).provenance, Provenance::LastKnown { age_ms: 2_000 });
+        assert_eq!(
+            good.bounded_by(stale).provenance,
+            Provenance::LastKnown { age_ms: 2_000 }
+        );
         assert_eq!(stale.bounded_by(guess).provenance, Provenance::Estimated);
         let poisoned = good.bounded_by(nothing);
         assert_eq!(poisoned.bytes, 0, "min() picked the unknown side's zero...");
-        assert_eq!(poisoned.usable_bytes(), None, "...and it must NOT read as a quantity");
+        assert_eq!(
+            poisoned.usable_bytes(),
+            None,
+            "...and it must NOT read as a quantity"
+        );
     }
 
     // what this catches: a clock that goes backwards producing a wrapped, enormous age

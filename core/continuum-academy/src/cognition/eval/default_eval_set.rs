@@ -11,7 +11,6 @@ use super::*;
 /// the resolver instead of `std::fs::read_to_string`.
 pub(super) const DEFAULT_EVAL_SET: &str = "docs/genome/coder-eval.jsonl";
 
-
 /// Fixed "exam epoch" stamped on every task's burst (`[t=<ms>] peer: …`). The
 /// live burst carries each message's real `occurred_at_ms`; the eval pins it to
 /// a constant so the perceived prompt — and therefore the greedy reward metric —
@@ -106,7 +105,10 @@ pub(super) fn lookup_warm_eval_lane(key: &str) -> Option<EvalLane> {
 /// invoked ONLY on a real miss (never speculatively), so a shared lane costs zero extra
 /// llama-servers. This is the seam that makes `agent/solve` + `cognition/eval` composable
 /// at scale: fire N tasks on one model and they share ONE lane instead of N fighting.
-pub(super) async fn warm_or_spawn_eval_lane<F, Fut>(key: &str, build: F) -> Result<EvalLane, CommandError>
+pub(super) async fn warm_or_spawn_eval_lane<F, Fut>(
+    key: &str,
+    build: F,
+) -> Result<EvalLane, CommandError>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<EvalLaneInner, CommandError>>,
@@ -140,8 +142,6 @@ where
 /// step over — the living persona's lane.
 pub(super) const EVAL_LANE_BASE_PORT: u16 = 58_200;
 
-
-
 /// Wall-clock TTL for the eval lane's governed VRAM lease (#56/G1). Expiry
 /// makes a lease eligible for the governor's reclaim protocol; it is not proof
 /// of child exit. The process owner retains the RAII guard until actual exit.
@@ -149,4 +149,7 @@ pub(super) const EVAL_LANE_LEASE_TTL_MS: u64 = 30 * 60 * 1000;
 
 /// The lease terms an eval lane holds its governed slot under.
 pub(super) const EVAL_LANE_TERMS: crate::inference::single_purpose_lane::LaneLeaseTerms =
-    crate::inference::single_purpose_lane::LaneLeaseTerms { consumer: "eval-lane", ttl_ms: EVAL_LANE_LEASE_TTL_MS };
+    crate::inference::single_purpose_lane::LaneLeaseTerms {
+        consumer: "eval-lane",
+        ttl_ms: EVAL_LANE_LEASE_TTL_MS,
+    };

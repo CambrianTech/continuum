@@ -907,8 +907,11 @@ fn detect_vulkan() -> Option<(u64, String)> {
     // BOUNDED (#3732): same pre-bind path as detect_cuda above, and reached
     // precisely when nvidia-smi already declined — so on a host whose GPU stack
     // is unwell this is the SECOND unbounded wait in a row on the boot thread.
-    let probed =
-        crate::system_resources::bounded_command::probe("vulkaninfo", &["--summary"], GPU_PROBE_TIMEOUT);
+    let probed = crate::system_resources::bounded_command::probe(
+        "vulkaninfo",
+        &["--summary"],
+        GPU_PROBE_TIMEOUT,
+    );
     continuum_base::probe!(
         class = "boot.gpu_detect",
         backend = "vulkan",

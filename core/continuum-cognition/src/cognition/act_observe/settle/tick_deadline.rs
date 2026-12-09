@@ -46,11 +46,21 @@ pub(super) async fn until_act_stalls<F: std::future::Future>(
     act: Option<crate::cognition::admission_clock::ActAt>,
     step: F,
 ) -> Result<F::Output, Abandoned> {
-    until_act_stalls_or(deadline, bound, act, step, crate::inference::llama_server::until_condemned()).await
+    until_act_stalls_or(
+        deadline,
+        bound,
+        act,
+        step,
+        crate::inference::llama_server::until_condemned(),
+    )
+    .await
 }
 
 /// [`until_act_stalls`] with the condemnation it listens for given, so a test can raise it.
-pub(super) async fn until_act_stalls_or<F: std::future::Future, C: std::future::Future<Output = ()>>(
+pub(super) async fn until_act_stalls_or<
+    F: std::future::Future,
+    C: std::future::Future<Output = ()>,
+>(
     deadline: tokio::time::Instant,
     bound: std::time::Duration,
     act: Option<crate::cognition::admission_clock::ActAt>,
@@ -59,7 +69,8 @@ pub(super) async fn until_act_stalls_or<F: std::future::Future, C: std::future::
 ) -> Result<F::Output, Abandoned> {
     use crate::cognition::admission_clock;
     let persona = act.map(|a| a.persona);
-    let (queue_tx, mut queue_rx) = tokio::sync::watch::channel(admission_clock::QueueTime::new(deadline, bound, act));
+    let (queue_tx, mut queue_rx) =
+        tokio::sync::watch::channel(admission_clock::QueueTime::new(deadline, bound, act));
     let step = admission_clock::scope(queue_tx.clone(), step);
     tokio::pin!(step);
     tokio::pin!(condemned);
@@ -67,7 +78,11 @@ pub(super) async fn until_act_stalls_or<F: std::future::Future, C: std::future::
     let mut previous = None;
     loop {
         let state = *queue_rx.borrow_and_update();
-        let due = if state.stalled { Some(tokio::time::Instant::now()) } else { state.deadline() };
+        let due = if state.stalled {
+            Some(tokio::time::Instant::now())
+        } else {
+            state.deadline()
+        };
         tokio::select! {
             biased;
             out = &mut step => return Ok(out),
@@ -141,9 +156,14 @@ pub(super) struct Abandoned {
 }
 
 impl Abandoned {
-    fn at(clock: &tokio::sync::watch::Receiver<crate::cognition::admission_clock::QueueTime>) -> Self {
+    fn at(
+        clock: &tokio::sync::watch::Receiver<crate::cognition::admission_clock::QueueTime>,
+    ) -> Self {
         let state = clock.borrow();
-        Self { dispatched: state.dispatched, stage: state.stage.map(|(name, entered)| (name, entered.elapsed())) }
+        Self {
+            dispatched: state.dispatched,
+            stage: state.stage.map(|(name, entered)| (name, entered.elapsed())),
+        }
     }
 }
 
@@ -223,7 +243,12 @@ pub(crate) fn classify_act(model_ms: Option<u64>, generations: usize) -> ActClas
 
 /// A first-dispatch refusal can preserve the original input. Prior model faults
 /// or completed actions cannot be replayed even if their provenance was absent.
-pub(super) fn can_defer_input(generations: usize, acts: usize, recorded_acts: usize, retries: u32) -> bool {
+pub(super) fn can_defer_input(
+    generations: usize,
+    acts: usize,
+    recorded_acts: usize,
+    retries: u32,
+) -> bool {
     generations == 0 && acts == 0 && recorded_acts == 0 && retries == 0
 }
 
@@ -335,9 +360,9 @@ pub(super) async fn drive_with_input<'c>(
     // A turn in her mind room is hers (PRIVACY-OF-THOUGHT.md §4, sink 9): it becomes neither
     // curriculum (experience.jsonl) nor training credit. Until her sealed private space exists
     // (build step 2) it is not written at all.
-    let private = cycle
-        .acting()
-        .is_some_and(|body| crate::cognition::mind_room::is_private_room(body.persona_id, turn_room));
+    let private = cycle.acting().is_some_and(|body| {
+        crate::cognition::mind_room::is_private_room(body.persona_id, turn_room)
+    });
     if private {
         if let Some(body) = cycle.acting() {
             crate::cognition::mind_room::note_withheld(body.persona_id, "experience_and_credit");

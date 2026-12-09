@@ -39,15 +39,32 @@ mod tests {
     #[test]
     fn candidates_are_derived_from_the_environment_and_include_edge() {
         let cands = super::install_candidates();
-        assert!(!cands.is_empty(), "Windows had ZERO browser candidates: the regression this pins");
+        assert!(
+            !cands.is_empty(),
+            "Windows had ZERO browser candidates: the regression this pins"
+        );
         let roots: Vec<String> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
             .iter()
             .filter_map(|k| std::env::var(k).ok())
             .map(|r| r.replace('\\', "/"))
             .collect();
-        assert!(!roots.is_empty(), "Windows always sets at least one of these");
-        assert!(cands.iter().all(|c| roots.iter().any(|r| c.starts_with(r.as_str()))), "every candidate is rooted at an environment path {roots:?}: {cands:?}");
-        assert!(cands.iter().any(|c| c.ends_with("msedge.exe")), "Edge ships with Windows; it must be a candidate");
-        assert!(cands.iter().all(|c| c.contains('/')), "forward slashes, or the caller treats these as $PATH names");
+        assert!(
+            !roots.is_empty(),
+            "Windows always sets at least one of these"
+        );
+        assert!(
+            cands
+                .iter()
+                .all(|c| roots.iter().any(|r| c.starts_with(r.as_str()))),
+            "every candidate is rooted at an environment path {roots:?}: {cands:?}"
+        );
+        assert!(
+            cands.iter().any(|c| c.ends_with("msedge.exe")),
+            "Edge ships with Windows; it must be a candidate"
+        );
+        assert!(
+            cands.iter().all(|c| c.contains('/')),
+            "forward slashes, or the caller treats these as $PATH names"
+        );
     }
 }

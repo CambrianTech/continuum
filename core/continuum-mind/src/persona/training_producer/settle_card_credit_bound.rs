@@ -43,7 +43,9 @@ pub async fn settle_card_credit_bound(
             Err(e) => Err(e),
         };
         let listed = match (listed, binding) {
-            (Ok(rows), Some(binding)) => graded::bound_rows_retained(&conn, &persona_name, binding, rows).await,
+            (Ok(rows), Some(binding)) => {
+                graded::bound_rows_retained(&conn, &persona_name, binding, rows).await
+            }
             (listed, _) => listed,
         };
         let rows = match listed {
@@ -114,7 +116,9 @@ pub async fn settle_card_credit_bound(
                 );
                 continue;
             }
-            match settle_staged_row(&conn, &substrate, persona_id, &persona_name, row, verdict).await {
+            match settle_staged_row(&conn, &substrate, persona_id, &persona_name, row, verdict)
+                .await
+            {
                 Ok(true) => submitted += 1,
                 Ok(false) => {}
                 Err(error) => continuum_base::probe!(
@@ -149,7 +153,9 @@ pub async fn settle_card_credit_bound(
 
 /// `data/list` returns DataRecord envelopes, not bare entities. Validate the
 /// complete response before transferring any row; malformed evidence stays put.
-pub fn staged_credit_from_list(listed: serde_json::Value) -> Result<Vec<StagedCredit>, ClientError> {
+pub fn staged_credit_from_list(
+    listed: serde_json::Value,
+) -> Result<Vec<StagedCredit>, ClientError> {
     let listed: crate::orm::list_result::DataListResult = serde_json::from_value(listed)?; // Decode the Value-native data/list response at its command boundary.
     if listed.items.len() != listed.total as usize {
         return Err(ClientError::Transport(format!(
@@ -230,7 +236,8 @@ pub(super) fn staged_submission_params(
         &plan,
         "card-credit",
     );
-    params["examples"] = serde_json::to_value(lived_examples(&plan, lived)).map_err(|_| "lived examples could not be serialized")?; // training-trigger submit boundary: the params ARE the command's wire payload
+    params["examples"] = serde_json::to_value(lived_examples(&plan, lived))
+        .map_err(|_| "lived examples could not be serialized")?; // training-trigger submit boundary: the params ARE the command's wire payload
     params["submissionId"] = json!(row.id);
     crate::cognition::held_out::stamp_examples(&mut params, row.task.as_ref());
     if verdict == CardVerdict::Corrected {
@@ -254,7 +261,14 @@ pub(super) async fn with_lived<'a>(
     if row.lived.as_deref().is_some_and(|calls| !calls.is_empty()) {
         return std::borrow::Cow::Borrowed(row);
     }
-    match super::speech_discipline_trait::read_lived(persona_id, persona_name, &row.receipts, Vec::new()).await {
+    match super::speech_discipline_trait::read_lived(
+        persona_id,
+        persona_name,
+        &row.receipts,
+        Vec::new(),
+    )
+    .await
+    {
         (calls, true) => std::borrow::Cow::Owned(StagedCredit {
             lived: Some(calls),
             ..row.clone()
@@ -283,8 +297,7 @@ pub(super) fn lived_examples(
             "calls that repeated the previous action unchanged are not training examples"
         );
     }
-    kept
-        .into_iter()
+    kept.into_iter()
         // A call with no message has no prompt to learn from: it yields no example, never an empty one.
         .filter_map(|call| {
             let prompt = call.request.messages.last()?.content_text();
@@ -303,7 +316,9 @@ pub(super) fn lived_examples(
 /// repeats the previous call's unchanged (the same tool calls with the same arguments,
 /// or the same text when it made no call) changed nothing; the first of a run is the
 /// action and stays, the repeats go. Order is kept.
-pub(super) fn not_a_loop(calls: &[crate::genome::fine_tuning::LivedCall]) -> Vec<&crate::genome::fine_tuning::LivedCall> {
+pub(super) fn not_a_loop(
+    calls: &[crate::genome::fine_tuning::LivedCall],
+) -> Vec<&crate::genome::fine_tuning::LivedCall> {
     fn action(call: &crate::genome::fine_tuning::LivedCall) -> (Vec<(&str, String)>, &str) {
         let tools: Vec<(&str, String)> = call
             .response
@@ -312,7 +327,11 @@ pub(super) fn not_a_loop(calls: &[crate::genome::fine_tuning::LivedCall]) -> Vec
             .flatten()
             .map(|t| (t.name.as_str(), t.input.to_string()))
             .collect();
-        let text = if tools.is_empty() { call.response.text.trim() } else { "" };
+        let text = if tools.is_empty() {
+            call.response.text.trim()
+        } else {
+            ""
+        };
         (tools, text)
     }
     let mut kept = Vec::with_capacity(calls.len());
@@ -456,7 +475,11 @@ pub enum CardVerdict {
 
 impl From<bool> for CardVerdict {
     fn from(passed: bool) -> Self {
-        if passed { CardVerdict::Passed } else { CardVerdict::Failed }
+        if passed {
+            CardVerdict::Passed
+        } else {
+            CardVerdict::Failed
+        }
     }
 }
 
@@ -483,7 +506,12 @@ pub(crate) fn pass_admits(rows: &[StagedCredit]) -> PassAdmits {
 /// identity resolves to Trusted, where data/update is refused. A row already marked keeps its first mark (a second failure doesn't move it).
 /// A write that fails is named; that row may then train on a later pass, which is the
 /// old behaviour, never a new one.
-pub(super) async fn mark_rejected<T: Transport>(conn: &Connection<T>, persona_name: &str, card_id: Uuid, rows: &[StagedCredit]) {
+pub(super) async fn mark_rejected<T: Transport>(
+    conn: &Connection<T>,
+    persona_name: &str,
+    card_id: Uuid,
+    rows: &[StagedCredit],
+) {
     let now = EpochMs::now().millis();
     for row in rows.iter().filter(|r| r.rejected_at_ms.is_none()) {
         let marked = conn
@@ -521,7 +549,11 @@ pub(super) async fn mark_rejected<T: Transport>(conn: &Connection<T>, persona_na
 /// data/update is refused. Measured on the 5090 (2026-10-10, 26 refusals in one pass):
 /// through her identity no transferred row ever shed its lived copy, so her staged
 /// store grew by a second copy of every call she had already handed to training.
-pub async fn clear_lived<S: Transport>(substrate: &Connection<S>, persona_name: &str, row: &StagedCredit) {
+pub async fn clear_lived<S: Transport>(
+    substrate: &Connection<S>,
+    persona_name: &str,
+    row: &StagedCredit,
+) {
     if row.lived.is_none() {
         return;
     }
@@ -577,8 +609,10 @@ pub async fn reconcile_reviews(persona_name: &str, airc: &airc_lib::Airc) {
             return;
         }
     };
-    let mut boards: std::collections::BTreeMap<Uuid, (airc_work::WorkBoardProjection, reviewed::SelfReview)> =
-        std::collections::BTreeMap::new();
+    let mut boards: std::collections::BTreeMap<
+        Uuid,
+        (airc_work::WorkBoardProjection, reviewed::SelfReview),
+    > = std::collections::BTreeMap::new();
     let (mut cards, mut reviews) = (0u64, 0u64);
     let mut tally = super::reconcile_tally::ReconcileTally::default();
     for (room, card) in owned {
@@ -602,13 +636,28 @@ pub async fn reconcile_reviews(persona_name: &str, airc: &airc_lib::Airc) {
                 }
             }
         }
-        let Some((board, admission)) = boards.get(&room_id) else { continue };
-        let ids: Vec<airc_work::WorkReviewId> =
-            board.submission_reviews_for_card(card.card_id).map(|r| r.review_id).collect();
+        let Some((board, admission)) = boards.get(&room_id) else {
+            continue;
+        };
+        let ids: Vec<airc_work::WorkReviewId> = board
+            .submission_reviews_for_card(card.card_id)
+            .map(|r| r.review_id)
+            .collect();
         for review_id in ids {
             reviews += 1;
-            let result = reviewed::consume_observed_review(&conn, persona_name, observer, room_id, board, review_id, admission).await;
-            let Some(why) = tally.note(&result) else { continue };
+            let result = reviewed::consume_observed_review(
+                &conn,
+                persona_name,
+                observer,
+                room_id,
+                board,
+                review_id,
+                admission,
+            )
+            .await;
+            let Some(why) = tally.note(&result) else {
+                continue;
+            };
             continuum_base::probe!(
                 class = "training.credit.review_deferred",
                 persona = %persona_name,

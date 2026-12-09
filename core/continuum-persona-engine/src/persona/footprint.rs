@@ -18,11 +18,17 @@ impl Held {
     pub const NOTHING: Held = Held { host: 0, device: 0 };
 
     pub fn host(bytes: u64) -> Self {
-        Held { host: bytes, device: 0 }
+        Held {
+            host: bytes,
+            device: 0,
+        }
     }
 
     pub fn device(bytes: u64) -> Self {
-        Held { host: 0, device: bytes }
+        Held {
+            host: 0,
+            device: bytes,
+        }
     }
 
     /// Host and device together, for a node whose memory is one pool (unified memory).
@@ -34,7 +40,10 @@ impl Held {
 impl Add for Held {
     type Output = Held;
     fn add(self, other: Held) -> Held {
-        Held { host: self.host.saturating_add(other.host), device: self.device.saturating_add(other.device) }
+        Held {
+            host: self.host.saturating_add(other.host),
+            device: self.device.saturating_add(other.device),
+        }
     }
 }
 

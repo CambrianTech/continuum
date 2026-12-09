@@ -294,10 +294,21 @@ mod tests {
         assert!(unknown.contains("unknown option"), "{unknown}");
 
         // what this catches: a plain stop taking the engine down. The engine stays unless asked.
-        assert!(!parse(&[]).expect("a plain stop").engine, "a plain stop keeps the engine");
+        assert!(
+            !parse(&[]).expect("a plain stop").engine,
+            "a plain stop keeps the engine"
+        );
         let all = parse(&["--engine"]).expect("an operator's stop that ends the engine too");
         assert!(all.engine && !all.elevated);
-        assert!(parse(&["--engine", "--elevated", "--plan", "p.json", "--plan-sha", "abc"]).is_err());
+        assert!(parse(&[
+            "--engine",
+            "--elevated",
+            "--plan",
+            "p.json",
+            "--plan-sha",
+            "abc"
+        ])
+        .is_err());
 
         let child = parse(&["--elevated", "--plan", "p.json", "--plan-sha", "abc"])
             .expect("the bound child parses");

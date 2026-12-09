@@ -25,7 +25,10 @@ use ts_rs::TS;
 use crate::sdk_codegen::CommandError;
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/live/LiveTokenParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/live/LiveTokenParams.ts"
+)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveTokenParams {
     /// The call's room id (the activity room uuid — call_id == room_id).
@@ -43,7 +46,10 @@ pub struct LiveTokenParams {
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/live/LiveTokenResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/live/LiveTokenResult.ts"
+)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveTokenResult {
     /// The SFU websocket URL the client connects to (signalling; media is UDP).

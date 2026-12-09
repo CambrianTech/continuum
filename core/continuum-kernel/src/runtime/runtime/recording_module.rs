@@ -1,4 +1,3 @@
-
 #[cfg(test)]
 pub(super) mod piece_2_pr3_dispatch_tests {
     //! PIECE-2 PR-3 dispatch tests.
@@ -119,7 +118,10 @@ pub(super) mod piece_2_pr3_dispatch_tests {
         Arc::get_mut(&mut module).unwrap().event_gate = Some(gate.clone());
         runtime.register(module);
         let mut receiver = runtime.bus().receiver();
-        let publication = runtime.bus().publish(key, serde_json::json!({"id": 1}), runtime.registry());
+        let publication =
+            runtime
+                .bus()
+                .publish(key, serde_json::json!({"id": 1}), runtime.registry());
         tokio::pin!(publication);
         // Poll the real dispatcher into the blocked handler before checking the rail.
         tokio::select! {
@@ -129,12 +131,17 @@ pub(super) mod piece_2_pr3_dispatch_tests {
             _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("subscriber blocked publication"),
         }
         assert_eq!(received.lock().len(), 1);
-        runtime.bus().publish_async_only("chat:urgent", serde_json::json!({"id": 2}));
+        runtime
+            .bus()
+            .publish_async_only("chat:urgent", serde_json::json!({"id": 2}));
         assert_eq!(receiver.try_recv().unwrap().name, "chat:urgent");
         gate.notify_one();
         publication.await;
         assert_eq!(received.lock().len(), 1);
-        assert!(matches!(receiver.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
     }
 
     /// What this catches: ArtifactSelector::Exact translates to a
@@ -340,7 +347,6 @@ pub(super) mod piece_2_pr3_dispatch_tests {
         assert_eq!(a_keys, vec!["persona/inbox.frame_ready".to_string()]);
         assert_eq!(b_keys, vec!["paging/broker.snapshot".to_string()]);
     }
-
 }
 
 #[cfg(test)]

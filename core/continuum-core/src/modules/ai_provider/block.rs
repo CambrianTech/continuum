@@ -40,11 +40,15 @@ impl AIProviderModule {
                         // The node's in-process engine, when serving runs one, IS the served model:
                         // register that one handle (the gateway and every local caller reach the same
                         // weights), never an HTTP client to a server nothing launched.
-                        let built = match crate::inference::in_process_engine::node_engine().and_then(|e| e.adapter()) {
+                        let built = match crate::inference::in_process_engine::node_engine()
+                            .and_then(|e| e.adapter())
+                        {
                             Some(engine) => Ok(engine),
                             None => build_gateway_adapter(want.0.clone(), want.1.as_deref())
                                 .await
-                                .map(|a| Arc::new(a) as Arc<dyn crate::ai::adapter::AIProviderAdapter>),
+                                .map(|a| {
+                                    Arc::new(a) as Arc<dyn crate::ai::adapter::AIProviderAdapter>
+                                }),
                         };
                         match built {
                             Ok(a) => {

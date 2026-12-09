@@ -51,8 +51,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::inference::page_ref::{ArtifactId, PageRef};
 use crate::identity::PeerId;
+use crate::inference::page_ref::{ArtifactId, PageRef};
 
 // ─── ID newtype ─────────────────────────────────────────────────
 
@@ -206,8 +206,12 @@ pub enum FinishReason {
     Stop,
     MaxTokens,
     MaxDuration,
-    StopSequence { matched: String },
-    Error { reason: String },
+    StopSequence {
+        matched: String,
+    },
+    Error {
+        reason: String,
+    },
     /// The stream ended without the backend saying why: never reported as a stop or an error.
     Unreported,
 }

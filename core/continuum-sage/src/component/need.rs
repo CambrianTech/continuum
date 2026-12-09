@@ -57,7 +57,11 @@ impl Need {
     /// The higher of two needs: a tree folds its children's needs this way. Urgency decides;
     /// among equals the one with more waiting.
     pub fn max(self, other: Need) -> Need {
-        if (other.urgency, other.waiting) > (self.urgency, self.waiting) { other } else { self }
+        if (other.urgency, other.waiting) > (self.urgency, self.waiting) {
+            other
+        } else {
+            self
+        }
     }
 }
 

@@ -150,12 +150,22 @@ pub(crate) trait BatchScheduler {
 /// The fork's per-slot fill: tokens until the batch is full or the remaining prompt reaches a
 /// checkpoint offset below where it is now.
 pub(crate) fn fork_fill(left: u32, budget: u32, offsets: &[u32]) -> u32 {
-    let stop = offsets.iter().copied().filter(|o| *o < left).max().unwrap_or(0); // unwrap_or: no offset below: fill to the end
+    let stop = offsets
+        .iter()
+        .copied()
+        .filter(|o| *o < left)
+        .max()
+        .unwrap_or(0); // unwrap_or: no offset below: fill to the end
     (left - stop).min(budget)
 }
 
 /// Fill in `order`, with `fill` deciding each slot's take, at most `max_seqs` slots per batch.
-fn fill_in_order(view: &View<'_>, order: &[usize], max_seqs: usize, fill: impl Fn(u32, u32) -> u32) -> Plan {
+fn fill_in_order(
+    view: &View<'_>,
+    order: &[usize],
+    max_seqs: usize,
+    fill: impl Fn(u32, u32) -> u32,
+) -> Plan {
     let mut budget = view.n_batch.saturating_sub(view.generating() as u32);
     let mut plan = Plan::default();
     for &i in order {
@@ -215,7 +225,9 @@ impl BatchScheduler for Fork {
         if self.owed.decode_owed(view) {
             return Plan::default();
         }
-        fill_in_order(view, &slot_order(view), usize::MAX, |left, budget| fork_fill(left, budget, view.offsets))
+        fill_in_order(view, &slot_order(view), usize::MAX, |left, budget| {
+            fork_fill(left, budget, view.offsets)
+        })
     }
     fn served(&mut self, plan: &Plan, step_s: f64) {
         self.owed.served(plan, step_s);
@@ -237,8 +249,16 @@ impl BatchScheduler for ShortestRemaining {
             return Plan::default();
         }
         let mut order = slot_order(view);
-        order.sort_by_key(|i| (view.slots[*i].prompt_left == 0, view.slots[*i].prompt_left, *i));
-        fill_in_order(view, &order, usize::MAX, |left, budget| fork_fill(left, budget, view.offsets))
+        order.sort_by_key(|i| {
+            (
+                view.slots[*i].prompt_left == 0,
+                view.slots[*i].prompt_left,
+                *i,
+            )
+        });
+        fill_in_order(view, &order, usize::MAX, |left, budget| {
+            fork_fill(left, budget, view.offsets)
+        })
     }
     fn served(&mut self, plan: &Plan, step_s: f64) {
         self.owed.served(plan, step_s);
@@ -260,9 +280,11 @@ impl BatchScheduler for WholeTail {
         if self.owed.decode_owed(view) {
             return Plan::default();
         }
-        fill_in_order(view, &slot_order(view), usize::MAX, |left, budget| match left <= budget {
-            true => left,
-            false => fork_fill(left, budget, view.offsets),
+        fill_in_order(view, &slot_order(view), usize::MAX, |left, budget| {
+            match left <= budget {
+                true => left,
+                false => fork_fill(left, budget, view.offsets),
+            }
         })
     }
     fn served(&mut self, plan: &Plan, step_s: f64) {
@@ -291,12 +313,23 @@ impl BatchScheduler for BoundedGap {
             0 => view.n_batch,
             _ => self.chunk,
         };
-        let bounded = View { n_batch: cap.min(view.n_batch), ..*view };
+        let bounded = View {
+            n_batch: cap.min(view.n_batch),
+            ..*view
+        };
         let mut order = slot_order(view);
         if self.shortest_first {
-            order.sort_by_key(|i| (view.slots[*i].prompt_left == 0, view.slots[*i].prompt_left, *i));
+            order.sort_by_key(|i| {
+                (
+                    view.slots[*i].prompt_left == 0,
+                    view.slots[*i].prompt_left,
+                    *i,
+                )
+            });
         }
-        fill_in_order(&bounded, &order, usize::MAX, |left, budget| fork_fill(left, budget, view.offsets))
+        fill_in_order(&bounded, &order, usize::MAX, |left, budget| {
+            fork_fill(left, budget, view.offsets)
+        })
     }
 }
 
@@ -309,7 +342,10 @@ pub(crate) struct KneeAdmitted {
 
 impl KneeAdmitted {
     pub(crate) fn new(knee: usize) -> Self {
-        Self { knee, owed: Owed::default() }
+        Self {
+            knee,
+            owed: Owed::default(),
+        }
     }
 }
 
@@ -321,7 +357,9 @@ impl BatchScheduler for KneeAdmitted {
         if self.owed.decode_owed(view) {
             return Plan::default();
         }
-        fill_in_order(view, &slot_order(view), self.knee, |left, budget| fork_fill(left, budget, view.offsets))
+        fill_in_order(view, &slot_order(view), self.knee, |left, budget| {
+            fork_fill(left, budget, view.offsets)
+        })
     }
     fn served(&mut self, plan: &Plan, step_s: f64) {
         self.owed.served(plan, step_s);
@@ -339,7 +377,10 @@ pub(crate) struct SortKey {
 
 impl SortKey {
     pub(crate) fn new(knee: usize) -> Self {
-        Self { knee, owed: Owed::default() }
+        Self {
+            knee,
+            owed: Owed::default(),
+        }
     }
 }
 
@@ -354,7 +395,17 @@ impl BatchScheduler for SortKey {
         let mut order = slot_order(view);
         order.sort_by_key(|i| {
             let v = view.slots[*i];
-            (v.prompt_left == 0, if v.streamed { 0 } else if v.cold { 2 } else { 1 }, *i)
+            (
+                v.prompt_left == 0,
+                if v.streamed {
+                    0
+                } else if v.cold {
+                    2
+                } else {
+                    1
+                },
+                *i,
+            )
         });
         let mut budget = view.n_batch.saturating_sub(view.generating() as u32);
         let (mut plan, mut colds) = (Plan::default(), 0usize);
@@ -379,7 +430,9 @@ impl BatchScheduler for SortKey {
 }
 
 mod replay;
-pub(crate) use replay::{replay, run, run_with_bets, Bet, BetScore, Pipeline, Run, Scope, Shadow, TaskOutcome};
+pub(crate) use replay::{
+    replay, run, run_with_bets, Bet, BetScore, Pipeline, Run, Scope, Shadow, TaskOutcome,
+};
 
 #[cfg(test)]
 mod tests;

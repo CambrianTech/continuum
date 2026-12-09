@@ -218,8 +218,8 @@ mod tests {
     };
     use crate::model_registry::{Model, Registry};
     use std::collections::BTreeSet;
-    use std::sync::Arc;
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     /// Stand-in for whatever served window the ServingPlan computed for the
     /// host. The point under test is that `build_profile` passes THIS through

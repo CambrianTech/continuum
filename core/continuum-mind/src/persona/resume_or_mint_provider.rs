@@ -42,8 +42,10 @@ use std::path::Path;
 use async_trait::async_trait;
 use uuid::Uuid;
 
-use crate::persona::identity_provider::{PersonaIdentityError, PersonaIdentityIntent, PersonaIdentityProvider, PersonaIdentitySource};
 use crate::live::avatar::names::agent_name_from_identity;
+use crate::persona::identity_provider::{
+    PersonaIdentityError, PersonaIdentityIntent, PersonaIdentityProvider, PersonaIdentitySource,
+};
 use crate::persona::seed::{read_seed, PersonaSeedError};
 
 /// Yields resumed intents first (scanned at construction), then
@@ -70,7 +72,9 @@ pub struct ResumeOrMintProvider {
     returning: std::collections::VecDeque<PersonaIdentityIntent>,
 }
 
-type GridView = std::sync::Arc<dyn Fn() -> Option<crate::persona::grid_roster_memory::GridRosterFact> + Send + Sync>;
+type GridView = std::sync::Arc<
+    dyn Fn() -> Option<crate::persona::grid_roster_memory::GridRosterFact> + Send + Sync,
+>;
 
 impl ResumeOrMintProvider {
     /// Construct by scanning `<continuum_root>/personas/` for existing
@@ -127,7 +131,12 @@ impl ResumeOrMintProvider {
 
     /// The mint floor NOW: the configured floor, or zero while the grid already
     /// seats a team elsewhere (returned alongside, for the receipt).
-    fn mint_floor(&self) -> (usize, Option<crate::persona::grid_roster_memory::GridRosterFact>) {
+    fn mint_floor(
+        &self,
+    ) -> (
+        usize,
+        Option<crate::persona::grid_roster_memory::GridRosterFact>,
+    ) {
         match self.grid_view.as_ref().and_then(|v| v()) {
             Some(team) => (0, Some(team)),
             None => (self.min_personas, None),
@@ -157,9 +166,17 @@ impl ResumeOrMintProvider {
     /// on another node) and is said, not guessed at.
     pub fn admit_returning(&mut self, names: Vec<String>) {
         for name in names {
-            let known = self.resumed.iter().find(|i| i.agent_name.eq_ignore_ascii_case(&name));
+            let known = self
+                .resumed
+                .iter()
+                .find(|i| i.agent_name.eq_ignore_ascii_case(&name));
             match known {
-                Some(intent) if !self.returning.iter().any(|r| r.agent_name.eq_ignore_ascii_case(&name)) => {
+                Some(intent)
+                    if !self
+                        .returning
+                        .iter()
+                        .any(|r| r.agent_name.eq_ignore_ascii_case(&name)) =>
+                {
                     self.returning.push_back(intent.clone());
                 }
                 Some(_) => {}
@@ -178,7 +195,11 @@ impl ResumeOrMintProvider {
     /// her round again in turn: never-seated minds first, then the rotated oldest first.
     pub fn requeue(&mut self, names: Vec<String>) {
         for name in names {
-            match self.resumed.iter().position(|i| i.agent_name.eq_ignore_ascii_case(&name)) {
+            match self
+                .resumed
+                .iter()
+                .position(|i| i.agent_name.eq_ignore_ascii_case(&name))
+            {
                 Some(at) if at < self.resumed_cursor => {
                     let intent = self.resumed.remove(at);
                     self.resumed_cursor -= 1;
@@ -281,9 +302,13 @@ impl PersonaIdentityProvider for ResumeOrMintProvider {
 
 /// Every home on this node with a readable seed, in directory order: the identities the
 /// provider resumes, and the homes durable dormancy is decided over.
-pub async fn scan_homes(continuum_root: &Path) -> Result<Vec<PersonaIdentityIntent>, PersonaIdentityError> {
-    let personas_dir =
-        crate::identity::citizen_path::citizens_kind_dir(continuum_root, crate::identity::IdentityKind::Persona);
+pub async fn scan_homes(
+    continuum_root: &Path,
+) -> Result<Vec<PersonaIdentityIntent>, PersonaIdentityError> {
+    let personas_dir = crate::identity::citizen_path::citizens_kind_dir(
+        continuum_root,
+        crate::identity::IdentityKind::Persona,
+    );
     scan_personas_dir(&personas_dir).await
 }
 
@@ -405,7 +430,10 @@ mod tests {
             first.push(i.agent_name.clone());
         }
         assert_eq!(first.len(), 3, "two resumed + one minted to the floor");
-        assert!(p.next_persona().await.expect("draw").is_none(), "exhausted after a full draw");
+        assert!(
+            p.next_persona().await.expect("draw").is_none(),
+            "exhausted after a full draw"
+        );
         p.rewind();
         let again: Vec<String> = {
             let mut v = Vec::new();
@@ -415,7 +443,11 @@ mod tests {
             v
         };
         assert_eq!(again.len(), 3);
-        assert_eq!(&again[..2], &first[..2], "resumed identities come back in order");
+        assert_eq!(
+            &again[..2],
+            &first[..2],
+            "resumed identities come back in order"
+        );
     }
 
     // what this catches: a woken seat that never comes back until a restart (card
@@ -437,10 +469,20 @@ mod tests {
         p.admit_returning(vec![resting.agent_name.to_uppercase(), "Nobody".into()]);
         p.admit_returning(vec![resting.agent_name.clone()]); // a second wake queues her once
         let first = p.next_persona().await.expect("draw").expect("her");
-        assert_eq!(first.agent_name, resting.agent_name, "the freed seat goes to HER");
-        let second = p.next_persona().await.expect("draw").expect("the cursor resumes");
+        assert_eq!(
+            first.agent_name, resting.agent_name,
+            "the freed seat goes to HER"
+        );
+        let second = p
+            .next_persona()
+            .await
+            .expect("draw")
+            .expect("the cursor resumes");
         assert_eq!(second.agent_name, later.agent_name);
-        assert!(p.next_persona().await.expect("draw").is_none(), "she is drawn once");
+        assert!(
+            p.next_persona().await.expect("draw").is_none(),
+            "she is drawn once"
+        );
     }
 
     // what this catches: a rotation that hands the freed seat back to the mind it just
@@ -449,7 +491,12 @@ mod tests {
     // rotated in the order they left.
     #[tokio::test]
     async fn a_rotated_out_resident_waits_behind_every_mind_still_waiting() {
-        let (a, b, c, d) = (mint_fresh_intent(), mint_fresh_intent(), mint_fresh_intent(), mint_fresh_intent());
+        let (a, b, c, d) = (
+            mint_fresh_intent(),
+            mint_fresh_intent(),
+            mint_fresh_intent(),
+            mint_fresh_intent(),
+        );
         let mut p = ResumeOrMintProvider {
             resumed: vec![a.clone(), b.clone(), c.clone(), d.clone()],
             resumed_cursor: 2, // A and B hold the two seats; C and D have never been seated
@@ -460,11 +507,25 @@ mod tests {
             returning: Default::default(),
         };
         p.requeue(vec![a.agent_name.clone()]);
-        assert_eq!(p.next_persona().await.unwrap().unwrap().agent_name, c.agent_name, "the never-seated come first");
+        assert_eq!(
+            p.next_persona().await.unwrap().unwrap().agent_name,
+            c.agent_name,
+            "the never-seated come first"
+        );
         p.requeue(vec![b.agent_name.clone()]);
-        assert_eq!(p.next_persona().await.unwrap().unwrap().agent_name, d.agent_name);
-        assert_eq!(p.next_persona().await.unwrap().unwrap().agent_name, a.agent_name, "then the rotated, oldest first");
-        assert_eq!(p.next_persona().await.unwrap().unwrap().agent_name, b.agent_name);
+        assert_eq!(
+            p.next_persona().await.unwrap().unwrap().agent_name,
+            d.agent_name
+        );
+        assert_eq!(
+            p.next_persona().await.unwrap().unwrap().agent_name,
+            a.agent_name,
+            "then the rotated, oldest first"
+        );
+        assert_eq!(
+            p.next_persona().await.unwrap().unwrap().agent_name,
+            b.agent_name
+        );
         assert_eq!(p.resumed.len(), 4, "the list keeps its size");
     }
 
@@ -492,9 +553,11 @@ mod tests {
         // test exercises the real scan path (the bug was the resumer reading a
         // different literal than the writer — a hardcoded `personas/` here would
         // re-introduce exactly that blind spot).
-        let personas_dir =
-            crate::identity::citizen_path::citizens_kind_dir(temp.path(), crate::identity::IdentityKind::Persona)
-                .join("Pax");
+        let personas_dir = crate::identity::citizen_path::citizens_kind_dir(
+            temp.path(),
+            crate::identity::IdentityKind::Persona,
+        )
+        .join("Pax");
         let seed_path = personas_dir.join("seed.json");
         let seed = PersonaSeedFile::V1 {
             persona_id: Uuid::parse_str("9d17560c-dbb4-4f9e-86f0-4ceac5d2aff7").unwrap(),
@@ -533,8 +596,10 @@ mod tests {
 
         // Three seeds on disk with floor=1: every resumed citizen gets a slot.
         // Same production layout + writer helper as the other resume tests.
-        let dir =
-            crate::identity::citizen_path::citizens_kind_dir(temp.path(), crate::identity::IdentityKind::Persona);
+        let dir = crate::identity::citizen_path::citizens_kind_dir(
+            temp.path(),
+            crate::identity::IdentityKind::Persona,
+        );
         for i in 0..3u32 {
             let name = format!("Citizen{i}");
             let seed = PersonaSeedFile::V1 {
@@ -564,9 +629,11 @@ mod tests {
         // test exercises the real scan path (the bug was the resumer reading a
         // different literal than the writer — a hardcoded `personas/` here would
         // re-introduce exactly that blind spot).
-        let personas_dir =
-            crate::identity::citizen_path::citizens_kind_dir(temp.path(), crate::identity::IdentityKind::Persona)
-                .join("Pax");
+        let personas_dir = crate::identity::citizen_path::citizens_kind_dir(
+            temp.path(),
+            crate::identity::IdentityKind::Persona,
+        )
+        .join("Pax");
         let seed_path = personas_dir.join("seed.json");
         let seed = PersonaSeedFile::V1 {
             persona_id: Uuid::new_v4(),
@@ -592,8 +659,10 @@ mod tests {
     async fn corrupted_seed_is_skipped_not_fatal() {
         let temp = TempDir::new().unwrap();
         // Canonical citizen layout (same helper production scans).
-        let citizens =
-            crate::identity::citizen_path::citizens_kind_dir(temp.path(), crate::identity::IdentityKind::Persona);
+        let citizens = crate::identity::citizen_path::citizens_kind_dir(
+            temp.path(),
+            crate::identity::IdentityKind::Persona,
+        );
         // Good persona.
         let good = citizens.join("Pax").join("seed.json");
         let seed = PersonaSeedFile::V1 {
@@ -646,28 +715,71 @@ mod tests {
     #[tokio::test]
     async fn an_empty_node_that_hears_a_team_mints_none_and_resumed_homes_still_seat() {
         use crate::persona::grid_roster_memory::GridRosterFact;
-        let team: GridView = std::sync::Arc::new(|| Some(GridRosterFact { peers: 1, residents: 16, heard_at_ms: 1 }));
+        let team: GridView = std::sync::Arc::new(|| {
+            Some(GridRosterFact {
+                peers: 1,
+                residents: 16,
+                heard_at_ms: 1,
+            })
+        });
         let temp = tempfile::tempdir().expect("tempdir");
-        let mut empty = ResumeOrMintProvider::new(temp.path(), 3).await.expect("provider").with_grid_view(team.clone());
-        assert_eq!(empty.identities_available(), 0, "the plan is sized to what will be yielded: nothing");
-        assert!(empty.next_persona().await.unwrap().is_none(), "no mint while a team is seated elsewhere");
+        let mut empty = ResumeOrMintProvider::new(temp.path(), 3)
+            .await
+            .expect("provider")
+            .with_grid_view(team.clone());
+        assert_eq!(
+            empty.identities_available(),
+            0,
+            "the plan is sized to what will be yielded: nothing"
+        );
+        assert!(
+            empty.next_persona().await.unwrap().is_none(),
+            "no mint while a team is seated elsewhere"
+        );
 
-        let dir = crate::identity::citizen_path::citizens_kind_dir(temp.path(), crate::identity::IdentityKind::Persona);
-        for id in ["9d17560c-dbb4-4f9e-86f0-4ceac5d2aff7", "1c1d7cc2-7b4a-4f2e-9f7a-1c1d7cc27b4a"] {
+        let dir = crate::identity::citizen_path::citizens_kind_dir(
+            temp.path(),
+            crate::identity::IdentityKind::Persona,
+        );
+        for id in [
+            "9d17560c-dbb4-4f9e-86f0-4ceac5d2aff7",
+            "1c1d7cc2-7b4a-4f2e-9f7a-1c1d7cc27b4a",
+        ] {
             let pid = Uuid::parse_str(id).unwrap();
-            let seed = PersonaSeedFile::V1 { persona_id: pid, agent_name: format!("R{}", &id[..2]), created_at_ms: 1, avatar_vrm: None };
+            let seed = PersonaSeedFile::V1 {
+                persona_id: pid,
+                agent_name: format!("R{}", &id[..2]),
+                created_at_ms: 1,
+                avatar_vrm: None,
+            };
             let seed_path = dir.join(id).join("seed.json");
-            tokio::fs::create_dir_all(seed_path.parent().unwrap()).await.unwrap();
+            tokio::fs::create_dir_all(seed_path.parent().unwrap())
+                .await
+                .unwrap();
             write_seed_atomic(&seed_path, &seed).await.unwrap();
         }
-        let mut homed = ResumeOrMintProvider::new(temp.path(), 3).await.expect("provider").with_grid_view(team);
-        assert_eq!(homed.identities_available(), 2, "every home on disk seats; the top-up mint is deferred");
+        let mut homed = ResumeOrMintProvider::new(temp.path(), 3)
+            .await
+            .expect("provider")
+            .with_grid_view(team);
+        assert_eq!(
+            homed.identities_available(),
+            2,
+            "every home on disk seats; the top-up mint is deferred"
+        );
         assert!(homed.next_persona().await.unwrap().is_some());
         assert!(homed.next_persona().await.unwrap().is_some());
         assert!(homed.next_persona().await.unwrap().is_none());
 
         let alone: GridView = std::sync::Arc::new(|| None);
-        let lone = ResumeOrMintProvider::new(temp.path(), 3).await.expect("provider").with_grid_view(alone);
-        assert_eq!(lone.identities_available(), 3, "nobody elsewhere: the floor mints as before");
+        let lone = ResumeOrMintProvider::new(temp.path(), 3)
+            .await
+            .expect("provider")
+            .with_grid_view(alone);
+        assert_eq!(
+            lone.identities_available(),
+            3,
+            "nobody elsewhere: the floor mints as before"
+        );
     }
 }

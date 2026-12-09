@@ -131,17 +131,18 @@ pub async fn ensure_operator_peer(
             // An installed product with no checkout gets the named absence below; its
             // project rooms then carry their own repo owner (follow-up: derive the org
             // room from each `project` activity's `repo` param).
-            let project_bases: Vec<airc_lib::ChannelName> = match crate::persona::org_room::org_channel() {
-                Ok(org) => vec![org],
-                Err(absence) => {
-                    continuum_base::probe!(
-                        class = "operator.peer.project_base_none",
-                        why = %absence,
-                        "no org room names this node — nothing to subscribe; project rooms root top-level until one is spawned with a parent"
-                    );
-                    Vec::new()
-                }
-            };
+            let project_bases: Vec<airc_lib::ChannelName> =
+                match crate::persona::org_room::org_channel() {
+                    Ok(org) => vec![org],
+                    Err(absence) => {
+                        continuum_base::probe!(
+                            class = "operator.peer.project_base_none",
+                            why = %absence,
+                            "no org room names this node — nothing to subscribe; project rooms root top-level until one is spawned with a parent"
+                        );
+                        Vec::new()
+                    }
+                };
             for channel in project_bases.iter() {
                 match rt.subscribe_room(channel.as_str()).await {
                     Ok(_) => continuum_base::probe!(
@@ -245,7 +246,9 @@ pub async fn ensure_agent_peer(
         return;
     }
     match PersonaAircRuntime::bootstrap_as(
-        crate::identity::citizen_path::CitizenKind::Agent { provider: "claude-code" },
+        crate::identity::citizen_path::CitizenKind::Agent {
+            provider: "claude-code",
+        },
         uuid::Uuid::new_v4(), // pre-mint; the durable identity is the home keypair
         "Claude",
         continuum_root,
@@ -300,7 +303,11 @@ pub fn acting(
         // never a stranger persona with none.
         let runtime = registry.get(peer).or_else(|| local_runtime_of(peer));
         let kind = self_peer_kind(peer).unwrap_or(ActorKind::Persona); // unwrap_or: not a self-peer = a citizen, by definition of the two self-peers
-        return Ok(Acting { peer, kind, runtime });
+        return Ok(Acting {
+            peer,
+            kind,
+            runtime,
+        });
     }
     if ctx.claimed_actor_kind.as_deref() == Some("agent") {
         let rt = agent_runtime().ok_or_else(|| {
@@ -309,7 +316,11 @@ pub fn acting(
                  retry shortly; an agent session never resolves to the human's identity"
             ))
         })?;
-        return Ok(Acting { peer: rt.airc().peer_id().as_uuid(), kind: ActorKind::Agent, runtime: Some(rt) });
+        return Ok(Acting {
+            peer: rt.airc().peer_id().as_uuid(),
+            kind: ActorKind::Agent,
+            runtime: Some(rt),
+        });
     }
     let rt = operator_runtime().ok_or_else(|| {
         CommandError::Denied(format!(
@@ -318,13 +329,20 @@ pub fn acting(
              or check the operator.peer.boot_failed probe)."
         ))
     })?;
-    Ok(Acting { peer: rt.airc().peer_id().as_uuid(), kind: ActorKind::Human, runtime: Some(rt) })
+    Ok(Acting {
+        peer: rt.airc().peer_id().as_uuid(),
+        kind: ActorKind::Human,
+        runtime: Some(rt),
+    })
 }
 
 /// [`acting`] against the live runtime registry: who is acting in `ctx`, for a verb that
 /// answers it (identity/whoami) or RECORDS a decision under it (training-trigger
 /// resolve/retire: a CLI decision names its decider instead of recording NULL).
-pub fn acting_now(ctx: &crate::sdk_codegen::Ctx, family: &str) -> Result<Acting, crate::sdk_codegen::CommandError> {
+pub fn acting_now(
+    ctx: &crate::sdk_codegen::Ctx,
+    family: &str,
+) -> Result<Acting, crate::sdk_codegen::CommandError> {
     let registry = crate::persona::PersonaAircRuntimeRegistry::try_global().unwrap_or_default(); // unwrap_or_default: no registry yet = no personas to name; the self-peers still resolve
     acting(&registry, ctx, family)
 }
@@ -345,7 +363,9 @@ pub fn acting_caller(
         return Ok(caller.clone());
     }
     let peer = acting(registry, ctx, family)?.peer;
-    Ok(crate::routing::CallerIdentity::local(crate::identity::PeerId::from_uuid(peer)))
+    Ok(crate::routing::CallerIdentity::local(
+        crate::identity::PeerId::from_uuid(peer),
+    ))
 }
 
 /// Which self-peer a peer id is, if either.
@@ -369,7 +389,9 @@ pub fn acting_runtime(
     let a = acting(registry, ctx, family)?;
     let peer = a.peer;
     a.runtime.map(|rt| (rt, a.kind)).ok_or_else(|| {
-        crate::sdk_codegen::CommandError::NotFound(format!("no live airc runtime for persona {peer}"))
+        crate::sdk_codegen::CommandError::NotFound(format!(
+            "no live airc runtime for persona {peer}"
+        ))
     })
 }
 
@@ -496,8 +518,14 @@ mod tests {
         let registry = crate::persona::PersonaAircRuntimeRegistry::new();
         let threaded = acting_caller(&registry, &ctx, "test").expect("a signed caller resolves");
         assert_eq!(threaded.peer_id.as_uuid(), peer);
-        assert!(matches!(threaded.source, crate::routing::CallerSource::LocalPersona));
-        let step_ctx = crate::sdk_codegen::Ctx { caller: Some(threaded), ..ctx };
+        assert!(matches!(
+            threaded.source,
+            crate::routing::CallerSource::LocalPersona
+        ));
+        let step_ctx = crate::sdk_codegen::Ctx {
+            caller: Some(threaded),
+            ..ctx
+        };
         let a = acting(&registry, &step_ctx, "test").expect("the step acts as the same peer");
         assert_eq!(a.peer, peer);
         assert_eq!(a.kind, ActorKind::Persona);

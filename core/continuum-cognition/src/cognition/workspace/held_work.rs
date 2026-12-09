@@ -76,9 +76,13 @@ pub enum FileChange {
     Added,
     Deleted,
     Modified,
-    Renamed { from: String },
+    Renamed {
+        from: String,
+    },
     /// A copy: its source still exists.
-    Copied { from: String },
+    Copied {
+        from: String,
+    },
 }
 
 /// Why a submission's changed files could not be read, typed so her view says what she can do.
@@ -127,17 +131,25 @@ impl HeldWork {
     /// precondition holds, with what they grant), each once, in canonical order: what her tool
     /// surface adds to the room's declared set. Stable while her cards' facts are.
     pub fn move_commands(&self) -> Vec<String> {
-        let commands: std::collections::BTreeSet<&'static str> = self.holds.iter().flat_map(|held| held.in_hand.iter().copied()).collect();
+        let commands: std::collections::BTreeSet<&'static str> = self
+            .holds
+            .iter()
+            .flat_map(|held| held.in_hand.iter().copied())
+            .collect();
         commands.into_iter().map(str::to_owned).collect()
     }
 
     /// She holds a card she is working on now (InProgress): the working-presence contract's key.
     pub fn holds_in_progress(&self) -> bool {
-        self.holds.iter().any(|held| held.card.state == CardState::InProgress)
+        self.holds
+            .iter()
+            .any(|held| held.card.state == CardState::InProgress)
     }
 
     /// She holds a card in either working state (Claimed or InProgress): the lane gate's key.
     pub fn holds_a_working_card(&self) -> bool {
-        self.holds.iter().any(|held| matches!(held.card.state, CardState::Claimed | CardState::InProgress))
+        self.holds
+            .iter()
+            .any(|held| matches!(held.card.state, CardState::Claimed | CardState::InProgress))
     }
 }

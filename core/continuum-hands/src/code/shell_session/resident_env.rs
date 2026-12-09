@@ -11,5 +11,9 @@ use crate::code::git_actor::GitActor;
 
 /// The variables a resident's command runs with: her identity, as author and committer.
 pub fn resident_env(actor: &GitActor) -> Vec<(String, String)> {
-    actor.env().iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    actor
+        .env()
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }

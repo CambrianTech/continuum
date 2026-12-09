@@ -16,8 +16,8 @@
 //! decision half of "navigate away without going numb" — she owns where her attention
 //! turns; the substrate still guarantees perception of a direct address.
 
-use continuum_base::time::EpochMs;
 use async_trait::async_trait;
+use continuum_base::time::EpochMs;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
@@ -85,7 +85,8 @@ pub struct FocusMute;
 impl ActionCommand for FocusMute {
     const NAME: &'static str = "focus/mute";
     const NATIVE: bool = true; // self-determination — her own attention: a self-mute, by her hand. NATIVE defaults to false, which is why the verb was registered, documented, and uncallable (Kimi, 2026-10-05).
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::OnDemand;
     const DESCRIPTION: &'static str =
         "Hush a noisy thread or channel for yourself. Soft (default) silences ambient \
          chatter but a direct address still reaches you; set hard=true to silence \
@@ -139,9 +140,11 @@ impl ActionCommand for FocusMute {
         } else {
             MuteLevel::Soft
         };
-        let expires_at_ms = p
-            .duration_secs
-            .map(|s| EpochMs::now().millis().saturating_add(s.saturating_mul(1_000)));
+        let expires_at_ms = p.duration_secs.map(|s| {
+            EpochMs::now()
+                .millis()
+                .saturating_add(s.saturating_mul(1_000))
+        });
         state.mute(lane, level, expires_at_ms);
 
         Ok(FocusMuteResult {
@@ -187,7 +190,10 @@ mod tests {
         // The SAME state the serve loop reads now carries the mute.
         let state = focus::registry().handle(persona);
         assert_eq!(
-            state.lock().unwrap().active_mute(room, EpochMs::now().millis()),
+            state
+                .lock()
+                .unwrap()
+                .active_mute(room, EpochMs::now().millis()),
             Some(MuteLevel::Soft),
         );
 
@@ -202,7 +208,13 @@ mod tests {
             .await
             .expect("ok");
         assert_eq!(cleared.level, "none");
-        assert_eq!(state.lock().unwrap().active_mute(room, EpochMs::now().millis()), None);
+        assert_eq!(
+            state
+                .lock()
+                .unwrap()
+                .active_mute(room, EpochMs::now().millis()),
+            None
+        );
     }
 
     // what this catches: a hard snooze sets a future expiry and suppresses AMBIENT wake

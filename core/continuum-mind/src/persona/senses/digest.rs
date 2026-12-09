@@ -10,15 +10,15 @@
 
 use std::sync::Arc;
 
-use continuum_sage::component::{Component, Ctx, Known, LastSeen, Urgency, Wiring};
 use continuum_flow::dataflow::Snapshot;
 use continuum_flow::Qos;
+use continuum_sage::component::{Component, Ctx, Known, LastSeen, Urgency, Wiring};
 use uuid::Uuid;
 
 use crate::cognition::channel_digest::{ChannelDigestBuilder, DEFAULT_GROUNDING};
 use crate::cognition::channel_digest_region::{DigestBuffer, PersonaChannelReader};
-use crate::runtime::ready_buffer::ReadyBuffer;
 use crate::persona::awareness::AwarenessSnapshot;
+use crate::runtime::ready_buffer::ReadyBuffer;
 
 /// Her awareness strip, as the digest is handed it.
 pub(super) struct Strip(Arc<AwarenessSnapshot>);
@@ -50,7 +50,9 @@ impl Component for Digest {
     }
 
     async fn handle(&mut self, Strip(strip): Strip, ctx: &mut Ctx<Self>) {
-        let Some((reader, room)) = self.personas.reader_and_room(self.persona) else { return };
+        let Some((reader, room)) = self.personas.reader_and_room(self.persona) else {
+            return;
+        };
         let moment = strip
             .lines
             .iter()
@@ -69,7 +71,17 @@ impl Component for Digest {
         // Her unread lines and the grounding before them: sized by what her strip says is unread,
         // never a fixed page.
         let fetch = moment.2 as usize + DEFAULT_GROUNDING;
-        match self.builder.build(self.persona, room, reader.as_ref(), fetch, DEFAULT_GROUNDING).await {
+        match self
+            .builder
+            .build(
+                self.persona,
+                room,
+                reader.as_ref(),
+                fetch,
+                DEFAULT_GROUNDING,
+            )
+            .await
+        {
             Ok(digest) => {
                 self.digests.publish((self.persona, room), Arc::new(digest));
                 self.built.learn(&moment);
@@ -90,11 +102,14 @@ impl Component for Digest {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use airc_core::{Body, ClientId, EventId, Headers, MentionTarget, PeerId, RoomId, TranscriptEvent, TranscriptKind};
+    use airc_core::{
+        Body, ClientId, EventId, Headers, MentionTarget, PeerId, RoomId, TranscriptEvent,
+        TranscriptKind,
+    };
     use airc_lib::AircError;
     use async_trait::async_trait;
-    use continuum_sage::component::{presence_key, start, Bus, Key, Presence, PRESENCE};
     use continuum_flow::dataflow::{OwnerId, Provenance, RunId, StageId, StageIncarnation};
+    use continuum_sage::component::{presence_key, start, Bus, Key, Presence, PRESENCE};
 
     use super::*;
     use crate::cognition::attention::AttentionDial;
@@ -130,7 +145,11 @@ mod tests {
             self.pages.fetch_add(1, Ordering::Relaxed);
             Ok(self.events.iter().take(limit).cloned().collect())
         }
-        async fn page_recent_in(&self, _room: Option<RoomId>, limit: usize) -> Result<Vec<TranscriptEvent>, AircError> {
+        async fn page_recent_in(
+            &self,
+            _room: Option<RoomId>,
+            limit: usize,
+        ) -> Result<Vec<TranscriptEvent>, AircError> {
             self.page_recent(limit).await
         }
     }
@@ -207,40 +226,82 @@ mod tests {
     async fn her_digest_is_rebuilt_when_her_room_moves_and_only_then() {
         let persona = Uuid::from_u128(0xd1);
         let room = RoomId::new();
-        let reader = Arc::new(Room { events: vec![said(room, "a", 1), said(room, "b", 2)], pages: AtomicUsize::new(0) });
+        let reader = Arc::new(Room {
+            events: vec![said(room, "a", 1), said(room, "b", 2)],
+            pages: AtomicUsize::new(0),
+        });
         let digests: Arc<DigestBuffer> = Arc::new(DigestBuffer::new());
         let bus = Bus::new();
-        let mut strip = bus.publisher::<AwarenessSnapshot>(crate::persona::senses::AWARENESS, Key::ONE).expect("a fresh bus"); // JUSTIFIED: this bus was made on the line above
+        let mut strip = bus
+            .publisher::<AwarenessSnapshot>(crate::persona::senses::AWARENESS, Key::ONE)
+            .expect("a fresh bus"); // JUSTIFIED: this bus was made on the line above
         let mut presence = bus.reader::<Presence>(PRESENCE, presence_key("channel-digest"));
         let digest = Digest {
             persona,
-            builder: Arc::new(ChannelDigestBuilder::new(Arc::new(ChannelElementCache::new(Arc::new(NoopEmbedder))))),
-            personas: Arc::new(Channels { persona, room: room.as_uuid(), reader: reader.clone() }),
+            builder: Arc::new(ChannelDigestBuilder::new(Arc::new(
+                ChannelElementCache::new(Arc::new(NoopEmbedder)),
+            ))),
+            personas: Arc::new(Channels {
+                persona,
+                room: room.as_uuid(),
+                reader: reader.clone(),
+            }),
             digests: digests.clone(),
             built: LastSeen::default(),
         };
         let _running = start(digest, &bus, OwnerId(persona), 1);
-        let by = || Provenance { by: RunId { incarnation: StageIncarnation { stage: StageId::named("senses"), owner: OwnerId(persona), epoch: 1 }, seq: 1 }, from: Vec::new() };
-        let mut show = |lines: Vec<ActivityLine>| strip.publish(fold(lines, None, AttentionDial::default(), 1_000, 0), by());
+        let by = || Provenance {
+            by: RunId {
+                incarnation: StageIncarnation {
+                    stage: StageId::named("senses"),
+                    owner: OwnerId(persona),
+                    epoch: 1,
+                },
+                seq: 1,
+            },
+            from: Vec::new(),
+        };
+        let mut show = |lines: Vec<ActivityLine>| {
+            strip.publish(fold(lines, None, AttentionDial::default(), 1_000, 0), by())
+        };
         let r = room.as_uuid();
 
         show(vec![line(r, 1_000_002, 2)]);
         handled(&mut presence, 1).await;
-        assert_eq!(reader.pages.load(Ordering::Relaxed), 1, "her room's first moment is built");
-        assert!(digests.peek(&(persona, r)).is_some(), "and published where grounding reads it");
+        assert_eq!(
+            reader.pages.load(Ordering::Relaxed),
+            1,
+            "her room's first moment is built"
+        );
+        assert!(
+            digests.peek(&(persona, r)).is_some(),
+            "and published where grounding reads it"
+        );
 
         show(vec![line(r, 1_000_002, 2)]);
         handled(&mut presence, 2).await;
-        assert_eq!(reader.pages.load(Ordering::Relaxed), 1, "an unchanged room is known: nothing built");
+        assert_eq!(
+            reader.pages.load(Ordering::Relaxed),
+            1,
+            "an unchanged room is known: nothing built"
+        );
 
         show(vec![line(r, 1_000_002, 0)]);
         handled(&mut presence, 3).await;
-        assert_eq!(reader.pages.load(Ordering::Relaxed), 2, "her bookmark moved with no new post: rebuilt");
+        assert_eq!(
+            reader.pages.load(Ordering::Relaxed),
+            2,
+            "her bookmark moved with no new post: rebuilt"
+        );
 
         let quiet = Uuid::from_u128(0xd2);
         show(vec![line(quiet, 5, 0)]);
         handled(&mut presence, 4).await;
-        assert_eq!(reader.pages.load(Ordering::Relaxed), 3, "her room not on her strip yet (a cold join): built once");
+        assert_eq!(
+            reader.pages.load(Ordering::Relaxed),
+            3,
+            "her room not on her strip yet (a cold join): built once"
+        );
         show(vec![line(quiet, 6, 0)]);
         handled(&mut presence, 5).await;
         assert_eq!(reader.pages.load(Ordering::Relaxed), 3, "and known after");

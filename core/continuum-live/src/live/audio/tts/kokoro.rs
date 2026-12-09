@@ -593,7 +593,6 @@ mod tests {
         assert_eq!(bella.gender.as_deref(), Some("female"));
     }
 
-
     #[test]
     fn test_tokenize_basic_vocab() {
         let mut vocab = HashMap::new();

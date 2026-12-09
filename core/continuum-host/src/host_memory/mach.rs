@@ -44,7 +44,10 @@ impl MachVmCounts {
         let bytes = |pages: u64| pages.saturating_mul(self.page_size);
         HostMemoryReading {
             free_bytes: bytes(self.free_count.saturating_sub(self.speculative_count)),
-            reclaimable_bytes: bytes(self.external_page_count.saturating_add(self.purgeable_count)),
+            reclaimable_bytes: bytes(
+                self.external_page_count
+                    .saturating_add(self.purgeable_count),
+            ),
             compressed_bytes: bytes(self.compressor_page_count),
             swapped_in_bytes: bytes(self.swapins),
             swapped_out_bytes: bytes(self.swapouts),
@@ -79,10 +82,22 @@ mod tests {
         .reading();
         assert_eq!(reading.free_bytes, (256_602 - 193_717) * page);
         assert_eq!(reading.reclaimable_bytes, (373_221 + 656) * page);
-        assert_eq!(reading.compressed_bytes, 398_429 * page, "occupied, not stored: ~6.5 GB");
-        assert_eq!(reading.free_target_bytes, 4_000 * page, "64 MB, the pageout daemon's target");
+        assert_eq!(
+            reading.compressed_bytes,
+            398_429 * page,
+            "occupied, not stored: ~6.5 GB"
+        );
+        assert_eq!(
+            reading.free_target_bytes,
+            4_000 * page,
+            "64 MB, the pageout daemon's target"
+        );
         assert_eq!(reading.swapped_out_bytes, 444_562_085 * page);
-        assert_eq!(reading.pressure, Some(OsMemoryPressure::Critical), "the kernel's own verdict, level 4");
+        assert_eq!(
+            reading.pressure,
+            Some(OsMemoryPressure::Critical),
+            "the kernel's own verdict, level 4"
+        );
     }
 
     // what this catches: the kernel's pressure level misread (2 read as critical, an unknown value
@@ -90,9 +105,35 @@ mod tests {
     #[test]
     fn the_memorystatus_level_maps_to_the_kernels_verdict_and_nothing_else() {
         let verdict = OsMemoryPressure::from_memorystatus_level;
-        assert_eq!((verdict(1), verdict(2), verdict(4)), (Some(OsMemoryPressure::Normal), Some(OsMemoryPressure::Warn), Some(OsMemoryPressure::Critical)));
-        assert_eq!((verdict(0), verdict(3), verdict(8)), (None, None, None), "no verdict is never calm");
-        let unread = MachVmCounts { page_size: 16_384, free_count: 0, speculative_count: 0, external_page_count: 0, purgeable_count: 0, compressor_page_count: 0, swapins: 0, swapouts: 0, free_target_pages: 0, pressure: None };
-        assert_eq!(unread.reading().pressure, None, "an unread sysctl is no verdict");
+        assert_eq!(
+            (verdict(1), verdict(2), verdict(4)),
+            (
+                Some(OsMemoryPressure::Normal),
+                Some(OsMemoryPressure::Warn),
+                Some(OsMemoryPressure::Critical)
+            )
+        );
+        assert_eq!(
+            (verdict(0), verdict(3), verdict(8)),
+            (None, None, None),
+            "no verdict is never calm"
+        );
+        let unread = MachVmCounts {
+            page_size: 16_384,
+            free_count: 0,
+            speculative_count: 0,
+            external_page_count: 0,
+            purgeable_count: 0,
+            compressor_page_count: 0,
+            swapins: 0,
+            swapouts: 0,
+            free_target_pages: 0,
+            pressure: None,
+        };
+        assert_eq!(
+            unread.reading().pressure,
+            None,
+            "an unread sysctl is no verdict"
+        );
     }
 }

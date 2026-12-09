@@ -220,7 +220,8 @@ pub const CARD_BOUNDARY_PASS_SECS: u64 = 90;
 pub(super) const REVIEW_BOUNDARY_CAPACITY: usize = 64;
 pub(super) const REVIEW_RECOVERY_PAGE: usize = 16;
 pub(super) const REVIEW_RECOVERY_IO_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
-pub(super) const REVIEW_COMPLETION_IO_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+pub(super) const REVIEW_COMPLETION_IO_BUDGET: std::time::Duration =
+    std::time::Duration::from_secs(2);
 
 #[derive(Default)]
 pub(super) struct ReviewBoundaries {
@@ -354,5 +355,4 @@ impl DreamConsolidationRegion {
         self.consolidate_with(persona_id, DreamTrigger::CardBoundary)
             .await
     }
-
 }

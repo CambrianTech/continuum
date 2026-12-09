@@ -123,7 +123,11 @@ impl FakeControl {
     }
     /// Model an engine launched with this KV decision (read off its argv in production).
     fn launched_with(mut self, cache_type: Option<&str>, flash_attn: bool) -> Self {
-        self.launched_kv = Some(crate::inference::lane_process::LaunchKv { cache_type: cache_type.map(str::to_string), flash_attn, cache_ram_mib: None });
+        self.launched_kv = Some(crate::inference::lane_process::LaunchKv {
+            cache_type: cache_type.map(str::to_string),
+            flash_attn,
+            cache_ram_mib: None,
+        });
         self
     }
     /// Model an engine launched with fixed slots, no shared pool.
@@ -168,13 +172,23 @@ impl LlamaServerControl for FakeControl {
             Err(m) => Err(LlamaServerError::Unreachable(m.to_string())),
         }
     }
-    async fn set_prompt_cache_limit(&self, _limit_mib: std::num::NonZeroU64) -> Result<PromptCacheLimit, LlamaServerError> {
+    async fn set_prompt_cache_limit(
+        &self,
+        _limit_mib: std::num::NonZeroU64,
+    ) -> Result<PromptCacheLimit, LlamaServerError> {
         // The reconcile never resizes the cache: the fake is an engine without the route.
-        Err(LlamaServerError::PromptCacheRefused(PromptCacheRefusal::RouteMissing))
+        Err(LlamaServerError::PromptCacheRefused(
+            PromptCacheRefusal::RouteMissing,
+        ))
     }
-    async fn active_adapters(&self, _target: &ServingTarget) -> Result<Vec<String>, LlamaServerError> {
+    async fn active_adapters(
+        &self,
+        _target: &ServingTarget,
+    ) -> Result<Vec<String>, LlamaServerError> {
         if self.adapters_unreadable {
-            return Err(LlamaServerError::Unreachable("adapter set unreadable".into()));
+            return Err(LlamaServerError::Unreachable(
+                "adapter set unreadable".into(),
+            ));
         }
         Ok(self.active_adapters.clone())
     }
@@ -191,7 +205,13 @@ impl LlamaServerControl for FakeControl {
     async fn serve(&self, _target: &ServingTarget) -> Result<(), LlamaServerError> {
         self.serves.fetch_add(1, Ordering::SeqCst);
         if self.retirement_refused {
-            return Err(LlamaServerError::RetirementRefused(super::RetirementRefusal::Checkpoint(crate::inference::slots::AdoptedCheckpointRefusal::UnknownPool(crate::inference::slots::PoolDiscoveryMiss::NoGeometry))));
+            return Err(LlamaServerError::RetirementRefused(
+                super::RetirementRefusal::Checkpoint(
+                    crate::inference::slots::AdoptedCheckpointRefusal::UnknownPool(
+                        crate::inference::slots::PoolDiscoveryMiss::NoGeometry,
+                    ),
+                ),
+            ));
         }
         if self.serve_ok {
             Ok(())
@@ -206,7 +226,9 @@ impl LlamaServerControl for FakeControl {
         // check is a no-op unless a test deliberately floors it.
         Ok(self.served_window)
     }
-    async fn served_geometry(&self) -> Result<crate::inference::weight_residency::ContextGeometry, LlamaServerError> {
+    async fn served_geometry(
+        &self,
+    ) -> Result<crate::inference::weight_residency::ContextGeometry, LlamaServerError> {
         // The fake's geometry: fixed slots, each its window, as an engine reports it.
         let lanes = self.served_lanes.max(1);
         Ok(crate::inference::weight_residency::ContextGeometry {
@@ -264,29 +286,29 @@ fn target_with_adapters(id: &str, paths: &[&str]) -> ServingTarget {
     t
 }
 
-mod progress;
+mod configuration;
 mod engine_install;
 mod genome;
 mod learn_ledger;
-mod retirement;
 mod liveness;
-mod snapshot;
-mod readiness;
-mod configuration;
-mod reconcile;
-mod pages;
 mod native_checkpoints;
+mod pages;
+mod progress;
+mod readiness;
+mod reconcile;
+mod retirement;
+mod snapshot;
 
-use super::configuration::{DEFAULT_HOST, DEFAULT_PORT, chosen_port};
+use super::configuration::{chosen_port, DEFAULT_HOST, DEFAULT_PORT};
 
-use super::pages::{migrate_legacy_page_dir_guarded_in};
+use super::pages::migrate_legacy_page_dir_guarded_in;
 
-use super::process::{tail_or_hang_marker};
+use super::process::tail_or_hang_marker;
 
-use super::progress::{restore_progress, restore_probe_response};
+use super::progress::{restore_probe_response, restore_progress};
 
-use super::readiness::{ready_budget, ReadyLoadProgress, LoadProgressSample, LoadingHealth};
+use super::readiness::{ready_budget, LoadProgressSample, LoadingHealth, ReadyLoadProgress};
 
-use super::smoke::{counts_upward};
+use super::smoke::counts_upward;
 
-use super::vision::{main_lane_mmproj_decision};
+use super::vision::main_lane_mmproj_decision;

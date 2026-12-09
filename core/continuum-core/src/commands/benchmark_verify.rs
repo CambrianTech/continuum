@@ -205,9 +205,18 @@ mod tests {
         let verdict = |gyms: &[BenchmarkVerifyGym], unshielded: u64| {
             gyms.iter().all(|g| g.state != "stale") && unshielded == 0
         };
-        assert!(verdict(&[fresh.clone(), unfetched.clone()], 0), "not-fetched alone stays ok");
-        assert!(!verdict(&[fresh.clone(), stale], 0), "one stale gym fails the verdict");
-        assert!(!verdict(&[fresh, unfetched], 3), "unshielded checkouts fail the verdict");
+        assert!(
+            verdict(&[fresh.clone(), unfetched.clone()], 0),
+            "not-fetched alone stays ok"
+        );
+        assert!(
+            !verdict(&[fresh.clone(), stale], 0),
+            "one stale gym fails the verdict"
+        );
+        assert!(
+            !verdict(&[fresh, unfetched], 3),
+            "unshielded checkouts fail the verdict"
+        );
         assert_eq!(BenchmarkVerify::NAME, "benchmark/verify");
     }
 }

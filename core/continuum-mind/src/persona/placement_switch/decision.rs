@@ -10,7 +10,8 @@ pub const REMOTE_SEAT_FRESH_MS: u64 = 30_000;
 /// The bound a seat's MEASURED queue is judged against when this node has no measured
 /// queue of its own: the unattended time-to-first-token budget. A seat whose median
 /// leased-in wait is past it is not capacity, whatever its rank (card c84d885a, S1b).
-pub const SEAT_QUEUE_BOUND_MS: u64 = crate::inference::prefill_rate::UNATTENDED_TTFT.as_millis() as u64;
+pub const SEAT_QUEUE_BOUND_MS: u64 =
+    crate::inference::prefill_rate::UNATTENDED_TTFT.as_millis() as u64;
 /// The fall-home reason a queued seat earns.
 pub const SEAT_QUEUED_REASON: &str = "seat queued: its measured lane wait is past the bound";
 /// The fall-home reason a seat earns by refusing her last request with every lane busy
@@ -29,7 +30,6 @@ pub fn seat_queued(wait_p50_ms: u64, wait_samples: u32, home_wait_p50_ms: Option
 /// At most one move per persona per cooldown — a flapping tower moves her twice an hour,
 /// never twice a minute.
 pub const MOVE_COOLDOWN_MS: u64 = 600_000;
-
 
 /// THE OPPORTUNITY MOVE (card 10bba591; Joel: "can it grow to higher capacity as both
 /// the M5 and the 5090 come online, ideally no time lost"). The failure rule above moves
@@ -63,7 +63,9 @@ pub struct OpportunityInputs<'a> {
 }
 
 /// The rule. Pure.
-pub fn decide_opportunity(i: &OpportunityInputs<'_>) -> Option<crate::cognition::grid_allocation::BetterBy> {
+pub fn decide_opportunity(
+    i: &OpportunityInputs<'_>,
+) -> Option<crate::cognition::grid_allocation::BetterBy> {
     if i.target_is_current || i.turn_in_flight || i.since_last_move_ms < i.cooldown_ms {
         return None;
     }
@@ -107,7 +109,8 @@ pub fn opportunity_cooldown_ms(shape: Option<crate::cognition::turn_ledger::Turn
 /// The bound "remote" seat is one of THIS node's own ids (card 2500d2f1): she was never
 /// off-box, so she comes home at once — no cooldown, no beacon read — and the durable
 /// record that named the seat is retired so the next boot does not repeat it.
-pub const SEAT_STARVES_REASON: &str = "seat window below her turn: a lane that cannot serve is no seat";
+pub const SEAT_STARVES_REASON: &str =
+    "seat window below her turn: a lane that cannot serve is no seat";
 pub const SELF_SEAT_REASON: &str = "seat is this node: never a remote seat";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,16 +171,23 @@ pub struct SeatFit {
 
 impl SeatFit {
     pub fn of(i: &PlacementInputs) -> Self {
-        Self { window: i.seat_window, requirement: i.requirement }
+        Self {
+            window: i.seat_window,
+            requirement: i.requirement,
+        }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlacementMove {
-    FallHome { reason: &'static str },
+    FallHome {
+        reason: &'static str,
+    },
     ReturnRemote,
     /// The seat is dark and this node has nothing to run her on: say so, move nothing.
-    Park { reason: &'static str },
+    Park {
+        reason: &'static str,
+    },
     Stay,
 }
 
@@ -192,7 +202,9 @@ pub enum PlacementMove {
 /// a refusal — an absence is not a number, and [`crate::inference::planning::serving_plan::persona_lane_holds`]
 /// already answers the unmeasured-requirement case with the serve floor. Pure.
 pub fn seat_starves(seat_window: Option<u32>, requirement: Option<u32>) -> bool {
-    seat_window.is_some_and(|w| !crate::inference::planning::serving_plan::persona_lane_holds(w, requirement))
+    seat_window.is_some_and(|w| {
+        !crate::inference::planning::serving_plan::persona_lane_holds(w, requirement)
+    })
 }
 
 /// The rule. Pure so the four scenarios are hand-computed tests.
@@ -202,8 +214,12 @@ pub fn decide(i: PlacementInputs) -> PlacementMove {
     // "returned" to it, however fresh its beacon reads (card 2500d2f1).
     if i.seat_is_self {
         return match i.seat {
-            Seat::Remote if i.local_available => PlacementMove::FallHome { reason: SELF_SEAT_REASON },
-            Seat::Remote => PlacementMove::Park { reason: SELF_SEAT_REASON },
+            Seat::Remote if i.local_available => PlacementMove::FallHome {
+                reason: SELF_SEAT_REASON,
+            },
+            Seat::Remote => PlacementMove::Park {
+                reason: SELF_SEAT_REASON,
+            },
             Seat::Home => PlacementMove::Stay,
         };
     }
@@ -214,12 +230,19 @@ pub fn decide(i: PlacementInputs) -> PlacementMove {
     // (an older core's beacon) is not a refusal: an absence is not a number.
     if seat_starves(i.seat_window, i.requirement) {
         return match i.seat {
-            Seat::Remote if i.local_available => PlacementMove::FallHome { reason: SEAT_STARVES_REASON },
-            Seat::Remote => PlacementMove::Park { reason: SEAT_STARVES_REASON },
+            Seat::Remote if i.local_available => PlacementMove::FallHome {
+                reason: SEAT_STARVES_REASON,
+            },
+            Seat::Remote => PlacementMove::Park {
+                reason: SEAT_STARVES_REASON,
+            },
             Seat::Home => PlacementMove::Stay,
         };
     }
-    let dark = i.beacon_age_ms.map(|a| a > REMOTE_SEAT_SILENT_MS).unwrap_or(true); // JUSTIFIED unwrap_or: never heard = dark, by definition
+    let dark = i
+        .beacon_age_ms
+        .map(|a| a > REMOTE_SEAT_SILENT_MS)
+        .unwrap_or(true); // JUSTIFIED unwrap_or: never heard = dark, by definition
     let cooled = i.since_last_move_ms >= MOVE_COOLDOWN_MS;
     // A measured seat whose queue is past the bound (this node's own wait, else the
     // unattended TTFT budget) is not capacity: she comes home if home is faster, and
@@ -249,14 +272,18 @@ pub fn decide(i: PlacementInputs) -> PlacementMove {
             }
         }
         Seat::Home => {
-            let fresh = i.beacon_age_ms.map(|a| a < REMOTE_SEAT_FRESH_MS).unwrap_or(false); // JUSTIFIED unwrap_or: never heard = not fresh
-            // A fresh beacon proves the peer is ALIVE; `peer_served_ok` proves it will
-            // ANSWER (or has never been tried). Without the service term a rescued
-            // citizen is returned to a never-serving peer the moment the 5-minute cold
-            // window lapses — the flap card ad96f5d1 measured.
-            // …and the beacon must OFFER a slot before she asks for one: the ask is the
-            // seat's admission, the beacon is its invitation. A full seat is not asked.
-            if fresh && !i.lane_cold && cooled && i.peer_served_ok && !queued && i.seat_offers_slot {
+            let fresh = i
+                .beacon_age_ms
+                .map(|a| a < REMOTE_SEAT_FRESH_MS)
+                .unwrap_or(false); // JUSTIFIED unwrap_or: never heard = not fresh
+                                   // A fresh beacon proves the peer is ALIVE; `peer_served_ok` proves it will
+                                   // ANSWER (or has never been tried). Without the service term a rescued
+                                   // citizen is returned to a never-serving peer the moment the 5-minute cold
+                                   // window lapses — the flap card ad96f5d1 measured.
+                                   // …and the beacon must OFFER a slot before she asks for one: the ask is the
+                                   // seat's admission, the beacon is its invitation. A full seat is not asked.
+            if fresh && !i.lane_cold && cooled && i.peer_served_ok && !queued && i.seat_offers_slot
+            {
                 PlacementMove::ReturnRemote
             } else {
                 PlacementMove::Stay
@@ -270,7 +297,11 @@ pub fn decide(i: PlacementInputs) -> PlacementMove {
 /// "remote" seat that is this very node (card 2500d2f1) is a loopback lane, not another
 /// machine — her workspace is already here, so it never waits on a push.
 pub fn moves_between_machines(mv: &PlacementMove, seat_is_self: bool) -> bool {
-    !seat_is_self && matches!(mv, PlacementMove::FallHome { .. } | PlacementMove::ReturnRemote)
+    !seat_is_self
+        && matches!(
+            mv,
+            PlacementMove::FallHome { .. } | PlacementMove::ReturnRemote
+        )
 }
 
 /// What a peer's beacon says it can host (stage B input, from `CapacityOffer`).
@@ -326,7 +357,8 @@ pub fn choose_offloads(
     if over == 0 || candidates.is_empty() || !home_queued {
         return Vec::new();
     }
-    let mut minds: Vec<_> = candidates.iter()
+    let mut minds: Vec<_> = candidates
+        .iter()
         .map(|(mind, grants)| (*mind, *grants, requirement_of(*mind)))
         .collect();
     minds.sort_by_key(|(_, grants, _)| *grants);
@@ -338,12 +370,18 @@ pub fn choose_offloads(
         if p.beacon_age_ms > REMOTE_SEAT_FRESH_MS {
             continue;
         }
-        let Some(model) = p.served_model.as_deref() else { continue };
+        let Some(model) = p.served_model.as_deref() else {
+            continue;
+        };
         let Some(rank) = rank_of(model) else { continue };
         if rank < local.rank {
             continue;
         }
-        if seat_queued(p.lane_wait_p50_ms, p.lane_wait_samples, local.lane_wait_p50_ms) {
+        if seat_queued(
+            p.lane_wait_p50_ms,
+            p.lane_wait_samples,
+            local.lane_wait_p50_ms,
+        ) {
             continue;
         }
         // THE SEAT'S live grant-able count (lanes − in flight − already granted), not
@@ -356,7 +394,9 @@ pub fn choose_offloads(
             // prevent a smaller candidate from using it.
             let Some(index) = minds.iter().position(|(_, _, requirement)| {
                 !seat_starves(p.served_context_window, *requirement)
-            }) else { break };
+            }) else {
+                break;
+            };
             let (mind, _, _) = minds.remove(index);
             out.push((mind, p.peer, model.to_string()));
             free -= 1;

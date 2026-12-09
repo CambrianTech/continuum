@@ -77,7 +77,6 @@ impl RoutedParticipant {
     pub fn needs_tts(&self) -> bool {
         self.routing.capabilities.needs_tts()
     }
-
 }
 
 /// Events routed by the AudioRouter
@@ -332,7 +331,6 @@ impl AudioRouter {
             .map(|(id, _)| id.clone())
             .collect()
     }
-
 }
 
 impl Default for AudioRouter {

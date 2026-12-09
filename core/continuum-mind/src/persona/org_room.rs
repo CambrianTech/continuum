@@ -38,9 +38,16 @@ pub enum OrgRoomAbsence {
 impl std::fmt::Display for OrgRoomAbsence {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoCheckout => write!(f, "no checkout is tracked on this node (set CONTINUUM_TRACK_REPO_DIR)"),
+            Self::NoCheckout => write!(
+                f,
+                "no checkout is tracked on this node (set CONTINUUM_TRACK_REPO_DIR)"
+            ),
             Self::Checkout(why) => write!(f, "the tracked checkout cannot be resolved: {why}"),
-            Self::NoRemoteOwner(p) => write!(f, "the checkout at {} has no origin remote owner to name an org room", p.display()),
+            Self::NoRemoteOwner(p) => write!(
+                f,
+                "the checkout at {} has no origin remote owner to name an org room",
+                p.display()
+            ),
         }
     }
 }
@@ -78,8 +85,18 @@ mod tests {
     use super::*;
 
     fn git(dir: &Path, args: &[&str]) {
-        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().expect("git runs");
-        assert!(out.status.success(), "git {args:?} in {}: {}", dir.display(), String::from_utf8_lossy(&out.stderr));
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?} in {}: {}",
+            dir.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     // what this catches (card 11b66313): the org room is read off the CHECKOUT handed in,
@@ -93,26 +110,65 @@ mod tests {
         let checkout = tmp.path().join("clone");
         std::fs::create_dir(&checkout).unwrap();
         git(&checkout, &["init", "-q"]);
-        git(&checkout, &["remote", "add", "origin", "https://github.com/AcmeOrg/product.git"]);
+        git(
+            &checkout,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/AcmeOrg/product.git",
+            ],
+        );
         // The process's cwd is NOT the checkout (the test binary's cwd is the crate dir);
         // the resolver never consults it.
         assert_ne!(std::env::current_dir().unwrap(), checkout);
         let org = org_channel_of(&checkout).expect("the remote names an owner");
-        assert_eq!(org.as_str(), "acmeorg", "the org room is the remote owner, lowercased as airc join does");
+        assert_eq!(
+            org.as_str(),
+            "acmeorg",
+            "the org room is the remote owner, lowercased as airc join does"
+        );
         // A worktree of that clone names the same room (the durable resolver hands the
         // main checkout in; this pins that the rule holds on the worktree path too).
-        git(&checkout, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "root"]);
+        git(
+            &checkout,
+            &[
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "root",
+            ],
+        );
         let lease = tmp.path().join("lease");
-        git(&checkout, &["worktree", "add", "-q", lease.to_str().unwrap()]);
-        assert_eq!(org_channel_of(&lease).map(|c| c.as_str().to_string()), Some("acmeorg".to_string()));
+        git(
+            &checkout,
+            &["worktree", "add", "-q", lease.to_str().unwrap()],
+        );
+        assert_eq!(
+            org_channel_of(&lease).map(|c| c.as_str().to_string()),
+            Some("acmeorg".to_string())
+        );
         // No remote owner: a named absence, not a room.
         let bare = tmp.path().join("bare");
         std::fs::create_dir(&bare).unwrap();
         git(&bare, &["init", "-q"]);
-        assert_eq!(org_channel_of(&bare), None, "no origin remote → no org room");
+        assert_eq!(
+            org_channel_of(&bare),
+            None,
+            "no origin remote → no org room"
+        );
         let nowhere = tmp.path().join("nowhere");
         std::fs::create_dir(&nowhere).unwrap();
-        assert_eq!(org_channel_of(&nowhere), None, "not a checkout → no org room");
+        assert_eq!(
+            org_channel_of(&nowhere),
+            None,
+            "not a checkout → no org room"
+        );
         // The airc-lib gap this resolver closes: read straight off the worktree, the
         // JoinContext names nothing (a worktree gitdir carries no config).
         assert!(

@@ -34,7 +34,11 @@
 // pursued upstream). Production Apple Silicon builds still hit the
 // error if `metal` is omitted; this feature is the escape hatch for
 // hardware where Metal genuinely cannot initialize.
-#[cfg(all(target_os = "macos", not(feature = "metal"), not(feature = "mac-cpu-only")))]
+#[cfg(all(
+    target_os = "macos",
+    not(feature = "metal"),
+    not(feature = "mac-cpu-only")
+))]
 compile_error!(
     "\n\n\
      ===================================================================\n\
@@ -61,12 +65,17 @@ compile_error!(
 );
 
 pub mod sys {
-    #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code)]
+    #![allow(
+        non_camel_case_types,
+        non_snake_case,
+        non_upper_case_globals,
+        dead_code
+    )]
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
 
+mod decode_boundary;
 mod mtmd;
 mod safe;
-mod decode_boundary;
 pub use mtmd::{MediaKind, MtmdContext, MtmdEvalParams};
 pub use safe::*;

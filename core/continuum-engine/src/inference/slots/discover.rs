@@ -81,7 +81,9 @@ impl PoolDiscoveryMiss {
         let detail = match self {
             Self::EndpointAbsent { status } | Self::NotReady { status } => status.to_string(),
             Self::Transport { error } => error.clone(),
-            Self::GeometryMismatch { installed, props } => format!("installed {installed} slots, props {props}"),
+            Self::GeometryMismatch { installed, props } => {
+                format!("installed {installed} slots, props {props}")
+            }
             _ => String::new(),
         };
         match self {
@@ -150,7 +152,11 @@ impl SlotDirectory {
         let url = format!("{}/props", root.trim_end_matches('/'));
         let resp = match client.get(&url).send().await {
             Ok(r) => r,
-            Err(e) => return Err(Miss::Transport { error: e.to_string() }),
+            Err(e) => {
+                return Err(Miss::Transport {
+                    error: e.to_string(),
+                })
+            }
         };
         if !resp.status().is_success() {
             let status = resp.status();
@@ -166,9 +172,13 @@ impl SlotDirectory {
             // while the server is mid-transition (#442's rule, one layer down).
             if props_status_proves_endpoint_absent(status) {
                 self.latch_unsupported(root);
-                return Err(Miss::EndpointAbsent { status: status.as_u16() });
+                return Err(Miss::EndpointAbsent {
+                    status: status.as_u16(),
+                });
             }
-            return Err(Miss::NotReady { status: status.as_u16() });
+            return Err(Miss::NotReady {
+                status: status.as_u16(),
+            });
         }
         let body: serde_json::Value = match resp.json().await {
             Ok(v) => v,
@@ -199,12 +209,24 @@ impl SlotDirectory {
         // was published by that writer, so no caller ever admits against an undecided store.
         let pool = match existing_pool {
             Some(pool) => pool,
-            None => self.install_settled_pool(root, n_slots, |pool| settle_adopted_page_store(pool, root)),
+            None => self
+                .install_settled_pool(root, n_slots, |pool| settle_adopted_page_store(pool, root)),
         };
         if pool.n_slots() != n_slots {
-            return Err(Miss::GeometryMismatch { installed: pool.n_slots(), props: n_slots }); // they must agree
+            return Err(Miss::GeometryMismatch {
+                installed: pool.n_slots(),
+                props: n_slots,
+            }); // they must agree
         }
-        if !self.negotiate_page_admission(root, &pool, discovery_generation, body.get("slot_save_size_version")).await {
+        if !self
+            .negotiate_page_admission(
+                root,
+                &pool,
+                discovery_generation,
+                body.get("slot_save_size_version"),
+            )
+            .await
+        {
             return Err(Miss::PageAdmissionRefused);
         }
         tracing::info!(
@@ -263,7 +285,9 @@ impl SlotDirectory {
             Probed::Known(pool) => Ok(pool),
             Probed::Absent(why) => Err(UnknownPool(why.into())),
             Probed::NotAsked => {
-                self.discover_pool(client, root).await.map_err(UnknownPool)?;
+                self.discover_pool(client, root)
+                    .await
+                    .map_err(UnknownPool)?;
                 match endpoint.adopted_checkpoint_pool(incarnation)? {
                     Probed::Known(pool) => Ok(pool),
                     Probed::Absent(why) => Err(UnknownPool(why.into())),
@@ -317,12 +341,26 @@ impl NotAdopted {
 /// capability probe must not pretend it adopted another ledger.
 fn settle_adopted_page_store(pool: &KvSlotPool, root: &str) -> SettledPageStore {
     let lane = match crate::inference::lane_registry::live_lane() {
-        None => return SettledPageStore { adoption: Err(NotAdopted::NoLiveLaneRecord), snapshot: None },
-        Some(lane) if lane.root_url() != root.trim_end_matches('/') => {
-            return SettledPageStore { adoption: Err(NotAdopted::LiveLaneIsAnotherRoot), snapshot: None };
+        None => {
+            return SettledPageStore {
+                adoption: Err(NotAdopted::NoLiveLaneRecord),
+                snapshot: None,
+            }
         }
-        Some(lane) if crate::inference::engine_residency::process_start_s(lane.pid) != Some(lane.started_s) => {
-            return SettledPageStore { adoption: Err(NotAdopted::LiveLaneIsAnotherProcess), snapshot: None };
+        Some(lane) if lane.root_url() != root.trim_end_matches('/') => {
+            return SettledPageStore {
+                adoption: Err(NotAdopted::LiveLaneIsAnotherRoot),
+                snapshot: None,
+            };
+        }
+        Some(lane)
+            if crate::inference::engine_residency::process_start_s(lane.pid)
+                != Some(lane.started_s) =>
+        {
+            return SettledPageStore {
+                adoption: Err(NotAdopted::LiveLaneIsAnotherProcess),
+                snapshot: None,
+            };
         }
         Some(lane) => lane,
     };
@@ -330,11 +368,17 @@ fn settle_adopted_page_store(pool: &KvSlotPool, root: &str) -> SettledPageStore 
     // or without a page dir, so every admission on it is bound to it.
     pool.mark_incarnation((lane.pid, lane.started_s));
     let Some(page_dir) = lane.page_dir.as_deref() else {
-        return SettledPageStore { adoption: Err(NotAdopted::LiveLaneHasNoPageDir), snapshot: None };
+        return SettledPageStore {
+            adoption: Err(NotAdopted::LiveLaneHasNoPageDir),
+            snapshot: None,
+        };
     };
     // the adopted engine's page dir is this core's to trim and measure too (a spawn records it at
     // launch; an adoption never did)
     note_page_dir(page_dir);
     let (adoption, snapshot) = settle_engine_ledger(pool, page_dir, lane.pid, lane.started_s);
-    SettledPageStore { adoption: adoption.map_err(NotAdopted::Refused), snapshot }
+    SettledPageStore {
+        adoption: adoption.map_err(NotAdopted::Refused),
+        snapshot,
+    }
 }

@@ -7,14 +7,19 @@ use serde::Serialize;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use crate::call_frames::{CallKey, Ending, IncompleteHead, Submission, SubmittedHead, TerminalHead};
+use crate::call_frames::{
+    CallKey, Ending, IncompleteHead, Submission, SubmittedHead, TerminalHead,
+};
 use crate::capture_writer::Delivery;
 
 #[path = "capture_owner.rs"]
 pub mod owner;
 
 pub use crate::call_frames::{CallStatus, InputComparison, ReplaySource, ToolSchemaComparison};
-pub use crate::call_playback::{decode, CallHeader, CapturedCall, CapturedEnd, CapturedSubmission, DecodeRefusal, Playback, PlaybackDetail, PlaybackError, PlaybackPage};
+pub use crate::call_playback::{
+    decode, CallHeader, CapturedCall, CapturedEnd, CapturedSubmission, DecodeRefusal, Playback,
+    PlaybackDetail, PlaybackError, PlaybackPage,
+};
 
 #[derive(Debug, Serialize)]
 pub struct PromptCall {
@@ -45,7 +50,8 @@ pub struct CaptureToken {
 /// Where a call's lifecycle is captured: its submission, then its end. No response is
 /// manufactured for a failed inference.
 pub trait PromptCaptureSink: Send + Sync {
-    fn submitted(&self, call: &PromptCall, request: &TextGenerationRequest) -> Option<CaptureToken>;
+    fn submitted(&self, call: &PromptCall, request: &TextGenerationRequest)
+        -> Option<CaptureToken>;
     /// Record the call's end. Returns the call's cursor, which reads back as the request AND the
     /// response once the writer has appended both.
     fn terminal(
@@ -93,13 +99,15 @@ impl CaptureLease {
         }
     }
     pub fn cursor(&self) -> Option<&str> {
-        self.token
-            .as_ref()
-            .map(|token| token.cursor.as_str())
+        self.token.as_ref().map(|token| token.cursor.as_str())
     }
     /// End the call. Returns the completed entry's cursor: the one entry that reads back
     /// as the request AND the response (the submission's own cursor holds only the request).
-    pub fn finish(&mut self, response: Option<&TextGenerationResponse>, error: Option<&str>) -> Option<String> {
+    pub fn finish(
+        &mut self,
+        response: Option<&TextGenerationResponse>,
+        error: Option<&str>,
+    ) -> Option<String> {
         let status = if response.is_some_and(|response| response.generation_error().is_none()) {
             CallStatus::Completed
         } else {
@@ -159,13 +167,20 @@ pub struct FramePromptCaptureSink {
 
 impl FramePromptCaptureSink {
     pub fn new(persona_id: Uuid, delivery: Delivery) -> Self {
-        Self { persona_id, session_id: Uuid::new_v4(), delivery }
+        Self {
+            persona_id,
+            session_id: Uuid::new_v4(),
+            delivery,
+        }
     }
 
     /// A sink appending inline under `dir` (the root of a `fixtures` class in a test or tool).
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn at(dir: &std::path::Path, persona_id: Uuid) -> Self {
-        Self::new(persona_id, Delivery::inline(crate::capture::fixture_class(dir)))
+        Self::new(
+            persona_id,
+            Delivery::inline(crate::capture::fixture_class(dir)),
+        )
     }
 
     pub fn with_session(mut self, session_id: Uuid) -> Self {
@@ -175,20 +190,37 @@ impl FramePromptCaptureSink {
 
     /// A record that could not be encoded is said in its place (and in its reserved slot), never
     /// silently dropped.
-    fn incomplete(&self, key: &CallKey, error: &crate::frame::FrameError, slot: crate::capture_room::Slot) {
+    fn incomplete(
+        &self,
+        key: &CallKey,
+        error: &crate::frame::FrameError,
+        slot: crate::capture_room::Slot,
+    ) {
         tracing::warn!(target: "cognition::capture", persona = %self.persona_id, %error, "prompt lifecycle capture incomplete");
-        let receipt = IncompleteHead { key: key.clone(), error: error.to_string() };
+        let receipt = IncompleteHead {
+            key: key.clone(),
+            error: error.to_string(),
+        };
         match receipt.record(self.persona_id, EpochMs::now().millis()) {
             Ok(record) => self.delivery.deliver(record, slot),
-            Err(error) => continuum_base::probe!(class = "capture.receipt_unencodable", persona = %self.persona_id, error = %error,
-                "a capture record and its incomplete receipt both failed to encode: nothing of this call is recorded"),
+            Err(error) => {
+                continuum_base::probe!(class = "capture.receipt_unencodable", persona = %self.persona_id, error = %error,
+                "a capture record and its incomplete receipt both failed to encode: nothing of this call is recorded")
+            }
         }
     }
 }
 
 impl PromptCaptureSink for FramePromptCaptureSink {
-    fn submitted(&self, call: &PromptCall, request: &TextGenerationRequest) -> Option<CaptureToken> {
-        let key = CallKey { session_id: self.session_id, request_id: call.request_id.clone() };
+    fn submitted(
+        &self,
+        call: &PromptCall,
+        request: &TextGenerationRequest,
+    ) -> Option<CaptureToken> {
+        let key = CallKey {
+            session_id: self.session_id,
+            request_id: call.request_id.clone(),
+        };
         let head = SubmittedHead {
             key: key.clone(),
             build_sha: env!("CONTINUUM_BUILD_GIT_SHA").to_owned(),
@@ -209,14 +241,24 @@ impl PromptCaptureSink for FramePromptCaptureSink {
                 return None;
             }
         };
-        match (Submission { head, request, replay: call.replay_of.as_ref() }).record(self.persona_id, EpochMs::now().millis()) {
+        match (Submission {
+            head,
+            request,
+            replay: call.replay_of.as_ref(),
+        })
+        .record(self.persona_id, EpochMs::now().millis())
+        {
             Ok(record) => self.delivery.deliver(record, submission),
             Err(error) => {
                 self.incomplete(&key, &error, submission);
                 return None; // the terminal's place frees itself with `terminal`
             }
         }
-        Some(CaptureToken { cursor: crate::call_playback::cursor_of(&key), key, terminal })
+        Some(CaptureToken {
+            cursor: crate::call_playback::cursor_of(&key),
+            key,
+            terminal,
+        })
     }
 
     fn terminal(
@@ -227,10 +269,25 @@ impl PromptCaptureSink for FramePromptCaptureSink {
         error: Option<&str>,
         elapsed_ms: u64,
     ) -> Option<String> {
-        let CaptureToken { key, cursor, terminal } = token;
+        let CaptureToken {
+            key,
+            cursor,
+            terminal,
+        } = token;
         let wire = continuum_engine::inference::wire_tap::take(&key.request_id);
-        let head = TerminalHead { key: key.clone(), status, elapsed_ms, error: error.map(str::to_owned) };
-        match (Ending { head, response, wire: wire.as_ref() }).record(self.persona_id, EpochMs::now().millis()) {
+        let head = TerminalHead {
+            key: key.clone(),
+            status,
+            elapsed_ms,
+            error: error.map(str::to_owned),
+        };
+        match (Ending {
+            head,
+            response,
+            wire: wire.as_ref(),
+        })
+        .record(self.persona_id, EpochMs::now().millis())
+        {
             Ok(record) => {
                 self.delivery.deliver(record, terminal);
                 Some(cursor)
@@ -250,13 +307,35 @@ mod tests {
     use std::num::NonZeroUsize;
 
     fn call(persona: Uuid, room: Uuid, id: &str) -> PromptCall {
-        PromptCall { request_id: id.into(), persona_id: persona, room_id: room, cycle_id: Some(1), context_window: Some(8192), cause: "synthetic", cause_root: None, replay_of: None, thread: None }
+        PromptCall {
+            request_id: id.into(),
+            persona_id: persona,
+            room_id: room,
+            cycle_id: Some(1),
+            context_window: Some(8192),
+            cause: "synthetic",
+            cause_root: None,
+            replay_of: None,
+            thread: None,
+        }
     }
 
     /// Every byte under `dir`, by path (`fs::metadata`, never a listing's size: on Windows a listing
     /// reports a file's size as of its open while a writer holds it, BigMama).
     fn bytes(dir: &std::path::Path) -> u64 {
-        std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter_map(|p| if p.is_dir() { Some(bytes(&p)) } else { std::fs::metadata(&p).ok().map(|m| m.len()) }).sum()
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter_map(|p| {
+                if p.is_dir() {
+                    Some(bytes(&p))
+                } else {
+                    std::fs::metadata(&p).ok().map(|m| m.len())
+                }
+            })
+            .sum()
     }
 
     // what this catches: a turn in her mind room landing in the prompt capture (and so in every SFT
@@ -266,14 +345,35 @@ mod tests {
     fn a_turn_in_her_mind_room_writes_zero_capture_bytes() {
         let dir = tempfile::tempdir().expect("capture fixture directory");
         let persona = Uuid::new_v4();
-        let sink: Arc<dyn PromptCaptureSink> = Arc::new(FramePromptCaptureSink::at(dir.path(), persona));
-        let request = TextGenerationRequest { messages: vec![ChatMessage::text("user", "a private thought")], ..Default::default() };
+        let sink: Arc<dyn PromptCaptureSink> =
+            Arc::new(FramePromptCaptureSink::at(dir.path(), persona));
+        let request = TextGenerationRequest {
+            messages: vec![ChatMessage::text("user", "a private thought")],
+            ..Default::default()
+        };
         let mind = continuum_rooms::mind_room::mind_room_id(persona);
-        let mut finished = CaptureLease::start(Arc::clone(&sink), &call(persona, mind, "r"), &request);
-        assert_eq!(finished.finish(None, Some("done")), None, "an inert lease names no entry");
-        drop(CaptureLease::start(Arc::clone(&sink), &call(persona, mind, "r"), &request));
-        assert_eq!(bytes(dir.path()), 0, "her mind room: nothing captured, even by Drop");
-        drop(CaptureLease::start(Arc::clone(&sink), &call(persona, Uuid::new_v4(), "r"), &request));
+        let mut finished =
+            CaptureLease::start(Arc::clone(&sink), &call(persona, mind, "r"), &request);
+        assert_eq!(
+            finished.finish(None, Some("done")),
+            None,
+            "an inert lease names no entry"
+        );
+        drop(CaptureLease::start(
+            Arc::clone(&sink),
+            &call(persona, mind, "r"),
+            &request,
+        ));
+        assert_eq!(
+            bytes(dir.path()),
+            0,
+            "her mind room: nothing captured, even by Drop"
+        );
+        drop(CaptureLease::start(
+            Arc::clone(&sink),
+            &call(persona, Uuid::new_v4(), "r"),
+            &request,
+        ));
         assert!(bytes(dir.path()) > 0, "an ordinary room still captures");
     }
 
@@ -285,31 +385,60 @@ mod tests {
     fn a_recorded_call_keeps_its_raw_stream_in_its_terminal_entry() {
         let dir = tempfile::tempdir().expect("capture fixture directory");
         let persona = Uuid::new_v4();
-        let sink: Arc<dyn PromptCaptureSink> = Arc::new(FramePromptCaptureSink::at(dir.path(), persona));
+        let sink: Arc<dyn PromptCaptureSink> =
+            Arc::new(FramePromptCaptureSink::at(dir.path(), persona));
         let request_id = format!("wire-{}", Uuid::new_v4());
-        let request = TextGenerationRequest { messages: vec![ChatMessage::text("user", "close the stray cards")], ..Default::default() };
-        let mut lease = CaptureLease::start(Arc::clone(&sink), &call(persona, Uuid::new_v4(), &request_id), &request);
+        let request = TextGenerationRequest {
+            messages: vec![ChatMessage::text("user", "close the stray cards")],
+            ..Default::default()
+        };
+        let mut lease = CaptureLease::start(
+            Arc::clone(&sink),
+            &call(persona, Uuid::new_v4(), &request_id),
+            &request,
+        );
         let mut stream = continuum_engine::inference::wire_tap::WireTap::open(Some(&request_id));
         stream.push(r#"{"choices":[{"delta":{"reasoning_content":"close the stray cards"}}]}"#);
         stream.push(r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"work/create","arguments":"{\"title\":\"x\"}"}}]}}]}"#);
         drop(stream);
-        let cursor = lease.finish(None, Some("parse refused")).expect("the call's end is recorded");
-        let end = Playback::at(dir.path(), persona).detail(&cursor).expect("read back").terminal.expect("its end");
+        let cursor = lease
+            .finish(None, Some("parse refused"))
+            .expect("the call's end is recorded");
+        let end = Playback::at(dir.path(), persona)
+            .detail(&cursor)
+            .expect("read back")
+            .terminal
+            .expect("its end");
         let wire = end.wire.expect("the raw stream is in its end");
         assert_eq!(wire.attempts.len(), 1, "one attempt");
         assert_eq!(wire.attempts[0].len(), 2);
-        assert!(wire.attempts[0][1].contains("work/create"), "as received, in order");
+        assert!(
+            wire.attempts[0][1].contains("work/create"),
+            "as received, in order"
+        );
         assert!(!wire.open_at_end);
         assert_eq!(end.head.error.as_deref(), Some("parse refused"));
-        assert_eq!(continuum_engine::inference::wire_tap::take(&request_id), None, "released when the call ended");
+        assert_eq!(
+            continuum_engine::inference::wire_tap::take(&request_id),
+            None,
+            "released when the call ended"
+        );
 
         let private_id = format!("wire-{}", Uuid::new_v4());
         let mind = continuum_rooms::mind_room::mind_room_id(persona);
-        drop(CaptureLease::start(Arc::clone(&sink), &call(persona, mind, &private_id), &request));
+        drop(CaptureLease::start(
+            Arc::clone(&sink),
+            &call(persona, mind, &private_id),
+            &request,
+        ));
         let mut thought = continuum_engine::inference::wire_tap::WireTap::open(Some(&private_id));
         thought.push("a private token");
         drop(thought);
-        assert_eq!(continuum_engine::inference::wire_tap::take(&private_id), None, "her mind room arms nothing");
+        assert_eq!(
+            continuum_engine::inference::wire_tap::take(&private_id),
+            None,
+            "her mind room arms nothing"
+        );
     }
 
     // what this catches: two sinks of one persona (an eval fork assembled while the first call
@@ -327,27 +456,75 @@ mod tests {
             temperature: Some(0.3),
             ..Default::default()
         };
-        let first_token = first.submitted(&call(persona, Uuid::nil(), "first"), &request).expect("submitted first");
+        let first_token = first
+            .submitted(&call(persona, Uuid::nil(), "first"), &request)
+            .expect("submitted first");
         let second = FramePromptCaptureSink::at(dir.path(), persona);
-        assert_ne!(first.session_id, second.session_id, "construction sessions disambiguate restarted cycle counters");
-        let second_token = second.submitted(&call(persona, Uuid::nil(), "second"), &request).expect("submitted second");
-        second.terminal(second_token, CallStatus::Failed, None, Some("fixture failure"), 2);
-        first.terminal(first_token, CallStatus::Cancelled, None, Some("fixture cancellation"), 4);
+        assert_ne!(
+            first.session_id, second.session_id,
+            "construction sessions disambiguate restarted cycle counters"
+        );
+        let second_token = second
+            .submitted(&call(persona, Uuid::nil(), "second"), &request)
+            .expect("submitted second");
+        second.terminal(
+            second_token,
+            CallStatus::Failed,
+            None,
+            Some("fixture failure"),
+            2,
+        );
+        first.terminal(
+            first_token,
+            CallStatus::Cancelled,
+            None,
+            Some("fixture cancellation"),
+            4,
+        );
         drop((first, second));
         let reopened = FramePromptCaptureSink::at(dir.path(), persona);
-        let third = reopened.submitted(&call(persona, Uuid::nil(), "third"), &request).expect("submitted after the restart");
+        let third = reopened
+            .submitted(&call(persona, Uuid::nil(), "third"), &request)
+            .expect("submitted after the restart");
 
         let playback = Playback::at(dir.path(), persona);
-        let page = playback.page(None, false, NonZeroUsize::new(10).expect("ten")).expect("interleaved lifecycle");
+        let page = playback
+            .page(None, false, NonZeroUsize::new(10).expect("ten"))
+            .expect("interleaved lifecycle");
         assert!(page.issues.is_empty(), "{:?}", page.issues);
-        let listed: Vec<(&str, CallStatus)> = page.entries.iter().map(|e| (e.request_id.as_str(), e.status)).collect();
-        assert_eq!(listed, [("first", CallStatus::Cancelled), ("second", CallStatus::Failed), ("third", CallStatus::Submitted)], "one entry per call, history kept across the restart");
+        let listed: Vec<(&str, CallStatus)> = page
+            .entries
+            .iter()
+            .map(|e| (e.request_id.as_str(), e.status))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("first", CallStatus::Cancelled),
+                ("second", CallStatus::Failed),
+                ("third", CallStatus::Submitted)
+            ],
+            "one entry per call, history kept across the restart"
+        );
         for entry in &page.entries {
             let detail = playback.detail(&entry.cursor).expect("matching request");
             let submitted = detail.submitted.expect("its request");
-            assert_eq!((submitted.head.key.request_id.as_str(), submitted.head.key.session_id), (entry.request_id.as_str(), entry.session_id));
-            assert_eq!(detail.terminal.as_ref().map(|end| &end.head.key), (entry.status != CallStatus::Submitted).then_some(&submitted.head.key), "an end joined to its own call only");
+            assert_eq!(
+                (
+                    submitted.head.key.request_id.as_str(),
+                    submitted.head.key.session_id
+                ),
+                (entry.request_id.as_str(), entry.session_id)
+            );
+            assert_eq!(
+                detail.terminal.as_ref().map(|end| &end.head.key),
+                (entry.status != CallStatus::Submitted).then_some(&submitted.head.key),
+                "an end joined to its own call only"
+            );
         }
-        assert_eq!(page.entries[2].cursor, third.cursor, "the cursor a lease hands out is the one playback lists");
+        assert_eq!(
+            page.entries[2].cursor, third.cursor,
+            "the cursor a lease hands out is the one playback lists"
+        );
     }
 }

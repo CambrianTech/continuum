@@ -39,8 +39,8 @@ pub use types::{
     ResolvedModel, SiliconResidencyRequirement,
 };
 
-use crate::resources::throughput_class::TargetSilicon;
 use crate::model_registry::types::{Capability, Model, Provider, ProviderKind};
+use crate::resources::throughput_class::TargetSilicon;
 use std::collections::HashMap;
 
 fn derive_target_silicon(

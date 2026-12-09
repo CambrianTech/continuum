@@ -31,7 +31,8 @@ async fn rank_related(
     candidates: &[continuum_embedding::commands::similar::SimilarCandidate],
     k: usize,
 ) -> Result<continuum_embedding::commands::similar::SimilarResult, CommandError> {
-    continuum_embedding::commands::similar::rank_texts(embedder, query, candidates, k, 0.0, 3.0).await
+    continuum_embedding::commands::similar::rank_texts(embedder, query, candidates, k, 0.0, 3.0)
+        .await
 }
 
 /// The ranked hits as the board names them: a hit whose card is gone is dropped.
@@ -39,8 +40,10 @@ fn board_hits(
     ranked: continuum_embedding::commands::similar::SimilarResult,
     cards: &[WorkCard],
 ) -> Vec<WorkSimilarHit> {
-    let by_id: std::collections::HashMap<String, &WorkCard> =
-        cards.iter().map(|c| (short8(c.card_id.as_uuid()), c)).collect();
+    let by_id: std::collections::HashMap<String, &WorkCard> = cards
+        .iter()
+        .map(|c| (short8(c.card_id.as_uuid()), c))
+        .collect();
     ranked
         .results
         .into_iter()
@@ -77,7 +80,10 @@ pub(super) async fn near_matches(
     }
     let candidates = card_candidates(&unfinished, &[]);
     match rank_related(embedder, &filed.text, &candidates, default_similar_k()).await {
-        Ok(ranked) => board_hits(ranked, &unfinished).into_iter().filter(|h| h.significant).collect(),
+        Ok(ranked) => board_hits(ranked, &unfinished)
+            .into_iter()
+            .filter(|h| h.significant)
+            .collect(),
         Err(error) => {
             continuum_base::probe!(
                 class = "work.create.near_matches_unranked",
@@ -96,10 +102,12 @@ pub(super) fn card_candidates(
     cards
         .iter()
         .filter(|c| states.is_empty() || states.contains(&c.state))
-        .map(|c| continuum_embedding::commands::similar::SimilarCandidate {
-            id: short8(c.card_id.as_uuid()),
-            text: card_text(c),
-        })
+        .map(
+            |c| continuum_embedding::commands::similar::SimilarCandidate {
+                id: short8(c.card_id.as_uuid()),
+                text: card_text(c),
+            },
+        )
         .collect()
 }
 
@@ -117,7 +125,10 @@ pub(super) fn default_open_states() -> Vec<String> {
 
 #[derive(Debug, Clone, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/work/WorkSimilarParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/work/WorkSimilarParams.ts"
+)]
 pub struct WorkSimilarParams {
     /// Room whose board to read (name or id); default: this room.
     #[serde(default)]
@@ -141,7 +152,10 @@ pub struct WorkSimilarParams {
 
 #[derive(Debug, Clone, Serialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/work/WorkSimilarHit.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/work/WorkSimilarHit.ts"
+)]
 pub struct WorkSimilarHit {
     pub id: String,
     pub title: String,
@@ -155,7 +169,10 @@ pub struct WorkSimilarHit {
 
 #[derive(Debug, Clone, Serialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/work/WorkSimilarResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/work/WorkSimilarResult.ts"
+)]
 pub struct WorkSimilarResult {
     /// What was compared against: the card's id, or `text`.
     pub query: String,
@@ -170,7 +187,6 @@ pub struct WorkSimilar {
     pub registry: PersonaAircRuntimeRegistry,
     pub embedder: Arc<dyn crate::ai::embedding::EmbeddingProvider>,
 }
-
 
 #[async_trait]
 impl ActionCommand for WorkSimilar {
@@ -193,8 +209,7 @@ impl ActionCommand for WorkSimilar {
         let airc = persona_airc(&self.registry, ctx, "work commands")?;
         let states = parse_states(&p.states)?;
         let board = board_to_read(&airc, p.room.as_deref()).await?;
-        let (query_label, query_text, exclude) = match (p.card_id.as_deref(), p.text.as_deref())
-        {
+        let (query_label, query_text, exclude) = match (p.card_id.as_deref(), p.text.as_deref()) {
             (Some(id), None) => {
                 let card_id = resolve_card_id(&airc, id).await?;
                 let card = board
@@ -237,7 +252,10 @@ impl ActionCommand for WorkSimilar {
 
 #[derive(Debug, Clone, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/work/WorkDuplicatesParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/work/WorkDuplicatesParams.ts"
+)]
 pub struct WorkDuplicatesParams {
     /// Room whose board to read (name or id); default: this room.
     #[serde(default)]
@@ -263,7 +281,10 @@ pub(super) fn default_duplicate_min_z() -> f32 {
 
 #[derive(Debug, Clone, Serialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/work/WorkDuplicateGroup.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/work/WorkDuplicateGroup.ts"
+)]
 pub struct WorkDuplicateGroup {
     /// The member to KEEP first (the group's representative), then the rest.
     pub ids: Vec<String>,
@@ -273,7 +294,10 @@ pub struct WorkDuplicateGroup {
 
 #[derive(Debug, Clone, Serialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/work/WorkDuplicatesResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/work/WorkDuplicatesResult.ts"
+)]
 pub struct WorkDuplicatesResult {
     pub searched: usize,
     /// Cards that sit in some group — how many the board can lose without losing a fact.
@@ -440,20 +464,40 @@ impl WorkGet {
             .unwrap_or(None); // unwrap_or: an unreadable wall reads as no ledger, named by the store's own probe
         let mut receipt = Self::receipt(room, card, ledger, EpochMs::now().millis(), reader);
         let parent = card.reviews.and_then(|id| board.card(id)).unwrap_or(card); // unwrap_or: a card reviewing nothing on this board is its own subject
-        receipt.reviews = parent.submissions.iter()
+        receipt.reviews = parent
+            .submissions
+            .iter()
             .flat_map(|s| board.submission_reviews_for(s.submission_id))
             .filter(|r| r.card_id == parent.card_id)
-            .map(submission::WorkReviewResult::from).collect();
+            .map(submission::WorkReviewResult::from)
+            .collect();
         // the holder's card only: a review card's next step is its verdict, not a submission
         if card.reviews.is_none() {
             let latest = card.latest_submission();
-            let policy = crate::persona::work_board::review::room_policy(airc, room).await.counted();
+            let policy = crate::persona::work_board::review::room_policy(airc, room)
+                .await
+                .counted();
             let state = match latest {
-                Some(submission) => crate::persona::work_board::submissions::review_state(board, submission, &policy),
-                None => crate::cognition::review_verdict::ReviewState::Awaiting { passes: 0, required: policy.required },
+                Some(submission) => crate::persona::work_board::submissions::review_state(
+                    board, submission, &policy,
+                ),
+                None => crate::cognition::review_verdict::ReviewState::Awaiting {
+                    passes: 0,
+                    required: policy.required,
+                },
             };
             let latest = latest.map(|s| s.submission_id);
-            receipt.next = crate::persona::work_board::submissions::next_after_submission(latest.map(|id| id.as_uuid()), state, crate::recipe::benchmark_catalog::graded_at_submit(&card.title), crate::persona::work_board::submissions::submission_review_handoff(board, card.card_id, latest), card.pull_request.as_ref());
+            receipt.next = crate::persona::work_board::submissions::next_after_submission(
+                latest.map(|id| id.as_uuid()),
+                state,
+                crate::recipe::benchmark_catalog::graded_at_submit(&card.title),
+                crate::persona::work_board::submissions::submission_review_handoff(
+                    board,
+                    card.card_id,
+                    latest,
+                ),
+                card.pull_request.as_ref(),
+            );
         }
         Ok(receipt)
     }
@@ -508,7 +552,11 @@ impl ActionCommand for WorkGet {
 
     async fn run(&self, ctx: &Ctx, p: WorkGetParams) -> Result<WorkGetResult, CommandError> {
         let airc = persona_airc(&self.registry, ctx, "work commands")?;
-        let reader = ctx.caller.as_ref().map(|c| c.peer_id.as_uuid()).unwrap_or_default(); // An absent caller has no self identity; never attribute the claim to the operator.
+        let reader = ctx
+            .caller
+            .as_ref()
+            .map(|c| c.peer_id.as_uuid())
+            .unwrap_or_default(); // An absent caller has no self identity; never attribute the claim to the operator.
         Self::read_card(&airc, &p.card_id, reader).await
     }
 }
@@ -652,7 +700,9 @@ impl ServiceModule for WorkModule {
                 registry: self.registry.clone(),
             }),
         ];
-        own.into_iter().chain(self.extra_commands.iter().cloned()).collect()
+        own.into_iter()
+            .chain(self.extra_commands.iter().cloned())
+            .collect()
     }
 
     fn install_executor(

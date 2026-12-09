@@ -26,7 +26,9 @@ struct Pin;
 impl SavedState for Pin {
     const KIND: &'static str = "serving-pin";
     const FORMAT: u32 = 1;
-    const RETENTION: Retention = Retention::PerKey { bound: "one file per node, removed on unpin" };
+    const RETENTION: Retention = Retention::PerKey {
+        bound: "one file per node, removed on unpin",
+    };
     type Key = Singleton;
     type Contract = ();
     type Value = StoredServingPin;
@@ -56,7 +58,9 @@ pub struct ServingPinStore {
 impl ServingPinStore {
     /// The one production constructor: the pin file under the continuum home.
     pub fn under_home(home: &Path) -> Self {
-        Self { store: Store::at(home.join("state")) }
+        Self {
+            store: Store::at(home.join("state")),
+        }
     }
 
     /// The stored pin; `None` for anything but a matched one (the trunk probed which).
@@ -94,8 +98,17 @@ mod tests {
     #[test]
     fn a_pin_survives_a_restart_and_a_corrupt_file_never_becomes_a_model() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let pin = StoredServingPin { model_id: "ornith-ai/Ornith-1.5-35B-A3B-GGUF".into(), set_at_ms: 5 };
-        continuum_saved_state::round_trip::every_outcome::<Pin>(dir.path(), Singleton, (), None, pin);
+        let pin = StoredServingPin {
+            model_id: "ornith-ai/Ornith-1.5-35B-A3B-GGUF".into(),
+            set_at_ms: 5,
+        };
+        continuum_saved_state::round_trip::every_outcome::<Pin>(
+            dir.path(),
+            Singleton,
+            (),
+            None,
+            pin,
+        );
         let store = ServingPinStore::under_home(dir.path());
         std::fs::create_dir_all(dir.path().join("state")).expect("state dir");
         std::fs::write(dir.path().join("state/serving-pin.json"), b"{ not json").expect("corrupt");

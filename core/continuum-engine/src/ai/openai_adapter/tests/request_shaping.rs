@@ -36,7 +36,8 @@ fn vision_capable_model_gets_raw_image_content_parts() {
         true,
         false,
         None,
-    ).0;
+    )
+    .0;
     assert_eq!(wire.len(), 1);
     let content = wire[0]["content"].as_array().expect("multimodal array");
     assert_eq!(content.len(), 2, "text part + image part");
@@ -47,24 +48,55 @@ fn vision_capable_model_gets_raw_image_content_parts() {
         "raw pixels ride as a base64 data-URI — native sight, not a description"
     );
     let mut mixed = image_message();
-    let MessageContent::Parts(parts) = &mut mixed[0].content else { unreachable!() };
-    parts.push(ContentPart::Audio { audio: crate::ai::types::AudioInput {
-        url: None, base64: Some("UklGRg==".into()), mime_type: Some("audio/wav".into()),
-    }});
-    parts.push(ContentPart::Video { video: crate::ai::types::VideoInput {
-        url: None, base64: Some("AAAA".into()), mime_type: Some("video/mp4".into()),
-    }});
+    let MessageContent::Parts(parts) = &mut mixed[0].content else {
+        unreachable!()
+    };
+    parts.push(ContentPart::Audio {
+        audio: crate::ai::types::AudioInput {
+            url: None,
+            base64: Some("UklGRg==".into()),
+            mime_type: Some("audio/wav".into()),
+        },
+    });
+    parts.push(ContentPart::Video {
+        video: crate::ai::types::VideoInput {
+            url: None,
+            base64: Some("AAAA".into()),
+            mime_type: Some("video/mp4".into()),
+        },
+    });
     let native = crate::inference::request_body::format_messages(
-        &test_adapter().config, &mixed, None, true, true, None,
-    ).0;
-    assert_eq!(native[0]["content"][2], json!({
-        "type":"input_audio", "input_audio":{"data":"UklGRg==", "format":"wav"}
-    }));
-    assert!(native[0]["content"][3]["text"].as_str().unwrap().contains("Video was not attached"));
+        &test_adapter().config,
+        &mixed,
+        None,
+        true,
+        true,
+        None,
+    )
+    .0;
+    assert_eq!(
+        native[0]["content"][2],
+        json!({
+            "type":"input_audio", "input_audio":{"data":"UklGRg==", "format":"wav"}
+        })
+    );
+    assert!(native[0]["content"][3]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Video was not attached"));
     let unsupported = crate::inference::request_body::format_messages(
-        &test_adapter().config, &mixed, None, true, false, None,
-    ).0;
-    assert!(unsupported[0]["content"][2]["text"].as_str().unwrap().contains("AudioInput"));
+        &test_adapter().config,
+        &mixed,
+        None,
+        true,
+        false,
+        None,
+    )
+    .0;
+    assert!(unsupported[0]["content"][2]["text"]
+        .as_str()
+        .unwrap()
+        .contains("AudioInput"));
 }
 
 // what this catches (#106 bridge branch): a NON-vision target model must NOT be
@@ -81,7 +113,8 @@ fn non_vision_model_has_image_parts_dropped_and_keeps_bridge_text() {
         false,
         false,
         None,
-    ).0;
+    )
+    .0;
     assert_eq!(wire.len(), 1);
     let content = wire[0]["content"].as_array().expect("content array");
     assert_eq!(
@@ -216,27 +249,46 @@ fn a_quoted_close_tag_never_publishes_her_thinking() {
     );
     assert_eq!(text, "The split needs a bare-close case.");
     let reasoning = reasoning.expect("her thinking is kept");
-    assert!(reasoning.starts_with("Fable said") && reasoning.contains("I should say so."), "{reasoning}");
+    assert!(
+        reasoning.starts_with("Fable said") && reasoning.contains("I should say so."),
+        "{reasoning}"
+    );
 
     let (text, reasoning) = extract_reasoning("Two is even, so yes.\n</think>\n\nyes", None);
     assert_eq!(text, "yes");
     assert_eq!(reasoning.as_deref(), Some("Two is even, so yes."));
 
     let (text, reasoning) = extract_reasoning("yes", Some("Two is even."));
-    assert_eq!((text.as_str(), reasoning.as_deref()), ("yes", Some("Two is even.")), "a clean split is untouched");
+    assert_eq!(
+        (text.as_str(), reasoning.as_deref()),
+        ("yes", Some("Two is even.")),
+        "a clean split is untouched"
+    );
 
-    let (text, reasoning) = extract_reasoning("<think>no case for a bare </think> yet, so\n</think>\n\nFixed.", None);
-    assert_eq!(text, "Fixed.", "an inline block ends at its standalone close, not the quoted one");
+    let (text, reasoning) = extract_reasoning(
+        "<think>no case for a bare </think> yet, so\n</think>\n\nFixed.",
+        None,
+    );
+    assert_eq!(
+        text, "Fixed.",
+        "an inline block ends at its standalone close, not the quoted one"
+    );
     assert!(reasoning.expect("kept").contains("no case for a bare"));
 
     // Cormac on #4493: an ANSWER that quotes the tag inline keeps its head, in both shapes.
     let answer = "The split has no case for a bare `</think>` with no opening tag.";
     let (text, reasoning) = extract_reasoning(answer, Some("She is asking about the split."));
-    assert_eq!((text.as_str(), reasoning.as_deref()), (answer, Some("She is asking about the split.")));
+    assert_eq!(
+        (text.as_str(), reasoning.as_deref()),
+        (answer, Some("She is asking about the split."))
+    );
     let (text, _) = extract_reasoning(&format!("<think>\nshort\n</think>\n\n{answer}"), None);
     assert_eq!(text, answer);
     let (text, _) = extract_reasoning("<think>x</think>compact answer", None);
-    assert_eq!(text, "compact answer", "a compact block with no standalone close still splits");
+    assert_eq!(
+        text, "compact answer",
+        "a compact block with no standalone close still splits"
+    );
 }
 
 // what this catches: a plain answer with no reasoning passes through untouched,

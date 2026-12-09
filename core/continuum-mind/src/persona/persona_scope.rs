@@ -13,7 +13,10 @@ pub struct PersonaCards;
 
 impl ShownScope<PeerId> for PersonaCards {
     fn shown_ids(&self) -> Vec<PeerId> {
-        super::card::ids().into_iter().map(PeerId::from_uuid).collect()
+        super::card::ids()
+            .into_iter()
+            .map(PeerId::from_uuid)
+            .collect()
     }
 }
 
@@ -26,7 +29,9 @@ impl ShownScope<PeerId> for super::PersonaAircRuntimeRegistry {
 
 /// The persona `raw` names in `scope`, as the uuid the persona verbs key on.
 pub fn persona_in(raw: &str, scope: &impl ShownScope<PeerId>) -> Result<Uuid, ShownIdError> {
-    Shown::<PeerId>::try_from(raw)?.resolve_in(scope).map(|peer| peer.as_uuid())
+    Shown::<PeerId>::try_from(raw)?
+        .resolve_in(scope)
+        .map(|peer| peer.as_uuid())
 }
 
 #[cfg(test)]
@@ -44,13 +49,27 @@ mod tests {
         let asha = Uuid::new_v4();
         register(PersonaCard::genesis(asha, "Asha", 1, None));
         let shown = airc_core::shown_id::shown_form(asha);
-        assert_eq!(persona_in(&shown, &PersonaCards), Ok(asha), "her short form names her");
-        assert_eq!(persona_in(&asha.to_string(), &PersonaCards), Ok(asha), "a full id is exact");
+        assert_eq!(
+            persona_in(&shown, &PersonaCards),
+            Ok(asha),
+            "her short form names her"
+        );
+        assert_eq!(
+            persona_in(&asha.to_string(), &PersonaCards),
+            Ok(asha),
+            "a full id is exact"
+        );
         assert!(
-            matches!(persona_in(&format!("persona {shown}"), &PersonaCards), Err(ShownIdError::NotAnId { .. })),
+            matches!(
+                persona_in(&format!("persona {shown}"), &PersonaCards),
+                Err(ShownIdError::NotAnId { .. })
+            ),
             "words around an id are not an id"
         );
         remove(&asha.to_string());
-        assert!(persona_in(&shown, &PersonaCards).is_err(), "a persona with no card is refused");
+        assert!(
+            persona_in(&shown, &PersonaCards).is_err(),
+            "a persona with no card is refused"
+        );
     }
 }

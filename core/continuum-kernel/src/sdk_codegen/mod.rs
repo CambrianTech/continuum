@@ -63,35 +63,40 @@ pub use call_form::{read_call, CallFormMiss};
 pub mod command;
 mod defect;
 pub use defect::CodegenDefect;
-pub mod ext;
 pub mod conformance;
 #[cfg(feature = "ts-codegen")]
 pub mod emit;
 pub mod events;
+pub mod ext;
 pub mod handler;
 mod refusal;
-pub use refusal::{Category, CommandId, NextCall, NextCallArgs, NextMoves, NoMove, Refusal, RefusalCause};
-mod verb_ref;
-pub use verb_ref::{wire_name, VerbRef};
-pub use command::{
-    natives_without_an_outcome, outcome_projector, project_result, read_outcome, read_refusals_only, stateless_command_objects,
-    ActVerdict, ActionCommand, DynCommand, OutcomeProjector, ProjectsOutcome, StatelessCommand, ToolVerdict,
+pub use refusal::{
+    Category, CommandId, NextCall, NextCallArgs, NextMoves, NoMove, Refusal, RefusalCause,
 };
+mod verb_ref;
 /// A call's arguments, refused typed before it runs (ONE-ACT 6b); re-exported beside
 /// [`CommandError`], whose `Arguments` arm carries it.
 pub use crate::runtime::arguments::{ArgumentsRefusal, FieldProblem, FieldRefusal, JsonKind};
-#[cfg(feature = "ts-codegen")]
-pub use emit::write_typescript_sdk;
-/// What a command does to the world, declared on it (`ActionCommand::EFFECT`); re-exported so
-/// `action_command!`'s `effect:` clause resolves in any crate that expands it.
-pub use continuum_base::tool_effect::ToolEffect;
+pub use command::{
+    natives_without_an_outcome, outcome_projector, project_result, read_outcome,
+    read_refusals_only, stateless_command_objects, ActVerdict, ActionCommand, DynCommand,
+    OutcomeProjector, ProjectsOutcome, StatelessCommand, ToolVerdict,
+};
 /// Where a command's verb sits in a mind's hands, declared on it (`ActionCommand::DISCLOSURE`);
 /// re-exported so `action_command!`'s `disclosure:` clause resolves in any crate that expands it.
 pub use continuum_base::tool_disclosure::Disclosure;
+/// What a command does to the world, declared on it (`ActionCommand::EFFECT`); re-exported so
+/// `action_command!`'s `effect:` clause resolves in any crate that expands it.
+pub use continuum_base::tool_effect::ToolEffect;
+#[cfg(feature = "ts-codegen")]
+pub use emit::write_typescript_sdk;
 pub use events::{event_registry, event_registry_defects, EventDescriptor, EventSpec};
 #[cfg(feature = "ts-codegen")]
 pub use events::{generate_event_api, generate_event_map};
-pub use handler::{dispatch, dispatch_with_caller, CommandError, CommandFailure, CommandHandler, Ctx, Outcome};
+pub use handler::{
+    dispatch, dispatch_with_caller, CommandError, CommandFailure, CommandHandler, Ctx, Outcome,
+};
+pub use verb_ref::{wire_name, VerbRef};
 
 /// Self-register a `CommandSpec` type into the auto-discovered registry. ONE line
 /// at the command's own declaration site — never a central list:

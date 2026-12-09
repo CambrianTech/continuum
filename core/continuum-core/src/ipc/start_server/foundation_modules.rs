@@ -40,9 +40,7 @@ pub(super) fn register_foundation_modules(
     // (the ACL's command sets, the tool dialect index). A refused manifest is probed by
     // file and reason; the boot never refuses over one bad file.
     runtime.register(Arc::new(
-        crate::modules::ext_commands::ExtCommandsModule::new(
-            &crate::paths::continuum_root(),
-        ),
+        crate::modules::ext_commands::ExtCommandsModule::new(&crate::paths::continuum_root()),
     ));
     runtime.register(Arc::new(crate::modules::nav::NavModule::new()));
 

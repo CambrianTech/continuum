@@ -20,7 +20,8 @@ pub struct Stratum {
 impl Stratum {
     pub fn of(sample: &ServiceSample) -> Self {
         let w = sample.workload;
-        let fresh = (f64::from(w.prompt_tokens_p50) * f64::from(1.0 - w.cached_ratio_p50.clamp(0.0, 1.0))) as u64;
+        let fresh = (f64::from(w.prompt_tokens_p50)
+            * f64::from(1.0 - w.cached_ratio_p50.clamp(0.0, 1.0))) as u64;
         Self {
             residents_active: w.residents_active,
             fresh_tokens_log2: log2_bucket(fresh),

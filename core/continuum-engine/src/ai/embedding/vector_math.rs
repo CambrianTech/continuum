@@ -216,10 +216,17 @@ pub fn detect_clusters(
         let mut queue = vec![start];
         while let Some(node) = queue.pop() {
             component.push(node);
-            let near: Vec<bool> = remaining.par_iter().map(|&other| sim(node, other) >= min_similarity).collect();
+            let near: Vec<bool> = remaining
+                .par_iter()
+                .map(|&other| sim(node, other) >= min_similarity)
+                .collect();
             let mut keep = std::collections::VecDeque::with_capacity(remaining.len());
             for (other, is_near) in remaining.drain(..).zip(near) {
-                if is_near { queue.push(other) } else { keep.push_back(other) }
+                if is_near {
+                    queue.push(other)
+                } else {
+                    keep.push_back(other)
+                }
             }
             remaining = keep;
         }
@@ -230,7 +237,11 @@ pub fn detect_clusters(
             let k = component.len();
             let (total_sim, sums) = pair_sums(k, |i, j| sim(component[i], component[j]));
             let pairs = k * (k - 1) / 2;
-            let strength = if pairs > 0 { (total_sim / pairs as f64) as f32 } else { 1.0 };
+            let strength = if pairs > 0 {
+                (total_sim / pairs as f64) as f32
+            } else {
+                1.0
+            };
             // the highest average; a tie goes to the smallest index (the matrix version took whichever
             // its traversal met last, an order this one no longer reproduces)
             let representative = sums
@@ -268,13 +279,26 @@ mod tests {
     #[test]
     fn a_large_clusters_pair_sums_stay_exact_past_f32s_range() {
         let k = 12_000usize;
-        let one_worker = rayon::ThreadPoolBuilder::new().num_threads(1).build().expect("a one-worker pool");
+        let one_worker = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("a one-worker pool");
         let (total, sums) = one_worker.install(|| pair_sums(k, |_, _| 1.0));
         let pairs = (k * (k - 1) / 2) as f64;
-        assert!(pairs > f64::from(1u32 << 24), "test: the cluster is past f32's exact range");
+        assert!(
+            pairs > f64::from(1u32 << 24),
+            "test: the cluster is past f32's exact range"
+        );
         assert_eq!(total, pairs, "every pair counted exactly");
-        assert_eq!((total / pairs) as f32, 1.0, "so identical members score a strength of exactly 1");
-        assert!(sums.iter().all(|&s| s == (k - 1) as f64), "and each member's sum is its k-1 pairs");
+        assert_eq!(
+            (total / pairs) as f32,
+            1.0,
+            "so identical members score a strength of exactly 1"
+        );
+        assert!(
+            sums.iter().all(|&s| s == (k - 1) as f64),
+            "and each member's sum is its k-1 pairs"
+        );
     }
 
     #[test]
@@ -377,10 +401,19 @@ mod tests {
     // follows the stated tie rule (smallest index), the one intended change.
     #[test]
     fn matrix_free_clusters_match_the_old_matrix_code() {
-        fn oracle(embeddings: &[Vec<f32>], min_similarity: f32, min_cluster_size: usize) -> Vec<Cluster> {
+        fn oracle(
+            embeddings: &[Vec<f32>],
+            min_similarity: f32,
+            min_cluster_size: usize,
+        ) -> Vec<Cluster> {
             let n = embeddings.len();
-            let pairs: Vec<(usize, usize)> = (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j))).collect();
-            let similarities: Vec<f32> = pairs.iter().map(|&(i, j)| cosine_similarity(&embeddings[i], &embeddings[j])).collect();
+            let pairs: Vec<(usize, usize)> = (0..n)
+                .flat_map(|i| (i + 1..n).map(move |j| (i, j)))
+                .collect();
+            let similarities: Vec<f32> = pairs
+                .iter()
+                .map(|&(i, j)| cosine_similarity(&embeddings[i], &embeddings[j]))
+                .collect();
             let get_sim = |i: usize, j: usize| -> f32 {
                 if i == j {
                     return 1.0;
@@ -417,19 +450,31 @@ mod tests {
                             count += 1;
                         }
                     }
-                    let strength = if count > 0 { total_sim / count as f32 } else { 1.0 };
+                    let strength = if count > 0 {
+                        total_sim / count as f32
+                    } else {
+                        1.0
+                    };
                     let representative = component
                         .iter()
                         .map(|&item| {
                             // the old divisor was (len - 1).max(1); every kept component here holds at least two
-                            let avg: f32 = component.iter().filter(|&&other| other != item).map(|&other| get_sim(item, other)).sum::<f32>()
+                            let avg: f32 = component
+                                .iter()
+                                .filter(|&&other| other != item)
+                                .map(|&other| get_sim(item, other))
+                                .sum::<f32>()
                                 / (component.len() - 1) as f32;
                             (item, avg)
                         })
                         .max_by(|a, b| a.1.total_cmp(&b.1))
                         .map(|(item, _)| item)
                         .expect("test: a component holds its start");
-                    clusters.push(Cluster { indices: component, strength, representative });
+                    clusters.push(Cluster {
+                        indices: component,
+                        strength,
+                        representative,
+                    });
                 }
             }
             clusters.sort_by(|a, b| b.strength.total_cmp(&a.strength));
@@ -456,15 +501,38 @@ mod tests {
             let (mut a, mut b) = (got.indices.clone(), want.indices.clone());
             a.sort_unstable();
             b.sort_unstable();
-            assert_eq!(a, b, "the same members, cluster by cluster in the old order (ties included)");
-            assert!((got.strength - want.strength).abs() <= 1e-6, "the same strength to rounding: {} vs {}", got.strength, want.strength);
+            assert_eq!(
+                a, b,
+                "the same members, cluster by cluster in the old order (ties included)"
+            );
+            assert!(
+                (got.strength - want.strength).abs() <= 1e-6,
+                "the same strength to rounding: {} vs {}",
+                got.strength,
+                want.strength
+            );
             // the representative: the highest average, a tie to the smallest index (an intended change:
             // the old code took whichever member its traversal met last)
-            let avg = |m: usize| b.iter().filter(|&&o| o != m).map(|&o| cosine_similarity(&embs[m], &embs[o])).sum::<f32>();
-            let best = b.iter().copied().max_by(|&x, &y| avg(x).total_cmp(&avg(y)).then(y.cmp(&x)));
-            assert_eq!(Some(got.representative), best, "the representative by the stated rule");
+            let avg = |m: usize| {
+                b.iter()
+                    .filter(|&&o| o != m)
+                    .map(|&o| cosine_similarity(&embs[m], &embs[o]))
+                    .sum::<f32>()
+            };
+            let best = b
+                .iter()
+                .copied()
+                .max_by(|&x, &y| avg(x).total_cmp(&avg(y)).then(y.cmp(&x)));
+            assert_eq!(
+                Some(got.representative),
+                best,
+                "the representative by the stated rule"
+            );
         }
-        assert!(expected.iter().any(|c| c.indices.len() == 3), "the fixture holds its chain");
+        assert!(
+            expected.iter().any(|c| c.indices.len() == 3),
+            "the fixture holds its chain"
+        );
     }
 
     #[test]

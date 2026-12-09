@@ -55,7 +55,6 @@ pub(crate) const STREAM_IDLE_TIMEOUT_SECS: u64 = 90;
 
 // Lane-send constants live in `crate::inference::lane_send` (S3b decompose).
 
-
 /// Warn LOUD when a call's measured decode rate collapses far below the catalog
 /// row's expectation (#441, Joel 2026-08-15: "we need very good tok/sec or it's a
 /// failure. We need warnings when shit hits the fan").
@@ -244,7 +243,10 @@ pub(crate) struct StreamToolAccum {
 }
 
 /// Fold one streamed tool-call fragment into the per-index accumulator.
-pub(crate) fn accumulate_stream_tool_call(acc: &mut Vec<StreamToolAccum>, tc: OpenAIStreamToolCall) {
+pub(crate) fn accumulate_stream_tool_call(
+    acc: &mut Vec<StreamToolAccum>,
+    tc: OpenAIStreamToolCall,
+) {
     let idx = tc.index.unwrap_or(0);
     if acc.len() <= idx {
         acc.resize_with(idx + 1, StreamToolAccum::default);
@@ -291,7 +293,10 @@ const STARVED_WAIT_CEILING: std::time::Duration = crate::inference::llama_server
 /// Whether a stream that has been silent (or stalled) for `idle` sits on a lane that did real
 /// work, prefill or decode, for ANYONE within that window, and has been open less than the
 /// ceiling. Busy, not dead: the bound becomes a checkpoint (card 115f9a14).
-fn lane_class(idle: std::time::Duration, model: Option<&str>) -> crate::inference::llama_server::NeverStartedClass {
+fn lane_class(
+    idle: std::time::Duration,
+    model: Option<&str>,
+) -> crate::inference::llama_server::NeverStartedClass {
     // The one no-movement window (`llama_server::unmoved_window`): two batches at the
     // measured prefill rate, never less than `idle`.
     let window = crate::inference::llama_server::unmoved_window(idle, model);
@@ -304,8 +309,12 @@ fn lane_class(idle: std::time::Duration, model: Option<&str>) -> crate::inferenc
 /// PURE: whether a stalled stream waits on, from the ONE classification of the lane taken at
 /// this checkpoint (Cormac on #4506: two reads could disagree and strike a working lane) and
 /// how long the stream has been open.
-fn waits_on(class: crate::inference::llama_server::NeverStartedClass, open: std::time::Duration) -> bool {
-    open < STARVED_WAIT_CEILING && class == crate::inference::llama_server::NeverStartedClass::Starved
+fn waits_on(
+    class: crate::inference::llama_server::NeverStartedClass,
+    open: std::time::Duration,
+) -> bool {
+    open < STARVED_WAIT_CEILING
+        && class == crate::inference::llama_server::NeverStartedClass::Starved
 }
 
 pub(crate) async fn consume_sse_stream(
@@ -411,11 +420,7 @@ pub(crate) async fn consume_sse_stream(
     // queued 230 of those seconds. A probe that mixes two regimes measures neither.
     let mut first_prefill_frame: Option<Instant> = None;
     loop {
-        let idle = crate::inference::stream_liveness::idle_budget(
-            phase,
-            queue_budget,
-            live_budget,
-        );
+        let idle = crate::inference::stream_liveness::idle_budget(phase, queue_budget, live_budget);
         let next = match tokio::time::timeout(idle, byte_stream.next()).await {
             Ok(next) => next,
             Err(_) => {
@@ -445,84 +450,84 @@ pub(crate) async fn consume_sse_stream(
                     continue;
                 }
                 let msg: String = {
-                let started = phase.has_started();
-                if idle == queue_budget {
-                    // The bulk bound tripped (queued or prefilling with no progress
-                    // frame for the whole budget) — the receipt names the bound and
-                    // who sized it, so a busy-not-dead row points at the number.
-                    crate::inference::turn_bound::probe_tripped(
-                        "stream_queue",
-                        &cfg.name,
-                        queue_budget,
-                        queue_source,
-                        request.turn_bound,
-                    );
-                }
-                if local_lane {
-                    if started {
-                        // Started-then-stopped is per-slot evidence about OUR
-                        // generation — always counts toward the relaunch threshold.
-                        // Every count gets a row: 2026-09-05 four of these relaunched
-                        // a lane (12 citizens re-prefilled cold) with nothing naming
-                        // which generation or why (absence-read-as-a-value class).
-                        continuum_base::probe!(
-                            class = "inference.decode.failed",
-                            kind = "started_then_stopped",
-                            name = %cfg.name,
-                            idle_secs = idle.as_secs(),
-                            "generation started then stopped past the idle budget — counted toward relaunch"
+                    let started = phase.has_started();
+                    if idle == queue_budget {
+                        // The bulk bound tripped (queued or prefilling with no progress
+                        // frame for the whole budget) — the receipt names the bound and
+                        // who sized it, so a busy-not-dead row points at the number.
+                        crate::inference::turn_bound::probe_tripped(
+                            "stream_queue",
+                            &cfg.name,
+                            queue_budget,
+                            queue_source,
+                            request.turn_bound,
                         );
-                        crate::inference::llama_server::note_real_decode_failure();
-                    } else {
-                        // Never-started is ambiguous: dead backend vs oversubscribed
-                        // queue. Judge it by the lane's own delivery record — if real
-                        // tokens came out for ANYONE while we waited, the lane is
-                        // provably alive and this is starvation, not a wedge. Stamping
-                        // starvation as wedge evidence relaunched a healthy busy lane
-                        // every 2 minutes (bench-hard-rs, 2026-08-15) and killed the
-                        // in-flight generations that proved it healthy.
-                        use crate::inference::llama_server::NeverStartedClass;
-                        match class {
-                            NeverStartedClass::WedgeEvidence => {
-                                continuum_base::probe!(
-                                    class = "inference.decode.failed",
-                                    kind = "never_started_wedge_evidence",
-                                    name = %cfg.name,
-                                    idle_secs = idle.as_secs(),
-                                    ms_since_real_work = crate::inference::llama_server::ms_since_real_work(),
-                                    "generation never started and the lane delivered nothing to anyone meanwhile — counted toward relaunch"
-                                );
-                                crate::inference::llama_server::note_real_decode_failure();
-                            }
-                            NeverStartedClass::Starved => {
-                                // The capacity shortfall stays LOUD on its own channel
-                                // (#234 QoS reads this) — it just stops masquerading as
-                                // lane death.
-                                continuum_base::probe!(
-                                    class = "inference.queue_starved",
-                                    provider = cfg.name.as_str(),
-                                    waited_s = idle.as_secs(),
-                                    "never-started timeout on a lane that delivered real \
+                    }
+                    if local_lane {
+                        if started {
+                            // Started-then-stopped is per-slot evidence about OUR
+                            // generation — always counts toward the relaunch threshold.
+                            // Every count gets a row: 2026-09-05 four of these relaunched
+                            // a lane (12 citizens re-prefilled cold) with nothing naming
+                            // which generation or why (absence-read-as-a-value class).
+                            continuum_base::probe!(
+                                class = "inference.decode.failed",
+                                kind = "started_then_stopped",
+                                name = %cfg.name,
+                                idle_secs = idle.as_secs(),
+                                "generation started then stopped past the idle budget — counted toward relaunch"
+                            );
+                            crate::inference::llama_server::note_real_decode_failure();
+                        } else {
+                            // Never-started is ambiguous: dead backend vs oversubscribed
+                            // queue. Judge it by the lane's own delivery record — if real
+                            // tokens came out for ANYONE while we waited, the lane is
+                            // provably alive and this is starvation, not a wedge. Stamping
+                            // starvation as wedge evidence relaunched a healthy busy lane
+                            // every 2 minutes (bench-hard-rs, 2026-08-15) and killed the
+                            // in-flight generations that proved it healthy.
+                            use crate::inference::llama_server::NeverStartedClass;
+                            match class {
+                                NeverStartedClass::WedgeEvidence => {
+                                    continuum_base::probe!(
+                                        class = "inference.decode.failed",
+                                        kind = "never_started_wedge_evidence",
+                                        name = %cfg.name,
+                                        idle_secs = idle.as_secs(),
+                                        ms_since_real_work = crate::inference::llama_server::ms_since_real_work(),
+                                        "generation never started and the lane delivered nothing to anyone meanwhile — counted toward relaunch"
+                                    );
+                                    crate::inference::llama_server::note_real_decode_failure();
+                                }
+                                NeverStartedClass::Starved => {
+                                    // The capacity shortfall stays LOUD on its own channel
+                                    // (#234 QoS reads this) — it just stops masquerading as
+                                    // lane death.
+                                    continuum_base::probe!(
+                                        class = "inference.queue_starved",
+                                        provider = cfg.name.as_str(),
+                                        waited_s = idle.as_secs(),
+                                        "never-started timeout on a lane that delivered real \
                                      tokens within the wait — oversubscription, not wedge \
                                      evidence; no real-turn failure stamped",
-                                );
+                                    );
+                                }
                             }
                         }
                     }
-                }
-                format!(
-                    "{}: inference lane went silent for {}s (no bytes at all) — {}; \
+                    format!(
+                        "{}: inference lane went silent for {}s (no bytes at all) — {}; \
                      refusing to wait on a dead stream",
-                    cfg.name,
-                    idle.as_secs(),
-                    if started {
-                        "the slot HAD started our work and then stopped mid-stream, \
+                        cfg.name,
+                        idle.as_secs(),
+                        if started {
+                            "the slot HAD started our work and then stopped mid-stream, \
                          so the backend is stuck or dead"
-                    } else {
-                        "the slot never started our work — either the backend is dead \
+                        } else {
+                            "the slot never started our work — either the backend is dead \
                          or the queue is oversubscribed far beyond this budget"
-                    }
-                )
+                        }
+                    )
                 };
                 return Err(msg);
             }
@@ -548,78 +553,81 @@ pub(crate) async fn consume_sse_stream(
                 );
                 last_progress = Instant::now();
             } else {
-            if idle == queue_budget {
-                crate::inference::turn_bound::probe_tripped(
-                    "stream_queue",
-                    &cfg.name,
-                    queue_budget,
-                    queue_source,
-                    request.turn_bound,
-                );
-            }
-            if local_lane {
-                // The same question the never-started path asks (card 2caa0de5): did the lane
-                // deliver real work to ANYONE while this request stalled? With 6 CPU slots, one
-                // request's prefill can sit behind the others' for the whole idle window while
-                // the engine is plainly working. That is starvation, and stamping it as wedge
-                // evidence relaunched a fresh, delivering lane on the IntelMac (2026-09-27
-                // 21:23Z: two stamps, `real_turn_failures`, while health read ok via real_work
-                // and slot_progress seconds earlier). The turn still fails either way; only a
-                // lane that delivered nothing to anyone in the window counts toward relaunch.
-                use crate::inference::llama_server::NeverStartedClass;
-                // WHICH request, HOW FAR it got, and whether the lane was working for anyone
-                // else meanwhile (card 18d306f8): a reader must tell "starved behind a
-                // neighbour's prefill chunk" from "wedged" off this one row, without
-                // cross-reading the engine log (IntelMac 2026-09-28 05:07Z: a turn dropped
-                // at 96% of its prefill while slot 4 ingested a 25k prompt at 11 tok/s).
-                // A probe value only: the decision is the one `class` read above.
-                let since_work = crate::inference::llama_server::ms_since_real_work();
-                let (prefill_processed, prefill_total) = match phase {
-                    crate::inference::stream_liveness::StreamPhase::Prefilling { processed, total } => (processed, total),
-                    _ => (0, 0),
-                };
-                match class {
-                    NeverStartedClass::WedgeEvidence => {
-                        continuum_base::probe!(
-                            class = "inference.decode.failed",
-                            kind = "keepalive_masked_no_progress",
-                            name = %cfg.name,
-                            idle_secs = idle.as_secs(),
-                            persona = probe_persona.as_str(),
-                            purpose = probe_purpose.as_str(),
-                            phase = ?phase,
-                            prefill_processed,
-                            prefill_total,
-                            ms_since_lane_work = since_work.unwrap_or(u64::MAX), // probe field: MAX = the lane never delivered work this process
-                            "stream carried bytes but neither prefill nor decode advanced, and the lane delivered nothing to anyone meanwhile — counted toward relaunch"
-                        );
-                        crate::inference::llama_server::note_real_decode_failure();
-                    }
-                    NeverStartedClass::Starved => {
-                        continuum_base::probe!(
-                            class = "inference.queue_starved",
-                            provider = cfg.name.as_str(),
-                            waited_s = idle.as_secs(),
-                            stalled = "progress",
-                            persona = probe_persona.as_str(),
-                            purpose = probe_purpose.as_str(),
-                            phase = ?phase,
-                            prefill_processed,
-                            prefill_total,
-                            ms_since_lane_work = since_work.unwrap_or(u64::MAX), // probe field: MAX = the lane never delivered work this process
-                            "this request's progress stalled on a lane that delivered real work within the wait — oversubscription, not wedge evidence; no real-turn failure stamped",
-                        );
+                if idle == queue_budget {
+                    crate::inference::turn_bound::probe_tripped(
+                        "stream_queue",
+                        &cfg.name,
+                        queue_budget,
+                        queue_source,
+                        request.turn_bound,
+                    );
+                }
+                if local_lane {
+                    // The same question the never-started path asks (card 2caa0de5): did the lane
+                    // deliver real work to ANYONE while this request stalled? With 6 CPU slots, one
+                    // request's prefill can sit behind the others' for the whole idle window while
+                    // the engine is plainly working. That is starvation, and stamping it as wedge
+                    // evidence relaunched a fresh, delivering lane on the IntelMac (2026-09-27
+                    // 21:23Z: two stamps, `real_turn_failures`, while health read ok via real_work
+                    // and slot_progress seconds earlier). The turn still fails either way; only a
+                    // lane that delivered nothing to anyone in the window counts toward relaunch.
+                    use crate::inference::llama_server::NeverStartedClass;
+                    // WHICH request, HOW FAR it got, and whether the lane was working for anyone
+                    // else meanwhile (card 18d306f8): a reader must tell "starved behind a
+                    // neighbour's prefill chunk" from "wedged" off this one row, without
+                    // cross-reading the engine log (IntelMac 2026-09-28 05:07Z: a turn dropped
+                    // at 96% of its prefill while slot 4 ingested a 25k prompt at 11 tok/s).
+                    // A probe value only: the decision is the one `class` read above.
+                    let since_work = crate::inference::llama_server::ms_since_real_work();
+                    let (prefill_processed, prefill_total) = match phase {
+                        crate::inference::stream_liveness::StreamPhase::Prefilling {
+                            processed,
+                            total,
+                        } => (processed, total),
+                        _ => (0, 0),
+                    };
+                    match class {
+                        NeverStartedClass::WedgeEvidence => {
+                            continuum_base::probe!(
+                                class = "inference.decode.failed",
+                                kind = "keepalive_masked_no_progress",
+                                name = %cfg.name,
+                                idle_secs = idle.as_secs(),
+                                persona = probe_persona.as_str(),
+                                purpose = probe_purpose.as_str(),
+                                phase = ?phase,
+                                prefill_processed,
+                                prefill_total,
+                                ms_since_lane_work = since_work.unwrap_or(u64::MAX), // probe field: MAX = the lane never delivered work this process
+                                "stream carried bytes but neither prefill nor decode advanced, and the lane delivered nothing to anyone meanwhile — counted toward relaunch"
+                            );
+                            crate::inference::llama_server::note_real_decode_failure();
+                        }
+                        NeverStartedClass::Starved => {
+                            continuum_base::probe!(
+                                class = "inference.queue_starved",
+                                provider = cfg.name.as_str(),
+                                waited_s = idle.as_secs(),
+                                stalled = "progress",
+                                persona = probe_persona.as_str(),
+                                purpose = probe_purpose.as_str(),
+                                phase = ?phase,
+                                prefill_processed,
+                                prefill_total,
+                                ms_since_lane_work = since_work.unwrap_or(u64::MAX), // probe field: MAX = the lane never delivered work this process
+                                "this request's progress stalled on a lane that delivered real work within the wait — oversubscription, not wedge evidence; no real-turn failure stamped",
+                            );
+                        }
                     }
                 }
-            }
-            return Err(format!(
-                "{}: no PROGRESS for {}s despite the stream carrying bytes — \
+                return Err(format!(
+                    "{}: no PROGRESS for {}s despite the stream carrying bytes — \
                  keepalive-masked wedge (neither prefill nor decode advanced; stalled in {:?}); \
                  refusing to wait on a stream that is alive but not working (#385)",
-                cfg.name,
-                idle.as_secs(),
-                phase
-            ));
+                    cfg.name,
+                    idle.as_secs(),
+                    phase
+                ));
             }
         }
         let Some(chunk) = next else {
@@ -683,7 +691,11 @@ pub(crate) async fn consume_sse_stream(
                         "{}: server error {}{}: {}",
                         cfg.name,
                         error.code.map(|code| code.to_string()).unwrap_or_default(), // unwrap_or_default: no code renders as nothing
-                        if error.kind.is_empty() { String::new() } else { format!(" ({})", error.kind) },
+                        if error.kind.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", error.kind)
+                        },
                         error.message
                     ));
                 }
@@ -719,7 +731,10 @@ pub(crate) async fn consume_sse_stream(
                     // killed and retried forever.
                     let elapsed = stream_opened.elapsed();
                     if !prefill_rescued
-                        && matches!(phase, crate::inference::stream_liveness::StreamPhase::Prefilling { .. })
+                        && matches!(
+                            phase,
+                            crate::inference::stream_liveness::StreamPhase::Prefilling { .. }
+                        )
                         && elapsed > live_budget
                     {
                         prefill_rescued = true;
@@ -754,10 +769,15 @@ pub(crate) async fn consume_sse_stream(
                     // M5 read 1 at 331–389 s of ingest, and the number that had
                     // actually killed the turn's queued sibling was the 300 s floor.
                     // A 1 here with a healthy lane means the bound is undersized.
-                    if matches!(was, crate::inference::stream_liveness::StreamPhase::Prefilling { .. })
-                        && matches!(phase, crate::inference::stream_liveness::StreamPhase::Decoding)
-                    {
-                        let queued_ms = first_frame.duration_since(stream_opened).as_millis() as u64;
+                    if matches!(
+                        was,
+                        crate::inference::stream_liveness::StreamPhase::Prefilling { .. }
+                    ) && matches!(
+                        phase,
+                        crate::inference::stream_liveness::StreamPhase::Decoding
+                    ) {
+                        let queued_ms =
+                            first_frame.duration_since(stream_opened).as_millis() as u64;
                         let ingest_ms = (first_frame.elapsed().as_millis().max(1)) as u64;
                         let fresh = p.total.saturating_sub(p.cache);
                         continuum_base::probe!(
@@ -813,14 +833,19 @@ pub(crate) async fn consume_sse_stream(
                         if let Some(c) = delta.content {
                             if !c.is_empty() {
                                 acc_content.push_str(&c);
-                                crate::ai::stream_sinks::deliver(sink, GenerationChunk::Token(c)).await;
+                                crate::ai::stream_sinks::deliver(sink, GenerationChunk::Token(c))
+                                    .await;
                                 last_progress = Instant::now();
                             }
                         }
                         if let Some(r) = delta.reasoning_content {
                             if !r.is_empty() {
                                 acc_reasoning.push_str(&r);
-                                crate::ai::stream_sinks::deliver(sink, GenerationChunk::Reasoning(r)).await;
+                                crate::ai::stream_sinks::deliver(
+                                    sink,
+                                    GenerationChunk::Reasoning(r),
+                                )
+                                .await;
                                 last_progress = Instant::now();
                             }
                         }
@@ -839,8 +864,9 @@ pub(crate) async fn consume_sse_stream(
         }
     }
 
-
-    let terminal = finish_reason_str.clone().map(|finish| crate::capacity::window_grant::TerminalReceipt { finish });
+    let terminal = finish_reason_str
+        .clone()
+        .map(|finish| crate::capacity::window_grant::TerminalReceipt { finish });
     Ok(StreamOutcome {
         terminal,
         acc_content,
@@ -870,7 +896,9 @@ mod tests {
             let mut acc = Vec::new();
             for event in events {
                 for line in event.lines() {
-                    let Some(data) = line.trim_start().strip_prefix("data:") else { continue };
+                    let Some(data) = line.trim_start().strip_prefix("data:") else {
+                        continue;
+                    };
                     let data = data.trim();
                     if data.is_empty() || data == "[DONE]" {
                         continue;
@@ -907,9 +935,15 @@ mod tests {
         drop(retry);
         let wire = crate::inference::wire_tap::take(&id).expect("captured");
         let last = replay(wire.attempts.last().expect("the response's attempt"));
-        assert_eq!((last[0].name.as_str(), last[0].arguments.as_str()), ("work/note", "{\"note\":\"closed\"}"));
+        assert_eq!(
+            (last[0].name.as_str(), last[0].arguments.as_str()),
+            ("work/note", "{\"note\":\"closed\"}")
+        );
         let merged = replay(&wire.attempts.concat());
-        assert_ne!(merged[0].arguments, last[0].arguments, "merging attempts invents arguments");
+        assert_ne!(
+            merged[0].arguments, last[0].arguments,
+            "merging attempts invents arguments"
+        );
     }
 
     // what this catches (card 115f9a14; the IntelMac, 2026-09-28 05:07Z): a turn at 96% prefill
@@ -922,10 +956,26 @@ mod tests {
         use crate::inference::llama_server::{classify_never_started_timeout, NeverStartedClass};
         let open = Duration::from_secs(400);
         let working = classify_never_started_timeout(Some(5_000), 90_000);
-        assert_eq!(working, NeverStartedClass::Starved, "work 5 s ago inside a 90 s window is a working lane");
-        assert!(waits_on(working, open), "a working lane: the stream waits on");
-        assert!(!waits_on(classify_never_started_timeout(Some(200_000), 90_000), open), "nothing for anyone in the window: ends");
-        assert!(!waits_on(classify_never_started_timeout(None, 90_000), open), "never any work observed: ends");
-        assert!(!waits_on(working, STARVED_WAIT_CEILING), "past the ceiling: ends, bounded");
+        assert_eq!(
+            working,
+            NeverStartedClass::Starved,
+            "work 5 s ago inside a 90 s window is a working lane"
+        );
+        assert!(
+            waits_on(working, open),
+            "a working lane: the stream waits on"
+        );
+        assert!(
+            !waits_on(classify_never_started_timeout(Some(200_000), 90_000), open),
+            "nothing for anyone in the window: ends"
+        );
+        assert!(
+            !waits_on(classify_never_started_timeout(None, 90_000), open),
+            "never any work observed: ends"
+        );
+        assert!(
+            !waits_on(working, STARVED_WAIT_CEILING),
+            "past the ceiling: ends, bounded"
+        );
     }
 }

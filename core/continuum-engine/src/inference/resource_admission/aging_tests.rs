@@ -19,13 +19,16 @@ async fn granted<F: Future>(mut request: Pin<&mut F>) -> F::Output {
 async fn ambient_ages_under_continuous_work_without_taking_the_directed_reserve() {
     let gate: &'static LaneAdmission = Box::leak(Box::new(LaneAdmission::new()));
     gate.set_served_lane_count(2);
-    let first = gate.acquire_serving_lane(None, LanePriority::Work, None).await;
+    let first = gate
+        .acquire_serving_lane(None, LanePriority::Work, None)
+        .await;
     let (_, second) = gate.serving_lane_request(None, LanePriority::Work, None);
     let (_, third) = gate.serving_lane_request(None, LanePriority::Work, None);
     tokio::pin!(second, third);
     pending(second.as_mut()).await;
     pending(third.as_mut()).await;
-    let (_, ambient) = gate.serving_lane_request(Some(uuid::Uuid::new_v4()), LanePriority::Ambient, None);
+    let (_, ambient) =
+        gate.serving_lane_request(Some(uuid::Uuid::new_v4()), LanePriority::Ambient, None);
     tokio::pin!(ambient);
     pending(ambient.as_mut()).await; // cohort = two waiters + one budget holder
     drop(first);
@@ -51,7 +54,9 @@ async fn ambient_ages_under_continuous_work_without_taking_the_directed_reserve(
     drop(fifth);
     let ambient = granted(ambient.as_mut()).await;
     pending(sixth.as_mut()).await;
-    let reserve = gate.acquire_serving_lane(None, LanePriority::Directed, None).await;
+    let reserve = gate
+        .acquire_serving_lane(None, LanePriority::Directed, None)
+        .await;
     drop(reserve);
     drop(ambient);
     drop(granted(sixth.as_mut()).await);
@@ -64,13 +69,17 @@ async fn cancelled_ambient_retry_keeps_age_and_enters_fifo() {
     gate.set_served_lane_count(2);
     let persona = uuid::Uuid::new_v4();
     gate.resident_seated(persona);
-    let first = gate.acquire_serving_lane(None, LanePriority::Work, None).await;
+    let first = gate
+        .acquire_serving_lane(None, LanePriority::Work, None)
+        .await;
     let (_, attempt) = gate.serving_lane_request(Some(persona), LanePriority::Ambient, None);
     let mut attempt = Box::pin(attempt);
     pending(attempt.as_mut()).await; // cohort of one
     drop(attempt);
     drop(first);
-    let second = gate.acquire_serving_lane(None, LanePriority::Work, None).await;
+    let second = gate
+        .acquire_serving_lane(None, LanePriority::Work, None)
+        .await;
     let (_, retry) = gate.serving_lane_request(Some(persona), LanePriority::Ambient, None);
     tokio::pin!(retry);
     pending(retry.as_mut()).await;
@@ -94,16 +103,30 @@ async fn ambient_debt_follows_the_seat_lifetime() {
     gate.resident_seated(persona);
     let (old, guard) = gate.observe(Some(persona), LanePriority::Ambient);
     let origin = old.ambient_origin(1);
-    drop(gate.acquire_serving_lane(None, LanePriority::Work, None).await);
+    drop(
+        gate.acquire_serving_lane(None, LanePriority::Work, None)
+            .await,
+    );
     assert!(old.ambient_aged(origin));
     let (retry, retry_guard) = gate.observe(Some(persona), LanePriority::Ambient);
-    assert_eq!(retry.ambient_origin(5), origin, "retry retains debt while seated");
+    assert_eq!(
+        retry.ambient_origin(5),
+        origin,
+        "retry retains debt while seated"
+    );
     gate.resident_departed(persona);
     let departed = old.ambient_origin(2);
     assert_ne!(departed.0, origin.0, "departure forgives existing debt");
-    drop(gate.acquire_serving_lane(None, LanePriority::Work, None).await);
+    drop(
+        gate.acquire_serving_lane(None, LanePriority::Work, None)
+            .await,
+    );
     gate.resident_seated(persona);
-    assert_ne!(retry.ambient_origin(3).0, departed.0, "stale observer cannot retain debt while unseated");
+    assert_ne!(
+        retry.ambient_origin(3).0,
+        departed.0,
+        "stale observer cannot retain debt while unseated"
+    );
     drop(retry_guard);
     drop(guard);
     gate.resident_departed(persona);
@@ -116,12 +139,16 @@ async fn cancelled_aged_retry_keeps_rank_without_hoarding_a_permit() {
     gate.set_served_lane_count(2);
     let persona = uuid::Uuid::new_v4();
     gate.resident_seated(persona);
-    let first = gate.acquire_serving_lane(None, LanePriority::Work, None).await;
+    let first = gate
+        .acquire_serving_lane(None, LanePriority::Work, None)
+        .await;
     let (_, attempt) = gate.serving_lane_request(Some(persona), LanePriority::Ambient, None);
     let mut attempt = Box::pin(attempt);
     pending(attempt.as_mut()).await;
     drop(first);
-    let second = gate.acquire_serving_lane(None, LanePriority::Work, None).await;
+    let second = gate
+        .acquire_serving_lane(None, LanePriority::Work, None)
+        .await;
     pending(attempt.as_mut()).await; // aged and ticketed
     let (_, later) = gate.serving_lane_request(None, LanePriority::Work, None);
     let mut later = Box::pin(later);
@@ -165,15 +192,14 @@ mod replay {
         83629, 76605, 102492, 98686, 14355, 37886, 102314, 23936, 56667, 140923, 161423, 24378,
         12507, 45467, 56254, 32039, 104930, 211045, 24317, 88476, 96343, 85951, 86920, 101135,
         145331, 32835, 130430, 162856, 103776, 332079, 130501, 138596, 147835, 185007, 132798,
-        41007, 142432, 202567, 149622, 253271, 65067, 54570, 132027, 79429, 151934, 134302,
-        92765, 51495, 111131, 108752, 136563, 179268, 161012, 120609, 55527, 57212, 345415,
-        299441, 21448, 43215, 35750, 27560, 36897, 36957, 35457, 321164,
+        41007, 142432, 202567, 149622, 253271, 65067, 54570, 132027, 79429, 151934, 134302, 92765,
+        51495, 111131, 108752, 136563, 179268, 161012, 120609, 55527, 57212, 345415, 299441, 21448,
+        43215, 35750, 27560, 36897, 36957, 35457, 321164,
     ];
     /// `held_ms` of every `admission.lane.released priority=Ambient`, same logs and window (n=25).
     const AMBIENT_HOLD_MS: [u64; 25] = [
         47643, 47248, 208877, 271345, 122183, 80467, 48496, 75501, 213492, 67862, 48434, 58402,
-        224792, 107316, 277, 45535, 37535, 45494, 39061, 52598, 72126, 37650, 2849, 52003,
-        507242,
+        224792, 107316, 277, 45535, 37535, 45494, 39061, 52598, 72126, 37650, 2849, 52003, 507242,
     ];
     /// `delib.gate.wait_estimate_exceeded persona=Aris waited_secs=260 bound_secs=260`.
     const ARIS_BOUND: Duration = Duration::from_secs(260);
@@ -221,7 +247,10 @@ mod replay {
             self.work_grants.iter().sum()
         }
         pub fn max_wait(&self) -> (u64, u64) {
-            self.ambient_waits.iter().chain([&self.open_wait]).fold((0, 0), |(s, g), w| (s.max(w.0), g.max(w.1)))
+            self.ambient_waits
+                .iter()
+                .chain([&self.open_wait])
+                .fold((0, 0), |(s, g), w| (s.max(w.0), g.max(w.1)))
         }
         pub fn per_hour(n: u64) -> f64 {
             n as f64 * 3600.0 / HORIZON.as_secs() as f64
@@ -229,7 +258,10 @@ mod replay {
     }
 
     fn clipped_ms(start: Instant, hold: Duration, end: Instant) -> u64 {
-        (start + hold).min(end).saturating_duration_since(start).as_millis() as u64
+        (start + hold)
+            .min(end)
+            .saturating_duration_since(start)
+            .as_millis() as u64
     }
 
     pub(super) async fn replay(ambient: Ambient) -> Tally {
@@ -246,10 +278,16 @@ mod replay {
                 // Each mind walks the measured trace from its own third of it.
                 let mut next = mind * WORK_HOLD_MS.len() / WORK_MINDS;
                 loop {
-                    let permit = gate.acquire_serving_lane(Some(persona), LanePriority::Work, None).await;
+                    let permit = gate
+                        .acquire_serving_lane(Some(persona), LanePriority::Work, None)
+                        .await;
                     let granted = Instant::now();
                     let hold = Duration::from_millis(WORK_HOLD_MS[next % WORK_HOLD_MS.len()]);
-                    let hold = if ambient == Ambient::SlowCancel { hold.max(Duration::from_secs(131)) } else { hold };
+                    let hold = if ambient == Ambient::SlowCancel {
+                        hold.max(Duration::from_secs(131))
+                    } else {
+                        hold
+                    };
                     next += 1;
                     if granted < end {
                         let mut t = tally.lock();
@@ -272,7 +310,8 @@ mod replay {
                     t.waiting_since = Some((Instant::now(), t.work_seen()));
                 }
                 loop {
-                    let (_, request) = gate.serving_lane_request(Some(aris), LanePriority::Ambient, None);
+                    let (_, request) =
+                        gate.serving_lane_request(Some(aris), LanePriority::Ambient, None);
                     let deadline = match ambient {
                         Ambient::CancelEvery(every) => every,
                         Ambient::SlowCancel => ARIS_BOUND,
@@ -291,10 +330,14 @@ mod replay {
                     {
                         let mut t = tally.lock();
                         if let (true, Some(since)) = (granted < end, t.waiting_since.take()) {
-                            let waited = (granted.duration_since(since.0).as_secs(), t.work_seen() - since.1);
+                            let waited = (
+                                granted.duration_since(since.0).as_secs(),
+                                t.work_seen() - since.1,
+                            );
                             t.ambient_waits.push(waited);
                             t.ambient_grants += 1;
-                            t.ambient_by_hour[(granted.duration_since(start).as_secs() / 3600) as usize] += 1;
+                            t.ambient_by_hour
+                                [(granted.duration_since(start).as_secs() / 3600) as usize] += 1;
                             t.ambient_lane_ms += clipped_ms(granted, hold, end);
                             // Her physical lane is her non-directed budget; the reserve stays free.
                             if gate.serving_lanes().available_permits() < 1 {
@@ -317,7 +360,9 @@ mod replay {
                 loop {
                     tick.tick().await;
                     let asked = Instant::now();
-                    let permit = gate.acquire_serving_lane(None, LanePriority::Directed, None).await;
+                    let permit = gate
+                        .acquire_serving_lane(None, LanePriority::Directed, None)
+                        .await;
                     let mut t = tally.lock();
                     t.directed_probes += 1;
                     if asked.elapsed() > Duration::ZERO {
@@ -369,25 +414,53 @@ mod replay {
         let baseline = replay(Ambient::Absent).await;
         report("work only", &baseline);
         let total_ms = HORIZON.as_millis() as u64;
-        let max_hold_ms = *WORK_HOLD_MS.iter().chain(AMBIENT_HOLD_MS.iter()).max().unwrap_or(&0); // unwrap_or: const arrays are non-empty
-        // Every grant she waits behind, plus the hold in progress, at the longest measured hold.
+        let max_hold_ms = *WORK_HOLD_MS
+            .iter()
+            .chain(AMBIENT_HOLD_MS.iter())
+            .max()
+            .unwrap_or(&0); // unwrap_or: const arrays are non-empty
+                            // Every grant she waits behind, plus the hold in progress, at the longest measured hold.
         let wait_bound_s = (COHORT_GRANTS + FIFO_AHEAD + 1) * max_hold_ms / 1000;
-        for shape in [Ambient::Retained, Ambient::CancelEvery(ARIS_BOUND), Ambient::SlowCancel] {
+        for shape in [
+            Ambient::Retained,
+            Ambient::CancelEvery(ARIS_BOUND),
+            Ambient::SlowCancel,
+        ] {
             let t = replay(shape).await;
             report(&format!("{shape:?}"), &t);
-            assert!(t.ambient_by_hour.iter().all(|&n| n > 0), "{shape:?}: an hour without her: {:?}", t.ambient_by_hour);
+            assert!(
+                t.ambient_by_hour.iter().all(|&n| n > 0),
+                "{shape:?}: an hour without her: {:?}",
+                t.ambient_by_hour
+            );
             let (max_s, max_g) = t.max_wait();
             {
                 // The same cohort bound holds across cancellation: a retry
                 // keeps its ticket without reserving idle capacity while absent.
-                assert!(max_g <= COHORT_GRANTS + FIFO_AHEAD, "{shape:?}: an ambient wait spanned {max_g} work grants");
-                assert!(max_s <= wait_bound_s, "{shape:?}: an ambient wait of {max_s} s");
+                assert!(
+                    max_g <= COHORT_GRANTS + FIFO_AHEAD,
+                    "{shape:?}: an ambient wait spanned {max_g} work grants"
+                );
+                assert!(
+                    max_s <= wait_bound_s,
+                    "{shape:?}: an ambient wait of {max_s} s"
+                );
             }
             // The lane never idles: what Work lost is what she held, give or take one hold at the edge.
             let lost = baseline.work_lane_ms.saturating_sub(t.work_lane_ms);
-            assert!(lost <= t.ambient_lane_ms + max_hold_ms, "{shape:?}: work lost {lost} ms for her {} ms", t.ambient_lane_ms);
-            assert!(t.work_lane_ms + t.ambient_lane_ms + max_hold_ms >= total_ms, "{shape:?}: the non-directed lane idled");
-            assert_eq!(t.reserve_taken_at_ambient_grant, 0, "{shape:?}: ambient took the directed reserve");
+            assert!(
+                lost <= t.ambient_lane_ms + max_hold_ms,
+                "{shape:?}: work lost {lost} ms for her {} ms",
+                t.ambient_lane_ms
+            );
+            assert!(
+                t.work_lane_ms + t.ambient_lane_ms + max_hold_ms >= total_ms,
+                "{shape:?}: the non-directed lane idled"
+            );
+            assert_eq!(
+                t.reserve_taken_at_ambient_grant, 0,
+                "{shape:?}: ambient took the directed reserve"
+            );
             assert_eq!(t.directed_delayed, 0, "{shape:?}: a directed line waited");
             assert!(t.directed_probes >= 36);
         }

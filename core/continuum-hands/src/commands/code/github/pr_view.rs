@@ -14,7 +14,10 @@ use super::{run_gh_owned, workspace_root_for, GhRunError};
 use crate::modules::code::CodeState;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubPrViewParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubPrViewParams.ts"
+)]
 pub struct GithubPrViewParams {
     /// The pull request number. Omit for the newest PR of your current branch (open or not).
     #[serde(default)]
@@ -25,7 +28,10 @@ pub struct GithubPrViewParams {
 /// Where a pull request stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubPrState.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubPrState.ts"
+)]
 pub enum GithubPrState {
     Open,
     Closed,
@@ -34,7 +40,10 @@ pub enum GithubPrState {
 
 /// One comment on the PR's conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubPrComment.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubPrComment.ts"
+)]
 pub struct GithubPrComment {
     pub author: String,
     pub body: String,
@@ -43,7 +52,10 @@ pub struct GithubPrComment {
 
 /// One review: its verdict (APPROVED, CHANGES_REQUESTED, COMMENTED, ...) and its summary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubPrReview.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubPrReview.ts"
+)]
 pub struct GithubPrReview {
     pub author: String,
     pub state: String,
@@ -52,7 +64,10 @@ pub struct GithubPrReview {
 
 /// One inline review comment, on a line of a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubPrReviewComment.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubPrReviewComment.ts"
+)]
 pub struct GithubPrReviewComment {
     pub author: String,
     pub path: String,
@@ -65,7 +80,10 @@ pub struct GithubPrReviewComment {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubPrViewResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubPrViewResult.ts"
+)]
 pub struct GithubPrViewResult {
     #[ts(type = "number")]
     pub number: u64,
@@ -124,13 +142,17 @@ struct ViewedReviewComment {
 
 /// A deleted account reads as GitHub shows it.
 fn login(author: Option<Login>) -> String {
-    author.map(|a| a.login).unwrap_or_else(|| "ghost".to_string()) // unwrap_or_else: GitHub's own name for a deleted account
+    author
+        .map(|a| a.login)
+        .unwrap_or_else(|| "ghost".to_string()) // unwrap_or_else: GitHub's own name for a deleted account
 }
 
 /// `gh pr view --json` and the inline comments `gh api` lists, read into one view.
 fn read_view(viewed: &str, inline: &str) -> Result<GithubPrViewResult, String> {
-    let v: Viewed = serde_json::from_str(viewed.trim()).map_err(|e| format!("gh pr view did not answer a PR: {e}"))?;
-    let inline: Vec<ViewedReviewComment> = serde_json::from_str(inline.trim()).map_err(|e| format!("gh api did not answer review comments: {e}"))?;
+    let v: Viewed = serde_json::from_str(viewed.trim())
+        .map_err(|e| format!("gh pr view did not answer a PR: {e}"))?;
+    let inline: Vec<ViewedReviewComment> = serde_json::from_str(inline.trim())
+        .map_err(|e| format!("gh api did not answer review comments: {e}"))?;
     Ok(GithubPrViewResult {
         number: v.number,
         url: v.url,
@@ -138,30 +160,70 @@ fn read_view(viewed: &str, inline: &str) -> Result<GithubPrViewResult, String> {
         state: v.state,
         head: v.head_ref_name,
         base: v.base_ref_name,
-        comments: v.comments.into_iter().map(|c| GithubPrComment { author: login(c.author), body: c.body, at: c.created_at }).collect(),
-        reviews: v.reviews.into_iter().map(|r| GithubPrReview { author: login(r.author), state: r.state, body: r.body }).collect(),
+        comments: v
+            .comments
+            .into_iter()
+            .map(|c| GithubPrComment {
+                author: login(c.author),
+                body: c.body,
+                at: c.created_at,
+            })
+            .collect(),
+        reviews: v
+            .reviews
+            .into_iter()
+            .map(|r| GithubPrReview {
+                author: login(r.author),
+                state: r.state,
+                body: r.body,
+            })
+            .collect(),
         review_comments: inline
             .into_iter()
-            .map(|c| GithubPrReviewComment { author: login(c.user), path: c.path, line: c.line, body: c.body, in_reply_to: c.in_reply_to_id })
+            .map(|c| GithubPrReviewComment {
+                author: login(c.user),
+                path: c.path,
+                line: c.line,
+                body: c.body,
+                in_reply_to: c.in_reply_to_id,
+            })
             .collect(),
     })
 }
 
 /// Read pull request `number` (or the current branch's) from `root`.
-pub async fn view_pull_request(root: &Path, number: Option<u64>) -> Result<GithubPrViewResult, GhRunError> {
+pub async fn view_pull_request(
+    root: &Path,
+    number: Option<u64>,
+) -> Result<GithubPrViewResult, GhRunError> {
     let mut args = vec!["pr".to_string(), "view".to_string()];
     if let Some(number) = number {
         args.push(number.to_string());
     }
-    args.extend(["--json".to_string(), "number,url,title,state,headRefName,baseRefName,comments,reviews".to_string()]);
+    args.extend([
+        "--json".to_string(),
+        "number,url,title,state,headRefName,baseRefName,comments,reviews".to_string(),
+    ]);
     let viewed = run_gh_owned(root, &args, None).await?;
     let pr: u64 = serde_json::from_str::<serde_json::Value>(&viewed)
         .ok()
         .and_then(|v| v.get("number").and_then(serde_json::Value::as_u64))
-        .ok_or_else(|| GhRunError::Incomplete { args: args.join(" "), code: Some(0), note: "no PR number in gh pr view's answer".into() })?;
-    let inline_args = vec!["api".to_string(), "--paginate".to_string(), format!("repos/{{owner}}/{{repo}}/pulls/{pr}/comments")];
+        .ok_or_else(|| GhRunError::Incomplete {
+            args: args.join(" "),
+            code: Some(0),
+            note: "no PR number in gh pr view's answer".into(),
+        })?;
+    let inline_args = vec![
+        "api".to_string(),
+        "--paginate".to_string(),
+        format!("repos/{{owner}}/{{repo}}/pulls/{pr}/comments"),
+    ];
     let inline = run_gh_owned(root, &inline_args, None).await?;
-    read_view(&viewed, &inline).map_err(|note| GhRunError::Incomplete { args: args.join(" "), code: Some(0), note })
+    read_view(&viewed, &inline).map_err(|note| GhRunError::Incomplete {
+        args: args.join(" "),
+        code: Some(0),
+        note,
+    })
 }
 
 crate::action_command! {
@@ -196,11 +258,25 @@ mod tests {
         let inline = r#"[{"user":{"login":"codex"},"path":"core/x.rs","line":12,"body":"why a constant?","in_reply_to_id":null},
             {"user":{"login":"aris"},"path":"core/x.rs","line":12,"body":"measured: see receipt","in_reply_to_id":1}]"#;
         let pr = read_view(viewed, inline).expect("a PR");
-        assert_eq!((pr.number, pr.state, pr.head.as_str(), pr.base.as_str()), (5797, GithubPrState::Closed, "e5c80c7f/ladder", "canary"));
-        assert_eq!(pr.comments.last().map(|c| c.body.as_str()), Some("SUPERSEDED by #5814"), "the closing comment");
+        assert_eq!(
+            (pr.number, pr.state, pr.head.as_str(), pr.base.as_str()),
+            (5797, GithubPrState::Closed, "e5c80c7f/ladder", "canary")
+        );
+        assert_eq!(
+            pr.comments.last().map(|c| c.body.as_str()),
+            Some("SUPERSEDED by #5814"),
+            "the closing comment"
+        );
         assert_eq!(pr.reviews[0].author, "ghost");
         assert_eq!(pr.review_comments.len(), 2);
-        assert_eq!(pr.review_comments[1].in_reply_to, Some(1), "a reply keeps its thread");
-        assert!(read_view("{}", "[]").is_err(), "an answer that is not a PR is said, never an empty view");
+        assert_eq!(
+            pr.review_comments[1].in_reply_to,
+            Some(1),
+            "a reply keeps its thread"
+        );
+        assert!(
+            read_view("{}", "[]").is_err(),
+            "an answer that is not a PR is said, never an empty view"
+        );
     }
 }

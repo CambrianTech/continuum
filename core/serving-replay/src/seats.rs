@@ -24,7 +24,10 @@ pub struct SeatTable {
 
 impl SeatTable {
     pub fn new(seats: u32) -> Self {
-        Self { held: vec![None; seats as usize], clock: 0 }
+        Self {
+            held: vec![None; seats as usize],
+            clock: 0,
+        }
     }
 
     pub fn seats(&self) -> u32 {
@@ -60,7 +63,10 @@ impl SeatTable {
             .min_by_key(|(_, _, used)| *used)
             .map(|(i, m, _)| (i, m))?;
         self.held[i] = Some((mind.clone(), now));
-        Some(Seating::Displace { seat: i as u32, displaced })
+        Some(Seating::Displace {
+            seat: i as u32,
+            displaced,
+        })
     }
 
     /// Free `mind`'s seat (she was paged out). Returns the seat she held.
@@ -93,7 +99,13 @@ mod tests {
         assert_eq!(t.seat(&m("a")), Some(Seating::Free { seat: 0 }));
         assert_eq!(t.seat(&m("b")), Some(Seating::Free { seat: 1 }));
         assert_eq!(t.seat(&m("a")), Some(Seating::Resident { seat: 0 }));
-        assert_eq!(t.seat(&m("c")), Some(Seating::Displace { seat: 1, displaced: m("b") }));
+        assert_eq!(
+            t.seat(&m("c")),
+            Some(Seating::Displace {
+                seat: 1,
+                displaced: m("b")
+            })
+        );
         assert_eq!(t.seat_of(&m("b")), None);
         assert_eq!(t.release(&m("a")), Some(0));
         assert_eq!(t.seat(&m("b")), Some(Seating::Free { seat: 0 }));

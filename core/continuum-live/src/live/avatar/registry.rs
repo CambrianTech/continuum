@@ -143,36 +143,37 @@ pub fn get_registry() -> Arc<RwLock<RenderBackendRegistry>> {
 pub fn init_registry() -> Arc<RwLock<RenderBackendRegistry>> {
     use super::backends::{Live2DBackend, ProceduralBackend};
 
-    AVATAR_REGISTRY.get_or_init(|| {
-        let mut reg = RenderBackendRegistry::new();
+    AVATAR_REGISTRY
+        .get_or_init(|| {
+            let mut reg = RenderBackendRegistry::new();
 
-        // Bevy 3D — highest priority for VRM/glTF (GPU rendering). Compiled only
-        // under `avatar-3d`; without it, VRM/glTF requests are refused by
-        // `create_renderer` with `AvatarError::Avatar3dNotCompiled`.
-        #[cfg(feature = "avatar-3d")]
-        {
-            let mut bevy = super::backends::Bevy3DBackend::new();
-            let _ = bevy.initialize(); // non-blocking, checks if Bevy app is ready
-            reg.register(Arc::new(RwLock::new(bevy)));
-        }
+            // Bevy 3D — highest priority for VRM/glTF (GPU rendering). Compiled only
+            // under `avatar-3d`; without it, VRM/glTF requests are refused by
+            // `create_renderer` with `AvatarError::Avatar3dNotCompiled`.
+            #[cfg(feature = "avatar-3d")]
+            {
+                let mut bevy = super::backends::Bevy3DBackend::new();
+                let _ = bevy.initialize(); // non-blocking, checks if Bevy app is ready
+                reg.register(Arc::new(RwLock::new(bevy)));
+            }
 
-        // Live2D — sprite-sheet compositing for .moc3 / sprite-sheet formats
-        let mut live2d = Live2DBackend::new();
-        let _ = live2d.initialize(); // always succeeds (pure CPU compositing)
-        reg.register(Arc::new(RwLock::new(live2d)));
+            // Live2D — sprite-sheet compositing for .moc3 / sprite-sheet formats
+            let mut live2d = Live2DBackend::new();
+            let _ = live2d.initialize(); // always succeeds (pure CPU compositing)
+            reg.register(Arc::new(RwLock::new(live2d)));
 
-        // Procedural — universal fallback (always works, zero dependencies)
-        let mut procedural = ProceduralBackend::new();
-        let _ = procedural.initialize(); // always succeeds
-        reg.register(Arc::new(RwLock::new(procedural)));
+            // Procedural — universal fallback (always works, zero dependencies)
+            let mut procedural = ProceduralBackend::new();
+            let _ = procedural.initialize(); // always succeeds
+            reg.register(Arc::new(RwLock::new(procedural)));
 
-        clog_info!(
-            "🎨 Avatar registry initialized with {} backends",
-            reg.backends.len()
-        );
-        Arc::new(RwLock::new(reg))
-    })
-    .clone()
+            clog_info!(
+                "🎨 Avatar registry initialized with {} backends",
+                reg.backends.len()
+            );
+            Arc::new(RwLock::new(reg))
+        })
+        .clone()
 }
 
 #[cfg(test)]

@@ -433,7 +433,12 @@ impl RagState {
                     })
                     .collect();
 
-                let tokens_used = sections.iter().map(|s| continuum_base::token_estimate::estimate_prompt_tokens(&s.content) as usize).sum();
+                let tokens_used = sections
+                    .iter()
+                    .map(|s| {
+                        continuum_base::token_estimate::estimate_prompt_tokens(&s.content) as usize
+                    })
+                    .sum();
 
                 let layers_str = resp
                     .layer_timings
@@ -506,7 +511,12 @@ impl RagState {
                     vec![]
                 };
 
-                let tokens_used = sections.iter().map(|s| continuum_base::token_estimate::estimate_prompt_tokens(&s.content) as usize).sum();
+                let tokens_used = sections
+                    .iter()
+                    .map(|s| {
+                        continuum_base::token_estimate::estimate_prompt_tokens(&s.content) as usize
+                    })
+                    .sum();
 
                 RagSourceResult {
                     source_type: "consciousness".to_string(),

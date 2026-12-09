@@ -14,8 +14,8 @@
 
 use std::collections::HashSet;
 
-use crate::epoch::{Block, Epoch, Mark, Observed, SourceId};
 use crate::cost::Estimate;
+use crate::epoch::{Block, Epoch, Mark, Observed, SourceId};
 use crate::motion::{fingerprint, Motion};
 use crate::source::{Item, Source};
 
@@ -26,9 +26,9 @@ mod repeat;
 mod tail;
 pub use tail::Judged;
 
-use allot::{allot, rank};
 pub use crate::level::Level;
 pub use allot::floor;
+use allot::{allot, rank};
 
 /// The item key a source's fold block is observed under: no source keys an item with it.
 const FOLD_KEY: &str = "(folded)";
@@ -66,7 +66,13 @@ impl Claim {
     /// This source as the depth choice weighs it (`crate::depth::choose`): `share` is what the
     /// caller's rule gives it, in the same cost as the claim.
     pub fn growing(&self, share: usize) -> crate::depth::Growing<'_> {
-        crate::depth::Growing { share, base: self.floor + self.newest, logged: self.logged, instrumented: self.instrumented, collapsible: &self.collapsible }
+        crate::depth::Growing {
+            share,
+            base: self.floor + self.newest,
+            logged: self.logged,
+            instrumented: self.instrumented,
+            collapsible: &self.collapsible,
+        }
     }
 }
 
@@ -79,7 +85,11 @@ pub struct GrantMismatch {
 
 impl std::fmt::Display for GrantMismatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the allocator granted {} sources' budgets for {} claims", self.grants, self.claims)
+        write!(
+            f,
+            "the allocator granted {} sources' budgets for {} claims",
+            self.grants, self.claims
+        )
     }
 }
 
@@ -223,12 +233,20 @@ fn key(source: &str, item: &str) -> SourceId {
     SourceId(format!("{source}/{item}"))
 }
 
-fn claim<T: Block>(cost: &dyn Estimate<T>, source: &dyn Source<T>, items: &[Item<T>], rereads: &crate::rereads::Rereads) -> Claim {
+fn claim<T: Block>(
+    cost: &dyn Estimate<T>,
+    source: &dyn Source<T>,
+    items: &[Item<T>],
+    rereads: &crate::rereads::Rereads,
+) -> Claim {
     Claim {
         source: source.name().to_owned(),
         priority: source.priority(),
         floor: floor(cost, source, items),
-        full: items.iter().map(|item| crate::cost::whole(item, cost)).sum(),
+        full: items
+            .iter()
+            .map(|item| crate::cost::whole(item, cost))
+            .sum(),
         newest: newest_end(cost, items),
         logged: 0,
         held: 0,
@@ -243,7 +261,12 @@ fn newest_end<T: Block>(cost: &dyn Estimate<T>, items: &[Item<T>]) -> usize {
     let Some((newest, older)) = items.split_last() else {
         return 0; // a source with no items has no newest end
     };
-    crate::cost::whole(newest, cost) + older.iter().filter(|item| item.in_hand).map(|item| crate::cost::whole(item, cost)).sum::<usize>()
+    crate::cost::whole(newest, cost)
+        + older
+            .iter()
+            .filter(|item| item.in_hand)
+            .map(|item| crate::cost::whole(item, cost))
+            .sum::<usize>()
 }
 
 impl Claim {
@@ -254,8 +277,14 @@ impl Claim {
     /// split the room evenly at priority 5 while 70-90% of her file reads re-read one 3-5 acts
     /// old). Unmeasured ages add nothing, so an unmeasured source keeps its priority.
     pub fn weight(&self) -> u8 {
-        let rereads: f64 = self.collapsible.iter().filter_map(|item| item.hazard.per_act()).sum();
-        (f64::from(self.priority) * (1.0 + rereads)).round().min(f64::from(u8::MAX)) as u8
+        let rereads: f64 = self
+            .collapsible
+            .iter()
+            .filter_map(|item| item.hazard.per_act())
+            .sum();
+        (f64::from(self.priority) * (1.0 + rereads))
+            .round()
+            .min(f64::from(u8::MAX)) as u8
     }
 }
 
@@ -265,7 +294,10 @@ impl Claim {
 /// clock's, every age Unmeasured.
 pub fn claims<T: Block>(cost: &dyn Estimate<T>, sources: &[&dyn Source<T>]) -> Vec<Claim> {
     let fresh = crate::rereads::Rereads::default();
-    sources.iter().map(|source| claim(cost, *source, &source.items(), &fresh)).collect()
+    sources
+        .iter()
+        .map(|source| claim(cost, *source, &source.items(), &fresh))
+        .collect()
 }
 
 impl<T: Block> View<T> {
@@ -275,7 +307,10 @@ impl<T: Block> View<T> {
     pub fn claims(&self, cost: &dyn Estimate<T>, sources: &[&dyn Source<T>]) -> Vec<Claim> {
         sources
             .iter()
-            .map(|source| Claim { held: self.held(cost, source.name()), ..claim(cost, *source, &source.items(), self.motion.rereads()) })
+            .map(|source| Claim {
+                held: self.held(cost, source.name()),
+                ..claim(cost, *source, &source.items(), self.motion.rereads())
+            })
             .collect()
     }
 
@@ -299,7 +334,19 @@ impl<T: Block> View<T> {
         sources: &[&dyn Source<T>],
         allocate: impl FnOnce(&[Claim]) -> Vec<usize>,
     ) -> Result<(Self, Start), GrantMismatch> {
-        Self::begin(cost, head, sources, allocate, Carried { id: 1, motion: Motion::default(), previous: None, log: Vec::new() }).map_err(|refused| refused.0)
+        Self::begin(
+            cost,
+            head,
+            sources,
+            allocate,
+            Carried {
+                id: 1,
+                motion: Motion::default(),
+                previous: None,
+                log: Vec::new(),
+            },
+        )
+        .map_err(|refused| refused.0)
     }
 
     /// Replace this epoch with a fresh one rendered from the sources' current state at the
@@ -313,7 +360,18 @@ impl<T: Block> View<T> {
     ) -> Result<Start, GrantMismatch> {
         let motion = std::mem::take(&mut self.motion);
         let log = std::mem::take(&mut self.log);
-        let (next, mut start) = match Self::begin(cost, head, sources, allocate, Carried { id: self.epoch.id() + 1, motion, previous: Some(&self.epoch), log }) {
+        let (next, mut start) = match Self::begin(
+            cost,
+            head,
+            sources,
+            allocate,
+            Carried {
+                id: self.epoch.id() + 1,
+                motion,
+                previous: Some(&self.epoch),
+                log,
+            },
+        ) {
             Ok(begun) => begun,
             Err(refused) => {
                 let (mismatch, motion, log) = *refused;
@@ -323,7 +381,10 @@ impl<T: Block> View<T> {
             }
         };
         for event in next.epoch.events() {
-            if !event.retired && event.element.is_some() && self.restores(&event.source, &event.level) {
+            if !event.retired
+                && event.element.is_some()
+                && self.restores(&event.source, &event.level)
+            {
                 start.restored_items += 1;
                 start.restored_chars += event.text.chars();
             }
@@ -345,18 +406,35 @@ impl<T: Block> View<T> {
     /// gives ([`GrantMismatch`]), never a quiet "nothing to restore" (Codex on #5564).
     /// An item her collapsed log holds rises too: whole at the front of its source's items, its log
     /// entry kept where it was (`view/log.rs`).
-    pub fn start_would_restore(&self, cost: &dyn Estimate<T>, sources: &[&dyn Source<T>], allocate: impl FnOnce(&[Claim]) -> Vec<usize>) -> Result<bool, GrantMismatch> {
+    pub fn start_would_restore(
+        &self,
+        cost: &dyn Estimate<T>,
+        sources: &[&dyn Source<T>],
+        allocate: impl FnOnce(&[Claim]) -> Vec<usize>,
+    ) -> Result<bool, GrantMismatch> {
         let arranged = log::arrange(cost, &self.motion, sources, &self.log);
         let grants = allocate(&arranged.claims);
         if grants.len() != arranged.claims.len() {
-            return Err(GrantMismatch { claims: arranged.claims.len(), grants: grants.len() });
+            return Err(GrantMismatch {
+                claims: arranged.claims.len(),
+                grants: grants.len(),
+            });
         }
-        Ok(arranged.sources.iter().zip(&arranged.items).zip(grants.iter().zip(&arranged.logged)).any(|((source, items), (grant, logged))| {
-            allot(&**source, items, grant.saturating_sub(*logged), cost).levels.iter().zip(items).any(|(level, item)| {
-                let id = key(source.name(), &item.key);
-                self.restores(&id, level)
-            })
-        }))
+        Ok(arranged
+            .sources
+            .iter()
+            .zip(&arranged.items)
+            .zip(grants.iter().zip(&arranged.logged))
+            .any(|((source, items), (grant, logged))| {
+                allot(&**source, items, grant.saturating_sub(*logged), cost)
+                    .levels
+                    .iter()
+                    .zip(items)
+                    .any(|(level, item)| {
+                        let id = key(source.name(), &item.key);
+                        self.restores(&id, level)
+                    })
+            }))
     }
 
     fn restores(&self, id: &SourceId, level: &Level) -> bool {
@@ -393,18 +471,40 @@ impl<T: Block> View<T> {
         allocate: impl FnOnce(&[Claim]) -> Vec<usize>,
         carried: Carried<'_, T>,
     ) -> Result<(Self, Start), Box<(GrantMismatch, Motion, Vec<log::Logged<T>>)>> {
-        let Carried { id, mut motion, previous, log } = carried;
+        let Carried {
+            id,
+            mut motion,
+            previous,
+            log,
+        } = carried;
         motion.close_epoch();
         let arranged = log::arrange(cost, &motion, sources, &log);
         {
-            let views: Vec<(&str, &[Item<T>])> = arranged.sources.iter().zip(&arranged.items).map(|(source, items)| (source.name(), items.as_slice())).collect();
+            let views: Vec<(&str, &[Item<T>])> = arranged
+                .sources
+                .iter()
+                .zip(&arranged.items)
+                .map(|(source, items)| (source.name(), items.as_slice()))
+                .collect();
             motion.rereads_mut().start(&views);
         }
         let grants = allocate(&arranged.claims);
         if grants.len() != arranged.claims.len() {
-            return Err(Box::new((GrantMismatch { claims: arranged.claims.len(), grants: grants.len() }, motion, log)));
+            return Err(Box::new((
+                GrantMismatch {
+                    claims: arranged.claims.len(),
+                    grants: grants.len(),
+                },
+                motion,
+                log,
+            )));
         }
-        let granted: std::collections::HashMap<&str, usize> = arranged.sources.iter().zip(&grants).map(|(source, grant)| (source.name(), *grant)).collect();
+        let granted: std::collections::HashMap<&str, usize> = arranged
+            .sources
+            .iter()
+            .zip(&grants)
+            .map(|(source, grant)| (source.name(), *grant))
+            .collect();
         // The log folds when a source's logged history alone outgrows what this start grants it:
         // everything is re-decided from scratch once, and the log starts again from what this
         // start collapses.
@@ -420,8 +520,16 @@ impl<T: Block> View<T> {
                 kept.then_some(entry)
             })
             .collect();
-        let folds = arranged.logged.iter().zip(&grants).any(|(logged, grant)| logged > grant);
-        let (log, arranged) = if folds { (Vec::new(), log::arrange(cost, &motion, sources, &[])) } else { (log, arranged) };
+        let folds = arranged
+            .logged
+            .iter()
+            .zip(&grants)
+            .any(|(logged, grant)| logged > grant);
+        let (log, arranged) = if folds {
+            (Vec::new(), log::arrange(cost, &motion, sources, &[]))
+        } else {
+            (log, arranged)
+        };
         let mut view = Self {
             epoch: Epoch::new(id, head),
             collapsed: HashSet::new(),
@@ -450,19 +558,37 @@ impl<T: Block> View<T> {
             };
         }
         let sources_n = arranged.sources.len();
-        let logged_level: std::collections::HashMap<SourceId, Level> =
-            log.iter().flat_map(|entry| std::iter::once((entry.id.clone(), entry.level)).chain(entry.covers.iter().map(|id| (id.clone(), Level::Folded)))).collect();
+        let logged_level: std::collections::HashMap<SourceId, Level> = log
+            .iter()
+            .flat_map(|entry| {
+                std::iter::once((entry.id.clone(), entry.level))
+                    .chain(entry.covers.iter().map(|id| (id.clone(), Level::Folded)))
+            })
+            .collect();
         let mut fresh_log: Vec<log::Logged<T>> = Vec::new();
         let mut planned_by_source: Vec<Vec<Planned<T>>> = Vec::with_capacity(sources_n);
         for (index, (source, items)) in arranged.sources.iter().zip(arranged.items).enumerate() {
             let name = source.name();
-            let grant = granted.get(name).copied().unwrap_or(0).saturating_sub(arranged.logged[index]); // unwrap_or: every arranged source was granted (the allocator answered for each)
+            let grant = granted
+                .get(name)
+                .copied()
+                .unwrap_or(0)
+                .saturating_sub(arranged.logged[index]); // unwrap_or: every arranged source was granted (the allocator answered for each)
             let allot::Allotment { levels, mut fold } = allot(&**source, &items, grant, cost);
-            let fold_run: Vec<String> = items.iter().zip(&levels).filter(|(_, level)| **level == Level::Folded).map(|(item, _)| item.key.clone()).collect();
+            let fold_run: Vec<String> = items
+                .iter()
+                .zip(&levels)
+                .filter(|(_, level)| **level == Level::Folded)
+                .map(|(item, _)| item.key.clone())
+                .collect();
             if let Some(newest) = fold_run.last() {
                 view.fold_edges.insert(name.to_owned(), newest.clone());
             }
-            let mut rendered: Vec<(u64, usize)> = log.iter().filter(|entry| entry.source == name).map(|entry| (fingerprint(&entry.id.0, &entry.text), entry.text.chars())).collect();
+            let mut rendered: Vec<(u64, usize)> = log
+                .iter()
+                .filter(|entry| entry.source == name)
+                .map(|entry| (fingerprint(&entry.id.0, &entry.text), entry.text.chars()))
+                .collect();
             let mut planned = Vec::new();
             // Her oldest collapsed run is logged, up to the first item this start keeps whole.
             let mut oldest = true;
@@ -488,13 +614,28 @@ impl<T: Block> View<T> {
                         Some(crate::source::whole(&**source, item))
                     }
                     Level::Summary | Level::Pointer => {
-                        if level == Level::Summary { view.summarized.insert(id.clone()) } else { view.collapsed.insert(id.clone()) };
-                        let text = if level == Level::Summary { item.summary } else { item.pointer };
+                        if level == Level::Summary {
+                            view.summarized.insert(id.clone())
+                        } else {
+                            view.collapsed.insert(id.clone())
+                        };
+                        let text = if level == Level::Summary {
+                            item.summary
+                        } else {
+                            item.pointer
+                        };
                         match text {
                             // Written to the log once, as rendered now.
                             Some(text) if oldest && !logged_level.contains_key(&id) => {
                                 rendered.push((fingerprint(&item_key, &text), text.chars()));
-                                fresh_log.push(log::Logged { source: name.to_owned(), id: id.clone(), element: Some(element), level, text, covers: Vec::new() });
+                                fresh_log.push(log::Logged {
+                                    source: name.to_owned(),
+                                    id: id.clone(),
+                                    element: Some(element),
+                                    level,
+                                    text,
+                                    covers: Vec::new(),
+                                });
                                 None
                             }
                             text => text,
@@ -511,13 +652,30 @@ impl<T: Block> View<T> {
                             None => {
                                 if let Some(block) = fold.take() {
                                     rendered.push((fingerprint(FOLD_KEY, &block), block.chars()));
-                                    let block_id = log::fold_id(name, fold_run.first().map_or("", String::as_str), fold_run.last().map_or("", String::as_str)); // map_or: a fold block always has a run
+                                    let block_id = log::fold_id(
+                                        name,
+                                        fold_run.first().map_or("", String::as_str),
+                                        fold_run.last().map_or("", String::as_str),
+                                    ); // map_or: a fold block always has a run
                                     if oldest {
                                         fold_at = Some((true, fresh_log.len()));
-                                        fresh_log.push(log::Logged { source: name.to_owned(), id: block_id, element: None, level, text: block, covers: vec![id] });
+                                        fresh_log.push(log::Logged {
+                                            source: name.to_owned(),
+                                            id: block_id,
+                                            element: None,
+                                            level,
+                                            text: block,
+                                            covers: vec![id],
+                                        });
                                     } else {
                                         fold_at = Some((false, 0));
-                                        planned.push(Planned { source: index, id: block_id, element: None, level, text: block });
+                                        planned.push(Planned {
+                                            source: index,
+                                            id: block_id,
+                                            element: None,
+                                            level,
+                                            text: block,
+                                        });
                                     }
                                 }
                             }
@@ -527,7 +685,13 @@ impl<T: Block> View<T> {
                 };
                 if let Some(text) = text {
                     rendered.push((fingerprint(&item_key, &text), text.chars()));
-                    planned.push(Planned { source: index, id, element: Some(element), level, text });
+                    planned.push(Planned {
+                        source: index,
+                        id,
+                        element: Some(element),
+                        level,
+                        text,
+                    });
                 }
             }
             motion.record(name, rendered);
@@ -540,7 +704,13 @@ impl<T: Block> View<T> {
         // they collapsed.
         let log_blocks: Vec<Planned<T>> = all_log
             .iter()
-            .map(|entry| Planned { source: sources_n, id: entry.id.clone(), element: entry.element, level: entry.level, text: entry.text.clone() })
+            .map(|entry| Planned {
+                source: sources_n,
+                id: entry.id.clone(),
+                element: entry.element,
+                level: entry.level,
+                text: entry.text.clone(),
+            })
             .collect();
         let mut planned: Vec<Planned<T>> = Vec::new();
         let mut log_blocks = Some(log_blocks);
@@ -554,14 +724,23 @@ impl<T: Block> View<T> {
         let laid = lead_with_what_held(planned, previous);
         let mut order: Vec<String> = Vec::with_capacity(sources_n + 1);
         for block in laid {
-            let name = arranged.sources.get(block.source).map_or(log::LOG, |source| source.name()); // map_or: the index past the sources is her log
+            let name = arranged
+                .sources
+                .get(block.source)
+                .map_or(log::LOG, |source| source.name()); // map_or: the index past the sources is her log
             if !order.iter().any(|seen| seen == name) {
                 order.push(name.to_owned());
             }
-            view.epoch.observe(block.id, block.element, block.level, block.text);
+            view.epoch
+                .observe(block.id, block.element, block.level, block.text);
         }
         // Sources that rendered nothing keep their place after the ones that did.
-        for name in arranged.sources.iter().map(|source| source.name()).chain([log::LOG]) {
+        for name in arranged
+            .sources
+            .iter()
+            .map(|source| source.name())
+            .chain([log::LOG])
+        {
             if !order.iter().any(|seen| seen == name) {
                 order.push(name.to_owned());
             }
@@ -592,7 +771,8 @@ impl<T: Block> View<T> {
     /// (her room cursor) only advances through what this answers true for.
     pub fn renders(&self, source: &str, item: &str) -> bool {
         let id = key(source, item);
-        (self.epoch.holds(&id) && !self.collapsed.contains(&id) && !self.repeats.contains(&id)) || self.covered.contains(&id)
+        (self.epoch.holds(&id) && !self.collapsed.contains(&id) && !self.repeats.contains(&id))
+            || self.covered.contains(&id)
     }
 
     /// Whether `id` is held whole this epoch: rendered at its whole level, not collapsed,
@@ -616,7 +796,8 @@ impl<T: Block> View<T> {
     pub fn withhold(&mut self, shed: &[&dyn Source<T>]) {
         for source in shed {
             let name = source.name();
-            self.withheld.extend(source.items().iter().map(|item| key(name, &item.key)));
+            self.withheld
+                .extend(source.items().iter().map(|item| key(name, &item.key)));
         }
     }
 
@@ -646,11 +827,24 @@ impl<T: Block> View<T> {
     /// start a new epoch, the one full re-prefill (Aiko, the M5, 2026-10-25: 11 turnovers in
     /// 43 acts). Reduced, it costs its outline or pointer, she can reopen it by its key, and
     /// the epoch keeps appending.
-    pub fn readmit(&mut self, cost: &dyn Estimate<T>, sources: &[&dyn Source<T>], limit: usize, oversized: usize) -> Option<Advance> {
+    pub fn readmit(
+        &mut self,
+        cost: &dyn Estimate<T>,
+        sources: &[&dyn Source<T>],
+        limit: usize,
+        oversized: usize,
+    ) -> Option<Advance> {
         let mark = self.act?;
         self.epoch.rewind(mark);
         self.appended.pop();
-        Some(self.append(sources, Some(Admission { limit, oversized, cost })))
+        Some(self.append(
+            sources,
+            Some(Admission {
+                limit,
+                oversized,
+                cost,
+            }),
+        ))
     }
 
     /// What the whole view costs, head included, priced by `cost`.
@@ -694,7 +888,10 @@ impl<T: Block> View<T> {
                 // arrives on its own only when a later start raises it (the prefix never moves).
                 // A covered item is in her view already, where her tail showed its element whole.
                 // A withheld item waits for a start that funds its source (`View::withhold`).
-                if self.folded.contains(&id) || self.covered.contains(&id) || self.withheld.contains(&id) {
+                if self.folded.contains(&id)
+                    || self.covered.contains(&id)
+                    || self.withheld.contains(&id)
+                {
                     continue;
                 }
                 // One element, one occurrence: an item whose element her epoch already shows under
@@ -716,14 +913,24 @@ impl<T: Block> View<T> {
                         let held = self.cost(admit.cost);
                         let whole = crate::cost::whole(&item, admit.cost);
                         let fits = |price: usize| held + price <= admit.limit;
-                        (whole > admit.oversized, fits(whole), item.summary.as_ref().is_some_and(|summary| fits(admit.cost.block(summary))))
+                        (
+                            whole > admit.oversized,
+                            fits(whole),
+                            item.summary
+                                .as_ref()
+                                .is_some_and(|summary| fits(admit.cost.block(summary))),
+                        )
                     }
                 };
                 let level = if self.collapsed.contains(&id) {
                     Level::Pointer
                 } else if self.summarized.contains(&id) {
                     Level::Summary
-                } else if self.epoch.holds(&id) || item.pointer.is_none() || !oversized || whole_fits {
+                } else if self.epoch.holds(&id)
+                    || item.pointer.is_none()
+                    || !oversized
+                    || whole_fits
+                {
                     Level::Full
                 } else if summary_fits {
                     self.summarized.insert(id.clone());
@@ -739,13 +946,17 @@ impl<T: Block> View<T> {
                 };
                 let element = item.id();
                 let text = match level {
-                    Level::Full | Level::Repeat { .. } => Some(crate::source::whole(&**source, item)),
+                    Level::Full | Level::Repeat { .. } => {
+                        Some(crate::source::whole(&**source, item))
+                    }
                     Level::Summary | Level::Page => item.summary.or(item.pointer),
                     Level::Pointer | Level::Folded => item.pointer,
                 };
                 if let Some(text) = text {
                     let chars = text.chars();
-                    if let Observed::Appended { .. } = self.epoch.observe(id, Some(element), level, text) {
+                    if let Observed::Appended { .. } =
+                        self.epoch.observe(id, Some(element), level, text)
+                    {
                         advance.items += 1;
                         advance.chars += chars;
                         advance.repeats += usize::from(repeat);
@@ -754,12 +965,18 @@ impl<T: Block> View<T> {
             }
             for item in source.retired() {
                 let chars = item.full.chars();
-                if let Observed::Appended { .. } = self.epoch.retire(key(source.name(), &item.key), item.full) {
+                if let Observed::Appended { .. } =
+                    self.epoch.retire(key(source.name(), &item.key), item.full)
+                {
                     advance.items += 1;
                     advance.chars += chars;
                 }
             }
-            for (id, notice) in if source.states() { self.ended(&**source) } else { Vec::new() } {
+            for (id, notice) in if source.states() {
+                self.ended(&**source)
+            } else {
+                Vec::new()
+            } {
                 let chars = notice.chars();
                 if let Observed::Appended { .. } = self.epoch.retire(id, notice) {
                     advance.items += 1;
@@ -788,8 +1005,14 @@ impl<T: Block> View<T> {
     fn ended(&self, source: &dyn Source<T>) -> Vec<(SourceId, T)> {
         let prefix = format!("{}/", source.name());
         let offered: HashSet<String> = source.items().into_iter().map(|item| item.key).collect();
-        let mut latest: std::collections::BTreeMap<&SourceId, bool> = std::collections::BTreeMap::new();
-        for event in self.epoch.events().iter().filter(|event| event.source.0.starts_with(&prefix)) {
+        let mut latest: std::collections::BTreeMap<&SourceId, bool> =
+            std::collections::BTreeMap::new();
+        for event in self
+            .epoch
+            .events()
+            .iter()
+            .filter(|event| event.source.0.starts_with(&prefix))
+        {
             latest.insert(&event.source, event.retired);
         }
         latest
@@ -797,7 +1020,8 @@ impl<T: Block> View<T> {
             .filter(|(id, retired)| !retired && !self.covered.contains(*id))
             .filter_map(|(id, _)| {
                 let item = &id.0[prefix.len()..];
-                (!item.starts_with(FOLD_KEY) && !offered.contains(item)).then(|| source.ended(item).map(|notice| (id.clone(), notice)))?
+                (!item.starts_with(FOLD_KEY) && !offered.contains(item))
+                    .then(|| source.ended(item).map(|notice| (id.clone(), notice)))?
             })
             .collect()
     }
@@ -921,11 +1145,18 @@ struct Planned<T> {
 /// system head alone because the start's front moved). A source's items never pass one another:
 /// a block of the previous epoch is reused only when everything its source lays down before it
 /// already was. `previous` is `None` at a view's first start.
-fn lead_with_what_held<T: Block>(planned: Vec<Planned<T>>, previous: Option<&Epoch<T>>) -> Vec<Planned<T>> {
+fn lead_with_what_held<T: Block>(
+    planned: Vec<Planned<T>>,
+    previous: Option<&Epoch<T>>,
+) -> Vec<Planned<T>> {
     let Some(previous) = previous else {
         return planned;
     };
-    let at: std::collections::HashMap<&SourceId, usize> = planned.iter().enumerate().map(|(index, block)| (&block.id, index)).collect();
+    let at: std::collections::HashMap<&SourceId, usize> = planned
+        .iter()
+        .enumerate()
+        .map(|(index, block)| (&block.id, index))
+        .collect();
     // The next block each source may lay down: its blocks are contiguous in `planned`, in order.
     let mut next: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     for (index, block) in planned.iter().enumerate() {
@@ -955,8 +1186,17 @@ fn lead_with_what_held<T: Block>(planned: Vec<Planned<T>>, previous: Option<&Epo
     }
     let led: HashSet<usize> = lead.iter().copied().collect();
     let mut slots: Vec<Option<Planned<T>>> = planned.into_iter().map(Some).collect();
-    let mut laid: Vec<Planned<T>> = lead.iter().filter_map(|&index| slots[index].take()).collect();
-    laid.extend(slots.into_iter().enumerate().filter(|(index, _)| !led.contains(index)).filter_map(|(_, block)| block));
+    let mut laid: Vec<Planned<T>> = lead
+        .iter()
+        .filter_map(|&index| slots[index].take())
+        .collect();
+    laid.extend(
+        slots
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| !led.contains(index))
+            .filter_map(|(_, block)| block),
+    );
     laid
 }
 

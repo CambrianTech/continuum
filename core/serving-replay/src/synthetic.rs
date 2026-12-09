@@ -45,9 +45,10 @@ impl Rng {
 }
 
 const WORDS: &[&str] = &[
-    "the", "mind", "reads", "a", "file", "and", "opens", "card", "tool", "result", "branch", "commit", "test",
-    "passes", "review", "room", "message", "seat", "page", "token", "prefill", "cache", "engine", "budget",
-    "Rust", "crate", "module", "trait", "fn", "error", "line", "diff", "merge", "she", "writes", "then",
+    "the", "mind", "reads", "a", "file", "and", "opens", "card", "tool", "result", "branch",
+    "commit", "test", "passes", "review", "room", "message", "seat", "page", "token", "prefill",
+    "cache", "engine", "budget", "Rust", "crate", "module", "trait", "fn", "error", "line", "diff",
+    "merge", "she", "writes", "then",
 ];
 
 /// `chars` of word text, deterministic from `rng`.
@@ -66,7 +67,12 @@ pub fn build(spec: &SyntheticSpec) -> ActSequence {
     let mut rng = Rng(spec.seed.max(1));
     let head = prose(&mut rng, spec.shared_head_chars);
     let mut histories: Vec<Vec<Message>> = (0..spec.minds)
-        .map(|_| vec![Message { role: "user".into(), content: prose(&mut rng, spec.base_chars) }])
+        .map(|_| {
+            vec![Message {
+                role: "user".into(),
+                content: prose(&mut rng, spec.base_chars),
+            }]
+        })
         .collect();
     let mut counts = vec![0usize; spec.minds];
     let mut acts = Vec::with_capacity(spec.acts);
@@ -77,13 +83,24 @@ pub fn build(spec: &SyntheticSpec) -> ActSequence {
         }
         let history = &mut histories[mind];
         if counts[mind] > 0 {
-            history.push(Message { role: "assistant".into(), content: prose(&mut rng, spec.reply_chars) });
-            history.push(Message { role: "user".into(), content: prose(&mut rng, spec.tail_chars) });
+            history.push(Message {
+                role: "assistant".into(),
+                content: prose(&mut rng, spec.reply_chars),
+            });
+            history.push(Message {
+                role: "user".into(),
+                content: prose(&mut rng, spec.tail_chars),
+            });
         }
         acts.push(Act {
             mind: MindId(format!("mind-{mind}")),
             source: format!("synthetic:mind-{mind}:{}", counts[mind]),
-            request: ActRequest { system: Some(head.clone()), messages: history.clone(), tools: vec![], n_predict: spec.n_predict },
+            request: ActRequest {
+                system: Some(head.clone()),
+                messages: history.clone(),
+                tools: vec![],
+                n_predict: spec.n_predict,
+            },
         });
         counts[mind] += 1;
     }
@@ -105,11 +122,25 @@ mod tests {
     // the same sequence so two engines are compared on identical input.
     #[test]
     fn minds_switch_and_contexts_grow_append_only() {
-        let spec = SyntheticSpec { minds: 4, acts: 24, shared_head_chars: 300, base_chars: 2000, tail_chars: 200, reply_chars: 50, switch: 0.6, seed: 7, n_predict: 1 };
+        let spec = SyntheticSpec {
+            minds: 4,
+            acts: 24,
+            shared_head_chars: 300,
+            base_chars: 2000,
+            tail_chars: 200,
+            reply_chars: 50,
+            switch: 0.6,
+            seed: 7,
+            n_predict: 1,
+        };
         let seq = build(&spec);
         assert_eq!(seq, build(&spec));
         assert_eq!(seq.minds().len(), 4);
-        let switches = seq.acts.windows(2).filter(|w| w[0].mind != w[1].mind).count();
+        let switches = seq
+            .acts
+            .windows(2)
+            .filter(|w| w[0].mind != w[1].mind)
+            .count();
         assert!(switches >= 8, "{switches} switches in 24 acts");
         let mut last: std::collections::HashMap<&MindId, &ActRequest> = Default::default();
         for act in &seq.acts {

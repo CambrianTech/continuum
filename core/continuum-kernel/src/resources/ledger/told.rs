@@ -28,7 +28,11 @@ impl ResourceLeaseLedger {
         for kind in ResourceKind::ALL {
             let capacity = self.capacity(kind);
             let budget = capacity.saturating_sub(self.external(kind));
-            self.core.apply(&Act::Room { place: kind, capacity: Bytes(capacity), budget: Bytes(budget) });
+            self.core.apply(&Act::Room {
+                place: kind,
+                capacity: Bytes(capacity),
+                budget: Bytes(budget),
+            });
         }
         // a floor is met by what its holder is granted or measured to hold, whichever is more: measured
         // residency is already in the reading, so withholding the whole floor on top counted it twice
@@ -38,8 +42,14 @@ impl ResourceLeaseLedger {
             .reservations
             .iter()
             .map(|((kind, consumer), floor)| {
-                let unleased = self.measured_by(consumer, *kind).saturating_sub(self.granted_to(consumer, *kind));
-                (owner_of(consumer), *kind, Bytes(floor.saturating_sub(unleased)))
+                let unleased = self
+                    .measured_by(consumer, *kind)
+                    .saturating_sub(self.granted_to(consumer, *kind));
+                (
+                    owner_of(consumer),
+                    *kind,
+                    Bytes(floor.saturating_sub(unleased)),
+                )
             })
             .collect();
         self.core.floors(floors);
@@ -55,7 +65,11 @@ impl ResourceLeaseLedger {
             Some(_) => self.measured(kind),
             None => self.physical_used(kind),
         };
-        let landed = self.pool_kinds_drawing_on(kind).iter().map(|k| self.landed_on(*k)).fold(0u64, u64::saturating_add);
+        let landed = self
+            .pool_kinds_drawing_on(kind)
+            .iter()
+            .map(|k| self.landed_on(*k))
+            .fold(0u64, u64::saturating_add);
         resident.saturating_sub(landed)
     }
 
@@ -65,14 +79,21 @@ impl ResourceLeaseLedger {
     /// being held. `place` answers the room from it ([`Ledger::room_if`]).
     ///
     /// [`Ledger::room_if`]: continuum_sage::place::Ledger::room_if
-    pub(super) fn freed_by_replacing(&self, consumer: &str, kind: ResourceKind) -> Vec<(ResourceKind, Bytes)> {
+    pub(super) fn freed_by_replacing(
+        &self,
+        consumer: &str,
+        kind: ResourceKind,
+    ) -> Vec<(ResourceKind, Bytes)> {
         let resident = self.measured_by(consumer, kind);
         let released = self.granted_to(consumer, kind).min(resident);
         let its_landed = self
             .leases
             .values()
             .filter(|held| held.meta.kind == kind && held.meta.consumer_id == consumer)
-            .map(|held| { let bytes = self.held_bytes(held); bytes.saturating_sub(held.pending(self.observed_for(kind), bytes)) })
+            .map(|held| {
+                let bytes = self.held_bytes(held);
+                bytes.saturating_sub(held.pending(self.observed_for(kind), bytes))
+            })
             .fold(0u64, u64::saturating_add);
         let axes = std::iter::once(kind).chain(self.backing.get(&kind).copied());
         axes.map(|axis| {
@@ -84,12 +105,30 @@ impl ResourceLeaseLedger {
             let retained = self
                 .measured
                 .iter()
-                .flat_map(|(owner, read)| { let kinds = &kinds; read.footprints.iter().filter(move |f| kinds.contains(&f.kind) && (owner != consumer || f.kind != kind)) })
+                .flat_map(|(owner, read)| {
+                    let kinds = &kinds;
+                    read.footprints.iter().filter(move |f| {
+                        kinds.contains(&f.kind) && (owner != consumer || f.kind != kind)
+                    })
+                })
                 .map(|f| f.bytes)
                 .fold(0u64, u64::saturating_add);
-            let landed = kinds.iter().map(|k| self.landed_on(*k)).fold(0u64, u64::saturating_add);
-            let after = reading.saturating_sub(resident).max(retained).saturating_sub(landed.saturating_sub(its_landed));
-            (axis, Bytes(self.external(axis).saturating_sub(after).saturating_add(released)))
+            let landed = kinds
+                .iter()
+                .map(|k| self.landed_on(*k))
+                .fold(0u64, u64::saturating_add);
+            let after = reading
+                .saturating_sub(resident)
+                .max(retained)
+                .saturating_sub(landed.saturating_sub(its_landed));
+            (
+                axis,
+                Bytes(
+                    self.external(axis)
+                        .saturating_sub(after)
+                        .saturating_add(released),
+                ),
+            )
         })
         .collect()
     }
@@ -99,7 +138,14 @@ impl ResourceLeaseLedger {
         if self.backing.contains_key(&kind) {
             return vec![kind];
         }
-        std::iter::once(kind).chain(self.backing.iter().filter(|(_, pool)| **pool == kind).map(|(k, _)| *k)).collect()
+        std::iter::once(kind)
+            .chain(
+                self.backing
+                    .iter()
+                    .filter(|(_, pool)| **pool == kind)
+                    .map(|(k, _)| *k),
+            )
+            .collect()
     }
 
     /// The bytes of `kind`'s leases proven landed in its accepted reading.
@@ -107,7 +153,10 @@ impl ResourceLeaseLedger {
         self.leases
             .values()
             .filter(|held| held.meta.kind == kind)
-            .map(|held| { let bytes = self.held_bytes(held); bytes.saturating_sub(held.pending(self.observed_for(kind), bytes)) })
+            .map(|held| {
+                let bytes = self.held_bytes(held);
+                bytes.saturating_sub(held.pending(self.observed_for(kind), bytes))
+            })
             .fold(0u64, u64::saturating_add)
     }
 }
@@ -136,7 +185,10 @@ impl ResourceLeaseLedger {
     /// A fresh `AskId` for `consumer`: its owner, and the ledger's next sequence.
     pub(super) fn ask_id(&mut self, consumer: &str) -> continuum_sage::place::AskId {
         self.next_seq += 1;
-        continuum_sage::place::AskId { owner: owner_of(consumer), seq: self.next_seq }
+        continuum_sage::place::AskId {
+            owner: owner_of(consumer),
+            seq: self.next_seq,
+        }
     }
 
     /// This authority's incarnation on the core (step 3 (3) makes it the daemon's start epoch).

@@ -81,7 +81,10 @@ impl Layer {
     /// that woke her, her own turns and the newest result): a divergence above one of these
     /// re-prefills what an epoch should have kept.
     fn of_the_view(self) -> bool {
-        !matches!(self, Layer::Framing | Layer::Conversation | Layer::NewestResult | Layer::Own | Layer::Tools)
+        !matches!(
+            self,
+            Layer::Framing | Layer::Conversation | Layer::NewestResult | Layer::Own | Layer::Tools
+        )
     }
 }
 
@@ -103,7 +106,10 @@ const TAGS: &[(&str, Layer)] = &[
     ("[workspace-map]", Layer::Walls),
     ("[actions]", Layer::ResultCollapsed),
     ("Recent results of your own actions", Layer::ResultCollapsed),
-    ("Older results, collapsed to pointers", Layer::ResultCollapsed),
+    (
+        "Older results, collapsed to pointers",
+        Layer::ResultCollapsed,
+    ),
     ("[steps taken this session]", Layer::ResultCollapsed),
     ("[Conversational Presence]", Layer::Framing),
     ("[Your own time]", Layer::Framing),
@@ -123,7 +129,10 @@ pub struct ResultHeader<'a> {
 pub fn result_header(text: &str) -> Option<ResultHeader<'_>> {
     let seq = crate::seq_after(text, "[result #")?;
     let header = &text[..text.find(']')?];
-    let operation = header.split("; ").find_map(|field| field.strip_prefix("operation ")).unwrap_or(""); // unwrap_or: a header without an operation names none
+    let operation = header
+        .split("; ")
+        .find_map(|field| field.strip_prefix("operation "))
+        .unwrap_or(""); // unwrap_or: a header without an operation names none
     let layer = if header.contains(" — collapsed") {
         Layer::ResultCollapsed
     } else if header.contains(" — summary") {
@@ -131,11 +140,17 @@ pub fn result_header(text: &str) -> Option<ResultHeader<'_>> {
     } else {
         Layer::ResultWhole
     };
-    Some(ResultHeader { seq, operation, layer })
+    Some(ResultHeader {
+        seq,
+        operation,
+        layer,
+    })
 }
 
 fn has_tool_result(message: &Value) -> bool {
-    message["content"].as_array().is_some_and(|parts| parts.iter().any(|part| part["type"] == "tool_result"))
+    message["content"]
+        .as_array()
+        .is_some_and(|parts| parts.iter().any(|part| part["type"] == "tool_result"))
 }
 
 /// Each message's layer, in order.
@@ -150,7 +165,11 @@ pub fn classify(messages: &[Value]) -> Vec<Layer> {
                 return Layer::Own;
             }
             if has_tool_result(message) {
-                return if last_assistant.is_some_and(|last| index > last) { Layer::NewestResult } else { Layer::ResultWhole };
+                return if last_assistant.is_some_and(|last| index > last) {
+                    Layer::NewestResult
+                } else {
+                    Layer::ResultWhole
+                };
             }
             let text = text(message);
             let text = text.trim_start();
@@ -165,7 +184,11 @@ pub fn classify(messages: &[Value]) -> Vec<Layer> {
                 return block;
             }
             // Any other `[faculty]\n` block is a standing block of the room.
-            if text.strip_prefix('[').and_then(|rest| rest.split_once("]\n")).is_some_and(|(name, _)| !name.contains(' ')) {
+            if text
+                .strip_prefix('[')
+                .and_then(|rest| rest.split_once("]\n"))
+                .is_some_and(|(name, _)| !name.contains(' '))
+            {
                 block = Layer::Walls;
                 return Layer::Walls;
             }
@@ -191,21 +214,32 @@ pub struct Breakdown {
 fn read_path(text: &str) -> Option<&str> {
     let rest = &text[text.find("code/read(")? + "code/read(".len()..];
     let args = &rest[..rest.find(')')?];
-    args.split(", ").find_map(|arg| arg.strip_prefix("file_path="))
+    args.split(", ")
+        .find_map(|arg| arg.strip_prefix("file_path="))
 }
 
 pub fn breakdown(request: &Value) -> Breakdown {
-    let messages = request["messages"].as_array().map(Vec::as_slice).unwrap_or(&[]); // unwrap_or: a request without messages has none to class
+    let messages = request["messages"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]); // unwrap_or: a request without messages has none to class
     let layers = classify(messages);
     let texts: Vec<String> = messages.iter().map(text).collect();
     let mut out = Breakdown::default();
-    let system = request["systemPrompt"].as_str().map_or(0, |s| s.chars().count()); // map_or: no system prompt sends none
-    let tools = request["tools"].as_array().map_or(0, |_| request["tools"].to_string().chars().count()); // map_or: no tools sends no schemas
+    let system = request["systemPrompt"]
+        .as_str()
+        .map_or(0, |s| s.chars().count()); // map_or: no system prompt sends none
+    let tools = request["tools"]
+        .as_array()
+        .map_or(0, |_| request["tools"].to_string().chars().count()); // map_or: no tools sends no schemas
     *out.chars.entry(Layer::Framing).or_default() += system;
     *out.chars.entry(Layer::Tools).or_default() += tools;
     let mut seen: HashMap<&str, usize> = HashMap::new();
     let mut reads: HashMap<&str, Vec<usize>> = HashMap::new();
-    let newest_seq = texts.iter().filter_map(|t| result_header(t).map(|h| h.seq)).max();
+    let newest_seq = texts
+        .iter()
+        .filter_map(|t| result_header(t).map(|h| h.seq))
+        .max();
     for (text, layer) in texts.iter().zip(&layers) {
         let chars = text.chars().count();
         *out.chars.entry(*layer).or_default() += chars;
@@ -227,7 +261,11 @@ pub fn breakdown(request: &Value) -> Breakdown {
             }
         }
     }
-    out.duplicate_read_chars = reads.values().filter(|sizes| sizes.len() > 1).map(|sizes| sizes.iter().sum::<usize>() - sizes.iter().max().copied().unwrap_or(0)).sum(); // unwrap_or: filtered to two or more sizes
+    out.duplicate_read_chars = reads
+        .values()
+        .filter(|sizes| sizes.len() > 1)
+        .map(|sizes| sizes.iter().sum::<usize>() - sizes.iter().max().copied().unwrap_or(0))
+        .sum(); // unwrap_or: filtered to two or more sizes
     out.total_chars = out.chars.values().sum();
     out
 }
@@ -267,9 +305,20 @@ pub fn divergence(previous: &Value, request: &Value) -> Divergence {
     if previous["tools"] != request["tools"] {
         return Divergence::Tools;
     }
-    let before = previous["messages"].as_array().map(Vec::as_slice).unwrap_or(&[]); // unwrap_or: no messages, nothing to compare
-    let after = request["messages"].as_array().map(Vec::as_slice).unwrap_or(&[]); // unwrap_or: no messages, nothing to compare
-    let Some(index) = before.iter().zip(after).position(|(a, b)| a != b).or((before.len() > after.len()).then_some(after.len())) else {
+    let before = previous["messages"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]); // unwrap_or: no messages, nothing to compare
+    let after = request["messages"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]); // unwrap_or: no messages, nothing to compare
+    let Some(index) = before
+        .iter()
+        .zip(after)
+        .position(|(a, b)| a != b)
+        .or((before.len() > after.len()).then_some(after.len()))
+    else {
         return Divergence::Append;
     };
     let layers = classify(before);
@@ -353,11 +402,29 @@ mod tests {
         if let Some(messages) = longer.as_array_mut() {
             messages.push(json!({"role": "assistant", "content": "ok"}));
         }
-        assert_eq!(divergence(&request(base.clone()), &request(views)), Divergence::View { index: 1, layer: Layer::OpenViews });
-        assert_eq!(divergence(&request(base.clone()), &request(clock)), Divergence::Tail { index: 2, layer: Layer::Framing });
-        assert_eq!(divergence(&request(base.clone()), &request(longer)), Divergence::Append);
+        assert_eq!(
+            divergence(&request(base.clone()), &request(views)),
+            Divergence::View {
+                index: 1,
+                layer: Layer::OpenViews
+            }
+        );
+        assert_eq!(
+            divergence(&request(base.clone()), &request(clock)),
+            Divergence::Tail {
+                index: 2,
+                layer: Layer::Framing
+            }
+        );
+        assert_eq!(
+            divergence(&request(base.clone()), &request(longer)),
+            Divergence::Append
+        );
         let mut other_system = request(base.clone());
         other_system["systemPrompt"] = json!("new");
-        assert_eq!(divergence(&request(base), &other_system), Divergence::SystemPrompt);
+        assert_eq!(
+            divergence(&request(base), &other_system),
+            Divergence::SystemPrompt
+        );
     }
 }

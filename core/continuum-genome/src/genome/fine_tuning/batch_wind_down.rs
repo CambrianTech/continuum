@@ -38,7 +38,8 @@ struct TrainStatus {
 
 impl TrainStatus {
     fn still_running(&self, work: &ResidentWork) -> bool {
-        self.out.as_deref() == Some(work.out.as_str()) && !matches!(self.state.as_str(), "idle" | "done" | "cancelled" | "error")
+        self.out.as_deref() == Some(work.out.as_str())
+            && !matches!(self.state.as_str(), "idle" | "done" | "cancelled" | "error")
     }
 }
 
@@ -63,7 +64,12 @@ pub async fn wind_down(home: PathBuf, daemon: std::sync::Arc<ResourceDaemon>) {
     }
 }
 
-async fn end(store: &Path, client: &reqwest::Client, daemon: &std::sync::Arc<ResourceDaemon>, work: &ResidentWork) -> String {
+async fn end(
+    store: &Path,
+    client: &reqwest::Client,
+    daemon: &std::sync::Arc<ResourceDaemon>,
+    work: &ResidentWork,
+) -> String {
     match work.engine.liveness() {
         Liveness::Dead => return release(store, work, "its engine is gone"),
         Liveness::Unknown => return "held: its engine's liveness cannot be read".into(),
@@ -71,29 +77,52 @@ async fn end(store: &Path, client: &reqwest::Client, daemon: &std::sync::Arc<Res
     }
     // the run's memory is in use until the engine stops it: account for it while it winds down
     let _lease = (work.reserved_bytes > 0).then(|| {
-        let consumer = if work.consumer.is_empty() { format!("genome-train:{}", work.job) } else { work.consumer.clone() };
-        daemon.acquire_guarded(&crate::inference::training_admission::request(&consumer, work.bound_memory(), work.reserved_bytes))
+        let consumer = if work.consumer.is_empty() {
+            format!("genome-train:{}", work.job)
+        } else {
+            work.consumer.clone()
+        };
+        daemon.acquire_guarded(&crate::inference::training_admission::request(
+            &consumer,
+            work.bound_memory(),
+            work.reserved_bytes,
+        ))
     });
     let root = work.engine.root_url();
     let since = tokio::time::Instant::now();
     while since.elapsed() < SETTLE {
-        let status = client.get(format!("{root}/train")).timeout(Duration::from_secs(10)).send().await;
+        let status = client
+            .get(format!("{root}/train"))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await;
         let status = match status {
             Ok(reply) if reply.status().is_success() => reply.json::<TrainStatus>().await.ok(),
             _ => None,
         };
         match status {
-            Some(status) if !status.still_running(work) => return release(store, work, "its engine no longer trains it"),
+            Some(status) if !status.still_running(work) => {
+                return release(store, work, "its engine no longer trains it")
+            }
             Some(_) => {
                 // a refused or lost cancel is asked again; the status decides
-                let _ = client.post(format!("{root}/train/cancel")).timeout(Duration::from_secs(10)).send().await;
+                let _ = client
+                    .post(format!("{root}/train/cancel"))
+                    .timeout(Duration::from_secs(10))
+                    .send()
+                    .await;
             }
-            None if work.engine.liveness() == Liveness::Dead => return release(store, work, "its engine died while it was being stopped"),
+            None if work.engine.liveness() == Liveness::Dead => {
+                return release(store, work, "its engine died while it was being stopped")
+            }
             None => {}
         }
         tokio::time::sleep(POLL).await;
     }
-    format!("held: its engine did not report the run ended within {}s; the next boot asks again", SETTLE.as_secs())
+    format!(
+        "held: its engine did not report the run ended within {}s; the next boot asks again",
+        SETTLE.as_secs()
+    )
 }
 
 fn release(store: &Path, work: &ResidentWork, why: &str) -> String {

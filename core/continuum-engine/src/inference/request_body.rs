@@ -7,7 +7,9 @@
 use serde_json::{json, Value};
 
 use crate::ai::openai_adapter::OpenAICompatibleConfig;
-use crate::ai::types::{ChatMessage, ContentPart, MessageContent, TextGenerationRequest, ToolChoice};
+use crate::ai::types::{
+    ChatMessage, ContentPart, MessageContent, TextGenerationRequest, ToolChoice,
+};
 use crate::model_registry::Capability;
 
 /// Finish `body` for the wire: the think term ([`apply_think`]), `response_format`, native tools +
@@ -57,7 +59,10 @@ pub fn apply_think(think: crate::ai::types::Think, body: &mut Value) -> Option<u
     let budget = think.budget()?.0;
     let obj = body.as_object_mut()?;
     if budget == 0 {
-        obj.insert("chat_template_kwargs".to_string(), json!({ "enable_thinking": false }));
+        obj.insert(
+            "chat_template_kwargs".to_string(),
+            json!({ "enable_thinking": false }),
+        );
     }
     obj.insert("reasoning_budget_tokens".to_string(), json!(budget));
     Some(u64::from(budget))
@@ -99,7 +104,8 @@ pub(crate) fn finish_body(
     // think: the fork's template wraps the schema in its reasoning rule, so a format composes
     // with any think budget (`apply_think`).
     if let Some(format) = &request.response_format {
-        if let Ok(value) = serde_json::to_value(format) { // boundary: the structured-output format is JSON on the request wire
+        if let Ok(value) = serde_json::to_value(format) {
+            // boundary: the structured-output format is JSON on the request wire
             body["response_format"] = value;
         }
         // The completed body is encoded once at dispatch. Its size and native
@@ -114,11 +120,14 @@ pub(crate) fn finish_body(
     if let Some(tools) = &request.tools {
         if !tools.is_empty()
             && cfg.capabilities.contains(&Capability::ToolUse)
-            && cfg.tool_protocol
-                == crate::model_registry::ToolProtocol::NativeFunctionCalling
+            && cfg.tool_protocol == crate::model_registry::ToolProtocol::NativeFunctionCalling
         {
             body["tools"] = json!(openai_tools(tools));
-            if let Some(tail) = request.tail_tools.as_deref().filter(|tail| !tail.is_empty()) {
+            if let Some(tail) = request
+                .tail_tools
+                .as_deref()
+                .filter(|tail| !tail.is_empty())
+            {
                 // Our fork's field: only an engine verified to take it gets it (a cloud provider
                 // would reject an unknown field, a stock llama-server would ignore it).
                 if tail_tools {
@@ -159,7 +168,10 @@ pub(crate) fn finish_body(
         temperature = body.get("temperature").and_then(|t| t.as_f64()).unwrap_or(-1.0), // unwrap_or: probe field, -1 = the body carries no temperature
         "outbound chat request tool surface"
     );
-    let carried_tail = request.tail_tools.as_deref().is_some_and(|tail| !tail.is_empty());
+    let carried_tail = request
+        .tail_tools
+        .as_deref()
+        .is_some_and(|tail| !tail.is_empty());
     if carried_tail && body.get("tail_tools").is_none() {
         // Every path that leaves a requested tail off the wire lands here: refused, never dropped.
         continuum_base::probe!(
@@ -168,7 +180,11 @@ pub(crate) fn finish_body(
             tail_tools_accepted = tail_tools,
             "the request carries tail verbs its destination cannot take: refused for a rebuild"
         );
-        return Err(crate::ai::inference_error::InferenceError::TailToolsUnreachable { model: model.to_owned() });
+        return Err(
+            crate::ai::inference_error::InferenceError::TailToolsUnreachable {
+                model: model.to_owned(),
+            },
+        );
     }
     Ok(())
 }
@@ -259,7 +275,14 @@ pub(crate) fn format_messages(
 ) -> (Vec<Value>, Option<usize>) {
     // Her thinking is never a text token in her messages: it is her think term's, on the body
     // (`apply_think`), so the messages she was served are the messages she wrote.
-    wire_messages_marking(messages, system_prompt, vision_native, audio_native, &cfg.provider_id, view)
+    wire_messages_marking(
+        messages,
+        system_prompt,
+        vision_native,
+        audio_native,
+        &cfg.provider_id,
+        view,
+    )
 }
 
 /// The wire messages for a request: the system prompt, then each message with its
@@ -274,7 +297,15 @@ pub fn wire_messages(
     audio_native: bool,
     provider: &str,
 ) -> Vec<Value> {
-    wire_messages_marking(messages, system_prompt, vision_native, audio_native, provider, None).0
+    wire_messages_marking(
+        messages,
+        system_prompt,
+        vision_native,
+        audio_native,
+        provider,
+        None,
+    )
+    .0
 }
 
 /// [`wire_messages`], and how many leading wire messages come from `messages[..mark]`: the
@@ -349,7 +380,9 @@ pub(crate) fn wire_messages_marking(
                     let tool_calls: Vec<Value> = parts
                         .iter()
                         .filter_map(|p| match p {
-                            ContentPart::ToolUse { id, name, input } => Some(wire_tool_call(id, name, input)),
+                            ContentPart::ToolUse { id, name, input } => {
+                                Some(wire_tool_call(id, name, input))
+                            }
                             _ => None,
                         })
                         .collect();
@@ -451,16 +484,21 @@ pub(crate) fn wire_messages_marking(
 /// OpenAI-compatible audio uses encoded WAV/MP3, not an image data URL.
 /// Unsupported inputs stay visible as failures rather than vanishing from the ask.
 fn wire_audio(audio: &crate::ai::types::AudioInput, native: bool) -> Value {
-    let unavailable = |reason: &str| json!({
-        "type": "text", "text": format!("[Audio was not attached: {reason}. Audio contents have not been perceived.]")
-    });
+    let unavailable = |reason: &str| {
+        json!({
+            "type": "text", "text": format!("[Audio was not attached: {reason}. Audio contents have not been perceived.]")
+        })
+    };
     if !native {
         return unavailable("the target model has no declared AudioInput capability");
     }
     let (mime, data) = if let Some(data) = audio.base64.as_deref() {
         (audio.mime_type.as_deref(), data)
     } else if let Some(url) = audio.url.as_deref() {
-        let Some((header, data)) = url.strip_prefix("data:").and_then(|s| s.split_once(";base64,")) else {
+        let Some((header, data)) = url
+            .strip_prefix("data:")
+            .and_then(|s| s.split_once(";base64,"))
+        else {
             return unavailable("audio must be resolved to encoded bytes before request assembly");
         };
         (Some(header), data)
@@ -600,12 +638,16 @@ mod tests {
                 {"type":"image", "image":{"base64":"pixels", "mimeType":"image/png"}},
                 {"type":"audio", "audio":{"base64":"sound", "mimeType":"audio/wav"}}
             ]
-        })).unwrap();
+        }))
+        .unwrap();
         let wire = wire_messages(&[message.clone()], None, true, true, "test");
         assert_eq!(wire.len(), 2);
         assert_eq!(wire[0]["tool_call_id"], "capture-1");
         assert_eq!(wire[1]["role"], "user");
-        assert_eq!(wire[1]["content"][1]["image_url"]["url"], "data:image/png;base64,pixels");
+        assert_eq!(
+            wire[1]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,pixels"
+        );
         assert_eq!(wire[1]["content"][2]["input_audio"]["data"], "sound");
         let mut second = message.clone();
         if let MessageContent::Parts(parts) = &mut second.content {
@@ -614,12 +656,22 @@ mod tests {
             }
         }
         let batch = wire_messages(&[message.clone(), second], None, true, true, "test");
-        assert_eq!(batch.iter().map(|m| m["role"].as_str().unwrap()).collect::<Vec<_>>(),
-            ["tool", "tool", "user", "user"]);
+        assert_eq!(
+            batch
+                .iter()
+                .map(|m| m["role"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["tool", "tool", "user", "user"]
+        );
         assert_eq!(batch[1]["tool_call_id"], "capture-2");
         let mut only_result = message;
-        if let MessageContent::Parts(parts) = &mut only_result.content { parts.truncate(1); }
-        assert_eq!(wire_messages(&[only_result], None, true, true, "test").len(), 1);
+        if let MessageContent::Parts(parts) = &mut only_result.content {
+            parts.truncate(1);
+        }
+        assert_eq!(
+            wire_messages(&[only_result], None, true, true, "test").len(),
+            1
+        );
     }
 
     // what this catches: a think budget sized anywhere but by her caller's measured need. The one
@@ -630,17 +682,34 @@ mod tests {
     fn the_think_budget_is_the_callers_measured_one_and_nothing_else() {
         use crate::ai::types::{Think, ThinkBudget};
         let mut act = json!({ "model": "m", "max_tokens": 434 });
-        assert_eq!(apply_think(Think::Budget(ThinkBudget(338)), &mut act), Some(338));
+        assert_eq!(
+            apply_think(Think::Budget(ThinkBudget(338)), &mut act),
+            Some(338)
+        );
         assert_eq!(act["reasoning_budget_tokens"], json!(338));
         assert!(act.get("chat_template_kwargs").is_none(), "a budget thinks");
         let mut closed = json!({ "model": "m", "max_tokens": 96 });
-        assert_eq!(apply_think(Think::Budget(ThinkBudget(0)), &mut closed), Some(0), "zero is a budget: no thinking");
+        assert_eq!(
+            apply_think(Think::Budget(ThinkBudget(0)), &mut closed),
+            Some(0),
+            "zero is a budget: no thinking"
+        );
         assert_eq!(closed["reasoning_budget_tokens"], json!(0));
-        assert_eq!(closed["chat_template_kwargs"]["enable_thinking"], json!(false), "her caller said no think");
+        assert_eq!(
+            closed["chat_template_kwargs"]["enable_thinking"],
+            json!(false),
+            "her caller said no think"
+        );
         let mut none = json!({ "model": "m", "max_tokens": 400 });
         assert_eq!(apply_think(Think::ModelDefault, &mut none), None);
-        assert!(none.get("reasoning_budget_tokens").is_none(), "no caller budget, no rule of its own");
-        assert!(none.get("chat_template_kwargs").is_none(), "no think term: the model's default");
+        assert!(
+            none.get("reasoning_budget_tokens").is_none(),
+            "no caller budget, no rule of its own"
+        );
+        assert!(
+            none.get("chat_template_kwargs").is_none(),
+            "no think term: the model's default"
+        );
     }
 
     // what this catches: a side rule deciding her thinking (Cormac, fork 0d7dda6ae, 2026-11-06: ANY
@@ -653,22 +722,71 @@ mod tests {
     fn a_response_format_never_turns_her_thinking_off_only_her_think_term_does() {
         use crate::ai::types::{ResponseFormat, Think, ThinkBudget};
         for format in [ResponseFormat::JsonObject, ResponseFormat::Text] {
-            let request = TextGenerationRequest { purpose: Some(ACT_PURPOSE.into()), response_format: Some(format.clone()), ..Default::default() };
+            let request = TextGenerationRequest {
+                purpose: Some(ACT_PURPOSE.into()),
+                response_format: Some(format.clone()),
+                ..Default::default()
+            };
             let mut body = json!({ "model": "m", "max_tokens": 434 });
-            assert!(finish_body(&gateway(true), &request, "m", false, Think::Budget(ThinkBudget(40)), &mut body).is_ok());
-            assert!(body.get("chat_template_kwargs").is_none(), "{format:?}: the format constrains the answer, not the think");
-            assert_eq!(body["reasoning_budget_tokens"], json!(40), "{format:?}: at her budget");
-            assert!(body.get("response_format").is_some(), "{format:?}: forwarded");
+            assert!(finish_body(
+                &gateway(true),
+                &request,
+                "m",
+                false,
+                Think::Budget(ThinkBudget(40)),
+                &mut body
+            )
+            .is_ok());
+            assert!(
+                body.get("chat_template_kwargs").is_none(),
+                "{format:?}: the format constrains the answer, not the think"
+            );
+            assert_eq!(
+                body["reasoning_budget_tokens"],
+                json!(40),
+                "{format:?}: at her budget"
+            );
+            assert!(
+                body.get("response_format").is_some(),
+                "{format:?}: forwarded"
+            );
 
             let mut off = json!({ "model": "m", "max_tokens": 96 });
-            assert!(finish_body(&gateway(true), &request, "m", false, Think::Budget(ThinkBudget(0)), &mut off).is_ok());
-            assert_eq!(off["chat_template_kwargs"]["enable_thinking"], json!(false), "{format:?}: her caller said no think");
-            assert_eq!(off["reasoning_budget_tokens"], json!(0), "{format:?}: and the sampler hears it");
+            assert!(finish_body(
+                &gateway(true),
+                &request,
+                "m",
+                false,
+                Think::Budget(ThinkBudget(0)),
+                &mut off
+            )
+            .is_ok());
+            assert_eq!(
+                off["chat_template_kwargs"]["enable_thinking"],
+                json!(false),
+                "{format:?}: her caller said no think"
+            );
+            assert_eq!(
+                off["reasoning_budget_tokens"],
+                json!(0),
+                "{format:?}: and the sampler hears it"
+            );
 
             let mut passthrough = json!({ "model": "m", "max_tokens": 96 });
-            assert!(finish_body(&gateway(true), &request, "m", false, Think::ModelDefault, &mut passthrough).is_ok());
-            assert!(passthrough.get("reasoning_budget_tokens").is_none() && passthrough.get("chat_template_kwargs").is_none(),
-                "{format:?}: only a named ModelDefault leaves the think to the model");
+            assert!(finish_body(
+                &gateway(true),
+                &request,
+                "m",
+                false,
+                Think::ModelDefault,
+                &mut passthrough
+            )
+            .is_ok());
+            assert!(
+                passthrough.get("reasoning_budget_tokens").is_none()
+                    && passthrough.get("chat_template_kwargs").is_none(),
+                "{format:?}: only a named ModelDefault leaves the think to the model"
+            );
         }
     }
 
@@ -698,28 +816,59 @@ mod tests {
     #[test]
     fn the_view_end_is_a_wire_prefix_the_next_act_resends_and_only_llamacpp_hears_it() {
         let text = |role: &str, body: &str| ChatMessage::text(role, body);
-        let reply = |id: &str| -> ChatMessage { serde_json::from_value(json!({ "role": "user", "content": [
-            {"type":"tool_result", "tool_use_id": id, "content":"done"},
-            {"type":"image", "image":{"base64":"pixels", "mimeType":"image/png"}}
-        ]})).unwrap() };
+        let reply = |id: &str| -> ChatMessage {
+            serde_json::from_value(json!({ "role": "user", "content": [
+                {"type":"tool_result", "tool_use_id": id, "content":"done"},
+                {"type":"image", "image":{"base64":"pixels", "mimeType":"image/png"}}
+            ]}))
+            .unwrap()
+        };
         // This act: her view is [her note, a tool reply with pixels]; the ask is the tail.
         let this_act = [text("user", "note"), reply("call-1"), text("user", "ask")];
-        let (wire, end) = wire_messages_marking(&this_act, Some("system"), true, true, "test", Some(2));
+        let (wire, end) =
+            wire_messages_marking(&this_act, Some("system"), true, true, "test", Some(2));
         // system, note, the reply; its observation is still held when the tail starts.
         assert_eq!(end, Some(3));
         assert_eq!(wire.len(), 5);
         // The next act's view appends another reply to the same group, then a new tail.
-        let next_act = [text("user", "note"), reply("call-1"), reply("call-2"), text("user", "ask again")];
-        let (next, _) = wire_messages_marking(&next_act, Some("system"), true, true, "test", Some(3));
-        assert_eq!(wire[..3], next[..3], "the prefix the view end names is resent byte for byte");
+        let next_act = [
+            text("user", "note"),
+            reply("call-1"),
+            reply("call-2"),
+            text("user", "ask again"),
+        ];
+        let (next, _) =
+            wire_messages_marking(&next_act, Some("system"), true, true, "test", Some(3));
+        assert_eq!(
+            wire[..3],
+            next[..3],
+            "the prefix the view end names is resent byte for byte"
+        );
         assert_ne!(wire[3], next[3], "the held observation is not part of it");
-        assert_eq!(wire_messages_marking(&this_act, None, true, true, "test", Some(3)).1, Some(4), "every message is view");
-        assert_eq!(wire_messages_marking(&this_act, None, true, true, "test", Some(4)).1, None);
+        assert_eq!(
+            wire_messages_marking(&this_act, None, true, true, "test", Some(3)).1,
+            Some(4),
+            "every message is view"
+        );
+        assert_eq!(
+            wire_messages_marking(&this_act, None, true, true, "test", Some(4)).1,
+            None
+        );
 
-        let request = TextGenerationRequest { messages: this_act.to_vec(), view_messages: Some(2), ..Default::default() };
+        let request = TextGenerationRequest {
+            messages: this_act.to_vec(),
+            view_messages: Some(2),
+            ..Default::default()
+        };
         let served = build_base_body(&gateway(true), &request, "m", true, true);
-        assert_eq!(served["view_messages"], json!(2), "no system prompt: note and the reply");
-        assert!(build_base_body(&gateway(false), &request, "m", true, true).get("view_messages").is_none());
+        assert_eq!(
+            served["view_messages"],
+            json!(2),
+            "no system prompt: note and the reply"
+        );
+        assert!(build_base_body(&gateway(false), &request, "m", true, true)
+            .get("view_messages")
+            .is_none());
     }
 
     // what this catches: a tail-loaded verb not reaching a llama.cpp-family server (she could
@@ -744,16 +893,56 @@ mod tests {
         };
         let cfg = gateway;
         let mut served = json!({ "model": "m" });
-        assert!(finish_body(&cfg(true), &request, "m", true, crate::ai::types::Think::ModelDefault, &mut served).is_ok());
-        assert_eq!(served["tools"].as_array().map(Vec::len), Some(1), "the head holds only its own verbs");
-        assert_eq!(served["tail_tools"][0]["function"]["name"], "code_git_apply");
+        assert!(finish_body(
+            &cfg(true),
+            &request,
+            "m",
+            true,
+            crate::ai::types::Think::ModelDefault,
+            &mut served
+        )
+        .is_ok());
+        assert_eq!(
+            served["tools"].as_array().map(Vec::len),
+            Some(1),
+            "the head holds only its own verbs"
+        );
+        assert_eq!(
+            served["tail_tools"][0]["function"]["name"],
+            "code_git_apply"
+        );
         // A tail the destination cannot take is refused for a rebuild, never silently dropped.
         let mut cloud = json!({ "model": "m" });
         assert_eq!(
-            finish_body(&cfg(false), &request, "m", false, crate::ai::types::Think::ModelDefault, &mut cloud),
-            Err(crate::ai::inference_error::InferenceError::TailToolsUnreachable { model: "m".into() })
+            finish_body(
+                &cfg(false),
+                &request,
+                "m",
+                false,
+                crate::ai::types::Think::ModelDefault,
+                &mut cloud
+            ),
+            Err(
+                crate::ai::inference_error::InferenceError::TailToolsUnreachable {
+                    model: "m".into()
+                }
+            )
         );
-        let headless = TextGenerationRequest { tail_tools: None, ..request.clone() };
-        assert!(finish_body(&cfg(false), &headless, "m", false, crate::ai::types::Think::ModelDefault, &mut json!({ "model": "m" })).is_ok(), "no tail, nothing to refuse");
+        let headless = TextGenerationRequest {
+            tail_tools: None,
+            ..request.clone()
+        };
+        assert!(
+            finish_body(
+                &cfg(false),
+                &headless,
+                "m",
+                false,
+                crate::ai::types::Think::ModelDefault,
+                &mut json!({ "model": "m" })
+            )
+            .is_ok(),
+            "no tail, nothing to refuse"
+        );
     }
 }

@@ -6,7 +6,11 @@ use super::*;
 /// the DESIGN (N minds over M slots, paged like registers), never a fault — the
 /// roster is not capped here.
 pub fn citizen_slots(n_slots: u32) -> u32 {
-    if n_slots >= 3 { n_slots - 1 } else { n_slots }
+    if n_slots >= 3 {
+        n_slots - 1
+    } else {
+        n_slots
+    }
 }
 
 /// A slot pinned for the duration of a turn — while held, the pool cannot evict
@@ -102,7 +106,9 @@ pub fn class_for(purpose: Option<&str>) -> SlotClass {
         | Some("local-coding-agent")
         | Some("serving-smoke-probe")
         | Some("cognition/replay-request") => SlotClass::Probe,
-        Some("dream-consolidation") | Some("dream-belief-review") | Some("wanderer-historian") => SlotClass::Dream,
+        Some("dream-consolidation") | Some("dream-belief-review") | Some("wanderer-historian") => {
+            SlotClass::Dream
+        }
         Some(crate::inference::request_body::FORK_ACT_PURPOSE)
         | Some(crate::inference::request_body::FORK_DELIBERATION_PURPOSE) => SlotClass::Fork,
         _ => SlotClass::Background,
@@ -122,7 +128,9 @@ impl SlotClass {
         match self {
             SlotClass::Turn => PageKey::mind(persona?),
             SlotClass::Fork => ForkKey::new(persona?, room?).map(PageKey::Fork),
-            SlotClass::Sidecar | SlotClass::Background | SlotClass::Dream | SlotClass::Probe => None,
+            SlotClass::Sidecar | SlotClass::Background | SlotClass::Dream | SlotClass::Probe => {
+                None
+            }
         }
     }
 }
@@ -252,7 +260,11 @@ pub struct SlotPaging {
 }
 
 impl SlotPaging {
-    pub(super) fn judged(slot: u32, save_first: Option<PageKey>, basis: super::SequenceBasis) -> Self {
+    pub(super) fn judged(
+        slot: u32,
+        save_first: Option<PageKey>,
+        basis: super::SequenceBasis,
+    ) -> Self {
         use super::SequenceBasis::*;
         Self {
             slot,
@@ -278,7 +290,8 @@ pub const KV_PAGE_STORE_MAX_BYTES: u64 = 128 * 1024 * 1024 * 1024;
 /// A page younger than this is an active resident's working set: never trimmed.
 pub const KV_PAGE_MIN_AGE_MS: u64 = 24 * 60 * 60 * 1000;
 
-pub(super) static PAGE_DIR: parking_lot::Mutex<Option<std::path::PathBuf>> = parking_lot::Mutex::new(None);
+pub(super) static PAGE_DIR: parking_lot::Mutex<Option<std::path::PathBuf>> =
+    parking_lot::Mutex::new(None);
 
 /// The spawn — the one place that knows the live geometry dir — registers it so
 /// a save can trim the store it just wrote into.
@@ -319,7 +332,11 @@ pub fn page_sidecar_bytes(page: &str) -> Option<u64> {
     let dir = PAGE_DIR.lock().clone()?;
     let sizes: Vec<u64> = PAGE_SIDECARS
         .iter()
-        .filter_map(|s| std::fs::metadata(dir.join(format!("{page}{s}"))).ok().map(|m| m.len()))
+        .filter_map(|s| {
+            std::fs::metadata(dir.join(format!("{page}{s}")))
+                .ok()
+                .map(|m| m.len())
+        })
         .collect();
     (!sizes.is_empty()).then(|| sizes.iter().sum())
 }
@@ -328,7 +345,9 @@ pub fn page_sidecar_bytes(page: &str) -> Option<u64> {
 /// and its sidecars)). Reads the dir once. A dir that does not exist holds no pages, and an entry
 /// that vanishes between the listing and its stat (a trim racing this read) is skipped; any other
 /// failure is an error, so no reader mistakes an unreadable store for an empty one (root on #5060).
-pub(super) fn pages_in(dir: &std::path::Path) -> Result<std::collections::HashMap<String, (std::time::SystemTime, u64)>, String> {
+pub(super) fn pages_in(
+    dir: &std::path::Path,
+) -> Result<std::collections::HashMap<String, (std::time::SystemTime, u64)>, String> {
     let mut pages = std::collections::HashMap::new();
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -348,10 +367,13 @@ pub(super) fn pages_in(dir: &std::path::Path) -> Result<std::collections::HashMa
         if !(md.is_file() && page.starts_with("a-") && page.ends_with(".bin")) {
             continue;
         }
-        let entry = pages.entry(page).or_insert((std::time::SystemTime::UNIX_EPOCH, 0));
+        let entry = pages
+            .entry(page)
+            .or_insert((std::time::SystemTime::UNIX_EPOCH, 0));
         entry.1 += md.len();
         if sidecar.is_none() {
-            entry.0 = md.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH); // unwrap_or: an unreadable mtime sorts oldest, the safe side for an eviction candidate and the least likely sample
+            entry.0 = md.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            // unwrap_or: an unreadable mtime sorts oldest, the safe side for an eviction candidate and the least likely sample
         }
     }
     Ok(pages)
@@ -360,7 +382,10 @@ pub(super) fn pages_in(dir: &std::path::Path) -> Result<std::collections::HashMa
 /// The sizes of the newest `n` saved states in `dir` (each page with its sidecars), oldest
 /// first, or why the dir could not be read ([`pages_in`]).
 pub(super) fn newest_page_states(dir: &std::path::Path, n: usize) -> Result<Vec<u64>, String> {
-    let mut by_age: Vec<(std::time::SystemTime, u64)> = pages_in(dir)?.into_values().filter(|(_, b)| *b > 0).collect();
+    let mut by_age: Vec<(std::time::SystemTime, u64)> = pages_in(dir)?
+        .into_values()
+        .filter(|(_, b)| *b > 0)
+        .collect();
     by_age.sort_by_key(|(t, _)| *t);
     let skip = by_age.len().saturating_sub(n);
     Ok(by_age.into_iter().skip(skip).map(|(_, b)| b).collect())
@@ -376,11 +401,21 @@ pub fn trim_page_store_after_save(just_saved: &str) {
     // The page just written IS one mind's whole saved state (tokens, KV, recurrent state, and
     // the context checkpoints in its sidecar): a measurement of what the host prompt cache
     // must hold per mind, which the KV estimate alone misses on a hybrid model.
-    let page_bytes = |name: &str| std::fs::metadata(dir.join(name)).map(|m| m.len()).unwrap_or(0); // unwrap_or: an absent sidecar adds nothing
-    let state = PAGE_SIDECARS.iter().fold(page_bytes(just_saved), |sum, s| sum.saturating_add(page_bytes(&format!("{just_saved}{s}"))));
+    let page_bytes = |name: &str| {
+        std::fs::metadata(dir.join(name))
+            .map(|m| m.len())
+            .unwrap_or(0)
+    }; // unwrap_or: an absent sidecar adds nothing
+    let state = PAGE_SIDECARS.iter().fold(page_bytes(just_saved), |sum, s| {
+        sum.saturating_add(page_bytes(&format!("{just_saved}{s}")))
+    });
     note_state_bytes(&dir, state);
-    let (removed, freed, kept) =
-        trim_page_store(&dir, just_saved, KV_PAGE_STORE_MAX_BYTES, KV_PAGE_MIN_AGE_MS);
+    let (removed, freed, kept) = trim_page_store(
+        &dir,
+        just_saved,
+        KV_PAGE_STORE_MAX_BYTES,
+        KV_PAGE_MIN_AGE_MS,
+    );
     if removed > 0 {
         continuum_base::probe!(
             class = "inference.kv_page.store_trimmed",
@@ -404,7 +439,8 @@ pub(super) const STATE_DIRS: usize = 8;
 /// Recent saved-state sizes, keyed by the PAGE DIR they were written to: a page dir is one
 /// model ([`crate::inference::llama_server::kv_page_dir`]), so a second model's lane on the
 /// node is never sized by another model's states (Fable on #4930).
-pub(super) type StateSamples = std::collections::VecDeque<(std::path::PathBuf, std::collections::VecDeque<u64>)>;
+pub(super) type StateSamples =
+    std::collections::VecDeque<(std::path::PathBuf, std::collections::VecDeque<u64>)>;
 
 pub(crate) fn note_state_bytes(dir: &std::path::Path, bytes: u64) {
     super::state_sampler::STATE_SAMPLER.note(dir, bytes);
@@ -445,8 +481,14 @@ pub(super) fn seed_dir_in(samples: &mut StateSamples, dir: &std::path::Path, see
 }
 
 /// PURE: the largest recent state recorded under `dir`.
-pub(super) fn measured_state_bytes_in(samples: &StateSamples, dir: &std::path::Path) -> Option<u64> {
-    samples.iter().find(|(d, _)| d == dir).and_then(|(_, r)| r.iter().copied().max())
+pub(super) fn measured_state_bytes_in(
+    samples: &StateSamples,
+    dir: &std::path::Path,
+) -> Option<u64> {
+    samples
+        .iter()
+        .find(|(d, _)| d == dir)
+        .and_then(|(_, r)| r.iter().copied().max())
 }
 
 /// The largest of the last [`STATE_SAMPLES`] saved states written to `page_dir` (page +
@@ -496,7 +538,10 @@ pub fn trim_page_store(
         if total <= max_bytes {
             break;
         }
-        let age_ms = now.duration_since(mtime).map(|d| d.as_millis() as u64).unwrap_or(0); // JUSTIFIED unwrap_or: a future mtime reads as age 0 = protected, never trimmed
+        let age_ms = now
+            .duration_since(mtime)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0); // JUSTIFIED unwrap_or: a future mtime reads as age 0 = protected, never trimmed
         if name == keep || age_ms < min_age_ms {
             continue;
         }

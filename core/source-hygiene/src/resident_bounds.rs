@@ -24,22 +24,46 @@ use super::{lexer::split_code_and_comment, SourceFile, SourceRule, Violation};
 const RULE: &str = "resident-bounds";
 
 /// A type named as one of these holds a resident collection.
-const STORE_SUFFIXES: &[&str] = &["Log", "Ring", "Cache", "Store", "Archive", "History", "Buffer"];
+const STORE_SUFFIXES: &[&str] = &[
+    "Log", "Ring", "Cache", "Store", "Archive", "History", "Buffer",
+];
 
 /// What a comment says when it declares the collection it documents unbounded.
-const UNBOUNDED_SAYS: &[&str] = &["nothing here bounds it", "for as long as her mind lives", "is restored whole"];
+const UNBOUNDED_SAYS: &[&str] = &[
+    "nothing here bounds it",
+    "for as long as her mind lives",
+    "is restored whole",
+];
 
 /// Calls that grow a collection, and the ones that drain it.
 const GROWS: &[&str] = &["push", "push_back", "push_front", "extend"];
-const DRAINS: &[&str] = &["pop", "pop_front", "pop_back", "drain", "truncate", "retain", "retain_mut", "remove", "split_off", "dedup", "dedup_by_key", "swap_remove"];
+const DRAINS: &[&str] = &[
+    "pop",
+    "pop_front",
+    "pop_back",
+    "drain",
+    "truncate",
+    "retain",
+    "retain_mut",
+    "remove",
+    "split_off",
+    "dedup",
+    "dedup_by_key",
+    "swap_remove",
+];
 
 pub struct ResidentBounds;
 
 /// The store type a `struct` line opens, when its name ends like one.
 pub fn store_struct(code: &str) -> Option<&str> {
     let after = code.split_once("struct ")?.1;
-    let name: &str = after.split(|c: char| !(c.is_alphanumeric() || c == '_')).next()?;
-    STORE_SUFFIXES.iter().any(|suffix| name.ends_with(suffix) && name != *suffix).then_some(name)
+    let name: &str = after
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .next()?;
+    STORE_SUFFIXES
+        .iter()
+        .any(|suffix| name.ends_with(suffix) && name != *suffix)
+        .then_some(name)
 }
 
 /// The field a line declares as a `Vec` or `VecDeque`.
@@ -59,19 +83,24 @@ fn calls_on(code: &str, field: &str, calls: &[&str]) -> bool {
     let receiver = format!(".{field}.");
     code.match_indices(&receiver).any(|(at, _)| {
         let rest = &code[at + receiver.len()..];
-        calls.iter().any(|call| rest.strip_prefix(*call).is_some_and(|tail| tail.starts_with('(')))
+        calls.iter().any(|call| {
+            rest.strip_prefix(*call)
+                .is_some_and(|tail| tail.starts_with('('))
+        })
     })
 }
 
 /// Whether `code` moves the whole of `.field` out (`mem::take` / `mem::replace`).
 fn moves_out(code: &str, field: &str) -> bool {
-    ["mem::take(&mut ", "mem::replace(&mut "].iter().any(|call| {
-        code.match_indices(*call).any(|(at, _)| {
-            let target = &code[at + call.len()..];
-            let target = target.split([')', ',']).next().unwrap_or(target); // unwrap_or: split always yields its first piece
-            target.ends_with(&format!(".{field}")) || target == field
+    ["mem::take(&mut ", "mem::replace(&mut "]
+        .iter()
+        .any(|call| {
+            code.match_indices(*call).any(|(at, _)| {
+                let target = &code[at + call.len()..];
+                let target = target.split([')', ',']).next().unwrap_or(target); // unwrap_or: split always yields its first piece
+                target.ends_with(&format!(".{field}")) || target == field
+            })
         })
-    })
 }
 
 /// Whether a comment declares its collection unbounded.
@@ -93,12 +122,20 @@ impl SourceRule for ResidentBounds {
                 (line, code, comment.unwrap_or_default()) // unwrap_or_default: a line with no comment says nothing
             })
             .collect();
-        let violation = |line: usize, text: String| Violation { rule: RULE, file: file.repo.clone(), line, source: text };
+        let violation = |line: usize, text: String| Violation {
+            rule: RULE,
+            file: file.repo.clone(),
+            line,
+            source: text,
+        };
         let mut found = Vec::new();
         let mut store: Option<&str> = None;
         for (line, code, comment) in &lines {
             if says_unbounded(comment) {
-                found.push(violation(*line, format!("declares itself unbounded: {}", comment.trim())));
+                found.push(violation(
+                    *line,
+                    format!("declares itself unbounded: {}", comment.trim()),
+                ));
             }
             if let Some(name) = store_struct(code).filter(|_| code.trim_end().ends_with('{')) {
                 store = Some(name);
@@ -109,11 +146,20 @@ impl SourceRule for ResidentBounds {
                 continue;
             }
             let Some(owner) = store else { continue };
-            let Some(field) = collection_field(code) else { continue };
-            let grows = lines.iter().any(|(_, code, _)| calls_on(code, field, GROWS));
-            let drains = lines.iter().any(|(_, code, _)| calls_on(code, field, DRAINS) || moves_out(code, field));
+            let Some(field) = collection_field(code) else {
+                continue;
+            };
+            let grows = lines
+                .iter()
+                .any(|(_, code, _)| calls_on(code, field, GROWS));
+            let drains = lines
+                .iter()
+                .any(|(_, code, _)| calls_on(code, field, DRAINS) || moves_out(code, field));
             if grows && !drains {
-                found.push(violation(*line, format!("{owner}.{field} only grows: {}", code.trim())));
+                found.push(violation(
+                    *line,
+                    format!("{owner}.{field} only grows: {}", code.trim()),
+                ));
             }
         }
         found
@@ -137,7 +183,12 @@ mod tests {
              that drains too (working_memory/archive.rs)."
                 .to_string()
         };
-        crate::ratchet::hold_sites("resident_stores_without_a_drain", &violations, crate::ratchet::Touched::EndsClean, advice);
+        crate::ratchet::hold_sites(
+            "resident_stores_without_a_drain",
+            &violations,
+            crate::ratchet::Touched::EndsClean,
+            advice,
+        );
     }
 
     // what this catches: the predicate missing a push-only store, flagging one that drains, or
@@ -148,27 +199,64 @@ mod tests {
         let file = SourceFile::for_test("a.rs", only_grows);
         assert_eq!(ResidentBounds.check(&file).len(), 1, "push-only store");
         let reset = format!("{only_grows}fn clear(&mut self) {{ self.records.clear(); }}\n");
-        assert_eq!(ResidentBounds.check(&SourceFile::for_test("a.rs", &reset)).len(), 1, "clear is a reset, not a bound");
-        for drain in ["self.records.pop_front();", "self.records.drain(..n);", "let all = std::mem::take(&mut self.records);"] {
+        assert_eq!(
+            ResidentBounds
+                .check(&SourceFile::for_test("a.rs", &reset))
+                .len(),
+            1,
+            "clear is a reset, not a bound"
+        );
+        for drain in [
+            "self.records.pop_front();",
+            "self.records.drain(..n);",
+            "let all = std::mem::take(&mut self.records);",
+        ] {
             let drains = format!("{only_grows}fn drain(&mut self) {{ {drain} }}\n");
-            assert!(ResidentBounds.check(&SourceFile::for_test("a.rs", &drains)).is_empty(), "{drain} drains");
+            assert!(
+                ResidentBounds
+                    .check(&SourceFile::for_test("a.rs", &drains))
+                    .is_empty(),
+                "{drain} drains"
+            );
         }
         let not_a_store = "pub struct Batch {\n    items: Vec<Item>,\n}\nfn add(&mut self, i: Item) { self.items.push(i); }\n";
-        assert!(ResidentBounds.check(&SourceFile::for_test("a.rs", not_a_store)).is_empty(), "a type not named as a store");
+        assert!(
+            ResidentBounds
+                .check(&SourceFile::for_test("a.rs", not_a_store))
+                .is_empty(),
+            "a type not named as a store"
+        );
     }
 
     // what this catches: a doc that tells the reader nothing bounds a store passing unread, or a
     // phrase in code (not a comment) counted.
     #[test]
     fn the_predicate_flags_a_store_that_says_it_is_unbounded() {
-        assert!(says_unbounded(" A log from records. Nothing here bounds it: a record stays"));
-        assert!(says_unbounded(" keeps its handle for as long as her mind lives"));
+        assert!(says_unbounded(
+            " A log from records. Nothing here bounds it: a record stays"
+        ));
+        assert!(says_unbounded(
+            " keeps its handle for as long as her mind lives"
+        ));
         assert!(!says_unbounded(" bounded by her view's fold edge"));
         let file = SourceFile::for_test("a.rs", "let s = \"nothing here bounds it\";\n");
-        assert!(ResidentBounds.check(&file).is_empty(), "a string in code is not a declaration");
-        assert_eq!(store_struct("pub(super) struct ThoughtLog {"), Some("ThoughtLog"));
-        assert_eq!(store_struct("struct Log {"), None, "a bare suffix names no store");
-        assert_eq!(collection_field("    pub records: std::collections::VecDeque<Record>,"), Some("records"));
+        assert!(
+            ResidentBounds.check(&file).is_empty(),
+            "a string in code is not a declaration"
+        );
+        assert_eq!(
+            store_struct("pub(super) struct ThoughtLog {"),
+            Some("ThoughtLog")
+        );
+        assert_eq!(
+            store_struct("struct Log {"),
+            None,
+            "a bare suffix names no store"
+        );
+        assert_eq!(
+            collection_field("    pub records: std::collections::VecDeque<Record>,"),
+            Some("records")
+        );
         assert_eq!(collection_field("    count: usize,"), None);
     }
 }

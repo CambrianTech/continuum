@@ -11,14 +11,27 @@ fn nothing_below_a_held_root_reaches_outside_it() {
     let root_path = base.path().join("not-yet-created");
     let root = open_root(&root_path).expect("root created and held");
     let a = subdir(&root, Path::new("a/b")).expect("plain path");
-    a.create("log").expect("create").write_all(b"x").expect("write");
+    a.create("log")
+        .expect("create")
+        .write_all(b"x")
+        .expect("write");
     assert!(root_path.join("a/b/log").is_file());
 
     link(outside.path(), &root_path.join("away"));
-    assert!(subdir(&root, Path::new("away/x")).is_err(), "a link out of the root is refused");
+    assert!(
+        subdir(&root, Path::new("away/x")).is_err(),
+        "a link out of the root is refused"
+    );
     std::fs::write(outside.path().join("target"), b"").expect("target");
-    link(&outside.path().join("target"), &root_path.join("a/file-link"));
-    assert!(root.open_with("a/file-link", cap_std::fs::OpenOptions::new().append(true)).is_err(), "a linked final file is refused");
+    link(
+        &outside.path().join("target"),
+        &root_path.join("a/file-link"),
+    );
+    assert!(
+        root.open_with("a/file-link", cap_std::fs::OpenOptions::new().append(true))
+            .is_err(),
+        "a linked final file is refused"
+    );
 
     // The swap: hold a/b, move it away and put a link to outside at its old name, then write
     // through the held handle. POSIX lets the move happen and the bytes follow the held
@@ -28,17 +41,33 @@ fn nothing_below_a_held_root_reaches_outside_it() {
     match std::fs::rename(root_path.join("a/b"), root_path.join("a/moved")) {
         Ok(()) => {
             link(outside.path(), &root_path.join("a/b"));
-            a.create("after-swap").expect("create through the held handle");
-            assert!(root_path.join("a/moved/after-swap").is_file(), "the write followed the held directory");
+            a.create("after-swap")
+                .expect("create through the held handle");
+            assert!(
+                root_path.join("a/moved/after-swap").is_file(),
+                "the write followed the held directory"
+            );
         }
         Err(refused) => {
-            assert!(cfg!(windows), "only Windows refuses moving a held directory: {refused}");
-            a.create("after-swap").expect("create through the held handle");
+            assert!(
+                cfg!(windows),
+                "only Windows refuses moving a held directory: {refused}"
+            );
+            a.create("after-swap")
+                .expect("create through the held handle");
             assert!(root_path.join("a/b/after-swap").is_file());
         }
     }
-    assert_eq!(std::fs::read_dir(outside.path()).expect("outside").count(), 1, "nothing written outside the root");
-    assert!(plain(Path::new("../x")).is_err() && plain(Path::new("/x")).is_err() && plain(Path::new("")).is_err());
+    assert_eq!(
+        std::fs::read_dir(outside.path()).expect("outside").count(),
+        1,
+        "nothing written outside the root"
+    );
+    assert!(
+        plain(Path::new("../x")).is_err()
+            && plain(Path::new("/x")).is_err()
+            && plain(Path::new("")).is_err()
+    );
 }
 
 #[cfg(unix)]
@@ -50,9 +79,15 @@ fn link(target: &Path, at: &Path) {
 fn link(target: &Path, at: &Path) {
     // A junction needs no privilege, so the Windows redirect case runs on every runner.
     if target.is_dir() {
-        let status = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(at).arg(target).status().expect("mklink");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(at)
+            .arg(target)
+            .status()
+            .expect("mklink");
         assert!(status.success(), "junction");
     } else {
-        std::os::windows::fs::symlink_file(target, at).expect("file symlink (developer mode or privilege)");
+        std::os::windows::fs::symlink_file(target, at)
+            .expect("file symlink (developer mode or privilege)");
     }
 }

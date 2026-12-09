@@ -61,24 +61,24 @@ use continuum_context::source::{Item, Source};
 
 #[path = "replay/acts/mod.rs"]
 mod acts;
-#[path = "replay/captures.rs"]
-mod captures;
-#[path = "replay/validate.rs"]
-mod validate;
+#[path = "replay/allocate.rs"]
+mod allocate;
 #[path = "replay/append.rs"]
 mod append;
+#[path = "replay/captures.rs"]
+mod captures;
+#[path = "replay/epoch.rs"]
+mod epoch;
 #[path = "replay/outline.rs"]
 mod outline;
 #[path = "replay/paged.rs"]
 mod paged;
 #[path = "replay/price.rs"]
 mod price;
-#[path = "replay/allocate.rs"]
-mod allocate;
-#[path = "replay/epoch.rs"]
-mod epoch;
 #[path = "replay/sediment.rs"]
 mod sediment;
+#[path = "replay/validate.rs"]
+mod validate;
 use continuum_context::view::View;
 
 struct Captured {
@@ -156,8 +156,18 @@ impl Source<String> for Captured {
 /// The captures hold what was sent, not each item's pointer; a pointer is modelled as the
 /// item's first line cut to the length of a real result pointer (~185 chars).
 fn item(key: String, text: String) -> Item<String> {
-    let pointer: String = text.lines().next().unwrap_or_default().chars().take(185).collect();
-    let pointer = if pointer.len() < text.len() { pointer } else { text.clone() };
+    let pointer: String = text
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(185)
+        .collect();
+    let pointer = if pointer.len() < text.len() {
+        pointer
+    } else {
+        text.clone()
+    };
     captured(key, text).with_pointer(pointer)
 }
 
@@ -197,7 +207,12 @@ fn allocate(claims: &[continuum_context::view::Claim], budget: usize) -> Vec<usi
 fn growable(claims: &[continuum_context::view::Claim], available: usize) -> (usize, usize) {
     let granted = allocate(claims, available);
     let lowest = claims.iter().map(|claim| claim.priority).min().unwrap_or(0); // unwrap_or: no claims means nothing to grant
-    let grounding: usize = claims.iter().zip(&granted).filter(|(claim, _)| claim.priority > lowest).map(|(_, grant)| grant).sum();
+    let grounding: usize = claims
+        .iter()
+        .zip(&granted)
+        .filter(|(claim, _)| claim.priority > lowest)
+        .map(|(_, grant)| grant)
+        .sum();
     (grounding, available.saturating_sub(grounding))
 }
 
@@ -212,14 +227,26 @@ enum Rule {
 
 /// The grants a turnover starts the next epoch at, `available` being what the window leaves
 /// the view this act.
-fn start(rule: Rule, claims: &[continuum_context::view::Claim], available: usize, per_act: Option<usize>, share: usize) -> Vec<usize> {
+fn start(
+    rule: Rule,
+    claims: &[continuum_context::view::Claim],
+    available: usize,
+    per_act: Option<usize>,
+    share: usize,
+) -> Vec<usize> {
     match rule {
         Rule::Whole => {
             let granted = allocate(claims, available);
             claims
                 .iter()
                 .zip(granted)
-                .map(|(claim, grant)| if grant >= claim.full { claim.full } else { grant / 2 })
+                .map(|(claim, grant)| {
+                    if grant >= claim.full {
+                        claim.full
+                    } else {
+                        grant / 2
+                    }
+                })
                 .collect()
         }
         Rule::Reserved => reserved(claims, available, per_act, share),
@@ -228,28 +255,49 @@ fn start(rule: Rule, claims: &[continuum_context::view::Claim], available: usize
 
 /// `Rule::Reserved`: the grounding blocks start whole at their grant; the growing sources (the
 /// lowest priority) start at half of what is left, less one act's appends.
-fn reserved(claims: &[continuum_context::view::Claim], available: usize, per_act: Option<usize>, share: usize) -> Vec<usize> {
+fn reserved(
+    claims: &[continuum_context::view::Claim],
+    available: usize,
+    per_act: Option<usize>,
+    share: usize,
+) -> Vec<usize> {
     let (grounding, growable) = growable(claims, available);
-    let growing = (growable / share).min(per_act.map_or(growable, |chars| growable.saturating_sub(chars))); // map_or: no act measured, the half start alone
+    let growing =
+        (growable / share).min(per_act.map_or(growable, |chars| growable.saturating_sub(chars))); // map_or: no act measured, the half start alone
     allocate(claims, grounding + growing)
 }
 
 /// `start_grants` with her measured collapse depth (`continuum_context::depth`): `Rule::Reserved`'s grants with each measured growing source at the share
 /// `depth::choose` gives it, as the core's `start_grants` does, and what the depth predicted.
 /// The half's growing start rides beside the depth's, for the comparison.
-fn measured(claims: &[continuum_context::view::Claim], available: usize, per_act: Option<usize>, share: usize) -> (Vec<usize>, Option<(continuum_context::depth::Chosen, usize)>) {
+fn measured(
+    claims: &[continuum_context::view::Claim],
+    available: usize,
+    per_act: Option<usize>,
+    share: usize,
+) -> (
+    Vec<usize>,
+    Option<(continuum_context::depth::Chosen, usize)>,
+) {
     use continuum_context::depth::{choose, Depth, Growing, Room};
     let mut grants = reserved(claims, available, per_act, share);
     let (_, growable) = growable(claims, available);
     let lowest = claims.iter().map(|claim| claim.priority).min().unwrap_or(0); // unwrap_or: no claims means nothing to grant
-    let at: Vec<usize> = (0..claims.len()).filter(|&index| claims[index].priority == lowest).collect();
-    let weighed: Vec<Growing<'_>> = at.iter().map(|&index| claims[index].growing(grants[index])).collect();
+    let at: Vec<usize> = (0..claims.len())
+        .filter(|&index| claims[index].priority == lowest)
+        .collect();
+    let weighed: Vec<Growing<'_>> = at
+        .iter()
+        .map(|&index| claims[index].growing(grants[index]))
+        .collect();
     let half: usize = weighed.iter().map(|source| source.share).sum();
     match choose(Room { growable, per_act }, &weighed) {
         Depth::Unmeasured => (grants, None),
         Depth::Chosen(chosen) => {
             for (&index, &chosen_share) in at.iter().zip(&chosen.shares) {
-                grants[index] = chosen_share.max(claims[index].floor).min(claims[index].full);
+                grants[index] = chosen_share
+                    .max(claims[index].floor)
+                    .min(claims[index].full);
             }
             (grants, Some((chosen, half)))
         }
@@ -259,7 +307,9 @@ fn measured(claims: &[continuum_context::view::Claim], available: usize, per_act
 /// `#n` right after `prefix` at the head of `text`.
 fn seq_after(text: &str, prefix: &str) -> Option<u64> {
     let digits = text.strip_prefix(prefix)?;
-    let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
     digits[..end].parse().ok()
 }
 
@@ -326,11 +376,16 @@ fn turn_key(text: &str) -> Option<String> {
 }
 
 fn cut(request: &serde_json::Value, tools: &str, keyed_turn: bool) -> Cut {
-    let head = format!("{}\n{tools}", request["systemPrompt"].as_str().unwrap_or_default());
+    let head = format!(
+        "{}\n{tools}",
+        request["systemPrompt"].as_str().unwrap_or_default()
+    );
     let mut sources: BTreeMap<String, Vec<Item<String>>> = BTreeMap::new();
     let mut tail = Vec::new();
     let mut sent = head.clone();
-    let mut push = |source: &str, items: Vec<Item<String>>| sources.entry(source.to_owned()).or_default().extend(items);
+    let mut push = |source: &str, items: Vec<Item<String>>| {
+        sources.entry(source.to_owned()).or_default().extend(items)
+    };
     for message in request["messages"].as_array().into_iter().flatten() {
         let text = captures::text(message);
         sent.push('\n');
@@ -339,7 +394,9 @@ fn cut(request: &serde_json::Value, tools: &str, keyed_turn: bool) -> Cut {
             push("conversation", vec![item(key, text)]);
         } else if let Some(seq) = seq_after(&text, "[result #") {
             push("actions", vec![item(seq.to_string(), text)]);
-        } else if text.starts_with("Recent results of your own actions") || text.starts_with("[actions] ") {
+        } else if text.starts_with("Recent results of your own actions")
+            || text.starts_with("[actions] ")
+        {
             push("actions", vec![item("banner".into(), text)]);
         } else if text.starts_with("Older results, collapsed to pointers") {
             for line in text.lines().skip(1) {
@@ -362,7 +419,10 @@ fn cut(request: &serde_json::Value, tools: &str, keyed_turn: bool) -> Cut {
                 .collect();
             push("working-memory", thoughts);
         } else if text.starts_with("My own recent thoughts") {
-            push("working-memory", vec![item("working-memory/header".into(), text)]);
+            push(
+                "working-memory",
+                vec![item("working-memory/header".into(), text)],
+            );
         } else if text.starts_with("- ") {
             // One of her thoughts, a message of its own since the view keyed them.
             push("working-memory", vec![item(text.clone(), text)]);
@@ -372,7 +432,10 @@ fn cut(request: &serde_json::Value, tools: &str, keyed_turn: bool) -> Cut {
             push("notices", bullets("notices", &text));
         } else if text.starts_with("[recall]") {
             push("recall", bullets("recall", &text));
-        } else if let Some(name) = text.strip_prefix('[').and_then(|rest| rest.split_once("]\n")).map(|(name, _)| name)
+        } else if let Some(name) = text
+            .strip_prefix('[')
+            .and_then(|rest| rest.split_once("]\n"))
+            .map(|(name, _)| name)
             .filter(|name| !name.contains(' '))
         {
             push(name, vec![item("block".into(), text.clone())]);
@@ -384,11 +447,27 @@ fn cut(request: &serde_json::Value, tools: &str, keyed_turn: bool) -> Cut {
     }
     // A ledger line stands in for an act only when the log holds no rendering of it.
     if let Some(ledger) = sources.remove("ledger") {
-        let held: Vec<String> = sources.get("actions").into_iter().flatten().map(|item| item.key().to_owned()).collect();
-        let missing = ledger.into_iter().filter(|line| !held.iter().any(|key| key == line.key())).collect::<Vec<_>>();
+        let held: Vec<String> = sources
+            .get("actions")
+            .into_iter()
+            .flatten()
+            .map(|item| item.key().to_owned())
+            .collect();
+        let missing = ledger
+            .into_iter()
+            .filter(|line| !held.iter().any(|key| key == line.key()))
+            .collect::<Vec<_>>();
         sources.entry("actions".into()).or_default().extend(missing);
     }
-    Cut { head, sources, tail, sent, act: validate::act_of(request), said: outline::said(request), reads: paged::reads(request) }
+    Cut {
+        head,
+        sources,
+        tail,
+        sent,
+        act: validate::act_of(request),
+        said: outline::said(request),
+        reads: paged::reads(request),
+    }
 }
 
 fn shared(a: &str, b: &str) -> usize {
@@ -405,7 +484,11 @@ fn median(mut values: Vec<f64>) -> f64 {
 }
 
 fn percent(values: &[f64]) -> String {
-    values.iter().map(|share| format!("{:.0}", 100.0 * share)).collect::<Vec<_>>().join(" ")
+    values
+        .iter()
+        .map(|share| format!("{:.0}", 100.0 * share))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Replay `cuts` (one resident's requests in one room, oldest first) through the view fitted
@@ -421,7 +504,16 @@ struct Outcome {
     turnover_prefill: Vec<f64>,
 }
 
-fn replay(label: &str, cuts: &[Cut], window: usize, (rule, placed): (Rule, Order), keyed_turn: bool, admit: bool, trace: bool, share: usize) -> Result<Outcome, Box<dyn std::error::Error>> {
+fn replay(
+    label: &str,
+    cuts: &[Cut],
+    window: usize,
+    (rule, placed): (Rule, Order),
+    keyed_turn: bool,
+    admit: bool,
+    trace: bool,
+    share: usize,
+) -> Result<Outcome, Box<dyn std::error::Error>> {
     let mut restored = validate::Restored::default();
     let (mut rereads, mut retained) = (0usize, 0usize);
     let mut repeats = validate::Repeats::default();
@@ -430,7 +522,8 @@ fn replay(label: &str, cuts: &[Cut], window: usize, (rule, placed): (Rule, Order
     let mut previous_head: Option<&str> = None;
     let mut head_changes = 0usize;
     let mut previous_view = String::new();
-    let (mut sent_share, mut view_share, mut view_prefill, mut turnovers) = (Vec::new(), Vec::new(), Vec::new(), 0usize);
+    let (mut sent_share, mut view_share, mut view_prefill, mut turnovers) =
+        (Vec::new(), Vec::new(), Vec::new(), 0usize);
     let mut admitted = 0usize;
     let (mut collapsed_at_starts, mut summarized_at_starts) = (0usize, 0usize);
     // What each source appended per act, and the fresh tail: where the prefill goes.
@@ -439,7 +532,13 @@ fn replay(label: &str, cuts: &[Cut], window: usize, (rule, placed): (Rule, Order
     let mut tails = Vec::new();
     let mut turnover_prefill = Vec::new();
     for cut in cuts {
-        let action_keys: Vec<String> = cut.sources.get("actions").into_iter().flatten().map(|item| item.key().to_owned()).collect();
+        let action_keys: Vec<String> = cut
+            .sources
+            .get("actions")
+            .into_iter()
+            .flatten()
+            .map(|item| item.key().to_owned())
+            .collect();
         restored.learn(&action_keys, &cut.act);
         let counted = restored.rereads(&cut.act, &previous_view);
         rereads += counted.total;
@@ -456,18 +555,24 @@ fn replay(label: &str, cuts: &[Cut], window: usize, (rule, placed): (Rule, Order
                 if name == "actions" {
                     restored.enrich(&mut items);
                 }
-                Captured { name: name.clone(), items }
+                Captured {
+                    name: name.clone(),
+                    items,
+                }
             })
             .collect();
         // A stable sort: within one rank a source keeps its captured order, except the blocks of
         // `ByName`, which the core lays by name.
         sources.sort_by(|a, b| {
-            order(placed, &a.name).cmp(&order(placed, &b.name)).then_with(|| match placed {
-                Order::ByName => a.name.cmp(&b.name),
-                Order::ConversationFirst | Order::SettledFirst => std::cmp::Ordering::Equal,
-            })
+            order(placed, &a.name)
+                .cmp(&order(placed, &b.name))
+                .then_with(|| match placed {
+                    Order::ByName => a.name.cmp(&b.name),
+                    Order::ConversationFirst | Order::SettledFirst => std::cmp::Ordering::Equal,
+                })
         });
-        let refs: Vec<&dyn Source<String>> = sources.iter().map(|s| s as &dyn Source<String>).collect();
+        let refs: Vec<&dyn Source<String>> =
+            sources.iter().map(|s| s as &dyn Source<String>).collect();
         let tail = cut.tail.join("\n");
         let tail_chars = tail.chars().count();
         tails.push(tail_chars as f64);
@@ -490,34 +595,68 @@ fn replay(label: &str, cuts: &[Cut], window: usize, (rule, placed): (Rule, Order
         previous_head = Some(&cut.head);
         let head_chars = cut.head.chars().count();
         let available = window.saturating_sub(head_chars + tail_chars);
-        let whole = |claims: &[continuum_context::view::Claim]| claims.iter().map(|claim| claim.full).collect();
+        let whole = |claims: &[continuum_context::view::Claim]| {
+            claims.iter().map(|claim| claim.full).collect()
+        };
         let open = match view.as_mut() {
-            None => view.insert(View::start(&continuum_context::cost::Chars, vec![cut.head.clone()], &refs, whole)?.0),
+            None => view.insert(
+                View::start(
+                    &continuum_context::cost::Chars,
+                    vec![cut.head.clone()],
+                    &refs,
+                    whole,
+                )?
+                .0,
+            ),
             Some(open) => {
                 open.advance(&refs);
                 open
             }
         };
         if trace {
-            let whole: usize = continuum_context::view::claims(&continuum_context::cost::Chars, &refs).iter().map(|c| c.full).sum();
+            let whole: usize =
+                continuum_context::view::claims(&continuum_context::cost::Chars, &refs)
+                    .iter()
+                    .map(|c| c.full)
+                    .sum();
             eprintln!("  act: view {} chars (head included) of {} it may hold; sources whole {whole}, tail {tail_chars}", open.chars(), head_chars + available);
         }
         // Admission first (`View::readmit`, the core's `fit_view`): an arrival too large for
         // what the act grants arrives as its pointer, and only a view still over turns over.
-        if admit && open.chars() > head_chars + available && open.readmit(&continuum_context::cost::Chars, &refs, head_chars + available, (head_chars + available) / 2).is_some() && open.chars() <= head_chars + available {
+        if admit
+            && open.chars() > head_chars + available
+            && open
+                .readmit(
+                    &continuum_context::cost::Chars,
+                    &refs,
+                    head_chars + available,
+                    (head_chars + available) / 2,
+                )
+                .is_some()
+            && open.chars() <= head_chars + available
+        {
             admitted += 1;
         }
         let turned = open.chars() > head_chars + available;
         if turned {
             let per_act = open.appended_per_act();
-            let begun = open.turn_over(&continuum_context::cost::Chars, vec![cut.head.clone()], &refs, |claims| start(rule, claims, available, per_act, share))?;
+            let begun = open.turn_over(
+                &continuum_context::cost::Chars,
+                vec![cut.head.clone()],
+                &refs,
+                |claims| start(rule, claims, available, per_act, share),
+            )?;
             collapsed_at_starts += begun.collapsed;
             summarized_at_starts += begun.summarized;
             turnovers += 1;
         }
-        let rendered = format!("{}\n{tail}", open.render().cloned().collect::<Vec<_>>().join("\n"));
+        let rendered = format!(
+            "{}\n{tail}",
+            open.render().cloned().collect::<Vec<_>>().join("\n")
+        );
         if let Some(before) = previous_sent {
-            sent_share.push(shared(before, &cut.sent) as f64 / cut.sent.chars().count().max(1) as f64);
+            sent_share
+                .push(shared(before, &cut.sent) as f64 / cut.sent.chars().count().max(1) as f64);
             let length = rendered.chars().count();
             let kept = shared(&previous_view, &rendered);
             view_prefill.push((length - kept) as f64);
@@ -544,14 +683,23 @@ fn replay(label: &str, cuts: &[Cut], window: usize, (rule, placed): (Rule, Order
         median(tails),
     );
     let acts = cuts.len().max(1);
-    let line: Vec<String> = appended.iter().map(|(name, chars)| format!("{name} {}", chars / acts)).collect();
+    let line: Vec<String> = appended
+        .iter()
+        .map(|(name, chars)| format!("{name} {}", chars / acts))
+        .collect();
     println!("  appended per act by source: {}", line.join(", "));
     println!("  her re-reads of a file read before: {rereads}, of which the prompt still held the earlier read whole or as its outline (a retention proxy): {retained}; acts whose result was ambiguous (not restored): {}", restored.ambiguous);
     println!(
         "  invariant 4: reads asking an earlier read's exact request again {}, with the outcome unchanged {}, of which the view renders as a repeat (the earlier whole in her prompt) {}",
         repeats.requests, repeats.unchanged, repeats.rendered
     );
-    Ok(Outcome { turnovers, prefill_chars: view_prefill, rereads, retained, turnover_prefill })
+    Ok(Outcome {
+        turnovers,
+        prefill_chars: view_prefill,
+        rereads,
+        retained,
+        turnover_prefill,
+    })
 }
 
 /// Characters a request sends: the system prompt, every message, and `tools`.
@@ -565,7 +713,11 @@ fn request_chars(request: &serde_json::Value, tools: &str) -> usize {
             other => other.to_string().chars().count(),
         })
         .sum();
-    request["systemPrompt"].as_str().map_or(0, |text| text.chars().count()) + messages + tools.chars().count()
+    request["systemPrompt"]
+        .as_str()
+        .map_or(0, |text| text.chars().count())
+        + messages
+        + tools.chars().count()
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -574,12 +726,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return acts::main(args.into_iter().filter(|arg| arg != "--acts").collect());
     }
     if args.iter().any(|arg| arg == "--act-price") {
-        return price::main(args.into_iter().filter(|arg| arg != "--act-price").collect());
+        return price::main(
+            args.into_iter()
+                .filter(|arg| arg != "--act-price")
+                .collect(),
+        );
     }
     if args.iter().any(|arg| arg == "--allocate") {
         return allocate::main(args.into_iter().filter(|arg| arg != "--allocate").collect());
     }
-    let (mut room, mut purpose, mut keyed_turn, mut trace, mut paths) = (String::new(), String::from("deliberation"), false, false, Vec::new());
+    let (mut room, mut purpose, mut keyed_turn, mut trace, mut paths) = (
+        String::new(),
+        String::from("deliberation"),
+        false,
+        false,
+        Vec::new(),
+    );
     // The growing sources' share of what a start leaves: `start_grants` gives them half.
     let mut share = 2usize;
     let mut priced: Option<f64> = None;
@@ -589,7 +751,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut append_tps: Option<f64> = None;
     let mut reply_override: Option<u64> = None;
     let mut fixed_tools: Option<String> = None;
-    let (mut outline_results, mut generational, mut paged_reads, mut measured_depth) = (false, false, false, false);
+    let (mut outline_results, mut generational, mut paged_reads, mut measured_depth) =
+        (false, false, false, false);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -601,18 +764,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--paged-reads" => paged_reads = true,
             "--measured-depth" => measured_depth = true,
             "--trace" => trace = true,
-            "--reply" => reply_override = Some(args.next().ok_or("--reply needs a token count")?.parse()?),
+            "--reply" => {
+                reply_override = Some(args.next().ok_or("--reply needs a token count")?.parse()?)
+            }
             "--validate" => {
-                let tps: f64 = args.next().ok_or("--validate needs the prefill rate in tokens/s")?.parse()?;
+                let tps: f64 = args
+                    .next()
+                    .ok_or("--validate needs the prefill rate in tokens/s")?
+                    .parse()?;
                 if !(tps.is_finite() && tps > 0.0) {
                     return Err("--validate needs a finite, positive measured prefill rate".into());
                 }
                 validate_tps = Some(tps);
             }
             "--append-tail" => {
-                let tps: f64 = args.next().ok_or("--append-tail needs the prefill rate in tokens/s")?.parse()?;
+                let tps: f64 = args
+                    .next()
+                    .ok_or("--append-tail needs the prefill rate in tokens/s")?
+                    .parse()?;
                 if !(tps.is_finite() && tps > 0.0) {
-                    return Err("--append-tail needs a finite, positive measured prefill rate".into());
+                    return Err(
+                        "--append-tail needs a finite, positive measured prefill rate".into(),
+                    );
                 }
                 append_tps = Some(tps);
             }
@@ -622,8 +795,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return Err("--share is a divisor of the free room: 1 or more".into());
                 }
             }
-            "--tools" => fixed_tools = Some(std::fs::read_to_string(args.next().ok_or("--tools needs a schemas file")?)?.trim().to_owned()),
-            "--chars-per-token" => priced = Some(args.next().ok_or("--chars-per-token needs a number")?.parse()?),
+            "--tools" => {
+                fixed_tools = Some(
+                    std::fs::read_to_string(args.next().ok_or("--tools needs a schemas file")?)?
+                        .trim()
+                        .to_owned(),
+                )
+            }
+            "--chars-per-token" => {
+                priced = Some(
+                    args.next()
+                        .ok_or("--chars-per-token needs a number")?
+                        .parse()?,
+                )
+            }
             _ => paths.push(arg),
         }
     }
@@ -632,7 +817,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .terminal
         .iter()
         .filter(|(_, end)| end["event"] == "completed")
-        .filter_map(|(id, end)| Some((id.as_str(), end["response"]["usage"]["inputTokens"].as_u64()?)))
+        .filter_map(|(id, end)| {
+            Some((
+                id.as_str(),
+                end["response"]["usage"]["inputTokens"].as_u64()?,
+            ))
+        })
         .collect();
     let mut rows = captured.submitted;
     // Chars per token as the engine billed this resident's own requests.
@@ -640,7 +830,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .iter()
         .filter_map(|row| {
             let tokens = billed.get(row["request_id"].as_str()?)?;
-            Some(request_chars(&row["request"], &row["request"]["tools"].to_string()) as f64 / *tokens.max(&1) as f64)
+            Some(
+                request_chars(&row["request"], &row["request"]["tools"].to_string()) as f64
+                    / *tokens.max(&1) as f64,
+            )
         })
         .collect();
     // The core prices its claims with its own estimator, not the engine's bill: pass its
@@ -650,26 +843,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => median(per_token.clone()),
     };
     rows.retain(|row| {
-        row["room_id"].as_str().is_some_and(|id| id.starts_with(&room))
-            && row["request"]["purpose"].as_str().is_some_and(|p| p.ends_with(&purpose))
+        row["room_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with(&room))
+            && row["request"]["purpose"]
+                .as_str()
+                .is_some_and(|p| p.ends_with(&purpose))
     });
     rows.sort_by_key(|row| row["captured_at_ms"].as_u64());
-    let context_window = rows.iter().filter_map(|row| row["context_window"].as_u64()).max().unwrap_or(0); // unwrap_or: no rows in the room, nothing replays
-    let captured_reply = rows.iter().filter_map(|row| row["request"]["maxTokens"].as_u64()).max().unwrap_or(0); // unwrap_or: no rows in the room, nothing replays
-    // `--reply <tokens>` replays with another reply reserve: what a reserve sized from her
-    // measured output would give her view (the captured one held 12,288 on the M5, 2026-10-25,
-    // while acts produced ~250-700).
+    let context_window = rows
+        .iter()
+        .filter_map(|row| row["context_window"].as_u64())
+        .max()
+        .unwrap_or(0); // unwrap_or: no rows in the room, nothing replays
+    let captured_reply = rows
+        .iter()
+        .filter_map(|row| row["request"]["maxTokens"].as_u64())
+        .max()
+        .unwrap_or(0); // unwrap_or: no rows in the room, nothing replays
+                       // `--reply <tokens>` replays with another reply reserve: what a reserve sized from her
+                       // measured output would give her view (the captured one held 12,288 on the M5, 2026-10-25,
+                       // while acts produced ~250-700).
     let reply = reply_override.unwrap_or(captured_reply);
     // The schemas each act sends: the captured ones, or the one stable surface under `--tools`.
-    let sent_tools: Vec<String> =
-        rows.iter().map(|row| match &fixed_tools {
+    let sent_tools: Vec<String> = rows
+        .iter()
+        .map(|row| match &fixed_tools {
             Some(tools) => tools.clone(),
             None => row["request"]["tools"].to_string(),
-        }).collect();
+        })
+        .collect();
     let tool_share: Vec<f64> = rows
         .iter()
         .zip(&sent_tools)
-        .map(|(row, tools)| tools.chars().count() as f64 / request_chars(&row["request"], tools).max(1) as f64)
+        .map(|(row, tools)| {
+            tools.chars().count() as f64 / request_chars(&row["request"], tools).max(1) as f64
+        })
         .collect();
     // The head carries the schemas, so the window is not pre-reduced by them.
     let window = (context_window.saturating_sub(reply) as f64 * chars_per_token).max(0.0) as usize;
@@ -692,13 +901,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     if let Some(tps) = append_tps {
         // The core's rule as it renders today, then the same rule with the act loop appended.
-        let today = replay(&label, &cuts, window, (Rule::Reserved, Order::ByName), keyed_turn, true, trace, share)?;
-        let resident = paths.iter().map(|path| path.rsplit('/').next().unwrap_or(path).chars().take(8).collect::<String>()).collect::<Vec<_>>().join("+"); // unwrap_or: rsplit always yields one piece
+        let today = replay(
+            &label,
+            &cuts,
+            window,
+            (Rule::Reserved, Order::ByName),
+            keyed_turn,
+            true,
+            trace,
+            share,
+        )?;
+        let resident = paths
+            .iter()
+            .map(|path| {
+                path.rsplit('/')
+                    .next()
+                    .unwrap_or(path)
+                    .chars()
+                    .take(8)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("+"); // unwrap_or: rsplit always yields one piece
         let rate = (chars_per_token, tps);
-        let whole = append::Options { outline: outline::Mode::Whole, generational: false, paged: false, measured: false };
+        let whole = append::Options {
+            outline: outline::Mode::Whole,
+            generational: false,
+            paged: false,
+            measured: false,
+        };
         let base = append::replay(&label, &cuts, window, share, rate, whole, true)?;
         let tokens = |chars: &[f64]| chars.iter().sum::<f64>() / chars_per_token;
-        let per_turnover = tokens(&today.turnover_prefill) / today.turnover_prefill.len().max(1) as f64;
+        let per_turnover =
+            tokens(&today.turnover_prefill) / today.turnover_prefill.len().max(1) as f64;
         println!(
             "TABLE {resident} | today (as sent; turnovers as the core's rule replays them) | prefill {:.0} tok | {:.0} s/request | {} turnovers | re-prefill {per_turnover:.0} tok/turnover (median {:.0})",
             base.now_tokens,
@@ -709,19 +944,73 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", append::line(&resident, "append-tail", &base, tps));
         let mut variants = Vec::new();
         if measured_depth {
-            variants.push(("append-tail + measured depth", append::Options { measured: true, ..whole }));
+            variants.push((
+                "append-tail + measured depth",
+                append::Options {
+                    measured: true,
+                    ..whole
+                },
+            ));
         }
         if outline_results {
-            variants.push(("append-tail + outline from the next act", append::Options { outline: outline::Mode::NextAct, generational: false, paged: false, measured: false }));
-            variants.push(("append-tail + outline strict (own act too)", append::Options { outline: outline::Mode::Strict, generational: false, paged: false, measured: false }));
+            variants.push((
+                "append-tail + outline from the next act",
+                append::Options {
+                    outline: outline::Mode::NextAct,
+                    generational: false,
+                    paged: false,
+                    measured: false,
+                },
+            ));
+            variants.push((
+                "append-tail + outline strict (own act too)",
+                append::Options {
+                    outline: outline::Mode::Strict,
+                    generational: false,
+                    paged: false,
+                    measured: false,
+                },
+            ));
         }
         if paged_reads {
-            variants.push(("append-tail + paged reads", append::Options { outline: outline::Mode::Whole, generational: false, paged: true, measured: false }));
-            variants.push(("append-tail + paged reads + outline from the next act", append::Options { outline: outline::Mode::NextAct, generational: false, paged: true, measured: false }));
+            variants.push((
+                "append-tail + paged reads",
+                append::Options {
+                    outline: outline::Mode::Whole,
+                    generational: false,
+                    paged: true,
+                    measured: false,
+                },
+            ));
+            variants.push((
+                "append-tail + paged reads + outline from the next act",
+                append::Options {
+                    outline: outline::Mode::NextAct,
+                    generational: false,
+                    paged: true,
+                    measured: false,
+                },
+            ));
         }
         if generational {
-            variants.push(("append-tail + generational", append::Options { outline: outline::Mode::Whole, generational: true, paged: false, measured: false }));
-            variants.push(("append-tail + generational + outline from the next act", append::Options { outline: outline::Mode::NextAct, generational: true, paged: false, measured: false }));
+            variants.push((
+                "append-tail + generational",
+                append::Options {
+                    outline: outline::Mode::Whole,
+                    generational: true,
+                    paged: false,
+                    measured: false,
+                },
+            ));
+            variants.push((
+                "append-tail + generational + outline from the next act",
+                append::Options {
+                    outline: outline::Mode::NextAct,
+                    generational: true,
+                    paged: false,
+                    measured: false,
+                },
+            ));
         }
         for (variant, options) in variants {
             let summary = append::replay(&label, &cuts, window, share, rate, options, false)?;
@@ -734,7 +1023,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // one comparable line each. Prefill seconds at the measured rate `tps`.
         let seconds_per_char = 1.0 / (chars_per_token * tps);
         for share in [2usize, 3, 4, 6] {
-            let o = replay(&label, &cuts, window, (Rule::Reserved, Order::ByName), keyed_turn, true, trace, share)?;
+            let o = replay(
+                &label,
+                &cuts,
+                window,
+                (Rule::Reserved, Order::ByName),
+                keyed_turn,
+                true,
+                trace,
+                share,
+            )?;
             println!(
                 "VALIDATE {label} share 1/{share}: {} acts, {} turnovers, prefill {:.1} s/act mean ({:.0} chars), re-reads {} held {}",
                 cuts.len(),
@@ -750,7 +1048,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for rule in [Rule::Whole, Rule::Reserved] {
         for placed in [Order::ConversationFirst, Order::SettledFirst, Order::ByName] {
             for admit in [false, true] {
-                replay(&label, &cuts, window, (rule, placed), keyed_turn, admit, trace, share)?;
+                replay(
+                    &label,
+                    &cuts,
+                    window,
+                    (rule, placed),
+                    keyed_turn,
+                    admit,
+                    trace,
+                    share,
+                )?;
             }
         }
     }

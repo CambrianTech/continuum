@@ -31,7 +31,12 @@ pub struct Wiring<'a, P: Component> {
 
 impl<'a, P: Component> Wiring<'a, P> {
     pub(super) fn new(bus: &'a Bus) -> Self {
-        Self { bus, attach: Vec::new(), holds: 0, windows: Windows::default() }
+        Self {
+            bus,
+            attach: Vec::new(),
+            holds: 0,
+            windows: Windows::default(),
+        }
     }
 
     /// The windows its context resizes.
@@ -90,6 +95,7 @@ impl<'a, P: Component> Wiring<'a, P> {
     {
         self.holds = self.holds.saturating_add(1); // a watched state coalesces to its newest
         let reader = self.bus.reader::<T>(topic, key);
-        self.attach.push(Box::new(move |input| reader.attach(input)));
+        self.attach
+            .push(Box::new(move |input| reader.attach(input)));
     }
 }

@@ -19,7 +19,10 @@ impl Part {
         Self::with(Behaviour::Ready)
     }
     fn with(behaviour: Behaviour) -> Self {
-        Self { behaviour, attempts: 0 }
+        Self {
+            behaviour,
+            attempts: 0,
+        }
     }
 }
 
@@ -62,7 +65,10 @@ fn root_reports_pending_and_failed_children_and_keeps_custody_for_retry() {
 #[test]
 fn one_pending_fence_leaves_all_siblings_free_to_start() {
     use futures::channel::oneshot;
-    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
 
     struct Gated {
         started: Arc<AtomicUsize>,
@@ -85,11 +91,22 @@ fn one_pending_fence_leaves_all_siblings_free_to_start() {
     let mut part = || {
         let (signal, fence) = oneshot::channel();
         signals.push(signal);
-        Gated { started: started.clone(), fence }
+        Gated {
+            started: started.clone(),
+            fence,
+        }
     };
-    let mut persona = PersonaUnit::new(PersonaId(uuid::Uuid::nil()), Epoch(1), PersonaParts {
-        blocks: part(), tokens: part(), genome: part(), learning: part(), decode: part(),
-    });
+    let mut persona = PersonaUnit::new(
+        PersonaId(uuid::Uuid::nil()),
+        Epoch(1),
+        PersonaParts {
+            blocks: part(),
+            tokens: part(),
+            genome: part(),
+            learning: part(),
+            decode: part(),
+        },
+    );
     block_on(async {
         let mut suspend = Box::pin(persona.suspend());
         assert!(futures::poll!(&mut suspend).is_pending());
@@ -121,5 +138,11 @@ fn a_persona_holds_the_sum_of_her_parts() {
         learning: None::<Sized>,
         decode: Sized(Held::host(5)),
     };
-    assert_eq!(parts.held(), Held { host: 125, device: 4_300 });
+    assert_eq!(
+        parts.held(),
+        Held {
+            host: 125,
+            device: 4_300
+        }
+    );
 }

@@ -28,16 +28,16 @@ mod footprint;
 use super::serving_consumer::{FootprintFn, ServingConsumer, SERVING_CONSUMER_ID};
 use crate::capacity::placement::PlacementRequest;
 use crate::cognition::model_resolver::types::HwCapabilityTier;
-use crate::inference::planning::serving_plan::footprint::{footprint_for, footprint_from_parts};
-use crate::inference::planning::serving_plan::{
-    host_budget_from, plan_serving, plan_serving_at_rest_traced, plan_serving_stable_traced, HostBudget,
-    HostBudgetInputs, ModelFootprint, ServingDemand, ServingPlan,
-};
 use crate::gpu::GpuMemoryManager;
 use crate::inference::lane_registry::LaneRecord;
 use crate::inference::llama_server::{
     ensure_model_serving_if_current, serving_v1_url, AdapterEntry, EnsureOutcome,
     LlamaServerControl, LlamaServerProcess, ServingSnapshot, ServingTarget, READY_TIMEOUT,
+};
+use crate::inference::planning::serving_plan::footprint::{footprint_for, footprint_from_parts};
+use crate::inference::planning::serving_plan::{
+    host_budget_from, plan_serving, plan_serving_at_rest_traced, plan_serving_stable_traced,
+    HostBudget, HostBudgetInputs, ModelFootprint, ServingDemand, ServingPlan,
 };
 use crate::model_registry::live::{Availability, CatalogSnapshot, ModelCatalog};
 use crate::model_registry::types::Model;
@@ -46,8 +46,8 @@ use crate::resources::{LeaseBoard, ResourceDaemon, ResourceKind};
 use crate::runtime::message_bus::MessageBus;
 use crate::runtime::{CommandResult, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
 use crate::system_resources::SystemResourceMonitor;
-use continuum_base::time::EpochMs;
 use async_trait::async_trait;
+use continuum_base::time::EpochMs;
 use serde_json::Value;
 use std::any::Any;
 use std::collections::HashSet;
@@ -285,8 +285,12 @@ pub struct ServingDaemonModule {
     /// `std::sync::Mutex` because [`Self::reconcile_to_plan`] is synchronous and this is never
     /// held across an await. The pager inside owns the live-hit observer + the gate seed; each
     /// reconcile ticks it to decide the served expert-layer placement.
-    moe_serving:
-        std::sync::Mutex<Option<(String, Option<crate::capacity::moe_serving::MoeServingContext>)>>,
+    moe_serving: std::sync::Mutex<
+        Option<(
+            String,
+            Option<crate::capacity::moe_serving::MoeServingContext>,
+        )>,
+    >,
     /// Sticky publisher state for the governed host-cache lease (#287 slice 2) — the
     /// never-thrash layer between the per-tick raw derivation
     /// ([`host_cache_lease_bytes`](crate::capacity::host_cache_lease::host_cache_lease_bytes))
@@ -400,7 +404,8 @@ pub struct ServingDaemonModule {
     /// The hold live work puts on the engine, as last published ([`hold`]): kept here, not read
     /// back from the snapshot, because other publishers replace the snapshot whole, and the
     /// hold's start must survive them.
-    serving_hold: Arc<parking_lot::Mutex<Option<crate::inference::llama_server::serving_hold::ServingHold>>>,
+    serving_hold:
+        Arc<parking_lot::Mutex<Option<crate::inference::llama_server::serving_hold::ServingHold>>>,
     /// Per-persona MEASURED turn demand — the window half of `serving_demand()`.
     /// Personas write (their deliberation faculty records every turn's unclamped
     /// cost); this daemon reads the ceiling when it plans. Replaces the
@@ -567,7 +572,9 @@ impl ServingDaemonModule {
             live_pool: watch::channel(live_pool::LivePool::default()).0,
             grants_tx: watch::channel(None).0,
             evaluations_tx: watch::channel(None).0,
-            fair_grants: Arc::new(parking_lot::Mutex::new(crate::capacity::window_grant::DispatchState::default())),
+            fair_grants: Arc::new(parking_lot::Mutex::new(
+                crate::capacity::window_grant::DispatchState::default(),
+            )),
             served_pool: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             served_per_mind: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             served_sequence: Arc::new(std::sync::atomic::AtomicU32::new(0)),
@@ -604,9 +611,7 @@ use policy::{
     incumbent_for_plan, model_change_gate, DownshiftVerdict, ModelChangeGate,
     DOWNSHIFT_SUSTAINED_TICKS, MODEL_CHANGE_SUSTAINED_TICKS,
 };
-pub use policy::{
-    knee_model, FloorVerdict, COLD_BOOT_BELOW_FLOOR_GRACE,
-};
+pub use policy::{knee_model, FloorVerdict, COLD_BOOT_BELOW_FLOOR_GRACE};
 mod health;
 use health::FrozenSlots;
 #[cfg(test)]
@@ -629,11 +634,13 @@ use moe_cache::{
 };
 mod intent;
 use intent::ServingPlanSnapshot;
-pub use intent::{IntentRevisionExhausted, PinFit, PinFitChecker, ServingIntent, ServingIntentSnapshot};
+pub use intent::{
+    IntentRevisionExhausted, PinFit, PinFitChecker, ServingIntent, ServingIntentSnapshot,
+};
 mod lifecycle;
+use crate::inference::serving_lifecycle::{LifecycleGate, ReconcileStep, ServingOperation};
 #[cfg(test)]
 use lifecycle::reconcile_wedged;
-use crate::inference::serving_lifecycle::{LifecycleGate, ReconcileStep, ServingOperation};
 use lifecycle::{
     reconcile_wedged_at, ForcedProbe, PLAN_NONE_LIVE_LANE_TICKS, RECONCILE_BUSY_SAY_EVERY,
     RECONCILE_WEDGE_BOUND,
@@ -644,13 +651,13 @@ use crate::inference::lane_demand::lane_demand_overridden;
 use demand::LAST_LEASED_IN_PEAK;
 pub use demand::{resident_lane_demand, sustained_leased_in};
 mod budget;
-pub use budget::{governed_host_budget, live_host_budget, perf_cores, physical_usable_bytes};
-#[cfg(test)]
-use budget::{lane_admission_decision, pin_fit_decision};
 pub use crate::inference::llama_server::serving_pool_kind;
 use crate::inference::serving_holds::serving_ludicrous_active;
 #[cfg(test)]
 use crate::inference::serving_holds::ServingLudicrousHold;
+pub use budget::{governed_host_budget, live_host_budget, perf_cores, physical_usable_bytes};
+#[cfg(test)]
+use budget::{lane_admission_decision, pin_fit_decision};
 
 mod device_budget;
 #[cfg(test)]
@@ -692,16 +699,16 @@ mod launch_window;
 use launch_window::adopted_prompt_cache_mib;
 #[cfg(test)]
 use launch_window::{sticky_served_window, wedge_heal_floor};
-mod launch;
-mod planning;
 mod grants;
 mod hold;
+mod launch;
 mod own_credit;
+mod planning;
 use own_credit::{OwnCredit, PlanBudget, PlannedBudget};
-mod reconcile;
-mod settle;
 mod host_fit;
 mod live_pool;
+mod reconcile;
+mod settle;
 mod tick;
 
 #[cfg(test)]

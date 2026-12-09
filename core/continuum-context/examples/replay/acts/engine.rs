@@ -36,7 +36,8 @@ impl Resume {
 
     /// Tokens of the prompt no cache held.
     pub fn new_tokens(&self) -> u64 {
-        u64::try_from(self.lcp).map_or(self.total, |lcp| self.total.saturating_sub(lcp)) // map_or: a negative lcp (cache off) matched nothing
+        u64::try_from(self.lcp).map_or(self.total, |lcp| self.total.saturating_sub(lcp))
+        // map_or: a negative lcp (cache off) matched nothing
     }
 
     pub fn full(&self) -> bool {
@@ -61,7 +62,10 @@ fn slot_task(line: &str) -> Option<(u32, Option<u64>)> {
 
 /// `k = v` fields of the resume line's parenthesis.
 fn fields(text: &str) -> HashMap<&str, &str> {
-    text.split(", ").filter_map(|field| field.split_once(" = ")).map(|(k, v)| (k.trim(), v.trim())).collect()
+    text.split(", ")
+        .filter_map(|field| field.split_once(" = "))
+        .map(|(k, v)| (k.trim(), v.trim()))
+        .collect()
 }
 
 fn resume(line: &str, process: usize, paged: &mut HashMap<u32, String>) -> Option<Resume> {
@@ -123,7 +127,9 @@ impl Index {
     pub fn new(resumes: Vec<Resume>) -> Self {
         let mut map: HashMap<(u64, u64), VecDeque<Resume>> = HashMap::new();
         for resume in resumes {
-            map.entry((resume.total, resume.past)).or_default().push_back(resume);
+            map.entry((resume.total, resume.past))
+                .or_default()
+                .push_back(resume);
         }
         Index(map)
     }
@@ -148,7 +154,16 @@ mod tests {
         let resumes = parse(LOG);
         assert_eq!(resumes.len(), 3);
         let first = &resumes[0];
-        assert_eq!((first.process, first.slot, first.lcp, first.past, first.total), (0, 1, 30_000, 11_000, 31_000));
+        assert_eq!(
+            (
+                first.process,
+                first.slot,
+                first.lcp,
+                first.past,
+                first.total
+            ),
+            (0, 1, 30_000, 11_000, 31_000)
+        );
         assert_eq!(first.paged_in.as_deref(), Some("0000aaaa"));
         assert_eq!(first.lost(), 19_000);
         assert!(first.lost_more_than_new());

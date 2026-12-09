@@ -1,8 +1,7 @@
 #![cfg(test)]
 
 use super::*;
-use crate::cognition::workspace_cycle::WorkspaceCycle;
-use crate::cognition::workspace::SalienceArbiter;
+use crate::ai::types::ToolCall;
 use crate::cognition::tool_executor::CallVerdict;
 use crate::cognition::tool_executor::NativeBatchOutcome;
 use crate::cognition::tool_executor::ParsedToolBatch;
@@ -10,11 +9,12 @@ use crate::cognition::tool_executor::ToolError;
 use crate::cognition::tool_executor::ToolExecutionContext;
 use crate::cognition::tool_executor::ToolExecutor;
 use crate::cognition::tool_executor::ToolOutcome;
-use crate::ai::types::ToolCall;
-use uuid::Uuid;
+use crate::cognition::workspace::SalienceArbiter;
+use crate::cognition::workspace_cycle::WorkspaceCycle;
 use async_trait::async_trait;
 use std::sync::Arc;
 use std::sync::Mutex;
+use uuid::Uuid;
 
 // what this catches (stop-drain S2, Codex): a tool batch running unrecorded. When the turn's
 // pre-effect mark cannot be confirmed, nothing is dispatched (the executor is never called),
@@ -27,7 +27,10 @@ async fn a_batch_whose_effect_mark_is_refused_never_reaches_the_executor() {
         fn turn(&self) -> Uuid {
             Uuid::nil()
         }
-        async fn before(&self, _effect: &crate::cognition::workspace::Effect) -> Result<(), String> {
+        async fn before(
+            &self,
+            _effect: &crate::cognition::workspace::Effect,
+        ) -> Result<(), String> {
             Err("obligation store unreachable".into())
         }
     }
@@ -38,13 +41,36 @@ async fn a_batch_whose_effect_mark_is_refused_never_reaches_the_executor() {
     let adm = admission();
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
         .with_acting(body(exec.clone(), adm.clone()));
-    let chain = ActChain::new().with_effects(Some(crate::cognition::workspace::EffectGate(Arc::new(Refused))));
-    let outcome = apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "check the math", Uuid::new_v4(), &chain, None, None).await;
-    assert!(!outcome.produced_an_act(), "a refused mark is an unfulfilled act: {outcome:?}");
-    assert!(exec.seen_context.lock().unwrap().is_none(), "the executor was never called"); // unwrap: test lock
-    let told = cycle.acting().expect("the test cycle has hands").working_memory.recent_entries(); // expect: built with_acting above
+    let chain = ActChain::new().with_effects(Some(crate::cognition::workspace::EffectGate(
+        Arc::new(Refused),
+    )));
+    let outcome = apply_act(
+        &cycle,
+        &[tool_call()],
+        crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+        "check the math",
+        Uuid::new_v4(),
+        &chain,
+        None,
+        None,
+    )
+    .await;
     assert!(
-        told.iter().any(|entry| entry.text.contains("[not run]") && entry.text.contains("obligation store unreachable")),
+        !outcome.produced_an_act(),
+        "a refused mark is an unfulfilled act: {outcome:?}"
+    );
+    assert!(
+        exec.seen_context.lock().unwrap().is_none(),
+        "the executor was never called"
+    ); // unwrap: test lock
+    let told = cycle
+        .acting()
+        .expect("the test cycle has hands")
+        .working_memory
+        .recent_entries(); // expect: built with_acting above
+    assert!(
+        told.iter().any(|entry| entry.text.contains("[not run]")
+            && entry.text.contains("obligation store unreachable")),
         "she perceives why her batch did not run"
     );
 }
@@ -61,7 +87,10 @@ async fn a_sentinel_only_batch_is_no_effect_and_takes_no_mark() {
         fn turn(&self) -> Uuid {
             Uuid::nil()
         }
-        async fn before(&self, _effect: &crate::cognition::workspace::Effect) -> Result<(), String> {
+        async fn before(
+            &self,
+            _effect: &crate::cognition::workspace::Effect,
+        ) -> Result<(), String> {
             Err("a sentinel must never be marked".into())
         }
     }
@@ -71,16 +100,38 @@ async fn a_sentinel_only_batch_is_no_effect_and_takes_no_mark() {
     });
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
         .with_acting(body(exec.clone(), admission()));
-    let chain = ActChain::new().with_effects(Some(crate::cognition::workspace::EffectGate(Arc::new(Refused))));
+    let chain = ActChain::new().with_effects(Some(crate::cognition::workspace::EffectGate(
+        Arc::new(Refused),
+    )));
     let cut = ToolCall {
         id: "tool-attempt-cut-at-limit".into(),
         name: crate::cognition::tool_executor::command_executor::CUT_AT_LIMIT_SENTINEL.into(),
         input: serde_json::json!({}),
     };
-    apply_act(&cycle, &[cut], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "composing a long reply", Uuid::new_v4(), &chain, None, None).await;
-    assert!(exec.seen_context.lock().unwrap().is_some(), "the sentinel batch was not refused by the mark"); // unwrap: test lock
-    let told = cycle.acting().expect("the test cycle has hands").working_memory.recent_entries(); // expect: built with_acting above
-    assert!(!told.iter().any(|entry| entry.text.contains("[not run]")), "no 'not run' notice for a sentinel");
+    apply_act(
+        &cycle,
+        &[cut],
+        crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+        "composing a long reply",
+        Uuid::new_v4(),
+        &chain,
+        None,
+        None,
+    )
+    .await;
+    assert!(
+        exec.seen_context.lock().unwrap().is_some(),
+        "the sentinel batch was not refused by the mark"
+    ); // unwrap: test lock
+    let told = cycle
+        .acting()
+        .expect("the test cycle has hands")
+        .working_memory
+        .recent_entries(); // expect: built with_acting above
+    assert!(
+        !told.iter().any(|entry| entry.text.contains("[not run]")),
+        "no 'not run' notice for a sentinel"
+    );
 }
 
 // what this catches: a call her generation never committed taking effect through the act seam.
@@ -97,7 +148,10 @@ async fn valid_json_from_an_uncommitted_generation_takes_no_effect_at_the_act_se
         fn turn(&self) -> Uuid {
             Uuid::nil()
         }
-        async fn before(&self, _effect: &crate::cognition::workspace::Effect) -> Result<(), String> {
+        async fn before(
+            &self,
+            _effect: &crate::cognition::workspace::Effect,
+        ) -> Result<(), String> {
             Err("a held call must never be marked as an effect".into())
         }
     }
@@ -106,16 +160,37 @@ async fn valid_json_from_an_uncommitted_generation_takes_no_effect_at_the_act_se
     struct Disposition(Arc<Mutex<Vec<(usize, usize)>>>);
     #[async_trait]
     impl ToolExecutor for Disposition {
-        async fn execute_native_batch(&self, batch: &CallBatch, _context: &ToolExecutionContext) -> Result<NativeBatchOutcome, ToolError> {
+        async fn execute_native_batch(
+            &self,
+            batch: &CallBatch,
+            _context: &ToolExecutionContext,
+        ) -> Result<NativeBatchOutcome, ToolError> {
             if let Ok(mut seen) = self.0.lock() {
                 seen.push((batch.committed().count(), batch.held().count()));
             }
-            Ok(NativeBatchOutcome { results: Vec::new(), media: Vec::new(), stored_ids: Vec::new(), verdicts: Vec::new() })
+            Ok(NativeBatchOutcome {
+                results: Vec::new(),
+                media: Vec::new(),
+                stored_ids: Vec::new(),
+                verdicts: Vec::new(),
+            })
         }
-        async fn parse_response(&self, _response_text: &str, _model_family: Option<&str>) -> Result<ParsedToolBatch, ToolError> {
-            Ok(ParsedToolBatch { tool_calls: Vec::new(), cleaned_text: String::new(), parse_time_us: 0 })
+        async fn parse_response(
+            &self,
+            _response_text: &str,
+            _model_family: Option<&str>,
+        ) -> Result<ParsedToolBatch, ToolError> {
+            Ok(ParsedToolBatch {
+                tool_calls: Vec::new(),
+                cleaned_text: String::new(),
+                parse_time_us: 0,
+            })
         }
-        async fn store_outcome(&self, _outcome: &ToolOutcome, _context: &ToolExecutionContext) -> Result<Uuid, ToolError> {
+        async fn store_outcome(
+            &self,
+            _outcome: &ToolOutcome,
+            _context: &ToolExecutionContext,
+        ) -> Result<Uuid, ToolError> {
             Ok(Uuid::nil())
         }
     }
@@ -124,15 +199,43 @@ async fn valid_json_from_an_uncommitted_generation_takes_no_effect_at_the_act_se
         name: "code/write".into(),
         input: serde_json::json!({"file_path": "src/accounts.rs", "content": "pub fn create() {}"}),
     };
-    for end in [GenerationEnd::OutputLimit, GenerationEnd::Failed, GenerationEnd::Unreported] {
+    for end in [
+        GenerationEnd::OutputLimit,
+        GenerationEnd::Failed,
+        GenerationEnd::Unreported,
+    ] {
         let exec = Disposition::default();
-        let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter)).with_acting(body(Arc::new(exec.clone()), admission()));
-        let chain = ActChain::new().with_effects(Some(crate::cognition::workspace::EffectGate(Arc::new(Refused))));
-        apply_act(&cycle, std::slice::from_ref(&write), CallOrigin::Generated(end), "write the file", Uuid::new_v4(), &chain, None, None).await;
-        let told = cycle.acting().expect("the test cycle has hands").working_memory.recent_entries(); // expect: built with_acting above
-        assert!(!told.iter().any(|entry| entry.text.contains("[not run]")), "{end:?}: a held call took an effect mark");
+        let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
+            .with_acting(body(Arc::new(exec.clone()), admission()));
+        let chain = ActChain::new().with_effects(Some(crate::cognition::workspace::EffectGate(
+            Arc::new(Refused),
+        )));
+        apply_act(
+            &cycle,
+            std::slice::from_ref(&write),
+            CallOrigin::Generated(end),
+            "write the file",
+            Uuid::new_v4(),
+            &chain,
+            None,
+            None,
+        )
+        .await;
+        let told = cycle
+            .acting()
+            .expect("the test cycle has hands")
+            .working_memory
+            .recent_entries(); // expect: built with_acting above
+        assert!(
+            !told.iter().any(|entry| entry.text.contains("[not run]")),
+            "{end:?}: a held call took an effect mark"
+        );
         let seen = exec.0.lock().map(|seen| seen.clone()).unwrap_or_default(); // unwrap_or_default: a poisoned test lock reads as nothing seen, which fails below
-        assert_eq!(seen, vec![(0, 1)], "{end:?}: the executor got the call held, never committed");
+        assert_eq!(
+            seen,
+            vec![(0, 1)],
+            "{end:?}: the executor got the call held, never committed"
+        );
     }
 }
 
@@ -154,7 +257,8 @@ async fn apply_act_scopes_to_the_room_and_observes_the_result() {
     let room = Uuid::new_v4();
     let acts = match apply_act(
         &cycle,
-        &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+        &[tool_call()],
+        crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
         "check the math",
         room,
         &ActChain::new(),
@@ -221,7 +325,8 @@ impl ToolExecutor for FoldedRunningExecutor {
         _context: &ToolExecutionContext,
     ) -> Result<NativeBatchOutcome, ToolError> {
         // A double runs only what the classifier committed, as the live executor does.
-        let calls: Vec<crate::ai::types::ToolCall> = batch.committed().map(|c| c.call().clone()).collect();
+        let calls: Vec<crate::ai::types::ToolCall> =
+            batch.committed().map(|c| c.call().clone()).collect();
         let calls = calls.as_slice();
         let results = calls
             .iter()
@@ -233,7 +338,9 @@ impl ToolExecutor for FoldedRunningExecutor {
                 // recover the handle from a flood-sized result.
                 content: format!("{{\"execution_id\":\"{}\",\"status\":\"runni", self.handle),
                 is_error: None,
-                custody: crate::ai::types::ResultCustody::Pointer { handle: "spill-1".into() },
+                custody: crate::ai::types::ResultCustody::Pointer {
+                    handle: "spill-1".into(),
+                },
             })
             .collect();
         Ok(NativeBatchOutcome {
@@ -292,8 +399,7 @@ async fn a_folded_running_alias_still_registers_its_dispatch_handle() {
     let exec = Arc::new(FoldedRunningExecutor { handle });
     let the_body = body(exec.clone(), admission());
     let wm = the_body.working_memory.clone();
-    let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
-        .with_acting(the_body);
+    let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter)).with_acting(the_body);
 
     let call = ToolCall {
         id: "fold-1".into(),
@@ -303,7 +409,8 @@ async fn a_folded_running_alias_still_registers_its_dispatch_handle() {
     };
     let acts = match apply_act(
         &cycle,
-        std::slice::from_ref(&call), crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+        std::slice::from_ref(&call),
+        crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
         "building",
         Uuid::new_v4(),
         &ActChain::new(),
@@ -357,7 +464,8 @@ impl ToolExecutor for RefusingExecutor {
         batch: &crate::ai::types::CallBatch,
         _context: &ToolExecutionContext,
     ) -> Result<NativeBatchOutcome, ToolError> {
-        let calls: Vec<crate::ai::types::ToolCall> = batch.committed().map(|c| c.call().clone()).collect();
+        let calls: Vec<crate::ai::types::ToolCall> =
+            batch.committed().map(|c| c.call().clone()).collect();
         Ok(NativeBatchOutcome {
             results: calls
                 .iter()
@@ -376,7 +484,9 @@ impl ToolExecutor for RefusingExecutor {
                     image: None,
                     additional_images: None,
                     tool_use_id: c.id.clone(),
-                    verdict: crate::sdk_codegen::ActVerdict::Declared(crate::sdk_codegen::ToolVerdict::Failed),
+                    verdict: crate::sdk_codegen::ActVerdict::Declared(
+                        crate::sdk_codegen::ToolVerdict::Failed,
+                    ),
                     dispatch_handle: None,
                     next_commands: self.next.clone(),
                 })
@@ -384,11 +494,19 @@ impl ToolExecutor for RefusingExecutor {
         })
     }
 
-    async fn parse_response(&self, _response_text: &str, _model_family: Option<&str>) -> Result<ParsedToolBatch, ToolError> {
+    async fn parse_response(
+        &self,
+        _response_text: &str,
+        _model_family: Option<&str>,
+    ) -> Result<ParsedToolBatch, ToolError> {
         unreachable!("native only")
     }
 
-    async fn store_outcome(&self, _outcome: &ToolOutcome, _context: &ToolExecutionContext) -> Result<Uuid, ToolError> {
+    async fn store_outcome(
+        &self,
+        _outcome: &ToolOutcome,
+        _context: &ToolExecutionContext,
+    ) -> Result<Uuid, ToolError> {
         Ok(Uuid::nil())
     }
 }
@@ -398,11 +516,17 @@ impl ToolExecutor for RefusingExecutor {
 // as her next moves load into her tool head at the act seam, callable on her next act.
 #[tokio::test]
 async fn a_refusals_next_moves_load_into_her_tool_head() {
-    let exec = Arc::new(RefusingExecutor { next: vec!["work/note".to_owned(), "work/state".to_owned()] });
+    let exec = Arc::new(RefusingExecutor {
+        next: vec!["work/note".to_owned(), "work/state".to_owned()],
+    });
     let the_body = body(exec, admission());
     let wm = the_body.working_memory.clone();
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter)).with_acting(the_body);
-    let call = ToolCall { id: "submit-1".into(), name: "work_submit".into(), input: serde_json::json!({ "card_id": "149f1391" }) };
+    let call = ToolCall {
+        id: "submit-1".into(),
+        name: "work_submit".into(),
+        input: serde_json::json!({ "card_id": "149f1391" }),
+    };
     let outcome = apply_act(
         &cycle,
         std::slice::from_ref(&call),
@@ -415,7 +539,11 @@ async fn a_refusals_next_moves_load_into_her_tool_head() {
     )
     .await;
     assert!(matches!(outcome, ActOutcome::Acted { .. }), "{outcome:?}");
-    assert_eq!(wm.tool_head().loaded(), ["work/note", "work/state"], "every move the refusal names is loaded");
+    assert_eq!(
+        wm.tool_head().loaded(),
+        ["work/note", "work/state"],
+        "every move the refusal names is loaded"
+    );
 }
 
 // what this catches: with no hands (no ActingBody on the cycle), the driver
@@ -428,13 +556,14 @@ async fn apply_act_without_hands_abstains() {
         matches!(
             apply_act(
                 &cycle,
-                &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+                &[tool_call()],
+                crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
                 "try",
                 Uuid::new_v4(),
                 &ActChain::new(),
-        None,
-        None,
-    )
+                None,
+                None,
+            )
             .await,
             ActOutcome::NoHands
         ),
@@ -454,13 +583,14 @@ async fn apply_act_abstains_when_the_hand_fails() {
         matches!(
             apply_act(
                 &cycle,
-                &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+                &[tool_call()],
+                crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
                 "run",
                 Uuid::new_v4(),
                 &ActChain::new(),
-        None,
-        None,
-    )
+                None,
+                None,
+            )
             .await,
             ActOutcome::ExecutorError { .. }
         ),
@@ -483,7 +613,10 @@ async fn an_acts_calls_carry_the_generation_that_issued_them() {
     #[async_trait]
     impl ToolExecutor for StampingExecutor {
         fn issued_by(&self, generation: String) -> Option<Arc<dyn ToolExecutor>> {
-            Some(Arc::new(Self { issued: Some(generation), seen: self.seen.clone() }))
+            Some(Arc::new(Self {
+                issued: Some(generation),
+                seen: self.seen.clone(),
+            }))
         }
         async fn execute_native_batch(
             &self,
@@ -491,7 +624,8 @@ async fn an_acts_calls_carry_the_generation_that_issued_them() {
             _context: &ToolExecutionContext,
         ) -> Result<NativeBatchOutcome, ToolError> {
             // A double runs only what the classifier committed, as the live executor does.
-            let calls: Vec<crate::ai::types::ToolCall> = batch.committed().map(|c| c.call().clone()).collect();
+            let calls: Vec<crate::ai::types::ToolCall> =
+                batch.committed().map(|c| c.call().clone()).collect();
             let calls = calls.as_slice();
             if let Ok(mut seen) = self.seen.lock() {
                 seen.extend(calls.iter().map(|_| self.issued.clone()));
@@ -511,10 +645,22 @@ async fn an_acts_calls_carry_the_generation_that_issued_them() {
                 verdicts: Vec::new(),
             })
         }
-        async fn parse_response(&self, _response_text: &str, _model_family: Option<&str>) -> Result<ParsedToolBatch, ToolError> {
-            Ok(ParsedToolBatch { tool_calls: Vec::new(), cleaned_text: String::new(), parse_time_us: 0 })
+        async fn parse_response(
+            &self,
+            _response_text: &str,
+            _model_family: Option<&str>,
+        ) -> Result<ParsedToolBatch, ToolError> {
+            Ok(ParsedToolBatch {
+                tool_calls: Vec::new(),
+                cleaned_text: String::new(),
+                parse_time_us: 0,
+            })
         }
-        async fn store_outcome(&self, _outcome: &ToolOutcome, _context: &ToolExecutionContext) -> Result<Uuid, ToolError> {
+        async fn store_outcome(
+            &self,
+            _outcome: &ToolOutcome,
+            _context: &ToolExecutionContext,
+        ) -> Result<Uuid, ToolError> {
             Ok(Uuid::nil())
         }
     }
@@ -523,26 +669,84 @@ async fn an_acts_calls_carry_the_generation_that_issued_them() {
         Err(poisoned) => panic!("stamp record poisoned: {poisoned}"),
     };
     let two_submits = [
-        ToolCall { id: "submit-1".into(), name: "work/submit".into(), input: serde_json::json!({"card_id": "a"}) },
-        ToolCall { id: "submit-2".into(), name: "work/submit".into(), input: serde_json::json!({"card_id": "b"}) },
+        ToolCall {
+            id: "submit-1".into(),
+            name: "work/submit".into(),
+            input: serde_json::json!({"card_id": "a"}),
+        },
+        ToolCall {
+            id: "submit-2".into(),
+            name: "work/submit".into(),
+            input: serde_json::json!({"card_id": "b"}),
+        },
     ];
 
-    let exec = StampingExecutor { issued: None, seen: Arc::new(Mutex::new(Vec::new())) };
+    let exec = StampingExecutor {
+        issued: None,
+        seen: Arc::new(Mutex::new(Vec::new())),
+    };
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
         .with_acting(body(Arc::new(exec.clone()), admission()));
-    let stamped = apply_act(&cycle, &two_submits, crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "submit both", Uuid::new_v4(), &ActChain::new(), None, Some("gen-1".into())).await;
+    let stamped = apply_act(
+        &cycle,
+        &two_submits,
+        crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+        "submit both",
+        Uuid::new_v4(),
+        &ActChain::new(),
+        None,
+        Some("gen-1".into()),
+    )
+    .await;
     assert!(matches!(stamped, ActOutcome::Acted { .. }), "{stamped:?}");
-    assert_eq!(seen_of(&exec), vec![Some("gen-1".to_string()); 2], "one act, one issuing generation, every call");
+    assert_eq!(
+        seen_of(&exec),
+        vec![Some("gen-1".to_string()); 2],
+        "one act, one issuing generation, every call"
+    );
 
-    let exec = StampingExecutor { issued: None, seen: Arc::new(Mutex::new(Vec::new())) };
+    let exec = StampingExecutor {
+        issued: None,
+        seen: Arc::new(Mutex::new(Vec::new())),
+    };
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
         .with_acting(body(Arc::new(exec.clone()), admission()));
-    let unstamped = apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "no generation", Uuid::new_v4(), &ActChain::new(), None, None).await;
-    assert!(matches!(unstamped, ActOutcome::Acted { .. }), "{unstamped:?}");
+    let unstamped = apply_act(
+        &cycle,
+        &[tool_call()],
+        crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+        "no generation",
+        Uuid::new_v4(),
+        &ActChain::new(),
+        None,
+        None,
+    )
+    .await;
+    assert!(
+        matches!(unstamped, ActOutcome::Acted { .. }),
+        "{unstamped:?}"
+    );
     assert_eq!(seen_of(&exec), vec![None], "no generation, no stamp");
 
-    let plain = Arc::new(RecordingExecutor { seen_context: Arc::new(Mutex::new(None)), result_content: "ok".into() });
-    let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter)).with_acting(body(plain, admission()));
-    let acted = apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "cannot stamp", Uuid::new_v4(), &ActChain::new(), None, Some("gen-2".into())).await;
-    assert!(matches!(acted, ActOutcome::Acted { .. }), "hands that cannot stamp still act: {acted:?}");
+    let plain = Arc::new(RecordingExecutor {
+        seen_context: Arc::new(Mutex::new(None)),
+        result_content: "ok".into(),
+    });
+    let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
+        .with_acting(body(plain, admission()));
+    let acted = apply_act(
+        &cycle,
+        &[tool_call()],
+        crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+        "cannot stamp",
+        Uuid::new_v4(),
+        &ActChain::new(),
+        None,
+        Some("gen-2".into()),
+    )
+    .await;
+    assert!(
+        matches!(acted, ActOutcome::Acted { .. }),
+        "hands that cannot stamp still act: {acted:?}"
+    );
 }

@@ -54,7 +54,10 @@ use uuid::Uuid;
 /// (a compile-error at every `match`, never a silent `Other` —
 /// [[fallbacks-are-illegal-fail-loud]]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
-#[ts(export, export_to = "../../../protocol/typescript/positron/NavTargetKind.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/positron/NavTargetKind.ts"
+)]
 #[serde(rename_all = "lowercase")]
 pub enum NavTargetKind {
     /// A room's conversation (the common case — a chat tab). The `Default` so a
@@ -119,7 +122,10 @@ pub struct NavTab {
 /// personas). The persona reads these as its menu's pinned items; a human as
 /// favourites. Same rows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/positron/NavBookmark.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/positron/NavBookmark.ts"
+)]
 pub struct NavBookmark {
     /// The airc ref this bookmark points at.
     pub target: String,
@@ -134,7 +140,10 @@ pub struct NavBookmark {
 /// (desktop panels / phone tabs / terminal keys / persona menu) renders in its
 /// own idiom, and the web additionally projects onto the URL.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/positron/NavViewState.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/positron/NavViewState.ts"
+)]
 pub struct NavViewState {
     /// Whose nav state this is (the scope's citizen). Per-user, unlike the
     /// per-room chat/wall/kanban views.

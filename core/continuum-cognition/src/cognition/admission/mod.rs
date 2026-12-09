@@ -70,7 +70,10 @@ use uuid::Uuid;
 // Re-exported pub so submodules (`recipes`) can import via `super::`
 // without reaching across to `crate::cognition::engram` for every type.
 use super::engram::Engram;
-pub use super::engram::{AdmissionDecision, AdmissionDropReason, AdmissionError, AircMessageRef, EngramKind, EngramOrigin, TrustState};
+pub use super::engram::{
+    AdmissionDecision, AdmissionDropReason, AdmissionError, AircMessageRef, EngramKind,
+    EngramOrigin, TrustState,
+};
 use super::trace::{CognitionTrace, SEAM_ADMISSION};
 
 //=============================================================================

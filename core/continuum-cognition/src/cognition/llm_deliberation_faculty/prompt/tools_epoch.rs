@@ -97,7 +97,11 @@ impl ToolsOffer {
     /// Her hands as the allocation's head part: what she acts through, so a price choice never shows
     /// a verb below its summary (`continuum_context::ladder::Consumer::Actionable`).
     pub(in super::super) fn head(&self) -> Head {
-        Head { leveled: self.leveled.leveled.clone(), held: self.held.clone(), consumer: continuum_context::ladder::Consumer::Actionable }
+        Head {
+            leveled: self.leveled.leveled.clone(),
+            held: self.held.clone(),
+            consumer: continuum_context::ladder::Consumer::Actionable,
+        }
     }
 
     /// The canonical names her surface sends.
@@ -133,7 +137,11 @@ impl LlmDeliberationFaculty {
     /// This act's hands as a consumer: her held set while her head holds one (the verbs her new
     /// moves add ride the tail until her head's next epoch), else this act's selection. Demand
     /// never depends on a grant.
-    pub(in super::super) fn tools_offer(&self, ws: &Workspace, charge: &dyn Fn(usize) -> u32) -> ToolsOffer {
+    pub(in super::super) fn tools_offer(
+        &self,
+        ws: &Workspace,
+        charge: &dyn Fn(usize) -> u32,
+    ) -> ToolsOffer {
         let held = self.tools_epoch.lock().clone();
         let moves = ws.held.move_commands();
         let fresh = self.select_tool_surface(ws);
@@ -155,9 +163,23 @@ impl LlmDeliberationFaculty {
                 if changed {
                     // The verbs her new moves add that the held head lacks ride the tail now.
                     let head = self.surface.names_of(&sent);
-                    let added = self.surface.names_of(&fresh).into_iter().filter(|name| !head.contains(name)).collect::<Vec<_>>();
-                    let riding = self.surface.retained(&added, fresh.reason, 0).specs.as_deref().map(<[_]>::to_vec).unwrap_or_default(); // unwrap_or_default: a surface with no tools adds no verbs
-                    let riding: Vec<_> = riding.into_iter().filter(|spec| !sent.tail.iter().any(|loaded| loaded.name == spec.name)).collect();
+                    let added = self
+                        .surface
+                        .names_of(&fresh)
+                        .into_iter()
+                        .filter(|name| !head.contains(name))
+                        .collect::<Vec<_>>();
+                    let riding = self
+                        .surface
+                        .retained(&added, fresh.reason, 0)
+                        .specs
+                        .as_deref()
+                        .map(<[_]>::to_vec)
+                        .unwrap_or_default(); // unwrap_or_default: a surface with no tools adds no verbs
+                    let riding: Vec<_> = riding
+                        .into_iter()
+                        .filter(|spec| !sent.tail.iter().any(|loaded| loaded.name == spec.name))
+                        .collect();
                     sent.tail.extend(riding);
                     adopt = Some(fresh);
                 }
@@ -167,23 +189,58 @@ impl LlmDeliberationFaculty {
         };
         let set = self.tool_set_of(&surface, &moves);
         let leveled = set.leveled(charge);
-        let held = held.as_ref().and_then(|held| set.rungs_of(&leveled, &held.levels));
-        ToolsOffer { surface, set, leveled, held, kept, moves, adopt }
+        let held = held
+            .as_ref()
+            .and_then(|held| set.rungs_of(&leveled, &held.levels));
+        ToolsOffer {
+            surface,
+            set,
+            leveled,
+            held,
+            kept,
+            moves,
+            adopt,
+        }
     }
 
     /// `surface` as a consumer, its verbs ranked by her held cards' moves and her learned head.
     fn tool_set_of(&self, surface: &SelectedSurface, moves: &[String]) -> ToolSet {
-        let head = self.working_memory.as_ref().and_then(|wm| wm.tool_head().held()).unwrap_or_default(); // unwrap_or_default: no learned head ranks no verb by use
+        let head = self
+            .working_memory
+            .as_ref()
+            .and_then(|wm| wm.tool_head().held())
+            .unwrap_or_default(); // unwrap_or_default: no learned head ranks no verb by use
         self.surface.tool_set(surface, moves, &head)
     }
 
     /// The surface the allocation's levels buy, and what her head adopts at its next epoch. A
     /// window that could no longer hold her held levels re-chose them, and says so.
-    pub(in super::super) fn granted_tools(&self, ws: &Workspace, offer: ToolsOffer, framing: &FramingOffer, act: &ActPlan, charge: &dyn Fn(usize) -> u32) -> ToolsChoice {
-        let ToolsOffer { surface, set, leveled, held, kept, moves, adopt } = offer;
-        let rungs = act.chosen(id::TOOLS).map_or_else(|| leveled.leveled.at_limit().rungs, |choice| choice.rungs.clone()); // map_or_else: an unchosen part sits at its hard limit
+    pub(in super::super) fn granted_tools(
+        &self,
+        ws: &Workspace,
+        offer: ToolsOffer,
+        framing: &FramingOffer,
+        act: &ActPlan,
+        charge: &dyn Fn(usize) -> u32,
+    ) -> ToolsChoice {
+        let ToolsOffer {
+            surface,
+            set,
+            leveled,
+            held,
+            kept,
+            moves,
+            adopt,
+        } = offer;
+        let rungs = act.chosen(id::TOOLS).map_or_else(
+            || leveled.leveled.at_limit().rungs,
+            |choice| choice.rungs.clone(),
+        ); // map_or_else: an unchosen part sits at its hard limit
         let levels = set.levels_of(&leveled, &rungs);
-        let menu_rungs = act.chosen(id::FRAMING).map_or_else(|| framing.leveled.at_limit().rungs, |choice| choice.rungs.clone()); // map_or_else: as above
+        let menu_rungs = act.chosen(id::FRAMING).map_or_else(
+            || framing.leveled.at_limit().rungs,
+            |choice| choice.rungs.clone(),
+        ); // map_or_else: as above
         let menu = framing.expanded(&menu_rungs);
         if act.lost(id::TOOLS) || act.lost(id::FRAMING) {
             continuum_base::probe!(
@@ -198,23 +255,40 @@ impl LlmDeliberationFaculty {
         let sent = surface.clone().at_levels(&set, &levels).with_demand(demand);
         // Her learned head reserves the head her next epoch would hold, within this act's grant.
         self.reserve_next_head(ws, act.granted(id::TOOLS));
-        let rise_menu = act.rise(id::FRAMING).map(|choice| framing.expanded(&choice.rungs));
+        let rise_menu = act
+            .rise(id::FRAMING)
+            .map(|choice| framing.expanded(&choice.rungs));
         // The next head's parts: her changed moves' set (at the levels this act's tools claim, or
         // its rise, buys) or her held set risen, and her menu risen or as it is.
         let next = match adopt {
             Some(fresh) => {
                 let fresh_set = self.tool_set_of(&fresh, &moves);
                 let fresh_leveled = fresh_set.leveled(charge);
-                let target = act.rise(id::TOOLS).map_or(leveled.leveled.cost_of(&rungs), |rise| rise.cost); // map_or: no rise keeps this act's cost
-                let fresh_levels = fresh_set.levels_of(&fresh_leveled, &fresh_leveled.leveled.reduce(target).rungs);
+                let target = act
+                    .rise(id::TOOLS)
+                    .map_or(leveled.leveled.cost_of(&rungs), |rise| rise.cost); // map_or: no rise keeps this act's cost
+                let fresh_levels = fresh_set
+                    .levels_of(&fresh_leveled, &fresh_leveled.leveled.reduce(target).rungs);
                 let fresh_whole = fresh_set.render(&fresh_set.whole()).1;
-                Some((fresh.at_levels(&fresh_set, &fresh_levels).with_demand(fresh_whole), fresh_levels, rise_menu.unwrap_or_else(|| menu.clone()))) // unwrap_or_else: no menu rise keeps this act's menu
+                Some((
+                    fresh
+                        .at_levels(&fresh_set, &fresh_levels)
+                        .with_demand(fresh_whole),
+                    fresh_levels,
+                    rise_menu.unwrap_or_else(|| menu.clone()),
+                )) // unwrap_or_else: no menu rise keeps this act's menu
             }
             None => {
-                let rise_levels = act.rise(id::TOOLS).map(|choice| set.levels_of(&leveled, &choice.rungs));
+                let rise_levels = act
+                    .rise(id::TOOLS)
+                    .map(|choice| set.levels_of(&leveled, &choice.rungs));
                 (rise_levels.is_some() || rise_menu.is_some()).then(|| {
                     let levels = rise_levels.unwrap_or_else(|| levels.clone()); // unwrap_or_else: only the menu rises
-                    (surface.at_levels(&set, &levels).with_demand(demand), levels, rise_menu.unwrap_or_else(|| menu.clone())) // unwrap_or_else: only the verbs rise
+                    (
+                        surface.at_levels(&set, &levels).with_demand(demand),
+                        levels,
+                        rise_menu.unwrap_or_else(|| menu.clone()),
+                    ) // unwrap_or_else: only the verbs rise
                 })
             }
         };
@@ -223,15 +297,41 @@ impl LlmDeliberationFaculty {
         // allocation's unit, so a rise of any head consumer is funded before it is adopted.
         let now = charge(self.head_tokens(ws, &menu, &sent));
         let next = next.map(|(surface, levels, next_menu)| {
-            let growth = charge(self.head_tokens(ws, &next_menu, &surface)).saturating_sub(now) as usize;
-            NextHead { surface, levels, menu: next_menu, growth }
+            let growth =
+                charge(self.head_tokens(ws, &next_menu, &surface)).saturating_sub(now) as usize;
+            NextHead {
+                surface,
+                levels,
+                menu: next_menu,
+                growth,
+            }
         });
-        ToolsChoice { sent, levels, kept, moves, menu, next }
+        ToolsChoice {
+            sent,
+            levels,
+            kept,
+            moves,
+            menu,
+            next,
+        }
     }
 
     /// What her head costs as it renders: the system message at `menu` and the tool `surface`.
-    fn head_tokens(&self, ws: &Workspace, menu: &BTreeSet<String>, surface: &SelectedSurface) -> usize {
-        let system = self.compose_system_split(menu, ws.directed_at_self(), ws.self_initiated, ws.now_ms, Self::holds_live_work(ws)).stable;
+    fn head_tokens(
+        &self,
+        ws: &Workspace,
+        menu: &BTreeSet<String>,
+        surface: &SelectedSurface,
+    ) -> usize {
+        let system = self
+            .compose_system_split(
+                menu,
+                ws.directed_at_self(),
+                ws.self_initiated,
+                ws.now_ms,
+                Self::holds_live_work(ws),
+            )
+            .stable;
         Self::framing_cost(&system).saturating_add(surface.tokens)
     }
 
@@ -240,8 +340,20 @@ impl LlmDeliberationFaculty {
     /// (`head_funded`): then the next head (her changed moves' set, or her levels risen) is adopted
     /// and held. An act with no held set (the first, or one whose levels were re-chosen) holds what
     /// it sends.
-    pub(in super::super) fn retain_tools(&self, choice: ToolsChoice, refused: bool, head_funded: bool) -> (SelectedSurface, BTreeSet<String>) {
-        let ToolsChoice { sent, levels, kept, moves, menu, next } = choice;
+    pub(in super::super) fn retain_tools(
+        &self,
+        choice: ToolsChoice,
+        refused: bool,
+        head_funded: bool,
+    ) -> (SelectedSurface, BTreeSet<String>) {
+        let ToolsChoice {
+            sent,
+            levels,
+            kept,
+            moves,
+            menu,
+            next,
+        } = choice;
         if refused {
             return (sent, menu); // a refused turn sent no surface
         }
@@ -258,58 +370,115 @@ impl LlmDeliberationFaculty {
             }
             _ => (sent, levels, menu, moves),
         };
-        *self.tools_epoch.lock() = Some(ToolsEpoch { names: self.surface.names_of(&sent), levels, reason: sent.reason, moves, waiting: Vec::new(), menu: menu.clone() });
+        *self.tools_epoch.lock() = Some(ToolsEpoch {
+            names: self.surface.names_of(&sent),
+            levels,
+            reason: sent.reason,
+            moves,
+            waiting: Vec::new(),
+            menu: menu.clone(),
+        });
         (sent, menu)
     }
 }
-
 
 #[cfg(test)]
 mod review_growth_tests {
     use super::*;
     use continuum_context::allocation::{allocate, ActClaims, Span};
-    use continuum_context::ladder::Leveled;
     use continuum_context::flex::FlexClaim;
+    use continuum_context::ladder::Leveled;
 
     #[test]
     fn review_menu_only_rise_funds_the_rendered_head_growth() {
-        let names: Vec<String> = ["code", "work", "chat"].iter().flat_map(|cat|
-            ["read", "edit", "write", "search", "status", "list", "send", "submit"].iter()
-                .map(move |verb| format!("{cat}/{verb}"))).collect();
-        let tools = names.iter().map(|name| crate::ai::types::NativeToolSpec {
-            name: name.clone(), description: format!("{name}: does what its name says"),
-            input_schema: crate::ai::types::ToolInputSchema {
-                schema_type: "object".into(), properties: serde_json::json!({}), required: None, definitions: None,
-            },
-        }).collect();
+        let names: Vec<String> = ["code", "work", "chat"]
+            .iter()
+            .flat_map(|cat| {
+                [
+                    "read", "edit", "write", "search", "status", "list", "send", "submit",
+                ]
+                .iter()
+                .map(move |verb| format!("{cat}/{verb}"))
+            })
+            .collect();
+        let tools = names
+            .iter()
+            .map(|name| crate::ai::types::NativeToolSpec {
+                name: name.clone(),
+                description: format!("{name}: does what its name says"),
+                input_schema: crate::ai::types::ToolInputSchema {
+                    schema_type: "object".into(),
+                    properties: serde_json::json!({}),
+                    required: None,
+                    definitions: None,
+                },
+            })
+            .collect();
         let adapter: std::sync::Arc<dyn crate::ai::adapter::AIProviderAdapter> =
             std::sync::Arc::new(crate::ai::heuristic_adapter::HeuristicInferenceAdapter::new());
-        let faculty = LlmDeliberationFaculty::new(uuid::Uuid::new_v4(), "Asha", "You are Asha.", adapter).with_tools(tools);
+        let faculty =
+            LlmDeliberationFaculty::new(uuid::Uuid::new_v4(), "Asha", "You are Asha.", adapter)
+                .with_tools(tools);
         let ws = Workspace::new("what changed on the board?");
         let charge = |tokens: usize| tokens as u32;
         let offer = faculty.tools_offer(&ws, &charge);
         let framing = faculty.framing_offer(&ws, false, offer.names(), None, &charge);
         let floor = framing.leveled.at_limit();
-        assert!(floor.cost < framing.leveled.want(), "fixture: menu can rise");
+        assert!(
+            floor.cost < framing.leveled.want(),
+            "fixture: menu can rise"
+        );
         let window = (framing.leveled.want() + offer.head().leveled.want()) * 2;
-        let act = allocate(window, ActClaims {
-            framing: Head { held: Some(floor.rungs), ..Head::free(framing.leveled.clone()) },
-            tools: offer.head(), required: Leveled::default(), newest: continuum_context::allocation::Newest::Absent,
-            grounding: Leveled::default(), last_move: Leveled::default(), history: Span::default(),
-            reply: FlexClaim { source_id: id::REPLY.into(), priority: 1, floor_tokens: 0, min_tokens: 0, max_tokens: 0, required: false },
-            view: Vec::new(),
-            price: continuum_context::price::ContextPrice::Unmeasured,
-            trained: continuum_context::allocation::TrainedContext::Unreported,
-        });
-        assert!(act.rise(id::FRAMING).is_some(), "fixture: actual allocator offers menu rise");
-        assert!(act.rise(id::TOOLS).is_none(), "fixture: tools stay at same level");
+        let act = allocate(
+            window,
+            ActClaims {
+                framing: Head {
+                    held: Some(floor.rungs),
+                    ..Head::free(framing.leveled.clone())
+                },
+                tools: offer.head(),
+                required: Leveled::default(),
+                newest: continuum_context::allocation::Newest::Absent,
+                grounding: Leveled::default(),
+                last_move: Leveled::default(),
+                history: Span::default(),
+                reply: FlexClaim {
+                    source_id: id::REPLY.into(),
+                    priority: 1,
+                    floor_tokens: 0,
+                    min_tokens: 0,
+                    max_tokens: 0,
+                    required: false,
+                },
+                view: Vec::new(),
+                price: continuum_context::price::ContextPrice::Unmeasured,
+                trained: continuum_context::allocation::TrainedContext::Unreported,
+            },
+        );
+        assert!(
+            act.rise(id::FRAMING).is_some(),
+            "fixture: actual allocator offers menu rise"
+        );
+        assert!(
+            act.rise(id::TOOLS).is_none(),
+            "fixture: tools stay at same level"
+        );
         let choice = faculty.granted_tools(&ws, offer, &framing, &act, &charge);
         let next = choice.next.as_ref().expect("test: menu rise has next head");
-        let before = faculty.compose_system_split(&choice.menu, false, false, None, false).stable;
-        let after = faculty.compose_system_split(&next.menu, false, false, None, false).stable;
+        let before = faculty
+            .compose_system_split(&choice.menu, false, false, None, false)
+            .stable;
+        let after = faculty
+            .compose_system_split(&next.menu, false, false, None, false)
+            .stable;
         let delta = (LlmDeliberationFaculty::framing_cost(&after) + next.surface.tokens)
             .saturating_sub(LlmDeliberationFaculty::framing_cost(&before) + choice.sent.tokens);
         assert!(delta > 0, "fixture: rendered head actually grows");
-        assert!(next.growth >= delta, "head funding {} must cover rendered growth {}", next.growth, delta);
+        assert!(
+            next.growth >= delta,
+            "head funding {} must cover rendered growth {}",
+            next.growth,
+            delta
+        );
     }
 }

@@ -83,7 +83,11 @@ impl WorkingMemory {
     /// raw slot regardless of settlement (snapshotting, tests).
     /// The unsettled last action's sequence, whatever workspace she is rooted in now.
     fn in_flight_action_seq(&self) -> Option<u64> {
-        self.last_action.lock().as_ref().map(|(seq, _)| *seq).filter(|s| *s >= self.active_from_seq.load(Ordering::Relaxed))
+        self.last_action
+            .lock()
+            .as_ref()
+            .map(|(seq, _)| *seq)
+            .filter(|s| *s >= self.active_from_seq.load(Ordering::Relaxed))
     }
 
     pub fn active_action_full(&self) -> Option<(u64, String)> {
@@ -91,7 +95,9 @@ impl WorkingMemory {
         let action = self.last_action.lock().clone()?;
         let active_from = self.active_from_seq.load(Ordering::Relaxed);
         let scope = self.scope.lock().clone();
-        let recorded = actions.get(action.0).and_then(|record| record.scope.as_deref());
+        let recorded = actions
+            .get(action.0)
+            .and_then(|record| record.scope.as_deref());
         let visible = scope_visible(recorded, scope.as_deref());
         (action.0 >= active_from && visible).then_some(action)
     }
@@ -111,8 +117,7 @@ impl WorkingMemory {
             .iter()
             .rev()
             .find(|entry| {
-                matches!(entry.kind, WmKind::Receipt { n } if n == seq)
-                    && entry.scope == scope
+                matches!(entry.kind, WmKind::Receipt { n } if n == seq) && entry.scope == scope
             })
             .map(|entry| entry.acts.clone())
             .unwrap_or_default() // No matching scoped receipt means no typed observations are eligible.
@@ -122,11 +127,20 @@ impl WorkingMemory {
     /// result is legacy evidence, never permission to reverse-guess tool aliases.
     pub fn active_action_native_calls(&self, seq: u64) -> Vec<crate::ai::types::ToolCall> {
         if self.last_action.lock().as_ref().map(|(n, _)| *n) != Some(seq)
-            || seq < self.active_from_seq.load(Ordering::Relaxed) { return Vec::new(); }
+            || seq < self.active_from_seq.load(Ordering::Relaxed)
+        {
+            return Vec::new();
+        }
         let scope = self.scope.lock().clone();
-        self.entries.lock().iter().rev()
-            .find(|entry| entry.scope == scope && matches!(entry.kind, WmKind::Receipt { n } if n == seq))
-            .map(|entry| entry.native_calls.clone()).unwrap_or_default() // JUSTIFIED: no receipt entry for this act means it carried no native calls: the empty list is the fact
+        self.entries
+            .lock()
+            .iter()
+            .rev()
+            .find(|entry| {
+                entry.scope == scope && matches!(entry.kind, WmKind::Receipt { n } if n == seq)
+            })
+            .map(|entry| entry.native_calls.clone())
+            .unwrap_or_default() // JUSTIFIED: no receipt entry for this act means it carried no native calls: the empty list is the fact
     }
 
     /// Render the complete active payload with its recorded provenance. The
@@ -154,16 +168,26 @@ impl WorkingMemory {
         let newest_saved = {
             let actions = self.actions.lock();
             if let Some(record) = actions.get(seq) {
-                return record.handle.clone().ok_or(ActOutputRefusal::Unsaved { act: seq });
+                return record
+                    .handle
+                    .clone()
+                    .ok_or(ActOutputRefusal::Unsaved { act: seq });
             }
-            let newest_saved = actions.records().rev().find(|record| record.handle.is_some()).map(|record| record.seq);
+            let newest_saved = actions
+                .records()
+                .rev()
+                .find(|record| record.handle.is_some())
+                .map(|record| record.seq);
             newest_saved
         };
         // Off her resident log: her archive, read with no lock of the log held.
         if let Some(archived) = self.archived_handle(seq) {
             return archived;
         }
-        Err(ActOutputRefusal::Unknown { act: seq, newest_saved })
+        Err(ActOutputRefusal::Unknown {
+            act: seq,
+            newest_saved,
+        })
     }
 
     /// The saved output `act` names: [`Self::saved_handle`] for a number, her newest act with a
@@ -173,7 +197,10 @@ impl WorkingMemory {
             ActRef::Numbered(seq) => self.saved_handle(seq),
             ActRef::NewestSaved => {
                 let actions = self.actions.lock();
-                let newest = actions.records().rev().find_map(|record| record.handle.clone());
+                let newest = actions
+                    .records()
+                    .rev()
+                    .find_map(|record| record.handle.clone());
                 newest.ok_or(ActOutputRefusal::NothingSaved)
             }
         }
@@ -300,11 +327,18 @@ impl WorkingMemory {
     pub(crate) fn action_whole_label(&self, seq: u64) -> Option<String> {
         let actions = self.actions.lock();
         let record = actions.get(seq)?;
-        Some(format!("[result {}{}] ", ResultAttribution::shown_whole(record), workspace_label(record.scope.as_deref())))
+        Some(format!(
+            "[result {}{}] ",
+            ResultAttribution::shown_whole(record),
+            workspace_label(record.scope.as_deref())
+        ))
     }
 
     pub fn recent_results_messages(&self) -> Vec<String> {
-        self.recent_results_with_pointers().into_iter().map(|(body, _)| body).collect()
+        self.recent_results_with_pointers()
+            .into_iter()
+            .map(|(body, _)| body)
+            .collect()
     }
 
     /// Source-owned alternatives for prompt fitting: only a saved result may
@@ -319,7 +353,12 @@ impl WorkingMemory {
         let active = self.in_flight_action_seq();
         let actions = self.actions.lock();
         let eligible = |record: &&action_log::ActionRecord| Some(record.seq) != active;
-        let visible_pointers: Vec<String> = actions.indexed_pointers().into_iter().filter_map(CollapsedReceipt::of).map(|receipt| receipt.to_string()).collect();
+        let visible_pointers: Vec<String> = actions
+            .indexed_pointers()
+            .into_iter()
+            .filter_map(CollapsedReceipt::of)
+            .map(|receipt| receipt.to_string())
+            .collect();
         if !actions.retained().any(|record| eligible(&record)) && visible_pointers.is_empty() {
             return Vec::new();
         }
@@ -329,7 +368,8 @@ impl WorkingMemory {
         let mut out = Vec::new();
         out.push((
             "Recent results of your own actions (oldest first; #n matches the action ledger):"
-                .to_string(), None,
+                .to_string(),
+            None,
         ));
         // Every eligible result rides as a message of its own: the ring's RAM is bounded by the
         // one memory owner's shed (`residency`), never by a count here.
@@ -341,16 +381,22 @@ impl WorkingMemory {
             let attribution = ResultAttribution::shown_whole(record);
             let workspace = workspace_label(record.scope.as_deref());
             let pointer = CollapsedReceipt::of(record).map(|receipt| receipt.to_string());
-            Some((format!("[result {attribution}{workspace}] {result}"), pointer))
+            Some((
+                format!("[result {attribution}{workspace}] {result}"),
+                pointer,
+            ))
         }));
         // Collapsed-results index LAST — it CHANGES on every collapse, and message order is
         // MONOTONE IN STABILITY: the banner + surviving entries ahead of it stay a
         // byte-stable prefix; only this one small message re-prefills.
         if !visible_pointers.is_empty() {
-            out.push((format!(
-                "Older results, collapsed (each reopens with the call it names):\n{}",
-                visible_pointers.join("\n")
-            ), None));
+            out.push((
+                format!(
+                    "Older results, collapsed (each reopens with the call it names):\n{}",
+                    visible_pointers.join("\n")
+                ),
+                None,
+            ));
         }
         out
     }
@@ -448,7 +494,9 @@ impl WorkingMemory {
         let scope = self.scope.lock().clone();
         // Existing authored-settlement boundary, not proof the task was completed.
         // An unknown or different activity cannot discharge this concern's evidence.
-        self.pending_emissions.lock().retain(|e| Some(e.room) != room || e.scope != scope);
+        self.pending_emissions
+            .lock()
+            .retain(|e| Some(e.room) != room || e.scope != scope);
         let mut e = self.entries.lock();
         // End only the authored decision for this activity and exact root. An
         // unknown room cannot establish that boundary. The existing unscoped
@@ -457,19 +505,22 @@ impl WorkingMemory {
             entry.scope != scope
                 || !matches!(entry.kind, WmKind::ActionStatement { room: authored_room } if Some(authored_room) == room)
         });
-        self.push_entry(&mut e, WmEntry {
-            disk_change: Default::default(),
-            kind: WmKind::Settlement,
-            text: if a.is_empty() {
-                WM_SETTLEMENT_PREFIX.to_string()
-            } else {
-                format!("{WM_SETTLEMENT_PREFIX} {a}")
+        self.push_entry(
+            &mut e,
+            WmEntry {
+                disk_change: Default::default(),
+                kind: WmKind::Settlement,
+                text: if a.is_empty() {
+                    WM_SETTLEMENT_PREFIX.to_string()
+                } else {
+                    format!("{WM_SETTLEMENT_PREFIX} {a}")
+                },
+                scope: None,
+                acts: Vec::new(),
+                native_calls: Vec::new(),
+                occurrence: 0,
             },
-            scope: None,
-            acts: Vec::new(),
-            native_calls: Vec::new(),
-            occurrence: 0,
-        });
+        );
         drop(e);
         // Settling closes over the current act→observe loop: the most recent action's
         // FULL result has done its "what next" job. Advance the active boundary PAST it
@@ -525,7 +576,10 @@ fn act_rendering(record: &action_log::ActionRecord) -> ActRendering {
     let attribution = ResultAttribution::shown_whole(record);
     let partial = ResultAttribution::of(record);
     let workspace = workspace_label(record.scope.as_deref());
-    let whole = record.result.as_deref().map(|result| format!("[result {attribution}{workspace}] {result}"));
+    let whole = record
+        .result
+        .as_deref()
+        .map(|result| format!("[result {attribution}{workspace}] {result}"));
     let pointer = match (CollapsedReceipt::of(record), &whole, &record.head) {
         (Some(receipt), _, _) => receipt.to_string(),
         // Retained but never saved: no handle could reopen a collapsed line, so it stays
@@ -536,21 +590,41 @@ fn act_rendering(record: &action_log::ActionRecord) -> ActRendering {
         (None, None, None) => format!("[action #{}] {}", record.seq, record.operation),
     };
     // Loaded back from the body's own saved copy when the memory owner named one.
-    let stored = match (&record.result, record.body.as_ref().or(record.handle.as_ref()), record.stored_chars) {
+    let stored = match (
+        &record.result,
+        record.body.as_ref().or(record.handle.as_ref()),
+        record.stored_chars,
+    ) {
         (None, Some(handle), Some(chars)) => {
-            let label = format!("[result {attribution}{workspace}] ").chars().count();
+            let label = format!("[result {attribution}{workspace}] ")
+                .chars()
+                .count();
             Some((label + chars, handle.clone()))
         }
         _ => None,
     };
     let full = whole.unwrap_or_else(|| pointer.clone()); // JUSTIFIED: a body out of RAM renders its pointer; its whole is the stored one, loaded when granted
-    let summary = record.summary.as_deref().map(|summary| format!("[result {partial}{workspace} — summary] {summary}"));
+    let summary = record
+        .summary
+        .as_deref()
+        .map(|summary| format!("[result {partial}{workspace} — summary] {summary}"));
     // Resident, its body's hash; evicted, the hash it kept as it left RAM: an evicted
     // read is still the occurrence a re-read matches (`ActionRecord::stored_content`).
     let content = match (record.result.as_deref(), record.stored_content) {
-        (Some(result), _) => continuum_context::cause::Content::Hashed(continuum_context::cause::ContentHash::of(result)),
+        (Some(result), _) => continuum_context::cause::Content::Hashed(
+            continuum_context::cause::ContentHash::of(result),
+        ),
         (None, Some(hash)) => continuum_context::cause::Content::Hashed(hash),
         (None, None) => continuum_context::cause::Content::Absent,
     };
-    ActRendering { seq: record.seq, room: record.room, full, summary, pointer, stored, content, act: record.act }
+    ActRendering {
+        seq: record.seq,
+        room: record.room,
+        full,
+        summary,
+        pointer,
+        stored,
+        content,
+        act: record.act,
+    }
 }

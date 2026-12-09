@@ -20,9 +20,18 @@ fn a_binding_fill_budget_keeps_her_own_last_move_and_its_result() {
     let mut history: Vec<ChatMessage> = (0..40)
         .map(|i| ChatMessage::text("user", format!("old{i} {}", "word ".repeat(95))))
         .collect();
-    history.push(ChatMessage::text("user", format!("please write the file {}", "word ".repeat(40))));
-    history.push(ChatMessage::text("assistant", format!("calling code/write {}", "word ".repeat(40))));
-    history.push(ChatMessage::text("user", format!("Full result of code/write {}", "word ".repeat(60))));
+    history.push(ChatMessage::text(
+        "user",
+        format!("please write the file {}", "word ".repeat(40)),
+    ));
+    history.push(ChatMessage::text(
+        "assistant",
+        format!("calling code/write {}", "word ".repeat(40)),
+    ));
+    history.push(ChatMessage::text(
+        "user",
+        format!("Full result of code/write {}", "word ".repeat(60)),
+    ));
     let prompt = || PromptMessages {
         streams: Default::default(),
         result_pointers: Vec::new(),
@@ -30,12 +39,17 @@ fn a_binding_fill_budget_keeps_her_own_last_move_and_its_result() {
         grounding_at: 0,
         history: history.clone(),
         stimulus: None,
-        latest_result: Vec::new(), action_statement: None, pricing: PromptCalibration::default(),
+        latest_result: Vec::new(),
+        action_statement: None,
+        pricing: PromptCalibration::default(),
     };
 
     // The run that must survive: her act, its result, and the ask that opened them.
     let evidence = prompt().recent_move_evidence();
-    assert_eq!(evidence.messages, 3, "act + result + the turn that asked for it");
+    assert_eq!(
+        evidence.messages, 3,
+        "act + result + the turn that asked for it"
+    );
     assert!(evidence.tokens > 0);
 
     // A derived cap far below that evidence is RAISED to it — re-issuing an act
@@ -50,15 +64,21 @@ fn a_binding_fill_budget_keeps_her_own_last_move_and_its_result() {
         .expect("the floored budget fits")
         .messages;
     assert!(
-        fitted.iter().any(|m| m.content_text().starts_with("Full result of code/write")),
+        fitted
+            .iter()
+            .any(|m| m.content_text().starts_with("Full result of code/write")),
         "the RESULT of her last act must survive a binding budget"
     );
     assert!(
-        fitted.iter().any(|m| m.content_text().starts_with("calling code/write")),
+        fitted
+            .iter()
+            .any(|m| m.content_text().starts_with("calling code/write")),
         "…and the act itself"
     );
     assert!(
-        fitted.iter().any(|m| m.content_text().starts_with("please write the file")),
+        fitted
+            .iter()
+            .any(|m| m.content_text().starts_with("please write the file")),
         "…and the ask, so the act is never an answer without its question"
     );
     assert!(
@@ -74,7 +94,9 @@ fn a_binding_fill_budget_keeps_her_own_last_move_and_its_result() {
     // REFUSES rather than forgetting a completed act — see
     // `continuity_insufficient_capacity_refuses_instead_of_dropping_evidence`.
     let last_cost = LlmDeliberationFaculty::message_cost(
-        history.last().expect("the history ends with her act's result"),
+        history
+            .last()
+            .expect("the history ends with her act's result"),
     );
     assert!(
         faculty.fit_messages(prompt(), last_cost).is_err(),
@@ -103,7 +125,9 @@ fn the_recent_move_protection_states_its_own_limits() {
         grounding_at: 0,
         history,
         stimulus: None,
-        latest_result: Vec::new(), action_statement: None, pricing: PromptCalibration::default(),
+        latest_result: Vec::new(),
+        action_statement: None,
+        pricing: PromptCalibration::default(),
     };
 
     // A MULTI-TOOL CHAIN LONGER THAN THE SCAN BOUND. Protected as a suffix, and
@@ -372,8 +396,7 @@ fn catalog_fits_the_minimum_serving_window() {
     let tools: Vec<NativeToolSpec> = (0..120)
         .map(|i| NativeToolSpec {
             name: format!("cat{}/command_{i}", i % 8),
-            description: "A registry command with a one-line summary for the catalog."
-                .to_string(),
+            description: "A registry command with a one-line summary for the catalog.".to_string(),
             input_schema: ToolInputSchema {
                 schema_type: "object".to_string(),
                 properties: json!({ "path": { "type": "string" } }),
@@ -414,12 +437,7 @@ fn catalog_fits_the_minimum_serving_window() {
     // And an EXPANDED category DOES list its verbs (the fix: she must SEE that a
     // tool exists to call it — glass-box: hidden names → 909 code-fences / 3 native
     // runs). Names ride the expansion, summaries never do.
-    let opened = faculty.compose_system(
-        &BTreeSet::from(["cat0".to_string()]),
-        false,
-        false,
-        None,
-    );
+    let opened = faculty.compose_system(&BTreeSet::from(["cat0".to_string()]), false, false, None);
     // Bare verb names since the 2026-07-10 prompt diet — args live in
     // commands/help + the #1916 inline error-manual, not an 8k menu wall.
     assert!(

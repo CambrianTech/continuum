@@ -123,7 +123,8 @@ pub struct LaneRecord {
 impl LaneRecord {
     /// The governed pool this lane's bytes live in, when its placement was recorded.
     pub fn memory(&self) -> Option<crate::resources::ResourceKind> {
-        self.placement.map(crate::inference::llama_server::LanePlacement::pool_kind)
+        self.placement
+            .map(crate::inference::llama_server::LanePlacement::pool_kind)
     }
 
     /// The lane's root url, the one spelling every in-process client addresses it by (the
@@ -134,7 +135,11 @@ impl LaneRecord {
 
     /// This lane's engine incarnation.
     pub fn incarnation(&self) -> super::engine_residency::EngineIncarnation {
-        super::engine_residency::EngineIncarnation { pid: self.pid, started_s: self.started_s, port: self.port }
+        super::engine_residency::EngineIncarnation {
+            pid: self.pid,
+            started_s: self.started_s,
+            port: self.port,
+        }
     }
 }
 
@@ -214,7 +219,11 @@ pub enum SweepMode {
 pub enum SweepOutcome {
     /// Termination was requested, but exit is not observed; retain the record for retry.
     ExitUnconfirmed { pid: u32, port: u16 },
-    TerminationRefused { pid: u32, started_s: u64, reason: String },
+    TerminationRefused {
+        pid: u32,
+        started_s: u64,
+        reason: String,
+    },
     /// Killed a live ephemeral orphan and removed its record.
     ReapedEphemeral { pid: u32, port: u16 },
     /// Killed the LIVE lane and removed its record. [`SweepMode::Shutdown`] only —
@@ -234,7 +243,9 @@ pub enum SweepOutcome {
 /// The canonical lanes directory: `~/.continuum/run/lanes/`. `None` only if there
 /// is no home directory — a degenerate environment where accounting is disarmed.
 pub fn lanes_dir() -> Option<PathBuf> {
-    crate::paths::continuum_home().ok().map(|home| home.join("run").join("lanes")) // the one home owner (card e3082752)
+    crate::paths::continuum_home()
+        .ok()
+        .map(|home| home.join("run").join("lanes")) // the one home owner (card e3082752)
 }
 
 /// Record a spawned lane at the canonical directory. A write failure DISARMS
@@ -280,7 +291,8 @@ pub fn remove(expected: &LaneRecord) {
 /// publishing first ARMS one kernel exit watch bound to that exact incarnation (binding, then start-time check),
 /// and its exit re-verifies under [`writes`].
 /// So a dead original is never kept published while its pidfile and record stay unchanged (Codex on #6099).
-static LIVE_LANE: std::sync::LazyLock<std::sync::Arc<LiveLane>> = std::sync::LazyLock::new(LiveLane::new);
+static LIVE_LANE: std::sync::LazyLock<std::sync::Arc<LiveLane>> =
+    std::sync::LazyLock::new(LiveLane::new);
 
 type LiveIncarnation = Option<super::engine_residency::EngineIncarnation>;
 
@@ -301,7 +313,14 @@ pub(crate) trait EngineExitWatcher: Send + Sync {
         &self,
         pid: u32,
         is_expected: &dyn Fn() -> bool,
-    ) -> Result<std::pin::Pin<Box<dyn std::future::Future<Output = continuum_host::process_exit::ExitObserved> + Send>>, continuum_host::process_exit::ArmRefusal>;
+    ) -> Result<
+        std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = continuum_host::process_exit::ExitObserved> + Send,
+            >,
+        >,
+        continuum_host::process_exit::ArmRefusal,
+    >;
 }
 
 /// The kernel's exit event, through the one process-completion owner.
@@ -312,7 +331,14 @@ impl EngineExitWatcher for KernelExitWatcher {
         &self,
         pid: u32,
         is_expected: &dyn Fn() -> bool,
-    ) -> Result<std::pin::Pin<Box<dyn std::future::Future<Output = continuum_host::process_exit::ExitObserved> + Send>>, continuum_host::process_exit::ArmRefusal> {
+    ) -> Result<
+        std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = continuum_host::process_exit::ExitObserved> + Send,
+            >,
+        >,
+        continuum_host::process_exit::ArmRefusal,
+    > {
         let armed = continuum_host::process_exit::arm(pid, is_expected)?;
         Ok(Box::pin(armed.exited()))
     }
@@ -323,11 +349,16 @@ impl EngineExitWatcher for KernelExitWatcher {
 enum ExitWatch {
     /// Armed and awaited: the engine is trusted without a probe. `generation` names this registration, so an
     /// older watch's guard can never clear a newer one.
-    Armed { engine: super::engine_residency::EngineIncarnation, generation: u64 },
+    Armed {
+        engine: super::engine_residency::EngineIncarnation,
+        generation: u64,
+    },
     /// Its exit cannot be awaited (the kernel refused, or the wait ended without an answer): published but never
     /// trusted, so every sync verifies it against the OS, and never armed again for this incarnation (a
     /// persistent failure is one attempt, not a spin of threads; Codex on #6099 b4c75bc57).
-    Unobservable { engine: super::engine_residency::EngineIncarnation },
+    Unobservable {
+        engine: super::engine_residency::EngineIncarnation,
+    },
 }
 
 /// Owned by the waiting task from before it is spawned: however the task ends (exit seen, abort, runtime
@@ -342,7 +373,8 @@ impl ExitWatchGuard {
     /// The armed watch could not be awaited: keep the engine published, untrusted, and never re-armed.
     fn unobservable(self, engine: super::engine_residency::EngineIncarnation) {
         let mut watch = self.lane.exit_watch.lock();
-        if matches!(*watch, Some(ExitWatch::Armed { generation, .. }) if generation == self.generation) {
+        if matches!(*watch, Some(ExitWatch::Armed { generation, .. }) if generation == self.generation)
+        {
             *watch = Some(ExitWatch::Unobservable { engine });
         }
     }
@@ -351,7 +383,8 @@ impl ExitWatchGuard {
 impl Drop for ExitWatchGuard {
     fn drop(&mut self) {
         let mut watch = self.lane.exit_watch.lock();
-        if matches!(*watch, Some(ExitWatch::Armed { generation, .. }) if generation == self.generation) {
+        if matches!(*watch, Some(ExitWatch::Armed { generation, .. }) if generation == self.generation)
+        {
             *watch = None;
         }
     }
@@ -388,15 +421,22 @@ impl LiveLane {
     /// engine (the last untrusted, never re-armed). Refused (exited, or the pid now names another process):
     /// nothing, never the earlier verification. Unobservable now, or no runtime to await on: the engine, verified
     /// now but untrusted, so every sync verifies against the OS.
-    fn publishable(self: &std::sync::Arc<Self>, engine: super::engine_residency::EngineIncarnation, dir: &Path, pidfile: &Path) -> LiveIncarnation {
+    fn publishable(
+        self: &std::sync::Arc<Self>,
+        engine: super::engine_residency::EngineIncarnation,
+        dir: &Path,
+        pidfile: &Path,
+    ) -> LiveIncarnation {
         use continuum_host::process_exit::{ArmRefusal, ExitObserved};
-        if matches!(*self.exit_watch.lock(), Some(ExitWatch::Armed { engine: e, .. } | ExitWatch::Unobservable { engine: e }) if e == engine) {
+        if matches!(*self.exit_watch.lock(), Some(ExitWatch::Armed { engine: e, .. } | ExitWatch::Unobservable { engine: e }) if e == engine)
+        {
             return Some(engine);
         }
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return Some(engine);
         };
-        let is_engine = || super::engine_residency::process_start_s(engine.pid) == Some(engine.started_s);
+        let is_engine =
+            || super::engine_residency::process_start_s(engine.pid) == Some(engine.started_s);
         let exited = match self.watcher.arm(engine.pid, &is_engine) {
             Ok(exited) => exited,
             Err(ArmRefusal::AlreadyExited | ArmRefusal::NotThatProcess) => return None,
@@ -411,9 +451,14 @@ impl LiveLane {
                 return Some(engine);
             }
         };
-        let generation = self.generations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let generation = self
+            .generations
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         *self.exit_watch.lock() = Some(ExitWatch::Armed { engine, generation });
-        let guard = ExitWatchGuard { lane: std::sync::Arc::clone(self), generation };
+        let guard = ExitWatchGuard {
+            lane: std::sync::Arc::clone(self),
+            generation,
+        };
         let (dir, pidfile) = (dir.to_path_buf(), pidfile.to_path_buf());
         runtime.spawn(async move {
             let guard = guard;
@@ -463,7 +508,8 @@ pub fn sync_live() {
 /// Publish the verified truth of `dir` + `pidfile` on `live`; a live engine is published only once its exit
 /// watch is armed (or found unobservable). The caller holds [`writes`].
 pub(crate) fn sync_live_locked(dir: &Path, pidfile: &Path, live: &std::sync::Arc<LiveLane>) {
-    let truth = verified_live_in(dir, pidfile).and_then(|engine| live.publishable(engine, dir, pidfile));
+    let truth =
+        verified_live_in(dir, pidfile).and_then(|engine| live.publishable(engine, dir, pidfile));
     live.published.send_if_modified(|current| {
         let changed = *current != truth;
         if changed {
@@ -475,7 +521,10 @@ pub(crate) fn sync_live_locked(dir: &Path, pidfile: &Path, live: &std::sync::Arc
 
 /// The live lane of `dir` + `pidfile`, verified against the OS: pidfile and live record agree, the record names
 /// a start time, the pid is a running llama-server, and its OS start time is the record's.
-fn verified_live_in(dir: &Path, pidfile: &Path) -> Option<super::engine_residency::EngineIncarnation> {
+fn verified_live_in(
+    dir: &Path,
+    pidfile: &Path,
+) -> Option<super::engine_residency::EngineIncarnation> {
     let pid = lane_pidfile::read_at(pidfile)?;
     let body = std::fs::read_to_string(record_path(dir, pid)).ok()?;
     let rec = serde_json::from_str::<LaneRecord>(&body).ok()?;
@@ -520,7 +569,12 @@ pub async fn sweep_all(deadline: std::time::Instant) -> Result<Vec<SweepOutcome>
     })
     .await
     .map_err(|e| format!("lane shutdown sweep failed: {e}"))?;
-    confirm_pending(outcomes, pending, deadline.saturating_duration_since(std::time::Instant::now())).await
+    confirm_pending(
+        outcomes,
+        pending,
+        deadline.saturating_duration_since(std::time::Instant::now()),
+    )
+    .await
 }
 
 async fn confirm_pending(
@@ -590,7 +644,9 @@ fn finish_confirmed_reap(path: &Path, rec: &LaneRecord) -> SweepOutcome {
 static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn writes() -> std::sync::MutexGuard<'static, ()> {
-    WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner) // poisoned still serializes: the guarded data is on disk, a panicked writer left no torn state here
+    WRITES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) // poisoned still serializes: the guarded data is on disk, a panicked writer left no torn state here
 }
 
 /// Record `placement` on the lane `expected` names, only if its record on disk is still
@@ -602,7 +658,12 @@ pub fn restamp_placement(
     expected: &LaneRecord,
     placement: crate::inference::llama_server::LanePlacement,
 ) -> std::io::Result<bool> {
-    let dir = lanes_dir().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no home dir for lane registry"))?;
+    let dir = lanes_dir().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "no home dir for lane registry",
+        )
+    })?;
     restamp_placement_in(&dir, expected, placement)
 }
 
@@ -621,7 +682,10 @@ pub(crate) fn restamp_placement_in(
     if current.as_ref() != Some(expected) {
         return Ok(false);
     }
-    let stamped = LaneRecord { placement: Some(placement), ..expected.clone() };
+    let stamped = LaneRecord {
+        placement: Some(placement),
+        ..expected.clone()
+    };
     continuum_host::durable::write_replace(&path, encode(&stamped)?.as_bytes())?;
     Ok(true)
 }
@@ -651,7 +715,8 @@ pub(crate) fn record_in(dir: &Path, rec: &LaneRecord) -> std::io::Result<()> {
 
 /// A record's on-disk form, the one encoder both writers use.
 fn encode(rec: &LaneRecord) -> std::io::Result<String> {
-    serde_json::to_string(rec).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e)) // file format on disk: the `.lane` JSON an operator reads and a successor core adopts by
+    serde_json::to_string(rec).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    // file format on disk: the `.lane` JSON an operator reads and a successor core adopts by
 }
 
 /// Remove every existing LIVE-role record under `dir`. Called only when a fresh
@@ -775,12 +840,21 @@ fn finish_signal(path: &Path, rec: &LaneRecord, signal: Result<bool, String>) ->
 // denial on Windows). Preserve ownership until the process is actually gone.
 fn finish_reap(path: &Path, rec: &LaneRecord) -> SweepOutcome {
     if continuum_cli_lifecycle::process::is_alive(rec.pid) {
-        return SweepOutcome::ExitUnconfirmed { pid: rec.pid, port: rec.port };
+        return SweepOutcome::ExitUnconfirmed {
+            pid: rec.pid,
+            port: rec.port,
+        };
     }
     let _ = std::fs::remove_file(path);
     match rec.role {
-        LaneRole::Live => SweepOutcome::ReapedLive { pid: rec.pid, port: rec.port },
-        LaneRole::Ephemeral => SweepOutcome::ReapedEphemeral { pid: rec.pid, port: rec.port },
+        LaneRole::Live => SweepOutcome::ReapedLive {
+            pid: rec.pid,
+            port: rec.port,
+        },
+        LaneRole::Ephemeral => SweepOutcome::ReapedEphemeral {
+            pid: rec.pid,
+            port: rec.port,
+        },
     }
 }
 
@@ -789,7 +863,11 @@ fn sweep_in(dir: &Path, mode: SweepMode) -> Vec<SweepOutcome> {
     sweep_collect(dir, mode, &mut Vec::new())
 }
 
-fn sweep_collect(dir: &Path, mode: SweepMode, pending: &mut Vec<(PathBuf, LaneRecord)>) -> Vec<SweepOutcome> {
+fn sweep_collect(
+    dir: &Path,
+    mode: SweepMode,
+    pending: &mut Vec<(PathBuf, LaneRecord)>,
+) -> Vec<SweepOutcome> {
     let _writes = writes();
     let mut outcomes = Vec::new();
     // A missing directory is the normal first-run / all-graceful-prior-shutdown
@@ -841,7 +919,11 @@ fn sweep_collect(dir: &Path, mode: SweepMode, pending: &mut Vec<(PathBuf, LaneRe
             // legacy records cannot authorize termination of a recycled PID.
             let identified = rec.started_s != 0;
             let outcome = if identified {
-                finish_signal(&path, &rec, continuum_process::signal_if_same(lane_identity(&rec)))
+                finish_signal(
+                    &path,
+                    &rec,
+                    continuum_process::signal_if_same(lane_identity(&rec)),
+                )
             } else {
                 // No stamped incarnation: retain evidence instead of signalling
                 // an unbound PID after the destructive stop has begun.

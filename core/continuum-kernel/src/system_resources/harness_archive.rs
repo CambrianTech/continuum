@@ -57,7 +57,10 @@ pub enum ArchiveOutcome {
 
 /// Archive the harness state under `continuum_home`, once. A failed rename stops the pass
 /// before the receipt is written, so the next boot retries what is left.
-pub fn archive_once_in(continuum_home: &Path, archived_at_ms: u64) -> Result<ArchiveOutcome, String> {
+pub fn archive_once_in(
+    continuum_home: &Path,
+    archived_at_ms: u64,
+) -> Result<ArchiveOutcome, String> {
     let root = archive_root(continuum_home);
     if root.join(RECEIPT).exists() {
         return Ok(ArchiveOutcome::AlreadyArchived);
@@ -81,7 +84,8 @@ pub fn archive_once_in(continuum_home: &Path, archived_at_ms: u64) -> Result<Arc
     for rel in &relative {
         let to = root.join(rel);
         if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create {}: {e}", parent.display()))?;
         }
         std::fs::rename(continuum_home.join(rel), &to).map_err(|e| format!("move {rel}: {e}"))?;
     }
@@ -130,7 +134,12 @@ mod tests {
     fn harness_state_moves_once_and_nothing_else_moves() {
         let home = tempfile::tempdir().expect("tmp");
         let h = home.path();
-        for dir in ["state/bench-rounds", "benchmarks/swe/verdicts", "progress", "benchmarks/swe/datasets"] {
+        for dir in [
+            "state/bench-rounds",
+            "benchmarks/swe/verdicts",
+            "progress",
+            "benchmarks/swe/datasets",
+        ] {
             std::fs::create_dir_all(h.join(dir)).expect("mkdir");
         }
         std::fs::write(h.join("state/bench-rounds/r1.json"), "{}").expect("round");
@@ -146,16 +155,31 @@ mod tests {
         assert_eq!(moved.len(), 4, "{moved:?}");
         let root = archive_root(h);
         assert!(root.join("state/bench-rounds/r1.json").exists());
-        assert!(h.join("benchmarks/swe/verdicts/sympy-1.json").exists(), "the live verdict store is never archived");
+        assert!(
+            h.join("benchmarks/swe/verdicts/sympy-1.json").exists(),
+            "the live verdict store is never archived"
+        );
         assert!(!root.join("benchmarks/swe/verdicts").exists());
         assert!(root.join("progress/agent-solve-a.grade.json").exists());
         assert!(!h.join("state/bench-rounds").exists());
-        assert!(h.join("progress/eval-run-b.json").exists(), "another ledger stays");
-        assert!(h.join("benchmarks/swe/datasets").exists(), "the rest of the benchmarks cache stays");
+        assert!(
+            h.join("progress/eval-run-b.json").exists(),
+            "another ledger stays"
+        );
+        assert!(
+            h.join("benchmarks/swe/datasets").exists(),
+            "the rest of the benchmarks cache stays"
+        );
 
         std::fs::create_dir_all(h.join("benchmarks/swe/verdicts")).expect("live store");
         std::fs::write(h.join("benchmarks/swe/verdicts/new.json"), "{}").expect("new verdict");
-        assert_eq!(archive_once_in(h, 2).expect("second"), ArchiveOutcome::AlreadyArchived);
-        assert!(h.join("benchmarks/swe/verdicts/new.json").exists(), "a later verdict is live, never archived");
+        assert_eq!(
+            archive_once_in(h, 2).expect("second"),
+            ArchiveOutcome::AlreadyArchived
+        );
+        assert!(
+            h.join("benchmarks/swe/verdicts/new.json").exists(),
+            "a later verdict is live, never archived"
+        );
     }
 }

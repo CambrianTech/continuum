@@ -11,7 +11,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::scan::{capitalized_word, fold_occurrences, fold_prefix, is_digit, is_space, line_start_matches, take_one, take_while};
+use super::scan::{
+    capitalized_word, fold_occurrences, fold_prefix, is_digit, is_space, line_start_matches,
+    take_one, take_while,
+};
 use super::types::{GarbageCheckResult, GarbageReason};
 
 /// `[\x00-\x08\x0B\x0C\x0E-\x1F]`: control characters other than tab, newline and CR.
@@ -33,8 +36,33 @@ fn is_emoji(c: char) -> bool {
 fn is_counted_punctuation(c: char) -> bool {
     matches!(
         c,
-        '.' | '!' | '?' | ',' | ';' | ':' | '\'' | '"' | '(' | ')' | '{' | '}' | '[' | ']' | '<' | '>' | '/'
-            | '\\' | '|' | '@' | '#' | '$' | '%' | '^' | '&' | '*' | '~' | '`'
+        '.' | '!'
+            | '?'
+            | ','
+            | ';'
+            | ':'
+            | '\''
+            | '"'
+            | '('
+            | ')'
+            | '{'
+            | '}'
+            | '['
+            | ']'
+            | '<'
+            | '>'
+            | '/'
+            | '\\'
+            | '|'
+            | '@'
+            | '#'
+            | '$'
+            | '%'
+            | '^'
+            | '&'
+            | '*'
+            | '~'
+            | '`'
     )
 }
 
@@ -62,7 +90,8 @@ impl Tail {
             Tail::None => true,
             Tail::SpaceAfterOptionalColon => {
                 take_one(rest, is_space).is_some()
-                    || take_one(rest, |c| c == ':').is_some_and(|after| take_one(after, is_space).is_some())
+                    || take_one(rest, |c| c == ':')
+                        .is_some_and(|after| take_one(after, is_space).is_some())
             }
             Tail::SpaceRunWithNewline => {
                 let (_, after) = take_while(rest, is_space);
@@ -103,30 +132,82 @@ impl InferenceSignature {
 /// names the failure).
 const INFERENCE_PATTERNS: [(InferenceSignature, &str); 16] = [
     // Sampling errors (Candle)
-    (InferenceSignature::Phrase(&["sampling failed"], Tail::SpaceAfterOptionalColon), "Sampling failure"),
     (
-        InferenceSignature::Phrase(&["a weight is negative", "a weight is invalid", "a weight is too large"], Tail::None),
+        InferenceSignature::Phrase(&["sampling failed"], Tail::SpaceAfterOptionalColon),
+        "Sampling failure",
+    ),
+    (
+        InferenceSignature::Phrase(
+            &[
+                "a weight is negative",
+                "a weight is invalid",
+                "a weight is too large",
+            ],
+            Tail::None,
+        ),
         "Invalid weights",
     ),
-    (InferenceSignature::Phrase(&["invalid probability distribution"], Tail::None), "Invalid distribution"),
+    (
+        InferenceSignature::Phrase(&["invalid probability distribution"], Tail::None),
+        "Invalid distribution",
+    ),
     // Memory errors
-    (InferenceSignature::Phrase(&["out of memory"], Tail::SpaceAfterOptionalColon), "OOM error"),
-    (InferenceSignature::Phrase(&["memory allocation failed"], Tail::None), "Memory allocation"),
+    (
+        InferenceSignature::Phrase(&["out of memory"], Tail::SpaceAfterOptionalColon),
+        "OOM error",
+    ),
+    (
+        InferenceSignature::Phrase(&["memory allocation failed"], Tail::None),
+        "Memory allocation",
+    ),
     // Timeout errors
-    (InferenceSignature::Phrase(&["generation timed out"], Tail::None), "Generation timeout"),
-    (InferenceSignature::Phrase(&["request timed out after"], Tail::None), "Request timeout"),
-    (InferenceSignature::Phrase(&["deadline exceeded"], Tail::None), "Deadline exceeded"),
+    (
+        InferenceSignature::Phrase(&["generation timed out"], Tail::None),
+        "Generation timeout",
+    ),
+    (
+        InferenceSignature::Phrase(&["request timed out after"], Tail::None),
+        "Request timeout",
+    ),
+    (
+        InferenceSignature::Phrase(&["deadline exceeded"], Tail::None),
+        "Deadline exceeded",
+    ),
     // Connection errors
-    (InferenceSignature::Phrase(&["cannot connect to inference server"], Tail::None), "Connection error"),
-    (InferenceSignature::SameLine("grpc", "unavailable"), "gRPC unavailable"),
+    (
+        InferenceSignature::Phrase(&["cannot connect to inference server"], Tail::None),
+        "Connection error",
+    ),
+    (
+        InferenceSignature::SameLine("grpc", "unavailable"),
+        "gRPC unavailable",
+    ),
     // Model errors
-    (InferenceSignature::Phrase(&["model not found", "model not loaded"], Tail::None), "Model not found"),
-    (InferenceSignature::Phrase(&["forward pass failed"], Tail::None), "Forward pass error"),
-    (InferenceSignature::Phrase(&["narrow invalid args"], Tail::None), "Tensor shape error"),
-    (InferenceSignature::SameLine("rope", "position"), "RoPE position error"),
+    (
+        InferenceSignature::Phrase(&["model not found", "model not loaded"], Tail::None),
+        "Model not found",
+    ),
+    (
+        InferenceSignature::Phrase(&["forward pass failed"], Tail::None),
+        "Forward pass error",
+    ),
+    (
+        InferenceSignature::Phrase(&["narrow invalid args"], Tail::None),
+        "Tensor shape error",
+    ),
+    (
+        InferenceSignature::SameLine("rope", "position"),
+        "RoPE position error",
+    ),
     // Generic error patterns
-    (InferenceSignature::Phrase(&["this usually means:"], Tail::SpaceRunWithNewline), "Error with help text"),
-    (InferenceSignature::Phrase(&["try:"], Tail::SpaceRunThenBullet), "Error suggestions"),
+    (
+        InferenceSignature::Phrase(&["this usually means:"], Tail::SpaceRunWithNewline),
+        "Error with help text",
+    ),
+    (
+        InferenceSignature::Phrase(&["try:"], Tail::SpaceRunThenBullet),
+        "Error suggestions",
+    ),
 ];
 
 /// `(?i)^(error|failed|cannot|unable|timeout|invalid):` — an error-shaped first word.
@@ -480,7 +561,8 @@ fn check_excessive_punctuation(text: &str) -> Option<GarbageCheckResult> {
 /// `[.!?]{5,}`, matched only runs of five or more; the one caller wants runs longer than
 /// ten, so the shorter ones it would have skipped cannot change the answer.)
 fn terminal_punctuation_runs(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !is_terminal_punctuation(c)).filter(|run| !run.is_empty())
+    text.split(|c: char| !is_terminal_punctuation(c))
+        .filter(|run| !run.is_empty())
 }
 
 fn check_token_boundary_garbage(text: &str) -> Option<GarbageCheckResult> {
@@ -788,18 +870,53 @@ mod tests {
         #[test]
         fn inference_signatures() {
             let tokens = [
-                "sampling failed", "SAMPLING FAILED", "ſampling failed", "out of memory", "memory",
-                "a weight is ", "negative", "too large", "invalid", "model not ", "found", "loaded",
-                "grpc", "GRPC", "unavailable", "rope", "position", "this usually means:", "try:",
-                "•", ":", " ", "\n", "\t", "\u{2003}", "x", "deadline exceeded", "narrow invalid args",
-                "forward pass failed", "generation timed out", "request timed out after",
-                "cannot connect to inference server", "invalid probability distribution",
-                "memory allocation failed", "\u{212A}",
+                "sampling failed",
+                "SAMPLING FAILED",
+                "ſampling failed",
+                "out of memory",
+                "memory",
+                "a weight is ",
+                "negative",
+                "too large",
+                "invalid",
+                "model not ",
+                "found",
+                "loaded",
+                "grpc",
+                "GRPC",
+                "unavailable",
+                "rope",
+                "position",
+                "this usually means:",
+                "try:",
+                "•",
+                ":",
+                " ",
+                "\n",
+                "\t",
+                "\u{2003}",
+                "x",
+                "deadline exceeded",
+                "narrow invalid args",
+                "forward pass failed",
+                "generation timed out",
+                "request timed out after",
+                "cannot connect to inference server",
+                "invalid probability distribution",
+                "memory allocation failed",
+                "\u{212A}",
             ];
-            let regexes: Vec<Regex> = INFERENCE_REGEXES.iter().map(|r| Regex::new(r).unwrap()).collect();
+            let regexes: Vec<Regex> = INFERENCE_REGEXES
+                .iter()
+                .map(|r| Regex::new(r).unwrap())
+                .collect();
             for text in corpus(&tokens, 30_000, 6) {
                 for ((signature, label), re) in INFERENCE_PATTERNS.iter().zip(&regexes) {
-                    assert_eq!(signature.is_in(&text), re.is_match(&text), "{label}: {text:?}");
+                    assert_eq!(
+                        signature.is_in(&text),
+                        re.is_match(&text),
+                        "{label}: {text:?}"
+                    );
                 }
             }
         }
@@ -808,7 +925,10 @@ mod tests {
         #[test]
         fn error_prefix() {
             let re = Regex::new(r"(?i)^(error|failed|cannot|unable|timeout|invalid):").unwrap();
-            let tokens = ["error", "ERROR", "Failed", "cannot", "unable", "timeout", "invalid", ":", " ", "x", "\n"];
+            let tokens = [
+                "error", "ERROR", "Failed", "cannot", "unable", "timeout", "invalid", ":", " ",
+                "x", "\n",
+            ];
             for text in corpus(&tokens, 5_000, 4) {
                 assert_eq!(has_error_prefix(&text), re.is_match(&text), "{text:?}");
             }
@@ -820,16 +940,44 @@ mod tests {
         #[test]
         fn fabricated_speaker_lines() {
             let timestamp = Regex::new(r"(?m)^\s*\d{1,4}[/-]\d{1,2}[/-]\d{1,4}\s+\d{1,2}:\d{2}\s+[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*:\s").unwrap();
-            let multi = Regex::new(r"(?m)^[A-Z][a-zA-Z]+\s+[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*:\s+\S").unwrap();
+            let multi =
+                Regex::new(r"(?m)^[A-Z][a-zA-Z]+\s+[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*:\s+\S")
+                    .unwrap();
             let tokens = [
-                "02/16/2026 ", "2026-02-16 ", "12345/1/1 ", "1/123/1 ", "٠٢/١٦/٢٠٢٦ ", "09:51 ", "9:5 ", "09:511 ",
-                "General ", "AI", "Local Assistant", ": ", ":", ":\n", "\n", " ", "x", "Note: ", "General AI: hi\n", "é",
+                "02/16/2026 ",
+                "2026-02-16 ",
+                "12345/1/1 ",
+                "1/123/1 ",
+                "٠٢/١٦/٢٠٢٦ ",
+                "09:51 ",
+                "9:5 ",
+                "09:511 ",
+                "General ",
+                "AI",
+                "Local Assistant",
+                ": ",
+                ":",
+                ":\n",
+                "\n",
+                " ",
+                "x",
+                "Note: ",
+                "General AI: hi\n",
+                "é",
             ];
             for text in corpus(&tokens, 30_000, 8) {
                 let ts: Vec<_> = timestamp.find_iter(&text).map(|m| m.range()).collect();
-                assert_eq!(line_start_matches(&text, timestamp_speaker_at), ts, "timestamp {text:?}");
+                assert_eq!(
+                    line_start_matches(&text, timestamp_speaker_at),
+                    ts,
+                    "timestamp {text:?}"
+                );
                 let mw: Vec<_> = multi.find_iter(&text).map(|m| m.range()).collect();
-                assert_eq!(line_start_matches(&text, multi_word_speaker_at), mw, "multi-word {text:?}");
+                assert_eq!(
+                    line_start_matches(&text, multi_word_speaker_at),
+                    mw,
+                    "multi-word {text:?}"
+                );
             }
         }
 
@@ -840,20 +988,36 @@ mod tests {
         fn char_classes_and_punctuation_runs() {
             let all: String = (0u32..0x2_0000).filter_map(char::from_u32).collect();
             let class = |re: &str| -> Vec<char> {
-                Regex::new(re).unwrap().find_iter(&all).flat_map(|m| m.as_str().chars()).collect()
+                Regex::new(re)
+                    .unwrap()
+                    .find_iter(&all)
+                    .flat_map(|m| m.as_str().chars())
+                    .collect()
             };
-            let ours = |pred: fn(char) -> bool| -> Vec<char> { all.chars().filter(|&c| pred(c)).collect() };
+            let ours = |pred: fn(char) -> bool| -> Vec<char> {
+                all.chars().filter(|&c| pred(c)).collect()
+            };
             assert_eq!(ours(is_control), class(r"[\x00-\x08\x0B\x0C\x0E-\x1F]"));
             assert_eq!(ours(is_printable_ascii), class(r"[\x20-\x7E\n\r\t]"));
             assert_eq!(ours(is_emoji), class(r"[\x{1F300}-\x{1F9FF}]"));
-            assert_eq!(ours(is_counted_punctuation), class(r#"[.!?,;:'"()\{\}\[\]<>/\\|@#$%^&*~`]"#));
+            assert_eq!(
+                ours(is_counted_punctuation),
+                class(r#"[.!?,;:'"()\{\}\[\]<>/\\|@#$%^&*~`]"#)
+            );
             assert_eq!(ours(|c| c.is_ascii_alphabetic()), class(r"[a-zA-Z]"));
             assert_eq!(ours(|c| !c.is_ascii()), class(r"[^\x00-\x7F]"));
 
             let repeated = Regex::new(r"[.!?]{5,}").unwrap();
             for text in corpus(&[".", "!", "?", "x", " ", "....."], 10_000, 16) {
-                let want = repeated.find_iter(&text).map(|m| m.as_str()).find(|run| run.len() > 10);
-                assert_eq!(terminal_punctuation_runs(&text).find(|run| run.len() > 10), want, "{text:?}");
+                let want = repeated
+                    .find_iter(&text)
+                    .map(|m| m.as_str())
+                    .find(|run| run.len() > 10);
+                assert_eq!(
+                    terminal_punctuation_runs(&text).find(|run| run.len() > 10),
+                    want,
+                    "{text:?}"
+                );
             }
         }
     }

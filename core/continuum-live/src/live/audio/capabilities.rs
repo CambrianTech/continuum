@@ -177,7 +177,6 @@ impl ModelCapabilityRegistry {
     pub fn register(&mut self, model_id: String, capabilities: AudioCapabilities) {
         self.capabilities.insert(model_id, capabilities);
     }
-
 }
 
 impl Default for ModelCapabilityRegistry {

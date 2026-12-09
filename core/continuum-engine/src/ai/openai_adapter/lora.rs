@@ -43,7 +43,9 @@ impl OpenAICompatibleAdapter {
                 let path = entry.get("path").and_then(|v| v.as_str());
                 match (id, path) {
                     (Some(id), Some(path)) => Ok((id, path.to_string())),
-                    _ => Err(format!("{url} LoRA catalog entry lacks an id or path: {entry}")),
+                    _ => Err(format!(
+                        "{url} LoRA catalog entry lacks an id or path: {entry}"
+                    )),
                 }
             })
             .collect::<Result<_, _>>()?;
@@ -55,7 +57,11 @@ impl OpenAICompatibleAdapter {
     /// server load-index for a requested adapter. Exact path match wins; else a
     /// trivial substring match on path or name (same forgiving rule as
     /// `lookup_runtime_model`, for the "short name vs full path" case). No I/O.
-    pub(super) fn match_lora_index(catalog: &[(i64, String)], name: &str, path: &str) -> Option<i64> {
+    pub(super) fn match_lora_index(
+        catalog: &[(i64, String)],
+        name: &str,
+        path: &str,
+    ) -> Option<i64> {
         let want_path = path.to_lowercase();
         let want_name = name.to_lowercase();
         // 1. exact path
@@ -188,5 +194,4 @@ impl OpenAICompatibleAdapter {
             ),
         }
     }
-
 }

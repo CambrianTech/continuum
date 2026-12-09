@@ -77,23 +77,45 @@ mod tests {
     #[test]
     fn erase_requires_its_own_slot_and_unsigned_count() {
         let valid = json!({"id_slot": 3, "n_erased": 0});
-        assert_eq!(terminal_receipt(PageAction::Erase, 3, "unused", 200, Some(&valid)), Some(Terminal::Completed));
-        for invalid in [json!({"id_slot": 2, "n_erased": 10}), json!({"id_slot": 3}),
-            json!({"id_slot": 3, "n_erased": -1}), json!({"id_slot": 3, "n_erased": "10"}),
-            json!({"id_slot": 3, "filename": "page", "n_saved": 10})] {
-            assert_eq!(terminal_receipt(PageAction::Erase, 3, "page", 200, Some(&invalid)), None);
+        assert_eq!(
+            terminal_receipt(PageAction::Erase, 3, "unused", 200, Some(&valid)),
+            Some(Terminal::Completed)
+        );
+        for invalid in [
+            json!({"id_slot": 2, "n_erased": 10}),
+            json!({"id_slot": 3}),
+            json!({"id_slot": 3, "n_erased": -1}),
+            json!({"id_slot": 3, "n_erased": "10"}),
+            json!({"id_slot": 3, "filename": "page", "n_saved": 10}),
+        ] {
+            assert_eq!(
+                terminal_receipt(PageAction::Erase, 3, "page", 200, Some(&invalid)),
+                None
+            );
         }
-        assert_eq!(terminal_receipt(PageAction::Erase, 3, "unused", 200, None), None);
-        assert_eq!(terminal_receipt(PageAction::Erase, 3, "unused", 500, Some(&valid)), None);
+        assert_eq!(
+            terminal_receipt(PageAction::Erase, 3, "unused", 200, None),
+            None
+        );
+        assert_eq!(
+            terminal_receipt(PageAction::Erase, 3, "unused", 500, Some(&valid)),
+            None
+        );
     }
 
     #[test]
     fn erase_support_does_not_weaken_save_or_restore_receipts() {
         let erased = json!({"id_slot": 3, "n_erased": 10});
         for action in [PageAction::Save, PageAction::Restore] {
-            assert_eq!(terminal_receipt(action, 3, "page", 200, Some(&erased)), None);
+            assert_eq!(
+                terminal_receipt(action, 3, "page", 200, Some(&erased)),
+                None
+            );
         }
         let saved = json!({"id_slot": 3, "filename": "other", "n_saved": 10});
-        assert_eq!(terminal_receipt(PageAction::Save, 3, "page", 200, Some(&saved)), None);
+        assert_eq!(
+            terminal_receipt(PageAction::Save, 3, "page", 200, Some(&saved)),
+            None
+        );
     }
 }

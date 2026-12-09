@@ -46,15 +46,26 @@ impl Tally {
 /// Check one mind's acts, oldest first. Only consecutive captured acts are compared: a gap in the
 /// captures (an act not recorded) is not counted against her view.
 pub fn check(acts: &[Act]) -> Tally {
-    let mut tally = Tally { acts: acts.len() as u64, ..Tally::default() };
+    let mut tally = Tally {
+        acts: acts.len() as u64,
+        ..Tally::default()
+    };
     for act in acts {
         tally.prose_calls += u64::from(act.prose_call);
-        tally.dangling_above += act.shown.says_above.iter().filter(|n| !act.shown.whole_results.contains(n)).count() as u64;
+        tally.dangling_above += act
+            .shown
+            .says_above
+            .iter()
+            .filter(|n| !act.shown.whole_results.contains(n))
+            .count() as u64;
     }
     for pair in acts.windows(2) {
         let (before, next) = (&pair[0], &pair[1]);
         for call in &before.calls {
-            match (next.shown.calls.contains(&call.id), next.shown.outcomes.contains(&call.id)) {
+            match (
+                next.shown.calls.contains(&call.id),
+                next.shown.outcomes.contains(&call.id),
+            ) {
                 (true, true) => tally.steps_seen += 1,
                 (false, _) if call.asked.starts_with("yield_turn") => tally.yields_unseen += 1,
                 (false, _) => tally.call_missing += 1,
@@ -65,7 +76,11 @@ pub fn check(acts: &[Act]) -> Tally {
     let mut run = 1u64;
     for pair in acts.windows(2) {
         let same = !pair[0].calls.is_empty()
-            && pair[0].calls.iter().map(|c| &c.asked).eq(pair[1].calls.iter().map(|c| &c.asked));
+            && pair[0]
+                .calls
+                .iter()
+                .map(|c| &c.asked)
+                .eq(pair[1].calls.iter().map(|c| &c.asked));
         if same {
             run += 1;
             continue;
@@ -101,7 +116,13 @@ mod tests {
                 whole_results: BTreeSet::new(),
                 says_above: Vec::new(),
             },
-            calls: calls.iter().map(|(id, asked)| Call { id: id.to_string(), asked: asked.to_string() }).collect(),
+            calls: calls
+                .iter()
+                .map(|(id, asked)| Call {
+                    id: id.to_string(),
+                    asked: asked.to_string(),
+                })
+                .collect(),
             prose_call: false,
             completed: true,
         }
@@ -122,7 +143,15 @@ mod tests {
         ];
         acts[4].shown.says_above = vec![9];
         let t = check(&acts);
-        assert_eq!((t.steps_seen, t.outcome_missing, t.call_missing, t.yields_unseen), (1, 1, 2, 1));
+        assert_eq!(
+            (
+                t.steps_seen,
+                t.outcome_missing,
+                t.call_missing,
+                t.yields_unseen
+            ),
+            (1, 1, 2, 1)
+        );
         assert_eq!(t.dangling_above, 1);
         assert_eq!((t.repeat_runs, t.longest_repeat), (1, 4));
         assert_eq!(t.broken(), 4);

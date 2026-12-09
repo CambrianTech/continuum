@@ -38,7 +38,9 @@ pub enum NewestShown {
     Absent,
     Whole,
     /// Its first page, `tokens` long: what the window left beside every other hard limit.
-    Page { tokens: u32 },
+    Page {
+        tokens: u32,
+    },
 }
 
 impl Newest {
@@ -70,7 +72,10 @@ impl Newest {
         match self {
             Self::Absent => Self::Absent,
             Self::Whole(whole) => Self::Whole(at(whole)),
-            Self::Pageable { whole, least } => Self::Pageable { whole: at(whole), least: at(least) },
+            Self::Pageable { whole, least } => Self::Pageable {
+                whole: at(whole),
+                least: at(least),
+            },
         }
     }
 

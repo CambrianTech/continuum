@@ -232,8 +232,9 @@ impl DataState {
     /// `$HOME` remains the explicit home override; otherwise the native home
     /// directory is used (including Windows launches without a shell's HOME).
     pub(super) fn resolve_handle(&self, handle: &str) -> Result<String, String> {
-        Self::resolve_node_or_backend(handle, crate::paths::continuum_home, ||
-            Self::resolve_handle_with(handle, |key| std::env::var(key).ok(), dirs::home_dir))
+        Self::resolve_node_or_backend(handle, crate::paths::continuum_home, || {
+            Self::resolve_handle_with(handle, |key| std::env::var(key).ok(), dirs::home_dir)
+        })
     }
 
     pub(super) fn resolve_node_or_backend(
@@ -244,8 +245,10 @@ impl DataState {
         if handle == "@node" {
             // Local filesystem ownership never follows a remote DATABASE_URL.
             // The existing node-home policy also provides isolated test homes.
-            return node_home()?.join("database/node.db")
-                .into_os_string().into_string()
+            return node_home()?
+                .join("database/node.db")
+                .into_os_string()
+                .into_string()
                 .map_err(|_| "node database path is not valid UTF-8".to_string());
         }
         backend()
@@ -330,10 +333,7 @@ impl DataState {
         }
 
         // Legacy passthrough — log so we can hunt remaining callers.
-        if handle.starts_with('/')
-            || handle.starts_with('.')
-            || handle.contains(".db")
-        {
+        if handle.starts_with('/') || handle.starts_with('.') || handle.contains(".db") {
             log_info!(
                 "data",
                 "resolve_handle",
@@ -349,11 +349,7 @@ impl DataState {
             handle
         ))
     }
-
-
 }
-
-
 
 // Command param structs for the remaining legacy arms (still dbPath-shaped).
 // The migrated CRUD commands (data/create|read|update|delete) carry their own

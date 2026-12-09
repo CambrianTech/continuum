@@ -19,8 +19,15 @@ impl LlamaServerProcess {
     /// engine's OFFLOAD BANNER, the readback half of the placement contract (#441): the
     /// governor planned a placement, the banner is what the engine actually allocated, and
     /// serve() compares them after readiness.
-    pub(super) fn stderr_watch(&self) -> (Box<dyn LineWatch>, crate::inference::debug_build_watch::DebugBuildFlag) {
-        let offload_watch = Box::new(crate::inference::placement_watch::OffloadWatch::new(self.offload.clone()));
+    pub(super) fn stderr_watch(
+        &self,
+    ) -> (
+        Box<dyn LineWatch>,
+        crate::inference::debug_build_watch::DebugBuildFlag,
+    ) {
+        let offload_watch = Box::new(crate::inference::placement_watch::OffloadWatch::new(
+            self.offload.clone(),
+        ));
         let debug_flag = crate::inference::debug_build_watch::DebugBuildFlag::default();
         let watch: Box<dyn LineWatch> = match self.wedge.clone() {
             Some(flag) => Box::new(crate::inference::placement_watch::ChainWatch(
@@ -30,7 +37,9 @@ impl LlamaServerProcess {
             None => offload_watch,
         };
         let watch = Box::new(crate::inference::placement_watch::ChainWatch(
-            Box::new(crate::inference::debug_build_watch::DebugBuildWatch::new(debug_flag.clone())),
+            Box::new(crate::inference::debug_build_watch::DebugBuildWatch::new(
+                debug_flag.clone(),
+            )),
             watch,
         ));
         (watch, debug_flag)
@@ -53,18 +62,31 @@ const RELAY_READY_WITHIN: std::time::Duration = std::time::Duration::from_secs(1
 /// relay counts only once it serves this engine ([`follow::ready`]); an error means nothing
 /// reads the engine, the relay is killed and reaped, and the caller must not leave that engine
 /// serving.
-pub(super) async fn attach(stderr: tokio::process::ChildStderr, pid: u32, port: u16, watch: Box<dyn LineWatch>) -> Result<(), String> {
-    let engine = EngineIncarnation::of(pid, port)
-        .ok_or_else(|| format!("engine {pid}'s start time is unreadable, so no relay can name it"))?;
+pub(super) async fn attach(
+    stderr: tokio::process::ChildStderr,
+    pid: u32,
+    port: u16,
+    watch: Box<dyn LineWatch>,
+) -> Result<(), String> {
+    let engine = EngineIncarnation::of(pid, port).ok_or_else(|| {
+        format!("engine {pid}'s start time is unreadable, so no relay can name it")
+    })?;
     let socket = process::endpoint(port).ok_or("no home directory for the engine's relay")?;
-    match process::spawn(stderr, engine).map_err(|e| format!("the engine's log relay did not start: {e}"))? {
+    match process::spawn(stderr, engine)
+        .map_err(|e| format!("the engine's log relay did not start: {e}"))?
+    {
         Handoff::Reader(relay) => {
-            let mut pending = Pending { relay: Some(relay), watch: Some(watch), engine };
+            let mut pending = Pending {
+                relay: Some(relay),
+                watch: Some(watch),
+                engine,
+            };
             let readiness = match pending.relay.as_mut() {
                 Some(relay) => follow::ready(engine, &socket, relay, RELAY_READY_WITHIN).await,
                 None => Err("the relay was already given up".to_string()),
             };
-            let (Some(mut relay), Some(watch)) = (pending.relay.take(), pending.watch.take()) else {
+            let (Some(mut relay), Some(watch)) = (pending.relay.take(), pending.watch.take())
+            else {
                 return Err("the relay was already given up".to_string());
             };
             match readiness {
@@ -81,7 +103,8 @@ pub(super) async fn attach(stderr: tokio::process::ChildStderr, pid: u32, port: 
             }
         }
         Handoff::Kept(stderr) => {
-            let path = child_log::llama_server_log(port).ok_or("no home directory for the engine's log")?;
+            let path = child_log::llama_server_log(port)
+                .ok_or("no home directory for the engine's log")?;
             child_log::drain_capped(stderr, path, Some(pid), watch);
             Ok(())
         }
@@ -139,9 +162,16 @@ mod tests {
     #[test]
     fn a_reaped_relay_never_holds_the_runtimes_shutdown() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let engine = EngineIncarnation { pid: 4242, started_s: 1_793_000_000, port: 65_005 };
+        let engine = EngineIncarnation {
+            pid: 4242,
+            started_s: 1_793_000_000,
+            port: 65_005,
+        };
         let pid = runtime.block_on(async {
-            let relay = tokio::process::Command::new("sleep").arg("30").spawn().expect("spawn a stand-in relay");
+            let relay = tokio::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .expect("spawn a stand-in relay");
             let pid = relay.id().expect("a running child has a pid");
             reap(relay, engine);
             pid
@@ -154,7 +184,12 @@ mod tests {
             let _ = dropped.send(());
         });
         let shut_promptly = shut.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
-        let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
-        assert!(shut_promptly, "the runtime's shutdown waited on a live relay");
+        let _ = std::process::Command::new("kill")
+            .arg(pid.to_string())
+            .status();
+        assert!(
+            shut_promptly,
+            "the runtime's shutdown waited on a live relay"
+        );
     }
 }

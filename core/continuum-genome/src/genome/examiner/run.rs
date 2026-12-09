@@ -28,8 +28,18 @@ pub struct PassReport {
 }
 
 impl Examiner {
-    pub fn new(trials: GeneTrials, receipts: OrmStore<GeneExamReceipt>, host: Arc<dyn ExamHost>, boot: Uuid) -> Self {
-        Self { trials, receipts, host, boot }
+    pub fn new(
+        trials: GeneTrials,
+        receipts: OrmStore<GeneExamReceipt>,
+        host: Arc<dyn ExamHost>,
+        boot: Uuid,
+    ) -> Self {
+        Self {
+            trials,
+            receipts,
+            host,
+            boot,
+        }
     }
 
     /// Start serving for the life of the process: the first pass now (the retention re-run
@@ -67,7 +77,10 @@ impl Examiner {
         tokio::spawn(async move {
             loop {
                 match self.pass().await {
-                    Ok(report) => rearm.store(!report.not_now.is_empty(), std::sync::atomic::Ordering::Release),
+                    Ok(report) => rearm.store(
+                        !report.not_now.is_empty(),
+                        std::sync::atomic::Ordering::Release,
+                    ),
                     Err(error) => continuum_base::probe!(
                         class = "genome.examiner.pass_failed",
                         error = error.as_str(),
@@ -89,8 +102,16 @@ impl Examiner {
             }
             // Receipt identity is the trial ID. Read only this live trial's row,
             // rather than hydrating every historical exam and searching it in Rust.
-            let receipt = self.receipts.find_by_id(receipt_id(t.id)).await.map_err(|e| e.to_string())?;
-            let Some(ExamDue { trial, kind }) = due(std::slice::from_ref(t), receipt.as_slice(), self.boot).into_iter().next() else {
+            let receipt = self
+                .receipts
+                .find_by_id(receipt_id(t.id))
+                .await
+                .map_err(|e| e.to_string())?;
+            let Some(ExamDue { trial, kind }) =
+                due(std::slice::from_ref(t), receipt.as_slice(), self.boot)
+                    .into_iter()
+                    .next()
+            else {
                 continue;
             };
             let outcome = match (kind, receipt.as_ref()) {
@@ -130,7 +151,11 @@ impl Examiner {
     }
 
     /// The first sitting. `Ok(None)`: receipted as unexaminable, the trial left open.
-    async fn initial(&self, t: &GeneTrial, replaces_refusal: bool) -> Result<Option<TrialState>, ExamRefusal> {
+    async fn initial(
+        &self,
+        t: &GeneTrial,
+        replaces_refusal: bool,
+    ) -> Result<Option<TrialState>, ExamRefusal> {
         let now_ms = continuum_base::time::EpochMs::now().millis();
         let receipt = match self.host.sit(&Self::exam(t)).await {
             Ok(sitting) => {
@@ -160,12 +185,20 @@ impl Examiner {
     }
 
     /// The retention re-run after a normal restart, against the same check.
-    async fn retention(&self, t: &GeneTrial, mut receipt: GeneExamReceipt) -> Result<Option<TrialState>, ExamRefusal> {
-        let sitting = self.host.sit(&Self::exam(t)).await.map_err(|refusal| match refusal {
-            // A gene admitted once is examinable; if it no longer is, that is not now.
-            ExamRefusal::Unexaminable(why) => ExamRefusal::NotNow(why),
-            not_now => not_now,
-        })?;
+    async fn retention(
+        &self,
+        t: &GeneTrial,
+        mut receipt: GeneExamReceipt,
+    ) -> Result<Option<TrialState>, ExamRefusal> {
+        let sitting = self
+            .host
+            .sit(&Self::exam(t))
+            .await
+            .map_err(|refusal| match refusal {
+                // A gene admitted once is examinable; if it no longer is, that is not now.
+                ExamRefusal::Unexaminable(why) => ExamRefusal::NotNow(why),
+                not_now => not_now,
+            })?;
         let verdict = decide(&sitting);
         receipt.restart = RestartEvidence::Sat {
             boot: self.boot,
@@ -177,16 +210,28 @@ impl Examiner {
         self.receipts
             .update(receipt_id(receipt.trial_id), &receipt)
             .await
-            .map_err(|e| ExamRefusal::NotNow(format!("retention receipt {} did not write: {e}", receipt.trial_id)))?;
+            .map_err(|e| {
+                ExamRefusal::NotNow(format!(
+                    "retention receipt {} did not write: {e}",
+                    receipt.trial_id
+                ))
+            })?;
         self.settle(t, &receipt).map(Some)
     }
 
     /// Carry the receipt's deciding verdict into the trial file and its effects.
     fn settle(&self, t: &GeneTrial, receipt: &GeneExamReceipt) -> Result<TrialState, ExamRefusal> {
-        let (Some(verdict), Some(unseen)) = (receipt.deciding_verdict(), receipt.deciding_unseen()) else {
-            return Err(ExamRefusal::NotNow("the receipt carries no verdict to settle".into()));
+        let (Some(verdict), Some(unseen)) = (receipt.deciding_verdict(), receipt.deciding_unseen())
+        else {
+            return Err(ExamRefusal::NotNow(
+                "the receipt carries no verdict to settle".into(),
+            ));
         };
-        let state = if verdict.admit { TrialState::Promoted } else { TrialState::Retired };
+        let state = if verdict.admit {
+            TrialState::Promoted
+        } else {
+            TrialState::Retired
+        };
         let retention = matches!(receipt.restart, RestartEvidence::Sat { .. });
         continuum_base::probe!(
             class = "genome.examiner.verdict",
@@ -216,11 +261,17 @@ impl Examiner {
                 Ok(state)
             }
             Ok(None) => Ok(state),
-            Err(error) => Err(ExamRefusal::NotNow(format!("the trial file did not take the decision: {error}"))),
+            Err(error) => Err(ExamRefusal::NotNow(format!(
+                "the trial file did not take the decision: {error}"
+            ))),
         }
     }
 
-    async fn write_initial(&self, receipt: &GeneExamReceipt, replaces_refusal: bool) -> Result<(), ExamRefusal> {
+    async fn write_initial(
+        &self,
+        receipt: &GeneExamReceipt,
+        replaces_refusal: bool,
+    ) -> Result<(), ExamRefusal> {
         // `due` re-sits an unexaminable trial once per boot. Its stable trial ID
         // already has a receipt: replace that refusal, never insert it twice.
         // New trials still create strictly; a conflicting writer is not hidden.
@@ -230,6 +281,8 @@ impl Examiner {
         } else {
             self.receipts.save(id, receipt).await
         };
-        written.map_err(|e| ExamRefusal::NotNow(format!("receipt {} did not write: {e}", receipt.trial_id)))
+        written.map_err(|e| {
+            ExamRefusal::NotNow(format!("receipt {} did not write: {e}", receipt.trial_id))
+        })
     }
 }

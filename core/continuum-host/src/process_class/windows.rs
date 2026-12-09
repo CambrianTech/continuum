@@ -1,5 +1,7 @@
 use windows_sys::Win32::Foundation::CloseHandle;
-use windows_sys::Win32::System::Threading::{OpenProcess, SetPriorityClass, IDLE_PRIORITY_CLASS, PROCESS_SET_INFORMATION};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, SetPriorityClass, IDLE_PRIORITY_CLASS, PROCESS_SET_INFORMATION,
+};
 
 pub(super) fn below_the_foreground(pid: u32) -> std::io::Result<()> {
     // SAFETY: the handle is opened, used and closed here; `pid` is a child this process just spawned.

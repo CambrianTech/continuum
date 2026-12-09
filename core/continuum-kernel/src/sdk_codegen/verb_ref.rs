@@ -120,8 +120,14 @@ impl<C: CommandSpec> VerbRef<C> {
     /// A native verb in her hands. Use in a `const` item: a command that is catalog-only or
     /// `Withheld` fails the constant's evaluation.
     pub const fn in_hands() -> Self {
-        assert!(C::NATIVE, "a verb named in her text must be native: declare `native: true` on the command");
-        assert!(C::DISCLOSURE.in_hands(), "a verb named in her text must be in her hands, never `Withheld`");
+        assert!(
+            C::NATIVE,
+            "a verb named in her text must be native: declare `native: true` on the command"
+        );
+        assert!(
+            C::DISCLOSURE.in_hands(),
+            "a verb named in her text must be in her hands, never `Withheld`"
+        );
         Self(PhantomData)
     }
 
@@ -129,7 +135,10 @@ impl<C: CommandSpec> VerbRef<C> {
     /// handle may name, because a handle can appear in a room whose declared hands are narrowed.
     pub const fn always() -> Self {
         let verb = Self::in_hands();
-        assert!(C::DISCLOSURE.in_every_surface(), "a verb a handle names must declare `disclosure: Always`");
+        assert!(
+            C::DISCLOSURE.in_every_surface(),
+            "a verb a handle names must declare `disclosure: Always`"
+        );
         verb
     }
 

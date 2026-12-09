@@ -29,7 +29,8 @@ pub async fn prepare_writer_fixture() {
             // crate resolves `ClassWriter::of` / `tracked_dir` exactly as boot would, never a
             // per-crate fallback directory; boot's set-once TRACKED_DIRS stays untouched.
             let home = directory.path();
-            let registry = Registry::new(super::standard_tracked_dirs(home, &home.join(".continuum"))).await;
+            let registry =
+                Registry::new(super::standard_tracked_dirs(home, &home.join(".continuum"))).await;
             registry
                 .open_records(adapter)
                 .await
@@ -42,7 +43,8 @@ pub async fn prepare_writer_fixture() {
 /// How long an ADMISSION (a shell's cargo-root grant, a configured root at startup) waits for
 /// one filesystem resolution before it is refused with a named outcome: the one launch-path
 /// filesystem bound ([`crate::runtime::daemon::LAUNCH_PATH_FS_BOUND`], measured there).
-pub(crate) const ADMISSION_BOUND: std::time::Duration = crate::runtime::daemon::LAUNCH_PATH_FS_BOUND;
+pub(crate) const ADMISSION_BOUND: std::time::Duration =
+    crate::runtime::daemon::LAUNCH_PATH_FS_BOUND;
 
 pub(super) fn writer_registry() -> Result<&'static Registry, String> {
     if let Some(registry) = TRACKED_DIRS.get() {
@@ -178,14 +180,23 @@ impl Registry {
 
     /// A reporter's read of a root: the pressure-reporter budget, never a launch path's.
     async fn resolve(&self, path: &Path) -> Result<std::path::PathBuf, String> {
-        self.resolve_within(path, super::super::disk_pressure::REPORTER_TIMEOUT).await
+        self.resolve_within(path, super::super::disk_pressure::REPORTER_TIMEOUT)
+            .await
     }
-    async fn resolve_within(&self, path: &Path, bound: std::time::Duration) -> Result<std::path::PathBuf, String> {
-        Ok(self.path_work_within(path, PathWork::Resolve, bound).await?.path)
+    async fn resolve_within(
+        &self,
+        path: &Path,
+        bound: std::time::Duration,
+    ) -> Result<std::path::PathBuf, String> {
+        Ok(self
+            .path_work_within(path, PathWork::Resolve, bound)
+            .await?
+            .path)
     }
     /// Reporter-bounded, see [`Self::path_work_within`].
     async fn path_work(&self, path: &Path, work: PathWork) -> Result<Observation, String> {
-        self.path_work_within(path, work, super::super::disk_pressure::REPORTER_TIMEOUT).await
+        self.path_work_within(path, work, super::super::disk_pressure::REPORTER_TIMEOUT)
+            .await
     }
     /// One filesystem resolution of `path`, shared with every other request for the same
     /// work while it is in flight, waited for at most `bound`. A reporter tick waits the
@@ -196,7 +207,12 @@ impl Registry {
     /// ownership: Cargo root resolution is still pending" (shell_session.rs fails the whole
     /// command before any child exists).
 
-    async fn path_work_within(&self, path: &Path, work: PathWork, bound: std::time::Duration) -> Result<Observation, String> {
+    async fn path_work_within(
+        &self,
+        path: &Path,
+        work: PathWork,
+        bound: std::time::Duration,
+    ) -> Result<Observation, String> {
         use crate::runtime::daemon::{guarded, Guarded};
         let key = (path.to_path_buf(), work.clone());
         let (identity, request) = {
@@ -344,7 +360,11 @@ impl Registry {
         self.register_resolved(physical, None)
     }
 
-    fn register_resolved(&self, physical: std::path::PathBuf, citizen: Option<uuid::Uuid>) -> Result<Arc<TrackedDir>, String> {
+    fn register_resolved(
+        &self,
+        physical: std::path::PathBuf,
+        citizen: Option<uuid::Uuid>,
+    ) -> Result<Arc<TrackedDir>, String> {
         let mut state = self.0.lock();
         if let Some(dir) = state
             .dirs
@@ -353,7 +373,11 @@ impl Registry {
         {
             if let Some(peer) = citizen {
                 dir.bind_citizen(peer)?;
-                if let Some(monitor) = state.consumers.as_ref().and_then(|consumers| consumers.monitor.upgrade()) {
+                if let Some(monitor) = state
+                    .consumers
+                    .as_ref()
+                    .and_then(|consumers| consumers.monitor.upgrade())
+                {
                     let reporter: Arc<dyn super::super::disk_pressure::DiskReporter> = dir.clone();
                     monitor.remove_reporter(&reporter);
                 }
@@ -361,7 +385,9 @@ impl Registry {
             return Ok(dir.clone());
         }
         let dir = TrackedDir::new("cargo-target", physical);
-        if let Some(peer) = citizen { dir.bind_citizen(peer)?; }
+        if let Some(peer) = citizen {
+            dir.bind_citizen(peer)?;
+        }
         if let Some(consumers) = &state.consumers {
             if let Some(monitor) = consumers.monitor.upgrade().filter(|_| citizen.is_none()) {
                 monitor.add_reporter(dir.clone());
@@ -392,14 +418,22 @@ impl Registry {
         // A root already recorded keeps its recorded device (below): observing it again every
         // tick walked the filesystem for a result nothing read (the M5, 2026-11-10: ~270
         // resolutions a minute over 29 roots, 78% of the core's log lines).
-        let recorded: Option<std::collections::HashSet<std::path::PathBuf>> =
-            self.1.lock().await.as_ref().map(|records| records.saved.keys().cloned().collect());
+        let recorded: Option<std::collections::HashSet<std::path::PathBuf>> = self
+            .1
+            .lock()
+            .await
+            .as_ref()
+            .map(|records| records.saved.keys().cloned().collect());
         let mut observations = Vec::new();
         for dir in self
             .snapshot()
             .into_iter()
             .filter(|dir| CARGO_TARGET_CLASSES.contains(&dir.class()))
-            .filter(|dir| recorded.as_ref().is_none_or(|recorded| !recorded.contains(dir.path())))
+            .filter(|dir| {
+                recorded
+                    .as_ref()
+                    .is_none_or(|recorded| !recorded.contains(dir.path()))
+            })
         {
             let volume = self
                 .path_work(dir.path(), PathWork::Observe)
@@ -423,7 +457,8 @@ impl Registry {
             .await
             .map_err(|error| error.to_string())?;
         let mut saved = std::collections::HashMap::new();
-        for (_, record) in store.find_all().await.map_err(|error| error.to_string())? { // bounded: one record per tracked cargo root, retired when it empties
+        for (_, record) in store.find_all().await.map_err(|error| error.to_string())? {
+            // bounded: one record per tracked cargo root, retired when it empties
             if !CARGO_TARGET_CLASSES.contains(&record.class.as_str()) {
                 return Err(format!("unknown tracked Cargo class {}", record.class));
             }
@@ -448,10 +483,17 @@ impl Registry {
 
     /// Reporter-bounded, see [`Self::admit_within`].
     async fn admit(&self, path: &Path) -> Result<Arc<RootLease>, String> {
-        self.admit_within(path, super::super::disk_pressure::REPORTER_TIMEOUT).await
+        self.admit_within(path, super::super::disk_pressure::REPORTER_TIMEOUT)
+            .await
     }
-    async fn admit_within(&self, path: &Path, bound: std::time::Duration) -> Result<Arc<RootLease>, String> {
-        let observation = self.path_work_within(path, PathWork::Observe, bound).await?;
+    async fn admit_within(
+        &self,
+        path: &Path,
+        bound: std::time::Duration,
+    ) -> Result<Arc<RootLease>, String> {
+        let observation = self
+            .path_work_within(path, PathWork::Observe, bound)
+            .await?;
         let physical = observation.path;
         let mut durable = self.1.lock().await;
         let records = durable
@@ -469,16 +511,29 @@ impl Registry {
         Ok(lease)
     }
 
-    async fn observe_citizen_target(&self, path: &Path, peer: uuid::Uuid) -> Result<Arc<TrackedDir>, String> {
+    async fn observe_citizen_target(
+        &self,
+        path: &Path,
+        peer: uuid::Uuid,
+    ) -> Result<Arc<TrackedDir>, String> {
         let observation = self.path_work(path, PathWork::Observe).await?;
         let mut durable = self.1.lock().await;
-        let records = durable.as_mut().ok_or("disk root ownership has not restored yet")?;
+        let records = durable
+            .as_mut()
+            .ok_or("disk root ownership has not restored yet")?;
         let _hands = crate::system_resources::hands_lease::PersonaHandsLease::try_take(peer)
             .ok_or("citizen hands are busy; Cargo observation deferred")?;
         // Binding is conservative even if persistence fails: an already exposed
         // generic pool must stop using generic custody before the durable write.
         let dir = self.register_resolved(observation.path.clone(), Some(peer))?;
-        records.remember_owned("cargo-target", &observation.path, observation.volume, Some(peer)).await?;
+        records
+            .remember_owned(
+                "cargo-target",
+                &observation.path,
+                observation.volume,
+                Some(peer),
+            )
+            .await?;
         Ok(dir)
     }
 
@@ -565,18 +620,22 @@ impl DurableRoots {
         self.remember_owned(class, path, volume_id, None).await
     }
 
-    async fn remember_owned(&mut self, class: &str, path: &Path, volume_id: Option<u64>, citizen: Option<uuid::Uuid>) -> Result<(), String> {
+    async fn remember_owned(
+        &mut self,
+        class: &str,
+        path: &Path,
+        volume_id: Option<u64>,
+        citizen: Option<uuid::Uuid>,
+    ) -> Result<(), String> {
         // Boot/replay retain unavailable volumes as named ownership. New writes
         // already require successful physical resolution in admit().
         let physical = path.to_path_buf();
         if !physical.is_absolute() {
             return Err("cache ownership requires an absolute root".into());
         }
-        if self
-            .saved
-            .get(&physical)
-            .is_some_and(|record| record.volume_id == volume_id && (citizen.is_none() || record.citizen == citizen))
-        {
+        if self.saved.get(&physical).is_some_and(|record| {
+            record.volume_id == volume_id && (citizen.is_none() || record.citizen == citizen)
+        }) {
             return Ok(());
         }
         let mut record = self
@@ -616,7 +675,10 @@ pub async fn restore_cargo_roots(adapter: Arc<dyn StorageAdapter>) -> Result<(),
 /// Existing-path custody uses the registry's bounded, retained path worker;
 /// an unavailable mount cannot create a new orphan worker on every request.
 pub async fn resolve_existing_storage_path(path: &Path) -> Result<std::path::PathBuf, String> {
-    Ok(writer_registry()?.path_work(path, PathWork::ResolveExisting).await?.path)
+    Ok(writer_registry()?
+        .path_work(path, PathWork::ResolveExisting)
+        .await?
+        .path)
 }
 
 /// Durable admission before a writer can launch. Failure to save refuses that
@@ -644,15 +706,21 @@ pub async fn admit_cargo_target(
     // Only operator configuration grants creation outside a citizen workspace.
     // Session overrides acquire ownership but gain no filesystem privileges.
     let configured = crate::paths::cargo::target_dir(cwd)?;
-    if registry.resolve_within(path, ADMISSION_BOUND).await? == registry.resolve_within(&configured, ADMISSION_BOUND).await? {
+    if registry.resolve_within(path, ADMISSION_BOUND).await?
+        == registry
+            .resolve_within(&configured, ADMISSION_BOUND)
+            .await?
+    {
         let prepared = registry
             .path_work_within(path, PathWork::Prepare(policy.clone()), ADMISSION_BOUND)
             .await?;
         return Ok(CargoAdmission {
-            grant: Some(crate::system_resources::confinement::CargoTargetGrant::admitted(
-                prepared.path,
-                policy,
-            )),
+            grant: Some(
+                crate::system_resources::confinement::CargoTargetGrant::admitted(
+                    prepared.path,
+                    policy,
+                ),
+            ),
             lease,
         });
     }
@@ -694,9 +762,13 @@ pub fn bind_cargo_owners(
         if CARGO_TARGET_CLASSES.contains(&dir.class()) {
             register_pool(broker, dir.clone());
         } else if dir.class() == "worktrees" {
-            broker.register(Arc::new(super::super::dev_worktree_pool::DevWorktreePool::new(dir.clone())));
+            broker.register(Arc::new(
+                super::super::dev_worktree_pool::DevWorktreePool::new(dir.clone()),
+            ));
         } else if dir.class() == "airc-worktrees" {
-            broker.register(Arc::new(super::super::airc_worktree_pool::AircWorktreePool::new(Arc::clone(dir))));
+            broker.register(Arc::new(
+                super::super::airc_worktree_pool::AircWorktreePool::new(Arc::clone(dir)),
+            ));
         }
     }
     state.consumers = Some(Consumers {
@@ -716,14 +788,20 @@ pub async fn register_cargo_target(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) async fn observe_citizen_target(path: &Path, peer: uuid::Uuid) -> Result<Arc<TrackedDir>, String> {
+pub(super) async fn observe_citizen_target(
+    path: &Path,
+    peer: uuid::Uuid,
+) -> Result<Arc<TrackedDir>, String> {
     writer_registry()?.observe_citizen_target(path, peer).await
 }
 
 /// Called while holding this citizen's hands, which also excludes discovery's
 /// ownership publication. A whole-workspace owner must not bypass child pools.
 pub(crate) fn citizen_has_cargo_owner(peer: uuid::Uuid) -> Result<bool, String> {
-    Ok(writer_registry()?.snapshot().iter().any(|dir| dir.citizen() == Some(peer)))
+    Ok(writer_registry()?
+        .snapshot()
+        .iter()
+        .any(|dir| dir.citizen() == Some(peer)))
 }
 
 #[cfg(test)]
@@ -733,8 +811,9 @@ mod tests;
 /// said for that root, or it took long enough to be felt. The bound is the disk monitor's own poll
 /// cadence: a resolution that holds a poll back is news.
 fn resolution_is_news(path: &std::path::Path, kind: &str, ok: bool, elapsed_ms: u64) -> bool {
-    static SAID: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, (String, bool)>>> =
-        std::sync::LazyLock::new(Default::default);
+    static SAID: std::sync::LazyLock<
+        parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, (String, bool)>>,
+    > = std::sync::LazyLock::new(Default::default);
     let slow = elapsed_ms >= super::super::disk_pressure::POLL_INTERVAL.as_millis() as u64;
     let outcome = (kind.to_owned(), ok);
     let mut said = SAID.lock();

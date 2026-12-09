@@ -10,7 +10,6 @@
 
 use std::path::{Path, PathBuf};
 
-
 /// Workspace-scoped path security validator.
 ///
 /// Validates that all file operations stay within the workspace boundary.
@@ -46,7 +45,10 @@ pub enum PathSecurityError {
     /// A write larger than the free space measured on the workspace's volume at the write.
     FileTooLarge { path: String, size: u64, max: u64 },
     /// The workspace volume's free space could not be read, so a write's room is unknown.
-    SpaceUnreadable { path: String, kind: std::io::ErrorKind },
+    SpaceUnreadable {
+        path: String,
+        kind: std::io::ErrorKind,
+    },
     /// Path is not valid UTF-8.
     InvalidPath { path: String },
     /// Workspace root does not exist or is not a directory.
@@ -188,10 +190,18 @@ impl std::fmt::Display for PathSecurityError {
                 write!(f, "Path '{}' escapes workspace '{}'", path, workspace)
             }
             Self::FileTooLarge { path, size, max } => {
-                write!(f, "File '{}' is {} bytes, more than the {} bytes free on the workspace's volume", path, size, max)
+                write!(
+                    f,
+                    "File '{}' is {} bytes, more than the {} bytes free on the workspace's volume",
+                    path, size, max
+                )
             }
             Self::SpaceUnreadable { path, kind } => {
-                write!(f, "Cannot write '{}': the workspace volume's free space is unreadable ({kind})", path)
+                write!(
+                    f,
+                    "Cannot write '{}': the workspace volume's free space is unreadable ({kind})",
+                    path
+                )
             }
             Self::InvalidPath { path } => {
                 write!(f, "Invalid path: '{}'", path)
@@ -417,13 +427,20 @@ impl PathSecurity {
     /// already allowed arbitrary execution, whom a read sandbox cannot contain (Kimi,
     /// 2026-10-06: code/read refused a diff she had just written with code/shell). The
     /// sandbox's verdict stands for every relative path and for every `Sandbox` caller.
-    pub fn validate_read_in(&self, path: &str, scope: ReadScope) -> Result<PathBuf, PathSecurityError> {
+    pub fn validate_read_in(
+        &self,
+        path: &str,
+        scope: ReadScope,
+    ) -> Result<PathBuf, PathSecurityError> {
         let sandboxed = self.validate_read(path);
         if let Ok(inside) = &sandboxed {
             // Inside the workspace too: a scope key or a credential is never hers to read.
             if let ReadScope::Host = &scope {
                 if host_denied(inside) {
-                    return Err(PathSecurityError::TraversalBlocked { path: path.to_string(), workspace: self.workspace_root.display().to_string() });
+                    return Err(PathSecurityError::TraversalBlocked {
+                        path: path.to_string(),
+                        workspace: self.workspace_root.display().to_string(),
+                    });
                 }
             }
             return sandboxed;
@@ -434,10 +451,12 @@ impl PathSecurity {
             (_, Some(Ok(canonical))) => canonical,
         };
         match scope {
-            ReadScope::Host if host_denied(&canonical) => Err(PathSecurityError::TraversalBlocked {
-                path: path.to_string(),
-                workspace: self.workspace_root.display().to_string(),
-            }),
+            ReadScope::Host if host_denied(&canonical) => {
+                Err(PathSecurityError::TraversalBlocked {
+                    path: path.to_string(),
+                    workspace: self.workspace_root.display().to_string(),
+                })
+            }
             ReadScope::Host => Ok(canonical),
             ReadScope::Confined(list) if list.permits_read(&canonical) => Ok(canonical),
             // Outside her roots: the sandbox's verdict names the workspace she escaped, the
@@ -456,19 +475,29 @@ impl PathSecurity {
     /// workspace resolves to itself, its parent directory canonicalized so the write lands
     /// where it names. Relative paths, and every `Sandbox` or `Confined` caller, keep the
     /// workspace verdict.
-    pub fn validate_write_in(&self, path: &str, scope: &ReadScope) -> Result<PathBuf, PathSecurityError> {
+    pub fn validate_write_in(
+        &self,
+        path: &str,
+        scope: &ReadScope,
+    ) -> Result<PathBuf, PathSecurityError> {
         let sandboxed = self.validate_write(path);
         let ReadScope::Host = scope else {
             return sandboxed;
         };
         if let Ok(inside) = &sandboxed {
             if host_denied(inside) {
-                return Err(PathSecurityError::TraversalBlocked { path: path.to_string(), workspace: self.workspace_root.display().to_string() });
+                return Err(PathSecurityError::TraversalBlocked {
+                    path: path.to_string(),
+                    workspace: self.workspace_root.display().to_string(),
+                });
             }
             return sandboxed;
         }
         let host = Path::new(path);
-        let (Some(parent), Some(name)) = (host.is_absolute().then(|| host.parent()).flatten(), host.file_name()) else {
+        let (Some(parent), Some(name)) = (
+            host.is_absolute().then(|| host.parent()).flatten(),
+            host.file_name(),
+        ) else {
             return sandboxed;
         };
         match parent.canonicalize() {
@@ -505,10 +534,18 @@ impl PathSecurity {
     /// workspace's volume at the write, never a size picked here (the 1 MiB constant it replaced
     /// refused real files and protected no disk).
     pub fn validate_size(&self, path: &str, size: u64) -> Result<(), PathSecurityError> {
-        let free = fs2::available_space(&self.workspace_root)
-            .map_err(|e| PathSecurityError::SpaceUnreadable { path: path.to_string(), kind: e.kind() })?;
+        let free = fs2::available_space(&self.workspace_root).map_err(|e| {
+            PathSecurityError::SpaceUnreadable {
+                path: path.to_string(),
+                kind: e.kind(),
+            }
+        })?;
         if size > free {
-            return Err(PathSecurityError::FileTooLarge { path: path.to_string(), size, max: free });
+            return Err(PathSecurityError::FileTooLarge {
+                path: path.to_string(),
+                size,
+                max: free,
+            });
         }
         Ok(())
     }
@@ -539,8 +576,16 @@ impl PathSecurity {
             let native = trimmed.replace('\\', "/");
             let native = native.strip_prefix("//?/").unwrap_or(&native);
             let bytes = native.as_bytes();
-            if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b'/' {
-                return Ok(format!("{}:{}", (bytes[1] as char).to_ascii_uppercase(), &native[2..]));
+            if bytes.len() >= 3
+                && bytes[0] == b'/'
+                && bytes[1].is_ascii_alphabetic()
+                && bytes[2] == b'/'
+            {
+                return Ok(format!(
+                    "{}:{}",
+                    (bytes[1] as char).to_ascii_uppercase(),
+                    &native[2..]
+                ));
             }
             if Path::new(native).is_absolute() {
                 return Ok(native.to_string());
@@ -574,7 +619,10 @@ impl PathSecurity {
         }
         // Not under the root. Genuine absolute address (its head names a real
         // top-level directory) → refuse; otherwise it is the slash idiom.
-        let head = p.components().nth(1).map(|c| c.as_os_str().to_string_lossy().into_owned());
+        let head = p
+            .components()
+            .nth(1)
+            .map(|c| c.as_os_str().to_string_lossy().into_owned());
         if let Some(head) = head {
             if Path::new("/").join(&head).is_dir() {
                 return Err(PathSecurityError::TraversalBlocked {

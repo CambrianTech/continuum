@@ -48,7 +48,10 @@ fn mime_for(path: &std::path::Path) -> Option<&'static str> {
 const MAX_IMAGE_BYTES: u64 = crate::media::artifact::MAX_ENCODED_BYTES;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/vision/VisionLookParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/vision/VisionLookParams.ts"
+)]
 pub struct VisionLookParams {
     /// Path to the image file to look at (png/jpg/gif/webp/bmp), as you would
     /// pass it to code/read.
@@ -67,7 +70,10 @@ pub struct VisionLookParams {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/vision/VisionLookResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/vision/VisionLookResult.ts"
+)]
 pub struct VisionLookResult {
     /// What your eyes report about the image.
     pub description: String,

@@ -176,11 +176,16 @@ fn qwen2_vl_describes_image_via_rust_pipeline() {
     sampling.top_p = 1.0;
     sampling.repeat_penalty = 1.0;
     let continuum_core::inference::backends::llamacpp::Answer { text, facts } = backend
-        .generate_with_image(GenerationAllocation::new(std::num::NonZeroU32::new(32768).expect("explicit test allocation")),
+        .generate_with_image(
+            GenerationAllocation::new(
+                std::num::NonZeroU32::new(32768).expect("explicit test allocation"),
+            ),
             &prompt,
             &image,
             120, // max_tokens — keep test cheap
-            backend.turn_sampler(None, &sampling, None).expect("plain sampler"),
+            backend
+                .turn_sampler(None, &sampling, None)
+                .expect("plain sampler"),
             &["<|im_end|>", "<|endoftext|>"],
         )
         .expect("generate_with_image should produce a description");

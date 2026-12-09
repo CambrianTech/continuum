@@ -56,7 +56,8 @@ pub const SETTLE_WINDOW_MS: u64 = 2 * 60 * 60 * 1000;
 impl GeneTrial {
     /// Landed and still settling: the only trial that holds a bucket or awaits a decision.
     pub fn is_settling(&self, now_ms: u64) -> bool {
-        self.state == TrialState::Trial && now_ms.saturating_sub(self.opened_at_ms) < SETTLE_WINDOW_MS
+        self.state == TrialState::Trial
+            && now_ms.saturating_sub(self.opened_at_ms) < SETTLE_WINDOW_MS
     }
 }
 
@@ -137,7 +138,11 @@ impl Standing {
 /// has not been retired (Joel, 2026-10-10: a gene is hers once trained and follows her mind,
 /// never her workload). Each at its trained scale 1.0: which of them shape a turn, and how much,
 /// is `genome::composer` (GENE-REUSE-FORK-MINT §3d).
-pub fn her_genes(trials: &[GeneTrial], persona: Uuid, base: &str) -> Vec<(ActiveAdapterRequest, Standing)> {
+pub fn her_genes(
+    trials: &[GeneTrial],
+    persona: Uuid,
+    base: &str,
+) -> Vec<(ActiveAdapterRequest, Standing)> {
     trials
         .iter()
         .filter(|t| t.persona_id == persona && t.base_model_id == base)
@@ -170,7 +175,11 @@ pub fn apply_decision(t: &GeneTrial, now_ms: u64) {
         let path = dir.join(format!("{}.jsonl", t.persona_id));
         let written = std::fs::create_dir_all(&dir).and_then(|_| {
             use std::io::Write;
-            std::fs::OpenOptions::new().create(true).append(true).open(&path)?.write_all(line.as_bytes())
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)?
+                .write_all(line.as_bytes())
         });
         if let Err(error) = written {
             continuum_base::probe!(
@@ -202,9 +211,19 @@ pub fn apply_decision(t: &GeneTrial, now_ms: u64) {
 /// proof of compatibility with another base or combination of adapters.
 fn fitness_receipt(t: &GeneTrial, now_ms: u64) -> serde_json::Value {
     use crate::genome::examiner::ArmTally;
-    let rate = |a: ArmTally| if a.settled == 0 { 0.0 } else { f64::from(a.passed) / f64::from(a.settled) };
-    let (with_gene, without_gene) =
-        t.verdict.as_ref().map_or((ArmTally::default(), ArmTally::default()), |v| (v.with_gene, v.without_gene));
+    let rate = |a: ArmTally| {
+        if a.settled == 0 {
+            0.0
+        } else {
+            f64::from(a.passed) / f64::from(a.settled)
+        }
+    };
+    let (with_gene, without_gene) = t
+        .verdict
+        .as_ref()
+        .map_or((ArmTally::default(), ArmTally::default()), |v| {
+            (v.with_gene, v.without_gene)
+        });
     serde_json::json!({
         "geneId": t.alias,
         "lift": rate(with_gene) - rate(without_gene),
@@ -245,11 +264,23 @@ pub enum AdoptRefusal {
 impl std::fmt::Display for AdoptRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AdoptRefusal::NotRegistered(e) => write!(f, "the gene could not be registered for serving: {e}"),
-            AdoptRefusal::AlreadyDecided(state) => write!(f, "her work already decided this gene ({state:?}): it is not adopted again"),
-            AdoptRefusal::TrialFileUnreadable(e) => write!(f, "the trial file could not be read, nothing adopted blind: {e}"),
-            AdoptRefusal::NoHome => f.write_str("no home directory: the gene trial file has no place"),
-            AdoptRefusal::TrialFileRefused(e) => write!(f, "the gene trial file did not take the trial: {e}"),
+            AdoptRefusal::NotRegistered(e) => {
+                write!(f, "the gene could not be registered for serving: {e}")
+            }
+            AdoptRefusal::AlreadyDecided(state) => write!(
+                f,
+                "her work already decided this gene ({state:?}): it is not adopted again"
+            ),
+            AdoptRefusal::TrialFileUnreadable(e) => write!(
+                f,
+                "the trial file could not be read, nothing adopted blind: {e}"
+            ),
+            AdoptRefusal::NoHome => {
+                f.write_str("no home directory: the gene trial file has no place")
+            }
+            AdoptRefusal::TrialFileRefused(e) => {
+                write!(f, "the gene trial file did not take the trial: {e}")
+            }
         }
     }
 }
@@ -266,12 +297,16 @@ pub struct Adoption {
 
 impl Adoption {
     pub fn at(manifest: impl Into<PathBuf>, trials: GeneTrials) -> Self {
-        Self { manifest: manifest.into(), trials }
+        Self {
+            manifest: manifest.into(),
+            trials,
+        }
     }
 
     /// The node's manifest and trial file; `Err` names which is unresolvable.
     pub fn default_paths() -> Result<Self, AdoptRefusal> {
-        let manifest = crate::genome::adapter_manifest::manifest_path().map_err(AdoptRefusal::NotRegistered)?;
+        let manifest = crate::genome::adapter_manifest::manifest_path()
+            .map_err(AdoptRefusal::NotRegistered)?;
         let trials = GeneTrials::default_store().ok_or(AdoptRefusal::NoHome)?;
         Ok(Self { manifest, trials })
     }
@@ -295,8 +330,14 @@ impl Adoption {
     ) -> Result<GeneTrial, AdoptRefusal> {
         // Her verdicts first, before the manifest: a decided gene never serves again by
         // this path, and an open one is returned as it is.
-        let all = self.trials.load().map_err(AdoptRefusal::TrialFileUnreadable)?;
-        if let Some(existing) = all.iter().find(|t| t.persona_id == persona_id && t.path == path) {
+        let all = self
+            .trials
+            .load()
+            .map_err(AdoptRefusal::TrialFileUnreadable)?;
+        if let Some(existing) = all
+            .iter()
+            .find(|t| t.persona_id == persona_id && t.path == path)
+        {
             return match existing.state {
                 TrialState::Trial => Ok(existing.clone()),
                 decided => Err(AdoptRefusal::AlreadyDecided(decided)),
@@ -395,7 +436,10 @@ impl GeneTrials {
         now_ms: u64,
     ) -> Result<GeneTrial, String> {
         let mut all = self.load()?;
-        if let Some(existing) = all.iter().find(|t| t.persona_id == persona_id && t.path == path) {
+        if let Some(existing) = all
+            .iter()
+            .find(|t| t.persona_id == persona_id && t.path == path)
+        {
             return Ok(existing.clone());
         }
         let trial = GeneTrial {
@@ -427,7 +471,8 @@ impl GeneTrials {
     ) -> Result<Option<GeneTrial>, String> {
         let mut all = self.load()?;
         let movable = |from: TrialState| {
-            from == TrialState::Trial || (from == TrialState::Promoted && state == TrialState::Retired)
+            from == TrialState::Trial
+                || (from == TrialState::Promoted && state == TrialState::Retired)
         };
         let Some(t) = all.iter_mut().find(|t| t.id == id && movable(t.state)) else {
             return Ok(None);
@@ -455,14 +500,37 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = GeneTrials::at(dir.path().join("trials.json"));
         let persona = Uuid::from_u128(0x7);
-        let old = store.open(persona, "code", std::path::Path::new("/g/old.gguf"), "base", 1_000).unwrap();
-        let young = store.open(persona, "code", std::path::Path::new("/g/young.gguf"), "base", 1_000 + SETTLE_WINDOW_MS).unwrap();
+        let old = store
+            .open(
+                persona,
+                "code",
+                std::path::Path::new("/g/old.gguf"),
+                "base",
+                1_000,
+            )
+            .unwrap();
+        let young = store
+            .open(
+                persona,
+                "code",
+                std::path::Path::new("/g/young.gguf"),
+                "base",
+                1_000 + SETTLE_WINDOW_MS,
+            )
+            .unwrap();
         let now = 1_000 + SETTLE_WINDOW_MS + 1;
         assert!(!old.is_settling(now), "past its window: holds nothing");
         assert!(young.is_settling(now), "just landed: her next fill waits");
         let all = store.load().unwrap();
-        assert!(all.iter().all(|t| t.state == TrialState::Trial), "nothing expired anything: both stay hers");
-        assert_eq!(her_genes(&all, persona, "base").len(), 2, "both are in her head, settling or not");
+        assert!(
+            all.iter().all(|t| t.state == TrialState::Trial),
+            "nothing expired anything: both stay hers"
+        );
+        assert_eq!(
+            her_genes(&all, persona, "base").len(),
+            2,
+            "both are in her head, settling or not"
+        );
     }
 
     // what this catches: a gene in her head that the examiner retired, or one missing that it
@@ -475,23 +543,52 @@ mod tests {
         let store = GeneTrials::at(dir.path().join("trials.json"));
         let kimi = Uuid::from_u128(0x6b1);
         let job = Path::new("/genome/kimi/code/job-1");
-        let t = store.open_from(kimi, "kimi-dream-1", Path::new("/genes/k1.gguf"), "qwen-27b", Some(job), 10).unwrap();
+        let t = store
+            .open_from(
+                kimi,
+                "kimi-dream-1",
+                Path::new("/genes/k1.gguf"),
+                "qwen-27b",
+                Some(job),
+                10,
+            )
+            .unwrap();
         assert_eq!(t.trained_from.as_deref(), Some(job));
-        assert_eq!(store.open(kimi, "again", Path::new("/genes/k1.gguf"), "qwen-27b", 20).unwrap().id, t.id, "one trial per gene");
+        assert_eq!(
+            store
+                .open(kimi, "again", Path::new("/genes/k1.gguf"), "qwen-27b", 20)
+                .unwrap()
+                .id,
+            t.id,
+            "one trial per gene"
+        );
         let trials = store.load().unwrap();
         // what this catches (Joel, 2026-10-10; gene 1 loaded on the 5090 and served zero turns
         // because she held no card): a trained gene is in her head on every turn.
-        assert_eq!(her_genes(&trials, kimi, "qwen-27b").len(), 1, "a turn talks through the gene she trained");
+        assert_eq!(
+            her_genes(&trials, kimi, "qwen-27b").len(),
+            1,
+            "a turn talks through the gene she trained"
+        );
         assert!(her_genes(&trials, kimi, "other-base").is_empty());
         assert!(her_genes(&trials, Uuid::nil(), "qwen-27b").is_empty());
 
         let verdict = TrialVerdict {
-            with_gene: ArmTally { settled: 6, passed: 4 },
-            without_gene: ArmTally { settled: 6, passed: 3 },
+            with_gene: ArmTally {
+                settled: 6,
+                passed: 4,
+            },
+            without_gene: ArmTally {
+                settled: 6,
+                passed: 3,
+            },
             reason: "better on unseen tasks".into(),
             receipt: Some(Uuid::from_u128(0xe)),
         };
-        let decided = store.decide(t.id, TrialState::Promoted, verdict.clone(), 30).unwrap().expect("decided");
+        let decided = store
+            .decide(t.id, TrialState::Promoted, verdict.clone(), 30)
+            .unwrap()
+            .expect("decided");
         let receipt = fitness_receipt(&decided, 30);
         assert_eq!(receipt["baseModelId"], "qwen-27b");
         assert_eq!(receipt["personaId"], kimi.to_string());
@@ -501,11 +598,29 @@ mod tests {
         assert_eq!(receipt["withoutGene"]["passed"], 3);
         assert_eq!(receipt["trialState"], "promoted");
         assert!((receipt["lift"].as_f64().expect("test: numeric lift") - 1.0 / 6.0).abs() < 1e-12);
-        assert!(store.decide(t.id, TrialState::Promoted, verdict.clone(), 40).unwrap().is_none(), "decided once");
-        let retired = store.decide(t.id, TrialState::Retired, verdict.clone(), 50).unwrap().expect("retention retires");
+        assert!(
+            store
+                .decide(t.id, TrialState::Promoted, verdict.clone(), 40)
+                .unwrap()
+                .is_none(),
+            "decided once"
+        );
+        let retired = store
+            .decide(t.id, TrialState::Retired, verdict.clone(), 50)
+            .unwrap()
+            .expect("retention retires");
         assert_eq!(retired.state, TrialState::Retired);
-        assert!(store.decide(t.id, TrialState::Promoted, verdict, 60).unwrap().is_none(), "a retired gene stays retired");
-        assert!(her_genes(&store.load().unwrap(), kimi, "qwen-27b").is_empty(), "a retired gene never runs");
+        assert!(
+            store
+                .decide(t.id, TrialState::Promoted, verdict, 60)
+                .unwrap()
+                .is_none(),
+            "a retired gene stays retired"
+        );
+        assert!(
+            her_genes(&store.load().unwrap(), kimi, "qwen-27b").is_empty(),
+            "a retired gene never runs"
+        );
 
         // A row the deleted card gate wrote still reads, its arms carried into the new names.
         let legacy = serde_json::json!([{
@@ -517,7 +632,10 @@ mod tests {
         }]);
         std::fs::write(store.path(), legacy.to_string()).expect("test: legacy row");
         let rows = store.load().expect("a legacy trial file reads");
-        assert_eq!(rows[0].verdict.as_ref().map(|v| v.with_gene.passed), Some(9));
+        assert_eq!(
+            rows[0].verdict.as_ref().map(|v| v.with_gene.passed),
+            Some(9)
+        );
         assert_eq!(rows[0].trained_from, None);
     }
 }

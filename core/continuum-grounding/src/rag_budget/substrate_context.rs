@@ -193,10 +193,21 @@ const TALLY: &str = "tally";
 
 impl RagItem {
     /// An item at its whole level, priced by the one estimator, with no coarser levels yet.
-    pub fn whole(key: impl Into<String>, content: impl Into<String>, metadata: serde_json::Value) -> Self {
+    pub fn whole(
+        key: impl Into<String>,
+        content: impl Into<String>,
+        metadata: serde_json::Value,
+    ) -> Self {
         let content = content.into();
         let tokens = continuum_base::token_estimate::estimate_prompt_tokens(&content);
-        Self { key: key.into(), content, tokens, metadata, summary: None, pointer: None }
+        Self {
+            key: key.into(),
+            content,
+            tokens,
+            metadata,
+            summary: None,
+            pointer: None,
+        }
     }
 
     /// With a summary level.
@@ -228,7 +239,10 @@ impl RagItem {
 
     /// Whether this unit is a tally ([`RagItem::as_tally`]).
     pub fn tally(&self) -> bool {
-        self.metadata.get(TALLY).and_then(serde_json::Value::as_bool).unwrap_or(false) // unwrap_or: a unit never marked is not a tally
+        self.metadata
+            .get(TALLY)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false) // unwrap_or: a unit never marked is not a tally
     }
 }
 
@@ -250,8 +264,15 @@ pub struct RagDelivery {
 impl RagDelivery {
     /// Every item a source holds, `tokens_used` summed from them.
     pub fn of(source_id: &str, items: Vec<RagItem>, truncated: bool) -> Self {
-        let tokens_used = items.iter().fold(0u32, |sum, item| sum.saturating_add(item.tokens));
-        Self { source_id: source_id.to_owned(), items, tokens_used, truncated }
+        let tokens_used = items
+            .iter()
+            .fold(0u32, |sum, item| sum.saturating_add(item.tokens));
+        Self {
+            source_id: source_id.to_owned(),
+            items,
+            tokens_used,
+            truncated,
+        }
     }
 
     /// A source with nothing to say this turn.

@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 /// The user's home as the OS names it: `HOME`, else Windows' `USERPROFILE`.
 fn home_dir() -> Option<String> {
-    std::env::var("HOME").ok().or_else(|| std::env::var("USERPROFILE").ok())
+    std::env::var("HOME")
+        .ok()
+        .or_else(|| std::env::var("USERPROFILE").ok())
 }
 
 pub fn huggingface_cache_root() -> Option<PathBuf> {

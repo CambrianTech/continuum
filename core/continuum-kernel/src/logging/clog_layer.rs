@@ -64,7 +64,8 @@ impl<S: Subscriber, K: ClogSink> Layer<S> for ClogLayer<K> {
             Some(named) => named,
             None => extract_component(module_path), // clog_* names none: the caller's module
         };
-        self.sink.write(category, *meta.level(), component, &fields.message);
+        self.sink
+            .write(category, *meta.level(), component, &fields.message);
     }
 }
 
@@ -136,7 +137,10 @@ mod tests {
 
     impl Write for FmtCapture {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("fmt capture lock").extend_from_slice(buf);
+            self.0
+                .lock()
+                .expect("fmt capture lock")
+                .extend_from_slice(buf);
             Ok(buf.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
@@ -201,8 +205,17 @@ mod tests {
         );
         let fmt_text = String::from_utf8(fmt_out.0.lock().expect("fmt capture lock").clone())
             .expect("fmt output is utf-8");
-        assert!(fmt_text.contains("an ordinary fmt line"), "fmt layer saw: {fmt_text}");
-        assert!(!fmt_text.contains("session started"), "clog_info! reached fmt: {fmt_text}");
-        assert!(!fmt_text.contains("rate 7"), "log_warn! reached fmt: {fmt_text}");
+        assert!(
+            fmt_text.contains("an ordinary fmt line"),
+            "fmt layer saw: {fmt_text}"
+        );
+        assert!(
+            !fmt_text.contains("session started"),
+            "clog_info! reached fmt: {fmt_text}"
+        );
+        assert!(
+            !fmt_text.contains("rate 7"),
+            "log_warn! reached fmt: {fmt_text}"
+        );
     }
 }

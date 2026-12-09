@@ -8,14 +8,21 @@
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CodegenDefect {
     /// A command's `Params` is not a named TS type (struct/enum).
-    #[error("command '{command}' Params must be a named TS type (struct/enum), not an inline primitive")]
+    #[error(
+        "command '{command}' Params must be a named TS type (struct/enum), not an inline primitive"
+    )]
     UnnamedParams { command: &'static str },
     /// A command's `Result` is not a named TS type (struct/enum).
-    #[error("command '{command}' Result must be a named TS type (struct/enum), not an inline primitive")]
+    #[error(
+        "command '{command}' Result must be a named TS type (struct/enum), not an inline primitive"
+    )]
     UnnamedResult { command: &'static str },
     /// A command's params JSON Schema did not serialize.
     #[error("command '{command}' params schema did not serialize: {error}")]
-    ParamsSchema { command: &'static str, error: String },
+    ParamsSchema {
+        command: &'static str,
+        error: String,
+    },
     /// Two `CommandSpec` impls claim one name.
     #[error(
         "sdk_codegen: duplicate command NAME '{name}' — two CommandSpec impls claim it. \

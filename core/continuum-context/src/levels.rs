@@ -1,4 +1,3 @@
-
 //! Levels of detail for a layer's items, generated from the content's shape: a layer says what
 //! its items ARE and what shape they have, and gets every level for free, the way a GPU builds
 //! mipmaps from a texture instead of each texture shipping its own.
@@ -78,8 +77,12 @@ fn more_marker(more: usize) -> String {
 
 /// A code item's outline: its header lines, its declarations at their lines, the rest marked.
 fn outline(full: &str, split: NumberedLine<'_>) -> Option<String> {
-    let unit = indent_unit(full.lines().filter_map(|line| split(line).map(|(_, code)| code)));
-    let mut out = String::from("[outline: declarations at their line numbers; read a range for a body]\n");
+    let unit = indent_unit(
+        full.lines()
+            .filter_map(|line| split(line).map(|(_, code)| code)),
+    );
+    let mut out =
+        String::from("[outline: declarations at their line numbers; read a range for a body]\n");
     let mut numbered = false;
     let mut dropped: Option<(u32, u32)> = None;
     for line in full.lines() {
@@ -103,7 +106,8 @@ fn outline(full: &str, split: NumberedLine<'_>) -> Option<String> {
             out.push_str(line);
             out.push('\n');
         } else {
-            dropped = Some(dropped.map_or((number, number), |(a, _)| (a, number))); // map_or: a run starts here
+            dropped = Some(dropped.map_or((number, number), |(a, _)| (a, number)));
+            // map_or: a run starts here
         }
     }
     mark_dropped(&mut out, &mut dropped);
@@ -125,13 +129,19 @@ fn indent_unit<'a>(codes: impl Iterator<Item = &'a str>) -> Option<usize> {
     let mut previous: Option<usize> = None;
     for code in codes.filter(|code| !code.trim().is_empty()) {
         let (spaces, _) = leading(code);
-        if let Some(step) = previous.and_then(|before| spaces.checked_sub(before)).filter(|step| *step > 0) {
+        if let Some(step) = previous
+            .and_then(|before| spaces.checked_sub(before))
+            .filter(|step| *step > 0)
+        {
             *steps.entry(step).or_insert(0) += 1;
         }
         previous = Some(spaces);
     }
     // The most common step; on a tie, the smaller (the finer unit).
-    steps.into_iter().max_by(|(sa, ca), (sb, cb)| ca.cmp(cb).then(sb.cmp(sa))).map(|(step, _)| step)
+    steps
+        .into_iter()
+        .max_by(|(sa, ca), (sb, cb)| ca.cmp(cb).then(sb.cmp(sa)))
+        .map(|(step, _)| step)
 }
 
 /// A line's depth in the code's own indent levels: each leading tab is one level (Cormac on
@@ -183,13 +193,18 @@ fn line_ends(full: &str, budget: usize) -> Option<String> {
         head += 1;
     }
     let (mut tail, mut tail_chars) = (0, 0);
-    while tail < lines.len() - head && tail_chars + lines[lines.len() - 1 - tail].chars().count() < half {
+    while tail < lines.len() - head
+        && tail_chars + lines[lines.len() - 1 - tail].chars().count() < half
+    {
         tail_chars += lines[lines.len() - 1 - tail].chars().count() + 1;
         tail += 1;
     }
     let between = lines.len() - head - tail;
     // A level carries content: what it keeps is at least as long as its own marker.
-    if between == 0 || head + tail == 0 || head_chars + tail_chars < line_marker(between).chars().count() {
+    if between == 0
+        || head + tail == 0
+        || head_chars + tail_chars < line_marker(between).chars().count()
+    {
         return None;
     }
     let mut out = lines[..head].join("\n");
@@ -223,7 +238,11 @@ mod tests {
     }
 
     fn numbered(source: &str) -> String {
-        source.lines().enumerate().map(|(i, l)| format!("{:>6} | {l}\n", i + 1)).collect()
+        source
+            .lines()
+            .enumerate()
+            .map(|(i, l)| format!("{:>6} | {l}\n", i + 1))
+            .collect()
     }
 
     // what this catches: a large read with no level between whole and a pointer (Aiko, the M5,
@@ -232,10 +251,16 @@ mod tests {
     #[test]
     fn code_keeps_declarations_at_their_lines_and_marks_the_rest() {
         let body = "        let x = 1;\n".repeat(60);
-        let source = format!("pub struct A;\n\nimpl A {{\n    pub fn f(&self) {{\n{body}    }}\n}}\n");
+        let source =
+            format!("pub struct A;\n\nimpl A {{\n    pub fn f(&self) {{\n{body}    }}\n}}\n");
         let read = format!("file_path: a.rs\n{}", numbered(&source));
-        let Some(outline) = summarize(&read, Shape::Code(&split)) else { panic!("a long read has an outline") };
-        assert!(outline.contains("     1 | pub struct A;") && outline.contains("     4 |     pub fn f(&self) {"));
+        let Some(outline) = summarize(&read, Shape::Code(&split)) else {
+            panic!("a long read has an outline")
+        };
+        assert!(
+            outline.contains("     1 | pub struct A;")
+                && outline.contains("     4 |     pub fn f(&self) {")
+        );
         assert!(outline.contains("… lines 5-66"), "{outline}");
         assert!(outline.contains("file_path: a.rs") && is_a_level(&outline, &read));
     }
@@ -243,9 +268,17 @@ mod tests {
     // what this catches: a build log collapsing to one line, hiding the error at its end.
     #[test]
     fn output_keeps_its_head_and_tail() {
-        let log = format!("Compiling a\n{}error[E0308]: mismatched types\n", "   building step\n".repeat(200));
-        let Some(summary) = summarize(&log, Shape::Output) else { panic!("a long log has ends") };
-        assert!(summary.starts_with("Compiling a") && summary.ends_with("error[E0308]: mismatched types"));
+        let log = format!(
+            "Compiling a\n{}error[E0308]: mismatched types\n",
+            "   building step\n".repeat(200)
+        );
+        let Some(summary) = summarize(&log, Shape::Output) else {
+            panic!("a long log has ends")
+        };
+        assert!(
+            summary.starts_with("Compiling a")
+                && summary.ends_with("error[E0308]: mismatched types")
+        );
         assert!(summary.contains("lines between"));
     }
 
@@ -255,8 +288,13 @@ mod tests {
     #[test]
     fn a_single_line_output_keeps_its_ends_by_characters() {
         let line = format!("{{\"start\":1,{}\"end\":2}}", "\"k\":\"v\",".repeat(2_000));
-        let Some(summary) = summarize(&line, Shape::Output) else { panic!("a long line has ends") };
-        assert!(summary.starts_with("{\"start\":1,") && summary.ends_with("\"end\":2}"), "{summary}");
+        let Some(summary) = summarize(&line, Shape::Output) else {
+            panic!("a long line has ends")
+        };
+        assert!(
+            summary.starts_with("{\"start\":1,") && summary.ends_with("\"end\":2}"),
+            "{summary}"
+        );
         assert!(summary.contains("chars between") && is_a_level(&summary, &line));
     }
 
@@ -266,7 +304,9 @@ mod tests {
     fn tab_indented_declarations_are_kept() {
         let body = "\t\tlet x = 1;\n".repeat(60);
         let source = format!("impl A {{\n\tfn f(&self) {{\n{body}\t}}\n}}\n");
-        let Some(outline) = summarize(&numbered(&source), Shape::Code(&split)) else { panic!("a long read has an outline") };
+        let Some(outline) = summarize(&numbered(&source), Shape::Code(&split)) else {
+            panic!("a long read has an outline")
+        };
         assert!(outline.contains("     2 | \tfn f(&self) {"), "{outline}");
     }
 
@@ -279,12 +319,27 @@ mod tests {
         for (unit, label) in [("  ", "2-space"), ("    ", "4-space"), ("\t", "tab")] {
             let body = format!("{unit}{unit}let x = 1;\n").repeat(60);
             let source = format!("impl A {{\n{unit}fn f(&self) {{\n{body}{unit}}}\n}}\n");
-            let Some(outline) = summarize(&numbered(&source), Shape::Code(&split)) else { panic!("{label}: a long read has an outline") };
-            assert!(outline.contains(&format!("     2 | {unit}fn f(&self) {{")), "{label}: the method is kept: {outline}");
-            assert!(!outline.contains("let x = 1;") && outline.contains("… lines 3-64"), "{label}: its body is elided: {outline}");
+            let Some(outline) = summarize(&numbered(&source), Shape::Code(&split)) else {
+                panic!("{label}: a long read has an outline")
+            };
+            assert!(
+                outline.contains(&format!("     2 | {unit}fn f(&self) {{")),
+                "{label}: the method is kept: {outline}"
+            );
+            assert!(
+                !outline.contains("let x = 1;") && outline.contains("… lines 3-64"),
+                "{label}: its body is elided: {outline}"
+            );
         }
-        assert_eq!(indent_unit(["a", "  b", "    c", "  d"].into_iter()), Some(2));
-        assert_eq!(indent_unit(["a", "\tb", "\t\tc"].into_iter()), None, "tabs carry their own levels");
+        assert_eq!(
+            indent_unit(["a", "  b", "    c", "  d"].into_iter()),
+            Some(2)
+        );
+        assert_eq!(
+            indent_unit(["a", "\tb", "\t\tc"].into_iter()),
+            None,
+            "tabs carry their own levels"
+        );
     }
 
     // what this catches: a fixed ratio between levels. Each rung is the geometric mean of the
@@ -293,19 +348,39 @@ mod tests {
     // one kept piece at each end, and nothing smaller carries content.
     #[test]
     fn a_ladder_of_levels_reaches_the_floor() {
-        let log = format!("BUILD START\n{}error[E0308]: mismatched types\n", "   compiling one crate of the workspace, step\n".repeat(9_000));
+        let log = format!(
+            "BUILD START\n{}error[E0308]: mismatched types\n",
+            "   compiling one crate of the workspace, step\n".repeat(9_000)
+        );
         let mut rungs = vec![log.clone()];
-        while let Some(next) = summarize(rungs.last().map_or("", String::as_str), Shape::Output) { // map_or: the ladder starts at the whole
+        while let Some(next) = summarize(rungs.last().map_or("", String::as_str), Shape::Output) {
+            // map_or: the ladder starts at the whole
             let above = rungs.last().map_or(0, |r| r.chars().count()); // map_or: as above
-            assert!(next.chars().count() < above, "each rung is smaller than the one above it");
+            assert!(
+                next.chars().count() < above,
+                "each rung is smaller than the one above it"
+            );
             rungs.push(next);
             assert!(rungs.len() < 64, "the ladder terminates");
         }
-        assert!(rungs.len() >= 3, "more than one rung between the whole and the floor: {}", rungs.len());
+        assert!(
+            rungs.len() >= 3,
+            "more than one rung between the whole and the floor: {}",
+            rungs.len()
+        );
         let floor = rungs.last().map_or(0, |r| r.chars().count()); // map_or: rungs is never empty
-        let marker = line_marker(log.lines().count()).chars().count().max(super::more_marker(0).chars().count());
-        assert!(floor <= 4 * marker, "the last rung is about its marker: {floor} chars, marker {marker}");
-        assert!(rungs[1].contains("BUILD START") && rungs[1].contains("error[E0308]"), "the first rung keeps both ends");
+        let marker = line_marker(log.lines().count())
+            .chars()
+            .count()
+            .max(super::more_marker(0).chars().count());
+        assert!(
+            floor <= 4 * marker,
+            "the last rung is about its marker: {floor} chars, marker {marker}"
+        );
+        assert!(
+            rungs[1].contains("BUILD START") && rungs[1].contains("error[E0308]"),
+            "the first rung keeps both ends"
+        );
     }
 
     // what this catches (working_memory a_batch_receipts_summary_keeps_every_operation, CI on
@@ -316,7 +391,14 @@ mod tests {
     fn an_operations_short_outcome_has_no_level_below_itself() {
         let error = "success: false\nerror: no such file: b.rs (did you mean src/b.rs?)";
         assert_eq!(summarize(error, Shape::Output), None, "kept whole");
-        assert_eq!(summarize("{\"success\":false,\"error\":\"no such file: b.rs\"}", Shape::Output), None, "one line too");
+        assert_eq!(
+            summarize(
+                "{\"success\":false,\"error\":\"no such file: b.rs\"}",
+                Shape::Output
+            ),
+            None,
+            "one line too"
+        );
     }
 
     // what this catches: a level offered where it saves nothing (it would cost the view a version).

@@ -23,10 +23,10 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::modules::cognition::CognitionState;
 use crate::cognition::redaction::{
     HeldOutAnswerDetector, RedactionClass, RedactionDetector, RedactionPolicy, SecretDetector,
 };
+use crate::modules::cognition::CognitionState;
 use crate::sdk_codegen::CommandError;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ts_rs::TS, schemars::JsonSchema)]

@@ -20,7 +20,10 @@ use crate::inference::engine_residency::Occupancy;
 /// released.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/serving/ServingHold.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/serving/ServingHold.ts"
+)]
 pub struct ServingHold {
     /// When this hold was first observed (epoch ms). Kept across every later observation of
     /// the same hold, so its age is how long the node has been held.
@@ -32,7 +35,10 @@ pub struct ServingHold {
 /// What holds the engine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/serving/HoldCause.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/serving/HoldCause.ts"
+)]
 pub enum HoldCause {
     /// Live work bound to the engine's incarnation.
     Resident { work: Vec<HeldWork> },
@@ -63,7 +69,11 @@ impl ServingHold {
     /// The same hold as `previous` (the same work on the same incarnations, or the same unknown
     /// reason) keeps `previous`'s `since_ms`; any other is a new hold from `now_ms`. Identity is
     /// the residency record's ids (job, engine pid and start time), never a label.
-    pub fn of(occupancy: &Occupancy, previous: Option<&ServingHold>, now_ms: u64) -> Option<ServingHold> {
+    pub fn of(
+        occupancy: &Occupancy,
+        previous: Option<&ServingHold>,
+        now_ms: u64,
+    ) -> Option<ServingHold> {
         let by = match occupancy {
             Occupancy::Free => return None,
             Occupancy::Resident(work) => {
@@ -79,12 +89,22 @@ impl ServingHold {
                     })
                     .collect();
                 // The record's order is not the hold's identity.
-                work.sort_by(|a, b| (a.job, a.engine_pid, a.engine_started_s).cmp(&(b.job, b.engine_pid, b.engine_started_s)));
+                work.sort_by(|a, b| {
+                    (a.job, a.engine_pid, a.engine_started_s).cmp(&(
+                        b.job,
+                        b.engine_pid,
+                        b.engine_started_s,
+                    ))
+                });
                 HoldCause::Resident { work }
             }
-            Occupancy::Unknown(reason) => HoldCause::Unknown { reason: reason.clone() },
+            Occupancy::Unknown(reason) => HoldCause::Unknown {
+                reason: reason.clone(),
+            },
         };
-        let since_ms = previous.filter(|held| held.by == by).map_or(now_ms, |held| held.since_ms);
+        let since_ms = previous
+            .filter(|held| held.by == by)
+            .map_or(now_ms, |held| held.since_ms);
         Some(ServingHold { since_ms, by })
     }
 
@@ -96,7 +116,12 @@ impl ServingHold {
         match &self.by {
             HoldCause::Resident { work } if !work.is_empty() => Some(
                 work.iter()
-                    .map(|w| format!("{} on {} (engine pid {}, port {})", w.consumer, w.base_model, w.engine_pid, w.port))
+                    .map(|w| {
+                        format!(
+                            "{} on {} (engine pid {}, port {})",
+                            w.consumer, w.base_model, w.engine_pid, w.port
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join("; "),
             ),
@@ -114,7 +139,11 @@ mod tests {
         ResidentWork {
             job: Uuid::from_u128(job),
             out: format!("{job}.gguf"),
-            engine: EngineIncarnation { pid, started_s, port: 58_057 },
+            engine: EngineIncarnation {
+                pid,
+                started_s,
+                port: 58_057,
+            },
             base_model: "continuum-ai/qwen2.5-coder-1.5b-instruct-GGUF".into(),
             created_ms: 1_793_120_435_262,
             consumer: format!("genome-train:{job}"),
@@ -134,13 +163,20 @@ mod tests {
         assert_eq!(first.since_ms, 1_000);
         match &first.by {
             HoldCause::Resident { work } => {
-                assert_eq!((work[0].job, work[0].engine_pid, work[0].port), (Uuid::from_u128(1), 33_971, 58_057));
+                assert_eq!(
+                    (work[0].job, work[0].engine_pid, work[0].port),
+                    (Uuid::from_u128(1), 33_971, 58_057)
+                );
             }
             other => panic!("resident work is the cause, got {other:?}"),
         }
         let later = ServingHold::of(&held, Some(&first), 61_000).expect("still held");
         assert_eq!(later.since_ms, 1_000, "the same hold keeps its start");
-        assert_eq!(ServingHold::of(&Occupancy::Free, Some(&later), 121_000), None, "a released engine is not held");
+        assert_eq!(
+            ServingHold::of(&Occupancy::Free, Some(&later), 121_000),
+            None,
+            "a released engine is not held"
+        );
     }
 
     // what this catches (Codex on card a18452d6): a hold carried over to a different engine or
@@ -148,13 +184,37 @@ mod tests {
     // as after pid reuse) or a different job is a new hold from now.
     #[test]
     fn a_changed_incarnation_or_job_is_a_new_hold() {
-        let first = ServingHold::of(&Occupancy::Resident(vec![work(1, 33_971, 1_793_118_524)]), None, 1_000).expect("held");
+        let first = ServingHold::of(
+            &Occupancy::Resident(vec![work(1, 33_971, 1_793_118_524)]),
+            None,
+            1_000,
+        )
+        .expect("held");
         let relaunched = Occupancy::Resident(vec![work(1, 33_971, 1_793_200_000)]);
-        assert_eq!(ServingHold::of(&relaunched, Some(&first), 5_000).map(|h| h.since_ms), Some(5_000));
+        assert_eq!(
+            ServingHold::of(&relaunched, Some(&first), 5_000).map(|h| h.since_ms),
+            Some(5_000)
+        );
         let other_job = Occupancy::Resident(vec![work(2, 33_971, 1_793_118_524)]);
-        assert_eq!(ServingHold::of(&other_job, Some(&first), 6_000).map(|h| h.since_ms), Some(6_000));
-        let unknown = ServingHold::of(&Occupancy::Unknown("record unreadable".into()), Some(&first), 7_000).expect("unknown holds");
-        assert_eq!((unknown.since_ms, unknown.by), (7_000, HoldCause::Unknown { reason: "record unreadable".into() }));
+        assert_eq!(
+            ServingHold::of(&other_job, Some(&first), 6_000).map(|h| h.since_ms),
+            Some(6_000)
+        );
+        let unknown = ServingHold::of(
+            &Occupancy::Unknown("record unreadable".into()),
+            Some(&first),
+            7_000,
+        )
+        .expect("unknown holds");
+        assert_eq!(
+            (unknown.since_ms, unknown.by),
+            (
+                7_000,
+                HoldCause::Unknown {
+                    reason: "record unreadable".into()
+                }
+            )
+        );
     }
 
     // what this catches: two pieces of work recorded in a different order read as a new hold.
@@ -162,8 +222,14 @@ mod tests {
     fn the_records_order_is_not_a_new_hold() {
         let a = work(1, 33_971, 1_793_118_524);
         let b = work(2, 33_971, 1_793_118_524);
-        let first = ServingHold::of(&Occupancy::Resident(vec![a.clone(), b.clone()]), None, 1_000).expect("held");
-        let swapped = ServingHold::of(&Occupancy::Resident(vec![b, a]), Some(&first), 2_000).expect("held");
+        let first = ServingHold::of(
+            &Occupancy::Resident(vec![a.clone(), b.clone()]),
+            None,
+            1_000,
+        )
+        .expect("held");
+        let swapped =
+            ServingHold::of(&Occupancy::Resident(vec![b, a]), Some(&first), 2_000).expect("held");
         assert_eq!(swapped.since_ms, 1_000);
     }
 
@@ -172,11 +238,33 @@ mod tests {
     // names nothing, so it never blocks the deploy that may repair it.
     #[test]
     fn only_resident_work_is_live_work_a_handoff_would_end() {
-        let held = ServingHold::of(&Occupancy::Resident(vec![work(0x8b46, 33_971, 1_793_118_524)]), None, 1_000).expect("held");
+        let held = ServingHold::of(
+            &Occupancy::Resident(vec![work(0x8b46, 33_971, 1_793_118_524)]),
+            None,
+            1_000,
+        )
+        .expect("held");
         let named = held.live_work().expect("resident work is live work");
-        assert!(named.contains(&format!("genome-train:{}", 0x8b46)) && named.contains("engine pid 33971"), "{named}");
-        let unknown = ServingHold { since_ms: 1_000, by: HoldCause::Unknown { reason: "the residency record is unreadable".into() } };
+        assert!(
+            named.contains(&format!("genome-train:{}", 0x8b46))
+                && named.contains("engine pid 33971"),
+            "{named}"
+        );
+        let unknown = ServingHold {
+            since_ms: 1_000,
+            by: HoldCause::Unknown {
+                reason: "the residency record is unreadable".into(),
+            },
+        };
         assert_eq!(unknown.live_work(), None);
-        assert_eq!(ServingHold { since_ms: 1_000, by: HoldCause::Resident { work: Vec::new() } }.live_work(), None, "no work, nothing to end");
+        assert_eq!(
+            ServingHold {
+                since_ms: 1_000,
+                by: HoldCause::Resident { work: Vec::new() }
+            }
+            .live_work(),
+            None,
+            "no work, nothing to end"
+        );
     }
 }

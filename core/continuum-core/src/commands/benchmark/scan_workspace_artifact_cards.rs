@@ -44,7 +44,10 @@ pub fn source_reach(spec: &BenchmarkSpec) -> SourceReach {
         return SourceReach::ForeignSource { url };
     };
     // Loading-script datasets: the rows API cannot serve these at ANY coordinates.
-    if matches!(dataset, "codeparrot/apps" | "livecodebench/code_generation_lite") {
+    if matches!(
+        dataset,
+        "codeparrot/apps" | "livecodebench/code_generation_lite"
+    ) {
         return SourceReach::HuggingFaceScriptDataset { dataset };
     }
     let (config, split) = match dataset {

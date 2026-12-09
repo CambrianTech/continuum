@@ -46,14 +46,19 @@ pub struct Compared {
 }
 
 pub fn common_prefix(a: &[i32], b: &[i32]) -> usize {
-    a.iter().zip(b).take_while(|(left, right)| left == right).count()
+    a.iter()
+        .zip(b)
+        .take_while(|(left, right)| left == right)
+        .count()
 }
 
 impl<B: PartialEq> History<'_, B> {
     pub fn compare(&self, next: &History<'_, B>) -> Compared {
         let shared = common_prefix(self.tokens, next.tokens);
         let prefill = if shared > 0 && shared == self.tokens.len() && self.basis == next.basis {
-            Prefill::Append { from: shared.min(next.tokens.len() - 1) }
+            Prefill::Append {
+                from: shared.min(next.tokens.len() - 1),
+            }
         } else {
             Prefill::Restart
         };

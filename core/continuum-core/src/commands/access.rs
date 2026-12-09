@@ -6,18 +6,24 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::routing::trust_level::TrustLevel;
 use crate::modules::grid::access_decision::{self, AccessDecision, AccessPolicy};
+use crate::routing::trust_level::TrustLevel;
 use crate::sdk_codegen::CommandError;
 
 /// Wire shape for `access/get`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/access/AccessGetParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/access/AccessGetParams.ts"
+)]
 pub struct AccessGetParams {}
 
 /// What `access/get` reports: the policy, and what it means on this node right now.
 #[derive(Debug, Clone, Serialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/access/AccessGetResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/access/AccessGetResult.ts"
+)]
 pub struct AccessGetResult {
     pub policy: AccessPolicy,
     /// The capability rank of the model this node serves now (a local citizen's level).
@@ -31,7 +37,10 @@ pub struct AccessGetResult {
 /// capability default applies again. A closed set on the wire: serde refuses anything else,
 /// so no caller string is ever interpreted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/access/AccessLevelChange.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/access/AccessLevelChange.ts"
+)]
 #[serde(rename_all = "lowercase")]
 pub enum AccessLevelChange {
     Blocked,
@@ -55,7 +64,10 @@ impl From<AccessLevelChange> for Option<TrustLevel> {
 
 /// Wire shape for `access/set`. Every field is optional; what is given changes.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/access/AccessSetParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/access/AccessSetParams.ts"
+)]
 pub struct AccessSetParams {
     /// The capability rank at or above which a citizen gets the full working surface.
     #[ts(optional)]

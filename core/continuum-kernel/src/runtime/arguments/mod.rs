@@ -41,7 +41,11 @@ pub enum ArgumentsRefusal {
     Field(FieldRefusal),
     /// A field held a whole tool call (`{"tool_call": {"name", "arguments"}}`) naming no command
     /// in her hands. Her next call is that inner call, sent as a call of its own with a real name.
-    WrappedCall { property: String, name: String, arguments: String },
+    WrappedCall {
+        property: String,
+        name: String,
+        arguments: String,
+    },
 }
 
 /// Which field, and what was wrong with it.
@@ -69,7 +73,10 @@ pub enum FieldProblem {
     /// envelope's own); `sent_as` is the one of them that reads as this field under another name
     /// (`path` for `file_path`, `cmd` for `command`). `sent` is `None` when the refuser is not
     /// the decoder and does not know her keys (a handler's own check of an envelope field).
-    Missing { sent: Option<Vec<String>>, sent_as: Option<String> },
+    Missing {
+        sent: Option<Vec<String>>,
+        sent_as: Option<String>,
+    },
     /// Present with the wrong JSON type. `expected` is serde's rendering of the field's type.
     WrongType { expected: String, sent: JsonKind },
     /// The right JSON type, outside what the field accepts.
@@ -77,7 +84,10 @@ pub enum FieldProblem {
     /// A list or tuple of the wrong length.
     WrongLength { len: usize, expected: String },
     /// A tag or variant name the field's enum does not have.
-    UnknownVariant { variant: String, expected: &'static [&'static str] },
+    UnknownVariant {
+        variant: String,
+        expected: &'static [&'static str],
+    },
     /// A key the command does not take (only commands that deny unknown keys say this).
     UnknownField { expected: &'static [&'static str] },
     /// The same key twice.
@@ -138,13 +148,22 @@ impl JsonKind {
 impl ArgumentsRefusal {
     /// A refusal of one top-level field, for a handler that checks a field past its type.
     pub fn field(name: &str, problem: FieldProblem) -> Self {
-        ArgumentsRefusal::Field(FieldRefusal { path: FieldPath(vec![Segment::Key(name.to_string())]), problem })
+        ArgumentsRefusal::Field(FieldRefusal {
+            path: FieldPath(vec![Segment::Key(name.to_string())]),
+            problem,
+        })
     }
 
     /// A field that should hold an id of `label`'s kind and does not parse as one: airc's own
     /// typed refusal, so an id field reads the same everywhere it is checked.
     pub fn not_an_id(name: &str, raw: &str, label: &'static str) -> Self {
-        Self::id(name, ShownIdError::NotAnId { raw: raw.to_string(), label })
+        Self::id(
+            name,
+            ShownIdError::NotAnId {
+                raw: raw.to_string(),
+                label,
+            },
+        )
     }
 
     /// A field whose id named no candidate, or more than one: airc's refusal kept whole, so the
@@ -159,18 +178,24 @@ impl ArgumentsRefusal {
     pub fn retries(&self) -> bool {
         !matches!(
             self,
-            ArgumentsRefusal::Unparsed(UnparsedArguments::Cut { .. } | UnparsedArguments::Errored { .. } | UnparsedArguments::Unexplained { .. })
+            ArgumentsRefusal::Unparsed(
+                UnparsedArguments::Cut { .. }
+                    | UnparsedArguments::Errored { .. }
+                    | UnparsedArguments::Unexplained { .. }
+            )
         )
     }
 }
 
 impl FieldPath {
     fn at<'v>(&self, root: &'v Value) -> Option<&'v Value> {
-        self.0.iter().try_fold(root, |value, segment| match segment {
-            Segment::Key(key) => value.get(key),
-            Segment::Index(index) => value.get(index),
-            Segment::Variant(_) => Some(value),
-        })
+        self.0
+            .iter()
+            .try_fold(root, |value, segment| match segment {
+                Segment::Key(key) => value.get(key),
+                Segment::Index(index) => value.get(index),
+                Segment::Variant(_) => Some(value),
+            })
     }
 }
 
@@ -281,11 +306,18 @@ impl From<ArgumentsRefusal> for String {
 }
 
 fn quoted(names: &[&str]) -> String {
-    names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")
+    names
+        .iter()
+        .map(|n| format!("`{n}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Decode `T` from `value`, reading only the root keys `keep` admits, or refuse typed.
-pub fn decode<T: DeserializeOwned>(value: &Value, keep: fn(&str) -> bool) -> Result<T, ArgumentsRefusal> {
+pub fn decode<T: DeserializeOwned>(
+    value: &Value,
+    keep: fn(&str) -> bool,
+) -> Result<T, ArgumentsRefusal> {
     serde_path_to_error::deserialize(JsonArgs::keeping(value, keep)).map_err(|error| {
         let mut path = FieldPath(
             error
@@ -294,7 +326,9 @@ pub fn decode<T: DeserializeOwned>(value: &Value, keep: fn(&str) -> bool) -> Res
                 .filter_map(|segment| match segment {
                     serde_path_to_error::Segment::Map { key } => Some(Segment::Key(key.clone())),
                     serde_path_to_error::Segment::Seq { index } => Some(Segment::Index(*index)),
-                    serde_path_to_error::Segment::Enum { variant } => Some(Segment::Variant(variant.clone())),
+                    serde_path_to_error::Segment::Enum { variant } => {
+                        Some(Segment::Variant(variant.clone()))
+                    }
                     serde_path_to_error::Segment::Unknown => None,
                 })
                 .collect(),
@@ -305,16 +339,33 @@ pub fn decode<T: DeserializeOwned>(value: &Value, keep: fn(&str) -> bool) -> Res
                 let sent: Vec<String> = path
                     .at(value)
                     .and_then(Value::as_object)
-                    .map(|holder| holder.keys().filter(|k| !path.0.is_empty() || keep(k)).cloned().collect())
+                    .map(|holder| {
+                        holder
+                            .keys()
+                            .filter(|k| !path.0.is_empty() || keep(k))
+                            .cloned()
+                            .collect()
+                    })
                     .unwrap_or_default(); // unwrap_or_default: a holder that is not an object sent no keys
                 let sent_as = sent_as(field, &sent);
                 path.0.push(Segment::Key(field.to_string()));
-                FieldProblem::Missing { sent: Some(sent), sent_as }
+                FieldProblem::Missing {
+                    sent: Some(sent),
+                    sent_as,
+                }
             }
-            ArgError::WrongType { expected } => FieldProblem::WrongType { expected, sent: sent(&path) },
-            ArgError::WrongValue { expected } => FieldProblem::WrongValue { expected, sent: sent(&path) },
+            ArgError::WrongType { expected } => FieldProblem::WrongType {
+                expected,
+                sent: sent(&path),
+            },
+            ArgError::WrongValue { expected } => FieldProblem::WrongValue {
+                expected,
+                sent: sent(&path),
+            },
             ArgError::WrongLength { len, expected } => FieldProblem::WrongLength { len, expected },
-            ArgError::UnknownVariant { variant, expected } => FieldProblem::UnknownVariant { variant, expected },
+            ArgError::UnknownVariant { variant, expected } => {
+                FieldProblem::UnknownVariant { variant, expected }
+            }
             ArgError::UnknownField { field, expected } => {
                 path.0.push(Segment::Key(field));
                 FieldProblem::UnknownField { expected }

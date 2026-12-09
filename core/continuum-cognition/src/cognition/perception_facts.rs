@@ -81,7 +81,9 @@ pub trait PerceptionFact: Send + Sync {
 /// Expandable source content shares its pin lifetime with the required reference.
 struct MemoryNoticeDetails;
 impl PerceptionFact for MemoryNoticeDetails {
-    fn id(&self) -> &'static str { "memory_notice_details" }
+    fn id(&self) -> &'static str {
+        "memory_notice_details"
+    }
     fn render(&self, cx: &FactContext) -> Option<String> {
         let details = cx.working_memory?.notice_details();
         (!details.is_empty()).then(|| details.join("\n\n"))

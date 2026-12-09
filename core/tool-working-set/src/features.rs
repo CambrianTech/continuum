@@ -8,7 +8,11 @@ pub const DAY_MS: u64 = 86_400_000;
 /// The decayed fraction of her past epochs that called each tool: an epoch `age` ms old
 /// weighs `0.5^(age / half_life)` (`None`: every epoch weighs the same). With `activity`, only
 /// the epochs that turned over in that activity count.
-pub fn occurrence(history: &History<'_>, half_life_ms: Option<u64>, activity: Option<ActivityId>) -> Vec<f32> {
+pub fn occurrence(
+    history: &History<'_>,
+    half_life_ms: Option<u64>,
+    activity: Option<ActivityId>,
+) -> Vec<f32> {
     let mut weight_of = vec![0.0f64; history.vocab.len()];
     let mut total = 0.0f64;
     for epoch in history.epochs {
@@ -17,7 +21,10 @@ pub fn occurrence(history: &History<'_>, half_life_ms: Option<u64>, activity: Op
         }
         let age = history.at.since(epoch.start).millis() as f64;
         let weight = half_life_ms.map_or(1.0, |half_life| 0.5f64.powf(age / half_life as f64)); // map_or: no half-life is the undecayed count
-        let mut tools: Vec<usize> = history.calls[epoch.calls.clone()].iter().map(|call| call.tool.index()).collect();
+        let mut tools: Vec<usize> = history.calls[epoch.calls.clone()]
+            .iter()
+            .map(|call| call.tool.index())
+            .collect();
         tools.sort_unstable();
         tools.dedup();
         for tool in tools {
@@ -25,7 +32,16 @@ pub fn occurrence(history: &History<'_>, half_life_ms: Option<u64>, activity: Op
         }
         total += weight;
     }
-    weight_of.into_iter().map(|weight| if total > 0.0 { (weight / total) as f32 } else { 0.0 }).collect()
+    weight_of
+        .into_iter()
+        .map(|weight| {
+            if total > 0.0 {
+                (weight / total) as f32
+            } else {
+                0.0
+            }
+        })
+        .collect()
 }
 
 /// The chance she calls each tool in the coming epoch, running a Markov chain of her own
@@ -60,7 +76,9 @@ pub fn transition(history: &History<'_>) -> Vec<f32> {
         1
     } else {
         let calls: usize = history.epochs.iter().map(|epoch| epoch.calls.len()).sum();
-        (calls as f64 / history.epochs.len() as f64).round().max(1.0) as usize
+        (calls as f64 / history.epochs.len() as f64)
+            .round()
+            .max(1.0) as usize
     };
     let mut state = vec![0.0f64; width];
     state[last.tool.index()] = 1.0;
@@ -83,7 +101,10 @@ pub fn transition(history: &History<'_>) -> Vec<f32> {
         }
         state = next;
     }
-    never.into_iter().map(|never| (1.0 - never) as f32).collect()
+    never
+        .into_iter()
+        .map(|never| (1.0 - never) as f32)
+        .collect()
 }
 
 /// The time scales the learned policies read her usage at: recent work (3 days), her
@@ -123,8 +144,14 @@ impl Signals {
                 None => vec![0.0; width],
             },
             transition: transition(history),
-            population: history.population.map_or_else(|| vec![0.0; width], <[f32]>::to_vec), // map_or_else: no society known reads as no evidence from it
-            relevance: if context.is_empty() { vec![0.0; width] } else { relevance.relevance(&context) },
+            population: history
+                .population
+                .map_or_else(|| vec![0.0; width], <[f32]>::to_vec), // map_or_else: no society known reads as no evidence from it
+            relevance: if context.is_empty() {
+                vec![0.0; width]
+            } else {
+                relevance.relevance(&context)
+            },
         }
     }
 
@@ -160,16 +187,37 @@ pub fn log_odds(chance: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::epoch::{segment, Epoch};
-    use crate::history::{EpochMs, Call};
+    use crate::history::{Call, EpochMs};
     use crate::vocab::{ToolId, ToolSchema, Vocabulary};
 
     fn vocab() -> Vocabulary {
-        let schema = |name: &str| ToolSchema { name: name.into(), description: String::new(), tokens: 10 };
-        Vocabulary::new(vec![schema("code/edit"), schema("code/read"), schema("work/get")]).expect("small vocabulary")
+        let schema = |name: &str| ToolSchema {
+            name: name.into(),
+            description: String::new(),
+            tokens: 10,
+        };
+        Vocabulary::new(vec![
+            schema("code/edit"),
+            schema("code/read"),
+            schema("work/get"),
+        ])
+        .expect("small vocabulary")
     }
 
-    fn history<'a>(vocab: &'a Vocabulary, calls: &'a [Call], epochs: &'a [Epoch], at: u64) -> History<'a> {
-        History { vocab, calls, epochs, at: EpochMs::from_millis(at), activity: None, population: None }
+    fn history<'a>(
+        vocab: &'a Vocabulary,
+        calls: &'a [Call],
+        epochs: &'a [Epoch],
+        at: u64,
+    ) -> History<'a> {
+        History {
+            vocab,
+            calls,
+            epochs,
+            at: EpochMs::from_millis(at),
+            activity: None,
+            population: None,
+        }
     }
 
     // what this catches: decay running the wrong way (old habits outweighing this week's), and
@@ -177,15 +225,26 @@ mod tests {
     #[test]
     fn occurrence_counts_epochs_not_calls_and_weighs_the_recent_ones_more() {
         let vocab = vocab();
-        let (read, get) = (vocab.id("code/read").expect("listed"), vocab.id("work/get").expect("listed"));
-        let call = |at: u64, tool: ToolId| Call { at: EpochMs::from_millis(at), tool, activity: None, text: String::new() };
+        let (read, get) = (
+            vocab.id("code/read").expect("listed"),
+            vocab.id("work/get").expect("listed"),
+        );
+        let call = |at: u64, tool: ToolId| Call {
+            at: EpochMs::from_millis(at),
+            tool,
+            activity: None,
+            text: String::new(),
+        };
         let calls = vec![call(0, read), call(1, read), call(10 * DAY_MS, get)];
         let epochs = segment(&calls, DAY_MS);
         let at = 10 * DAY_MS + 1;
         let flat = occurrence(&history(&vocab, &calls, &epochs, at), None, None);
         assert_eq!((flat[read.index()], flat[get.index()]), (0.5, 0.5));
         let decayed = occurrence(&history(&vocab, &calls, &epochs, at), Some(DAY_MS), None);
-        assert!(decayed[get.index()] > 0.99 && decayed[read.index()] < 0.01, "{decayed:?}");
+        assert!(
+            decayed[get.index()] > 0.99 && decayed[read.index()] < 0.01,
+            "{decayed:?}"
+        );
     }
 
     // what this catches: the chain ignoring her habit (read is always followed by edit), or its
@@ -193,17 +252,35 @@ mod tests {
     #[test]
     fn transition_runs_her_habit_forward_from_her_last_call() {
         let vocab = vocab();
-        let (edit, read, get) =
-            (vocab.id("code/edit").expect("listed"), vocab.id("code/read").expect("listed"), vocab.id("work/get").expect("listed"));
-        let call = |at: u64, tool: ToolId| Call { at: EpochMs::from_millis(at), tool, activity: None, text: String::new() };
+        let (edit, read, get) = (
+            vocab.id("code/edit").expect("listed"),
+            vocab.id("code/read").expect("listed"),
+            vocab.id("work/get").expect("listed"),
+        );
+        let call = |at: u64, tool: ToolId| Call {
+            at: EpochMs::from_millis(at),
+            tool,
+            activity: None,
+            text: String::new(),
+        };
         let mut calls = Vec::new();
         for round in 0..20u64 {
-            calls.extend([call(round * 3, get), call(round * 3 + 1, read), call(round * 3 + 2, edit)]);
+            calls.extend([
+                call(round * 3, get),
+                call(round * 3 + 1, read),
+                call(round * 3 + 2, edit),
+            ]);
         }
         calls.push(call(100, read));
-        let epochs = vec![Epoch { start: EpochMs::from_millis(0), calls: 0..1 }];
+        let epochs = vec![Epoch {
+            start: EpochMs::from_millis(0),
+            calls: 0..1,
+        }];
         let chance = transition(&history(&vocab, &calls, &epochs, 101));
-        assert!(chance[edit.index()] > 0.9, "after read comes edit: {chance:?}");
+        assert!(
+            chance[edit.index()] > 0.9,
+            "after read comes edit: {chance:?}"
+        );
         assert!(chance[edit.index()] > chance[get.index()]);
         assert!(chance.iter().all(|p| (0.0..=1.0).contains(p)), "{chance:?}");
         let empty = transition(&history(&vocab, &[], &[], 0));

@@ -9,13 +9,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use llama::{
-    Batch, BufferType, ContextParams, Finished, FreshGeometry, Label, Learner, Model, ModelParams, Optimizer, OptimizerLease, PoolingType,
-    Pos, Reply, ReplyAdmission, Shadow, Slot, Walk,
+    Batch, BufferType, ContextParams, Finished, FreshGeometry, Label, Learner, Model, ModelParams,
+    Optimizer, OptimizerLease, PoolingType, Pos, Reply, ReplyAdmission, Shadow, Slot, Walk,
 };
 
 /// The 0.5B the genome trains on; absent on a node without it, which skips (said, never passed).
 fn small_model() -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var("HOME").ok()?).join(".continuum/genome/models/qwen2.5-0.5b-instruct/qwen2.5-0.5b-instruct-q4_k_m.gguf");
+    let path = PathBuf::from(std::env::var("HOME").ok()?)
+        .join(".continuum/genome/models/qwen2.5-0.5b-instruct/qwen2.5-0.5b-instruct-q4_k_m.gguf");
     path.exists().then_some(path)
 }
 
@@ -54,23 +55,53 @@ fn a_reply_trains_her_shadow_and_leaves_her_sequence_as_it_was() {
     let dir = ScratchDir::new();
     let shadow_path = dir.path().join("shadow.gguf");
     let targets = vec!["attn_q".to_string(), "attn_v".to_string()];
-    let geometry = FreshGeometry { rank: 8, alpha: 16.0, targets: &targets, seed: 42, top_layers: 0 };
-    let measured = model.measure_fresh_shadow(&geometry).expect("test: a fresh shadow measures");
+    let geometry = FreshGeometry {
+        rank: 8,
+        alpha: 16.0,
+        targets: &targets,
+        seed: 42,
+        top_layers: 0,
+    };
+    let measured = model
+        .measure_fresh_shadow(&geometry)
+        .expect("test: a fresh shadow measures");
     model
         .write_fresh_shadow(&shadow_path, &geometry)
         .expect("test: a fresh shadow is written");
-    let loaded = model.measure_adapter(&shadow_path).expect("test: the written shadow measures");
+    let loaded = model
+        .measure_adapter(&shadow_path)
+        .expect("test: the written shadow measures");
     let weight_bytes: u64 = measured.iter().map(|row| row.bytes).sum();
-    assert!(weight_bytes > 0 && loaded == measured, "a fresh shadow measures, before it is written, as it loads: {measured:?} vs {loaded:?}");
+    assert!(
+        weight_bytes > 0 && loaded == measured,
+        "a fresh shadow measures, before it is written, as it loads: {measured:?} vs {loaded:?}"
+    );
 
-    let adapter = Arc::new(model.load_lora(&shadow_path).expect("test: the shadow loads"));
-    let params = ContextParams { n_ctx: 1024, pooling_type: PoolingType::None, ..ContextParams::default() };
-    let mut ctx = model.new_context(params).expect("test: a generation context");
+    let adapter = Arc::new(
+        model
+            .load_lora(&shadow_path)
+            .expect("test: the shadow loads"),
+    );
+    let params = ContextParams {
+        n_ctx: 1024,
+        pooling_type: PoolingType::None,
+        ..ContextParams::default()
+    };
+    let mut ctx = model
+        .new_context(params)
+        .expect("test: a generation context");
     // native code trains only a shadow attached at a non-zero scale; a fresh one leaves her output unchanged
-    ctx.set_loras(&[(&adapter, 1.0)]).expect("test: the shadow attaches");
+    ctx.set_loras(&[(&adapter, 1.0)])
+        .expect("test: the shadow attaches");
 
     // what she was served: a prompt, decoded into her sequence
-    let prompt = model.tokenize("<|im_start|>user\nWhat is the capital of Kansas?<|im_end|>\n<|im_start|>assistant\n", true, true).expect("test: prompt");
+    let prompt = model
+        .tokenize(
+            "<|im_start|>user\nWhat is the capital of Kansas?<|im_end|>\n<|im_start|>assistant\n",
+            true,
+            true,
+        )
+        .expect("test: prompt");
     let mut batch = Batch::allocated(prompt.len() as i32, 1);
     for (i, &token) in prompt.iter().enumerate() {
         batch.push(token, Pos::at(i as u16), &[0], i + 1 == prompt.len());
@@ -80,45 +111,122 @@ fn a_reply_trains_her_shadow_and_leaves_her_sequence_as_it_was() {
 
     let shadow = Shadow {
         adapter: Arc::clone(&adapter),
-        optimizer: Optimizer::AdamW { learning_rate: 5e-3, beta1: 0.9, beta2: 0.999, eps: 1e-8, weight_decay: 0.0 },
+        optimizer: Optimizer::AdamW {
+            learning_rate: 5e-3,
+            beta1: 0.9,
+            beta2: 0.999,
+            eps: 1e-8,
+            weight_decay: 0.0,
+        },
         recompute: false,
         walk: Walk::default(),
     };
     let charged = Arc::new(AtomicU64::new(0));
     let mut learner = Learner::new(&mut ctx);
     let nonzero = |n| NonZeroU32::new(n).expect("test: nonzero");
-    let llama::ShadowMeasure { optimizer: optimizer_rows, workspace: workspace_rows } = learner.measure(&shadow, nonzero(64), nonzero(256)).expect("test: her shadow learning measures");
+    let llama::ShadowMeasure {
+        optimizer: optimizer_rows,
+        workspace: workspace_rows,
+    } = learner
+        .measure(&shadow, nonzero(64), nonzero(256))
+        .expect("test: her shadow learning measures");
     eprintln!("measured: weights {weight_bytes} B, optimizer {optimizer_rows:?}, workspace {workspace_rows:?}");
     // what this catches: a learning seat priced at the context's whole window instead of her lesson (on
     // this 0.5B at 2,048 tokens: 5,513,766,976 bytes of compute against 451,808,352; the 5090 refused a
     // seat asking 428,581,700,665,600 bytes, 2026-11-24). Each row belongs to one owner, and the
     // workspace grows with the reply it is measured for.
-    let owns = |rows: &[llama::MemoryRow], roles: &[llama::MemoryRole]| rows.iter().all(|row| roles.contains(&row.role));
-    assert!(owns(&optimizer_rows, &[llama::MemoryRole::OptimizerStatic, llama::MemoryRole::OptimizerHost]), "optimizer rows only: {optimizer_rows:?}");
-    assert!(owns(&workspace_rows, &[llama::MemoryRole::SharedComputeRequired, llama::MemoryRole::SharedComputeHeld]), "workspace rows only: {workspace_rows:?}");
-    let required = |rows: &[llama::MemoryRow]| rows.iter().filter(|row| row.role == llama::MemoryRole::SharedComputeRequired).map(|row| row.bytes).sum::<u64>();
-    let longer = learner.measure(&shadow, nonzero(512), nonzero(768)).expect("test: a longer reply measures");
-    eprintln!("required workspace: {} B for 64 rows, {} B for 512", required(&workspace_rows), required(&longer.workspace));
-    assert!(required(&workspace_rows) < required(&longer.workspace), "the workspace is sized by the reply, not the window");
+    let owns = |rows: &[llama::MemoryRow], roles: &[llama::MemoryRole]| {
+        rows.iter().all(|row| roles.contains(&row.role))
+    };
+    assert!(
+        owns(
+            &optimizer_rows,
+            &[
+                llama::MemoryRole::OptimizerStatic,
+                llama::MemoryRole::OptimizerHost
+            ]
+        ),
+        "optimizer rows only: {optimizer_rows:?}"
+    );
+    assert!(
+        owns(
+            &workspace_rows,
+            &[
+                llama::MemoryRole::SharedComputeRequired,
+                llama::MemoryRole::SharedComputeHeld
+            ]
+        ),
+        "workspace rows only: {workspace_rows:?}"
+    );
+    let required = |rows: &[llama::MemoryRow]| {
+        rows.iter()
+            .filter(|row| row.role == llama::MemoryRole::SharedComputeRequired)
+            .map(|row| row.bytes)
+            .sum::<u64>()
+    };
+    let longer = learner
+        .measure(&shadow, nonzero(512), nonzero(768))
+        .expect("test: a longer reply measures");
+    eprintln!(
+        "required workspace: {} B for 64 rows, {} B for 512",
+        required(&workspace_rows),
+        required(&longer.workspace)
+    );
+    assert!(
+        required(&workspace_rows) < required(&longer.workspace),
+        "the workspace is sized by the reply, not the window"
+    );
     // what this catches: attention priced at the served window, not the lesson it reads (the M5's 35B,
     // 2026-11-26: 78,339,770,944 and 105,623,459,040 bytes at a 262,144-token window, past its 55.7 GB)
-    let windowed = learner.measure(&shadow, nonzero(64), nonzero(1024)).expect("test: a lesson as long as the window measures");
+    let windowed = learner
+        .measure(&shadow, nonzero(64), nonzero(1024))
+        .expect("test: a lesson as long as the window measures");
     eprintln!("required workspace for 64 reply rows: {} B in a 256-row lesson, {} B in the 1,024-row window", required(&workspace_rows), required(&windowed.workspace));
-    assert!(required(&workspace_rows) < required(&windowed.workspace), "attention is priced at the lesson, not the window");
-    assert!(learner.measure(&shadow, nonzero(64), nonzero(32)).is_err(), "a lesson shorter than its reply is refused");
-    assert!(learner.retain_shadow(&adapter, Box::new(Counted(Arc::clone(&charged)))).is_ok(), "the shadow is retained");
+    assert!(
+        required(&workspace_rows) < required(&windowed.workspace),
+        "attention is priced at the lesson, not the window"
+    );
+    assert!(
+        learner.measure(&shadow, nonzero(64), nonzero(32)).is_err(),
+        "a lesson shorter than its reply is refused"
+    );
+    assert!(
+        learner
+            .retain_shadow(&adapter, Box::new(Counted(Arc::clone(&charged))))
+            .is_ok(),
+        "the shadow is retained"
+    );
 
     // the reply to learn: from her last served token, the answer; the label after each token is the next
-    let answer = model.tokenize("Topeka.<|im_end|>", false, true).expect("test: answer");
+    let answer = model
+        .tokenize("Topeka.<|im_end|>", false, true)
+        .expect("test: answer");
     let last = *prompt.last().expect("test: a prompt");
-    let tokens: Vec<i32> = std::iter::once(last).chain(answer.iter().copied()).collect();
-    let labels: Vec<Label> = (0..tokens.len()).map(|i| tokens.get(i + 1).map_or(Label::Unlabelled, |&next| Label::Target(next))).collect();
+    let tokens: Vec<i32> = std::iter::once(last)
+        .chain(answer.iter().copied())
+        .collect();
+    let labels: Vec<Label> = (0..tokens.len())
+        .map(|i| {
+            tokens
+                .get(i + 1)
+                .map_or(Label::Unlabelled, |&next| Label::Target(next))
+        })
+        .collect();
     let n_cached = prompt.len() as i32 - 1;
-    let reply = Reply { seq: 0, n_cached, tokens: &tokens, labels: &labels, restore: &[last] };
+    let reply = Reply {
+        seq: 0,
+        n_cached,
+        tokens: &tokens,
+        labels: &labels,
+        restore: &[last],
+    };
 
     let mut losses: Vec<f64> = Vec::new();
     for round in 0..6 {
-        let run = learner.begin(&shadow, Box::new(Open), &reply).map_err(|refused| refused.refusal).expect("test: the reply begins");
+        let run = learner
+            .begin(&shadow, Box::new(Open), &reply)
+            .map_err(|refused| refused.refusal)
+            .expect("test: the reply begins");
         let mut run = run;
         loop {
             match run.step().expect("test: a chunk runs") {
@@ -132,19 +240,40 @@ fn a_reply_trains_her_shadow_and_leaves_her_sequence_as_it_was() {
                 losses.push(loss.expect("test: a learned reply reports its loss"));
             }
             Finished::Unchanged { .. } => panic!("round {round}: nothing committed"),
-            Finished::Uncertain { steps, .. } => panic!("round {round}: uncertain after {steps} steps"),
+            Finished::Uncertain { steps, .. } => {
+                panic!("round {round}: uncertain after {steps} steps")
+            }
             Finished::Failed { refusal, .. } => panic!("round {round}: failed: {refusal}"),
         }
     }
     drop(learner);
-    assert_eq!(ctx.memory_seq_pos_max(0), held, "her sequence holds what it held before the replies");
+    assert_eq!(
+        ctx.memory_seq_pos_max(0),
+        held,
+        "her sequence holds what it held before the replies"
+    );
     let (first, last_loss) = (losses[0], losses[losses.len() - 1]);
-    assert!(last_loss < first, "the reply trains: loss {first} -> {last_loss} over {} replies", losses.len());
-    assert!(charged.load(Ordering::SeqCst) > 0, "the optimizer's bytes were charged to its lease");
+    assert!(
+        last_loss < first,
+        "the reply trains: loss {first} -> {last_loss} over {} replies",
+        losses.len()
+    );
+    assert!(
+        charged.load(Ordering::SeqCst) > 0,
+        "the optimizer's bytes were charged to its lease"
+    );
 
-    let saved = Learner::new(&mut ctx).save_generation(&adapter, &dir.path().join("generation"), "test-binding").expect("test: a generation saves");
-    assert!(saved >= losses.len() as u64, "the saved generation holds every committed step: {saved}");
-    assert!(dir.path().join("generation/adapter.gguf").exists() && dir.path().join("generation/optimizer.gguf").exists());
+    let saved = Learner::new(&mut ctx)
+        .save_generation(&adapter, &dir.path().join("generation"), "test-binding")
+        .expect("test: a generation saves");
+    assert!(
+        saved >= losses.len() as u64,
+        "the saved generation holds every committed step: {saved}"
+    );
+    assert!(
+        dir.path().join("generation/adapter.gguf").exists()
+            && dir.path().join("generation/optimizer.gguf").exists()
+    );
 }
 
 /// A scratch directory removed when the test ends.
@@ -153,7 +282,11 @@ struct ScratchDir(PathBuf);
 impl ScratchDir {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!("learn-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+        let dir = std::env::temp_dir().join(format!(
+            "learn-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
         std::fs::create_dir_all(&dir).expect("test: a scratch dir");
         Self(dir)
     }

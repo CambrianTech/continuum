@@ -273,8 +273,7 @@ pub(super) async fn run_pass(
         // window — the one hang class no event covers (a lost await between
         // inference calls). A slow task that keeps decoding can never trip it;
         // the act budget (max_acts) remains the legitimate bound on endless work.
-        const PER_TASK_IDLE_BACKSTOP: std::time::Duration =
-            std::time::Duration::from_secs(20 * 60);
+        const PER_TASK_IDLE_BACKSTOP: std::time::Duration = std::time::Duration::from_secs(20 * 60);
         // BOUNDED INFRA-FAULT RECOVERY (Proctored Exam Session, Slice B). Drive to
         // settlement; if the model call itself FAILS (`inference_error`: lane not-ready /
         // connect-refused / "not the active served model" / compute-error / deadline-wedge)
@@ -494,14 +493,22 @@ pub(super) async fn run_pass(
                     // The held-out check grades the settled work once and never re-drives:
                     // handing her its verdict would teach the rule it is there to measure.
                     let settled_verdict = if dod_ok {
-                        run_held_out(task_root.map(std::path::Path::new), t, DodVerdict::Pass(dod_out)).await
+                        run_held_out(
+                            task_root.map(std::path::Path::new),
+                            t,
+                            DodVerdict::Pass(dod_out),
+                        )
+                        .await
                     } else {
                         DodVerdict::Fail(dod_out)
                     };
                     if let DodVerdict::InfraError(m) = &settled_verdict {
                         dod_infra = Some(m.clone());
                     }
-                    presettle_dod = Some((settled_verdict.passed(), settled_verdict.message().to_string()));
+                    presettle_dod = Some((
+                        settled_verdict.passed(),
+                        settled_verdict.message().to_string(),
+                    ));
                     break;
                 }
                 redrive_round += 1;
@@ -533,41 +540,41 @@ Fix the workspace and finish —                              the grade reads th
                     tokens_used: 0,
                     truncated: false,
                 };
-                let red_burst = crate::cognition::workspace::Burst::from_turns(
-                    room,
-                    crate::cognition::conversation::workspace_turns::build_workspace_turns(
-                        std::slice::from_ref(&red_delivery),
-                        "",
-                        "",
-                        None,
-                    ),
-                );
-                if let Ok(re) = tokio::time::timeout(
-                    std::time::Duration::from_secs(15 * 60),
-                    crate::cognition::act_observe::drive_to_settle(
-                        cycle,
-                        red_burst,
-                        task_budget(t, max_acts),
-                        crate::cognition::workspace::TurnFraming::directed().on_workspace(),
-                    ),
-                )
-                .await
-                {
-                    if re.inference_error.is_none() {
-                        settled = re;
+                    let red_burst = crate::cognition::workspace::Burst::from_turns(
+                        room,
+                        crate::cognition::conversation::workspace_turns::build_workspace_turns(
+                            std::slice::from_ref(&red_delivery),
+                            "",
+                            "",
+                            None,
+                        ),
+                    );
+                    if let Ok(re) = tokio::time::timeout(
+                        std::time::Duration::from_secs(15 * 60),
+                        crate::cognition::act_observe::drive_to_settle(
+                            cycle,
+                            red_burst,
+                            task_budget(t, max_acts),
+                            crate::cognition::workspace::TurnFraming::directed().on_workspace(),
+                        ),
+                    )
+                    .await
+                    {
+                        if re.inference_error.is_none() {
+                            settled = re;
+                        }
                     }
+                    // Loop re-runs the DoD fresh; green (or exhausted rounds) exits above.
                 }
-                // Loop re-runs the DoD fresh; green (or exhausted rounds) exits above.
-            }
             }
         }
         let answer = settled.spoken.clone().unwrap_or_default(); // JUSTIFIED: a turn that spoke nothing is graded on an empty answer, and that miss is the grade
-        // DoD-INFRA GATE (2026-08-25): the grader itself could not run (missing
-        // workspace, refused/not-found command). This is NOT a model miss — record it
-        // as an infra fault (which flips the whole run to InfraUnavailable, so no
-        // phantom score is published) and SKIP grading + teaching. Same protection the
-        // gold gate gives, applied to the DoD's own execution — for every dod-graded
-        // activity, benchmarks and real projects alike.
+                                                                 // DoD-INFRA GATE (2026-08-25): the grader itself could not run (missing
+                                                                 // workspace, refused/not-found command). This is NOT a model miss — record it
+                                                                 // as an infra fault (which flips the whole run to InfraUnavailable, so no
+                                                                 // phantom score is published) and SKIP grading + teaching. Same protection the
+                                                                 // gold gate gives, applied to the DoD's own execution — for every dod-graded
+                                                                 // activity, benchmarks and real projects alike.
         if let Some(reason) = dod_infra {
             infra_faults += 1;
             if infra_reason.is_none() {
@@ -681,13 +688,10 @@ Fix the workspace and finish —                              the grade reads th
                 }
                 if let Ok(home) = home {
                     let run_tag = live_eval_run_id().unwrap_or_else(|| "unkeyed".into()); // no live run registered = a test/dev drive; still preserved, under one bucket
-                    let dst_dir = home
-                        .join("bench-receipts")
-                        .join(run_tag)
-                        .join("solutions");
+                    let dst_dir = home.join("bench-receipts").join(run_tag).join("solutions");
                     let dst = dst_dir.join(sol.replace('/', "__"));
-                    let copied = std::fs::create_dir_all(&dst_dir)
-                        .and_then(|_| std::fs::copy(&src, &dst));
+                    let copied =
+                        std::fs::create_dir_all(&dst_dir).and_then(|_| std::fs::copy(&src, &dst));
                     if let Err(e) = copied {
                         tracing::warn!(task = %t.id, error = %e, "graded solution not preserved");
                     } else {
@@ -750,7 +754,9 @@ fn task_budget(
     t: &EvalTask,
     inherit: crate::cognition::act_observe::TurnBudget,
 ) -> crate::cognition::act_observe::TurnBudget {
-    t.max_acts.map_or(inherit, |steps| crate::cognition::act_observe::TurnBudget::Steps(steps as usize))
+    t.max_acts.map_or(inherit, |steps| {
+        crate::cognition::act_observe::TurnBudget::Steps(steps as usize)
+    })
 }
 
 /// An exam's declared resource policy: part of what it measures, so declared by the exam or

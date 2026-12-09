@@ -51,7 +51,10 @@ pub fn verdict_line(verdict: &SweVerdict, holder_name: Option<&str>, moved: &Boa
     );
     let card = match moved {
         BoardMove::Closed => "The card is closed.".to_string(),
-        BoardMove::Informed => "This is another round's grade of the same instance; this card's state is unchanged.".to_string(),
+        BoardMove::Informed => {
+            "This is another round's grade of the same instance; this card's state is unchanged."
+                .to_string()
+        }
         BoardMove::ReturnedToHolder => "The card is back with you as in-progress: make the \
              failing test pass in your checkout, then 'PASS: done' again."
             .to_string(),
@@ -193,7 +196,10 @@ pub async fn follow_with(verdict: &SweVerdict, mode: FollowMode) -> FollowTally 
                 .cards
                 .iter()
                 .filter(|k| !crate::cognition::card_facts::is_concluded(&k.state))
-                .filter_map(|k| k.reviews.map(|parent| (parent.as_uuid(), k.card_id.as_uuid())))
+                .filter_map(|k| {
+                    k.reviews
+                        .map(|parent| (parent.as_uuid(), k.card_id.as_uuid()))
+                })
                 .filter(|(parent, _)| all.contains(parent))
                 .collect();
             (owners, open_reviews)
@@ -223,7 +229,11 @@ pub async fn follow_with(verdict: &SweVerdict, mode: FollowMode) -> FollowTally 
         // review 18 h; the operator's close was a no-op; closing the review card
         // settled parent and round within a second).
         if verdict.resolved {
-            if let Some(review) = open_reviews.iter().find(|(parent, _)| *parent == card).map(|(_, review)| *review) {
+            if let Some(review) = open_reviews
+                .iter()
+                .find(|(parent, _)| *parent == card)
+                .map(|(_, review)| *review)
+            {
                 match crate::persona::work_board::advance::advance_card_state(
                     &airc,
                     airc_lib::WorkCardId::from_uuid(review),
@@ -308,7 +318,8 @@ pub async fn follow_with(verdict: &SweVerdict, mode: FollowMode) -> FollowTally 
             BoardMove::Failed(_) => tally.failed += 1,
             BoardMove::Informed => {}
         }
-        let say = mode == FollowMode::Live || matches!(moved, BoardMove::Closed | BoardMove::ReturnedToHolder);
+        let say = mode == FollowMode::Live
+            || matches!(moved, BoardMove::Closed | BoardMove::ReturnedToHolder);
         if say {
             say_in_card_room(verdict, card, &airc, &moved).await;
         }
@@ -482,14 +493,33 @@ mod tests {
         let (a, b, c) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
         let me = Uuid::from_u128(9);
         let cards = vec![(a, Some(Uuid::from_u128(7))), (b, Some(me)), (c, None)];
-        assert_eq!(cards_to_settle(&cards, Some(me), false), (vec![b], vec![a, c]));
-        assert_eq!(cards_to_settle(&cards[..1], None, false), (vec![a], vec![]), "a lone card is the graded one");
+        assert_eq!(
+            cards_to_settle(&cards, Some(me), false),
+            (vec![b], vec![a, c])
+        );
+        assert_eq!(
+            cards_to_settle(&cards[..1], None, false),
+            (vec![a], vec![]),
+            "a lone card is the graded one"
+        );
         // what this catches (2026-09-13): a RESOLVED instance leaving a teammate's or a
         // duplicate round's card open — Demetri kept working astropy-13453 after Joaquin's
         // fix graded resolved because his card was only "informed".
-        assert_eq!(cards_to_settle(&cards, Some(me), true), (vec![a, b, c], vec![]), "resolved settles every card of the instance");
-        assert_eq!(cards_to_settle(&cards, None, true), (vec![a, b, c], vec![]), "even when the solver holds none of them");
-        assert_eq!(cards_to_settle(&cards, None, false), (vec![], vec![a, b, c]), "no match, several cards: move none");
+        assert_eq!(
+            cards_to_settle(&cards, Some(me), true),
+            (vec![a, b, c], vec![]),
+            "resolved settles every card of the instance"
+        );
+        assert_eq!(
+            cards_to_settle(&cards, None, true),
+            (vec![a, b, c], vec![]),
+            "even when the solver holds none of them"
+        );
+        assert_eq!(
+            cards_to_settle(&cards, None, false),
+            (vec![], vec![a, b, c]),
+            "no match, several cards: move none"
+        );
     }
 
     // Regression: remote holders have no local runtime. Missing identity must
@@ -611,7 +641,11 @@ pub(crate) fn cards_to_settle(
         .map(|(c, _)| *c)
         .collect();
     if !mine.is_empty() {
-        let rest = cards.iter().map(|(c, _)| *c).filter(|c| !mine.contains(c)).collect();
+        let rest = cards
+            .iter()
+            .map(|(c, _)| *c)
+            .filter(|c| !mine.contains(c))
+            .collect();
         return (mine, rest);
     }
     if cards.len() == 1 {

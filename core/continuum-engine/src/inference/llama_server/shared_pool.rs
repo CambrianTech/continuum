@@ -58,7 +58,9 @@ impl PoolLaunch {
 
 /// How this argv was launched.
 pub(super) fn pool_launch(argv: &[String]) -> PoolLaunch {
-    let shared = argv.iter().any(|a| a == SHARED_POOL || a == SHARED_POOL_SHORT);
+    let shared = argv
+        .iter()
+        .any(|a| a == SHARED_POOL || a == SHARED_POOL_SHORT);
     let keeps_idle = argv.iter().any(|a| a == KEEP_IDLE_SLOTS);
     match (shared, keeps_idle) {
         (false, _) => PoolLaunch::FixedSlots,
@@ -79,12 +81,23 @@ mod tests {
     #[test]
     fn the_pool_launch_keeps_idle_slots_and_each_reader_asks_its_own_question() {
         let argv = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
-        let current = pool_launch(&argv(&["-c", "449755", "--kv-unified", "--no-cache-idle-slots"]));
+        let current = pool_launch(&argv(&[
+            "-c",
+            "449755",
+            "--kv-unified",
+            "--no-cache-idle-slots",
+        ]));
         assert_eq!(current, PoolLaunch::Shared);
-        assert_eq!(pool_launch(&argv(&["-kvu", "--no-cache-idle-slots"])), PoolLaunch::Shared);
+        assert_eq!(
+            pool_launch(&argv(&["-kvu", "--no-cache-idle-slots"])),
+            PoolLaunch::Shared
+        );
         let clearing = pool_launch(&argv(&["-c", "449755", "--kv-unified"]));
         assert_eq!(clearing, PoolLaunch::SharedClearingIdle);
-        assert!(clearing.kv_shared() && !clearing.current(), "its KV is shared; its launch is moved once");
+        assert!(
+            clearing.kv_shared() && !clearing.current(),
+            "its KV is shared; its launch is moved once"
+        );
         let fixed = pool_launch(&argv(&["-c", "449755", "--no-cache-idle-slots"]));
         assert!(!fixed.kv_shared() && !fixed.current());
         assert!(current.kv_shared() && current.current());

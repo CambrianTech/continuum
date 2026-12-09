@@ -42,7 +42,8 @@ pub(super) fn register_closing_modules(
     // GridModule: inter-node transport + routing (Tailscale, Reticulum)
     // The one continuum home, or boot stops: a fallback tree here would hide a retired-root
     // refusal (#5420) behind a second grid state (Codex on #5421).
-    let grid_dir = crate::paths::continuum_home().map_err(BootError::ContinuumHome)?
+    let grid_dir = crate::paths::continuum_home()
+        .map_err(BootError::ContinuumHome)?
         .join("grid");
     let local_has_gpu = gpu_manager.total_vram_bytes() > 0;
     let local_vram_mb = gpu_manager.total_vram_bytes() / (1024 * 1024);
@@ -54,7 +55,10 @@ pub(super) fn register_closing_modules(
         grid_dir,
         local_has_gpu,
         local_vram_mb,
-        crate::modules::grid::LocalBuild { git_sha: env!("CONTINUUM_BUILD_GIT_SHA"), number: env!("CONTINUUM_BUILD_NUMBER") },
+        crate::modules::grid::LocalBuild {
+            git_sha: env!("CONTINUUM_BUILD_GIT_SHA"),
+            number: env!("CONTINUUM_BUILD_NUMBER"),
+        },
     ));
     let grid_state = grid_module.state();
     runtime.register(grid_module);

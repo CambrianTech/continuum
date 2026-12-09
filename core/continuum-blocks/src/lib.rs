@@ -10,10 +10,10 @@
 
 mod block;
 mod instances;
-mod region;
-mod tier;
 pub mod link;
+mod region;
 pub mod streamer;
+mod tier;
 
 pub use block::{Block, Pin, Placement};
 pub use instances::{Instance, Reclaimed};

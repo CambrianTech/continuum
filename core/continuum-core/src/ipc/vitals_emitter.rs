@@ -137,9 +137,7 @@ pub(crate) fn sample_vitals(
         last_ticks.insert(id, ticks);
         // The act pulse (held-work turns): drain this persona's executed-act
         // count since the last sample and let the LOUDER signal drive the bar.
-        let act_pulse = {
-            take_acts(id)
-        };
+        let act_pulse = { take_acts(id) };
 
         // QUEUE: the staged unread depth across every channel the digest
         // region pre-staged for this persona — the legacy QUE bar's honest
@@ -341,8 +339,8 @@ pub fn spawn_vitals_emitter(rt: &tokio::runtime::Handle, bus: Arc<MessageBus>) {
 mod tests {
     use super::*;
     use crate::ai::heuristic_adapter::HeuristicInferenceAdapter;
-    use crate::cognition::persona_workspace::{PersonaBrainConfig, PersonaWorkspaceRegistry};
     use crate::cognition::admission_state::AdmissionState;
+    use crate::cognition::persona_workspace::{PersonaBrainConfig, PersonaWorkspaceRegistry};
     use crate::cognition::recall_metadata::RecallMetadataRegistry;
 
     /// A minimal resident persona in a LOCAL registry (never the process
@@ -446,9 +444,9 @@ mod tests {
     // unread(), the tile's QUE bar silently lies about load.
     #[test]
     fn queue_vital_sums_staged_unread_across_the_personas_channels() {
+        use crate::ai::embedding::{CachingEmbeddingProvider, LexicalEmbedder};
         use crate::cognition::channel_digest::ChannelDigestBuilder;
         use crate::cognition::channel_element::ChannelElementCache;
-        use crate::ai::embedding::{CachingEmbeddingProvider, LexicalEmbedder};
         use crate::runtime::ready_buffer::ReadyBuffer as _;
         use airc_lib::RoomId;
 

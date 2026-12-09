@@ -40,7 +40,14 @@ impl RagRenderable for continuum_positron::RosterViewState {
                 // Its shape: who is attached is her room; who is paged out is the "away" group,
                 // by when they were last seen (`nav::collapse` folds it).
                 let away = (!slot.active && slot.member_id != viewer).then_some(slot.last_seen_ms);
-                member_unit(slot.member_id, &slot.display_name, slot.kind, slot.role_label.as_deref(), viewer, away)
+                member_unit(
+                    slot.member_id,
+                    &slot.display_name,
+                    slot.kind,
+                    slot.role_label.as_deref(),
+                    viewer,
+                    away,
+                )
             })
             .collect()
     }
@@ -91,5 +98,9 @@ pub(crate) fn member_unit(
 /// The roster's members who are paged out: the most recently seen stand, the rest one node.
 fn away_group() -> continuum_context::nav::Group {
     use continuum_context::nav::{Expand, Fold, Group};
-    Group { label: "away", expand: Expand::verb("room/members"), fold: Fold::Recent }
+    Group {
+        label: "away",
+        expand: Expand::verb("room/members"),
+        fold: Fold::Recent,
+    }
 }

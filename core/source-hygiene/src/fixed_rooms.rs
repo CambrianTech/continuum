@@ -31,7 +31,8 @@ pub struct FixedRooms;
 /// Whether `code` names a standing room by a string literal, on a line about a room (so a topic
 /// domain also called "general" is not a room).
 pub fn names_a_room(code: &str) -> bool {
-    code.to_ascii_lowercase().contains("room") && ROOM_LITERALS.iter().any(|room| code.contains(room))
+    code.to_ascii_lowercase().contains("room")
+        && ROOM_LITERALS.iter().any(|room| code.contains(room))
 }
 
 impl SourceRule for FixedRooms {
@@ -73,16 +74,32 @@ mod tests {
              never a name in code (docs/architecture/ACTIVITY-ROOM-PATTERNS.md)."
                 .to_string()
         };
-        crate::ratchet::hold_sites("fixed_rooms", &violations, crate::ratchet::Touched::EndsClean, advice);
+        crate::ratchet::hold_sites(
+            "fixed_rooms",
+            &violations,
+            crate::ratchet::Touched::EndsClean,
+            advice,
+        );
     }
 
     // what this catches: the predicate missing a room literal, or flagging a word in prose.
     #[test]
     fn the_predicate_flags_a_room_literal_and_leaves_words_alone() {
-        assert!(names_a_room(r#"pub const CITIZEN_COMMONS_ROOM: &str = "academy";"#));
+        assert!(names_a_room(
+            r#"pub const CITIZEN_COMMONS_ROOM: &str = "academy";"#
+        ));
         assert!(names_a_room(r#"room_name: "general".into(),"#));
-        assert!(!names_a_room("use crate::academy::exam;"), "a module path is not a room");
-        assert!(!names_a_room(r#"let kind = "general purpose";"#), "a phrase is not a room's name");
-        assert!(!names_a_room(r#"fallback_domain: "general".to_string(),"#), "a topic domain is not a room");
+        assert!(
+            !names_a_room("use crate::academy::exam;"),
+            "a module path is not a room"
+        );
+        assert!(
+            !names_a_room(r#"let kind = "general purpose";"#),
+            "a phrase is not a room's name"
+        );
+        assert!(
+            !names_a_room(r#"fallback_domain: "general".to_string(),"#),
+            "a topic domain is not a room"
+        );
     }
 }

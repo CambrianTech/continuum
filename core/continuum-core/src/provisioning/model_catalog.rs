@@ -11,7 +11,8 @@
 //! never a hardcoded `Q4_K_M`.
 
 pub use continuum_engine::capacity::power_mode::{
-    serving_mode_for_pressure, serving_mode_for_pressure_from, PowerMode, ECO_ENTER_BYTES, ECO_EXIT_BYTES,
+    serving_mode_for_pressure, serving_mode_for_pressure_from, PowerMode, ECO_ENTER_BYTES,
+    ECO_EXIT_BYTES,
 };
 
 /// One GGUF file a repo publishes — the filename (which encodes the quant) and the size
@@ -197,10 +198,14 @@ pub async fn list_repo_ggufs(
     // opaque HTTP error: honor Retry-After / x-ratelimit-* so the caller waits exactly as
     // told instead of hammering into a ban (`provisioning::rate_limit`, the one primitive).
     let now_ms = continuum_base::time::EpochMs::now().millis();
-    let limit = super::rate_limit::RateLimit::from_response(resp.status().as_u16(), resp.headers(), now_ms);
+    let limit =
+        super::rate_limit::RateLimit::from_response(resp.status().as_u16(), resp.headers(), now_ms);
     let wait = limit.remaining_wait_ms(now_ms);
     if wait > 0 {
-        return Err(CatalogError::RateLimited { repo: repo.clone(), wait_ms: wait });
+        return Err(CatalogError::RateLimited {
+            repo: repo.clone(),
+            wait_ms: wait,
+        });
     }
     let entries: Vec<HfTreeEntry> = resp
         .error_for_status()

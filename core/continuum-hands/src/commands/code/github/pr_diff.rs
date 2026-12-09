@@ -15,7 +15,10 @@ use super::{run_gh_owned, workspace_root_for, GhRunError};
 use crate::modules::code::CodeState;
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubPrDiffParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubPrDiffParams.ts"
+)]
 pub struct GithubPrDiffParams {
     /// `owner/name`; omit for your workspace's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -32,7 +35,10 @@ pub struct GithubPrDiffParams {
 
 /// One file's change in the pull request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubPrFileDiff.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubPrFileDiff.ts"
+)]
 pub struct GithubPrFileDiff {
     pub path: String,
     #[ts(type = "number")]
@@ -44,7 +50,10 @@ pub struct GithubPrFileDiff {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/code/GithubPrDiffResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/code/GithubPrDiffResult.ts"
+)]
 pub struct GithubPrDiffResult {
     #[ts(type = "number")]
     pub number: u64,
@@ -66,10 +75,17 @@ fn files_of(diff: &str) -> Vec<GithubPrFileDiff> {
     let mut in_hunk = false;
     for line in diff.lines() {
         if let Some(path) = header_path(line) {
-            files.push(GithubPrFileDiff { path: path.to_string(), added: 0, removed: 0, patch: String::new() });
+            files.push(GithubPrFileDiff {
+                path: path.to_string(),
+                added: 0,
+                removed: 0,
+                patch: String::new(),
+            });
             in_hunk = false;
         }
-        let Some(file) = files.last_mut() else { continue };
+        let Some(file) = files.last_mut() else {
+            continue;
+        };
         in_hunk |= line.starts_with("@@");
         if in_hunk && line.starts_with('+') {
             file.added += 1;
@@ -85,21 +101,37 @@ fn files_of(diff: &str) -> Vec<GithubPrFileDiff> {
 /// Whether `path` is `filter` or lies under it.
 fn within(path: &str, filter: &str) -> bool {
     let filter = filter.trim().trim_end_matches('/');
-    filter.is_empty() || path == filter || path.strip_prefix(filter).is_some_and(|rest| rest.starts_with('/'))
+    filter.is_empty()
+        || path == filter
+        || path
+            .strip_prefix(filter)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// `files`, narrowed to `filter` when one is given, with the count it left out.
 fn narrowed(files: Vec<GithubPrFileDiff>, filter: Option<&str>) -> (Vec<GithubPrFileDiff>, u64) {
-    let Some(filter) = filter else { return (files, 0) };
-    let (kept, left): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| within(&file.path, filter));
+    let Some(filter) = filter else {
+        return (files, 0);
+    };
+    let (kept, left): (Vec<_>, Vec<_>) = files
+        .into_iter()
+        .partition(|file| within(&file.path, filter));
     (kept, left.len() as u64)
 }
 
 /// Pull request `pr`'s change, read from `root`, narrowed to `filter`.
-pub async fn diff_of(root: &Path, pr: &PrAddress<'_>, filter: Option<&str>) -> Result<GithubPrDiffResult, GhRunError> {
+pub async fn diff_of(
+    root: &Path,
+    pr: &PrAddress<'_>,
+    filter: Option<&str>,
+) -> Result<GithubPrDiffResult, GhRunError> {
     let diff = run_gh_owned(root, &pr.gh_args(&["pr", "diff"]), None).await?;
     let (files, omitted) = narrowed(files_of(&diff), filter);
-    Ok(GithubPrDiffResult { number: pr.number, files, omitted })
+    Ok(GithubPrDiffResult {
+        number: pr.number,
+        files,
+        omitted,
+    })
 }
 
 crate::action_command! {
@@ -155,9 +187,24 @@ deleted file mode 100644
     #[test]
     fn a_pull_requests_diff_reads_one_item_per_file_with_true_counts() {
         let files = files_of(DIFF);
-        let summary: Vec<(&str, u64, u64)> = files.iter().map(|f| (f.path.as_str(), f.added, f.removed)).collect();
-        assert_eq!(summary, [("src/lib.rs", 2, 1), ("docs/new.md", 1, 1), ("gone.txt", 0, 1)]);
-        assert!(files[0].patch.starts_with("diff --git a/src/lib.rs") && files[0].patch.ends_with("+fn c() {}\n"), "{}", files[0].patch);
+        let summary: Vec<(&str, u64, u64)> = files
+            .iter()
+            .map(|f| (f.path.as_str(), f.added, f.removed))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("src/lib.rs", 2, 1),
+                ("docs/new.md", 1, 1),
+                ("gone.txt", 0, 1)
+            ]
+        );
+        assert!(
+            files[0].patch.starts_with("diff --git a/src/lib.rs")
+                && files[0].patch.ends_with("+fn c() {}\n"),
+            "{}",
+            files[0].patch
+        );
         assert_eq!(files_of("").len(), 0);
     }
 
@@ -166,7 +213,13 @@ deleted file mode 100644
     #[test]
     fn a_path_narrows_to_a_file_or_a_directory() {
         let (kept, omitted) = narrowed(files_of(DIFF), Some("docs/"));
-        assert_eq!((kept.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), omitted), (vec!["docs/new.md"], 2));
+        assert_eq!(
+            (
+                kept.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+                omitted
+            ),
+            (vec!["docs/new.md"], 2)
+        );
         let (kept, _) = narrowed(files_of(DIFF), Some("src/lib.rs"));
         assert_eq!(kept.len(), 1);
         assert!(!within("src2/x.rs", "src"));

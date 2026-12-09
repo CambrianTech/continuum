@@ -76,8 +76,12 @@ pub fn roster_slot_from_card(member: &airc_lib::RoomMemberCard) -> RosterSlotVie
             .map(str::to_owned),
         last_seen_ms: member.last_seen_ms,
         pronouns: identity.and_then(|i| non_empty(&i.pronouns)),
-        role_label: identity.and_then(|i| i.role.as_ref()).map(|role| role.as_str().to_owned()),
-        bio: identity.and_then(|i| i.bio.as_ref()).map(|bio| bio.as_str().to_owned()),
+        role_label: identity
+            .and_then(|i| i.role.as_ref())
+            .map(|role| role.as_str().to_owned()),
+        bio: identity
+            .and_then(|i| i.bio.as_ref())
+            .map(|bio| bio.as_str().to_owned()),
         // Vitals / loadout / avatar / genes fold in by id downstream, same
         // as the member path — see the field notes on
         // the member projection the legacy roster source used.

@@ -267,7 +267,9 @@ mod tests {
         let compute = SharedCompute::new();
         let first = compute.get_or_compute("s", "k", async { 1i32 }).await;
         assert!(first.is_some());
-        let clash = compute.get_or_compute("s", "k", async { "x".to_string() }).await;
+        let clash = compute
+            .get_or_compute("s", "k", async { "x".to_string() })
+            .await;
         assert!(clash.is_none());
     }
 
@@ -284,11 +286,18 @@ mod tests {
                     compute.cache.try_get_mut("s"),
                     dashmap::try_result::TryResult::Present(_)
                 ));
-                *compute.get_or_compute("s", "b", async { 2 }).await.expect("same type") - 1
+                *compute
+                    .get_or_compute("s", "b", async { 2 })
+                    .await
+                    .expect("same type")
+                    - 1
             })
             .await
             .expect("same type");
-        let r2: Arc<i32> = compute.get_or_compute("s", "b", async { 2 }).await.expect("same type");
+        let r2: Arc<i32> = compute
+            .get_or_compute("s", "b", async { 2 })
+            .await
+            .expect("same type");
 
         assert_eq!(*r1, 1);
         assert_eq!(*r2, 2);
@@ -298,8 +307,14 @@ mod tests {
     async fn test_different_scopes() {
         let compute = SharedCompute::new();
 
-        let r1: Arc<i32> = compute.get_or_compute("s1", "key", async { 10 }).await.expect("same type");
-        let r2: Arc<i32> = compute.get_or_compute("s2", "key", async { 20 }).await.expect("same type");
+        let r1: Arc<i32> = compute
+            .get_or_compute("s1", "key", async { 10 })
+            .await
+            .expect("same type");
+        let r2: Arc<i32> = compute
+            .get_or_compute("s2", "key", async { 20 })
+            .await
+            .expect("same type");
 
         assert_eq!(*r1, 10);
         assert_eq!(*r2, 20);
@@ -309,14 +324,20 @@ mod tests {
     async fn test_invalidate_key() {
         let compute = SharedCompute::new();
 
-        let _: Arc<i32> = compute.get_or_compute("s", "k", async { 1 }).await.expect("same type");
+        let _: Arc<i32> = compute
+            .get_or_compute("s", "k", async { 1 })
+            .await
+            .expect("same type");
         assert!(compute.get::<i32>("s", "k").is_some());
 
         compute.invalidate("s", "k");
         assert!(compute.get::<i32>("s", "k").is_none());
 
         // Can recompute after invalidation
-        let r: Arc<i32> = compute.get_or_compute("s", "k", async { 2 }).await.expect("same type");
+        let r: Arc<i32> = compute
+            .get_or_compute("s", "k", async { 2 })
+            .await
+            .expect("same type");
         assert_eq!(*r, 2);
     }
 
@@ -324,8 +345,14 @@ mod tests {
     async fn test_invalidate_scope() {
         let compute = SharedCompute::new();
 
-        let _: Arc<i32> = compute.get_or_compute("s", "a", async { 1 }).await.expect("same type");
-        let _: Arc<i32> = compute.get_or_compute("s", "b", async { 2 }).await.expect("same type");
+        let _: Arc<i32> = compute
+            .get_or_compute("s", "a", async { 1 })
+            .await
+            .expect("same type");
+        let _: Arc<i32> = compute
+            .get_or_compute("s", "b", async { 2 })
+            .await
+            .expect("same type");
         assert_eq!(compute.key_count("s"), 2);
 
         compute.invalidate_scope("s");
@@ -349,7 +376,13 @@ mod tests {
                 dashmap::try_result::TryResult::Present(_)
             ));
         }
-        assert_eq!(*compute.get_or_compute("s", "b", async { 2 }).await.expect("same type"), 2);
+        assert_eq!(
+            *compute
+                .get_or_compute("s", "b", async { 2 })
+                .await
+                .expect("same type"),
+            2
+        );
         let mut second = Box::pin(compute.get_or_compute("s", "a", async { 3 }));
         assert!(futures::poll!(&mut second).is_pending());
         drop(first);

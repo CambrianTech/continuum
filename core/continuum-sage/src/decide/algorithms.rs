@@ -22,7 +22,9 @@ pub struct Algorithms<U: UseCase> {
 
 impl<U: UseCase> Default for Algorithms<U> {
     fn default() -> Self {
-        Self { entries: Vec::new() }
+        Self {
+            entries: Vec::new(),
+        }
     }
 }
 
@@ -31,7 +33,10 @@ impl<U: UseCase> Algorithms<U> {
     /// first stands and the second is refused, so a name always means one algorithm.
     pub fn register(mut self, name: &'static str, factory: Factory<U>) -> Result<Self, Unknown> {
         if self.entries.iter().any(|(known, _)| *known == name) {
-            return Err(Unknown { use_case: U::NAME, name });
+            return Err(Unknown {
+                use_case: U::NAME,
+                name,
+            });
         }
         self.entries.push((name, factory));
         Ok(self)
@@ -39,7 +44,14 @@ impl<U: UseCase> Algorithms<U> {
 
     /// Build the algorithm registered under `name`.
     pub fn create(&self, name: &'static str) -> Result<Box<dyn Policy<U>>, Unknown> {
-        self.entries.iter().find(|(known, _)| *known == name).map(|(_, factory)| factory()).ok_or(Unknown { use_case: U::NAME, name })
+        self.entries
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, factory)| factory())
+            .ok_or(Unknown {
+                use_case: U::NAME,
+                name,
+            })
     }
 
     pub fn names(&self) -> impl Iterator<Item = &'static str> + '_ {

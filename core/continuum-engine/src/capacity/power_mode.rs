@@ -102,7 +102,10 @@ pub const ECO_EXIT_BYTES: u64 = 12 * (1 << 30);
 /// [`serving_mode_for_pressure`] with hysteresis: from Eco, stay until available clears
 /// [`ECO_EXIT_BYTES`]; otherwise Eco below [`ECO_ENTER_BYTES`], Comfort above. A caller
 /// with no previous mode gets the plain line.
-pub fn serving_mode_for_pressure_from(available_bytes: u64, previous: Option<PowerMode>) -> PowerMode {
+pub fn serving_mode_for_pressure_from(
+    available_bytes: u64,
+    previous: Option<PowerMode>,
+) -> PowerMode {
     match previous {
         Some(PowerMode::Eco) if available_bytes < ECO_EXIT_BYTES => PowerMode::Eco,
         _ if available_bytes < ECO_ENTER_BYTES => PowerMode::Eco,
@@ -121,7 +124,10 @@ mod tests {
     #[test]
     fn the_everyday_drive_mode_is_the_operators_headroom_policy() {
         assert_eq!(PowerMode::everyday_for_headroom(0.8), PowerMode::Comfort);
-        assert_eq!(PowerMode::everyday_for_headroom(1.0), PowerMode::Performance);
+        assert_eq!(
+            PowerMode::everyday_for_headroom(1.0),
+            PowerMode::Performance
+        );
         assert_eq!(PowerMode::everyday_for_headroom(0.92), PowerMode::Sport);
         assert_eq!(PowerMode::everyday_for_headroom(0.5), PowerMode::Eco);
         assert_eq!(
@@ -141,8 +147,14 @@ mod tests {
         assert!(PowerMode::Eco.serving_fraction() < PowerMode::Comfort.serving_fraction());
         assert!(PowerMode::Comfort.serving_fraction() < PowerMode::Sport.serving_fraction());
         assert!(PowerMode::Sport.serving_fraction() < PowerMode::Performance.serving_fraction());
-        assert!(PowerMode::Performance.serving_fraction() < 1.0, "no mode hands the plan the whole ceiling");
-        assert!(PowerMode::Performance.serving_fraction() >= 0.95, "but Performance takes nearly all of it");
+        assert!(
+            PowerMode::Performance.serving_fraction() < 1.0,
+            "no mode hands the plan the whole ceiling"
+        );
+        assert!(
+            PowerMode::Performance.serving_fraction() >= 0.95,
+            "but Performance takes nearly all of it"
+        );
     }
 
     // what this catches: the auto-downshift — tight free memory picks Eco (reserve
@@ -156,14 +168,32 @@ mod tests {
     fn the_serving_mode_holds_through_a_flapping_read() {
         let gib = 1u64 << 30;
         // Fresh: the line.
-        assert_eq!(serving_mode_for_pressure_from(7 * gib, None), PowerMode::Eco);
-        assert_eq!(serving_mode_for_pressure_from(9 * gib, None), PowerMode::Comfort);
+        assert_eq!(
+            serving_mode_for_pressure_from(7 * gib, None),
+            PowerMode::Eco
+        );
+        assert_eq!(
+            serving_mode_for_pressure_from(9 * gib, None),
+            PowerMode::Comfort
+        );
         // From Eco, 9 GiB is inside the band: stay Eco; 12 GiB leaves it.
-        assert_eq!(serving_mode_for_pressure_from(9 * gib, Some(PowerMode::Eco)), PowerMode::Eco);
-        assert_eq!(serving_mode_for_pressure_from(12 * gib, Some(PowerMode::Eco)), PowerMode::Comfort);
+        assert_eq!(
+            serving_mode_for_pressure_from(9 * gib, Some(PowerMode::Eco)),
+            PowerMode::Eco
+        );
+        assert_eq!(
+            serving_mode_for_pressure_from(12 * gib, Some(PowerMode::Eco)),
+            PowerMode::Comfort
+        );
         // From Comfort, 9 GiB stays Comfort; 7 GiB drops.
-        assert_eq!(serving_mode_for_pressure_from(9 * gib, Some(PowerMode::Comfort)), PowerMode::Comfort);
-        assert_eq!(serving_mode_for_pressure_from(7 * gib, Some(PowerMode::Comfort)), PowerMode::Eco);
+        assert_eq!(
+            serving_mode_for_pressure_from(9 * gib, Some(PowerMode::Comfort)),
+            PowerMode::Comfort
+        );
+        assert_eq!(
+            serving_mode_for_pressure_from(7 * gib, Some(PowerMode::Comfort)),
+            PowerMode::Eco
+        );
     }
 
     #[test]

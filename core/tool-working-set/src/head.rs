@@ -40,7 +40,13 @@ impl HeadSet {
 /// miss `m` when she does. So `t` belongs in the head exactly when `p m > s (1 - p)`. Within
 /// `budget_tokens` the tools go in by expected saving per schema token. `pinned` (the verb that
 /// finds the others) is always in, first.
-pub fn choose(vocab: &Vocabulary, chance: &[f32], cost: &CostModel, budget_tokens: u32, pinned: &[ToolId]) -> HeadSet {
+pub fn choose(
+    vocab: &Vocabulary,
+    chance: &[f32],
+    cost: &CostModel,
+    budget_tokens: u32,
+    pinned: &[ToolId],
+) -> HeadSet {
     let miss = cost.miss_tokens();
     let mut ranked: Vec<(f64, ToolId)> = vocab
         .ids()
@@ -71,14 +77,29 @@ mod tests {
     use crate::vocab::ToolSchema;
 
     fn vocab() -> Vocabulary {
-        let schema = |name: &str, tokens| ToolSchema { name: name.into(), description: String::new(), tokens };
-        Vocabulary::new(vec![schema("commands/help", 100), schema("code/read", 100), schema("code/edit", 500), schema("web/fetch", 100)])
-            .expect("small vocabulary")
+        let schema = |name: &str, tokens| ToolSchema {
+            name: name.into(),
+            description: String::new(),
+            tokens,
+        };
+        Vocabulary::new(vec![
+            schema("commands/help", 100),
+            schema("code/read", 100),
+            schema("code/edit", 500),
+            schema("web/fetch", 100),
+        ])
+        .expect("small vocabulary")
     }
 
     fn cost(miss_tokens: f64) -> CostModel {
         // one act decodes `miss_tokens` at equal rates and has no overhead: a miss costs exactly that
-        CostModel { prefill_tokens_per_s: 1.0, decode_tokens_per_s: 1.0, act_decode_tokens: miss_tokens, act_overhead_ms: 0.0, samples: 1 }
+        CostModel {
+            prefill_tokens_per_s: 1.0,
+            decode_tokens_per_s: 1.0,
+            act_decode_tokens: miss_tokens,
+            act_overhead_ms: 0.0,
+            samples: 1,
+        }
     }
 
     // what this catches: the rule drifting from its derivation. With a miss at 900 tokens a
@@ -88,7 +109,12 @@ mod tests {
     fn a_tool_is_held_exactly_when_its_expected_miss_outweighs_its_expected_waste() {
         let vocab = vocab();
         let id = |name| vocab.id(name).expect("listed");
-        let (help, read, edit, fetch) = (id("commands/help"), id("code/read"), id("code/edit"), id("web/fetch"));
+        let (help, read, edit, fetch) = (
+            id("commands/help"),
+            id("code/read"),
+            id("code/edit"),
+            id("web/fetch"),
+        );
         let mut chance = vec![0.0f32; vocab.len()];
         chance[read.index()] = 0.11;
         chance[edit.index()] = 0.34;
@@ -99,6 +125,9 @@ mod tests {
         let roomy = choose(&vocab, &chance, &cost(900.0), 10_000, &[help]);
         assert_eq!((roomy.tools().len(), roomy.tokens()), (3, 700));
         let tight = choose(&vocab, &chance, &cost(900.0), 250, &[help]);
-        assert!(tight.contains(help) && tight.contains(read) && !tight.contains(edit), "{tight:?}");
+        assert!(
+            tight.contains(help) && tight.contains(read) && !tight.contains(edit),
+            "{tight:?}"
+        );
     }
 }

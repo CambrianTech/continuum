@@ -128,7 +128,8 @@ pub(crate) fn crate_sources() -> Vec<SourceFile> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut out = Vec::new();
     walk(&manifest.join("src"), &manifest.join("src"), &mut out);
-    let cut_crates = module_crates().unwrap_or_else(|e| panic!("cut crates cannot be derived: {e}")); // test harness: a loud stop beats an empty scan
+    let cut_crates =
+        module_crates().unwrap_or_else(|e| panic!("cut crates cannot be derived: {e}")); // test harness: a loud stop beats an empty scan
     for cut in &cut_crates {
         let root = manifest.join("..").join(cut).join("src");
         let before = out.len();
@@ -187,8 +188,14 @@ mod tests {
             "fn above() {}\n#[cfg(test)]\nmod tests { fn t() { gated(); } }\nfn below() { record(); }\n",
         );
         let prod = f.production();
-        assert!(prod.contains("fn below() { record(); }"), "production below the test mod: {prod:?}");
-        assert!(!prod.contains("gated()"), "the gated item is not production: {prod:?}");
+        assert!(
+            prod.contains("fn below() { record(); }"),
+            "production below the test mod: {prod:?}"
+        );
+        assert!(
+            !prod.contains("gated()"),
+            "the gated item is not production: {prod:?}"
+        );
     }
 
     #[test]

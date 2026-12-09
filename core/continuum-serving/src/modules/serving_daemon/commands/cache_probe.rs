@@ -16,7 +16,10 @@ use crate::inference::llama_server::ServingSnapshot;
 use crate::sdk_codegen::CommandError;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/serving/ServingCacheProbeParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/serving/ServingCacheProbeParams.ts"
+)]
 pub struct ServingCacheProbeParams {
     /// The slot to pin both requests to. Default: the server's scratch slot, which no
     /// citizen holds; without one, slot 0, whose resident is saved and detached first.
@@ -36,7 +39,10 @@ pub struct ServingCacheProbeParams {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/serving/ServingCacheProbeResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/serving/ServingCacheProbeResult.ts"
+)]
 pub struct ServingCacheProbeResult {
     pub base_url: String,
     pub slot: u32,

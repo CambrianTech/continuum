@@ -43,7 +43,6 @@ fn the_no_deliverable_nudge_rearms_on_each_act_but_never_twice_without_one() {
     );
 }
 
-
 // what this catches: the act→observe MOTION — the driver runs the act, folds
 // the observation into the next perception, and the mind settles into a Speak
 // that the external observer reads. acts==1, spoken is the settled answer.
@@ -58,9 +57,7 @@ async fn drive_to_settle_acts_then_settles_on_speak() {
     // (reader): act → working memory → next-tick perception.
     let wm = Arc::new(WorkingMemory::new(3));
     let cycle = WorkspaceCycle::new(
-        vec![
-            Arc::new(ActThenSpeak::new().with_memory(Arc::clone(&wm))),
-        ],
+        vec![Arc::new(ActThenSpeak::new().with_memory(Arc::clone(&wm)))],
         Arc::new(SalienceArbiter),
     )
     .with_acting(body_with_wm(exec.clone(), adm.clone(), Arc::clone(&wm)));
@@ -91,7 +88,10 @@ async fn acted_then_capacity_refused_retains_work_without_replay() {
             true
         }
         async fn contribute(&self, ws: &Workspace) -> Option<Contribution> {
-            if latest_action_seq(&crate::cognition::act_observe::test_support::perceived_with(ws, Some(&self.0))) > 0 {
+            if latest_action_seq(
+                &crate::cognition::act_observe::test_support::perceived_with(ws, Some(&self.0)),
+            ) > 0
+            {
                 Some(Contribution::prompt_capacity_refused(
                     crate::cognition::workspace::PromptCapacityError {
                         required_tokens: 8192,
@@ -113,13 +113,17 @@ async fn acted_then_capacity_refused_retains_work_without_replay() {
     let wm = Arc::new(WorkingMemory::new(3));
     let exec = Arc::new(ScriptedExecutor::new(["real observed result"]));
     let cycle = WorkspaceCycle::new(
-        vec![
-            Arc::new(ActThenRefuse(Arc::clone(&wm))),
-        ],
+        vec![Arc::new(ActThenRefuse(Arc::clone(&wm)))],
         Arc::new(SalienceArbiter),
     )
     .with_acting(body_with_wm(exec, admission(), wm));
-    let outcome = drive_to_settle(&cycle, "perform the task", crate::cognition::act_observe::TurnBudget::Steps(8), TurnFraming::ambient()).await;
+    let outcome = drive_to_settle(
+        &cycle,
+        "perform the task",
+        crate::cognition::act_observe::TurnBudget::Steps(8),
+        TurnFraming::ambient(),
+    )
+    .await;
     assert_eq!(outcome.acts, 1);
     assert_eq!(outcome.turn_acts.len(), 1);
     assert_eq!(outcome.metrics.input_tokens, 700);
@@ -161,8 +165,13 @@ async fn capacity_refusal_leaves_the_driver_once_with_typed_custody() {
     }
     let faculty = Arc::new(Refusing(std::sync::atomic::AtomicUsize::new(0)));
     let cycle = WorkspaceCycle::new(vec![faculty.clone()], Arc::new(SalienceArbiter));
-    let outcome =
-        drive_to_settle(&cycle, "keep the complete input", crate::cognition::act_observe::TurnBudget::Steps(8), TurnFraming::ambient()).await;
+    let outcome = drive_to_settle(
+        &cycle,
+        "keep the complete input",
+        crate::cognition::act_observe::TurnBudget::Steps(8),
+        TurnFraming::ambient(),
+    )
+    .await;
     assert_eq!(faculty.0.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(outcome.inference_error.is_none());
     assert!(outcome.deferred_before_dispatch);
@@ -195,9 +204,7 @@ async fn a_zero_change_speak_reperceives_within_the_turns_step_budget_when_the_w
         result_content: "src/".into(),
     });
     let cycle = WorkspaceCycle::new(
-        vec![
-            Arc::clone(&speaker) as Arc<dyn Faculty>,
-        ],
+        vec![Arc::clone(&speaker) as Arc<dyn Faculty>],
         Arc::new(SalienceArbiter),
     )
     .with_acting(body_with_wm(exec, admission(), Arc::clone(&wm)));
@@ -218,10 +225,22 @@ async fn a_zero_change_speak_reperceives_within_the_turns_step_budget_when_the_w
     // what this catches: generations of one turn indistinguishable in a drop or condemn probe
     // (Codex on #5700): every generation of the turn names the same turn and its own step.
     let steps = speaker.steps();
-    let turn = steps[0].expect("an acting turn's generation knows its step").turn;
-    assert!(steps.iter().all(|s| s.is_some_and(|s| s.turn == turn)), "one turn throughout: {steps:?}");
-    let indices: Vec<u64> = steps.iter().map(|s| s.map_or(u64::MAX, |s| s.step)).collect();
-    assert_eq!(indices, (0..8).collect::<Vec<u64>>(), "each generation its own step");
+    let turn = steps[0]
+        .expect("an acting turn's generation knows its step")
+        .turn;
+    assert!(
+        steps.iter().all(|s| s.is_some_and(|s| s.turn == turn)),
+        "one turn throughout: {steps:?}"
+    );
+    let indices: Vec<u64> = steps
+        .iter()
+        .map(|s| s.map_or(u64::MAX, |s| s.step))
+        .collect();
+    assert_eq!(
+        indices,
+        (0..8).collect::<Vec<u64>>(),
+        "each generation its own step"
+    );
     assert!(
         wm.recent().iter().any(|l| l.contains("[no-deliverable]")),
         "the structural fact reached working memory, where the next tick perceives it: {:?}",
@@ -247,15 +266,18 @@ async fn an_ordinary_turn_still_settles_on_the_first_speak() {
         result_content: "ok".into(),
     });
     let cycle = WorkspaceCycle::new(
-        vec![
-            Arc::clone(&speaker) as Arc<dyn Faculty>,
-        ],
+        vec![Arc::clone(&speaker) as Arc<dyn Faculty>],
         Arc::new(SalienceArbiter),
     )
     .with_acting(body_with_wm(exec, admission(), Arc::clone(&wm)));
 
-    let outcome =
-        drive_to_settle(&cycle, "what do you think?", crate::cognition::act_observe::TurnBudget::Steps(8), TurnFraming::directed()).await;
+    let outcome = drive_to_settle(
+        &cycle,
+        "what do you think?",
+        crate::cognition::act_observe::TurnBudget::Steps(8),
+        TurnFraming::directed(),
+    )
+    .await;
 
     assert_eq!(
         speaker.generations(),
@@ -297,7 +319,9 @@ impl Faculty for VaryingAct {
                     input: serde_json::json!({ "path": format!("src/file_{n}.rs") }),
                 }],
                 intent: "keep reading".into(),
-                origin: crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+                origin: crate::ai::types::CallOrigin::Generated(
+                    crate::ai::types::GenerationEnd::Finished,
+                ),
             },
             0.9,
             "reads forever, never writes",
@@ -361,7 +385,13 @@ async fn drive_to_settle_gates_discovery_at_half_budget_on_workspace_deliverable
         Arc::new(SalienceArbiter),
     )
     .with_acting(body(exec2, admission()));
-    let ambient = drive_to_settle(&cycle2, "look around", crate::cognition::act_observe::TurnBudget::Steps(20), TurnFraming::ambient()).await;
+    let ambient = drive_to_settle(
+        &cycle2,
+        "look around",
+        crate::cognition::act_observe::TurnBudget::Steps(20),
+        TurnFraming::ambient(),
+    )
+    .await;
     assert_eq!(
         ambient.acts, 20,
         "a non-workspace turn reads to the full budget — the gate scopes to \
@@ -431,7 +461,13 @@ async fn act_budget_facts_reach_working_memory_on_workspace_turns_only() {
         Arc::new(SalienceArbiter),
     )
     .with_acting(body2);
-    drive_to_settle(&cycle2, "look around", crate::cognition::act_observe::TurnBudget::Steps(6), TurnFraming::ambient()).await;
+    drive_to_settle(
+        &cycle2,
+        "look around",
+        crate::cognition::act_observe::TurnBudget::Steps(6),
+        TurnFraming::ambient(),
+    )
+    .await;
     assert!(
         !wm2.recent_entries()
             .iter()
@@ -454,7 +490,13 @@ async fn drive_to_settle_returns_unsettled_act_when_budget_exhausted() {
     let cycle = WorkspaceCycle::new(vec![Arc::new(AlwaysAct)], Arc::new(SalienceArbiter))
         .with_acting(body(exec.clone(), adm.clone()));
 
-    let outcome = drive_to_settle(&cycle, "go", crate::cognition::act_observe::TurnBudget::Steps(2), TurnFraming::ambient()).await;
+    let outcome = drive_to_settle(
+        &cycle,
+        "go",
+        crate::cognition::act_observe::TurnBudget::Steps(2),
+        TurnFraming::ambient(),
+    )
+    .await;
 
     assert_eq!(outcome.acts, 2, "spent exactly the observer's budget");
     assert!(
@@ -489,7 +531,13 @@ async fn repeated_calls_respect_the_callers_budget() {
         let exec = Arc::new(ScriptedExecutor::new(results));
         let cycle = WorkspaceCycle::new(vec![Arc::new(AlwaysAct)], Arc::new(SalienceArbiter))
             .with_acting(body(exec.clone(), admission()));
-        let outcome = drive_to_settle(&cycle, "go", crate::cognition::act_observe::TurnBudget::Steps(6), TurnFraming::ambient()).await;
+        let outcome = drive_to_settle(
+            &cycle,
+            "go",
+            crate::cognition::act_observe::TurnBudget::Steps(6),
+            TurnFraming::ambient(),
+        )
+        .await;
         assert_eq!(outcome.acts, expected_acts);
         assert_eq!(exec.results.lock().unwrap().len(), 6 - expected_acts);
         assert!(matches!(outcome.decision, Decision::Act { .. }));
@@ -503,14 +551,35 @@ async fn repeated_calls_respect_the_callers_budget() {
 async fn two_turns_in_one_room_are_two_turns() {
     let speaker = CountingSpeaker::new();
     let wm = Arc::new(WorkingMemory::new(8));
-    let exec = Arc::new(RecordingExecutor { seen_context: Arc::new(Mutex::new(None)), result_content: "src/".into() });
-    let cycle = WorkspaceCycle::new(vec![Arc::clone(&speaker) as Arc<dyn Faculty>], Arc::new(SalienceArbiter))
-        .with_acting(body_with_wm(exec, admission(), Arc::clone(&wm)));
-    let _ = drive_to_settle(&cycle, "first", crate::cognition::act_observe::TurnBudget::Steps(8), TurnFraming::ambient()).await;
-    let _ = drive_to_settle(&cycle, "second", crate::cognition::act_observe::TurnBudget::Steps(8), TurnFraming::ambient()).await;
+    let exec = Arc::new(RecordingExecutor {
+        seen_context: Arc::new(Mutex::new(None)),
+        result_content: "src/".into(),
+    });
+    let cycle = WorkspaceCycle::new(
+        vec![Arc::clone(&speaker) as Arc<dyn Faculty>],
+        Arc::new(SalienceArbiter),
+    )
+    .with_acting(body_with_wm(exec, admission(), Arc::clone(&wm)));
+    let _ = drive_to_settle(
+        &cycle,
+        "first",
+        crate::cognition::act_observe::TurnBudget::Steps(8),
+        TurnFraming::ambient(),
+    )
+    .await;
+    let _ = drive_to_settle(
+        &cycle,
+        "second",
+        crate::cognition::act_observe::TurnBudget::Steps(8),
+        TurnFraming::ambient(),
+    )
+    .await;
     let steps = speaker.steps();
     assert_eq!(steps.len(), 2, "one generation per ambient turn");
-    let (a, b) = (steps[0].expect("first turn's step"), steps[1].expect("second turn's step"));
+    let (a, b) = (
+        steps[0].expect("first turn's step"),
+        steps[1].expect("second turn's step"),
+    );
     assert_ne!(a.turn, b.turn, "two turns, two ids");
     assert_eq!((a.step, b.step), (0, 0), "each its own turn's first step");
 }
@@ -525,10 +594,16 @@ async fn fixed_point_requires_available_finished_result_evidence() {
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
         .with_acting(body(exec, admission()));
     let mut call = tool_call();
-    let mut acts = acts_of(apply_act(
-        &cycle, &[call.clone()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "inspect", Uuid::new_v4(), &ActChain::new(),
-        None,
-        None,
+    let mut acts = acts_of(
+        apply_act(
+            &cycle,
+            &[call.clone()],
+            crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+            "inspect",
+            Uuid::new_v4(),
+            &ActChain::new(),
+            None,
+            None,
         )
         .await,
     );

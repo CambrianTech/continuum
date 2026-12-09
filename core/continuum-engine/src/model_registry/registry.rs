@@ -201,11 +201,17 @@ mod tests {
             .filter(|m| !SERVING_ONLY_BASES.iter().any(|(id, _)| *id == m.id))
             .map(|m| m.id)
             .collect();
-        assert!(missing.is_empty(), "servable rows with no trainable base and no stated reason: {missing:?}");
+        assert!(
+            missing.is_empty(),
+            "servable rows with no trainable base and no stated reason: {missing:?}"
+        );
         // The allowlist names real rows — a stale entry is a lie the next reader inherits.
         let ids: Vec<String> = catalog::models().into_iter().map(|m| m.id).collect();
         for (id, _) in SERVING_ONLY_BASES {
-            assert!(ids.iter().any(|i| i == id), "SERVING_ONLY_BASES names a row that does not exist: {id}");
+            assert!(
+                ids.iter().any(|i| i == id),
+                "SERVING_ONLY_BASES names a row that does not exist: {id}"
+            );
         }
     }
 

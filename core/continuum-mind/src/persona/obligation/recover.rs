@@ -34,12 +34,18 @@ pub fn notice_key(room: Uuid) -> String {
 /// 72,064-token window, so no turn ran and no row, which closes after a turn, could ever close.
 /// `None` for no rows.
 pub fn notice(rows: &[&PersonaObligation], now_ms: u64) -> Option<String> {
-    let from = |row: &PersonaObligation| crate::persona::roster_slot::provisional_sender_name(row.trigger.peer_id);
+    let from = |row: &PersonaObligation| {
+        crate::persona::roster_slot::provisional_sender_name(row.trigger.peer_id)
+    };
     let age = |row: &PersonaObligation| ago(now_ms.saturating_sub(row.admitted_at_ms));
     fn newest<'a>(rows: &[&&'a PersonaObligation]) -> Option<&'a PersonaObligation> {
-        rows.iter().copied().copied().max_by_key(|row| (row.admitted_at_ms, row.id))
+        rows.iter()
+            .copied()
+            .copied()
+            .max_by_key(|row| (row.admitted_at_ms, row.id))
     }
-    let (untouched, begun): (Vec<&&PersonaObligation>, Vec<&&PersonaObligation>) = rows.iter().partition(|row| row.effect_at_ms.is_none());
+    let (untouched, begun): (Vec<&&PersonaObligation>, Vec<&&PersonaObligation>) =
+        rows.iter().partition(|row| row.effect_at_ms.is_none());
     let mut lines = Vec::new();
     if let Some(row) = newest(&untouched) {
         let count = match untouched.len() {
@@ -61,9 +67,17 @@ pub fn notice(rows: &[&PersonaObligation], now_ms: u64) -> Option<String> {
             age(row),
             row.effects.iter().flatten().map(began).collect::<Vec<_>>().join("; ")
         );
-        let earlier: Vec<&RecordedEffect> = begun.iter().filter(|other| other.id != row.id).flat_map(|other| other.effects.iter().flatten()).collect();
+        let earlier: Vec<&RecordedEffect> = begun
+            .iter()
+            .filter(|other| other.id != row.id)
+            .flat_map(|other| other.effects.iter().flatten())
+            .collect();
         if !earlier.is_empty() {
-            line.push_str(&format!(" {} earlier cut turns had also begun: {}.", begun.len() - 1, tally(&earlier)));
+            line.push_str(&format!(
+                " {} earlier cut turns had also begun: {}.",
+                begun.len() - 1,
+                tally(&earlier)
+            ));
         }
         lines.push(line);
     }
@@ -101,7 +115,9 @@ fn tally(effects: &[&RecordedEffect]) -> String {
     for effect in effects {
         let names: Vec<&str> = match effect {
             RecordedEffect::Speech => vec!["posting my reply"],
-            RecordedEffect::ToolBatch { calls } => calls.iter().map(|(_, tool)| tool.as_str()).collect(),
+            RecordedEffect::ToolBatch { calls } => {
+                calls.iter().map(|(_, tool)| tool.as_str()).collect()
+            }
         };
         for name in names {
             match counts.iter_mut().find(|(seen, _)| *seen == name) {
@@ -110,7 +126,11 @@ fn tally(effects: &[&RecordedEffect]) -> String {
             }
         }
     }
-    counts.iter().map(|(name, count)| format!("{name} x{count}")).collect::<Vec<_>>().join(", ")
+    counts
+        .iter()
+        .map(|(name, count)| format!("{name} x{count}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Ballpark age: minutes are what she can act on.
@@ -164,11 +184,19 @@ impl Obligations {
     /// Pin each room's one notice on the cycle her turns in that room run on, each room rendered
     /// once. The ids of the rows a notice now carries; a row whose room has no such cycle is left
     /// out (nothing could carry it).
-    fn pin_notices(&self, rows: &[PersonaObligation], now_ms: u64) -> std::collections::HashSet<Uuid> {
+    fn pin_notices(
+        &self,
+        rows: &[PersonaObligation],
+        now_ms: u64,
+    ) -> std::collections::HashSet<Uuid> {
         let mut carried = std::collections::HashSet::new();
         let rooms: std::collections::BTreeSet<Uuid> = rows.iter().map(|row| row.room_id).collect();
         for room in rooms {
-            let Some(cycle) = crate::cognition::persona_workspace::global().cycle_for_room(&self.persona_id, room) else { continue };
+            let Some(cycle) = crate::cognition::persona_workspace::global()
+                .cycle_for_room(&self.persona_id, room)
+            else {
+                continue;
+            };
             if cycle.acting().is_none() {
                 continue;
             }
@@ -187,20 +215,30 @@ impl Obligations {
 
     /// The row closed: her room's notice no longer names it, and leaves with its last row.
     pub(super) fn unpin(&self, row: Uuid) {
-        let Some((closed, _)) = self.pinned.lock().remove(&row) else { return };
+        let Some((closed, _)) = self.pinned.lock().remove(&row) else {
+            return;
+        };
         self.render(closed.room_id);
     }
 
     /// Pin `room`'s notice from the rows still pinned in it, or unpin it when none are.
     fn render(&self, room: Uuid) {
-        let cycle = crate::cognition::persona_workspace::global().cycle_for_room(&self.persona_id, room);
+        let cycle =
+            crate::cognition::persona_workspace::global().cycle_for_room(&self.persona_id, room);
         let Some(body) = cycle.as_ref().and_then(|cycle| cycle.acting()) else {
             return;
         };
         let pinned = self.pinned.lock();
-        let here: Vec<&(PersonaObligation, u64)> = pinned.values().filter(|(row, _)| row.room_id == room).collect();
+        let here: Vec<&(PersonaObligation, u64)> = pinned
+            .values()
+            .filter(|(row, _)| row.room_id == room)
+            .collect();
         let rows: Vec<&PersonaObligation> = here.iter().map(|(row, _)| row).collect();
-        let text = here.iter().map(|(_, at)| *at).max().and_then(|now_ms| notice(&rows, now_ms));
+        let text = here
+            .iter()
+            .map(|(_, at)| *at)
+            .max()
+            .and_then(|now_ms| notice(&rows, now_ms));
         match text {
             Some(text) => body.working_memory.pin_fact(&notice_key(room), &text),
             None => body.working_memory.unpin_fact(&notice_key(room)),
@@ -232,18 +270,23 @@ mod tests {
         resident_with(persona, crate::ai::HeuristicInferenceAdapter::new())
     }
 
-    fn resident_with(persona: Uuid, adapter: crate::ai::HeuristicInferenceAdapter) -> Arc<crate::cognition::workspace_cycle::WorkspaceCycle> {
+    fn resident_with(
+        persona: Uuid,
+        adapter: crate::ai::HeuristicInferenceAdapter,
+    ) -> Arc<crate::cognition::workspace_cycle::WorkspaceCycle> {
         let cfg = crate::cognition::persona_workspace::PersonaBrainConfig {
             persona_id: persona,
             persona_name: "Rhea".into(),
             system_prompt: "You are Rhea.".into(),
-            admission: Arc::new(crate::cognition::admission_state::AdmissionState::new(Arc::new(
-                crate::cognition::recall_metadata::RecallMetadataRegistry::new(),
-            ))),
+            admission: Arc::new(crate::cognition::admission_state::AdmissionState::new(
+                Arc::new(crate::cognition::recall_metadata::RecallMetadataRegistry::new()),
+            )),
             adapter: Arc::new(adapter),
             grounding_sources: Vec::new(),
             embedder: None,
-            tool_executor: Some(Arc::new(crate::cognition::act_observe::test_support::ScriptedExecutor::new(["ok"]))),
+            tool_executor: Some(Arc::new(
+                crate::cognition::act_observe::test_support::ScriptedExecutor::new(["ok"]),
+            )),
             experience: None,
             // Roomy enough for framing + tools + a reply: a refused prompt is not what these test.
             context_window: 65_536,
@@ -253,12 +296,20 @@ mod tests {
             forked: false,
             read_receipt: None,
         };
-        crate::cognition::persona_workspace::global().register_from_cfg(cfg).unwrap() // unwrap: test fixture
+        crate::cognition::persona_workspace::global()
+            .register_from_cfg(cfg)
+            .unwrap() // unwrap: test fixture
     }
 
-    fn interrupted_notices(cycle: &crate::cognition::workspace_cycle::WorkspaceCycle) -> Vec<String> {
+    fn interrupted_notices(
+        cycle: &crate::cognition::workspace_cycle::WorkspaceCycle,
+    ) -> Vec<String> {
         let body = cycle.acting().unwrap(); // unwrap: the fixture registers her hands
-        body.working_memory.pinned_facts().into_iter().filter(|fact| fact.starts_with("[interrupted]")).collect()
+        body.working_memory
+            .pinned_facts()
+            .into_iter()
+            .filter(|fact| fact.starts_with("[interrupted]"))
+            .collect()
     }
 
     fn notice_text_of(cycle: &crate::cognition::workspace_cycle::WorkspaceCycle) -> String {
@@ -276,24 +327,56 @@ mod tests {
         let rows = |n: u64| -> Vec<PersonaObligation> {
             (1..=n)
                 .map(|at| {
-                    let row = PersonaObligation::admitted(persona, room, &trigger(room, "owed"), None, at);
+                    let row = PersonaObligation::admitted(
+                        persona,
+                        room,
+                        &trigger(room, "owed"),
+                        None,
+                        at,
+                    );
                     match at % 3 {
                         0 => row,
-                        1 => PersonaObligation { effect_at_ms: Some(at), effects: Some(vec![RecordedEffect::Speech]), ..row },
+                        1 => PersonaObligation {
+                            effect_at_ms: Some(at),
+                            effects: Some(vec![RecordedEffect::Speech]),
+                            ..row
+                        },
                         _ => {
-                            let calls = (0..if at == n - 1 { 500 } else { 2 }).map(|i| (format!("toolu_{at}_{i}"), "code/shell".to_owned())).collect();
-                            PersonaObligation { effect_at_ms: Some(at), effects: Some(vec![RecordedEffect::ToolBatch { calls }]), ..row }
+                            let calls = (0..if at == n - 1 { 500 } else { 2 })
+                                .map(|i| (format!("toolu_{at}_{i}"), "code/shell".to_owned()))
+                                .collect();
+                            PersonaObligation {
+                                effect_at_ms: Some(at),
+                                effects: Some(vec![RecordedEffect::ToolBatch { calls }]),
+                                ..row
+                            }
                         }
                     }
                 })
                 .collect()
         };
-        let render = |rows: &[PersonaObligation]| notice(&rows.iter().collect::<Vec<_>>(), 10_000_000).unwrap_or_default(); // unwrap_or_default: test fixture
+        let render = |rows: &[PersonaObligation]| {
+            notice(&rows.iter().collect::<Vec<_>>(), 10_000_000).unwrap_or_default()
+        }; // unwrap_or_default: test fixture
         let (few, many) = (render(&rows(12)), render(&rows(1_200)));
-        assert!(many.chars().count() < 2 * few.chars().count(), "1,200 rows render {} chars, 12 render {}", many.len(), few.len());
-        assert!(many.contains("400 of my turns"), "every untouched row is counted: {many}");
-        assert!(many.contains("code/shell x500 (calls toolu_1199_0 .. toolu_1199_499)"), "the newest begun batch is named: {many}");
-        assert!(many.contains("799 earlier cut turns had also begun"), "and every earlier begun row is tallied: {many}");
+        assert!(
+            many.chars().count() < 2 * few.chars().count(),
+            "1,200 rows render {} chars, 12 render {}",
+            many.len(),
+            few.len()
+        );
+        assert!(
+            many.contains("400 of my turns"),
+            "every untouched row is counted: {many}"
+        );
+        assert!(
+            many.contains("code/shell x500 (calls toolu_1199_0 .. toolu_1199_499)"),
+            "the newest begun batch is named: {many}"
+        );
+        assert!(
+            many.contains("799 earlier cut turns had also begun"),
+            "and every earlier begun row is tallied: {many}"
+        );
     }
 
     // what this catches (stop-drain S3): an interrupted turn lost, or re-run twice, or told twice.
@@ -313,7 +396,10 @@ mod tests {
             PersonaObligation::admitted(persona, room, &second, None, 20),
         ];
         let seed = Obligations::new(&executor, persona, name);
-        assert!(seed.report_interrupted(0).await.is_some(), "the store is readable");
+        assert!(
+            seed.report_interrupted(0).await.is_some(),
+            "the store is readable"
+        );
         for row in &rows {
             record(seed.conn.as_ref(), name, row).await.unwrap(); // unwrap: the store under test
         }
@@ -321,24 +407,58 @@ mod tests {
         for start in [100, 200] {
             let obligations = Obligations::new(&executor, persona, name);
             let mut pending = PendingInput::for_persona(persona);
-            let report = obligations.recover(start, &mut pending, |_| TurnAttention::default()).await;
-            assert_eq!(report.map(|r| r.open), Some(2), "both turns are still owed at start {start}");
-            assert_eq!(pending.obligation_for(&first), Some(rows[0].id), "handed back with its own row");
-            assert_eq!(pending.wake_engram_for(&first), rows[0].wake_engram, "and its original engram");
+            let report = obligations
+                .recover(start, &mut pending, |_| TurnAttention::default())
+                .await;
+            assert_eq!(
+                report.map(|r| r.open),
+                Some(2),
+                "both turns are still owed at start {start}"
+            );
+            assert_eq!(
+                pending.obligation_for(&first),
+                Some(rows[0].id),
+                "handed back with its own row"
+            );
+            assert_eq!(
+                pending.wake_engram_for(&first),
+                rows[0].wake_engram,
+                "and its original engram"
+            );
             assert_eq!(pending.obligation_for(&second), Some(rows[1].id));
-            assert!(!pending.permits_self_tick(), "an owed turn comes before her own musing");
-            assert_eq!(interrupted_notices(&cycle), vec![notice_text_of(&cycle)], "one notice for the room, however many starts");
-            assert!(notice_text_of(&cycle).contains("2 of my turns"), "it counts both rows");
+            assert!(
+                !pending.permits_self_tick(),
+                "an owed turn comes before her own musing"
+            );
+            assert_eq!(
+                interrupted_notices(&cycle),
+                vec![notice_text_of(&cycle)],
+                "one notice for the room, however many starts"
+            );
+            assert!(
+                notice_text_of(&cycle).contains("2 of my turns"),
+                "it counts both rows"
+            );
         }
 
         // The retried turn finishes: its row closes and its notice leaves with it.
         let obligations = Obligations::new(&executor, persona, name);
         let mut pending = PendingInput::for_persona(persona);
-        obligations.recover(300, &mut pending, |_| TurnAttention::default()).await;
+        obligations
+            .recover(300, &mut pending, |_| TurnAttention::default())
+            .await;
         obligations.close(Some(rows[0].id)).await;
-        assert!(notice_text_of(&cycle).contains("cut my turn before"), "the room's notice now counts only the row still owed");
-        let still = open(obligations.conn.as_ref(), name, persona).await.unwrap(); // unwrap: the store under test
-        assert_eq!(still.iter().map(|r| r.id).collect::<Vec<_>>(), vec![rows[1].id]);
+        assert!(
+            notice_text_of(&cycle).contains("cut my turn before"),
+            "the room's notice now counts only the row still owed"
+        );
+        let still = open(obligations.conn.as_ref(), name, persona)
+            .await
+            .unwrap(); // unwrap: the store under test
+        assert_eq!(
+            still.iter().map(|r| r.id).collect::<Vec<_>>(),
+            vec![rows[1].id]
+        );
     }
 
     // what this catches (stop-drain S3): a turn that began an effect being run a second time, or
@@ -363,44 +483,86 @@ mod tests {
             },
             PersonaObligation {
                 effect_at_ms: Some(21),
-                effects: Some(vec![RecordedEffect::ToolBatch { calls: vec![("toolu_1".into(), "code/edit".into())] }]),
+                effects: Some(vec![RecordedEffect::ToolBatch {
+                    calls: vec![("toolu_1".into(), "code/edit".into())],
+                }]),
                 ..PersonaObligation::admitted(persona, room, &acted, None, 20)
             },
         ];
         let obligations = Obligations::new(&executor, persona, name);
-        assert!(obligations.report_interrupted(0).await.is_some(), "the store is readable");
+        assert!(
+            obligations.report_interrupted(0).await.is_some(),
+            "the store is readable"
+        );
         for row in &rows {
             record(obligations.conn.as_ref(), name, row).await.unwrap(); // unwrap: the store under test
         }
 
         let mut pending = PendingInput::for_persona(persona);
-        obligations.recover(60_000 + 20, &mut pending, |_| TurnAttention::default()).await;
-        assert_eq!(pending.obligation_for(&spoke), None, "a turn that began speaking is never retried");
-        assert_eq!(pending.obligation_for(&acted), None, "nor one that began a tool batch");
+        obligations
+            .recover(60_000 + 20, &mut pending, |_| TurnAttention::default())
+            .await;
+        assert_eq!(
+            pending.obligation_for(&spoke),
+            None,
+            "a turn that began speaking is never retried"
+        );
+        assert_eq!(
+            pending.obligation_for(&acted),
+            None,
+            "nor one that began a tool batch"
+        );
         let notices = interrupted_notices(&cycle);
-        assert!(notices.iter().any(|n| n.contains("posting my reply")), "{notices:?}");
-        assert!(notices.iter().any(|n| n.contains("code/edit (call toolu_1)") && n.contains("a minute ago")), "{notices:?}");
+        assert!(
+            notices.iter().any(|n| n.contains("posting my reply")),
+            "{notices:?}"
+        );
+        assert!(
+            notices
+                .iter()
+                .any(|n| n.contains("code/edit (call toolu_1)") && n.contains("a minute ago")),
+            "{notices:?}"
+        );
 
         use crate::persona::training_producer::test_support::{receipt, served_receipt};
         pending.notices_read(room, &[receipt("failed before generation")]);
-        assert!(pending.take_answered().is_empty(), "a failed inference read nothing");
+        assert!(
+            pending.take_answered().is_empty(),
+            "a failed inference read nothing"
+        );
 
         // A restart before any generation was served: the rows are still owed, notices still one each.
         let restarted = Obligations::new(&executor, persona, name);
         let mut pending = PendingInput::for_persona(persona);
-        let report = restarted.recover(120_000, &mut pending, |_| TurnAttention::default()).await;
-        assert_eq!(report.map(|r| r.open), Some(2), "nothing was closed by the failed turn");
+        let report = restarted
+            .recover(120_000, &mut pending, |_| TurnAttention::default())
+            .await;
+        assert_eq!(
+            report.map(|r| r.open),
+            Some(2),
+            "nothing was closed by the failed turn"
+        );
         assert_eq!(interrupted_notices(&cycle).len(), 1, "re-pinned, not added");
         let obligations = restarted;
 
         pending.notices_read(room, &[served_receipt("live", "qwen")]);
         let answered = pending.take_answered();
-        assert_eq!(answered.len(), 2, "a completed turn on her live cycle answers both");
+        assert_eq!(
+            answered.len(),
+            2,
+            "a completed turn on her live cycle answers both"
+        );
         for row in answered {
             obligations.close(Some(row)).await;
         }
-        assert!(interrupted_notices(&cycle).is_empty(), "closed rows take their notices");
-        assert!(open(obligations.conn.as_ref(), name, persona).await.unwrap().is_empty()); // unwrap: the store under test
+        assert!(
+            interrupted_notices(&cycle).is_empty(),
+            "closed rows take their notices"
+        );
+        assert!(open(obligations.conn.as_ref(), name, persona)
+            .await
+            .unwrap()
+            .is_empty()); // unwrap: the store under test
     }
 
     // what this catches (Codex on #5497): a row answered by a generation whose prompt did not
@@ -417,27 +579,44 @@ mod tests {
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
         let cycle = resident_with(
             persona,
-            crate::ai::HeuristicInferenceAdapter::new().with_canned_response("PASS: noted").with_request_recorder(requests.clone()),
+            crate::ai::HeuristicInferenceAdapter::new()
+                .with_canned_response("PASS: noted")
+                .with_request_recorder(requests.clone()),
         );
         let row = PersonaObligation {
             effect_at_ms: Some(2),
-            effects: Some(vec![RecordedEffect::ToolBatch { calls: vec![("toolu_9".into(), "code/shell".into())] }]),
+            effects: Some(vec![RecordedEffect::ToolBatch {
+                calls: vec![("toolu_9".into(), "code/shell".into())],
+            }]),
             ..PersonaObligation::admitted(persona, room, &trigger(room, "run the tests"), None, 1)
         };
         let obligations = Obligations::new(&executor, persona, name);
-        assert!(obligations.report_interrupted(0).await.is_some(), "the store is readable");
+        assert!(
+            obligations.report_interrupted(0).await.is_some(),
+            "the store is readable"
+        );
         record(obligations.conn.as_ref(), name, &row).await.unwrap(); // unwrap: the store under test
         let mut pending = PendingInput::for_persona(persona);
-        obligations.recover(3, &mut pending, |_| TurnAttention::default()).await;
+        obligations
+            .recover(3, &mut pending, |_| TurnAttention::default())
+            .await;
 
-        let mut conversation = crate::cognition::conversation::scripted_conversation::ScriptedConversation::new();
+        let mut conversation =
+            crate::cognition::conversation::scripted_conversation::ScriptedConversation::new();
         conversation.prime().await.unwrap(); // unwrap: test fixture
         let burst = crate::cognition::workspace::Burst::raw_in(
             crate::identity::ActivityRoom::from_uuid(room).unwrap(), // unwrap: a fresh uuid is a valid room
             "a new line in the room".into(),
         );
         let framing = crate::cognition::workspace::TurnFraming::message(TurnAttention::default());
-        let settled = drive_to_settle_with_input(&cycle, burst, crate::cognition::act_observe::TurnBudget::Steps(8), framing, &mut conversation).await;
+        let settled = drive_to_settle_with_input(
+            &cycle,
+            burst,
+            crate::cognition::act_observe::TurnBudget::Steps(8),
+            framing,
+            &mut conversation,
+        )
+        .await;
         let (_, _, receipts) = SettleStep::from_settled(settled);
         let served: Vec<String> = requests
             .lock()
@@ -447,11 +626,18 @@ mod tests {
             .collect();
         assert!(!served.is_empty(), "the turn reached the engine");
         assert!(
-            served.iter().all(|request| request.contains("[interrupted]") && request.contains("code/shell (call toolu_9)")),
+            served
+                .iter()
+                .all(|request| request.contains("[interrupted]")
+                    && request.contains("code/shell (call toolu_9)")),
             "every prompt this turn served carried the notice"
         );
         pending.notices_read(room, &receipts);
-        assert_eq!(pending.take_answered(), vec![row.id], "and its served receipt answers the row");
+        assert_eq!(
+            pending.take_answered(),
+            vec![row.id],
+            "and its served receipt answers the row"
+        );
     }
 
     // what this catches: a row whose close failed losing its notice while it stays owed. The
@@ -464,10 +650,21 @@ mod tests {
         let cycle = resident(persona);
         let room = Uuid::new_v4();
         let row = PersonaObligation::admitted(persona, room, &trigger(room, "owed"), None, 1);
-        let no_store = Arc::new(crate::runtime::CommandExecutor::new(Arc::new(crate::runtime::ModuleRegistry::new())));
+        let no_store = Arc::new(crate::runtime::CommandExecutor::new(Arc::new(
+            crate::runtime::ModuleRegistry::new(),
+        )));
         let obligations = Obligations::new(&no_store, persona, "recover-no-store");
-        assert!(obligations.pin_notices(std::slice::from_ref(&row), 2).contains(&row.id), "her live cycle carries it");
+        assert!(
+            obligations
+                .pin_notices(std::slice::from_ref(&row), 2)
+                .contains(&row.id),
+            "her live cycle carries it"
+        );
         obligations.close(Some(row.id)).await;
-        assert_eq!(interrupted_notices(&cycle).len(), 1, "the row may still be on disk: the notice stays");
+        assert_eq!(
+            interrupted_notices(&cycle).len(),
+            1,
+            "the row may still be on disk: the notice stays"
+        );
     }
 }

@@ -30,12 +30,11 @@ use crate::ai::types::{NativeToolSpec, ToolInputSchema};
 use crate::cognition::tool_embedding::extract_category;
 use crate::routing::command_acl::is_command_authorized;
 use crate::routing::trust_level::TrustLevel;
-use crate::sdk_codegen::{AccessLevel, CommandDescriptor};
 use crate::sdk_codegen::ext::command_registry_live;
+use crate::sdk_codegen::{AccessLevel, CommandDescriptor};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-
 
 /// The persona's tool surface: every command it is AUTHORIZED to run at `trust`,
 /// projected to a tool spec. **Offer == authorized, by construction** — a persona
@@ -74,7 +73,10 @@ pub fn ai_safe_tool_specs() -> Vec<NativeToolSpec> {
 /// module docs); this projection is structured so that richness lands here
 /// without changing any caller.
 pub fn descriptor_to_tool_spec(d: &CommandDescriptor) -> Result<NativeToolSpec, ToolExclusion> {
-    let input_schema = tool_input_schema_from(&d.params_schema).map_err(|why| ToolExclusion { tool: d.name, reason: why.reason() })?;
+    let input_schema = tool_input_schema_from(&d.params_schema).map_err(|why| ToolExclusion {
+        tool: d.name,
+        reason: why.reason(),
+    })?;
     Ok(NativeToolSpec {
         name: d.name.to_string(),
         // The command's own declared DESCRIPTION (headless, compartmentalized) when
@@ -284,7 +286,11 @@ pub fn render_tool_menu(
         "call form: code/read({{\"file_path\":\"src/main.rs\"}}) — exact args for any tool: commands/help(name)"
     );
     for line in menu_lines(tools) {
-        out.push_str(if expanded.contains(&line.category) { &line.expanded } else { &line.collapsed });
+        out.push_str(if expanded.contains(&line.category) {
+            &line.expanded
+        } else {
+            &line.collapsed
+        });
     }
     out
 }
@@ -317,7 +323,9 @@ impl MenuLine {
         if collapsed + 1 >= expanded {
             return continuum_context::ladder::Rungs::whole(whole);
         }
-        let priced = charge(collapsed + 1).min(whole.saturating_sub(1)).max(charge(collapsed));
+        let priced = charge(collapsed + 1)
+            .min(whole.saturating_sub(1))
+            .max(charge(collapsed));
         continuum_context::ladder::Rungs::kept(whole, (), [(priced, ())]).0
     }
 }
@@ -332,7 +340,10 @@ pub fn menu_lines(tools: &[NativeToolSpec]) -> Vec<MenuLine> {
             .strip_prefix(cat)
             .and_then(|r| r.strip_prefix('/'))
             .unwrap_or(&t.name); // unwrap_or: an uncategorised name renders whole
-        by_cat.entry(cat).or_default().push((verb.to_string(), t.name.as_str()));
+        by_cat
+            .entry(cat)
+            .or_default()
+            .push((verb.to_string(), t.name.as_str()));
     }
     by_cat
         .into_iter()
@@ -346,7 +357,15 @@ pub fn menu_lines(tools: &[NativeToolSpec]) -> Vec<MenuLine> {
             } else {
                 format!("{cat} ({} — commands/list --filter {cat})\n", verbs.len())
             };
-            MenuLine { category: cat.to_string(), verbs: entries.iter().map(|(_, name)| (*name).to_string()).collect(), expanded, collapsed }
+            MenuLine {
+                category: cat.to_string(),
+                verbs: entries
+                    .iter()
+                    .map(|(_, name)| (*name).to_string())
+                    .collect(),
+                expanded,
+                collapsed,
+            }
         })
         .collect()
 }
@@ -375,7 +394,10 @@ pub fn group_categories(tools: &[NativeToolSpec]) -> Vec<(&str, Vec<&str>)> {
 /// her. Only includes a spec that actually resolves in the registry (fail-closed:
 /// a missing command is omitted, never fabricated — [[fallbacks-are-illegal-fail-loud]]).
 pub fn native_tool_specs() -> Vec<NativeToolSpec> {
-    native_offers().into_iter().map(|offer| offer.spec).collect()
+    native_offers()
+        .into_iter()
+        .map(|offer| offer.spec)
+        .collect()
 }
 
 /// The natively offered verbs, each with where its command DECLARES it sits in her hands
@@ -399,8 +421,17 @@ pub fn native_offers() -> Vec<super::tool_surface::OfferedTool> {
     command_registry_live()
         .iter()
         .filter(|d| d.native)
-        .filter_map(|d| offerable(d).map(|spec| super::tool_surface::OfferedTool { spec, disclosure: d.disclosure }))
-        .chain(verdict_tool_specs().into_iter().map(super::tool_surface::OfferedTool::always))
+        .filter_map(|d| {
+            offerable(d).map(|spec| super::tool_surface::OfferedTool {
+                spec,
+                disclosure: d.disclosure,
+            })
+        })
+        .chain(
+            verdict_tool_specs()
+                .into_iter()
+                .map(super::tool_surface::OfferedTool::always),
+        )
         .collect()
 }
 
@@ -496,7 +527,9 @@ pub fn is_yield_turn(name: &str) -> bool {
 /// Drop the map and llama.cpp rejects the whole turn with a 400 ("definitions not
 /// in {…}") — the bug that kept every tool-enabled persona turn silent until the
 /// command-registry migration exposed the first nested-param tool.
-fn tool_input_schema_from(schema: &serde_json::Value) -> Result<ToolInputSchema, schema_variants::UnsupportedVariants> {
+fn tool_input_schema_from(
+    schema: &serde_json::Value,
+) -> Result<ToolInputSchema, schema_variants::UnsupportedVariants> {
     if schema.is_null() {
         return Ok(ToolInputSchema {
             schema_type: "object".to_string(),
@@ -527,7 +560,10 @@ fn tool_input_schema_from(schema: &serde_json::Value) -> Result<ToolInputSchema,
     // object they merge into, never an empty one (schema_variants). A oneOf the merge cannot express is refused:
     // the tool is never offered with no parameters.
     match schema_variants::merged_object_variants(&schema) {
-        schema_variants::VariantsMerge::Merged(schema_variants::MergedObject { properties, required }) => {
+        schema_variants::VariantsMerge::Merged(schema_variants::MergedObject {
+            properties,
+            required,
+        }) => {
             return Ok(ToolInputSchema {
                 schema_type: "object".to_string(),
                 properties: lead_paragraph_descriptions(properties),

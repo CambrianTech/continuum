@@ -186,7 +186,9 @@ pub(super) async fn run_persona_host(
                 std::time::Duration::from_secs(120),
             )
             .await;
-            let verified = applied.as_ref().filter(|state| external_lane || state.ready_verified_at_ms.is_some());
+            let verified = applied
+                .as_ref()
+                .filter(|state| external_lane || state.ready_verified_at_ms.is_some());
             let decode_ready = supervisor.refresh_serving(verified);
             let ready_state = (decode_ready, booted);
             let ready_row_due = match last_ready_row {
@@ -271,9 +273,7 @@ pub(super) async fn run_persona_host(
                 // `registry.register`; the hosting half (adapter + cognition
                 // loop) is ours. Each serving-plan edge, host any registered
                 // citizen with no attached service loop.
-                let summary = supervisor
-                    .host_unattended(tool_executor.clone())
-                    .await;
+                let summary = supervisor.host_unattended(tool_executor.clone()).await;
                 if summary.hosted > 0 {
                     tracing::info!(
                         hosted = summary.hosted,
@@ -350,7 +350,8 @@ fn pull_first_boot_model_if_no_local_gguf(tool_executor: &Arc<crate::runtime::Co
     let none_local = crate::model_registry::catalog::models()
         .iter()
         .all(|m| crate::model_registry::artifacts::resolve_gguf_for_model(m).is_none());
-    let opted_out = continuum_base::config_env::read("CONTINUUM_NO_AUTO_PULL").is_some_and(|v| v == "1");
+    let opted_out =
+        continuum_base::config_env::read("CONTINUUM_NO_AUTO_PULL").is_some_and(|v| v == "1");
     if none_local && !opted_out {
         const FIRST_BOOT_MODEL: &str = "continuum-ai/qwen3.5-4b-code-forged-GGUF";
         continuum_base::probe!(

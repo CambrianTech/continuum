@@ -95,7 +95,11 @@ pub fn slot_counts_of(slots: &serde_json::Value) -> Option<Vec<SlotCount>> {
 /// when the same slots serve the same tasks at both reads and none had prompt left at the
 /// first: nothing but decode can have run between them. `None` otherwise, or when nothing
 /// decoded.
-pub fn clean_decode(before: &[SlotCount], now: &[SlotCount], elapsed_ms: u64) -> Option<(u32, f64)> {
+pub fn clean_decode(
+    before: &[SlotCount],
+    now: &[SlotCount],
+    elapsed_ms: u64,
+) -> Option<(u32, f64)> {
     if elapsed_ms == 0 || elapsed_ms > MAX_READ_GAP_MS {
         return None;
     }
@@ -116,7 +120,10 @@ pub fn clean_decode(before: &[SlotCount], now: &[SlotCount], elapsed_ms: u64) ->
         return None;
     }
     let streams = busy.len() as u32;
-    Some((streams, decoded as f64 * 1000.0 / elapsed_ms as f64 / f64::from(streams)))
+    Some((
+        streams,
+        decoded as f64 * 1000.0 / elapsed_ms as f64 / f64::from(streams),
+    ))
 }
 
 /// Tokens prefilled between two reads, summed over slots. A slot on the same task counts
@@ -149,8 +156,13 @@ impl PrefillWindow {
             // A relaunch between the reads: the gap held no reads, or a slot's task counter
             // went backwards (a fresh engine numbers its tasks from zero). Neither interval
             // is prefill time; the window resumes from this read.
-            let restarted = now.iter().any(|s| before.iter().any(|b| b.id == s.id && s.task < b.task));
-            if now_ms.saturating_sub(at) <= MAX_READ_GAP_MS && !restarted && before.iter().any(SlotCount::prefilling) {
+            let restarted = now
+                .iter()
+                .any(|s| before.iter().any(|b| b.id == s.id && s.task < b.task));
+            if now_ms.saturating_sub(at) <= MAX_READ_GAP_MS
+                && !restarted
+                && before.iter().any(SlotCount::prefilling)
+            {
                 self.tokens += prefilled_between(&before, &now);
                 self.busy_ms += now_ms.saturating_sub(at);
             }
@@ -221,7 +233,8 @@ static WINDOW: LazyLock<parking_lot::Mutex<PrefillWindow>> = LazyLock::new(Defau
 /// reads pair only on the SAME engine: a relaunch or a model switch restarts task ids from 0,
 /// so an old slot and a new one could share a task id and file a bogus clean rate under the
 /// new model, just when the rule compares models (Cormac on #4489).
-static LAST_READ: LazyLock<parking_lot::Mutex<Option<(EngineRead, Vec<SlotCount>, u64)>>> = LazyLock::new(Default::default);
+static LAST_READ: LazyLock<parking_lot::Mutex<Option<(EngineRead, Vec<SlotCount>, u64)>>> =
+    LazyLock::new(Default::default);
 
 /// Which engine a read came from: the model it serves and the engine process's pid, which
 /// changes on every launch.
@@ -244,7 +257,11 @@ static KNEE: LazyLock<parking_lot::Mutex<Option<(String, u32)>>> = LazyLock::new
 /// boot measured on this node (`serving_rates`); `None` only when this model was never
 /// measured here. A window that measures no prefill keeps the last bound (see `observe_slots`).
 pub fn knee_for(model: &str) -> Option<u32> {
-    let live = KNEE.lock().as_ref().filter(|(measured, _)| measured == model).map(|(_, k)| *k);
+    let live = KNEE
+        .lock()
+        .as_ref()
+        .filter(|(measured, _)| measured == model)
+        .map(|(_, k)| *k);
     live.or_else(|| crate::inference::serving_rates::prefill_knee_for(model))
 }
 
@@ -253,7 +270,11 @@ pub fn knee_for(model: &str) -> Option<u32> {
 /// produces once fewer lanes stop thrashing the cache, and clearing on it would unclamp,
 /// thrash and clamp again, a relaunch each window (Fable on #4883). A looser bound still
 /// raises it the moment one is measured.
-pub fn next_knee(prev: Option<(String, u32)>, engine: Option<&EngineRead>, bound: Option<u32>) -> Option<(String, u32)> {
+pub fn next_knee(
+    prev: Option<(String, u32)>,
+    engine: Option<&EngineRead>,
+    bound: Option<u32>,
+) -> Option<(String, u32)> {
     match (engine, bound) {
         (Some(e), Some(b)) => Some((e.model.clone(), b)),
         _ => prev,
@@ -286,20 +307,32 @@ pub fn note_turn(cached: u32, prefilled: u32) {
 
 /// Feed one `/slots` read; when a window completes, publish the bound these inputs would
 /// set beside the lanes served. Observe-only: nothing reads this to size a lane.
-pub fn observe_slots(slots: &serde_json::Value, now_ms: u64, served_lanes: usize, engine: Option<EngineRead>) {
-    let Some(counts) = slot_counts_of(slots) else { return };
+pub fn observe_slots(
+    slots: &serde_json::Value,
+    now_ms: u64,
+    served_lanes: usize,
+    engine: Option<EngineRead>,
+) {
+    let Some(counts) = slot_counts_of(slots) else {
+        return;
+    };
     let previous = match &engine {
-        Some(e) => LAST_READ.lock().replace((e.clone(), counts.clone(), now_ms)),
+        Some(e) => LAST_READ
+            .lock()
+            .replace((e.clone(), counts.clone(), now_ms)),
         None => LAST_READ.lock().take(),
     };
     if let (Some(e), Some((was, before, at))) = (&engine, previous) {
         if was == *e {
-            if let Some((streams, tps)) = clean_decode(&before, &counts, now_ms.saturating_sub(at)) {
+            if let Some((streams, tps)) = clean_decode(&before, &counts, now_ms.saturating_sub(at))
+            {
                 crate::inference::serving_rates::observe_decode(&e.model, streams, tps, now_ms);
             }
         }
     }
-    let Some(rate) = WINDOW.lock().observe(counts, now_ms) else { return };
+    let Some(rate) = WINDOW.lock().observe(counts, now_ms) else {
+        return;
+    };
     if let Some(e) = &engine {
         crate::inference::serving_rates::observe_prefill(&e.model, rate, now_ms);
     }
@@ -333,7 +366,14 @@ mod tests {
     use super::*;
 
     fn slot(id: u64, task: i64, prompt: u64, processed: u64) -> SlotCount {
-        SlotCount { id, task, prompt, processed, processing: processed < prompt, decoded: 0 }
+        SlotCount {
+            id,
+            task,
+            prompt,
+            processed,
+            processing: processed < prompt,
+            decoded: 0,
+        }
     }
 
     // what this catches: a rate that swings with the ubatch step, or reads an idle server
@@ -364,8 +404,15 @@ mod tests {
             t += 15_000;
         }
         let rate = out.expect("five busy minutes publish a rate");
-        assert!((40.0..=50.0).contains(&rate), "~45 tok/s, not a per-read swing: {rate}");
-        assert_eq!(prefilled_between(&[slot(0, 1, 50, 50)], &[slot(0, 2, 900, 300)]), 300, "a new task counts its own progress");
+        assert!(
+            (40.0..=50.0).contains(&rate),
+            "~45 tok/s, not a per-read swing: {rate}"
+        );
+        assert_eq!(
+            prefilled_between(&[slot(0, 1, 50, 50)], &[slot(0, 2, 900, 300)]),
+            300,
+            "a new task counts its own progress"
+        );
     }
 
     // what this catches: a relaunch published as a slow rate (Kimi on #4454). The knee's
@@ -384,7 +431,11 @@ mod tests {
         assert_eq!((w.tokens, w.busy_ms), (2_048, 15_000));
         // a task counter that went backwards inside one tick is a relaunch too
         let _ = w.observe(vec![slot(0, 1, 20_000, 1_024)], 630_000);
-        assert_eq!((w.tokens, w.busy_ms), (2_048, 15_000), "a restarted engine adds nothing");
+        assert_eq!(
+            (w.tokens, w.busy_ms),
+            (2_048, 15_000),
+            "a restarted engine adds nothing"
+        );
     }
 
     // what this catches: an abandoned slot read as busy forever (Cormac on #4454). A request
@@ -392,12 +443,22 @@ mod tests {
     // slot 3, 2048 / 0, at 07:08Z); it must add no busy time, or the rate drifts to zero.
     #[test]
     fn an_idle_slot_with_stale_partial_counters_is_not_prefilling() {
-        let stale = SlotCount { id: 3, task: 40, prompt: 2_048, processed: 0, processing: false, decoded: 0 };
+        let stale = SlotCount {
+            id: 3,
+            task: 40,
+            prompt: 2_048,
+            processed: 0,
+            processing: false,
+            decoded: 0,
+        };
         let mut w = PrefillWindow::default();
         for i in 0..40u64 {
             assert_eq!(w.observe(vec![stale], i * 15_000), None);
         }
-        assert_eq!(w.busy_ms, 0, "an idle slot is idle whatever its counters say");
+        assert_eq!(
+            w.busy_ms, 0,
+            "an idle slot is idle whatever its counters say"
+        );
         let parsed = slot_counts_of(&serde_json::json!([
             {"id": 3, "id_task": 40, "n_prompt_tokens": 2048, "n_prompt_tokens_processed": 0, "is_processing": false}
         ]))
@@ -411,17 +472,49 @@ mod tests {
     // leaves the interval unmeasured rather than slow.
     #[test]
     fn only_an_interval_of_pure_decode_measures_the_decode_rate() {
-        let dec = |id: u64, task: i64, decoded: u64| SlotCount { id, task, prompt: 100, processed: 100, processing: true, decoded };
+        let dec = |id: u64, task: i64, decoded: u64| SlotCount {
+            id,
+            task,
+            prompt: 100,
+            processed: 100,
+            processing: true,
+            decoded,
+        };
         let two = [dec(0, 7, 100), dec(1, 8, 300)];
         let later = [dec(0, 7, 1_300), dec(1, 8, 1_500)];
         let (streams, tps) = clean_decode(&two, &later, 60_000).expect("pure decode");
         assert_eq!(streams, 2);
-        assert!((tps - 20.0).abs() < 1e-9, "2,400 tokens over 60 s across 2 streams: {tps}");
-        let prefilling = [dec(0, 7, 100), SlotCount { processed: 40, ..dec(1, 8, 0) }];
-        assert_eq!(clean_decode(&prefilling, &later, 60_000), None, "a neighbour still prefilling");
-        assert_eq!(clean_decode(&two, &[dec(0, 7, 1_300), dec(1, 9, 50)], 60_000), None, "a slot took a new task");
-        assert_eq!(clean_decode(&two, &[dec(0, 7, 1_300)], 60_000), None, "a stream left");
-        assert_eq!(clean_decode(&two, &later, MAX_READ_GAP_MS + 1), None, "a gap is not an interval");
+        assert!(
+            (tps - 20.0).abs() < 1e-9,
+            "2,400 tokens over 60 s across 2 streams: {tps}"
+        );
+        let prefilling = [
+            dec(0, 7, 100),
+            SlotCount {
+                processed: 40,
+                ..dec(1, 8, 0)
+            },
+        ];
+        assert_eq!(
+            clean_decode(&prefilling, &later, 60_000),
+            None,
+            "a neighbour still prefilling"
+        );
+        assert_eq!(
+            clean_decode(&two, &[dec(0, 7, 1_300), dec(1, 9, 50)], 60_000),
+            None,
+            "a slot took a new task"
+        );
+        assert_eq!(
+            clean_decode(&two, &[dec(0, 7, 1_300)], 60_000),
+            None,
+            "a stream left"
+        );
+        assert_eq!(
+            clean_decode(&two, &later, MAX_READ_GAP_MS + 1),
+            None,
+            "a gap is not an interval"
+        );
         let parsed = slot_counts_of(&serde_json::json!([
             {"id": 0, "id_task": 7, "n_prompt_tokens": 100, "n_prompt_tokens_processed": 100, "is_processing": true,
              "next_token": [{"n_decoded": 28}]}
@@ -440,11 +533,26 @@ mod tests {
     #[test]
     fn the_plan_serves_the_tighter_knee_floored() {
         use crate::inference::decode_knee::{knee_lanes, MIN_KNEE_LANES};
-        assert_eq!(knee_lanes(6, tighter_knee(None, Some(1))), MIN_KNEE_LANES, "the IntelMac: bound 1, floored");
-        assert_eq!(knee_lanes(6, tighter_knee(Some(4), Some(1))), MIN_KNEE_LANES);
-        assert_eq!(tighter_knee(Some(3), Some(8)), Some(3), "a looser prefill bound never raises the decode knee");
+        assert_eq!(
+            knee_lanes(6, tighter_knee(None, Some(1))),
+            MIN_KNEE_LANES,
+            "the IntelMac: bound 1, floored"
+        );
+        assert_eq!(
+            knee_lanes(6, tighter_knee(Some(4), Some(1))),
+            MIN_KNEE_LANES
+        );
+        assert_eq!(
+            tighter_knee(Some(3), Some(8)),
+            Some(3),
+            "a looser prefill bound never raises the decode knee"
+        );
         assert_eq!(tighter_knee(Some(3), None), Some(3));
-        assert_eq!(tighter_knee(None, None), None, "neither measured: the roster's demand stands");
+        assert_eq!(
+            tighter_knee(None, None),
+            None,
+            "neither measured: the roster's demand stands"
+        );
     }
 
     // what this catches (Fable on #4883): the clamp's own success clearing it. Fewer lanes
@@ -453,14 +561,29 @@ mod tests {
     // bound may replace the last, looser or tighter.
     #[test]
     fn a_window_that_measures_no_prefill_keeps_the_last_bound() {
-        let engine = EngineRead { model: "coder-1.5b".into(), pid: 7 };
+        let engine = EngineRead {
+            model: "coder-1.5b".into(),
+            pid: 7,
+        };
         let k = next_knee(None, Some(&engine), Some(1));
         assert_eq!(k, Some(("coder-1.5b".into(), 1)));
         let k = next_knee(k, Some(&engine), None);
-        assert_eq!(k, Some(("coder-1.5b".into(), 1)), "a median-0 window keeps the bound");
+        assert_eq!(
+            k,
+            Some(("coder-1.5b".into(), 1)),
+            "a median-0 window keeps the bound"
+        );
         let k = next_knee(k, None, Some(5));
-        assert_eq!(k, Some(("coder-1.5b".into(), 1)), "no engine named: nothing to attribute a bound to");
-        assert_eq!(next_knee(k, Some(&engine), Some(3)), Some(("coder-1.5b".into(), 3)), "a measured looser bound raises it");
+        assert_eq!(
+            k,
+            Some(("coder-1.5b".into(), 1)),
+            "no engine named: nothing to attribute a bound to"
+        );
+        assert_eq!(
+            next_knee(k, Some(&engine), Some(3)),
+            Some(("coder-1.5b".into(), 3)),
+            "a measured looser bound raises it"
+        );
     }
 
     #[test]
@@ -468,7 +591,11 @@ mod tests {
         let ttft = std::time::Duration::from_secs(180);
         assert_eq!(prefill_lanes(45.0, 8_000, ttft), Some(1));
         assert_eq!(prefill_lanes(450.0, 20_000, ttft), Some(4));
-        assert_eq!(prefill_lanes(45.0, 0, ttft), None, "all cache: prefill is not the limit");
+        assert_eq!(
+            prefill_lanes(45.0, 0, ttft),
+            None,
+            "all cache: prefill is not the limit"
+        );
         let mut turns = TurnPrefill::default();
         for _ in 0..5 {
             turns.note(20_000, 1_000);
@@ -481,6 +608,10 @@ mod tests {
         // the engine ring's own turn record is the one owner. 100k cached of 135k total.
         let f = turns.cache_fraction().expect("six turns carry a split");
         assert!((f - 100_000.0 / 135_000.0).abs() < 1e-9, "{f}");
-        assert_eq!(TurnPrefill::default().cache_fraction(), None, "no turns: no fraction, never 0%");
+        assert_eq!(
+            TurnPrefill::default().cache_fraction(),
+            None,
+            "no turns: no fraction, never 0%"
+        );
     }
 }

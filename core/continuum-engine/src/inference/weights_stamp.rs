@@ -57,7 +57,8 @@ impl WeightsStamp {
         Ok(Self {
             path: path.to_path_buf(),
             bytes: meta.len(),
-            modified_ns: u64::try_from(modified_ns).map_err(|_| io::Error::other("modification time past 2554"))?,
+            modified_ns: u64::try_from(modified_ns)
+                .map_err(|_| io::Error::other("modification time past 2554"))?,
             volume: id.volume,
             index: id.index,
         })
@@ -67,12 +68,19 @@ impl WeightsStamp {
     /// `read` runs and unchanged after it. A path that names another file, or none, is
     /// `Changed` whatever `read` reported, so a replacement is never mistaken for a read error;
     /// only then is `read`'s own failure `Unreadable`.
-    pub fn read_verified<T>(&self, read: impl FnOnce(&mut File) -> Result<T, String>) -> Result<T, StampRefusal> {
-        let unreadable = |e: io::Error| StampRefusal::Unreadable(format!("{}: {e}", self.path.display()));
+    pub fn read_verified<T>(
+        &self,
+        read: impl FnOnce(&mut File) -> Result<T, String>,
+    ) -> Result<T, StampRefusal> {
+        let unreadable =
+            |e: io::Error| StampRefusal::Unreadable(format!("{}: {e}", self.path.display()));
         let mut file = match File::open(&self.path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Err(StampRefusal::Changed(format!("{} is gone", self.path.display())))
+                return Err(StampRefusal::Changed(format!(
+                    "{} is gone",
+                    self.path.display()
+                )))
             }
             Err(e) => return Err(unreadable(e)),
         };
@@ -87,7 +95,10 @@ impl WeightsStamp {
         Ok(if now == *self {
             Ok(())
         } else {
-            Err(StampRefusal::Changed(format!("{} is not the file the lane was launched on", self.path.display())))
+            Err(StampRefusal::Changed(format!(
+                "{} is not the file the lane was launched on",
+                self.path.display()
+            )))
         })
     }
 }
@@ -116,12 +127,30 @@ mod tests {
         std::fs::write(&path, b"weights-a").expect("write"); // JUSTIFIED: test fixture
         std::fs::write(&other, b"weights-b").expect("write"); // JUSTIFIED: test fixture
         let stamp = WeightsStamp::of(&path).expect("stamp"); // JUSTIFIED: test fixture
-        assert_eq!(sha(&stamp), Ok(format!("{:x}", Sha256::digest(b"weights-a"))));
-        assert!(matches!(stamp.read_verified(|_| Err::<(), _>("parse failed".into())), Err(StampRefusal::Unreadable(_))), "the stamped file's own read failure may pass");
+        assert_eq!(
+            sha(&stamp),
+            Ok(format!("{:x}", Sha256::digest(b"weights-a")))
+        );
+        assert!(
+            matches!(
+                stamp.read_verified(|_| Err::<(), _>("parse failed".into())),
+                Err(StampRefusal::Unreadable(_))
+            ),
+            "the stamped file's own read failure may pass"
+        );
 
         std::fs::rename(&other, &path).expect("replace"); // JUSTIFIED: test fixture
-        assert!(matches!(sha(&stamp), Err(StampRefusal::Changed(_))), "a replaced path is another file");
-        assert!(matches!(stamp.read_verified(|_| Err::<(), _>("parse failed".into())), Err(StampRefusal::Changed(_))), "a replacement outranks the reader's error");
+        assert!(
+            matches!(sha(&stamp), Err(StampRefusal::Changed(_))),
+            "a replaced path is another file"
+        );
+        assert!(
+            matches!(
+                stamp.read_verified(|_| Err::<(), _>("parse failed".into())),
+                Err(StampRefusal::Changed(_))
+            ),
+            "a replacement outranks the reader's error"
+        );
         std::fs::remove_file(&path).expect("remove"); // JUSTIFIED: test fixture
         assert!(matches!(sha(&stamp), Err(StampRefusal::Changed(_))));
     }

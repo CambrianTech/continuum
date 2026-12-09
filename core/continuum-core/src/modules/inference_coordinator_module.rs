@@ -95,10 +95,9 @@ impl InferenceCoordinatorModule {
     pub fn register_with_broker(&self, broker: &PressureBroker) {
         let genes: Arc<dyn crate::inference::coordinator_pool::DeviceTenant> =
             crate::genome::gene_residency::GeneResidency::global().clone();
-        broker.register(
-            Arc::new(CoordinatorResourcePool::new(self.coordinator.clone()).with_tenant(genes))
-                as Arc<dyn ResourcePool>,
-        );
+        broker.register(Arc::new(
+            CoordinatorResourcePool::new(self.coordinator.clone()).with_tenant(genes),
+        ) as Arc<dyn ResourcePool>);
     }
 }
 
@@ -139,9 +138,9 @@ impl ServiceModule for InferenceCoordinatorModule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::resources::throughput_class::{ResourceClass, TargetSilicon};
     use crate::inference::planning::adaptive_throughput::ThroughputLaneBudget;
     use crate::paging::{BrokerConfig, PressureBroker};
+    use crate::resources::throughput_class::{ResourceClass, TargetSilicon};
 
     fn test_config() -> CoordinatorConfig {
         CoordinatorConfig {

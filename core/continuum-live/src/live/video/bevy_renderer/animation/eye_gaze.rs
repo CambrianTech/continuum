@@ -8,15 +8,13 @@ use super::components::*;
 /// Animate eye gaze on entities with EyeGaze + Skeleton or MorphTargets.
 pub(in crate::live::video::bevy_renderer) fn animate_eye_gaze(
     time: Res<Time>,
-    query: Query<
-        (
-            &EyeGaze,
-            &Skeleton,
-            Option<&MorphTargets>,
-            Option<&MorphMeshLink>,
-            Has<Speaking>,
-        ),
-    >,
+    query: Query<(
+        &EyeGaze,
+        &Skeleton,
+        Option<&MorphTargets>,
+        Option<&MorphMeshLink>,
+        Has<Speaking>,
+    )>,
     mut morph_weights: Query<&mut MorphWeights>,
     mut transforms: Query<&mut Transform>,
 ) {

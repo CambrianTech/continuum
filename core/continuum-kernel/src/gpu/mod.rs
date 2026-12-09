@@ -8,15 +8,15 @@
 //! GpuMemoryManager detects real VRAM at startup (Metal/CUDA), enforces
 //! per-subsystem budgets, and provides an RAII allocation guard pattern.
 
-/// The GPU adapter contract: backends supply a sample, the base owns the rest.
-/// Read this before adding a Vulkan/MLX/ROCm backend — implement `GpuDeviceProbe`,
-/// never `GpuMonitor` directly.
-pub mod device_probe;
 /// Per-platform adapters. ALL `#[cfg(target_os = ...)]` for GPU backends lives in
 /// `backends/mod.rs` and nowhere else — see that file for why.
 pub mod backends;
 /// The `gpu/*` typed commands (one verb per file); they move with their module.
 pub mod commands;
+/// The GPU adapter contract: backends supply a sample, the base owns the rest.
+/// Read this before adding a Vulkan/MLX/ROCm backend — implement `GpuDeviceProbe`,
+/// never `GpuMonitor` directly.
+pub mod device_probe;
 pub mod eviction_registry;
 // detect_gpu panics on a host with no GPU until card 461a951e (kernel buffers and GPU
 // detection get owners) lands; then delete this allow.

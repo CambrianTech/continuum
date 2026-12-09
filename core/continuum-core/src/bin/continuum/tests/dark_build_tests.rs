@@ -13,7 +13,8 @@ fn the_deploy_log_handle_is_one_bash_can_run_under() {
     let dir = tempfile::tempdir().expect("tempdir");
     let log = dir.path().join("deploy.log");
     std::fs::write(&log, "seed\n").expect("seed");
-    let bash = continuum_base::shell_portable::locate_bash().expect("Git bash is a build prerequisite on Windows");
+    let bash = continuum_base::shell_portable::locate_bash()
+        .expect("Git bash is a build prerequisite on Windows");
     let status = std::process::Command::new(bash)
         .args(["-c", "echo from-bash"])
         .stdin(Stdio::null())
@@ -21,9 +22,16 @@ fn the_deploy_log_handle_is_one_bash_can_run_under() {
         .stderr(Stdio::from(open_log_for_child(&log).expect("open")))
         .status()
         .expect("spawn");
-    assert!(status.success(), "bash under the log handle exited {status}");
+    assert!(
+        status.success(),
+        "bash under the log handle exited {status}"
+    );
     let text = std::fs::read_to_string(&log).expect("read");
-    assert_eq!(text.replace("\r", ""), "seed\nfrom-bash\n", "the child wrote through the handle, after the seed");
+    assert_eq!(
+        text.replace("\r", ""),
+        "seed\nfrom-bash\n",
+        "the child wrote through the handle, after the seed"
+    );
 }
 
 // Regression for card 571d6e0b: an old script's absent receipt, malformed
@@ -55,9 +63,15 @@ async fn build_receipts_are_bounded_owned_and_fail_closed() {
     }
     std::fs::write(&receipt.0, "{broken").unwrap();
     assert!(receipt.deployment_failure().is_err());
-    assert!(matches!(receipt.classify_deployment_failure("installer failed"), PublishedCoreError::OperationalBlocked(_)));
+    assert!(matches!(
+        receipt.classify_deployment_failure("installer failed"),
+        PublishedCoreError::OperationalBlocked(_)
+    ));
     std::fs::write(&receipt.0, "").unwrap();
-    assert!(matches!(receipt.classify_deployment_failure("installer failed"), PublishedCoreError::OperationalBlocked(_)));
+    assert!(matches!(
+        receipt.classify_deployment_failure("installer failed"),
+        PublishedCoreError::OperationalBlocked(_)
+    ));
     drop(receipt);
     assert!(!receipt_path.exists());
 
@@ -97,11 +111,24 @@ async fn build_receipts_are_bounded_owned_and_fail_closed() {
 #[cfg(unix)]
 #[test]
 fn the_build_kept_for_rollback_is_the_file_the_serving_pid_runs() {
-    let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().expect("test: sleep runs");
+    let mut child = std::process::Command::new("/bin/sleep")
+        .arg("30")
+        .spawn()
+        .expect("test: sleep runs");
     let exe = running_core_exe(&[child.id() as i32]);
     let _ = child.kill();
     let _ = child.wait();
-    let expected = std::path::Path::new("/bin/sleep").canonicalize().expect("test: /bin/sleep resolves");
-    assert_eq!(exe.expect("a live pid's executable is readable").canonicalize().expect("resolves"), expected);
-    assert!(running_core_exe(&[]).is_err(), "no pid, no way back: the reboot refuses before the stop");
+    let expected = std::path::Path::new("/bin/sleep")
+        .canonicalize()
+        .expect("test: /bin/sleep resolves");
+    assert_eq!(
+        exe.expect("a live pid's executable is readable")
+            .canonicalize()
+            .expect("resolves"),
+        expected
+    );
+    assert!(
+        running_core_exe(&[]).is_err(),
+        "no pid, no way back: the reboot refuses before the stop"
+    );
 }

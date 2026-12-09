@@ -57,7 +57,10 @@ fn is_long_running(command: &str) -> bool {
 /// cross turns or rooms by construction — the wire is the scope, never an
 /// inference over timestamps.
 #[derive(Default)]
-pub struct ActChain(parking_lot::Mutex<Option<Uuid>>, Option<crate::cognition::workspace::EffectGate>);
+pub struct ActChain(
+    parking_lot::Mutex<Option<Uuid>>,
+    Option<crate::cognition::workspace::EffectGate>,
+);
 
 impl ActChain {
     /// A chain with no recorded antecedent — its first act links to nothing.
@@ -90,7 +93,10 @@ impl ActChain {
     }
 
     /// Record `effect` before it happens, through this turn's mark when it has one.
-    pub async fn mark_before(&self, effect: &crate::cognition::workspace::Effect) -> Result<(), String> {
+    pub async fn mark_before(
+        &self,
+        effect: &crate::cognition::workspace::Effect,
+    ) -> Result<(), String> {
         crate::cognition::workspace::EffectGate::before(self.1.as_ref(), effect).await
     }
 
@@ -165,7 +171,10 @@ pub async fn apply_act(
     // expose it; harnesses don't → everything runs synchronously). No long-running calls —
     // the overwhelmingly common case — means `fg_calls == calls` and this is inert.
     // Her checkout before the batch: `wrote` is what the batch DID to it, by any verb.
-    let acting_root = crate::cognition::persona_workspace::acting_root_in(body.persona_id, executor.hands_context());
+    let acting_root = crate::cognition::persona_workspace::acting_root_in(
+        body.persona_id,
+        executor.hands_context(),
+    );
     let disk_before = super::disk_change::fingerprint_at(acting_root.clone()).await;
     let mut bg_notes: Vec<String> = Vec::new();
     // The long-running calls that were dispatched (not run synchronously) — retained so a
@@ -186,12 +195,20 @@ pub async fn apply_act(
     let effect_calls: Vec<(String, String)> = batch
         .committed()
         .map(|committed| committed.call())
-        .filter(|call| !crate::cognition::tool_executor::command_executor::is_reported_sentinel(&call.name))
+        .filter(|call| {
+            !crate::cognition::tool_executor::command_executor::is_reported_sentinel(&call.name)
+        })
         .map(|call| (call.id.clone(), call.name.clone()))
         .collect();
     let marked = match effect_calls.is_empty() {
         true => Ok(()),
-        false => chain.mark_before(&crate::cognition::workspace::Effect::ToolBatch { calls: effect_calls }).await,
+        false => {
+            chain
+                .mark_before(&crate::cognition::workspace::Effect::ToolBatch {
+                    calls: effect_calls,
+                })
+                .await
+        }
     };
     if let Err(refusal) = marked {
         continuum_base::probe!(
@@ -221,7 +238,9 @@ pub async fn apply_act(
             for entry in batch.entries() {
                 let call = entry.call();
                 let cmd = call.name.replace('_', "/");
-                if is_long_running(&cmd) && matches!(entry, crate::ai::types::Disposed::Committed(_)) {
+                if is_long_running(&cmd)
+                    && matches!(entry, crate::ai::types::Disposed::Committed(_))
+                {
                     let handle = exec.dispatch_background(
                         cmd.clone(),
                         call.input.clone(),
@@ -286,7 +305,9 @@ pub async fn apply_act(
     // Her calls run exactly as she made them: a read returns the selection she asked for, and
     // her view alone decides what of it stays verbatim (HER-TOOLS §Answer, ONE-ACT stage 2).
     let foreground = batch.without_committed(|committed| {
-        dispatched_calls.iter().any(|bg| bg.id == committed.call().id)
+        dispatched_calls
+            .iter()
+            .any(|bg| bg.id == committed.call().id)
     });
     let batch_result = tokio::time::timeout(
         TOOL_BATCH_CEILING,
@@ -361,7 +382,8 @@ pub async fn apply_act(
             .iter()
             .find(|r| r.tool_use_id == call.id)
             .cloned()
-            .unwrap_or_else(|| ToolResult { // unwrap_or_else: a call the executor returned no result for is told to her as exactly that, never dropped
+            .unwrap_or_else(|| ToolResult {
+                // unwrap_or_else: a call the executor returned no result for is told to her as exactly that, never dropped
                 tool_use_id: call.id.clone(),
                 content: "(no result returned)".to_string(),
                 is_error: None,
@@ -371,14 +393,14 @@ pub async fn apply_act(
         // PRE-FOLD value and carried here by tool_use_id. Absent (a test double, or
         // a command that never opted in) ⇒ `Unprojected`, which behaves exactly as
         // this seam did before.
-        let projected = outcome
-            .verdicts
-            .iter()
-            .find(|v| v.tool_use_id == call.id);
+        let projected = outcome.verdicts.iter().find(|v| v.tool_use_id == call.id);
         let verdict = projected.map(|v| v.verdict).unwrap_or_default(); // JUSTIFIED: no record for this call means the command never opted in (or a test double built the batch) — `Unprojected` IS the right answer there, never a failure
-        // A refusal's next moves are callable on her next act: the commands it names load into
-        // her tool head's tail, as a verb `commands/help` found does, whatever her surface holds.
-        if let Some(next) = projected.map(|v| v.next_commands.as_slice()).filter(|next| !next.is_empty()) {
+                                                                        // A refusal's next moves are callable on her next act: the commands it names load into
+                                                                        // her tool head's tail, as a verb `commands/help` found does, whatever her surface holds.
+        if let Some(next) = projected
+            .map(|v| v.next_commands.as_slice())
+            .filter(|next| !next.is_empty())
+        {
             body.working_memory.tool_head().load(next);
         }
 
@@ -435,8 +457,11 @@ pub async fn apply_act(
     // Every requested call needs its own truthful receipt, including background
     // calls in a mixed batch. Native continuation must never omit their IDs.
     append_dispatched_observations(&mut acts, &dispatched_calls);
-    let call_order: std::collections::HashMap<_, _> = calls.iter()
-        .enumerate().map(|(ordinal, call)| (call.id.as_str(), ordinal)).collect();
+    let call_order: std::collections::HashMap<_, _> = calls
+        .iter()
+        .enumerate()
+        .map(|(ordinal, call)| (call.id.as_str(), ordinal))
+        .collect();
     acts.sort_by_key(|observation| call_order.get(observation.call.id.as_str()).copied());
     // #243 RECEIPT RADIATION: every executed act reaches the room's transcript
     // as a collapsed receipt ("Ran 4 commands ›", the Claude-iOS pattern) —
@@ -464,8 +489,9 @@ pub async fn apply_act(
         // her thinking, which the renderer collapses or opens (Joel, 2026-10-22: "could
         // always interrogate the think in ui"). It never goes to the room below, and a turn
         // in her mind room shows no one her reasoning.
-        let mut reasoning =
-            Some(intent.trim()).filter(|r| !private && !r.is_empty()).map(str::to_owned);
+        let mut reasoning = Some(intent.trim())
+            .filter(|r| !private && !r.is_empty())
+            .map(str::to_owned);
         for obs in &acts {
             // The human OBJECT of the act: the first extracted path (reads,
             // writes, edits), else the shell command head, else empty —
@@ -488,8 +514,11 @@ pub async fn apply_act(
                 thought: reasoning.take(),
                 timestamp: now_ms,
             };
-            match serde_json::to_value(&update) { // boundary: persona:act is published to clients over the event wire
-                Ok(payload) => bus.publish_async_only(crate::cognition::mind_events::PERSONA_ACT, payload),
+            match serde_json::to_value(&update) {
+                // boundary: persona:act is published to clients over the event wire
+                Ok(payload) => {
+                    bus.publish_async_only(crate::cognition::mind_events::PERSONA_ACT, payload)
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, "persona:act receipt failed to serialize — receipt dropped, act unaffected")
                 }
@@ -517,28 +546,31 @@ pub async fn apply_act(
         let mut lines: Vec<String> = Vec::with_capacity(acts.len() + 1);
         // Her words without any call she wrote in them: the call is its own act line below, and in
         // her words it would reach every roommate as a call to copy (the IntelMac, 2026-11-22).
-        let said = body.working_memory.action_statement(room_id).map(|said| crate::ai::json_in_prompt_tools::without_calls(&said));
+        let said = body
+            .working_memory
+            .action_statement(room_id)
+            .map(|said| crate::ai::json_in_prompt_tools::without_calls(&said));
         if let Some(said) = said.filter(|said| !said.is_empty()) {
             lines.push(crate::cognition::presence_glyph::said_line(&said));
         }
         lines.extend(acts.iter().map(|obs| {
-                let object = act_object(obs);
-                crate::cognition::presence_glyph::act_line(
-                    &obs.call.name,
-                    &object,
-                    // The command's own word where it gave one; the transport bool
-                    // only where it did not (an unprojected command is unchanged).
-                    if obs.output.verdict == crate::sdk_codegen::ActVerdict::Unprojected
-                        && obs.output.result.is_error == Some(true)
-                    {
-                        crate::sdk_codegen::ActVerdict::Declared(
-                            crate::sdk_codegen::ToolVerdict::Failed,
-                        )
-                    } else {
-                        obs.output.verdict
-                    },
-                )
-            }));
+            let object = act_object(obs);
+            crate::cognition::presence_glyph::act_line(
+                &obs.call.name,
+                &object,
+                // The command's own word where it gave one; the transport bool
+                // only where it did not (an unprojected command is unchanged).
+                if obs.output.verdict == crate::sdk_codegen::ActVerdict::Unprojected
+                    && obs.output.result.is_error == Some(true)
+                {
+                    crate::sdk_codegen::ActVerdict::Declared(
+                        crate::sdk_codegen::ToolVerdict::Failed,
+                    )
+                } else {
+                    obs.output.verdict
+                },
+            )
+        }));
         // The vitals ACT PULSE: executed acts are the thinking-right-now
         // signal during a held-work turn (the cycle-delta is blind inside one).
         crate::cognition::vitals_pulse::record_acts(body.persona_id, acts.len() as u64);
@@ -549,8 +581,12 @@ pub async fn apply_act(
         if private {
             crate::cognition::mind_room::note_withheld(body.persona_id, "thought_line");
         } else if !lines.is_empty() {
-            if let Some(published) =
-                crate::cognition::extensions::publish_in_room(body.persona_id, receipt_room, lines.join("\n")).await
+            if let Some(published) = crate::cognition::extensions::publish_in_room(
+                body.persona_id,
+                receipt_room,
+                lines.join("\n"),
+            )
+            .await
             {
                 match published {
                     Ok(()) => continuum_base::probe!(
@@ -686,7 +722,8 @@ pub async fn apply_act(
     // nothing ran, the source when every call that ran reopened one output, else its own text,
     // where a read names its source instead of holding it again. So an id never names her read of
     // another id, and a read never nests.
-    let custody = super::receipt_output::ReceiptOutput::of(&acts, &observation).custody(&pin, body.persona_id);
+    let custody = super::receipt_output::ReceiptOutput::of(&acts, &observation)
+        .custody(&pin, body.persona_id);
     let disk = super::disk_change::DiskChange::between(
         disk_before,
         super::disk_change::fingerprint_at(acting_root).await,
@@ -720,15 +757,16 @@ pub async fn apply_act(
     let wrote_by_verb = acts.iter().any(Observation::mutated_workspace);
     // and the board: a submission, a review verdict, a ledger note or a card she put up is
     // written work that reaches no disk, and counted as reading until now
-    let published = acts.iter().any(|a| {
-        a.completed_successfully() && a.output.verb.publishes()
-    });
+    let published = acts
+        .iter()
+        .any(|a| a.completed_successfully() && a.output.verb.publishes());
     let wrote = wrote_by_verb || published || disk == super::disk_change::DiskChange::Changed;
     crate::cognition::health_ledger::note_act(wrote);
     crate::cognition::health_ledger::note_act_of(body.persona_id, wrote);
     // REFUSALS PER ACT, live per resident (card 9ed04d88): her hour so far, counted where her
     // calls are refused (the executor's `persona.act.refused` seam) and where her acts are.
-    let (acts_hour, refused_hour) = crate::cognition::health_ledger::acts_and_refused_of(body.persona_id);
+    let (acts_hour, refused_hour) =
+        crate::cognition::health_ledger::acts_and_refused_of(body.persona_id);
     continuum_base::probe!(
         class = "persona.act.observed",
         persona = %body.persona_name,
@@ -754,31 +792,31 @@ pub async fn apply_act(
 }
 
 fn append_dispatched_observations(acts: &mut Vec<Observation>, dispatched_calls: &[ToolCall]) {
-        for call in dispatched_calls {
-            acts.push(Observation {
-                call: call.clone(),
-                output: ToolOutput {
-                    image: None,
-                    additional_images: None,
-                    result: ToolResult {
-                        tool_use_id: call.id.clone(),
-                        content: "dispatched — running in background".to_string(),
-                        custody: crate::ai::types::ResultCustody::Unsaved,
-                        is_error: None,
-                    },
-                    verb: ToolVerb::classify(&call.name),
-                    paths: extract_paths(&call.input),
-                    // A dispatched background call is RUNNING by construction —
-                    // that is what "dispatched" means. Saying so here is what stops
-                    // the receipt rendering a tick for work that has not started
-                    // producing anything yet.
-                    verdict: crate::sdk_codegen::ActVerdict::Declared(
-                        crate::sdk_codegen::ToolVerdict::Running,
-                    ),
+    for call in dispatched_calls {
+        acts.push(Observation {
+            call: call.clone(),
+            output: ToolOutput {
+                image: None,
+                additional_images: None,
+                result: ToolResult {
+                    tool_use_id: call.id.clone(),
+                    content: "dispatched — running in background".to_string(),
+                    custody: crate::ai::types::ResultCustody::Unsaved,
+                    is_error: None,
                 },
-                status: ActStatus::Executed,
-            });
-        }
+                verb: ToolVerb::classify(&call.name),
+                paths: extract_paths(&call.input),
+                // A dispatched background call is RUNNING by construction —
+                // that is what "dispatched" means. Saying so here is what stops
+                // the receipt rendering a tick for work that has not started
+                // producing anything yet.
+                verdict: crate::sdk_codegen::ActVerdict::Declared(
+                    crate::sdk_codegen::ToolVerdict::Running,
+                ),
+            },
+            status: ActStatus::Executed,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -790,11 +828,19 @@ mod tests {
     // backgrounded — so a `code/read` still returns synchronously in the same turn.
     #[test]
     fn long_running_set_matches_real_command_names() {
-        let call = |id: &str| ToolCall { id: id.into(), name: "code/cargo/test".into(), input: serde_json::json!({}) };
+        let call = |id: &str| ToolCall {
+            id: id.into(),
+            name: "code/cargo/test".into(),
+            input: serde_json::json!({}),
+        };
         let mut receipts = Vec::new();
         append_dispatched_observations(&mut receipts, &[call("existing")]);
         append_dispatched_observations(&mut receipts, &[call("new-dispatch")]);
-        assert_eq!(receipts.len(), 2, "a nonempty batch must not suppress dispatched replies");
+        assert_eq!(
+            receipts.len(),
+            2,
+            "a nonempty batch must not suppress dispatched replies"
+        );
         assert_eq!(receipts[1].output.result.tool_use_id, "new-dispatch");
         assert!(receipts[1].output.verdict.running());
         assert!(!receipts[1].completed_successfully());
@@ -821,6 +867,12 @@ fn act_object(obs: &Observation) -> String {
         .paths
         .first()
         .map(|p| p.display().to_string())
-        .or_else(|| obs.call.input.get("command").and_then(|c| c.as_str()).map(str::to_owned))
+        .or_else(|| {
+            obs.call
+                .input
+                .get("command")
+                .and_then(|c| c.as_str())
+                .map(str::to_owned)
+        })
         .unwrap_or_default() // unwrap_or_default: an act with no path and no command has no object
 }

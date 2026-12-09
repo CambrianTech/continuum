@@ -292,10 +292,11 @@ pub(super) mod swe_setup_tests {
             git(&["merge", "--abort"]);
             assert!(workspace_candidate_diff_from(ws, Some(&base)).is_ok());
             let not_repo = tempfile::tempdir().expect("test: non-repository directory");
-            assert!(
-                workspace_candidate_diff_from(not_repo.path().to_str().expect("test: temp path"), None)
-                    .is_err()
-            );
+            assert!(workspace_candidate_diff_from(
+                not_repo.path().to_str().expect("test: temp path"),
+                None
+            )
+            .is_err());
         }
     }
 

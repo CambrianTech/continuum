@@ -10,7 +10,10 @@ pub(crate) mod decode;
 pub(crate) mod responses;
 
 use continuum_engine::ai::adapter::GenerationChunk;
-use continuum_engine::ai::{ChatMessage, ContentPart, FinishReason, MessageContent, TextGenerationRequest, TextGenerationResponse};
+use continuum_engine::ai::{
+    ChatMessage, ContentPart, FinishReason, MessageContent, TextGenerationRequest,
+    TextGenerationResponse,
+};
 use serde_json::Value;
 
 /// One decoded call: the engine's request, and whether the agent wants it streamed.
@@ -64,7 +67,10 @@ pub(crate) struct Frame {
 impl Frame {
     /// The OpenAI terminator.
     pub(crate) fn done() -> Self {
-        Self { name: None, data: "[DONE]".into() }
+        Self {
+            name: None,
+            data: "[DONE]".into(),
+        }
     }
 
     pub(crate) fn into_event(self) -> axum::response::sse::Event {
@@ -78,20 +84,28 @@ impl Frame {
 
 /// A JSON frame, optionally named.
 pub(crate) fn event(name: Option<&str>, data: &Value) -> Frame {
-    Frame { name: name.map(str::to_owned), data: data.to_string() }
+    Frame {
+        name: name.map(str::to_owned),
+        data: data.to_string(),
+    }
 }
 
 /// The tool calls of an answer as (id, name, input), from either place the engine puts them.
 pub(crate) fn tool_calls(response: &TextGenerationResponse) -> Vec<(String, String, Value)> {
     if let Some(calls) = &response.tool_calls {
-        return calls.iter().map(|c| (c.id.clone(), c.name.clone(), c.input.clone())).collect();
+        return calls
+            .iter()
+            .map(|c| (c.id.clone(), c.name.clone(), c.input.clone()))
+            .collect();
     }
     response
         .content
         .iter()
         .flatten()
         .filter_map(|part| match part {
-            ContentPart::ToolUse { id, name, input } => Some((id.clone(), name.clone(), input.clone())),
+            ContentPart::ToolUse { id, name, input } => {
+                Some((id.clone(), name.clone(), input.clone()))
+            }
             _ => None,
         })
         .collect()
@@ -132,7 +146,11 @@ pub(crate) fn stopped_for_tools(response: &TextGenerationResponse, finish: Finis
 pub(crate) fn text_of(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
-        Value::Array(blocks) => blocks.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
         _ => String::new(),
     }
 }
@@ -143,7 +161,10 @@ pub(crate) fn text_of(value: &Value) -> String {
 /// `developer` items, Hermes mid-run notices. System and developer messages before any
 /// turn join the system prompt; a later one stays in order as a user turn marked as system
 /// text. One rule for every format.
-pub(crate) fn place_system(system_prompt: Option<String>, messages: Vec<ChatMessage>) -> (Option<String>, Vec<ChatMessage>) {
+pub(crate) fn place_system(
+    system_prompt: Option<String>,
+    messages: Vec<ChatMessage>,
+) -> (Option<String>, Vec<ChatMessage>) {
     let mut system = system_prompt.filter(|s| !s.is_empty());
     let mut out = Vec::with_capacity(messages.len());
     for message in messages {
@@ -158,7 +179,11 @@ pub(crate) fn place_system(system_prompt: Option<String>, messages: Vec<ChatMess
                 None => text,
             });
         } else {
-            out.push(ChatMessage { role: "user".into(), content: MessageContent::Text(format!("[system] {text}")), name: None });
+            out.push(ChatMessage {
+                role: "user".into(),
+                content: MessageContent::Text(format!("[system] {text}")),
+                name: None,
+            });
         }
     }
     (system, out)

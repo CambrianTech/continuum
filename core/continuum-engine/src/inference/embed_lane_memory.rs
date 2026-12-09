@@ -21,7 +21,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::inference::backends::llamacpp::ContextBytes;
-use crate::resources::{LeaseError, LeaseGuard, LeaseRequest, ReclaimPolicy, ResourceDaemon, ResourceKind};
+use crate::resources::{
+    LeaseError, LeaseGuard, LeaseRequest, ReclaimPolicy, ResourceDaemon, ResourceKind,
+};
 
 /// The embed lane's identity on the resource board: the consumer of its leases and its floors.
 pub const EMBED_LANE_CONSUMER_ID: &str = "embed";
@@ -40,11 +42,23 @@ pub(crate) struct EmbedNeed {
 pub(crate) enum EmbedLeaseError {
     /// The request is larger than the context the lane's window allows: a caller that planned past
     /// the window. Refused before anything is reserved.
-    Oversized { requested: ContextBytes, need: ContextBytes, texts: usize },
+    Oversized {
+        requested: ContextBytes,
+        need: ContextBytes,
+        texts: usize,
+    },
     /// The authority had no room for it, and its next published board still had none.
-    Refused { pool: ResourceKind, requested: u64, available: u64 },
+    Refused {
+        pool: ResourceKind,
+        requested: u64,
+        available: u64,
+    },
     /// The authority had no room for it, and closed while it waited: nothing will publish room.
-    AuthorityClosed { pool: ResourceKind, requested: u64, available: u64 },
+    AuthorityClosed {
+        pool: ResourceKind,
+        requested: u64,
+        available: u64,
+    },
     /// The authority answered with something other than capacity.
     Ungoverned(LeaseError),
 }
@@ -100,11 +114,30 @@ impl EmbedResidency {
 
     fn claim_on(daemon: Option<Arc<ResourceDaemon>>, need: EmbedNeed) -> Self {
         use crate::resources::ResidentFloor;
-        let claim = daemon.as_ref().map(|owner| owner.hold_residency(EMBED_LANE_CONSUMER_ID, [
-            ResidentFloor { kind: ResourceKind::Vram, resident: need.weights.device, headroom: need.context.device, fixed: need.weights.device },
-            ResidentFloor { kind: ResourceKind::Ram, resident: need.weights.host, headroom: need.context.host, fixed: need.weights.host },
-        ]));
-        let residency = Self { need, daemon, _claim: claim };
+        let claim = daemon.as_ref().map(|owner| {
+            owner.hold_residency(
+                EMBED_LANE_CONSUMER_ID,
+                [
+                    ResidentFloor {
+                        kind: ResourceKind::Vram,
+                        resident: need.weights.device,
+                        headroom: need.context.device,
+                        fixed: need.weights.device,
+                    },
+                    ResidentFloor {
+                        kind: ResourceKind::Ram,
+                        resident: need.weights.host,
+                        headroom: need.context.host,
+                        fixed: need.weights.host,
+                    },
+                ],
+            )
+        });
+        let residency = Self {
+            need,
+            daemon,
+            _claim: claim,
+        };
         if residency.daemon.is_some() {
             continuum_base::probe!(
                 class = "embed.residency.reserved",
@@ -120,13 +153,28 @@ impl EmbedResidency {
     }
 
     /// Lease each pool's part of one embedding context of `texts` texts, inside the resident claim.
-    pub(crate) async fn lease(&self, bytes: ContextBytes, texts: usize) -> Result<EmbedLease, EmbedLeaseError> {
+    pub(crate) async fn lease(
+        &self,
+        bytes: ContextBytes,
+        texts: usize,
+    ) -> Result<EmbedLease, EmbedLeaseError> {
         if bytes.device > self.need.context.device || bytes.host > self.need.context.host {
-            return Err(EmbedLeaseError::Oversized { requested: bytes, need: self.need.context, texts });
+            return Err(EmbedLeaseError::Oversized {
+                requested: bytes,
+                need: self.need.context,
+                texts,
+            });
         }
-        let Some(daemon) = &self.daemon else { return Ok(EmbedLease { _guards: Vec::new() }) };
+        let Some(daemon) = &self.daemon else {
+            return Ok(EmbedLease {
+                _guards: Vec::new(),
+            });
+        };
         let mut guards = Vec::with_capacity(2);
-        for (pool, part) in [(ResourceKind::Vram, bytes.device), (ResourceKind::Ram, bytes.host)] {
+        for (pool, part) in [
+            (ResourceKind::Vram, bytes.device),
+            (ResourceKind::Ram, bytes.host),
+        ] {
             if part == 0 {
                 continue;
             }
@@ -159,7 +207,10 @@ enum RoomOutcome {
 /// (room published between the refusal and this call), else its NEXT publication, read for room
 /// (`room` measures it: `available`, and whether it covers), or its closure. While the authority
 /// publishes nothing this stays pending: the caller's own bound (her act) ends it, never a timer.
-async fn await_room<T>(changes: &mut tokio::sync::watch::Receiver<T>, mut room: impl FnMut() -> (u64, bool)) -> RoomOutcome {
+async fn await_room<T>(
+    changes: &mut tokio::sync::watch::Receiver<T>,
+    mut room: impl FnMut() -> (u64, bool),
+) -> RoomOutcome {
     // Read OUTSIDE any borrow of the board: the authority publishes while holding its governor
     // lock, which `room` takes.
     if let (available, true) = room() {
@@ -176,7 +227,12 @@ async fn await_room<T>(changes: &mut tokio::sync::watch::Receiver<T>, mut room: 
 
 /// One pool's lease. Refused, it waits for the authority's answer ([`await_room`]) and tries once
 /// more only on published room; a still-short board or a closed authority is a typed refusal.
-async fn lease_part(daemon: &Arc<ResourceDaemon>, pool: ResourceKind, bytes: u64, texts: usize) -> Result<LeaseGuard, EmbedLeaseError> {
+async fn lease_part(
+    daemon: &Arc<ResourceDaemon>,
+    pool: ResourceKind,
+    bytes: u64,
+    texts: usize,
+) -> Result<LeaseGuard, EmbedLeaseError> {
     // derived-or-floor: a SIGKILL backstop only; the RAII guard frees the bytes on drop, and an
     // embedding finishes in under a second, so the TTL never decides a live lease.
     const LEASE_TTL_MS: u64 = 60_000;
@@ -239,9 +295,23 @@ async fn lease_part(daemon: &Arc<ResourceDaemon>, pool: ResourceKind, bytes: u64
         "a refused embedding lease waited on the authority's own answer"
     );
     match outcome {
-        RoomOutcome::Published { .. } => attempt(1)?.map_err(|available| EmbedLeaseError::Refused { pool, requested: bytes, available }),
-        RoomOutcome::StillShort { available } => Err(EmbedLeaseError::Refused { pool, requested: bytes, available }),
-        RoomOutcome::AuthorityClosed => Err(EmbedLeaseError::AuthorityClosed { pool, requested: bytes, available: refused_at }),
+        RoomOutcome::Published { .. } => {
+            attempt(1)?.map_err(|available| EmbedLeaseError::Refused {
+                pool,
+                requested: bytes,
+                available,
+            })
+        }
+        RoomOutcome::StillShort { available } => Err(EmbedLeaseError::Refused {
+            pool,
+            requested: bytes,
+            available,
+        }),
+        RoomOutcome::AuthorityClosed => Err(EmbedLeaseError::AuthorityClosed {
+            pool,
+            requested: bytes,
+            available: refused_at,
+        }),
     }
 }
 
@@ -260,11 +330,21 @@ mod tests {
         // A day between the authority's ticks, and its first tick published before anything is leased:
         // the waiting lease's next publication is then the release, never a tick (whose answer, still
         // short, is a refusal by design).
-        let config = DaemonConfig { tick_interval: std::time::Duration::from_secs(24 * 3600), ..DaemonConfig::default() };
-        let daemon = ResourceDaemon::start(vec![Arc::clone(&source) as Arc<dyn CapacitySource>], vec![], config);
+        let config = DaemonConfig {
+            tick_interval: std::time::Duration::from_secs(24 * 3600),
+            ..DaemonConfig::default()
+        };
+        let daemon = ResourceDaemon::start(
+            vec![Arc::clone(&source) as Arc<dyn CapacitySource>],
+            vec![],
+            config,
+        );
         let mut board = daemon.subscribe();
         drop(board.borrow_and_update());
-        board.changed().await.expect("test: the authority's tick publishes");
+        board
+            .changed()
+            .await
+            .expect("test: the authority's tick publishes");
         let serving = LeaseRequest {
             consumer_id: "serving".to_string(),
             kind: ResourceKind::Vram,
@@ -272,7 +352,9 @@ mod tests {
             ttl_ms: u64::MAX,
             reclaim_policy: ReclaimPolicy::Pinned,
         };
-        let held = daemon.acquire_guarded(&serving).expect("test: serving leases 60 of 100");
+        let held = daemon
+            .acquire_guarded(&serving)
+            .expect("test: serving leases 60 of 100");
         let waiting = tokio::spawn({
             let daemon = Arc::clone(&daemon);
             async move { lease_part(&daemon, ResourceKind::Vram, 50, 1).await }
@@ -286,8 +368,16 @@ mod tests {
             .await
             .expect("test: the release wakes the lease")
             .expect("test: join");
-        assert!(leased.is_ok(), "the room the release made is leased: {:?}", leased.err());
-        assert_eq!(released_at.elapsed(), std::time::Duration::ZERO, "granted by the release itself, never a timer");
+        assert!(
+            leased.is_ok(),
+            "the room the release made is leased: {:?}",
+            leased.err()
+        );
+        assert_eq!(
+            released_at.elapsed(),
+            std::time::Duration::ZERO,
+            "granted by the release itself, never a timer"
+        );
     }
 
     // The M5's receipts (canary 958ea3056 and 7f875ccfd, 2026-11-14): device 55,662,788,608 B
@@ -300,7 +390,16 @@ mod tests {
     const WINDOW_CONTEXT: u64 = 1_495_269_376; // what a 2,048-token window allocates on the device
 
     fn device_need() -> EmbedNeed {
-        EmbedNeed { weights: ContextBytes { device: WEIGHTS, host: 0 }, context: ContextBytes { device: WINDOW_CONTEXT, host: 0 } }
+        EmbedNeed {
+            weights: ContextBytes {
+                device: WEIGHTS,
+                host: 0,
+            },
+            context: ContextBytes {
+                device: WINDOW_CONTEXT,
+                host: 0,
+            },
+        }
     }
 
     /// The embed lane's claim as serving's boot sizing sees it (`room_beside_others`).
@@ -315,10 +414,20 @@ mod tests {
         let used = 33_542_897_664;
         let source = Arc::new(MockCapacitySource::new(ResourceKind::Vram, capacity));
         source.set_used(used);
-        let daemon = ResourceDaemon::start(vec![source as Arc<dyn CapacitySource>], vec![], DaemonConfig::default());
+        let daemon = ResourceDaemon::start(
+            vec![source as Arc<dyn CapacitySource>],
+            vec![],
+            DaemonConfig::default(),
+        );
         let need = EmbedNeed {
-            weights: ContextBytes { device: 633_205_120, host: 0 },
-            context: ContextBytes { device: 352_370_816, host: 0 },
+            weights: ContextBytes {
+                device: 633_205_120,
+                host: 0,
+            },
+            context: ContextBytes {
+                device: 352_370_816,
+                host: 0,
+            },
         };
         let first = EmbedResidency::claim_on(Some(Arc::clone(&daemon)), need);
         let second = EmbedResidency::claim_on(Some(Arc::clone(&daemon)), need);
@@ -338,7 +447,9 @@ mod tests {
             ttl_ms: u64::MAX,
             reclaim_policy: ReclaimPolicy::Pinned,
         };
-        daemon.acquire_guarded(&serving).expect("test: serving takes every byte it may")
+        daemon
+            .acquire_guarded(&serving)
+            .expect("test: serving takes every byte it may")
     }
 
     // what this catches (the M5, canary 7f875ccfd, 2026-11-14 07:52-08:16Z, engine -c 551865): a
@@ -349,20 +460,60 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_embed_after_an_idle_gap_is_granted_beside_an_engine_that_fills_the_room() {
         let source = Arc::new(MockCapacitySource::new(ResourceKind::Vram, DEVICE));
-        let daemon = ResourceDaemon::start(vec![Arc::clone(&source) as Arc<dyn CapacitySource>], vec![], DaemonConfig::default());
+        let daemon = ResourceDaemon::start(
+            vec![Arc::clone(&source) as Arc<dyn CapacitySource>],
+            vec![],
+            DaemonConfig::default(),
+        );
         let residency = EmbedResidency::claim_on(Some(Arc::clone(&daemon)), device_need());
-        assert_eq!(embed_claim(&daemon), WEIGHTS + WINDOW_CONTEXT, "resident: weights plus one window context");
+        assert_eq!(
+            embed_claim(&daemon),
+            WEIGHTS + WINDOW_CONTEXT,
+            "resident: weights plus one window context"
+        );
         let _engine = engine_fills(&daemon);
-        let first = residency.lease(ContextBytes { device: CONTEXT, host: 0 }, 1).await.expect("test: the first embed");
+        let first = residency
+            .lease(
+                ContextBytes {
+                    device: CONTEXT,
+                    host: 0,
+                },
+                1,
+            )
+            .await
+            .expect("test: the first embed");
         drop(first); // the idle gap
-        assert_eq!(embed_claim(&daemon), WEIGHTS + WINDOW_CONTEXT, "the idle gap keeps the whole need");
-        let after = residency.lease(ContextBytes { device: CONTEXT, host: 0 }, 1).await;
-        assert!(after.is_ok(), "the embed after the gap is granted: {:?}", after.err());
+        assert_eq!(
+            embed_claim(&daemon),
+            WEIGHTS + WINDOW_CONTEXT,
+            "the idle gap keeps the whole need"
+        );
+        let after = residency
+            .lease(
+                ContextBytes {
+                    device: CONTEXT,
+                    host: 0,
+                },
+                1,
+            )
+            .await;
+        assert!(
+            after.is_ok(),
+            "the embed after the gap is granted: {:?}",
+            after.err()
+        );
         drop(after);
         let widest = residency.lease(device_need().context, 4).await;
-        assert!(widest.is_ok(), "the widest window fits its own claim: {:?}", widest.err());
+        assert!(
+            widest.is_ok(),
+            "the widest window fits its own claim: {:?}",
+            widest.err()
+        );
         const ENGINE_AT_661_410: u64 = 38_300_000_000; // dyno 14
-        assert!(ENGINE_AT_661_410 + embed_claim(&daemon) < DEVICE, "the whole need fits beside the engine");
+        assert!(
+            ENGINE_AT_661_410 + embed_claim(&daemon) < DEVICE,
+            "the whole need fits beside the engine"
+        );
     }
 
     // what this catches (dyno, the M5's 03:35Z receipts): a floor moved by a request. A request past
@@ -371,17 +522,52 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_refused_request_leaves_the_floor_unchanged() {
         let source = Arc::new(MockCapacitySource::new(ResourceKind::Vram, DEVICE));
-        let daemon = ResourceDaemon::start(vec![Arc::clone(&source) as Arc<dyn CapacitySource>], vec![], DaemonConfig::default());
+        let daemon = ResourceDaemon::start(
+            vec![Arc::clone(&source) as Arc<dyn CapacitySource>],
+            vec![],
+            DaemonConfig::default(),
+        );
         let _engine = engine_fills(&daemon);
         let residency = EmbedResidency::claim_on(Some(Arc::clone(&daemon)), device_need());
         let floor = embed_claim(&daemon);
         assert_eq!(floor, WEIGHTS + WINDOW_CONTEXT);
-        let oversized = residency.lease(ContextBytes { device: OVERSIZED, host: 0 }, 1).await;
-        assert!(matches!(oversized, Err(EmbedLeaseError::Oversized { .. })), "past the window: {:?}", oversized.err());
-        assert_eq!(embed_claim(&daemon), floor, "an oversized request never reserves");
-        let refused = residency.lease(ContextBytes { device: CONTEXT, host: 0 }, 1).await;
-        assert!(refused.is_err(), "the engine took the device before the embedder loaded");
-        assert_eq!(embed_claim(&daemon), floor, "a refusal never moves the claim");
+        let oversized = residency
+            .lease(
+                ContextBytes {
+                    device: OVERSIZED,
+                    host: 0,
+                },
+                1,
+            )
+            .await;
+        assert!(
+            matches!(oversized, Err(EmbedLeaseError::Oversized { .. })),
+            "past the window: {:?}",
+            oversized.err()
+        );
+        assert_eq!(
+            embed_claim(&daemon),
+            floor,
+            "an oversized request never reserves"
+        );
+        let refused = residency
+            .lease(
+                ContextBytes {
+                    device: CONTEXT,
+                    host: 0,
+                },
+                1,
+            )
+            .await;
+        assert!(
+            refused.is_err(),
+            "the engine took the device before the embedder loaded"
+        );
+        assert_eq!(
+            embed_claim(&daemon),
+            floor,
+            "a refusal never moves the claim"
+        );
     }
 
     // what this catches: a claim held past the embedder's life (nothing holds what it isn't using).
@@ -389,10 +575,29 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn unloading_the_embedder_clears_its_floor() {
         let source = Arc::new(MockCapacitySource::new(ResourceKind::Vram, DEVICE));
-        let daemon = ResourceDaemon::start(vec![Arc::clone(&source) as Arc<dyn CapacitySource>], vec![], DaemonConfig::default());
+        let daemon = ResourceDaemon::start(
+            vec![Arc::clone(&source) as Arc<dyn CapacitySource>],
+            vec![],
+            DaemonConfig::default(),
+        );
         let residency = EmbedResidency::claim_on(Some(Arc::clone(&daemon)), device_need());
-        drop(residency.lease(ContextBytes { device: CONTEXT, host: 0 }, 1).await.expect("test: granted"));
-        assert_eq!(embed_claim(&daemon), WEIGHTS + WINDOW_CONTEXT, "a release does not lower it");
+        drop(
+            residency
+                .lease(
+                    ContextBytes {
+                        device: CONTEXT,
+                        host: 0,
+                    },
+                    1,
+                )
+                .await
+                .expect("test: granted"),
+        );
+        assert_eq!(
+            embed_claim(&daemon),
+            WEIGHTS + WINDOW_CONTEXT,
+            "a release does not lower it"
+        );
         drop(residency);
         assert_eq!(embed_claim(&daemon), 0, "unloaded: no claim");
     }
@@ -407,16 +612,27 @@ mod tests {
 
         let (authority, mut changes) = tokio::sync::watch::channel(());
         drop(authority);
-        assert_eq!(await_room(&mut changes, short).await, RoomOutcome::AuthorityClosed, "a closed authority is terminal, never room");
+        assert_eq!(
+            await_room(&mut changes, short).await,
+            RoomOutcome::AuthorityClosed,
+            "a closed authority is terminal, never room"
+        );
 
         let (authority, mut changes) = tokio::sync::watch::channel(());
         let silent = await_room(&mut changes, short);
         tokio::pin!(silent);
         assert!(futures::poll!(silent.as_mut()).is_pending());
         tokio::time::advance(std::time::Duration::from_secs(3600)).await;
-        assert!(futures::poll!(silent.as_mut()).is_pending(), "a silent authority: no elapsed time answers for it");
+        assert!(
+            futures::poll!(silent.as_mut()).is_pending(),
+            "a silent authority: no elapsed time answers for it"
+        );
         authority.send_replace(());
-        assert_eq!(silent.await, RoomOutcome::StillShort { available: 40 }, "its next board, still short, is its answer");
+        assert_eq!(
+            silent.await,
+            RoomOutcome::StillShort { available: 40 },
+            "its next board, still short, is its answer"
+        );
 
         let room = std::sync::atomic::AtomicU64::new(40);
         let reads = || {
@@ -429,6 +645,10 @@ mod tests {
         assert!(futures::poll!(waiting.as_mut()).is_pending());
         room.store(70, std::sync::atomic::Ordering::SeqCst);
         authority.send_replace(());
-        assert_eq!(waiting.await, RoomOutcome::Published { available: 70 }, "the publication with room answers, with its measure");
+        assert_eq!(
+            waiting.await,
+            RoomOutcome::Published { available: 70 },
+            "the publication with room answers, with its measure"
+        );
     }
 }

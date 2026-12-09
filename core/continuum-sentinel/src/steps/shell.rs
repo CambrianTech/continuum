@@ -56,9 +56,7 @@ pub async fn execute(
         };
 
     let mut command = Command::new(&actual_cmd);
-    command
-        .args(&actual_args)
-        .current_dir(&work_dir);
+    command.args(&actual_args).current_dir(&work_dir);
 
     // Set interpolated environment variables on the child process
     if let Some(env_map) = env {
@@ -70,14 +68,26 @@ pub async fn execute(
 
     // owned (continuum_process::run_owned): at the bound, or when the pipeline is dropped, the step's
     // command and everything it started are ended; kill_on_drop ended only the direct child
-    let output = continuum_process::run_owned(command, Some(Duration::from_secs(timeout_secs)), "sentinel-shell", std::sync::Arc::default()).await;
+    let output = continuum_process::run_owned(
+        command,
+        Some(Duration::from_secs(timeout_secs)),
+        "sentinel-shell",
+        std::sync::Arc::default(),
+    )
+    .await;
 
     let duration_ms = start.elapsed().as_millis() as u64;
 
     use continuum_process::Ended;
     let output = match output {
         Ok(output) => output,
-        Err(e) => return Err(step_err(pipeline_ctx.handle_id, &format!("Shell step failed to execute '{actual_cmd}'"), e)),
+        Err(e) => {
+            return Err(step_err(
+                pipeline_ctx.handle_id,
+                &format!("Shell step failed to execute '{actual_cmd}'"),
+                e,
+            ))
+        }
     };
     let note = output.capture_note(); // its output isn't whole: said beside the result, never hidden
     let status = match output.ended {
@@ -91,7 +101,10 @@ pub async fn execute(
             }
             for (name, read) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
                 if !read.bytes.is_empty() {
-                    why.push_str(&format!("\n{name} before the bound:\n{}", String::from_utf8_lossy(&read.bytes).trim_end()));
+                    why.push_str(&format!(
+                        "\n{name} before the bound:\n{}",
+                        String::from_utf8_lossy(&read.bytes).trim_end()
+                    ));
                 }
             }
             return Err(step_err(pipeline_ctx.handle_id, "Shell step", why));

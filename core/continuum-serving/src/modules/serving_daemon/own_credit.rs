@@ -59,9 +59,15 @@ impl OwnCredit {
     /// own replace-myself view, so a past form of ourself is never read as an external squeeze.
     /// Only bytes that live in system memory are added back to a system-memory reading; a
     /// discrete card's VRAM never was in it.
-    pub(super) fn pressure_available(self, system_available: u64, own_in_system_memory: bool) -> u64 {
+    pub(super) fn pressure_available(
+        self,
+        system_available: u64,
+        own_in_system_memory: bool,
+    ) -> u64 {
         match self {
-            Self::Included { own_bytes } if own_in_system_memory => system_available.saturating_add(own_bytes),
+            Self::Included { own_bytes } if own_in_system_memory => {
+                system_available.saturating_add(own_bytes)
+            }
             Self::Included { .. } | Self::ToApply => system_available,
         }
     }
@@ -80,7 +86,10 @@ pub(super) fn pressure_mode(
     own_in_system_memory: bool,
     previous: Option<PowerMode>,
 ) -> PowerMode {
-    serving_mode_for_pressure_from(credit.pressure_available(system_available, own_in_system_memory), previous)
+    serving_mode_for_pressure_from(
+        credit.pressure_available(system_available, own_in_system_memory),
+        previous,
+    )
 }
 
 /// The plan's budget, the credit fact about it, and the leases it was charged: one replace-myself
@@ -115,7 +124,11 @@ pub(super) struct CreditedReadings {
 
 impl CreditedReadings {
     pub(super) fn new(window: std::time::Duration) -> Self {
-        Self { window, view: None, readings: crate::system_resources::sustained::Sustained::new(window) }
+        Self {
+            window,
+            view: None,
+            readings: crate::system_resources::sustained::Sustained::new(window),
+        }
     }
 
     /// The sustained minimum of `value` at `now_ms` over the readings in `credit`'s view.
@@ -139,7 +152,9 @@ pub(super) fn plan_by_credit(
     demand: &ServingDemand,
 ) -> Option<TracedPlan> {
     match credit {
-        OwnCredit::Included { .. } => plan_serving_at_rest_traced(budget, candidates, incumbent, demand),
+        OwnCredit::Included { .. } => {
+            plan_serving_at_rest_traced(budget, candidates, incumbent, demand)
+        }
         OwnCredit::ToApply => plan_serving_stable_traced(budget, candidates, incumbent, demand),
     }
 }

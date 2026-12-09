@@ -35,7 +35,9 @@ impl OutputId {
         if !given.is_empty() && given.chars().all(|c| c.is_ascii_hexdigit()) {
             Ok(Self(given.to_owned()))
         } else {
-            Err(NotAnOutputId { given: given.to_owned() })
+            Err(NotAnOutputId {
+                given: given.to_owned(),
+            })
         }
     }
 
@@ -75,13 +77,21 @@ mod tests {
     fn an_id_is_its_content_s_address_and_only_hex_parses() {
         let first = OutputId::of("test it_works ... FAILED\n");
         assert_eq!(first, OutputId::of("test it_works ... FAILED\n"));
-        assert_ne!(first, OutputId::of("test it_works ... FAILED\nread again\n"));
+        assert_ne!(
+            first,
+            OutputId::of("test it_works ... FAILED\nread again\n")
+        );
         assert_eq!(OutputId::parse(first.as_str()), Ok(first.clone()));
         for bad in ["", "../etc", "ab/cd", "h1", "deadbeef "] {
             assert!(OutputId::parse(bad).is_err(), "{bad:?} parsed");
-            assert!(serde_json::from_value::<OutputId>(serde_json::json!(bad)).is_err(), "{bad:?} deserialized");
+            assert!(
+                serde_json::from_value::<OutputId>(serde_json::json!(bad)).is_err(),
+                "{bad:?} deserialized"
+            );
         }
-        let Ok(wire) = serde_json::to_value(&first) else { panic!("an id serializes") };
+        let Ok(wire) = serde_json::to_value(&first) else {
+            panic!("an id serializes")
+        };
         assert_eq!(wire, serde_json::json!(first.as_str()));
     }
 }

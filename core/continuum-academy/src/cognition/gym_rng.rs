@@ -38,6 +38,10 @@ mod tests {
         // LITERAL pin — the compatibility contract itself. If this assertion
         // ever fails, a published (seed, n) sample list has silently changed
         // meaning; fix the code, never the constants.
-        assert_eq!(draws, vec![451, 288, 13, 9, 443], "seed 20260826 over a 500-row set");
+        assert_eq!(
+            draws,
+            vec![451, 288, 13, 9, 443],
+            "seed 20260826 over a 500-row set"
+        );
     }
 }

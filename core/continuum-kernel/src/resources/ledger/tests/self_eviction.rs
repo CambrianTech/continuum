@@ -103,9 +103,23 @@ fn a_replacement_honors_a_floor_that_exceeds_current_free_memory() {
     let kind = ResourceKind::Vram;
     l.set_capacity(kind, 34_190_917_632);
     l.set_physical_used(kind, 33_874_247_680);
-    let resident = |bytes| vec![ConsumerFootprint { kind, bytes, detail: "resident".into() }];
-    l.set_measured("serving", resident(28_963_869_824), crate::resources::Observed::from_nanos(1));
-    l.set_measured("embed", resident(633_205_120), crate::resources::Observed::from_nanos(1));
+    let resident = |bytes| {
+        vec![ConsumerFootprint {
+            kind,
+            bytes,
+            detail: "resident".into(),
+        }]
+    };
+    l.set_measured(
+        "serving",
+        resident(28_963_869_824),
+        crate::resources::Observed::from_nanos(1),
+    );
+    l.set_measured(
+        "embed",
+        resident(633_205_120),
+        crate::resources::Observed::from_nanos(1),
+    );
     l.reserve("embed", kind, 633_205_120 + 352_370_816);
 
     assert_eq!(l.available_for("learning", kind), 0);
@@ -122,9 +136,23 @@ fn replacing_keeps_pending_peer_grants_on_each_pool() {
         ledger.set_capacity(gpu, 100);
         ledger.set_backing(gpu, backing);
         ledger.set_physical_used(root, 70);
-        ledger.acquire(&req("peer", root, 20, ReclaimPolicy::Graceful), "peer-lease".into(), 0).unwrap();
+        ledger
+            .acquire(
+                &req("peer", root, 20, ReclaimPolicy::Graceful),
+                "peer-lease".into(),
+                0,
+            )
+            .unwrap();
         ledger.set_physical_used(root, 90);
-        ledger.set_measured("serving", vec![ConsumerFootprint { kind: gpu, bytes: 40, detail: "model".into() }], crate::resources::Observed::from_nanos(1));
+        ledger.set_measured(
+            "serving",
+            vec![ConsumerFootprint {
+                kind: gpu,
+                bytes: 40,
+                detail: "model".into(),
+            }],
+            crate::resources::Observed::from_nanos(1),
+        );
         assert_eq!(ledger.budget_for_replacing("serving", gpu), 30);
     }
 }
@@ -139,8 +167,24 @@ fn inflated_residency_cannot_reclaim_a_peers_measured_bytes() {
         ledger.set_capacity(root, 100);
         ledger.set_backing(gpu, backing);
         ledger.set_physical_used(root, 90);
-        ledger.set_measured("serving", vec![ConsumerFootprint { kind: gpu, bytes: 100, detail: "model estimate".into() }], crate::resources::Observed::from_nanos(1));
-        ledger.set_measured("embed", vec![ConsumerFootprint { kind: root, bytes: 10, detail: "embedding".into() }], crate::resources::Observed::from_nanos(1));
+        ledger.set_measured(
+            "serving",
+            vec![ConsumerFootprint {
+                kind: gpu,
+                bytes: 100,
+                detail: "model estimate".into(),
+            }],
+            crate::resources::Observed::from_nanos(1),
+        );
+        ledger.set_measured(
+            "embed",
+            vec![ConsumerFootprint {
+                kind: root,
+                bytes: 10,
+                detail: "embedding".into(),
+            }],
+            crate::resources::Observed::from_nanos(1),
+        );
         ledger.reserve("embed", root, 10);
         assert_eq!(ledger.budget_for_replacing("serving", gpu), 90);
     }
@@ -154,7 +198,12 @@ fn acquire_still_refuses_against_bytes_not_yet_released() {
     let mut l = ledger_serving_a_27b();
     let honest = l.budget_for_replacing("serving", ResourceKind::Vram);
     let err = l.acquire(
-        &req("serving", ResourceKind::Vram, honest, ReclaimPolicy::Graceful),
+        &req(
+            "serving",
+            ResourceKind::Vram,
+            honest,
+            ReclaimPolicy::Graceful,
+        ),
         "lease-1".into(),
         0,
     );

@@ -224,9 +224,7 @@ fn install_persona_experience_source(
     // the embedded floor keeps every room resolvable.
     {
         use crate::experience::source::RecipeExperienceSource;
-        let overlay_dir = RecipeExperienceSource::overlay_dir(
-            &crate::paths::continuum_root(),
-        );
+        let overlay_dir = RecipeExperienceSource::overlay_dir(&crate::paths::continuum_root());
         let source =
             match RecipeExperienceSource::builtins_with_overlay(room_purpose.clone(), &overlay_dir)
             {

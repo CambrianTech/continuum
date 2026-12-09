@@ -141,7 +141,15 @@ impl MtmdContext {
         image_bytes: &[u8],
         params: &MtmdEvalParams,
     ) -> Result<crate::Pos, String> {
-        self.eval_media(lctx, Media { text, bytes: image_bytes, kind: MediaKind::Image }, params)
+        self.eval_media(
+            lctx,
+            Media {
+                text,
+                bytes: image_bytes,
+                kind: MediaKind::Image,
+            },
+            params,
+        )
     }
 
     /// Audio analogue of `eval_image`. The underlying mtmd helper
@@ -163,15 +171,32 @@ impl MtmdContext {
         audio_bytes: &[u8],
         params: &MtmdEvalParams,
     ) -> Result<crate::Pos, String> {
-        self.eval_media(lctx, Media { text, bytes: audio_bytes, kind: MediaKind::Audio }, params)
+        self.eval_media(
+            lctx,
+            Media {
+                text,
+                bytes: audio_bytes,
+                kind: MediaKind::Audio,
+            },
+            params,
+        )
     }
 
     /// Internal workhorse — single-bitmap eval (image OR audio, whichever
     /// the bytes turn out to be). The `kind` argument shapes only the
     /// error messages so failures point at the actual modality the
     /// caller asked for; the underlying mtmd code path is identical.
-    fn eval_media(&self, lctx: &mut Context, media: Media<'_>, params: &MtmdEvalParams) -> Result<crate::Pos, String> {
-        let Media { text, bytes: media_bytes, kind } = media;
+    fn eval_media(
+        &self,
+        lctx: &mut Context,
+        media: Media<'_>,
+        params: &MtmdEvalParams,
+    ) -> Result<crate::Pos, String> {
+        let Media {
+            text,
+            bytes: media_bytes,
+            kind,
+        } = media;
         // Step 1: load bitmap from raw bytes — the helper auto-detects
         // image vs audio from magic bytes (per mtmd-helper.h: stb_image
         // formats for images, miniaudio formats wav/mp3/flac for audio).
@@ -259,9 +284,8 @@ impl MtmdContext {
                 eprintln!("[mtmd-dbg]   chunk[{}] type={} n_pos={}", i, ctype, n_pos);
                 if ctype == sys::mtmd_input_chunk_type_MTMD_INPUT_CHUNK_TYPE_TEXT {
                     let mut n_tokens: usize = 0;
-                    let toks_ptr = unsafe {
-                        sys::mtmd_input_chunk_get_tokens_text(chunk, &mut n_tokens)
-                    };
+                    let toks_ptr =
+                        unsafe { sys::mtmd_input_chunk_get_tokens_text(chunk, &mut n_tokens) };
                     if !toks_ptr.is_null() && n_tokens > 0 {
                         let toks = unsafe { std::slice::from_raw_parts(toks_ptr, n_tokens) };
                         eprintln!("[mtmd-dbg]     tokens ({} total): {:?}", n_tokens, toks);
@@ -290,7 +314,9 @@ impl MtmdContext {
             ));
         }
 
-        crate::Pos::from_native(new_n_past).ok_or_else(|| format!("mtmd_helper_eval_chunks succeeded but reported position {new_n_past}"))
+        crate::Pos::from_native(new_n_past).ok_or_else(|| {
+            format!("mtmd_helper_eval_chunks succeeded but reported position {new_n_past}")
+        })
     }
 }
 

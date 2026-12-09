@@ -8,7 +8,7 @@
 
 use std::ops::Range;
 
-use crate::history::{EpochMs, Call};
+use crate::history::{Call, EpochMs};
 
 /// One epoch: when it turned over and the calls it held.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,8 +23,13 @@ pub fn segment(calls: &[Call], span_ms: u64) -> Vec<Epoch> {
     let mut epochs: Vec<Epoch> = Vec::new();
     for (index, call) in calls.iter().enumerate() {
         match epochs.last_mut() {
-            Some(open) if call.at.since(open.start).millis() < span_ms => open.calls.end = index + 1,
-            _ => epochs.push(Epoch { start: call.at, calls: index..index + 1 }),
+            Some(open) if call.at.since(open.start).millis() < span_ms => {
+                open.calls.end = index + 1
+            }
+            _ => epochs.push(Epoch {
+                start: call.at,
+                calls: index..index + 1,
+            }),
         }
     }
     epochs
@@ -40,17 +45,38 @@ mod tests {
     // in the wrong epoch at the span boundary.
     #[test]
     fn epochs_start_at_an_act_and_hold_what_falls_inside_the_span() {
-        let vocab = Vocabulary::new(vec![ToolSchema { name: "code/read".into(), description: String::new(), tokens: 1 }]);
+        let vocab = Vocabulary::new(vec![ToolSchema {
+            name: "code/read".into(),
+            description: String::new(),
+            tokens: 1,
+        }]);
         let tool = vocab.expect("one verb").id("code/read").expect("listed");
-        let call = |ms: u64| Call { at: EpochMs::from_millis(ms), tool, activity: None, text: String::new() };
-        let calls: Vec<Call> = [0, 10, 99, 100, 5_000, 5_050].into_iter().map(call).collect();
+        let call = |ms: u64| Call {
+            at: EpochMs::from_millis(ms),
+            tool,
+            activity: None,
+            text: String::new(),
+        };
+        let calls: Vec<Call> = [0, 10, 99, 100, 5_000, 5_050]
+            .into_iter()
+            .map(call)
+            .collect();
         let epochs = segment(&calls, 100);
         assert_eq!(
             epochs,
             vec![
-                Epoch { start: EpochMs::from_millis(0), calls: 0..3 },
-                Epoch { start: EpochMs::from_millis(100), calls: 3..4 },
-                Epoch { start: EpochMs::from_millis(5_000), calls: 4..6 },
+                Epoch {
+                    start: EpochMs::from_millis(0),
+                    calls: 0..3
+                },
+                Epoch {
+                    start: EpochMs::from_millis(100),
+                    calls: 3..4
+                },
+                Epoch {
+                    start: EpochMs::from_millis(5_000),
+                    calls: 4..6
+                },
             ]
         );
     }

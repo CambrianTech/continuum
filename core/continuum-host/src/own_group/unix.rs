@@ -8,7 +8,10 @@ pub(super) fn own_group(command: &mut std::process::Command) {
 
 pub(super) fn kill_group(child: &mut std::process::Child) -> std::io::Result<GroupEnd> {
     let Ok(group) = libc::pid_t::try_from(child.id()) else {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "a pid past pid_t"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "a pid past pid_t",
+        ));
     };
     // SAFETY: killpg takes a process group id and a signal; no memory preconditions.
     if unsafe { libc::killpg(group, libc::SIGKILL) } == 0 {

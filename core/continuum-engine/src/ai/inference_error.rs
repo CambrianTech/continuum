@@ -319,7 +319,10 @@ mod tests {
     #[test]
     fn an_untagged_overflow_is_never_read_from_its_prose() {
         let body = r#"{"error":{"code":400,"message":"request (15697 tokens) exceeds the available context size (15104 tokens)"}}"#;
-        assert!(matches!(InferenceError::from_http(400, body), InferenceError::Transient(_)));
+        assert!(matches!(
+            InferenceError::from_http(400, body),
+            InferenceError::Transient(_)
+        ));
     }
 
     // what this catches: over-eager classification. A 400 that is NOT a context

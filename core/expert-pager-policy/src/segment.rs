@@ -324,7 +324,10 @@ mod tests {
             Some(0)
         );
         // Layer OUTSIDE the geometry is absent, not misattributed.
-        assert_eq!(table.layer(fnv1a_name_key("blk.6.ffn_gate_exps.weight")), None);
+        assert_eq!(
+            table.layer(fnv1a_name_key("blk.6.ffn_gate_exps.weight")),
+            None
+        );
     }
 
     /// what this catches: the table loader against her real JSON shape

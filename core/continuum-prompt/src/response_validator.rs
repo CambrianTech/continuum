@@ -336,8 +336,7 @@ mod tests {
     // the exact reply two citizens posted to the room on 2026-09-05. It must be a PASS,
     // like framing_echo: silenced, not a hard failure, and the thinking still returned.
     fn a_tool_envelope_spoken_as_prose_is_a_pass_not_a_post() {
-        let observed =
-            r#"[code/read,{"file_path":"src/main.rs"}] — exact args for any tool: commands/help(name)"#;
+        let observed = r#"[code/read,{"file_path":"src/main.rs"}] — exact args for any tool: commands/help(name)"#;
         let outcome = clean_and_validate(
             observed,
             Uuid::new_v4(),
@@ -345,7 +344,10 @@ mod tests {
             &empty_history(),
             &LoopDetector::default(),
         );
-        assert_eq!(outcome.posted_text, None, "an envelope must never reach the room");
+        assert_eq!(
+            outcome.posted_text, None,
+            "an envelope must never reach the room"
+        );
         assert_eq!(outcome.failure_gate.as_deref(), Some("not_speech"));
         assert!(
             !is_hard_failure("not_speech"),

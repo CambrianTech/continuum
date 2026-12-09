@@ -2,11 +2,16 @@ use super::*;
 
 /// The slow clip's yield: each chosen seat's checkpoint is flushed and the seat yields, and she
 /// goes to the back of the draw (no resting record) to come round in turn.
-pub(super) async fn rest_seats(chosen: Vec<(uuid::Uuid, MindHour)>, h: &CitizenHealth) -> Vec<String> {
+pub(super) async fn rest_seats(
+    chosen: Vec<(uuid::Uuid, MindHour)>,
+    h: &CitizenHealth,
+) -> Vec<String> {
     if chosen.is_empty() {
         return Vec::new();
     }
-    let Some(registry) = crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global() else {
+    let Some(registry) =
+        crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global()
+    else {
         return Vec::new();
     };
     // Her checkpoint first — the flush is the explicit, repeatable save, on a
@@ -48,11 +53,17 @@ impl CitizenHealthModule {
     /// hour has no row, and she is the quietest of all), the pure choice, then the first
     /// candidate who holds no live claim yields her seat. A claim read that fails counts
     /// as holding one: a mind is never rotated off work on a guess.
-    pub(super) async fn rotate_one(&self, minds: &[(uuid::Uuid, MindHour)], h: &CitizenHealth) -> Vec<String> {
+    pub(super) async fn rotate_one(
+        &self,
+        minds: &[(uuid::Uuid, MindHour)],
+        h: &CitizenHealth,
+    ) -> Vec<String> {
         // Someone in THIS node's own draw order waits; a mind dormant elsewhere is that
         // node's to rotate in, and a rotation here would redraw the same resident.
         let dormant_waiting = crate::persona::resting_seat::waiting() > 0;
-        let Some(registry) = crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global() else {
+        let Some(registry) =
+            crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global()
+        else {
             return Vec::new();
         };
         let residents: Vec<(uuid::Uuid, MindHour)> = registry
@@ -61,7 +72,13 @@ impl CitizenHealthModule {
             .filter_map(|id| {
                 let rt = registry.get(id)?;
                 let hour = minds.iter().find(|(m, _)| *m == id).map(|(_, m)| m.clone());
-                Some((id, hour.unwrap_or_else(|| MindHour { agent_name: rt.agent_name().to_string(), ..MindHour::default() }))) // unwrap_or_else: no row this hour = no verdict, act, write or grant: the truth
+                Some((
+                    id,
+                    hour.unwrap_or_else(|| MindHour {
+                        agent_name: rt.agent_name().to_string(),
+                        ..MindHour::default()
+                    }),
+                )) // unwrap_or_else: no row this hour = no verdict, act, write or grant: the truth
             })
             .collect();
         let now_ms = continuum_base::time::EpochMs::now().millis();
@@ -163,7 +180,9 @@ fn assemble(read: Read) -> CitizenHealth {
 /// The served model's measured decode knee, if any — the fact that turns "owes lanes"
 /// into "at the knee".
 pub(super) fn knee_of(model: Option<&str>) -> Option<u64> {
-    model.and_then(crate::inference::decode_knee::knee_for).map(u64::from)
+    model
+        .and_then(crate::inference::decode_knee::knee_for)
+        .map(u64::from)
 }
 
 impl Default for CitizenHealthModule {
@@ -226,7 +245,10 @@ impl ServiceModule for CitizenHealthModule {
             credit_failed_review = h.learning.outcomes.of(CreditOutcome::FailedReview),
             credit_unknown_review = h.learning.outcomes.of(CreditOutcome::UnknownReview),
             credit_awaiting_acceptance = h.learning.outcomes.of(CreditOutcome::AwaitingAcceptance),
-            credit_independent_review_required = h.learning.outcomes.of(CreditOutcome::IndependentReviewRequired),
+            credit_independent_review_required = h
+                .learning
+                .outcomes
+                .of(CreditOutcome::IndependentReviewRequired),
             credit_held = h.learning.outcomes.of(CreditOutcome::Held),
             credit_ineligible = h.learning.outcomes.of(CreditOutcome::Ineligible),
             credit_undecided = h.learning.outcomes.of(CreditOutcome::Undecided),
@@ -252,7 +274,11 @@ impl ServiceModule for CitizenHealthModule {
         crate::modules::grid::say_in_org_room(&said).await;
         Ok(())
     }
-    async fn handle_command(&self, command: &str, _params: serde_json::Value) -> Result<CommandResult, String> {
+    async fn handle_command(
+        &self,
+        command: &str,
+        _params: serde_json::Value,
+    ) -> Result<CommandResult, String> {
         match command {
             // A read WITHOUT reset: the hour's running counters as they stand.
             "citizen/health" => {
@@ -296,7 +322,9 @@ impl ServiceModule for CitizenHealthModule {
                     "note": "counters since the last hourly tick (not reset by this read)"
                 }))
             }
-            other => Err(format!("citizen_health: unknown command '{other}' — try 'citizen/health'")),
+            other => Err(format!(
+                "citizen_health: unknown command '{other}' — try 'citizen/health'"
+            )),
         }
     }
     fn command_schemas(&self) -> Vec<CommandSchema> {
@@ -337,10 +365,18 @@ struct DeployNow {
 
 fn deploy_now() -> DeployNow {
     let now_ms = EpochMs::now().millis();
-    let health = continuum_cli_lifecycle::deploy_health::read(&crate::paths::continuum_root(), env!("CONTINUUM_BUILD_GIT_SHA"), now_ms);
+    let health = continuum_cli_lifecycle::deploy_health::read(
+        &crate::paths::continuum_root(),
+        env!("CONTINUUM_BUILD_GIT_SHA"),
+        now_ms,
+    );
     let capacity = health
         .capacity_probe()
         .map(|(path, projected)| crate::paths::artifacts::published_capacity(path, projected));
     let line = health.line(now_ms, capacity.as_ref());
-    DeployNow { health, capacity, line }
+    DeployNow {
+        health,
+        capacity,
+        line,
+    }
 }

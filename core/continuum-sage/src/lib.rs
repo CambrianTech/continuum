@@ -16,13 +16,16 @@
 //!   bounded and shed their oldest. A long queue gives every request everyone's latency.
 //! - Nobody holds a lock while waiting or working: a grant is a capability whose drop is the
 //!   release event.
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 #![deny(clippy::await_holding_lock, clippy::significant_drop_in_scrutinee)] // clean on 2026-11-08 (#5858 CI); CI's clippy step enforces it
 
+pub mod component;
 pub mod decide;
 pub mod place;
 pub mod slice;
-pub mod component;
 
 pub use slice::lane::{Decoding, Lane, Turn};
 pub use slice::{Next, Policy, Slicer};

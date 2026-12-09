@@ -6,7 +6,9 @@
 //! the kernel declares it and cognition reads it, and neither may import the other.
 
 /// Where a verb is offered to her. A command that declares nothing is `Core`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum Disclosure {
     /// In every surface she is offered, a room whose recipe narrows her hands included: the
     /// turn's own protocol (her verdict verbs) and the discovery pair that reaches everything
@@ -36,7 +38,10 @@ pub struct WithheldGuidance {
 impl Disclosure {
     /// Whether the verb is one of her hands at all (in her prompt or one `commands/help` away).
     pub const fn in_hands(self) -> bool {
-        matches!(self, Disclosure::Always | Disclosure::Core | Disclosure::OnDemand)
+        matches!(
+            self,
+            Disclosure::Always | Disclosure::Core | Disclosure::OnDemand
+        )
     }
 
     /// Whether the verb rides her prompt every act.

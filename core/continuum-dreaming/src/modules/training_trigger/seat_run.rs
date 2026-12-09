@@ -24,8 +24,9 @@ use uuid::Uuid;
 
 use super::durable::Position;
 use crate::inference::learning::{
-    Fit, GenerationOutcome, Learn, LearnPort, Learning, Lesson, Measure, MemoryRow, OptimizerLease, OptimizerStart, ReplyAdmission, Said,
-    Seat, SeatId, SeatState, StepId, StepOutcome, Unavailable,
+    Fit, GenerationOutcome, Learn, LearnPort, Learning, Lesson, Measure, MemoryRow, OptimizerLease,
+    OptimizerStart, ReplyAdmission, Said, Seat, SeatId, SeatState, StepId, StepOutcome,
+    Unavailable,
 };
 
 /// Where the seat stands, as the engine last said it.
@@ -57,27 +58,44 @@ pub(crate) enum Heard {
     LeaseWeights(Vec<MemoryRow>),
     /// Lease its `optimizer` and its `workspace` (sized for the lesson rows the seat keeps), then
     /// [`SeatRun::seat`] under them.
-    LeaseSeat { optimizer: Vec<MemoryRow>, workspace: Vec<MemoryRow> },
+    LeaseSeat {
+        optimizer: Vec<MemoryRow>,
+        workspace: Vec<MemoryRow>,
+    },
     /// Seated: lessons may be learned. `optimizer` says whether its moments came back.
     Seated { optimizer: OptimizerStart },
     /// `position`'s lesson committed `steps`: it is learned, volatile until a generation holds it.
-    Learned { position: Position, steps: u64, loss: Option<f64> },
+    Learned {
+        position: Position,
+        steps: u64,
+        loss: Option<f64>,
+    },
     /// `position`'s lesson committed nothing: it may be told again.
     Again { position: Position },
     /// `position`'s lesson is longer than the seat was measured for (it needs `need` tokens). The
     /// trainer checkpoints what the seat learned and commits it on [`Heard::Saved`], then releases
     /// the seat and measures a new one sized for that lesson, so nothing learned is replayed and the
     /// long lesson stays pending (Codex on #6255).
-    TooLong { position: Position, need: std::num::NonZeroU32 },
+    TooLong {
+        position: Position,
+        need: std::num::NonZeroU32,
+    },
     /// A lesson was refused (the shadow is as it was): the bucket defers.
     StepRefused { position: Position, why: Arc<str> },
     /// The shadow's effects are uncertain: Release was told and its volatile progress is dropped.
     Uncertain,
     /// A generation was written into `into` holding `positions` and `steps` optimizer steps: the
     /// trainer writes its manifest and commits it, and the journal's cursor moves to them.
-    Saved { into: PathBuf, steps: u64, positions: Vec<Position> },
+    Saved {
+        into: PathBuf,
+        steps: u64,
+        positions: Vec<Position>,
+    },
     /// A checkpoint was refused: `positions` stay volatile and a later checkpoint publishes them.
-    Unsaved { why: Arc<str>, positions: Vec<Position> },
+    Unsaved {
+        why: Arc<str>,
+        positions: Vec<Position>,
+    },
     /// Refused: the engine holds nothing for it, and its guards are dropped.
     NotSeated { why: Arc<str> },
     /// The last Load, Seat or Release was not applied (out of order, repeated, or a retain native
@@ -141,7 +159,17 @@ impl<G: Send> SeatRun<G> {
     pub(crate) fn measure(port: &dyn LearnPort, measure: Measure) -> Result<Self, NotTold> {
         let seat = measure.seat;
         port.tell(Learning::Measure(measure))?;
-        Ok(Self { seat, phase: Phase::Measuring, before: Phase::Measuring, in_flight: None, progress: HashMap::new(), checkpoints: VecDeque::new(), guards: Vec::new(), workspace: None, within: None })
+        Ok(Self {
+            seat,
+            phase: Phase::Measuring,
+            before: Phase::Measuring,
+            in_flight: None,
+            progress: HashMap::new(),
+            checkpoints: VecDeque::new(),
+            guards: Vec::new(),
+            workspace: None,
+            within: None,
+        })
     }
 
     /// Whether a lesson can be told now: seated, none in flight.
@@ -162,11 +190,19 @@ impl<G: Send> SeatRun<G> {
     /// Load the measured shadow under `weights`, the lease the trainer took for its measured weights,
     /// its optimizer and workspace measured within `fit`.
     /// Not told, the guard drops here: nothing was allocated under it.
-    pub(crate) fn load(&mut self, port: &dyn LearnPort, weights: G, fit: Fit) -> Result<(), NotTold> {
+    pub(crate) fn load(
+        &mut self,
+        port: &dyn LearnPort,
+        weights: G,
+        fit: Fit,
+    ) -> Result<(), NotTold> {
         if self.phase != Phase::Measured {
             return Err(NotTold::OutOfOrder("load before its weights were measured"));
         }
-        port.tell(Learning::Load { seat: self.seat, fit })?;
+        port.tell(Learning::Load {
+            seat: self.seat,
+            fit,
+        })?;
         self.guards.push(weights);
         self.told(Phase::Loading);
         Ok(())
@@ -174,11 +210,20 @@ impl<G: Send> SeatRun<G> {
 
     /// Seat the loaded shadow under its `optimizer` and `workspace` leases, with `lease` the engine's
     /// non-owning view of the optimizer's.
-    pub(crate) fn seat(&mut self, port: &dyn LearnPort, lease: Box<dyn OptimizerLease>, optimizer: G, workspace: G) -> Result<(), NotTold> {
+    pub(crate) fn seat(
+        &mut self,
+        port: &dyn LearnPort,
+        lease: Box<dyn OptimizerLease>,
+        optimizer: G,
+        workspace: G,
+    ) -> Result<(), NotTold> {
         if self.phase != Phase::Loaded {
             return Err(NotTold::OutOfOrder("seat before its shadow was loaded"));
         }
-        port.tell(Learning::Seat(Seat { seat: self.seat, lease }))?;
+        port.tell(Learning::Seat(Seat {
+            seat: self.seat,
+            lease,
+        }))?;
         self.guards.push(optimizer);
         self.workspace = Some(workspace);
         self.told(Phase::Seating);
@@ -186,13 +231,29 @@ impl<G: Send> SeatRun<G> {
     }
 
     /// Learn the lesson at `position` (the example `position.learned` of its submission).
-    pub(crate) fn learn(&mut self, port: &dyn LearnPort, position: Position, lesson: Lesson, admission: Box<dyn ReplyAdmission>) -> Result<StepId, NotTold> {
+    pub(crate) fn learn(
+        &mut self,
+        port: &dyn LearnPort,
+        position: Position,
+        lesson: Lesson,
+        admission: Box<dyn ReplyAdmission>,
+    ) -> Result<StepId, NotTold> {
         if !self.ready() {
-            return Err(NotTold::OutOfOrder("a lesson while not seated or another is in flight"));
+            return Err(NotTold::OutOfOrder(
+                "a lesson while not seated or another is in flight",
+            ));
         }
         let step = StepId(Uuid::new_v4());
-        let Some(within) = self.within else { return Err(NotTold::OutOfOrder("a lesson before the seat was loaded")) };
-        port.tell(Learning::Learn(Learn { seat: self.seat, step, lesson, within, admission }))?;
+        let Some(within) = self.within else {
+            return Err(NotTold::OutOfOrder("a lesson before the seat was loaded"));
+        };
+        port.tell(Learning::Learn(Learn {
+            seat: self.seat,
+            step,
+            lesson,
+            within,
+            admission,
+        }))?;
         self.in_flight = Some((step, position));
         Ok(step)
     }
@@ -200,16 +261,27 @@ impl<G: Send> SeatRun<G> {
     /// Save what was learned since the newest generation into the directory `into` (the trainer's:
     /// the engine writes the adapter and its optimizer state there, bound to `binding`). `false` when
     /// there is nothing to save.
-    pub(crate) fn checkpoint(&mut self, port: &dyn LearnPort, into: PathBuf, binding: Arc<str>) -> Result<bool, NotTold> {
+    pub(crate) fn checkpoint(
+        &mut self,
+        port: &dyn LearnPort,
+        into: PathBuf,
+        binding: Arc<str>,
+    ) -> Result<bool, NotTold> {
         // with a lesson in flight the engine would save weights holding it while the positions
         // snapshot misses it, and a recovery would learn it twice (Codex on c22b747e5)
         if !self.ready() {
-            return Err(NotTold::OutOfOrder("a checkpoint while not seated or with a lesson in flight"));
+            return Err(NotTold::OutOfOrder(
+                "a checkpoint while not seated or with a lesson in flight",
+            ));
         }
         if self.progress.is_empty() {
             return Ok(false);
         }
-        port.tell(Learning::Checkpoint { seat: self.seat, into, binding })?;
+        port.tell(Learning::Checkpoint {
+            seat: self.seat,
+            into,
+            binding,
+        })?;
         self.checkpoints.push_back(self.positions());
         Ok(true)
     }
@@ -225,7 +297,14 @@ impl<G: Send> SeatRun<G> {
     }
 
     fn positions(&self) -> Vec<Position> {
-        let mut positions: Vec<Position> = self.progress.iter().map(|(submission, learned)| Position { submission: *submission, learned: *learned }).collect();
+        let mut positions: Vec<Position> = self
+            .progress
+            .iter()
+            .map(|(submission, learned)| Position {
+                submission: *submission,
+                learned: *learned,
+            })
+            .collect();
         positions.sort_by_key(|position| position.submission);
         positions
     }
@@ -235,8 +314,14 @@ impl<G: Send> SeatRun<G> {
     pub(crate) fn hear(&mut self, port: &dyn LearnPort, said: &Said) -> Option<Heard> {
         match said {
             Said::Seat { seat, state } if *seat == self.seat => Some(self.seat_said(state)),
-            Said::Step { seat, step, outcome } if *seat == self.seat => self.step_said(port, *step, outcome),
-            Said::Generation { seat, outcome } if *seat == self.seat => self.generation_said(outcome),
+            Said::Step {
+                seat,
+                step,
+                outcome,
+            } if *seat == self.seat => self.step_said(port, *step, outcome),
+            Said::Generation { seat, outcome } if *seat == self.seat => {
+                self.generation_said(outcome)
+            }
             _ => None,
         }
     }
@@ -247,30 +332,46 @@ impl<G: Send> SeatRun<G> {
                 self.phase = Phase::Measured;
                 Heard::LeaseWeights(weights.clone())
             }
-            SeatState::Loaded { optimizer, workspace, lesson_rows, .. } => {
+            SeatState::Loaded {
+                optimizer,
+                workspace,
+                lesson_rows,
+                ..
+            } => {
                 self.phase = Phase::Loaded;
                 self.within = Some(*lesson_rows);
-                Heard::LeaseSeat { optimizer: optimizer.clone(), workspace: workspace.clone() }
+                Heard::LeaseSeat {
+                    optimizer: optimizer.clone(),
+                    workspace: workspace.clone(),
+                }
             }
             SeatState::Seated { optimizer } => {
                 self.phase = Phase::Seated;
-                Heard::Seated { optimizer: *optimizer }
+                Heard::Seated {
+                    optimizer: *optimizer,
+                }
             }
             // the engine holds nothing for it: its guards go
             SeatState::Refused { why } => {
                 self.gone();
-                Heard::NotSeated { why: Arc::clone(why) }
+                Heard::NotSeated {
+                    why: Arc::clone(why),
+                }
             }
             // the engine has not proved its memory released: every guard stays until it says Released
             // not applied: the seat is where it was and holds what it held
             SeatState::Kept { why } => {
                 self.phase = self.before;
-                Heard::Kept { why: Arc::clone(why) }
+                Heard::Kept {
+                    why: Arc::clone(why),
+                }
             }
             SeatState::Quarantined { why } => {
                 self.phase = Phase::Quarantined;
                 self.in_flight = None;
-                Heard::Quarantined { why: Arc::clone(why) }
+                Heard::Quarantined {
+                    why: Arc::clone(why),
+                }
             }
             SeatState::Released => {
                 self.gone();
@@ -279,7 +380,12 @@ impl<G: Send> SeatRun<G> {
         }
     }
 
-    fn step_said(&mut self, port: &dyn LearnPort, step: StepId, outcome: &StepOutcome) -> Option<Heard> {
+    fn step_said(
+        &mut self,
+        port: &dyn LearnPort,
+        step: StepId,
+        outcome: &StepOutcome,
+    ) -> Option<Heard> {
         let (told, position) = self.in_flight?;
         if told != step {
             return None;
@@ -327,13 +433,24 @@ impl<G: Send> SeatRun<G> {
             GenerationOutcome::Saved { into, steps } => {
                 // what this generation holds is no longer volatile; anything learned after it stays
                 for saved in &positions {
-                    if self.progress.get(&saved.submission).is_some_and(|learned| *learned <= saved.learned) {
+                    if self
+                        .progress
+                        .get(&saved.submission)
+                        .is_some_and(|learned| *learned <= saved.learned)
+                    {
                         self.progress.remove(&saved.submission);
                     }
                 }
-                Heard::Saved { into: into.clone(), steps: *steps, positions }
+                Heard::Saved {
+                    into: into.clone(),
+                    steps: *steps,
+                    positions,
+                }
             }
-            GenerationOutcome::Refused { why } => Heard::Unsaved { why: Arc::clone(why), positions },
+            GenerationOutcome::Refused { why } => Heard::Unsaved {
+                why: Arc::clone(why),
+                positions,
+            },
         })
     }
 

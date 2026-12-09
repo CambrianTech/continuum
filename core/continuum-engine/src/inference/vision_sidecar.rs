@@ -151,11 +151,17 @@ pub fn find_candidate(
         // 2026-09-20 17:49Z, unloaded a 35B and the sidecar re-admitted it as the vision
         // provider forty seconds later, 20 GB the main lane then could not have.
         if pinned_off.iter().any(|p| p == &m.id) {
-            skipped.push(format!("{}: pinned off by the operator (serving/unload)", m.id));
+            skipped.push(format!(
+                "{}: pinned off by the operator (serving/unload)",
+                m.id
+            ));
             continue;
         }
         if failed_this_process().contains(&m.id) {
-            skipped.push(format!("{}: failed its sight check this boot — not retried", m.id));
+            skipped.push(format!(
+                "{}: failed its sight check this boot — not retried",
+                m.id
+            ));
             continue;
         }
         if active_model == Some(m.id.as_str()) {
@@ -327,8 +333,18 @@ mod tests {
         let rows = vec![vision_row("vl-model-a"), vision_row("vl-model-b")];
         let out = find_candidate(&rows, None, &["vl-model-b".to_string()]);
         let skipped = out.expect_err("no artifacts on disk in tests");
-        assert!(skipped.iter().any(|s| s.starts_with("vl-model-b: pinned off")), "{skipped:?}");
-        assert!(skipped.iter().any(|s| s.starts_with("vl-model-a: no local GGUF")), "the unpinned row is judged on its artifacts");
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s.starts_with("vl-model-b: pinned off")),
+            "{skipped:?}"
+        );
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s.starts_with("vl-model-a: no local GGUF")),
+            "the unpinned row is judged on its artifacts"
+        );
     }
 
     // what this catches: the sidecar must never duplicate the main lane's model

@@ -52,7 +52,10 @@ const DEFAULT_TURNS: u32 = 10;
 /// Wire shape for `persona/live-state`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/persona/PersonaLiveStateParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/persona/PersonaLiveStateParams.ts"
+)]
 pub struct PersonaLiveStateParams {
     /// The citizen: her name or peer id, as the roster shows it.
     pub persona: String,
@@ -67,7 +70,10 @@ pub struct PersonaLiveStateParams {
 /// How a turn ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/persona/PersonaTurnOutcome.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/persona/PersonaTurnOutcome.ts"
+)]
 pub enum PersonaTurnOutcome {
     InFlight,
     Spoke,
@@ -80,7 +86,10 @@ pub enum PersonaTurnOutcome {
 /// Why a turn ended as it did, in system terms only: never her own words.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/persona/PersonaTurnDetail.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/persona/PersonaTurnDetail.ts"
+)]
 pub enum PersonaTurnDetail {
     // She chose silence.
     Chosen,
@@ -97,7 +106,10 @@ pub enum PersonaTurnDetail {
 /// Something `persona/live-state` could not determine. None of these means idle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/persona/PersonaLiveStateUnknown.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/persona/PersonaLiveStateUnknown.ts"
+)]
 pub enum PersonaLiveStateUnknown {
     // The window holds more matching rows than one scan returns; older turns are not shown.
     Truncated { matched: u32, read: u32 },
@@ -110,7 +122,10 @@ pub enum PersonaLiveStateUnknown {
 /// One turn, as the ledger shows it.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/persona/PersonaTurnView.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/persona/PersonaTurnView.ts"
+)]
 pub struct PersonaTurnView {
     pub lamport: String,
     #[ts(optional, type = "string")]
@@ -127,7 +142,10 @@ pub struct PersonaTurnView {
 /// Inputs she perceived in one room.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/persona/PersonaPerceivedRoom.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/persona/PersonaPerceivedRoom.ts"
+)]
 pub struct PersonaPerceivedRoom {
     // absent: the probe named no room, or not one that parses as a room id
     #[ts(optional, type = "string")]
@@ -140,7 +158,10 @@ pub struct PersonaPerceivedRoom {
 /// Her acts in the window.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/persona/PersonaActSummary.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/persona/PersonaActSummary.ts"
+)]
 pub struct PersonaActSummary {
     /// Act batches observed.
     pub count: u32,
@@ -155,7 +176,10 @@ pub struct PersonaActSummary {
 /// What `persona/live-state` reports.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/persona/PersonaLiveState.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/persona/PersonaLiveState.ts"
+)]
 pub struct PersonaLiveState {
     pub persona: String,
     #[ts(optional, type = "string")]
@@ -192,13 +216,18 @@ fn text(v: Option<&Value>) -> Option<String> {
 /// her message, as hers.
 fn is_hers(row: &ProbeRow, name: &str, peer: Option<PeerId>) -> bool {
     ["persona", "persona_id"].iter().any(|k| {
-        text(row.fields.get(*k)).is_some_and(|v| v.eq_ignore_ascii_case(name) || peer.is_some_and(|p| v.eq_ignore_ascii_case(&p.to_string())))
+        text(row.fields.get(*k)).is_some_and(|v| {
+            v.eq_ignore_ascii_case(name)
+                || peer.is_some_and(|p| v.eq_ignore_ascii_case(&p.to_string()))
+        })
     })
 }
 
 /// A room id as a probe wrote it; text that is not a room id names no room.
 fn room(v: Option<&Value>) -> Option<RoomId> {
-    text(v).and_then(|t| uuid::Uuid::parse_str(&t).ok()).map(RoomId::from_uuid)
+    text(v)
+        .and_then(|t| uuid::Uuid::parse_str(&t).ok())
+        .map(RoomId::from_uuid)
 }
 
 /// The gate named in a gated pass reason (`gate-refused/<gate>:...`), and nothing else of it.
@@ -209,16 +238,30 @@ fn gate_name(reason: Option<&str>) -> PersonaTurnDetail {
     let gate = reason
         .and_then(|r| r.strip_prefix(crate::cognition::workspace::GATE_REFUSAL_PREFIX))
         .and_then(|rest| rest.split(':').next())
-        .filter(|g| !g.is_empty() && g.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'));
+        .filter(|g| {
+            !g.is_empty()
+                && g.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        });
     match gate {
-        Some(gate) => PersonaTurnDetail::Gated { gate: gate.to_string() },
+        Some(gate) => PersonaTurnDetail::Gated {
+            gate: gate.to_string(),
+        },
         None => PersonaTurnDetail::GatedUnnamed,
     }
 }
 
 /// THE PROJECTION, pure: her rows (chronological) into the view. Private model content never
 /// enters: only classes, rooms, lamports, timings, tool names and gate names are read.
-pub(crate) fn project(rows: &[ProbeRow], turns_wanted: u32) -> (Option<PersonaTurnView>, Vec<PersonaTurnView>, Vec<PersonaPerceivedRoom>, PersonaActSummary) {
+pub(crate) fn project(
+    rows: &[ProbeRow],
+    turns_wanted: u32,
+) -> (
+    Option<PersonaTurnView>,
+    Vec<PersonaTurnView>,
+    Vec<PersonaPerceivedRoom>,
+    PersonaActSummary,
+) {
     let mut turns: Vec<PersonaTurnView> = Vec::new();
     let mut by_lamport: BTreeMap<String, usize> = BTreeMap::new();
     let mut perceived: BTreeMap<Option<uuid::Uuid>, (u32, u64)> = BTreeMap::new();
@@ -239,17 +282,28 @@ pub(crate) fn project(rows: &[ProbeRow], turns_wanted: u32) -> (Option<PersonaTu
                     detail: None,
                 });
             }
-            class @ ("persona.turn.spoke" | "persona.turn.silent" | "persona.turn.inference_failed" | "persona.turn.metrics") => {
-                let Some(i) = lamport.as_ref().and_then(|l| by_lamport.get(l)).copied() else { continue };
+            class @ ("persona.turn.spoke"
+            | "persona.turn.silent"
+            | "persona.turn.inference_failed"
+            | "persona.turn.metrics") => {
+                let Some(i) = lamport.as_ref().and_then(|l| by_lamport.get(l)).copied() else {
+                    continue;
+                };
                 let turn = &mut turns[i];
-                turn.ended_ms = Some(turn.ended_ms.map_or(row.captured_at_ms, |e| e.max(row.captured_at_ms)));
+                turn.ended_ms = Some(
+                    turn.ended_ms
+                        .map_or(row.captured_at_ms, |e| e.max(row.captured_at_ms)),
+                );
                 match class {
                     "persona.turn.spoke" => turn.outcome = PersonaTurnOutcome::Spoke,
                     "persona.turn.silent" => {
                         turn.outcome = PersonaTurnOutcome::Silent;
                         // a gate's name is the system's; her own pass reason is private. A row
                         // from before the probe carried `gated` (#4533) cannot say which it was.
-                        let gated = row.fields.get("gated").map(|g| g.as_bool() == Some(true) || g.as_str() == Some("true"));
+                        let gated = row
+                            .fields
+                            .get("gated")
+                            .map(|g| g.as_bool() == Some(true) || g.as_str() == Some("true"));
                         turn.detail = Some(match gated {
                             None => PersonaTurnDetail::PredatesGatedField,
                             Some(false) => PersonaTurnDetail::Chosen,
@@ -269,7 +323,8 @@ pub(crate) fn project(rows: &[ProbeRow], turns_wanted: u32) -> (Option<PersonaTu
             }
             "persona.turn.input_perceived" => {
                 // a perceived input with no room still counts, under an absent room
-                let at = room(row.fields.get("input_room")).or_else(|| room(row.fields.get("active_room")));
+                let at = room(row.fields.get("input_room"))
+                    .or_else(|| room(row.fields.get("active_room")));
                 let e = perceived.entry(at.map(|r| r.as_uuid())).or_insert((0, 0));
                 e.0 += 1;
                 e.1 = e.1.max(row.captured_at_ms);
@@ -277,7 +332,11 @@ pub(crate) fn project(rows: &[ProbeRow], turns_wanted: u32) -> (Option<PersonaTu
             "persona.act.observed" => {
                 acts.count += 1;
                 acts.last_ms = Some(row.captured_at_ms);
-                if row.fields.get("wrote").is_some_and(|w| w.as_bool() == Some(true) || w.as_str() == Some("true")) {
+                if row
+                    .fields
+                    .get("wrote")
+                    .is_some_and(|w| w.as_bool() == Some(true) || w.as_str() == Some("true"))
+                {
                     acts.wrote += 1;
                 }
                 // The producer records `tools` as the batch size and `verbs`
@@ -297,11 +356,21 @@ pub(crate) fn project(rows: &[ProbeRow], turns_wanted: u32) -> (Option<PersonaTu
     let mut tools: Vec<(String, u32)> = tools.into_iter().collect();
     tools.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     acts.tools = tools;
-    let current = turns.iter().rev().find(|t| t.outcome == PersonaTurnOutcome::InFlight).cloned();
+    let current = turns
+        .iter()
+        .rev()
+        .find(|t| t.outcome == PersonaTurnOutcome::InFlight)
+        .cloned();
     let keep = turns.len().saturating_sub(turns_wanted as usize);
     let recent = turns.split_off(keep);
-    let mut perceived: Vec<PersonaPerceivedRoom> =
-        perceived.into_iter().map(|(at, (count, last_ms))| PersonaPerceivedRoom { room_id: at.map(RoomId::from_uuid), count, last_ms }).collect();
+    let mut perceived: Vec<PersonaPerceivedRoom> = perceived
+        .into_iter()
+        .map(|(at, (count, last_ms))| PersonaPerceivedRoom {
+            room_id: at.map(RoomId::from_uuid),
+            count,
+            last_ms,
+        })
+        .collect();
     perceived.sort_by(|a, b| b.last_ms.cmp(&a.last_ms));
     (current, recent, perceived, acts)
 }
@@ -423,8 +492,15 @@ mod tests {
     use serde_json::json;
 
     fn row(ms: u64, class: &str, fields: Value) -> ProbeRow {
-        let Value::Object(fields) = fields else { unreachable!("test rows are objects") };
-        ProbeRow { captured_at_ms: ms, class: class.into(), message: String::new(), fields }
+        let Value::Object(fields) = fields else {
+            unreachable!("test rows are objects")
+        };
+        ProbeRow {
+            captured_at_ms: ms,
+            class: class.into(),
+            message: String::new(),
+            fields,
+        }
     }
 
     // what this catches (card 3b1fc113): an afternoon of guessing that Kimi was stuck. One read
@@ -435,40 +511,119 @@ mod tests {
     #[test]
     fn one_read_shows_turns_silences_inputs_and_acts_without_her_words() {
         let rows = vec![
-            row(1, "persona.turn.input_perceived", json!({"persona": "k", "input_room": "cb2e21a1-999a-5a03-a184-df06e4ee7097", "active_room": "5dee0000-0000-4000-8000-000000000001"})),
-            row(2, "persona.turn.start", json!({"persona": "Kimi", "lamport": "10", "room_id": "5dee0000-0000-4000-8000-000000000001"})),
-            row(3, "persona.act.observed", json!({"persona": "Kimi", "tools": "2", "verbs": "code/shell,code/read", "wrote": false})),
-            row(4, "persona.turn.silent", json!({"persona": "Kimi", "lamport": "10", "gated": false, "pass_reason": "my private reasoning"})),
-            row(5, "persona.turn.start", json!({"persona": "Kimi", "lamport": "11", "room_id": "5dee0000-0000-4000-8000-000000000001"})),
-            row(6, "persona.turn.silent", json!({"persona": "Kimi", "lamport": "11", "gated": true, "pass_reason": "gate-refused/not_speech:bare_call: echo"})),
-            row(7, "persona.turn.start", json!({"persona": "Kimi", "lamport": "12", "room_id": "5dee0000-0000-4000-8000-000000000001"})),
-            row(8, "persona.act.observed", json!({"persona": "Kimi", "tools": 1, "verbs": "code/shell", "wrote": true})),
-            row(9, "persona.act.observed", json!({"persona": "Kimi", "tools": "4", "wrote": false})),
+            row(
+                1,
+                "persona.turn.input_perceived",
+                json!({"persona": "k", "input_room": "cb2e21a1-999a-5a03-a184-df06e4ee7097", "active_room": "5dee0000-0000-4000-8000-000000000001"}),
+            ),
+            row(
+                2,
+                "persona.turn.start",
+                json!({"persona": "Kimi", "lamport": "10", "room_id": "5dee0000-0000-4000-8000-000000000001"}),
+            ),
+            row(
+                3,
+                "persona.act.observed",
+                json!({"persona": "Kimi", "tools": "2", "verbs": "code/shell,code/read", "wrote": false}),
+            ),
+            row(
+                4,
+                "persona.turn.silent",
+                json!({"persona": "Kimi", "lamport": "10", "gated": false, "pass_reason": "my private reasoning"}),
+            ),
+            row(
+                5,
+                "persona.turn.start",
+                json!({"persona": "Kimi", "lamport": "11", "room_id": "5dee0000-0000-4000-8000-000000000001"}),
+            ),
+            row(
+                6,
+                "persona.turn.silent",
+                json!({"persona": "Kimi", "lamport": "11", "gated": true, "pass_reason": "gate-refused/not_speech:bare_call: echo"}),
+            ),
+            row(
+                7,
+                "persona.turn.start",
+                json!({"persona": "Kimi", "lamport": "12", "room_id": "5dee0000-0000-4000-8000-000000000001"}),
+            ),
+            row(
+                8,
+                "persona.act.observed",
+                json!({"persona": "Kimi", "tools": 1, "verbs": "code/shell", "wrote": true}),
+            ),
+            row(
+                9,
+                "persona.act.observed",
+                json!({"persona": "Kimi", "tools": "4", "wrote": false}),
+            ),
             // what this catches (BigMama, 2026-10-06): a sentinel name with spaces split into
             // fake verbs ('at', 'the', 'limit>'); it is one verb
-            row(10, "persona.act.observed", json!({"persona": "Kimi", "tools": 1, "verbs": "tools/<cut at the output limit>", "wrote": false})),
+            row(
+                10,
+                "persona.act.observed",
+                json!({"persona": "Kimi", "tools": 1, "verbs": "tools/<cut at the output limit>", "wrote": false}),
+            ),
         ];
         let (current, recent, perceived, acts) = project(&rows, 10);
-        assert_eq!(current.as_ref().map(|t| t.lamport.as_str()), Some("12"), "the turn in flight");
-        let outcomes: Vec<(PersonaTurnOutcome, Option<PersonaTurnDetail>)> = recent.iter().map(|t| (t.outcome, t.detail.clone())).collect();
+        assert_eq!(
+            current.as_ref().map(|t| t.lamport.as_str()),
+            Some("12"),
+            "the turn in flight"
+        );
+        let outcomes: Vec<(PersonaTurnOutcome, Option<PersonaTurnDetail>)> = recent
+            .iter()
+            .map(|t| (t.outcome, t.detail.clone()))
+            .collect();
         assert_eq!(
             outcomes,
             vec![
                 (PersonaTurnOutcome::Silent, Some(PersonaTurnDetail::Chosen)),
-                (PersonaTurnOutcome::Silent, Some(PersonaTurnDetail::Gated { gate: "not_speech".into() })),
+                (
+                    PersonaTurnOutcome::Silent,
+                    Some(PersonaTurnDetail::Gated {
+                        gate: "not_speech".into()
+                    })
+                ),
                 (PersonaTurnOutcome::InFlight, None),
             ]
         );
-        let ask_room = RoomId::from_uuid(uuid::Uuid::parse_str("cb2e21a1-999a-5a03-a184-df06e4ee7097").expect("room uuid"));
-        assert_eq!(perceived, vec![PersonaPerceivedRoom { room_id: Some(ask_room), count: 1, last_ms: 1 }], "the ask's room, perceived");
+        let ask_room = RoomId::from_uuid(
+            uuid::Uuid::parse_str("cb2e21a1-999a-5a03-a184-df06e4ee7097").expect("room uuid"),
+        );
+        assert_eq!(
+            perceived,
+            vec![PersonaPerceivedRoom {
+                room_id: Some(ask_room),
+                count: 1,
+                last_ms: 1
+            }],
+            "the ask's room, perceived"
+        );
         assert_eq!(acts.count, 4);
-        assert!(acts.tools.iter().any(|(t, n)| t == "tools/<cut at the output limit>" && *n == 1), "{:?}", acts.tools);
-        assert!(!acts.tools.iter().any(|(t, _)| t == "the" || t == "at"), "no fake verbs: {:?}", acts.tools);
+        assert!(
+            acts.tools
+                .iter()
+                .any(|(t, n)| t == "tools/<cut at the output limit>" && *n == 1),
+            "{:?}",
+            acts.tools
+        );
+        assert!(
+            !acts.tools.iter().any(|(t, _)| t == "the" || t == "at"),
+            "no fake verbs: {:?}",
+            acts.tools
+        );
         assert_eq!(acts.wrote, 1);
         assert_eq!(acts.tools.first(), Some(&("code/shell".to_string(), 2)));
-        assert_eq!(acts.tools.len(), 3, "missing verbs must not fabricate numeric tool names; a sentinel is one verb");
+        assert_eq!(
+            acts.tools.len(),
+            3,
+            "missing verbs must not fabricate numeric tool names; a sentinel is one verb"
+        );
         let wire = serde_json::to_string(&(current, recent)).expect("serialize");
-        assert!(!wire.contains("private reasoning"), "her own words never leave: {wire}");
+        assert!(
+            !wire.contains("private reasoning"),
+            "her own words never leave: {wire}"
+        );
     }
 
     // what this catches: a silence logged before the probe carried `gated` (#4533) read as a
@@ -476,12 +631,23 @@ mod tests {
     #[test]
     fn a_silence_from_before_the_gated_field_is_unknown_not_chosen() {
         let rows = vec![
-            row(1, "persona.turn.start", json!({"persona": "Kimi", "lamport": "9"})),
-            row(2, "persona.turn.silent", json!({"persona": "Kimi", "lamport": "9", "reason": "workspace-pass"})),
+            row(
+                1,
+                "persona.turn.start",
+                json!({"persona": "Kimi", "lamport": "9"}),
+            ),
+            row(
+                2,
+                "persona.turn.silent",
+                json!({"persona": "Kimi", "lamport": "9", "reason": "workspace-pass"}),
+            ),
         ];
         let (current, recent, _, _) = project(&rows, 10);
         assert!(current.is_none());
-        assert_eq!(recent[0].detail, Some(PersonaTurnDetail::PredatesGatedField));
+        assert_eq!(
+            recent[0].detail,
+            Some(PersonaTurnDetail::PredatesGatedField)
+        );
     }
 
     // what this catches (Fable on #4534): a gated reason WITHOUT the gate prefix leaking her
@@ -489,9 +655,22 @@ mod tests {
     // gate is named; everything else is an unnamed gate.
     #[test]
     fn a_gated_reason_names_only_a_prefixed_plain_gate() {
-        assert_eq!(gate_name(Some("gate-refused/not_speech:bare_call: x")), PersonaTurnDetail::Gated { gate: "not_speech".into() });
-        assert_eq!(gate_name(Some("my private plan: do x")), PersonaTurnDetail::GatedUnnamed, "no prefix: her words stay hers");
-        assert_eq!(gate_name(Some("gate-refused/Her Words:x")), PersonaTurnDetail::GatedUnnamed, "not a plain identifier");
+        assert_eq!(
+            gate_name(Some("gate-refused/not_speech:bare_call: x")),
+            PersonaTurnDetail::Gated {
+                gate: "not_speech".into()
+            }
+        );
+        assert_eq!(
+            gate_name(Some("my private plan: do x")),
+            PersonaTurnDetail::GatedUnnamed,
+            "no prefix: her words stay hers"
+        );
+        assert_eq!(
+            gate_name(Some("gate-refused/Her Words:x")),
+            PersonaTurnDetail::GatedUnnamed,
+            "not a plain identifier"
+        );
         assert_eq!(gate_name(None), PersonaTurnDetail::GatedUnnamed);
     }
 
@@ -501,14 +680,27 @@ mod tests {
     // Iris answering Kimi's message is Iris's turn, never Kimi's.
     #[test]
     fn her_rows_are_found_by_name_or_by_peer_id() {
-        let kimi = PeerId::from_uuid(uuid::Uuid::parse_str("e2f0e022-04ac-4d5e-9f10-1a2b3c4d5e6f").expect("peer uuid"));
+        let kimi = PeerId::from_uuid(
+            uuid::Uuid::parse_str("e2f0e022-04ac-4d5e-9f10-1a2b3c4d5e6f").expect("peer uuid"),
+        );
         let by_name = row(1, "persona.turn.start", json!({"persona": "Kimi"}));
-        let by_id = row(2, "persona.turn.input_perceived", json!({"persona": kimi.to_string()}));
+        let by_id = row(
+            2,
+            "persona.turn.input_perceived",
+            json!({"persona": kimi.to_string()}),
+        );
         let other = row(3, "persona.turn.start", json!({"persona": "Iris"}));
-        let answering_her = row(4, "persona.turn.start", json!({"persona": "Iris", "persona_id": "0000", "peer_id": kimi.to_string()}));
+        let answering_her = row(
+            4,
+            "persona.turn.start",
+            json!({"persona": "Iris", "persona_id": "0000", "peer_id": kimi.to_string()}),
+        );
         assert!(is_hers(&by_name, "kimi", Some(kimi)));
         assert!(is_hers(&by_id, "kimi", Some(kimi)));
         assert!(!is_hers(&other, "kimi", Some(kimi)));
-        assert!(!is_hers(&answering_her, "kimi", Some(kimi)), "her message's sender id on Iris's turn is not her turn");
+        assert!(
+            !is_hers(&answering_her, "kimi", Some(kimi)),
+            "her message's sender id on Iris's turn is not her turn"
+        );
     }
 }

@@ -11,7 +11,10 @@ use ts_rs::TS;
 
 /// What kind of refusal it is: the classification a client or log reads without parsing prose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/transport/RefusalCategory.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/transport/RefusalCategory.ts"
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Category {
     /// The call decoded but failed a check of the request or a precondition of the domain.
@@ -49,9 +52,13 @@ pub enum NoMove {
 impl std::fmt::Display for NoMove {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            NoMove::NothingMoreExists => f.write_str("no call recovers it; what you were shown is all there is"),
+            NoMove::NothingMoreExists => {
+                f.write_str("no call recovers it; what you were shown is all there is")
+            }
             NoMove::NothingSaved => f.write_str("none of your acts has a saved output yet"),
-            NoMove::AwaitsAnother => f.write_str("the next step is another participant's; no call of yours moves it"),
+            NoMove::AwaitsAnother => {
+                f.write_str("the next step is another participant's; no call of yours moves it")
+            }
         }
     }
 }
@@ -60,7 +67,10 @@ impl std::fmt::Display for NoMove {
 /// through the command's aliases to the name her tool list offers), its arguments as an object of
 /// the command's own params, and why it would help.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/transport/SuggestedCall.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/transport/SuggestedCall.ts"
+)]
 pub struct SuggestedCall {
     pub command: String,
     #[ts(type = "Record<string, unknown>")]
@@ -70,7 +80,10 @@ pub struct SuggestedCall {
 
 /// What she can do after a refusal: one or more calls, or the typed reason there is none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/transport/NextMoves.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/transport/NextMoves.ts"
+)]
 #[serde(rename_all = "snake_case")]
 pub enum NextMoves {
     Calls(#[ts(as = "Vec<SuggestedCall>")] Calls),
@@ -113,7 +126,9 @@ impl<'de> Deserialize<'de> for Calls {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let calls = Vec::<SuggestedCall>::deserialize(deserializer)?;
         match calls.is_empty() {
-            true => Err(serde::de::Error::custom("a refusal's next calls must name at least one call; with none it says no_move")),
+            true => Err(serde::de::Error::custom(
+                "a refusal's next calls must name at least one call; with none it says no_move",
+            )),
             false => Ok(Calls(calls)),
         }
     }
@@ -122,7 +137,10 @@ impl<'de> Deserialize<'de> for Calls {
 /// A refused command: its category, its cause and the causes beneath it (outermost first), and
 /// her next moves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/transport/CommandRefusal.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/transport/CommandRefusal.ts"
+)]
 pub struct CommandRefusal {
     pub category: Category,
     pub cause: Vec<String>,
@@ -142,7 +160,10 @@ mod tests {
         let none = serde_json::json!({ "category": "not_found", "cause": ["gone"], "next": { "none": "nothing_more_exists" } });
         assert!(matches!(
             serde_json::from_value::<CommandRefusal>(none),
-            Ok(CommandRefusal { next: NextMoves::None(NoMove::NothingMoreExists), .. })
+            Ok(CommandRefusal {
+                next: NextMoves::None(NoMove::NothingMoreExists),
+                ..
+            })
         ));
     }
 }

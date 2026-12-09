@@ -8,7 +8,9 @@ use std::sync::Arc;
 /// Constructed only after a confirmed save followed by the engine's erase receipt.
 pub(crate) struct ReclaimedGrant(GrantHandoff);
 impl ReclaimedGrant {
-    pub(crate) fn into_ticket(self) -> GrantHandoff { self.0 }
+    pub(crate) fn into_ticket(self) -> GrantHandoff {
+        self.0
+    }
 }
 
 /// The dyno's scripted actuator delivers its physical receipts through these same sealed proofs.
@@ -16,18 +18,24 @@ impl ReclaimedGrant {
 /// module's tests; a virtual-clock scenario scripts only when, and whether, a receipt arrives.
 #[cfg(test)]
 impl ReclaimedGrant {
-    pub(crate) fn scripted(ticket: GrantHandoff) -> Self { Self(ticket) }
+    pub(crate) fn scripted(ticket: GrantHandoff) -> Self {
+        Self(ticket)
+    }
 }
 #[cfg(test)]
 impl RefusedGrant {
-    pub(crate) fn scripted(ticket: GrantHandoff) -> Self { Self(ticket) }
+    pub(crate) fn scripted(ticket: GrantHandoff) -> Self {
+        Self(ticket)
+    }
 }
 
 /// No save/erase was submitted, or the engine positively refused the action. This returns
 /// the original charged claim to its holder; it is never a reclamation proof.
 pub(crate) struct RefusedGrant(GrantHandoff);
 impl RefusedGrant {
-    pub(crate) fn into_ticket(self) -> GrantHandoff { self.0 }
+    pub(crate) fn into_ticket(self) -> GrantHandoff {
+        self.0
+    }
 }
 
 struct Custody {
@@ -41,7 +49,9 @@ struct Custody {
 }
 impl Drop for Custody {
     fn drop(&mut self) {
-        if self.pending { self.endpoint.quarantine_paging(); }
+        if self.pending {
+            self.endpoint.quarantine_paging();
+        }
     }
 }
 
@@ -60,7 +70,8 @@ pub fn reclaim_grant(
         let result = match prepare(&client, &root, &ticket).await {
             Ok((mut custody, pool, slot, key)) => {
                 custody.ticket = Some(ticket);
-                reclaim(&client, &root, pool, slot, key, custody).await
+                reclaim(&client, &root, pool, slot, key, custody)
+                    .await
                     .and_then(crate::capacity::window_grant::record_reclaimed_grant)
             }
             Err(reason) => return_refused(ticket, reason),
@@ -78,9 +89,15 @@ fn return_refused<T>(ticket: GrantHandoff, reason: String) -> Result<T, String> 
     Err(reason)
 }
 
-async fn prepare(client: &reqwest::Client, root: &str, ticket: &GrantHandoff)
-    -> Result<(Custody, Arc<KvSlotPool>, u32, PageKey), String> {
-    let engine = ticket.lease().engine.ok_or_else(|| "handoff requires an engine incarnation".to_string())?;
+async fn prepare(
+    client: &reqwest::Client,
+    root: &str,
+    ticket: &GrantHandoff,
+) -> Result<(Custody, Arc<KvSlotPool>, u32, PageKey), String> {
+    let engine = ticket
+        .lease()
+        .engine
+        .ok_or_else(|| "handoff requires an engine incarnation".to_string())?;
     let url = reqwest::Url::parse(&root).map_err(|e| e.to_string())?;
     if url.port_or_known_default() != Some(engine.port) {
         return Err("handoff endpoint port does not match the leased engine".into());
@@ -91,14 +108,31 @@ async fn prepare(client: &reqwest::Client, root: &str, ticket: &GrantHandoff)
     if admission.incarnation() != Some((engine.pid, engine.started_s)) {
         return Err("handoff endpoint incarnation changed".into());
     }
-    let pool = admission.pool.clone().ok_or_else(|| "handoff endpoint has no owned pool".to_string())?;
+    let pool = admission
+        .pool
+        .clone()
+        .ok_or_else(|| "handoff endpoint has no owned pool".to_string())?;
     directory().discover_page_admission(&client, &root).await?;
-    let key = PageKey::mind(ticket.persona()).ok_or_else(|| "handoff requires a resident identity".to_string())?;
-    if pool.holders.lock().values().any(|resident| resident.persona() == ticket.persona() && *resident != key) {
-        return Err("handoff still has fork pages; resident-only reclaim cannot free their claim".into());
+    let key = PageKey::mind(ticket.persona())
+        .ok_or_else(|| "handoff requires a resident identity".to_string())?;
+    if pool
+        .holders
+        .lock()
+        .values()
+        .any(|resident| resident.persona() == ticket.persona() && *resident != key)
+    {
+        return Err(
+            "handoff still has fork pages; resident-only reclaim cannot free their claim".into(),
+        );
     }
-    let slot = pool.holders.lock().iter().find_map(|(slot, resident)| (*resident == key).then_some(*slot))
-        .ok_or_else(|| "handoff has no attributed resident slot; no reclamation proved".to_string())?;
+    let slot = pool
+        .holders
+        .lock()
+        .iter()
+        .find_map(|(slot, resident)| (*resident == key).then_some(*slot))
+        .ok_or_else(|| {
+            "handoff has no attributed resident slot; no reclamation proved".to_string()
+        })?;
     let pin = pool.pin(&key);
     let permit = pool.acquire_slot(slot).await?;
     admission.check_ready()?;
@@ -106,22 +140,44 @@ async fn prepare(client: &reqwest::Client, root: &str, ticket: &GrantHandoff)
         return Err("handoff slot attribution changed before physical custody".into());
     }
     let page_io = super::admit_page_io(page_io::gate()).map_err(|e| e.to_string())?;
-    let custody = Custody { endpoint: admission, _mind: mind, _permit: permit, _pin: pin, _page_io: page_io, ticket: None, pending: false };
+    let custody = Custody {
+        endpoint: admission,
+        _mind: mind,
+        _permit: permit,
+        _pin: pin,
+        _page_io: page_io,
+        ticket: None,
+        pending: false,
+    };
     Ok((custody, pool, slot, key))
 }
 
 async fn reclaim(
-    client: &reqwest::Client, root: &str, pool: Arc<KvSlotPool>, slot: u32,
-    key: PageKey, mut custody: Custody,
+    client: &reqwest::Client,
+    root: &str,
+    pool: Arc<KvSlotPool>,
+    slot: u32,
+    key: PageKey,
+    mut custody: Custody,
 ) -> Result<ReclaimedGrant, String> {
     // An interrupted overwrite must not leave an older save marked valid.
     pool.note_page_lost(&key);
     custody.pending = true;
-    let (returned, saved) = resolve(kv_page_action(client, root, slot, &key, PageAction::Save).await, custody).await?;
+    let (returned, saved) = resolve(
+        kv_page_action(client, root, slot, &key, PageAction::Save).await,
+        custody,
+    )
+    .await?;
     custody = returned;
     if !saved {
-        let ticket = custody.ticket.take().ok_or_else(|| "handoff ticket already consumed".to_string())?;
-        return return_refused(ticket, "handoff save refused; holder claim will be restored".into());
+        let ticket = custody
+            .ticket
+            .take()
+            .ok_or_else(|| "handoff ticket already consumed".to_string())?;
+        return return_refused(
+            ticket,
+            "handoff save refused; holder claim will be restored".into(),
+        );
     }
     pool.note_saved(key);
     // No checkpoint or returner may call this erased/uncertain slot warm. The confirmed file
@@ -129,26 +185,47 @@ async fn reclaim(
     pool.forget_resident(slot, key);
     pool.note_overwritten(slot);
     custody.pending = true;
-    let (mut custody, erased) = resolve(kv_page_action(client, root, slot, &key, PageAction::Erase).await, custody).await?;
+    let (mut custody, erased) = resolve(
+        kv_page_action(client, root, slot, &key, PageAction::Erase).await,
+        custody,
+    )
+    .await?;
     if !erased {
-        let ticket = custody.ticket.take().ok_or_else(|| "handoff ticket already consumed".to_string())?;
-        return return_refused(ticket, "handoff erase refused; holder claim will be restored".into());
+        let ticket = custody
+            .ticket
+            .take()
+            .ok_or_else(|| "handoff ticket already consumed".to_string())?;
+        return return_refused(
+            ticket,
+            "handoff erase refused; holder claim will be restored".into(),
+        );
     }
-    let ticket = custody.ticket.take().ok_or_else(|| "handoff ticket already consumed".to_string())?;
+    let ticket = custody
+        .ticket
+        .take()
+        .ok_or_else(|| "handoff ticket already consumed".to_string())?;
     Ok(ReclaimedGrant(ticket))
 }
 
 async fn resolve(outcome: PageOutcome, mut custody: Custody) -> Result<(Custody, bool), String> {
     match outcome {
-        PageOutcome::Completed => { custody.pending = false; Ok((custody, true)) }
-        PageOutcome::Rejected => { custody.pending = false; Ok((custody, false)) }
+        PageOutcome::Completed => {
+            custody.pending = false;
+            Ok((custody, true))
+        }
+        PageOutcome::Rejected => {
+            custody.pending = false;
+            Ok((custody, false))
+        }
         PageOutcome::Uncertain => Err("handoff page operation has no verified receipt".into()),
         PageOutcome::Unresolved(operation) => {
             custody.pending = false; // retained page owner now owns quarantine and custody
             match operation.resume(custody).await {
                 Ok(PageResolution::Completed(custody)) => Ok((custody, true)),
                 Ok(PageResolution::Rejected(custody)) => Ok((custody, false)),
-                Ok(PageResolution::Fenced) => Err("handoff page operation fenced; no reclamation proof".into()),
+                Ok(PageResolution::Fenced) => {
+                    Err("handoff page operation fenced; no reclamation proof".into())
+                }
                 Err(_) => Err("handoff page continuation lost; capacity remains charged".into()),
             }
         }
@@ -161,7 +238,12 @@ mod tests;
 /// Shared HTTP fixture exercises production preparation and IO, without a process-global
 /// grant owner that would make unrelated parallel tests fence one another's reservations.
 #[cfg(test)]
-pub(crate) async fn fixture_for_publication() -> (String, Arc<KvSlotPool>, PageKey, tokio::task::JoinHandle<()>) {
+pub(crate) async fn fixture_for_publication() -> (
+    String,
+    Arc<KvSlotPool>,
+    PageKey,
+    tokio::task::JoinHandle<()>,
+) {
     let (root, _, pool, key, custody, server) = tests::fixture(false).await;
     drop(custody);
     pool.mark_incarnation((7, 123));
@@ -169,7 +251,10 @@ pub(crate) async fn fixture_for_publication() -> (String, Arc<KvSlotPool>, PageK
 }
 
 #[cfg(test)]
-pub(crate) async fn reclaim_for_publication(root: &str, ticket: GrantHandoff) -> Result<ReclaimedGrant, String> {
+pub(crate) async fn reclaim_for_publication(
+    root: &str,
+    ticket: GrantHandoff,
+) -> Result<ReclaimedGrant, String> {
     let client = reqwest::Client::new();
     let (mut custody, pool, slot, key) = prepare(&client, root, &ticket).await?;
     custody.ticket = Some(ticket);

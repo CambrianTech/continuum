@@ -63,9 +63,9 @@
 //! Skips cleanly when the fixture dir is empty (CI hosts).
 
 use continuum_core::ai::types::{ContentPart, MessageContent};
+use continuum_core::cognition::prompt_assembly::PromptMessage;
 use continuum_core::cognition::tool_executor::types::MediaItemLite;
 use continuum_core::model_registry::Capability;
-use continuum_core::cognition::prompt_assembly::PromptMessage;
 use continuum_core::persona::response::build_messages_with_media;
 use serde_json::Value;
 use std::collections::HashSet;

@@ -8,10 +8,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::genome::learner::seat::{seat_gene, Authority, GeneLoad, Seat, SeatRefusal};
+use crate::inference::engine_residency::EngineIncarnation;
 use crate::inference::llama_server::genome_catalog::{
     CatalogChange, CatalogEnd, CatalogOutcome, CatalogRefusal, CatalogStep, GenomeCatalog,
 };
-use crate::inference::engine_residency::EngineIncarnation;
 use crate::inference::llama_server::{AdapterChangeRefusal, LlamaServerError};
 
 /// One gene on one engine: the same gene loaded on two engines is two seats, each paying for its
@@ -27,12 +27,18 @@ pub struct GeneCatalog {
 
 impl GeneCatalog {
     pub fn new(authority: Authority) -> Arc<Self> {
-        Arc::new(Self { authority, seats: tokio::sync::Mutex::new(HashMap::new()) })
+        Arc::new(Self {
+            authority,
+            seats: tokio::sync::Mutex::new(HashMap::new()),
+        })
     }
 
     /// Whether this core holds a seat for `gene` on `engine`.
     pub async fn holds(&self, engine: EngineIncarnation, gene: &str) -> bool {
-        self.seats.lock().await.contains_key(&(engine, gene.to_owned()))
+        self.seats
+            .lock()
+            .await
+            .contains_key(&(engine, gene.to_owned()))
     }
 }
 
@@ -43,7 +49,13 @@ fn ended(applied: Vec<CatalogStep>, end: CatalogEnd) -> CatalogOutcome {
 #[async_trait::async_trait]
 impl GenomeCatalog for GeneCatalog {
     async fn converge(&self, change: CatalogChange<'_>) -> CatalogOutcome {
-        let CatalogChange { operation, engine, ledger, retire, add } = change;
+        let CatalogChange {
+            operation,
+            engine,
+            ledger,
+            retire,
+            add,
+        } = change;
         let incarnation = engine.process();
         let mut seats = self.seats.lock().await;
         let mut applied = Vec::new();
@@ -73,22 +85,47 @@ impl GenomeCatalog for GeneCatalog {
             };
             match unloaded {
                 Ok(()) => applied.push(CatalogStep::Retired(gone.gene)),
-                Err(LlamaServerError::AdapterChange(AdapterChangeRefusal::Busy)) => return ended(applied, CatalogEnd::Busy),
-                Err(error) => return ended(applied, CatalogEnd::Refused(CatalogRefusal::Refused(error.to_string()))),
+                Err(LlamaServerError::AdapterChange(AdapterChangeRefusal::Busy)) => {
+                    return ended(applied, CatalogEnd::Busy)
+                }
+                Err(error) => {
+                    return ended(
+                        applied,
+                        CatalogEnd::Refused(CatalogRefusal::Refused(error.to_string())),
+                    )
+                }
             }
         }
         for gene in add {
             let consumer = format!("gene:{}", gene.gene);
-            let load = GeneLoad { operation, engine: engine.clone(), bound: &ledger, consumer: &consumer, name: &gene.name };
+            let load = GeneLoad {
+                operation,
+                engine: engine.clone(),
+                bound: &ledger,
+                consumer: &consumer,
+                name: &gene.name,
+            };
             match seat_gene(&self.authority, load).await {
                 Ok(seat) => {
                     let key = (incarnation, gene.gene);
                     applied.push(CatalogStep::Added(key.1.to_owned()));
                     seats.insert(key, seat);
                 }
-                Err(SeatRefusal::EngineReplaced) => return ended(applied, CatalogEnd::Refused(CatalogRefusal::EngineReplaced)),
-                Err(SeatRefusal::AwaitingMemory(wait)) => return ended(applied, CatalogEnd::Refused(CatalogRefusal::AwaitingMemory(wait.to_string()))),
-                Err(other) => return ended(applied, CatalogEnd::Refused(CatalogRefusal::Refused(other.to_string()))),
+                Err(SeatRefusal::EngineReplaced) => {
+                    return ended(applied, CatalogEnd::Refused(CatalogRefusal::EngineReplaced))
+                }
+                Err(SeatRefusal::AwaitingMemory(wait)) => {
+                    return ended(
+                        applied,
+                        CatalogEnd::Refused(CatalogRefusal::AwaitingMemory(wait.to_string())),
+                    )
+                }
+                Err(other) => {
+                    return ended(
+                        applied,
+                        CatalogEnd::Refused(CatalogRefusal::Refused(other.to_string())),
+                    )
+                }
             }
         }
         ended(applied, CatalogEnd::Done)

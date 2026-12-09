@@ -55,7 +55,10 @@ impl ModelRates {
         if let Some((&k, &tps)) = self.decode_per_stream.range(..n).next_back() {
             return Some(tps * f64::from(k) / f64::from(n));
         }
-        self.decode_per_stream.range(n..).next().map(|(_, &tps)| tps)
+        self.decode_per_stream
+            .range(n..)
+            .next()
+            .map(|(_, &tps)| tps)
     }
 
     fn prefill(&self) -> Option<f64> {
@@ -68,9 +71,13 @@ impl ModelRates {
 pub enum Decent {
     Yes,
     /// Each stream would decode below the floor.
-    DecodeTooSlow { per_stream_tps: f64 },
+    DecodeTooSlow {
+        per_stream_tps: f64,
+    },
     /// The turn's share of prefill would overrun the budget.
-    PrefillTooSlow { secs: f64 },
+    PrefillTooSlow {
+        secs: f64,
+    },
     /// A rate is missing.
     Unmeasured,
 }
@@ -78,11 +85,16 @@ pub enum Decent {
 /// PURE: is `rates` decent for `n` in flight on `work`, inside `ttft`?
 pub fn decent(rates: &ModelRates, work: Workload, n: u32, ttft: Duration) -> Decent {
     let n = n.max(1);
-    let (Some(prefill), Some(decode)) = (rates.prefill(), rates.decode_at(n).filter(|r| r.is_finite() && *r > 0.0)) else {
+    let (Some(prefill), Some(decode)) = (
+        rates.prefill(),
+        rates.decode_at(n).filter(|r| r.is_finite() && *r > 0.0),
+    ) else {
         return Decent::Unmeasured;
     };
     if decode < DECODE_FLOOR_TPS {
-        return Decent::DecodeTooSlow { per_stream_tps: decode };
+        return Decent::DecodeTooSlow {
+            per_stream_tps: decode,
+        };
     }
     let secs = f64::from(n) * work.prefill_tokens / prefill;
     if secs > ttft.as_secs_f64() {
@@ -95,17 +107,26 @@ pub fn decent(rates: &ModelRates, work: Workload, n: u32, ttft: Duration) -> Dec
 /// decent even for one, or unmeasured. This is the node's seat count for that model: the
 /// measured replacement for a constant number of minds per lane.
 pub fn seats(rates: &ModelRates, work: Workload, cap: u32, ttft: Duration) -> Option<u32> {
-    (1..=cap.max(1)).rev().find(|&n| decent(rates, work, n, ttft) == Decent::Yes)
+    (1..=cap.max(1))
+        .rev()
+        .find(|&n| decent(rates, work, n, ttft) == Decent::Yes)
 }
 
 /// PURE: whether the serving model must give way to `challenger`. Only when the incumbent is
 /// not decent even at [`MIN_KNEE_LANES`] (measured, not missing) while the challenger is.
 /// Anywhere between, the incumbent holds, so a roster that rests and wakes cannot flap the
 /// base (a switch relaunches the lane and every slot re-prefills cold).
-pub fn incumbent_displaced(incumbent: &ModelRates, challenger: &ModelRates, work: Workload, ttft: Duration) -> bool {
+pub fn incumbent_displaced(
+    incumbent: &ModelRates,
+    challenger: &ModelRates,
+    work: Workload,
+    ttft: Duration,
+) -> bool {
     let at = MIN_KNEE_LANES;
-    !matches!(decent(incumbent, work, at, ttft), Decent::Yes | Decent::Unmeasured)
-        && decent(challenger, work, at, ttft) == Decent::Yes
+    !matches!(
+        decent(incumbent, work, at, ttft),
+        Decent::Yes | Decent::Unmeasured
+    ) && decent(challenger, work, at, ttft) == Decent::Yes
 }
 
 #[cfg(test)]
@@ -113,12 +134,18 @@ mod tests {
     use super::*;
 
     fn rates(prefill: f64, decode: &[(u32, f64)]) -> ModelRates {
-        ModelRates { prefill_tps: Some(prefill), decode_per_stream: decode.iter().copied().collect() }
+        ModelRates {
+            prefill_tps: Some(prefill),
+            decode_per_stream: decode.iter().copied().collect(),
+        }
     }
 
     const TTFT: Duration = Duration::from_secs(180);
     /// The M5, 2026-09-27: ~5,600 prefilled and ~1,000 decoded tokens a generation.
-    const M5: Workload = Workload { prefill_tokens: 5_600.0, decode_tokens: 1_000.0 };
+    const M5: Workload = Workload {
+        prefill_tokens: 5_600.0,
+        decode_tokens: 1_000.0,
+    };
 
     // what this catches (card df58b8b8): the planner crowning the model that FITS over the one
     // that SERVES, and the opposite failure, dumbing a box down to the fastest model when the
@@ -127,29 +154,52 @@ mod tests {
     // decodes 40 t/s it holds, even though Ornith would be faster still.
     #[test]
     fn the_capable_model_holds_wherever_it_is_decent_and_gives_way_only_where_it_is_not() {
-        let qwen_m5 = rates(108.0, &[(1, 6.7), (2, 5.2), (3, 3.5), (4, 2.4), (5, 2.2), (6, 1.7)]);
+        let qwen_m5 = rates(
+            108.0,
+            &[(1, 6.7), (2, 5.2), (3, 3.5), (4, 2.4), (5, 2.2), (6, 1.7)],
+        );
         let ornith_m5 = rates(576.0, &[(1, 32.2), (2, 28.1)]);
-        assert_eq!(seats(&qwen_m5, M5, 8, TTFT), None, "not decent even for one mind");
+        assert_eq!(
+            seats(&qwen_m5, M5, 8, TTFT),
+            None,
+            "not decent even for one mind"
+        );
         assert!(incumbent_displaced(&qwen_m5, &ornith_m5, M5, TTFT));
         // 28.1 x 2 / n >= 10 holds to n = 5; prefill 5 x 5600 / 576 = 49 s is inside the budget
         assert_eq!(seats(&ornith_m5, M5, 8, TTFT), Some(5));
 
         let qwen_5090 = rates(2_500.0, &[(1, 55.0), (2, 45.0), (4, 30.0)]);
         let ornith_5090 = rates(6_000.0, &[(1, 160.0), (2, 150.0)]);
-        assert!(!incumbent_displaced(&qwen_5090, &ornith_5090, M5, TTFT), "a decent 27B is never swapped for a faster model");
-        assert_eq!(seats(&qwen_5090, M5, 16, TTFT), Some(12), "30 x 4 / 12 = 10 t/s is the last decent seat");
+        assert!(
+            !incumbent_displaced(&qwen_5090, &ornith_5090, M5, TTFT),
+            "a decent 27B is never swapped for a faster model"
+        );
+        assert_eq!(
+            seats(&qwen_5090, M5, 16, TTFT),
+            Some(12),
+            "30 x 4 / 12 = 10 t/s is the last decent seat"
+        );
     }
 
     // what this catches: an absence read as a rate. A model with no prefill or no decode point
     // has no verdict, no seats, and never displaces or is displaced.
     #[test]
     fn an_unmeasured_model_is_neither_seated_nor_used_to_displace() {
-        let blind = ModelRates { prefill_tps: None, decode_per_stream: [(1, 90.0)].into_iter().collect() };
+        let blind = ModelRates {
+            prefill_tps: None,
+            decode_per_stream: [(1, 90.0)].into_iter().collect(),
+        };
         let slow = rates(100.0, &[(1, 5.0)]);
         assert_eq!(decent(&blind, M5, 1, TTFT), Decent::Unmeasured);
         assert_eq!(seats(&blind, M5, 8, TTFT), None);
-        assert!(!incumbent_displaced(&slow, &blind, M5, TTFT), "an unmeasured challenger displaces nobody");
-        assert!(!incumbent_displaced(&blind, &rates(500.0, &[(1, 50.0)]), M5, TTFT), "an unmeasured incumbent holds");
+        assert!(
+            !incumbent_displaced(&slow, &blind, M5, TTFT),
+            "an unmeasured challenger displaces nobody"
+        );
+        assert!(
+            !incumbent_displaced(&blind, &rates(500.0, &[(1, 50.0)]), M5, TTFT),
+            "an unmeasured incumbent holds"
+        );
     }
 
     // what this catches: prefill priced per stream instead of shared. Eight minds each
@@ -159,7 +209,9 @@ mod tests {
     fn prefill_is_shared_by_every_mind_in_flight() {
         let fast_decode_slow_prefill = rates(108.0, &[(1, 80.0)]);
         assert_eq!(decent(&fast_decode_slow_prefill, M5, 3, TTFT), Decent::Yes);
-        assert!(matches!(decent(&fast_decode_slow_prefill, M5, 8, TTFT), Decent::PrefillTooSlow { secs } if secs > 400.0));
+        assert!(
+            matches!(decent(&fast_decode_slow_prefill, M5, 8, TTFT), Decent::PrefillTooSlow { secs } if secs > 400.0)
+        );
     }
 
     // what this catches: a decode rate invented for an unmeasured concurrency. Above the

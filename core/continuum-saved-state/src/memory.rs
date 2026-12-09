@@ -40,7 +40,9 @@ pub(crate) fn slot(kind: &'static str, path: Option<PathBuf>) -> Arc<Mutex<Slot>
 /// hand edit would have before this process started.
 #[cfg(any(test, feature = "test-fixtures"))]
 pub(crate) fn restart(dir: &Path) {
-    SLOTS.lock().retain(|(_, path), _| !path.as_deref().is_some_and(|path| path.starts_with(dir)));
+    SLOTS
+        .lock()
+        .retain(|(_, path), _| !path.as_deref().is_some_and(|path| path.starts_with(dir)));
 }
 
 /// What a file holds, as this process last read or placed it.
@@ -77,7 +79,13 @@ impl Slot {
     }
 
     /// Probe `loaded` when its class or generation differs from the last one probed here.
-    pub(crate) fn report<T>(&mut self, kind: &'static str, path: Option<&Path>, loaded: &Loaded<T>, generation: u64) {
+    pub(crate) fn report<T>(
+        &mut self,
+        kind: &'static str,
+        path: Option<&Path>,
+        loaded: &Loaded<T>,
+        generation: u64,
+    ) {
         let now = (loaded.probe_class(), generation);
         if self.reported == Some(now) {
             return;

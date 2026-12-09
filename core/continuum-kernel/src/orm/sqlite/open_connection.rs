@@ -116,7 +116,10 @@ impl SqliteAdapter {
     }
 
     /// The declared column types of `collection`, when a store registered them.
-    pub(super) fn declared_types(&self, collection: &str) -> Option<Arc<HashMap<String, FieldType>>> {
+    pub(super) fn declared_types(
+        &self,
+        collection: &str,
+    ) -> Option<Arc<HashMap<String, FieldType>>> {
         self.declared.read().ok()?.get(collection).cloned()
     }
 
@@ -176,7 +179,11 @@ pub(super) fn infer_sqlite_type(value: &Value) -> &'static str {
 
 /// Ensure table exists by creating it dynamically from record data.
 /// This mimics TypeScript's auto-table-creation behavior.
-pub(super) fn ensure_table_exists(conn: &Connection, table: &str, data: &Value) -> Result<(), String> {
+pub(super) fn ensure_table_exists(
+    conn: &Connection,
+    table: &str,
+    data: &Value,
+) -> Result<(), String> {
     // Build columns from the data object, inferring types
     let mut columns = vec![
         "id TEXT PRIMARY KEY".to_string(),
@@ -218,7 +225,12 @@ pub(super) fn ensure_table_exists(conn: &Connection, table: &str, data: &Value) 
 /// TEXT column, and SQLite's TEXT affinity then stored every later integer as text
 /// (`staged_credit.rejected_at_ms` on the 5090: 58 rows of text, a codec error at read,
 /// Codex root on build 6199, 2026-10-13).
-pub(super) fn evolve_table_schema(conn: &Connection, table: &str, data: &Value, types: Option<&HashMap<String, FieldType>>) -> bool {
+pub(super) fn evolve_table_schema(
+    conn: &Connection,
+    table: &str,
+    data: &Value,
+    types: Option<&HashMap<String, FieldType>>,
+) -> bool {
     // Get existing columns
     let existing: Vec<String> = match conn.prepare("SELECT name FROM pragma_table_info(?1)") {
         Ok(mut stmt) => stmt
@@ -266,8 +278,12 @@ pub(super) fn evolve_table_schema(conn: &Connection, table: &str, data: &Value, 
 /// answers empty, while every other failure stays the failure it is. An unreadable catalog is not
 /// absence, and the caller reports its original error.
 fn table_absent(conn: &Connection, table: &str) -> bool {
-    conn.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1", [table], |row| row.get::<_, i64>(0))
-        .is_ok_and(|count| count == 0)
+    conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [table],
+        |row| row.get::<_, i64>(0),
+    )
+    .is_ok_and(|count| count == 0)
 }
 
 pub(super) fn projection_dummy(select: &Option<Vec<String>>) -> Option<Value> {
@@ -282,7 +298,11 @@ pub(super) fn projection_dummy(select: &Option<Vec<String>>) -> Option<Value> {
     Some(Value::Object(dummy))
 }
 
-pub(super) fn do_create(conn: &Connection, record: DataRecord, types: Option<&HashMap<String, FieldType>>) -> StorageResult<DataRecord> {
+pub(super) fn do_create(
+    conn: &Connection,
+    record: DataRecord,
+    types: Option<&HashMap<String, FieldType>>,
+) -> StorageResult<DataRecord> {
     let table = naming::to_table_name(&record.collection);
     let now = chrono::Utc::now().to_rfc3339();
 
@@ -366,7 +386,9 @@ pub(super) fn do_read(
 
     let columns: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
 
-    match stmt.query_row(params![id], |row| row_to_record(row, collection, &columns, types)) {
+    match stmt.query_row(params![id], |row| {
+        row_to_record(row, collection, &columns, types)
+    }) {
         Ok(record) => StorageResult::ok(record),
         Err(rusqlite::Error::QueryReturnedNoRows) => {
             StorageResult::err(format!("Record not found: {}", id))
@@ -559,7 +581,12 @@ pub(super) fn do_batch_one(
             let Some(id) = op.id else {
                 return Err("read requires an id".to_string());
             };
-            let r = do_read(conn, &op.collection, &id, declared.get(&op.collection).map(|t| t.as_ref()));
+            let r = do_read(
+                conn,
+                &op.collection,
+                &id,
+                declared.get(&op.collection).map(|t| t.as_ref()),
+            );
             if r.success {
                 Ok(json!({"success": true, "data": r.data}))
             } else {
@@ -570,7 +597,14 @@ pub(super) fn do_batch_one(
             let (Some(id), Some(data)) = (op.id, op.data) else {
                 return Err("update requires both id and data".to_string());
             };
-            let r = do_update(conn, &op.collection, &id, data, true, declared.get(&op.collection).map(|t| t.as_ref()));
+            let r = do_update(
+                conn,
+                &op.collection,
+                &id,
+                data,
+                true,
+                declared.get(&op.collection).map(|t| t.as_ref()),
+            );
             if r.success {
                 Ok(json!({"success": true}))
             } else {

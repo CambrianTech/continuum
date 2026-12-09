@@ -4,9 +4,7 @@ use serde_json::json;
 use std::time::Instant;
 
 use crate::interpolation;
-use crate::types::{
-    ExecutionContext, PipelineContext, PipelineStep, StepResult,
-};
+use crate::types::{ExecutionContext, PipelineContext, PipelineStep, StepResult};
 
 /// Execute a condition step
 pub async fn execute(

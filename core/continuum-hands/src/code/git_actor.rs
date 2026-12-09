@@ -10,7 +10,6 @@
 
 use uuid::Uuid;
 
-
 /// The identity a commit is made by: her display name and her airc address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitActor {
@@ -43,12 +42,18 @@ impl GitActor {
             Some(name) => name.to_string(),
             None => airc_core::shown_id::shown_form(peer),
         };
-        Self { name, email: format!("{peer}@airc.citizen") }
+        Self {
+            name,
+            email: format!("{peer}@airc.citizen"),
+        }
     }
 
     /// The peer a hands key (`peer_id.to_string()`) names, for provisioning that runs on her behalf
     /// with no call context (her layer's sync, her workspace's first commit), named by `name_of`.
-    pub fn of_key(key: &str, name_of: impl FnOnce(Uuid) -> Option<String>) -> Result<Self, NoGitActor> {
+    pub fn of_key(
+        key: &str,
+        name_of: impl FnOnce(Uuid) -> Option<String>,
+    ) -> Result<Self, NoGitActor> {
         let peer = Uuid::parse_str(key).map_err(|_| NoGitActor::NotAPeer(key.to_string()))?;
         Ok(Self::citizen(peer, name_of(peer).as_deref()))
     }
@@ -81,7 +86,18 @@ impl GitActor {
 /// Does this git invocation write a commit (and so need an author and a committer)? The verb is the
 /// first argument that is not a global option (`-c key=value`, `-C dir` and the like before it).
 pub(crate) fn commits(args: &[&str]) -> bool {
-    const COMMITTING: [&str; 10] = ["commit", "commit-tree", "merge", "rebase", "cherry-pick", "revert", "am", "pull", "stash", "notes"];
+    const COMMITTING: [&str; 10] = [
+        "commit",
+        "commit-tree",
+        "merge",
+        "rebase",
+        "cherry-pick",
+        "revert",
+        "am",
+        "pull",
+        "stash",
+        "notes",
+    ];
     const TAKES_VALUE: [&str; 5] = ["-c", "-C", "--git-dir", "--work-tree", "--namespace"];
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
@@ -104,8 +120,14 @@ mod tests {
     fn an_actor_is_her_peer_named_by_her_name_or_her_shown_id() {
         let peer = Uuid::from_u128(0x8044_b75b_0000_0000_0000_0000_0000_0001);
         let named = GitActor::citizen(peer, Some("Aris"));
-        assert_eq!((named.name(), named.email()), ("Aris", format!("{peer}@airc.citizen").as_str()));
-        assert_eq!(named.co_author_trailer(), format!("Co-Authored-By: Aris <{peer}@airc.citizen>"));
+        assert_eq!(
+            (named.name(), named.email()),
+            ("Aris", format!("{peer}@airc.citizen").as_str())
+        );
+        assert_eq!(
+            named.co_author_trailer(),
+            format!("Co-Authored-By: Aris <{peer}@airc.citizen>")
+        );
         let unnamed = GitActor::citizen(peer, Some("  "));
         assert_eq!(unnamed.name(), airc_core::shown_id::shown_form(peer));
         assert_eq!(unnamed.email(), named.email());
@@ -118,11 +140,25 @@ mod tests {
         for verb in ["commit", "commit-tree", "merge", "cherry-pick", "stash"] {
             assert!(commits(&[verb, "-m", "x"]), "{verb}");
         }
-        for verb in ["status", "push", "fetch", "rev-parse", "add", "apply", "update-ref"] {
+        for verb in [
+            "status",
+            "push",
+            "fetch",
+            "rev-parse",
+            "add",
+            "apply",
+            "update-ref",
+        ] {
             assert!(!commits(&[verb]), "{verb}");
         }
         assert!(!commits(&[]));
-        assert!(commits(&["-c", "core.hooksPath=/h", "commit", "-m", "x"]), "a global option before the verb");
-        assert!(!commits(&["-C", "commit", "status"]), "an option's value is not the verb");
+        assert!(
+            commits(&["-c", "core.hooksPath=/h", "commit", "-m", "x"]),
+            "a global option before the verb"
+        );
+        assert!(
+            !commits(&["-C", "commit", "status"]),
+            "an option's value is not the verb"
+        );
     }
 }

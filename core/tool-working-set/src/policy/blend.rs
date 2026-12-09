@@ -16,7 +16,12 @@ use crate::WorkingSetPolicy;
 pub fn examples(signals: &Signals, used: &[ToolId]) -> Vec<Example> {
     (0..signals.long.len())
         .filter(|tool| signals.any(*tool) || used.iter().any(|called| called.index() == *tool))
-        .map(|tool| (signals.row(tool), used.iter().any(|called| called.index() == tool)))
+        .map(|tool| {
+            (
+                signals.row(tool),
+                used.iter().any(|called| called.index() == tool),
+            )
+        })
         .collect()
 }
 
@@ -32,12 +37,24 @@ pub struct Blend<R: Relevance> {
 impl<R: Relevance> Blend<R> {
     /// A blend that keeps `model` fixed.
     pub fn fitted(model: Logistic, relevance: R, pricing: Pricing) -> Self {
-        Self { label: "blend (fitted on train)".to_owned(), relevance, model, online_rate: None, pricing }
+        Self {
+            label: "blend (fitted on train)".to_owned(),
+            relevance,
+            model,
+            online_rate: None,
+            pricing,
+        }
     }
 
     /// A blend that starts knowing nothing and learns from every epoch it serves.
     pub fn online(rate: f64, relevance: R, pricing: Pricing) -> Self {
-        Self { label: "blend (online)".to_owned(), relevance, model: Logistic::default(), online_rate: Some(rate), pricing }
+        Self {
+            label: "blend (online)".to_owned(),
+            relevance,
+            model: Logistic::default(),
+            online_rate: Some(rate),
+            pricing,
+        }
     }
 
     pub fn model(&self) -> &Logistic {
@@ -53,7 +70,13 @@ impl<R: Relevance> WorkingSetPolicy for Blend<R> {
     fn head_for_epoch(&self, history: &History<'_>, budget_tokens: u32) -> HeadSet {
         let signals = Signals::of(history, &self.relevance);
         let chance: Vec<f32> = (0..history.vocab.len())
-            .map(|tool| if signals.any(tool) { self.model.chance(&signals.row(tool)) } else { 0.0 })
+            .map(|tool| {
+                if signals.any(tool) {
+                    self.model.chance(&signals.row(tool))
+                } else {
+                    0.0
+                }
+            })
             .collect();
         self.pricing.head(history, &chance, budget_tokens)
     }

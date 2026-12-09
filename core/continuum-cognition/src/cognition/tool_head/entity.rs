@@ -36,7 +36,9 @@ pub struct ToolHeadStore {
 
 impl std::fmt::Debug for ToolHeadStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ToolHeadStore").field("persona_id", &self.persona_id).finish()
+        f.debug_struct("ToolHeadStore")
+            .field("persona_id", &self.persona_id)
+            .finish()
     }
 }
 
@@ -47,7 +49,11 @@ impl ToolHeadStore {
 
     /// Her saved head, if a previous life kept one.
     pub async fn load(&self) -> Result<Option<ToolHeadState>, OrmStoreError> {
-        Ok(self.store.find_by_id(self.persona_id).await?.map(|record| record.state))
+        Ok(self
+            .store
+            .find_by_id(self.persona_id)
+            .await?
+            .map(|record| record.state))
     }
 
     /// Keep `state` as her head's row: insert the first time, update after.
@@ -55,7 +61,11 @@ impl ToolHeadStore {
         let exists = self.store.find_by_id(self.persona_id).await?.is_some();
         let mut base = BaseEntity::for_new_record();
         base.id = self.persona_id.to_string();
-        let record = ToolHeadRecord { base, persona_id: self.persona_id, state };
+        let record = ToolHeadRecord {
+            base,
+            persona_id: self.persona_id,
+            state,
+        };
         if exists {
             self.store.update(self.persona_id, &record).await
         } else {

@@ -33,23 +33,23 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use continuum_client::{ClientError, Connection};
 use continuum_cli_lifecycle::core_bind_guard::BindDecision;
-use continuum_client::core_ipc::CoreIpcTransport;
 use continuum_cli_lifecycle::deploy_provenance::{
     cli_replaced_this_run, cli_self_build, cli_staleness_note, deploy_verdict, sha_matches,
     CliSelfBuild,
 };
+use continuum_client::core_ipc::CoreIpcTransport;
+use continuum_client::{ClientError, Connection};
 use serde_json::Value;
 
 use continuum_cli_lifecycle::owned_engines;
 use continuum_cli_lifecycle::prebuilt_artifact::PublishedCoreError;
 use owned_engines::owned_engine_candidate;
 
+use continuum_cli_lifecycle::install_cli;
+use continuum_cli_lifecycle::supervisor_install;
 #[cfg(windows)]
 use continuum_cli_lifecycle::windows_launch;
-use continuum_cli_lifecycle::supervisor_install;
-use continuum_cli_lifecycle::install_cli;
 
 // The macOS supervisor arm. Every call site is `cfg(target_os = "macos")`, so the
 // import carries the same gate rather than an allow — a blanket allow would also hide
@@ -61,17 +61,17 @@ use continuum_cli_lifecycle::launchd;
 // What stays here is the Windows half that spends the capability — gated at the
 // declaration, because every item inside needs `windows_sys`.
 #[cfg(windows)]
-#[path = "continuum/elevated_teardown.rs"]
-mod elevated_teardown;
-#[cfg(windows)]
 #[path = "continuum/container_maintenance.rs"]
 mod container_maintenance;
 #[cfg(windows)]
-#[path = "continuum/maintenance_serving.rs"]
-mod maintenance_serving;
+#[path = "continuum/elevated_teardown.rs"]
+mod elevated_teardown;
 #[cfg(windows)]
 #[path = "continuum/maintenance.rs"]
 mod maintenance;
+#[cfg(windows)]
+#[path = "continuum/maintenance_serving.rs"]
+mod maintenance_serving;
 // Child modules by responsibility; each starts with `use super::*;` and exposes its items
 // to siblings as `pub(super)`. A crate-root file resolves `mod x;` beside itself, so each
 // declaration names its file under `continuum/`.
@@ -142,9 +142,9 @@ use dark_build::*;
 #[path = "continuum/tests.rs"]
 mod tests;
 // The service host's one drop of privilege (S4U ignores RunLevel); Windows-only like its caller.
+use continuum_cli_lifecycle::elevated_teardown::StopOptions;
 #[cfg(windows)]
 use continuum_cli_lifecycle::unelevated_service;
-use continuum_cli_lifecycle::elevated_teardown::StopOptions;
 
 #[derive(Debug, thiserror::Error)]
 enum CliError {
@@ -282,30 +282,50 @@ async fn run() -> Result<(), CliError> {
             return Ok(());
         }
         if values.len() != 2 {
-            return Err(CliError::Command("artifact-capacity requires <destination> <projected-bytes>".into()));
+            return Err(CliError::Command(
+                "artifact-capacity requires <destination> <projected-bytes>".into(),
+            ));
         }
-        let bytes = values[1].parse::<u64>().map_err(|error| CliError::Command(error.to_string()))?;
-        if let Err(error) = continuum_core::paths::artifacts::check_capacity(Path::new(&values[0]), bytes).await {
+        let bytes = values[1]
+            .parse::<u64>()
+            .map_err(|error| CliError::Command(error.to_string()))?;
+        if let Err(error) =
+            continuum_core::paths::artifacts::check_capacity(Path::new(&values[0]), bytes).await
+        {
             // boundary: selected-artifact installer capacity protocol, not a diagnostic parser.
-            println!("{}", serde_json::to_string(&error).map_err(|error| CliError::Command(error.to_string()))?); // boundary: CLI stdout wire consumed by installer capacity admission
+            println!(
+                "{}",
+                serde_json::to_string(&error)
+                    .map_err(|error| CliError::Command(error.to_string()))?
+            ); // boundary: CLI stdout wire consumed by installer capacity admission
             std::process::exit(4);
         }
         return Ok(());
     }
     if first == "prepare-prebuilt" {
-        return prepare_prebuilt(args.collect()).await.map_err(CliError::Command);
+        return prepare_prebuilt(args.collect())
+            .await
+            .map_err(CliError::Command);
     }
     if first == "maintenance" {
         #[cfg(windows)]
-        return maintenance::run(args.collect()).await.map_err(CliError::Command);
+        return maintenance::run(args.collect())
+            .await
+            .map_err(CliError::Command);
         #[cfg(not(windows))]
-        return Err(CliError::Command("managed maintenance currently requires Windows scheduler custody".into()));
+        return Err(CliError::Command(
+            "managed maintenance currently requires Windows scheduler custody".into(),
+        ));
     }
     if first == "container-maintenance" {
         #[cfg(windows)]
-        return container_maintenance::run(args.collect()).await.map_err(CliError::Command);
+        return container_maintenance::run(args.collect())
+            .await
+            .map_err(CliError::Command);
         #[cfg(not(windows))]
-        return Err(CliError::Command("legacy container maintenance requires Windows kernel custody".into()));
+        return Err(CliError::Command(
+            "legacy container maintenance requires Windows kernel custody".into(),
+        ));
     }
     if first == "service-host" {
         let code = service_host(args.collect()).await?;
@@ -333,7 +353,9 @@ async fn run() -> Result<(), CliError> {
             }
             start(flags.iter().any(|a| a == "--force")).await
         }
-        "reboot" | "restart" => reboot(RebootOptions::parse(args)?).await.map_err(|error| error.to_string()),
+        "reboot" | "restart" => reboot(RebootOptions::parse(args)?)
+            .await
+            .map_err(|error| error.to_string()),
         // The typed boot plan (BOOT-IS-A-TYPED-PLAN.md, slice 1): deterministic
         // runtime bring-up of an ALREADY-BUILT binary — lane adopt-or-reap,
         // transport, core launch + #194 verify, optional Beside rails — one
@@ -437,7 +459,9 @@ async fn run() -> Result<(), CliError> {
         // without a full reboot. Prints "✅ deploy verified" or fails loud on mismatch.
         "deploy-verify" | "verify" => verify_deployed_build(false).await,
         "deploy-consume" => deploy_consume(DeployConsumeOptions::parse(args)?).await,
-        "supervisor-status" => supervisor_status(args.into_iter().any(|a| a == "--crash-test")).await,
+        "supervisor-status" => {
+            supervisor_status(args.into_iter().any(|a| a == "--crash-test")).await
+        }
         // ONE idempotent verb converges the machine (Joel, 2026-09-19): each arm reads,
         // changes only what drifted, says so. Windows arms in `supervisor_install` /
         // `install_cli`; the macOS supervisor arm is `launchd` (card a1bd8b58).

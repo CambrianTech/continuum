@@ -45,14 +45,24 @@ mod macos {
     }
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
-        fn CFStringCreateWithCString(alloc: *const c_void, s: *const c_char, encoding: u32) -> CFStringRef;
+        fn CFStringCreateWithCString(
+            alloc: *const c_void,
+            s: *const c_char,
+            encoding: u32,
+        ) -> CFStringRef;
         fn CFRelease(cf: *const c_void);
     }
 
     /// The pair `caffeinate -s -i` holds, by their IOKit names.
     const ASSERTIONS: [(&str, &str); 2] = [
-        ("PreventSystemSleep", "continuum-core: hosting node (caffeinate -s)"),
-        ("PreventUserIdleSystemSleep", "continuum-core: hosting node (caffeinate -i)"),
+        (
+            "PreventSystemSleep",
+            "continuum-core: hosting node (caffeinate -s)",
+        ),
+        (
+            "PreventUserIdleSystemSleep",
+            "continuum-core: hosting node (caffeinate -i)",
+        ),
     ];
 
     /// Held for the process lifetime; the ids are kept only so the take is idempotent
@@ -63,7 +73,9 @@ mod macos {
         let c = CString::new(s).ok()?;
         // SAFETY: a valid NUL-terminated C string and the UTF-8 encoding constant;
         // CoreFoundation copies the bytes. Null on allocation failure, checked below.
-        let r = unsafe { CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), K_CF_STRING_ENCODING_UTF8) };
+        let r = unsafe {
+            CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), K_CF_STRING_ENCODING_UTF8)
+        };
         (!r.is_null()).then_some(r)
     }
 
@@ -80,11 +92,20 @@ mod macos {
             CFRelease(n);
             CFRelease(k);
         }
-        if rc == 0 { Ok(id) } else { Err(rc) }
+        if rc == 0 {
+            Ok(id)
+        } else {
+            Err(rc)
+        }
     }
 
     pub fn hold() {
-        let held = HELD.get_or_init(|| ASSERTIONS.iter().map(|(kind, name)| (*kind, take(kind, name))).collect());
+        let held = HELD.get_or_init(|| {
+            ASSERTIONS
+                .iter()
+                .map(|(kind, name)| (*kind, take(kind, name)))
+                .collect()
+        });
         for (kind, outcome) in held {
             match outcome {
                 Ok(id) => continuum_base::probe!(

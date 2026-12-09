@@ -24,7 +24,6 @@
 //! (lane-warming reads as away), which is the exact defect the who-panel union
 //! already documents.
 
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -141,7 +140,8 @@ impl ActionCommand for PresenceDirectory {
                 .integrations
                 .get("continuum_kind")
                 .cloned()
-                .unwrap_or_else(|| match slot.kind { // JUSTIFIED unwrap_or_else: no continuum_kind integration = derive the coarse kind from the neutral SenderKind — documented derivation, never invented
+                .unwrap_or_else(|| match slot.kind {
+                    // JUSTIFIED unwrap_or_else: no continuum_kind integration = derive the coarse kind from the neutral SenderKind — documented derivation, never invented
                     continuum_positron::SenderKind::Human => "human".to_string(),
                     _ => "agent".to_string(),
                 });
@@ -173,22 +173,19 @@ impl ActionCommand for PresenceDirectory {
         // WHO IS ONLINE NOW: the daemon's live heartbeat window, overlaid.
         // Best-effort — a boot window with no airc handle still serves the
         // durable existence list (dots grey, honestly).
-        let now_ms = continuum_base::time::EpochMs::read().map_err(|e| CommandError::Internal(e.to_string()))?.millis();
-        let live_window_ms =
-            crate::persona::room_roster_source::PRESENCE_WINDOW.as_millis() as u64;
+        let now_ms = continuum_base::time::EpochMs::read()
+            .map_err(|e| CommandError::Internal(e.to_string()))?
+            .millis();
+        let live_window_ms = crate::persona::room_roster_source::PRESENCE_WINDOW.as_millis() as u64;
         let airc = self
             .registry
             .any_live_citizen()
             .map(|rt| rt.airc().clone())
             .or_else(crate::persona::operator_peer::operator_airc);
         if let Some(airc) = airc {
-            if let Ok(cards) = airc_lib::Airc::room_roster_cards_in(
-                &airc,
-                None,
-                DIRECTORY_WINDOW,
-                DIRECTORY_SCAN,
-            )
-            .await
+            if let Ok(cards) =
+                airc_lib::Airc::room_roster_cards_in(&airc, None, DIRECTORY_WINDOW, DIRECTORY_SCAN)
+                    .await
             {
                 for card in cards {
                     let peer_uuid = card.peer_id.as_uuid();
@@ -196,14 +193,16 @@ impl ActionCommand for PresenceDirectory {
                         .identity
                         .as_ref()
                         .map(|i| i.name.clone())
-                        .unwrap_or_else(|| { // JUSTIFIED unwrap_or_else: uncarded peer renders the deliberately-unmistakable provisional label ([[fallbacks-are-illegal-fail-loud]])
+                        .unwrap_or_else(|| {
+                            // JUSTIFIED unwrap_or_else: uncarded peer renders the deliberately-unmistakable provisional label ([[fallbacks-are-illegal-fail-loud]])
                             crate::persona::roster_slot::provisional_sender_name(peer_uuid)
                         });
                     let kind = card
                         .identity
                         .as_ref()
                         .and_then(|i| i.integrations.get("continuum_kind").cloned())
-                        .unwrap_or_else(|| { // JUSTIFIED unwrap_or_else: same documented kind derivation as the file-union arm above
+                        .unwrap_or_else(|| {
+                            // JUSTIFIED unwrap_or_else: same documented kind derivation as the file-union arm above
                             if card.runtime == "interactive" {
                                 "human".to_string()
                             } else {
@@ -235,8 +234,7 @@ impl ActionCommand for PresenceDirectory {
         let avatars = crate::ipc::positron_presence::scan_avatar_store_for_directory();
         for e in &mut peers {
             e.resident = self.registry.get(e.peer_id.as_uuid()).is_some();
-            e.online =
-                e.resident || now_ms.saturating_sub(e.last_seen_ms) <= live_window_ms;
+            e.online = e.resident || now_ms.saturating_sub(e.last_seen_ms) <= live_window_ms;
             e.avatar_url = avatars.get(&e.peer_id.as_uuid()).cloned();
         }
         peers.sort_by(|a, b| {

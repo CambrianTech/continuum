@@ -10,15 +10,24 @@ pub(super) async fn read() -> Option<ReviewQueue> {
     let mut queue = ReviewQueue::default();
     let mut read_any = false;
     for persona in registry.live_personas() {
-        let Some(runtime) = registry.get(persona) else { continue };
+        let Some(runtime) = registry.get(persona) else {
+            continue;
+        };
         let airc = runtime.airc();
-        let Ok(subscriptions) = airc.subscription_set().await else { continue };
+        let Ok(subscriptions) = airc.subscription_set().await else {
+            continue;
+        };
         for room in subscriptions.all().map(|sub| sub.as_room()) {
             let room_id = room.channel.as_uuid();
             if !seen.insert(room_id) {
                 continue;
             }
-            let board = match crate::persona::room_board_source::RoomBoardReader::work_board(airc.as_ref(), Some(room_id)).await {
+            let board = match crate::persona::room_board_source::RoomBoardReader::work_board(
+                airc.as_ref(),
+                Some(room_id),
+            )
+            .await
+            {
                 Ok(board) => board,
                 Err(error) => {
                     continuum_base::probe!(
@@ -31,8 +40,10 @@ pub(super) async fn read() -> Option<ReviewQueue> {
                 }
             };
             read_any = true;
-            queue.awaiting_reviewer += crate::cognition::review_queue::awaiting_reviewer(&board).count() as u64;
-            queue.unsubmitted_pull_requests += crate::cognition::review_queue::unsubmitted_pull_requests(&board).count() as u64;
+            queue.awaiting_reviewer +=
+                crate::cognition::review_queue::awaiting_reviewer(&board).count() as u64;
+            queue.unsubmitted_pull_requests +=
+                crate::cognition::review_queue::unsubmitted_pull_requests(&board).count() as u64;
         }
     }
     read_any.then_some(queue)

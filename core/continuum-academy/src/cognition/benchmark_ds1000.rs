@@ -243,10 +243,22 @@ mod tests {
     // ds1000-0002, 2026-08-22).
     #[test]
     fn the_runner_calls_the_official_api_and_never_splices() {
-        assert!(RUNNER_PY.contains("test_execution(_sol)"), "official API call");
-        assert!(RUNNER_PY.contains("read_text()"), "solution delivered as a string");
-        assert!(!RUNNER_PY.contains("ctx.replace"), "text-splicing is the outlawed first cut");
-        assert!(RUNNER_PY.contains("def test_string"), "conditional surface-form gate preserved");
+        assert!(
+            RUNNER_PY.contains("test_execution(_sol)"),
+            "official API call"
+        );
+        assert!(
+            RUNNER_PY.contains("read_text()"),
+            "solution delivered as a string"
+        );
+        assert!(
+            !RUNNER_PY.contains("ctx.replace"),
+            "text-splicing is the outlawed first cut"
+        );
+        assert!(
+            RUNNER_PY.contains("def test_string"),
+            "conditional surface-form gate preserved"
+        );
     }
 
     // what this catches: the grade path wiring. dod_shell must run the staged runner
@@ -257,9 +269,20 @@ mod tests {
     fn task_wiring_names_one_consistent_artifact_path() {
         let t = to_eval_task(&parse_row(0, &row(17, "a\n[insert]\nb")).unwrap());
         assert_eq!(t.id, "ds1000-0017");
-        assert_eq!(t.solution_file.as_deref(), Some("ds1000/ds1000-0017/solution.py"));
-        assert!(t.dod_shell.as_deref().unwrap().starts_with("cd ds1000/ds1000-0017 &&"));
+        assert_eq!(
+            t.solution_file.as_deref(),
+            Some("ds1000/ds1000-0017/solution.py")
+        );
+        assert!(t
+            .dod_shell
+            .as_deref()
+            .unwrap()
+            .starts_with("cd ds1000/ds1000-0017 &&"));
         assert!(t.prompt.contains("ds1000/ds1000-0017/solution.py"));
-        assert!(t.setup_shell.as_deref().unwrap().contains("mkdir -p ds1000/ds1000-0017"));
+        assert!(t
+            .setup_shell
+            .as_deref()
+            .unwrap()
+            .contains("mkdir -p ds1000/ds1000-0017"));
     }
 }

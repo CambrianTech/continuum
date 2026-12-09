@@ -8,7 +8,8 @@ use super::*;
 pub struct EvalIsolation {
     pub(super) admission: Option<Arc<crate::cognition::admission_state::AdmissionState>>,
     pub(super) checkpoint: Option<crate::cognition::admission_state::AdmissionCheckpoint>,
-    pub(super) real_sink: Option<Arc<dyn crate::cognition::admission_persistence::AdmissionPersistenceSink>>,
+    pub(super) real_sink:
+        Option<Arc<dyn crate::cognition::admission_persistence::AdmissionPersistenceSink>>,
     /// The shared decoding handle the guard forced to greedy on creation — restored
     /// to relaxed (`None`) on drop. Carried even for a no-hands (pure-cognition)
     /// cycle, because a reproducible metric needs deterministic generation whether

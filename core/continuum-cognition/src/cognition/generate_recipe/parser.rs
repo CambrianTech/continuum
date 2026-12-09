@@ -39,23 +39,16 @@ pub enum ParseError {
     /// `RecipeDefinitionShape` even with serde defaults. Usually means the
     /// JSON was malformed (trailing commas, unterminated strings) or had
     /// type mismatches (string where array expected).
-    MalformedJson {
-        raw: String,
-        serde_error: String,
-    },
+    MalformedJson { raw: String, serde_error: String },
 }
 
 impl std::fmt::Display for ParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ParseError::NoJsonEnvelope { raw } => write!(
-                f,
-                "LLM did not return valid JSON. Raw output: {raw}"
-            ),
-            ParseError::MalformedJson {
-                raw,
-                serde_error,
-            } => write!(
+            ParseError::NoJsonEnvelope { raw } => {
+                write!(f, "LLM did not return valid JSON. Raw output: {raw}")
+            }
+            ParseError::MalformedJson { raw, serde_error } => write!(
                 f,
                 "LLM returned malformed JSON: {serde_error}. Raw JSON: {raw}"
             ),

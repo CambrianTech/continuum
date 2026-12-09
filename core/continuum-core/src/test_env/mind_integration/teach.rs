@@ -5,12 +5,12 @@
 
 use serde_json::Value;
 
+use crate::ai::provenance::GenerationOutcome;
 use crate::ai::types::TextGenerationResponse;
 use crate::ai::ChatMessage;
-use crate::ai::provenance::GenerationOutcome;
 use crate::genome::teach::*;
-use crate::sdk_codegen::CommandError;
 use crate::modules::dataset::DatasetService;
+use crate::sdk_codegen::CommandError;
 
 // what this catches: a selected model is not proof of who answered; a provider
 // may return a different model/request id or an Ok envelope containing a fault.

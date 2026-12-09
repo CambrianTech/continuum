@@ -148,7 +148,6 @@ impl RagSource for CachedRagSource {
         });
         delivery
     }
-
 }
 
 #[cfg(test)]

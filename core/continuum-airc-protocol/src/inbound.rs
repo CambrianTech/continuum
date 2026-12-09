@@ -213,15 +213,34 @@ mod tests {
     #[test]
     fn a_node_telemetry_line_is_protocol_by_its_header_never_perception() {
         let line = || Body::text("[MacBookPro] [health] last 60 min: resident 4 · acts 158");
-        let hinted = airc_core::Headers::from([(HEADER_CONTINUUM_BODY_HINT.to_string(), NODE_TELEMETRY_BODY_HINT.to_string())]);
+        let hinted = airc_core::Headers::from([(
+            HEADER_CONTINUUM_BODY_HINT.to_string(),
+            NODE_TELEMETRY_BODY_HINT.to_string(),
+        )]);
         assert!(matches!(
-            classify(event(TranscriptKind::System, MentionTarget::All, hinted, line())),
-            InboundEvent::Protocol(ProtocolEnvelope { kind: ProtocolKind::NodeTelemetry, .. })
+            classify(event(
+                TranscriptKind::System,
+                MentionTarget::All,
+                hinted,
+                line()
+            )),
+            InboundEvent::Protocol(ProtocolEnvelope {
+                kind: ProtocolKind::NodeTelemetry,
+                ..
+            })
         ));
-        assert!(matches!(
-            classify(event(TranscriptKind::System, MentionTarget::All, airc_core::Headers::new(), line())),
-            InboundEvent::Conversation(_)
-        ), "the route is the header, never the text");
+        assert!(
+            matches!(
+                classify(event(
+                    TranscriptKind::System,
+                    MentionTarget::All,
+                    airc_core::Headers::new(),
+                    line()
+                )),
+                InboundEvent::Conversation(_)
+            ),
+            "the route is the header, never the text"
+        );
     }
 
     #[test]

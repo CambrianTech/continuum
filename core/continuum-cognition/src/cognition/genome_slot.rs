@@ -101,7 +101,12 @@ impl GenomeSlot {
     }
 
     /// The one write: what her request carries and what waits, under the guard that orders writes.
-    fn publish(&self, guard: &mut PendingGuard<'_>, applied: Arc<Vec<ActiveAdapterRequest>>, pending: Option<Vec<ActiveAdapterRequest>>) {
+    fn publish(
+        &self,
+        guard: &mut PendingGuard<'_>,
+        applied: Arc<Vec<ActiveAdapterRequest>>,
+        pending: Option<Vec<ActiveAdapterRequest>>,
+    ) {
         self.applied.store(applied);
         **guard = pending;
     }
@@ -114,7 +119,10 @@ fn same_basis(a: &[ActiveAdapterRequest], b: &[ActiveAdapterRequest]) -> bool {
 }
 
 fn basis_key(genes: &[ActiveAdapterRequest]) -> Vec<(&str, u32)> {
-    let mut pairs: Vec<(&str, u32)> = genes.iter().map(|gene| (gene.path.as_str(), (gene.scale as f32).to_bits())).collect();
+    let mut pairs: Vec<(&str, u32)> = genes
+        .iter()
+        .map(|gene| (gene.path.as_str(), (gene.scale as f32).to_bits()))
+        .collect();
     pairs.sort_unstable();
     pairs
 }

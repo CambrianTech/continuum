@@ -90,7 +90,12 @@ pub enum HeldOnly {
 /// `name@crate count` line per crate beside the total, so the receipt says which crate owns
 /// the debt. Every rule that has its sites holds through this, never through a bare count, and
 /// says what a file the change touches owes it.
-pub fn hold_sites(name: &str, violations: &[Violation], touched: Touched, advice: impl Fn() -> String) {
+pub fn hold_sites(
+    name: &str,
+    violations: &[Violation],
+    touched: Touched,
+    advice: impl Fn() -> String,
+) {
     if let Ok(path) = std::env::var(RECORD) {
         for (owner, count) in count_by_crate(violations) {
             record(&path, &format!("{name}{BY_CRATE}{owner}"), count);
@@ -116,8 +121,17 @@ pub fn zero(name: &str, violations: &[Violation], advice: impl Fn() -> String) {
     if let Ok(path) = std::env::var(RECORD) {
         record(&path, name, violations.len());
     }
-    let sites: Vec<String> = violations.iter().map(|v| format!("  {}:{}  {}", v.file, v.line, v.source)).collect();
-    assert!(sites.is_empty(), "{name} must be zero and has {} site(s):\n{}\nHow to fix it: {}", sites.len(), sites.join("\n"), advice());
+    let sites: Vec<String> = violations
+        .iter()
+        .map(|v| format!("  {}:{}  {}", v.file, v.line, v.source))
+        .collect();
+    assert!(
+        sites.is_empty(),
+        "{name} must be zero and has {} site(s):\n{}\nHow to fix it: {}",
+        sites.len(),
+        sites.join("\n"),
+        advice()
+    );
 }
 
 /// [`zero`] for a rule that counts without sites (a program's spawns, orphaned files).
@@ -125,7 +139,11 @@ pub fn zero_count(name: &str, count: usize, advice: impl Fn() -> String) {
     if let Ok(path) = std::env::var(RECORD) {
         record(&path, name, count);
     }
-    assert!(count == 0, "{name} must be zero and is {count}. {}", advice());
+    assert!(
+        count == 0,
+        "{name} must be zero and is {count}. {}",
+        advice()
+    );
 }
 
 /// The separator between a ratchet and the crate a per-crate record line counts.
@@ -153,7 +171,11 @@ fn touched_clean(name: &str, violations: &[Violation], advice: impl Fn() -> Stri
         Ok(text) => text,
         Err(e) => panic!("cannot read the touched-file list {path}: {e}"),
     };
-    let touched: BTreeSet<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let touched: BTreeSet<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
     let dirty = dirty_sites(violations, &touched);
     // The offenders lead, under their own heading: the advice can carry a whole-tree sample,
     // and printed first it read as the change's own sites (an agent spent an hour on #5945
@@ -191,8 +213,15 @@ pub struct CrateMovement {
 }
 
 /// Every per-crate row either run recorded, the union of base and head.
-pub fn crate_movement(base: &BTreeMap<String, usize>, head: &BTreeMap<String, usize>) -> Vec<CrateMovement> {
-    let keys: BTreeSet<&String> = base.keys().chain(head.keys()).filter(|k| k.contains(BY_CRATE)).collect();
+pub fn crate_movement(
+    base: &BTreeMap<String, usize>,
+    head: &BTreeMap<String, usize>,
+) -> Vec<CrateMovement> {
+    let keys: BTreeSet<&String> = base
+        .keys()
+        .chain(head.keys())
+        .filter(|k| k.contains(BY_CRATE))
+        .collect();
     keys.into_iter()
         .filter_map(|key| {
             let (ratchet, owner) = key.split_once(BY_CRATE)?;
@@ -209,7 +238,11 @@ pub fn crate_movement(base: &BTreeMap<String, usize>, head: &BTreeMap<String, us
 /// One line per count. A ratchet runs in its own test thread, and a single short append is
 /// one `write` on an `O_APPEND` file, so concurrent records do not interleave.
 fn record(path: &str, name: &str, count: usize) {
-    let mut file = match std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    let mut file = match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
         Ok(file) => file,
         Err(e) => panic!("cannot open the ratchet record {path}: {e}"),
     };
@@ -231,7 +264,9 @@ pub fn read_base(path: &str) -> BTreeMap<String, usize> {
 pub fn parse(text: &str) -> BTreeMap<String, usize> {
     let mut counts = BTreeMap::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        let parsed = line.rsplit_once(' ').and_then(|(name, n)| Some((name.to_owned(), n.parse().ok()?)));
+        let parsed = line
+            .rsplit_once(' ')
+            .and_then(|(name, n)| Some((name.to_owned(), n.parse().ok()?)));
         let Some((name, n)) = parsed else {
             panic!("malformed ratchet record line: {line:?}");
         };
@@ -253,7 +288,11 @@ mod tests {
         let base: BTreeMap<String, usize> = [("u@a".to_owned(), 3), ("u@b".to_owned(), 2)].into();
         let head: BTreeMap<String, usize> = [("u@b".to_owned(), 1), ("u@c".to_owned(), 4)].into();
         let rows = crate_movement(&base, &head);
-        let row = |owner: &str| rows.iter().find(|r| r.owner == owner).map(|r| (r.before, r.after));
+        let row = |owner: &str| {
+            rows.iter()
+                .find(|r| r.owner == owner)
+                .map(|r| (r.before, r.after))
+        };
         assert_eq!(row("a"), Some((Some(3), 0)), "swept to zero");
         assert_eq!(row("b"), Some((Some(2), 1)));
         assert_eq!(row("c"), Some((None, 4)), "new in head");
@@ -264,18 +303,50 @@ mod tests {
     // per-crate rows still show where the sites went.
     #[test]
     fn moving_sites_into_an_existing_crate_passes_and_is_recorded() {
-        let site = |file: &str| Violation { rule: "s", file: file.to_owned(), line: 1, source: String::new() };
-        let base: BTreeMap<String, usize> = [("s".to_owned(), 5), ("s@a".to_owned(), 3), ("s@b".to_owned(), 2)].into();
-        let moved: Vec<Violation> =
-            ["core/a/src/x.rs", "core/b/src/x.rs", "core/b/src/y.rs", "core/b/src/z.rs", "core/b/src/w.rs"].map(site).into();
-        assert_eq!(rose("s", &base, moved.len()), None, "3 -> 1 in a, 2 -> 4 in existing b, total 5: a move passes");
-        assert_eq!(count_by_crate(&moved), [("a", 1), ("b", 4)].into(), "the rows still record the move");
-        assert_eq!(rose("s", &base, moved.len() + 1), Some(5), "a real rise in the total fails");
+        let site = |file: &str| Violation {
+            rule: "s",
+            file: file.to_owned(),
+            line: 1,
+            source: String::new(),
+        };
+        let base: BTreeMap<String, usize> = [
+            ("s".to_owned(), 5),
+            ("s@a".to_owned(), 3),
+            ("s@b".to_owned(), 2),
+        ]
+        .into();
+        let moved: Vec<Violation> = [
+            "core/a/src/x.rs",
+            "core/b/src/x.rs",
+            "core/b/src/y.rs",
+            "core/b/src/z.rs",
+            "core/b/src/w.rs",
+        ]
+        .map(site)
+        .into();
+        assert_eq!(
+            rose("s", &base, moved.len()),
+            None,
+            "3 -> 1 in a, 2 -> 4 in existing b, total 5: a move passes"
+        );
+        assert_eq!(
+            count_by_crate(&moved),
+            [("a", 1), ("b", 4)].into(),
+            "the rows still record the move"
+        );
+        assert_eq!(
+            rose("s", &base, moved.len() + 1),
+            Some(5),
+            "a real rise in the total fails"
+        );
     }
 
     #[test]
     fn a_site_is_attributed_to_its_crate() {
-        assert_eq!(crate_of("core/continuum-mind/src/persona/act.rs"), "continuum-mind");
+        assert_eq!(
+            crate_of("core/continuum-mind/src/persona/act.rs"),
+            "continuum-mind"
+        );
         assert_eq!(crate_of("tools/scripts/x.rs"), "tools");
     }
 

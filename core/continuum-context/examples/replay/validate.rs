@@ -41,15 +41,26 @@ impl Act {
     /// (`Item::with_act`): `Observes` for the validator's reads, `Undeclared` otherwise (a capture
     /// does not carry the commands' declarations). `None` for an act with no calls.
     pub fn identity(&self) -> Option<continuum_context::cause::Act> {
-        let effect = if self.observes { continuum_context::cause::ToolEffect::Observes } else { continuum_context::cause::ToolEffect::Undeclared };
-        self.fingerprint.map(|fingerprint| continuum_context::cause::Act { fingerprint, effect })
+        let effect = if self.observes {
+            continuum_context::cause::ToolEffect::Observes
+        } else {
+            continuum_context::cause::ToolEffect::Undeclared
+        };
+        self.fingerprint
+            .map(|fingerprint| continuum_context::cause::Act {
+                fingerprint,
+                effect,
+            })
     }
 }
 
 impl Act {
     /// Stamp the act with its capture row's session and cycle.
     pub fn at(mut self, row: &serde_json::Value) -> Self {
-        self.cycle = row["session_id"].as_str().zip(row["cycle_id"].as_u64()).map(|(session, cycle)| (session.to_owned(), cycle));
+        self.cycle = row["session_id"]
+            .as_str()
+            .zip(row["cycle_id"].as_u64())
+            .map(|(session, cycle)| (session.to_owned(), cycle));
         self
     }
 
@@ -69,12 +80,21 @@ pub const READ_TOOLS: [&str; 2] = ["read_file", "code/read"];
 /// accumulated across all history, and the result was simply the last one). Its result is the
 /// text answering those calls; its reads are the paths of those calls that were reads.
 pub fn act_of(request: &serde_json::Value) -> Act {
-    let messages: Vec<&serde_json::Value> = request["messages"].as_array().into_iter().flatten().collect();
+    let messages: Vec<&serde_json::Value> = request["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
     let Some(last_assistant) = messages.iter().rposition(|m| m["role"] == "assistant") else {
         return Act::default();
     };
     let parts = |m: &serde_json::Value| m["content"].as_array().cloned().unwrap_or_default(); // unwrap_or_default: a text message carries no tool parts
-    let calls_of = |m: &serde_json::Value| -> Vec<serde_json::Value> { parts(m).into_iter().filter(|p| p["type"] == "tool_use").collect() };
+    let calls_of = |m: &serde_json::Value| -> Vec<serde_json::Value> {
+        parts(m)
+            .into_iter()
+            .filter(|p| p["type"] == "tool_use")
+            .collect()
+    };
     let calls = calls_of(messages[last_assistant]);
     let mut act = Act::default();
     if !calls.is_empty() {
@@ -82,12 +102,25 @@ pub fn act_of(request: &serde_json::Value) -> Act {
             .iter()
             .map(|call| {
                 let name = call["name"].as_str().unwrap_or_default().to_owned(); // unwrap_or_default: a nameless call fingerprints as its arguments alone
-                let canonical = continuum_tool_protocol::ToolCall { id: String::new(), name: name.clone(), input: call["input"].clone() }.canonical_input();
+                let canonical = continuum_tool_protocol::ToolCall {
+                    id: String::new(),
+                    name: name.clone(),
+                    input: call["input"].clone(),
+                }
+                .canonical_input();
                 (name, canonical)
             })
             .collect();
-        act.fingerprint = Some(Fingerprint::of(encoded.iter().map(|(name, input)| (name.as_str(), input.as_slice()))));
-        act.observes = calls.iter().all(|call| call["name"].as_str().is_some_and(|name| READ_TOOLS.contains(&name)));
+        act.fingerprint = Some(Fingerprint::of(
+            encoded
+                .iter()
+                .map(|(name, input)| (name.as_str(), input.as_slice())),
+        ));
+        act.observes = calls.iter().all(|call| {
+            call["name"]
+                .as_str()
+                .is_some_and(|name| READ_TOOLS.contains(&name))
+        });
     }
     let mut answered = Vec::new();
     for message in &messages[last_assistant + 1..] {
@@ -96,15 +129,25 @@ pub fn act_of(request: &serde_json::Value) -> Act {
                 continue;
             }
             // Pair only on a real, non-empty id: two missing ids compare equal as null (Codex).
-            let Some(id) = part["tool_use_id"].as_str().filter(|id| !id.is_empty()) else { continue };
-            let Some(call) = calls.iter().find(|c| c["id"].as_str() == Some(id)) else { continue };
+            let Some(id) = part["tool_use_id"].as_str().filter(|id| !id.is_empty()) else {
+                continue;
+            };
+            let Some(call) = calls.iter().find(|c| c["id"].as_str() == Some(id)) else {
+                continue;
+            };
             let text = match &part["content"] {
                 serde_json::Value::String(text) => text.clone(),
                 other => other.to_string(),
             };
             answered.push(text);
-            if call["name"].as_str().is_some_and(|name| READ_TOOLS.contains(&name)) {
-                if let Some(path) = call["input"]["file_path"].as_str().or(call["input"]["path"].as_str()) {
+            if call["name"]
+                .as_str()
+                .is_some_and(|name| READ_TOOLS.contains(&name))
+            {
+                if let Some(path) = call["input"]["file_path"]
+                    .as_str()
+                    .or(call["input"]["path"].as_str())
+                {
                     act.reads.push(path.to_owned());
                 }
             }
@@ -179,8 +222,17 @@ impl Restored {
     /// gap, two new actions, or none is AMBIGUOUS: counted and never restored, so no body is
     /// filed under an unrelated action (Codex and Cormac on #5432).
     pub fn learn(&mut self, action_keys: &[String], act: &Act) {
-        let new: Vec<&String> = action_keys.iter().filter(|key| !self.seen.contains(*key) && key.parse::<u64>().is_ok()).collect();
-        if let Some(Pending { result, reads, cycle, identity }) = self.pending.take() {
+        let new: Vec<&String> = action_keys
+            .iter()
+            .filter(|key| !self.seen.contains(*key) && key.parse::<u64>().is_ok())
+            .collect();
+        if let Some(Pending {
+            result,
+            reads,
+            cycle,
+            identity,
+        }) = self.pending.take()
+        {
             let chained = act.follows(&cycle);
             match new.as_slice() {
                 [only] if chained => {
@@ -197,7 +249,12 @@ impl Restored {
         }
         self.seen.extend(action_keys.iter().cloned());
         if let Some(result) = &act.result {
-            self.pending = Some(Pending { result: result.clone(), reads: act.reads.clone(), cycle: act.cycle.clone(), identity: act.identity() });
+            self.pending = Some(Pending {
+                result: result.clone(),
+                reads: act.reads.clone(),
+                cycle: act.cycle.clone(),
+                identity: act.identity(),
+            });
         }
     }
 
@@ -207,7 +264,9 @@ impl Restored {
     /// same observation. An item sent whole keeps its levels.
     pub fn enrich(&self, items: &mut [Item<String>]) {
         for item in items {
-            let Some(whole) = self.by_seq.get(item.key()) else { continue };
+            let Some(whole) = self.by_seq.get(item.key()) else {
+                continue;
+            };
             let content = continuum_context::cause::Content::Hashed(ContentHash::of(whole));
             let identity = self.identity.get(item.key()).copied();
             let stamp = |rebuilt: Item<String>| match identity {
@@ -215,7 +274,17 @@ impl Restored {
                 None => rebuilt,
             };
             if item.full().chars().count() >= whole.chars().count() {
-                *item = stamp(Item::rendered(item.id(), item.cause(), item.key(), item.full().clone(), content).with_summary(item.summary().cloned()).with_pointer(item.pointer().cloned()));
+                *item = stamp(
+                    Item::rendered(
+                        item.id(),
+                        item.cause(),
+                        item.key(),
+                        item.full().clone(),
+                        content,
+                    )
+                    .with_summary(item.summary().cloned())
+                    .with_pointer(item.pointer().cloned()),
+                );
                 continue;
             }
             let sent = item.full().clone();
@@ -224,9 +293,17 @@ impl Restored {
                 .or_else(|| summarize(whole, Shape::Output))
                 .map(|summary| format!("{header}\n{summary}"));
             // Rebuilt, never edited in place: its content hash is the raw whole it now holds.
-            *item = stamp(Item::rendered(item.id(), item.cause(), item.key(), format!("{header}\n{whole}"), content)
+            *item = stamp(
+                Item::rendered(
+                    item.id(),
+                    item.cause(),
+                    item.key(),
+                    format!("{header}\n{whole}"),
+                    content,
+                )
                 .with_summary(summary)
-                .with_pointer(sent));
+                .with_pointer(sent),
+            );
         }
     }
 
@@ -235,19 +312,31 @@ impl Restored {
     /// text leaves this function (THE-PROVING-GROUND P9).
     pub fn repeats(&mut self, act: &Act, prompt: &str) -> Repeats {
         let mut counted = Repeats::default();
-        let (Some(fingerprint), Some(result), true) = (act.fingerprint, act.result.as_deref(), act.observes) else {
+        let (Some(fingerprint), Some(result), true) =
+            (act.fingerprint, act.result.as_deref(), act.observes)
+        else {
             return counted;
         };
         let hash = ContentHash::of(result);
-        let asked: Vec<&(Fingerprint, ContentHash, String)> = self.observed.iter().filter(|(earlier, _, _)| *earlier == fingerprint).collect();
+        let asked: Vec<&(Fingerprint, ContentHash, String)> = self
+            .observed
+            .iter()
+            .filter(|(earlier, _, _)| *earlier == fingerprint)
+            .collect();
         if !asked.is_empty() {
             counted.requests = 1;
         }
-        let unchanged: Vec<&&(Fingerprint, ContentHash, String)> = asked.iter().filter(|(_, earlier, _)| *earlier == hash).collect();
+        let unchanged: Vec<&&(Fingerprint, ContentHash, String)> = asked
+            .iter()
+            .filter(|(_, earlier, _)| *earlier == hash)
+            .collect();
         if !unchanged.is_empty() {
             counted.unchanged = 1;
         }
-        if unchanged.iter().any(|(_, _, whole)| prompt.contains(whole.as_str())) {
+        if unchanged
+            .iter()
+            .any(|(_, _, whole)| prompt.contains(whole.as_str()))
+        {
             counted.rendered = 1;
         }
         self.observed.push((fingerprint, hash, result.to_owned()));
@@ -259,9 +348,13 @@ impl Restored {
     pub fn rereads(&self, act: &Act, prompt: &str) -> Rereads {
         let mut counted = Rereads::default();
         for path in &act.reads {
-            let Some(seq) = self.read_seq.get(path) else { continue };
+            let Some(seq) = self.read_seq.get(path) else {
+                continue;
+            };
             counted.total += 1;
-            let Some(whole) = self.by_seq.get(seq) else { continue };
+            let Some(whole) = self.by_seq.get(seq) else {
+                continue;
+            };
             let held_whole = prompt.contains(whole.as_str());
             let held_outline = summarize(whole, Shape::Code(&gutter))
                 .or_else(|| summarize(whole, Shape::Output))
@@ -307,20 +400,34 @@ mod tests {
     #[test]
     fn ambiguous_batches_and_gaps_are_counted_not_restored() {
         let mut restored = Restored::default();
-        let act = |path: &str, cycle: u64| Act { result: Some(format!("{path} body")), reads: vec![path.to_owned()], cycle: Some(("s".into(), cycle)), ..Act::default() };
+        let act = |path: &str, cycle: u64| Act {
+            result: Some(format!("{path} body")),
+            reads: vec![path.to_owned()],
+            cycle: Some(("s".into(), cycle)),
+            ..Act::default()
+        };
         let keys = |n: u32| -> Vec<String> { (1..=n).map(|k| k.to_string()).collect() };
         restored.learn(&keys(1), &act("a.rs", 1));
         restored.learn(&keys(2), &act("b.rs", 2));
-        assert_eq!(restored.by_seq.get("2").map(String::as_str), Some("a.rs body"), "a proven chain restores");
+        assert_eq!(
+            restored.by_seq.get("2").map(String::as_str),
+            Some("a.rs body"),
+            "a proven chain restores"
+        );
         restored.learn(&keys(4), &act("c.rs", 3));
         assert_eq!(restored.ambiguous, 1, "two new actions are ambiguous");
         // Cormac's case: one new key after a skipped capture. Cycle 4 was never captured, so
         // c's body (cycle 3) must not land on key 5, which cycle 5 shows.
         restored.learn(&keys(5), &act("d.rs", 5));
-        assert_eq!(restored.ambiguous, 2, "a single new key after a gap is ambiguous");
+        assert_eq!(
+            restored.ambiguous, 2,
+            "a single new key after a gap is ambiguous"
+        );
         restored.learn(&keys(5), &act("e.rs", 6));
         assert_eq!(restored.ambiguous, 3, "no new action is ambiguous");
-        assert!(["3", "4", "5"].iter().all(|k| !restored.by_seq.contains_key(*k)));
+        assert!(["3", "4", "5"]
+            .iter()
+            .all(|k| !restored.by_seq.contains_key(*k)));
     }
 
     fn read(path: &str, result: &str) -> Act {
@@ -341,18 +448,33 @@ mod tests {
         let again = restored.repeats(&read("a.rs", "fn a() {}"), "earlier: fn a() {} still here");
         assert_eq!((again.requests, again.unchanged, again.rendered), (1, 1, 1));
         let folded = restored.repeats(&read("a.rs", "fn a() {}"), "[#1 collapsed]");
-        assert_eq!((folded.requests, folded.unchanged, folded.rendered), (1, 1, 0), "not in her prompt: arrives whole");
+        assert_eq!(
+            (folded.requests, folded.unchanged, folded.rendered),
+            (1, 1, 0),
+            "not in her prompt: arrives whole"
+        );
         let changed = restored.repeats(&read("a.rs", "fn a() { 1 }"), "fn a() {}");
-        assert_eq!((changed.requests, changed.unchanged, changed.rendered), (1, 0, 0));
+        assert_eq!(
+            (changed.requests, changed.unchanged, changed.rendered),
+            (1, 0, 0)
+        );
         let write = act_of(&request(serde_json::json!([
             {"role":"assistant","content":[{"type":"tool_use","id":"w","name":"write_file","input":{"file_path":"a.rs"}}]},
             {"role":"user","content":[{"type":"tool_result","tool_use_id":"w","content":"fn a() {}"}]}
         ])));
-        assert_eq!(restored.repeats(&write, "fn a() {}").requests, 0, "a write is never a repeat");
+        assert_eq!(
+            restored.repeats(&write, "fn a() {}").requests,
+            0,
+            "a write is never a repeat"
+        );
         let keys_reordered = act_of(&request(serde_json::json!([
             {"role":"assistant","content":[{"type":"tool_use","id":"r","name":"read_file","input":{"path": "b.rs", "file_path": "a.rs"}}]},
             {"role":"user","content":[{"type":"tool_result","tool_use_id":"r","content":"x"}]}
         ])));
-        assert_ne!(keys_reordered.fingerprint, read("a.rs", "x").fingerprint, "every argument is part of the request");
+        assert_ne!(
+            keys_reordered.fingerprint,
+            read("a.rs", "x").fingerprint,
+            "every argument is part of the request"
+        );
     }
 }

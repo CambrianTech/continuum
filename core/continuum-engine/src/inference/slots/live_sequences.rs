@@ -76,7 +76,8 @@ impl LiveSequences {
     pub(super) fn completed(&mut self, slot: u32, key: PageKey) {
         self.minted += 1;
         self.detached.remove(&key);
-        self.slots.insert(slot, Held::Confirmed(key, Some(self.minted)));
+        self.slots
+            .insert(slot, Held::Confirmed(key, Some(self.minted)));
         self.newest.insert(key, self.minted);
     }
 
@@ -103,7 +104,8 @@ impl LiveSequences {
     /// `key`'s page was restored into `slot`: the slot holds the sequence her page captured.
     pub(super) fn restored(&mut self, slot: u32, key: PageKey) {
         self.detached.remove(&key);
-        self.slots.insert(slot, Held::Confirmed(key, self.page(&key)));
+        self.slots
+            .insert(slot, Held::Confirmed(key, self.page(&key)));
     }
 
     /// `key`'s page save was confirmed: it captured her newest confirmed sequence a slot (or a slot
@@ -123,7 +125,13 @@ impl LiveSequences {
         self.slots.iter().map(|(&slot, held)| match *held {
             Held::Confirmed(key, generation) => {
                 let current = generation >= self.page(&key);
-                (slot, key, HeldSequence::Confirmed { at_least_her_page: current })
+                (
+                    slot,
+                    key,
+                    HeldSequence::Confirmed {
+                        at_least_her_page: current,
+                    },
+                )
             }
             Held::Unconfirmed(key) => (slot, key, HeldSequence::Unconfirmed),
         })
@@ -136,7 +144,13 @@ impl LiveSequences {
     /// Judge `key`'s admission to `slot`, whose attribution was `prev`, with or without a
     /// confirmed page. Only a CONFIRMED sequence of hers proves a live hit; an unconfirmed or
     /// unknown slot falls back to her confirmed page, or cold.
-    pub(super) fn judge(&self, slot: u32, key: PageKey, prev: Option<PageKey>, page_saved: bool) -> SequenceBasis {
+    pub(super) fn judge(
+        &self,
+        slot: u32,
+        key: PageKey,
+        prev: Option<PageKey>,
+        page_saved: bool,
+    ) -> SequenceBasis {
         if prev == Some(key) {
             return SequenceBasis::Attributed;
         }
@@ -147,7 +161,9 @@ impl LiveSequences {
         }
         match (page_saved, self.newest.get(&key)) {
             (false, _) => SequenceBasis::Cold,
-            (true, Some(newest)) if Some(*newest) > self.page(&key) => SequenceBasis::PageBehindLive,
+            (true, Some(newest)) if Some(*newest) > self.page(&key) => {
+                SequenceBasis::PageBehindLive
+            }
             (true, _) => SequenceBasis::PageCurrent,
         }
     }
@@ -170,9 +186,21 @@ mod tests {
         sequences.completed(0, key(1));
         sequences.saved(key(1));
         sequences.dispatched(0, key(1));
-        assert_eq!(sequences.judge(0, key(1), None, true), SequenceBasis::PageCurrent, "her confirmed page, never LiveKept");
-        assert_eq!(sequences.judge(0, key(1), None, false), SequenceBasis::Cold, "no page: cold, never LiveKept");
+        assert_eq!(
+            sequences.judge(0, key(1), None, true),
+            SequenceBasis::PageCurrent,
+            "her confirmed page, never LiveKept"
+        );
+        assert_eq!(
+            sequences.judge(0, key(1), None, false),
+            SequenceBasis::Cold,
+            "no page: cold, never LiveKept"
+        );
         sequences.completed(0, key(1));
-        assert_eq!(sequences.judge(0, key(1), None, true), SequenceBasis::LiveKept, "its completion confirms the new revision");
+        assert_eq!(
+            sequences.judge(0, key(1), None, true),
+            SequenceBasis::LiveKept,
+            "its completion confirms the new revision"
+        );
     }
 }

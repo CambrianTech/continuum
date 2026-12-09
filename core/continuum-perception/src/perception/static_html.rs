@@ -136,7 +136,7 @@ fn element_to_probe(el: scraper::ElementRef<'_>) -> ProbeNode {
         name,
         text: direct_text,
         bounds: None, // no layout without a renderer; structural grading doesn't need it
-        style: None,  // no computed style without a renderer — craft checks stay honestly unmet here
+        style: None, // no computed style without a renderer — craft checks stay honestly unmet here
         attrs: if attrs.is_empty() { None } else { Some(attrs) },
         children,
     }

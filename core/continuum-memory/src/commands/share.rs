@@ -22,8 +22,8 @@ use super::AppendResult;
 use crate::log_info;
 use crate::logging::TimingGuard;
 use crate::memory::{CorpusMemory, MemoryRecord};
-use crate::state::MemoryState;
 use crate::sdk_codegen::CommandError;
+use crate::state::MemoryState;
 
 fn default_importance() -> f64 {
     // A deliberately-shared lesson defaults slightly above neutral — an

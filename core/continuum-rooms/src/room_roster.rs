@@ -19,14 +19,25 @@ pub fn present_names(room: Uuid) -> Vec<String> {
     let (outcome, names): (&str, Vec<String>) =
         match crate::room_substrates::global_room_substrates().read_room(room) {
             None => ("no_substrate", Vec::new()),
-            Some(substrate) => match substrate.cache().get(continuum_positron::RosterViewState::KIND) {
+            Some(substrate) => match substrate
+                .cache()
+                .get(continuum_positron::RosterViewState::KIND)
+            {
                 None => ("no_roster_envelope", Vec::new()),
-                Some(envelope) => match serde_json::from_value::<continuum_positron::RosterViewState>(
-                    envelope.payload.clone(),
-                ) {
-                    Ok(view) => ("read", view.roster.into_iter().map(|slot| slot.display_name).collect()),
-                    Err(_) => ("decode_failed", Vec::new()),
-                },
+                Some(envelope) => {
+                    match serde_json::from_value::<continuum_positron::RosterViewState>(
+                        envelope.payload.clone(),
+                    ) {
+                        Ok(view) => (
+                            "read",
+                            view.roster
+                                .into_iter()
+                                .map(|slot| slot.display_name)
+                                .collect(),
+                        ),
+                        Err(_) => ("decode_failed", Vec::new()),
+                    }
+                }
             },
         };
     continuum_base::probe!(

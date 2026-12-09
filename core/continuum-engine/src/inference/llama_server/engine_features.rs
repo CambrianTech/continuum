@@ -33,10 +33,17 @@ impl ServedEngine {
     /// so a transient hiccup never flips her tool surface (and her cached prefix) for a tick,
     /// while a replacement engine, or one whose identity is unknown, has no evidence until its
     /// own `/props` answers.
-    pub(crate) fn observe(&mut self, now: Option<EngineIncarnation>, props: Result<Option<&str>, ()>) {
+    pub(crate) fn observe(
+        &mut self,
+        now: Option<EngineIncarnation>,
+        props: Result<Option<&str>, ()>,
+    ) {
         match props {
             Ok(build) => {
-                *self = Self { incarnation: now, build: build.map(str::to_owned) };
+                *self = Self {
+                    incarnation: now,
+                    build: build.map(str::to_owned),
+                };
             }
             Err(()) if now.is_some() && now == self.incarnation => {}
             Err(()) => *self = Self::default(),
@@ -45,7 +52,9 @@ impl ServedEngine {
 
     /// Whether this evidence says the engine takes `tail_tools`: its build is the `pinned` one.
     pub(crate) fn takes_tail_tools(&self, pinned: &str) -> bool {
-        self.build.as_deref().is_some_and(|build| build_takes_tail_tools(build, pinned))
+        self.build
+            .as_deref()
+            .is_some_and(|build| build_takes_tail_tools(build, pinned))
     }
 }
 
@@ -55,7 +64,10 @@ pub(super) type ServedEvidence = parking_lot::Mutex<ServedEngine>;
 /// The serving lane's evidence. Written by the gateway reconcile (from the same `/props` read
 /// that converges the engine) and by a live-lane launch whose candidate spawned
 /// ([`LaunchedEvidence`]).
-static SERVED_ENGINE: ServedEvidence = parking_lot::Mutex::new(ServedEngine { incarnation: None, build: None });
+static SERVED_ENGINE: ServedEvidence = parking_lot::Mutex::new(ServedEngine {
+    incarnation: None,
+    build: None,
+});
 
 /// The serving lane's evidence cell, handed to the live lane's process at construction.
 pub(super) fn serving_lane_evidence() -> &'static ServedEvidence {
@@ -63,7 +75,10 @@ pub(super) fn serving_lane_evidence() -> &'static ServedEvidence {
 }
 
 /// Record one reconcile reading of the serving lane (see [`ServedEngine::observe`]).
-pub(super) fn observe_served_engine(now: Option<EngineIncarnation>, props: Result<Option<&str>, ()>) {
+pub(super) fn observe_served_engine(
+    now: Option<EngineIncarnation>,
+    props: Result<Option<&str>, ()>,
+) {
     SERVED_ENGINE.lock().observe(now, props);
 }
 
@@ -94,14 +109,22 @@ pub(super) struct LaunchedEvidence {
 
 impl LaunchedEvidence {
     /// Publish `program`'s slot stamp as the evidence for the spawned `incarnation`.
-    pub(super) fn publish(cell: &'static ServedEvidence, program: &str, incarnation: Option<EngineIncarnation>) -> Self {
+    pub(super) fn publish(
+        cell: &'static ServedEvidence,
+        program: &str,
+        incarnation: Option<EngineIncarnation>,
+    ) -> Self {
         let build = incarnation.as_ref().and_then(|_| {
             crate::inference::engine_slots::stamp_of_bin(std::path::Path::new(program))
                 .and_then(|stamp| stamp.split(':').next().map(str::to_owned))
         });
         let published = ServedEngine { incarnation, build };
         *cell.lock() = published.clone();
-        Self { cell, published, kept: false }
+        Self {
+            cell,
+            published,
+            kept: false,
+        }
     }
 
     /// The candidate is published as the serving engine: its evidence stands until the engine's
@@ -127,7 +150,10 @@ impl Drop for LaunchedEvidence {
 /// whose source carries `tail_tools`. Both sides must be credible SHAs (the ONE SHA rule,
 /// `deploy_provenance::sha_matches`); an unreadable build is not support.
 pub(crate) fn build_takes_tail_tools(build_info: &str, pinned: &str) -> bool {
-    continuum_cli_lifecycle::deploy_provenance::sha_matches(super::engine_install::build_commit(build_info), pinned.trim())
+    continuum_cli_lifecycle::deploy_provenance::sha_matches(
+        super::engine_install::build_commit(build_info),
+        pinned.trim(),
+    )
 }
 
 /// Whether the serving lane's own reported build takes `tail_tools`. `false` until the gateway
@@ -159,8 +185,17 @@ mod tests {
     fn only_a_lane_reporting_the_pinned_build_takes_tail_tools() {
         assert!(build_takes_tail_tools(&pinned_build(), PINNED_ENGINE));
         assert!(build_takes_tail_tools(PINNED_ENGINE.trim(), PINNED_ENGINE));
-        for other in ["b10765-e7e1077b3", "b10765-unknown", "b10765-", "", "unknown"] {
-            assert!(!build_takes_tail_tools(other, PINNED_ENGINE), "{other:?} must not take tail_tools");
+        for other in [
+            "b10765-e7e1077b3",
+            "b10765-unknown",
+            "b10765-",
+            "",
+            "unknown",
+        ] {
+            assert!(
+                !build_takes_tail_tools(other, PINNED_ENGINE),
+                "{other:?} must not take tail_tools"
+            );
         }
     }
 
@@ -169,30 +204,56 @@ mod tests {
     // transient /props error on the unchanged engine A flipping her surface off.
     #[test]
     fn evidence_survives_a_props_error_only_on_the_same_incarnation() {
-        let a = EngineIncarnation { pid: 100, started_s: 1_700_000_000, port: 8080 };
-        let b = EngineIncarnation { pid: 200, started_s: 1_700_000_500, port: 8080 };
+        let a = EngineIncarnation {
+            pid: 100,
+            started_s: 1_700_000_000,
+            port: 8080,
+        };
+        let b = EngineIncarnation {
+            pid: 200,
+            started_s: 1_700_000_500,
+            port: 8080,
+        };
         let pinned = pinned_build();
 
         let mut seen = ServedEngine::default();
         seen.observe(Some(a), Ok(Some(&pinned)));
-        assert!(seen.takes_tail_tools(PINNED_ENGINE), "A reports the pinned build");
+        assert!(
+            seen.takes_tail_tools(PINNED_ENGINE),
+            "A reports the pinned build"
+        );
 
         seen.observe(Some(a), Err(()));
-        assert!(seen.takes_tail_tools(PINNED_ENGINE), "same incarnation, transient error: A's reading stands");
+        assert!(
+            seen.takes_tail_tools(PINNED_ENGINE),
+            "same incarnation, transient error: A's reading stands"
+        );
 
         seen.observe(Some(b), Err(()));
-        assert!(!seen.takes_tail_tools(PINNED_ENGINE), "B replaced A and its /props errored: no evidence");
+        assert!(
+            !seen.takes_tail_tools(PINNED_ENGINE),
+            "B replaced A and its /props errored: no evidence"
+        );
 
         seen.observe(Some(a), Ok(Some(&pinned)));
         seen.observe(None, Err(()));
-        assert!(!seen.takes_tail_tools(PINNED_ENGINE), "an unknown identity cannot be the same engine");
+        assert!(
+            !seen.takes_tail_tools(PINNED_ENGINE),
+            "an unknown identity cannot be the same engine"
+        );
 
         seen.observe(Some(b), Ok(Some("b10765-e7e1077b3")));
-        assert!(!seen.takes_tail_tools(PINNED_ENGINE), "B answered with an older build");
+        assert!(
+            !seen.takes_tail_tools(PINNED_ENGINE),
+            "B answered with an older build"
+        );
 
         let mut launched = ServedEngine::default(); // what `LaunchedEvidence::publish` stores for an unstamped binary
         launched.observe(Some(b), Err(()));
-        assert!(!launched.takes_tail_tools(PINNED_ENGINE), "an unstamped launch has no evidence until the new engine answers");
+        assert!(
+            !launched.takes_tail_tools(PINNED_ENGINE),
+            "an unstamped launch has no evidence until the new engine answers"
+        );
     }
 
     // what this catches: the first act after a restart deciding her tool head before the new
@@ -201,11 +262,24 @@ mod tests {
     #[test]
     fn a_launch_from_a_pinned_slot_takes_tail_tools_before_its_props_answer() {
         let short: String = PINNED_ENGINE.trim().chars().take(9).collect(); // a slot stamp's commit field
-        let mut launched = ServedEngine { incarnation: None, build: Some(short) };
-        assert!(launched.takes_tail_tools(PINNED_ENGINE), "the launched slot's stamp is the evidence");
+        let mut launched = ServedEngine {
+            incarnation: None,
+            build: Some(short),
+        };
+        assert!(
+            launched.takes_tail_tools(PINNED_ENGINE),
+            "the launched slot's stamp is the evidence"
+        );
 
-        let b = EngineIncarnation { pid: 200, started_s: 1_700_000_500, port: 8080 };
+        let b = EngineIncarnation {
+            pid: 200,
+            started_s: 1_700_000_500,
+            port: 8080,
+        };
         launched.observe(Some(b), Ok(Some("b10765-e7e1077b3")));
-        assert!(!launched.takes_tail_tools(PINNED_ENGINE), "the engine's own answer replaces the stamp");
+        assert!(
+            !launched.takes_tail_tools(PINNED_ENGINE),
+            "the engine's own answer replaces the stamp"
+        );
     }
 }

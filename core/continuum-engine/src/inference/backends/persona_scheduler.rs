@@ -21,15 +21,15 @@ mod driver;
 mod emit;
 mod gene;
 pub use gene::Gene;
+mod admission;
+mod geometry;
 mod held_view;
 mod preserve;
 mod record;
 mod reuse;
-mod geometry;
-mod admission;
 pub(crate) use admission::Capacity;
-mod transition;
 pub(crate) mod lesson;
+mod transition;
 pub(crate) use driver::{LearningJob, LearningLesson, LearningMeasuring};
 
 pub use geometry::{EngineGeometry, EngineState, Incarnation, Requested};
@@ -50,7 +50,6 @@ impl RequestId {
         &self.0
     }
 }
-
 
 use std::sync::Arc;
 
@@ -119,7 +118,9 @@ impl TurnEnd {
     pub fn generation_end(self) -> continuum_tool_protocol::GenerationEnd {
         match self {
             Self::Finished | Self::Stopped => continuum_tool_protocol::GenerationEnd::Finished,
-            Self::AtCap | Self::CapacityReached => continuum_tool_protocol::GenerationEnd::OutputLimit,
+            Self::AtCap | Self::CapacityReached => {
+                continuum_tool_protocol::GenerationEnd::OutputLimit
+            }
         }
     }
 }
@@ -172,7 +173,11 @@ pub use held_view::HeldViews;
 /// does (CONTINUUM-ENGINE 4.16). The view's end is where the tokens of her view's text stop
 /// agreeing with the prompt's (a token can straddle the edge); an end that leaves nothing after it
 /// marks nothing.
-pub fn prepare(model: &Model, prompt: &str, view: Option<&str>) -> Result<(Vec<i32>, Option<usize>), String> {
+pub fn prepare(
+    model: &Model,
+    prompt: &str,
+    view: Option<&str>,
+) -> Result<(Vec<i32>, Option<usize>), String> {
     // special=true so chat-template markers tokenize as the model's own special tokens
     let started = std::time::Instant::now();
     // Her view held inside her prompt (a slice of it from its start, by construction: the same render
@@ -190,7 +195,9 @@ pub fn prepare(model: &Model, prompt: &str, view: Option<&str>) -> Result<(Vec<i
         }
         None => {
             let tokens = model.tokenize(prompt, true, true)?;
-            let view_end = view.and_then(|view| model.tokenize(view, true, true).ok()).map(|view| reuse::common_prefix(&view, &tokens));
+            let view_end = view
+                .and_then(|view| model.tokenize(view, true, true).ok())
+                .map(|view| reuse::common_prefix(&view, &tokens));
             (tokens, view_end)
         }
     };
@@ -198,8 +205,16 @@ pub fn prepare(model: &Model, prompt: &str, view: Option<&str>) -> Result<(Vec<i
     let prompt_tokenized = started.elapsed();
     // Where an act's submit time goes (inference.submit.render has its renders): her whole prompt
     // tokenized, then her view tokenized again to find where it ends.
-    continuum_base::probe!(class = "inference.submit.tokenize", prompt_tokens = tokens.len() as u64, prompt_ms = prompt_tokenized.as_millis() as u64,
-        view_ms = started.elapsed().saturating_sub(prompt_tokenized).as_millis() as u64, "an act's prompt tokenized, and her view tokenized again");
+    continuum_base::probe!(
+        class = "inference.submit.tokenize",
+        prompt_tokens = tokens.len() as u64,
+        prompt_ms = prompt_tokenized.as_millis() as u64,
+        view_ms = started
+            .elapsed()
+            .saturating_sub(prompt_tokenized)
+            .as_millis() as u64,
+        "an act's prompt tokenized, and her view tokenized again"
+    );
     Ok((tokens, view_end))
 }
 
@@ -300,7 +315,8 @@ pub struct Scheduler {
 }
 
 /// The engine the stop suspends: the last one spawned in this process.
-static SUSPENDS: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<Submission>>> = std::sync::Mutex::new(None);
+static SUSPENDS: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<Submission>>> =
+    std::sync::Mutex::new(None);
 
 /// What a stop's report adds about its turns' records: nothing when processed with no failed write.
 fn records_note(records: Records) -> String {
@@ -310,7 +326,6 @@ fn records_note(records: Records) -> String {
         Records::Unconfirmed => "; the records of the turns it ended were not confirmed processed".into(),
     }
 }
-
 
 /// The engine's part in a stop (CONTINUUM-ENGINE 4.16, Codex on 2990b44831): its root suspend,
 /// through the kernel's `SettleBeforeStop`, before native contexts are released. Each mind leaves the
@@ -323,13 +338,27 @@ impl crate::runtime::extensions::SettleBeforeStop for EngineSettle {
         "persona_engine"
     }
 
-    fn settle(&self, cap: std::time::Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<crate::runtime::HeldCustody>> + Send + 'static>> {
-        let sender = SUSPENDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone(); // a poisoned slot still holds its sender
+    fn settle(
+        &self,
+        cap: std::time::Duration,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Vec<crate::runtime::HeldCustody>> + Send + 'static>,
+    > {
+        let sender = SUSPENDS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone(); // a poisoned slot still holds its sender
         Box::pin(async move {
             let held = |why: &str| {
-                vec![crate::runtime::HeldCustody { endpoint: format!("persona_engine: {why}"), process: None, state: crate::runtime::CustodyState::Retained }]
+                vec![crate::runtime::HeldCustody {
+                    endpoint: format!("persona_engine: {why}"),
+                    process: None,
+                    state: crate::runtime::CustodyState::Retained,
+                }]
             };
-            let Some(sender) = sender else { return Vec::new() }; // no engine ever ran here: nothing held
+            let Some(sender) = sender else {
+                return Vec::new();
+            }; // no engine ever ran here: nothing held
             let (reply, suspended) = tokio::sync::oneshot::channel();
             if sender.send(Submission::Suspend(reply)).is_err() {
                 return Vec::new(); // the engine already ended, and with it every mind it held
@@ -337,10 +366,23 @@ impl crate::runtime::extensions::SettleBeforeStop for EngineSettle {
             match tokio::time::timeout(cap, suspended).await {
                 // Records are telemetry: unconfirmed ones never change custody, and the report says so.
                 Ok(Ok(suspended)) if suspended.retained.is_empty() => {
-                    let endpoint = format!("persona_engine: {} minds preserved{}", suspended.preserved, records_note(suspended.records));
-                    vec![crate::runtime::HeldCustody { endpoint, process: None, state: crate::runtime::CustodyState::Saved }]
+                    let endpoint = format!(
+                        "persona_engine: {} minds preserved{}",
+                        suspended.preserved,
+                        records_note(suspended.records)
+                    );
+                    vec![crate::runtime::HeldCustody {
+                        endpoint,
+                        process: None,
+                        state: crate::runtime::CustodyState::Saved,
+                    }]
                 }
-                Ok(Ok(suspended)) => held(&format!("{} minds not preserved: {:?}{}", suspended.retained.len(), suspended.retained, records_note(suspended.records))),
+                Ok(Ok(suspended)) => held(&format!(
+                    "{} minds not preserved: {:?}{}",
+                    suspended.retained.len(),
+                    suspended.retained,
+                    records_note(suspended.records)
+                )),
                 Ok(Err(_)) => held("the engine ended before it reported its suspend"),
                 Err(_) => held("the suspend did not finish within the stop's cap"),
             }
@@ -361,18 +403,37 @@ impl Scheduler {
         // Each stage's capacity is the engine's admitted window in items: one decoded token (Emit) or
         // one step (Record) per item, and a full stage holds the driver's push until it drains, so
         // nothing waiting outgrows what serving admitted (Codex, 2026-11-19: the owner supplies it).
-        let window = usize::try_from(config.n_ctx).ok().and_then(std::num::NonZeroUsize::new).ok_or(SchedulerError::NoWindow)?;
+        let window = usize::try_from(config.n_ctx)
+            .ok()
+            .and_then(std::num::NonZeroUsize::new)
+            .ok_or(SchedulerError::NoWindow)?;
         let capacity = continuum_flow::Capacity::granted(window);
-        let (emit, emit_worker) = continuum_flow::spawn_stage(emit::Emit::new(Arc::clone(&model)), capacity);
-        let (snapshot_tx, snapshot) = tokio::sync::watch::channel(record::Record::empty(incarnation.get()));
-        let (record, record_worker) = continuum_flow::spawn_stage(record::Record::new(incarnation.get(), snapshot_tx), capacity);
+        let (emit, emit_worker) =
+            continuum_flow::spawn_stage(emit::Emit::new(Arc::clone(&model)), capacity);
+        let (snapshot_tx, snapshot) =
+            tokio::sync::watch::channel(record::Record::empty(incarnation.get()));
+        let (record, record_worker) = continuum_flow::spawn_stage(
+            record::Record::new(incarnation.get(), snapshot_tx),
+            capacity,
+        );
         let (request_tx, request_rx) = tokio::sync::mpsc::unbounded_channel();
         let (state_tx, state) = tokio::sync::watch::channel(EngineState::Starting(incarnation));
         let runtime = tokio::runtime::Handle::current();
         std::thread::Builder::new()
             .name("persona-scheduler".to_string())
             .spawn(move || {
-                driver::run(&model, &config, driver::Start { incarnation, state: state_tx, requests: request_rx, emit, record, stages_on: runtime.clone() });
+                driver::run(
+                    &model,
+                    &config,
+                    driver::Start {
+                        incarnation,
+                        state: state_tx,
+                        requests: request_rx,
+                        emit,
+                        record,
+                        stages_on: runtime.clone(),
+                    },
+                );
                 // No stop: the stages end once their last producer is gone and they have drained, so
                 // answer ends a closing driver handed to its drain owner still reach their callers.
                 let (emit, record) = runtime.block_on(driver::finish(emit_worker, record_worker));
@@ -381,9 +442,15 @@ impl Scheduler {
                 }
             })
             .map_err(|spawn| SchedulerError::Spawn(Arc::new(spawn)))?;
-        *SUSPENDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(request_tx.clone()); // a poisoned slot is replaced whole
+        *SUSPENDS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(request_tx.clone()); // a poisoned slot is replaced whole
         crate::runtime::extensions::install_settle_before_stop(Arc::new(EngineSettle));
-        Ok(Self { request_tx, state, snapshot })
+        Ok(Self {
+            request_tx,
+            state,
+            snapshot,
+        })
     }
 
     /// The engine's published snapshot (CONTINUUM-ENGINE 4.16): its busy share and longest idle gap
@@ -391,12 +458,16 @@ impl Scheduler {
     /// Queue what the trainer told beside her turns. An engine whose thread is gone says the job
     /// refused on learning/said: the trainer hears every outcome there.
     pub(crate) fn learn(&self, job: LearningJob) {
-        if let Err(tokio::sync::mpsc::error::SendError(Submission::Learning(job))) = self.request_tx.send(Submission::Learning(job)) {
+        if let Err(tokio::sync::mpsc::error::SendError(Submission::Learning(job))) =
+            self.request_tx.send(Submission::Learning(job))
+        {
             job.refuse("the engine stopped");
         }
     }
 
-    pub fn snapshot(&self) -> tokio::sync::watch::Receiver<continuum_persona_engine::protocol::EngineSnapshot> {
+    pub fn snapshot(
+        &self,
+    ) -> tokio::sync::watch::Receiver<continuum_persona_engine::protocol::EngineSnapshot> {
         self.snapshot.clone()
     }
 
@@ -408,7 +479,9 @@ impl Scheduler {
 
     /// Enqueue a turn. Refused once the driver thread has exited.
     pub fn enqueue(&self, req: GenerationRequest) -> Result<(), SchedulerError> {
-        self.request_tx.send(Submission::Turn(req)).map_err(|_| SchedulerError::Closed)
+        self.request_tx
+            .send(Submission::Turn(req))
+            .map_err(|_| SchedulerError::Closed)
     }
 }
 
@@ -437,7 +510,10 @@ mod tests {
     fn a_turn_the_core_cut_is_cut_and_one_that_finished_is_finished() {
         use continuum_tool_protocol::GenerationEnd;
         assert_eq!(TurnEnd::AtCap.generation_end(), GenerationEnd::OutputLimit);
-        assert_eq!(TurnEnd::CapacityReached.generation_end(), GenerationEnd::OutputLimit);
+        assert_eq!(
+            TurnEnd::CapacityReached.generation_end(),
+            GenerationEnd::OutputLimit
+        );
         assert_eq!(TurnEnd::Finished.generation_end(), GenerationEnd::Finished);
         assert_eq!(TurnEnd::Stopped.generation_end(), GenerationEnd::Finished);
     }
@@ -457,11 +533,38 @@ mod tests {
             end: TurnEnd::Finished,
         };
         let usage = facts.usage();
-        assert_eq!((usage.input_tokens, usage.output_tokens, usage.total_tokens), (24_000, 300, 24_300));
+        assert_eq!(
+            (usage.input_tokens, usage.output_tokens, usage.total_tokens),
+            (24_000, 300, 24_300)
+        );
         let timing = facts.timing();
-        assert_eq!((timing.cached_tokens, timing.prefill_tokens, timing.decode_tokens), (22_000, 2_000, 300));
-        assert_eq!((timing.prefill_tokens_per_second, timing.decode_tokens_per_second), (200.0, 20.0));
-        let all_reused = TurnFacts { reused_tokens: 24_000, prefill: Duration::ZERO, ..facts };
-        assert_eq!((all_reused.timing().prefill_tokens, all_reused.timing().prefill_tokens_per_second), (0, 0.0), "nothing prefilled, no rate");
+        assert_eq!(
+            (
+                timing.cached_tokens,
+                timing.prefill_tokens,
+                timing.decode_tokens
+            ),
+            (22_000, 2_000, 300)
+        );
+        assert_eq!(
+            (
+                timing.prefill_tokens_per_second,
+                timing.decode_tokens_per_second
+            ),
+            (200.0, 20.0)
+        );
+        let all_reused = TurnFacts {
+            reused_tokens: 24_000,
+            prefill: Duration::ZERO,
+            ..facts
+        };
+        assert_eq!(
+            (
+                all_reused.timing().prefill_tokens,
+                all_reused.timing().prefill_tokens_per_second
+            ),
+            (0, 0.0),
+            "nothing prefilled, no rate"
+        );
     }
 }

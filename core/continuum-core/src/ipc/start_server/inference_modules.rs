@@ -5,9 +5,7 @@ use super::*;
 pub(super) fn register_inference_modules(runtime: &Arc<Runtime>) {
     // Runtime-owned lease ledger for CPU/GPU/memory/disk/network admission.
     // Subsystems ask this broker for capacity instead of keeping private caps.
-    runtime.register(Arc::new(
-        crate::resource_broker::ResourceBrokerModule::new(),
-    ));
+    runtime.register(Arc::new(crate::resource_broker::ResourceBrokerModule::new()));
 
     // InferenceHandleModule — the `ai/inference/{open,generate,close,inspect}`
     // lane command surface, routed through the SAME `InferenceCoordinator`

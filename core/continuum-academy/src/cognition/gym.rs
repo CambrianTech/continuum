@@ -54,10 +54,7 @@ pub fn publish_gym_in(cache: &Path, text: &str) -> Result<String, String> {
 }
 
 /// Strict immutable-reference lookup; unlike resolve_gym, legacy paths are refused.
-pub fn resolve_published_gym_in(
-    cache: &Path,
-    reference: &str,
-) -> Result<(String, String), String> {
+pub fn resolve_published_gym_in(cache: &Path, reference: &str) -> Result<(String, String), String> {
     content::resolve(cache, reference)
 }
 
@@ -686,7 +683,10 @@ mod tests {
                 err.contains("--recipe benchmark/round") && err.contains("benchmark/import"),
                 "{name}: points at the live round path: {err}"
             );
-            assert!(!err.contains("benchmark/dispatch"), "{name}: names no deleted runner: {err}");
+            assert!(
+                !err.contains("benchmark/dispatch"),
+                "{name}: names no deleted runner: {err}"
+            );
             assert!(
                 err.contains("RUNBOOK"),
                 "{name}: points at the runbook: {err}"

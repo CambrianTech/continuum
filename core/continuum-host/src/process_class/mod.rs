@@ -18,7 +18,10 @@
 
 #[cfg_attr(any(target_os = "macos", target_os = "linux"), path = "unix.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), path = "other.rs")]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", windows)),
+    path = "other.rs"
+)]
 mod os;
 
 #[cfg_attr(target_os = "macos", path = "thread_macos.rs")]
@@ -71,16 +74,27 @@ mod tests {
         use tokio::io::AsyncWriteExt;
         // the child waits on its stdin, so it reads its priority only after it was lowered
         let mut cmd = tokio::process::Command::new("sh");
-        cmd.args(["-c", "read go; ps -o nice= -p $$"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+        cmd.args(["-c", "read go; ps -o nice= -p $$"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
         let mut spawned = cmd.spawn().expect("test: sh runs"); // JUSTIFIED: test fixture
         let pid = spawned.id().expect("test: sh is running"); // JUSTIFIED: test fixture
         below_the_foreground(pid).expect("test: the OS lowers its own child"); // JUSTIFIED: test fixture
         let mut stdin = spawned.stdin.take().expect("test: piped stdin"); // JUSTIFIED: test fixture
-        stdin.write_all(b"go\n").await.expect("test: the child reads"); // JUSTIFIED: test fixture
+        stdin
+            .write_all(b"go\n")
+            .await
+            .expect("test: the child reads"); // JUSTIFIED: test fixture
         drop(stdin);
         let out = spawned.wait_with_output().await.expect("test: sh ends"); // JUSTIFIED: test fixture
-        let child: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().expect("test: ps prints a nice value"); // JUSTIFIED: test fixture
+        let child: i32 = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .expect("test: ps prints a nice value"); // JUSTIFIED: test fixture
         let parent = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
-        assert!(child > parent, "child nice {child} is below parent nice {parent}");
+        assert!(
+            child > parent,
+            "child nice {child} is below parent nice {parent}"
+        );
     }
 }

@@ -63,7 +63,10 @@ pub struct EvalTaskResult {
 // regardless — a derive without an export left it an UNTRACKED orphan that
 // regenerated forever (audit card #424). Canonical protocol root, sibling of
 // `cognition/EvalTask.ts`.
-#[ts(export, export_to = "../../../protocol/typescript/cognition/InfraUnavailable.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/cognition/InfraUnavailable.ts"
+)]
 pub struct InfraUnavailable {
     /// Human cause: which axis broke (not-ready / connect-refused / not-the-served-model
     /// / compute-error / stream-idle timeout), naming the task it broke on. Display-only

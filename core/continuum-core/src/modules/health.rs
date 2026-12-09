@@ -95,7 +95,10 @@ pub struct HealthModule {
 
 impl HealthModule {
     pub fn new(readiness: std::sync::Arc<crate::runtime::ModuleReadiness>) -> Self {
-        Self { started_at: Instant::now(), readiness }
+        Self {
+            started_at: Instant::now(),
+            readiness,
+        }
     }
 }
 
@@ -125,7 +128,10 @@ impl ServiceModule for HealthModule {
     /// `Instant` (`get-stats` self-registers statelessly; `ping` likewise). All three
     /// liveness verbs now live on the typed object map.
     fn commands(&self) -> Vec<std::sync::Arc<dyn crate::sdk_codegen::DynCommand>> {
-        crate::commands::health::command_objects(self.started_at, std::sync::Arc::clone(&self.readiness))
+        crate::commands::health::command_objects(
+            self.started_at,
+            std::sync::Arc::clone(&self.readiness),
+        )
     }
 
     async fn handle_command(&self, command: &str, _params: Value) -> Result<CommandResult, String> {

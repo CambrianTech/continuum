@@ -78,25 +78,44 @@ pub(crate) struct Generation {
 
 /// The one row id of `key`'s checkpoint: a bucket has exactly one, replaced by each newer generation.
 fn checkpoint_id(key: &BucketKey) -> Uuid {
-    Uuid::new_v5(&key.persona_id, format!("learn-checkpoint:{}:{}", key.trait_kind, key.base_model).as_bytes())
+    Uuid::new_v5(
+        &key.persona_id,
+        format!("learn-checkpoint:{}:{}", key.trait_kind, key.base_model).as_bytes(),
+    )
 }
 
 impl DurableStore {
     /// `key`'s newest confirmed generation, if it has one.
-    pub(in crate::modules::training_trigger) async fn checkpoint_of(&self, key: &BucketKey) -> Result<Option<LearnCheckpoint>, String> {
-        self.learn_checkpoints.find_by_id(checkpoint_id(key)).await.map_err(|e| e.to_string())
+    pub(in crate::modules::training_trigger) async fn checkpoint_of(
+        &self,
+        key: &BucketKey,
+    ) -> Result<Option<LearnCheckpoint>, String> {
+        self.learn_checkpoints
+            .find_by_id(checkpoint_id(key))
+            .await
+            .map_err(|e| e.to_string())
     }
 
     /// Record generation `name` (confirmed by the engine) as `key`'s newest, holding `positions`,
     /// then project the positions onto the submissions. Positions merge with the previous
     /// generation's: a submission it does not name keeps where it stood.
-    pub(in crate::modules::training_trigger) async fn commit_checkpoint(&self, key: &BucketKey, generation: Generation, positions: &[Position]) -> Result<(), String> {
+    pub(in crate::modules::training_trigger) async fn commit_checkpoint(
+        &self,
+        key: &BucketKey,
+        generation: Generation,
+        positions: &[Position],
+    ) -> Result<(), String> {
         let id = checkpoint_id(key);
         let previous = self.checkpoint_of(key).await?;
-        let (candidate_trial, candidate_at) = previous.as_ref().map_or((None, 0), |row| (row.candidate_trial, row.candidate_at)); // a bucket's first generation has had no candidate
+        let (candidate_trial, candidate_at) = previous
+            .as_ref()
+            .map_or((None, 0), |row| (row.candidate_trial, row.candidate_at)); // a bucket's first generation has had no candidate
         let mut merged = previous.map(|row| row.positions).unwrap_or_default(); // a bucket's first generation starts from no positions
         for position in positions {
-            match merged.iter_mut().find(|held| held.submission == position.submission) {
+            match merged
+                .iter_mut()
+                .find(|held| held.submission == position.submission)
+            {
                 Some(held) => held.learned = held.learned.max(position.learned),
                 None => merged.push(*position),
             }
@@ -119,23 +138,44 @@ impl DurableStore {
             candidate_trial,
             candidate_at,
         };
-        match self.learn_checkpoints.find_by_id(id).await.map_err(|e| e.to_string())? {
-            Some(_) => self.learn_checkpoints.update(id, &row).await.map_err(|e| e.to_string())?,
-            None => self.learn_checkpoints.save(id, &row).await.map_err(|e| e.to_string())?,
+        match self
+            .learn_checkpoints
+            .find_by_id(id)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            Some(_) => self
+                .learn_checkpoints
+                .update(id, &row)
+                .await
+                .map_err(|e| e.to_string())?,
+            None => self
+                .learn_checkpoints
+                .save(id, &row)
+                .await
+                .map_err(|e| e.to_string())?,
         }
         self.project(&row).await
     }
 
     /// Up to `limit` buckets' newest generations with an id after `after`, in id order: the
     /// candidates the snapshot sweep pages through (one row per bucket).
-    pub(in crate::modules::training_trigger) async fn checkpoints(&self, after: Option<&str>, limit: usize) -> Result<Vec<LearnCheckpoint>, String> {
-        let mut query = QueryBuilder::new(LearnCheckpoint::COLLECTION).sort_asc("id").limit(limit);
+    pub(in crate::modules::training_trigger) async fn checkpoints(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<LearnCheckpoint>, String> {
+        let mut query = QueryBuilder::new(LearnCheckpoint::COLLECTION)
+            .sort_asc("id")
+            .limit(limit);
         if let Some(after) = after {
             query = query.filter("id", QueryOperator::Gt(after.into()));
         }
         let result = self.adapter.query(query.build()).await;
         if !result.success {
-            return Err(result.error.unwrap_or_else(|| "learn checkpoint query refused".into())); // the query failed; this supplies its missing diagnostic, never rows
+            return Err(result
+                .error
+                .unwrap_or_else(|| "learn checkpoint query refused".into())); // the query failed; this supplies its missing diagnostic, never rows
         }
         result
             .data
@@ -148,7 +188,11 @@ impl DurableStore {
     /// Record that `checkpoint`'s generation was adopted as candidate `trial`: only the candidate's
     /// two fields, on the row as it is now, so a newer generation committed meanwhile keeps its own
     /// name, path, steps and positions (Codex on bdebe70f5).
-    pub(in crate::modules::training_trigger) async fn record_candidate(&self, checkpoint: &LearnCheckpoint, trial: Uuid) -> Result<(), String> {
+    pub(in crate::modules::training_trigger) async fn record_candidate(
+        &self,
+        checkpoint: &LearnCheckpoint,
+        trial: Uuid,
+    ) -> Result<(), String> {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Candidate {
@@ -156,18 +200,33 @@ impl DurableStore {
             candidate_at: u32,
         }
         let id = entity_id(&checkpoint.base)?;
-        let fields = Candidate { candidate_trial: trial, candidate_at: checkpoint.learned() };
-        self.learn_checkpoints.update_fields(id, &fields).await.map_err(|e| e.to_string())
+        let fields = Candidate {
+            candidate_trial: trial,
+            candidate_at: checkpoint.learned(),
+        };
+        self.learn_checkpoints
+            .update_fields(id, &fields)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     /// Apply `checkpoint`'s positions to its submissions (monotonic, so applying again is harmless).
-    pub(in crate::modules::training_trigger) async fn project(&self, checkpoint: &LearnCheckpoint) -> Result<(), String> {
+    pub(in crate::modules::training_trigger) async fn project(
+        &self,
+        checkpoint: &LearnCheckpoint,
+    ) -> Result<(), String> {
         for position in &checkpoint.positions {
-            let Some(row) = self.submissions.find_by_id(position.submission).await.map_err(|e| e.to_string())? else {
+            let Some(row) = self
+                .submissions
+                .find_by_id(position.submission)
+                .await
+                .map_err(|e| e.to_string())?
+            else {
                 continue; // a retired or purged submission: nothing left to project onto
             };
             if row.learned < position.learned {
-                self.record_learned(position.submission, position.learned).await?;
+                self.record_learned(position.submission, position.learned)
+                    .await?;
             }
         }
         Ok(())
@@ -179,7 +238,15 @@ mod tests {
     use super::*;
 
     fn generation(name: &str) -> Generation {
-        Generation { name: name.into(), path: format!("/train/{name}.checkpoint"), binding: "her:code:qwen".into(), steps: 8, provenance: serde_json::json!({}), persona_name: "Kimi".into(), signature: None }
+        Generation {
+            name: name.into(),
+            path: format!("/train/{name}.checkpoint"),
+            binding: "her:code:qwen".into(),
+            steps: 8,
+            provenance: serde_json::json!({}),
+            persona_name: "Kimi".into(),
+            signature: None,
+        }
     }
 
     // what this catches: a candidate interrupted after its generation (a failed provenance write, a
@@ -189,21 +256,54 @@ mod tests {
     #[tokio::test]
     async fn a_due_candidate_survives_a_reopen_until_it_is_recorded() {
         let (adapter, _dir) = crate::orm::store::fresh_adapter().await;
-        let key = BucketKey { persona_id: Uuid::new_v4(), trait_kind: "code".into(), base_model: "qwen".into() };
+        let key = BucketKey {
+            persona_id: Uuid::new_v4(),
+            trait_kind: "code".into(),
+            base_model: "qwen".into(),
+        };
         let competence = crate::genome::competence::MIN_EXAMPLES as u32;
-        let positions = [Position { submission: Uuid::new_v4(), learned: competence }];
-        DurableStore::new(adapter.clone()).await.expect("test: store").commit_checkpoint(&key, generation("g1"), &positions).await.expect("test: committed");
-        let reopened = DurableStore::new(adapter.clone()).await.expect("test: reopened"); // the process stopped before the candidate
+        let positions = [Position {
+            submission: Uuid::new_v4(),
+            learned: competence,
+        }];
+        DurableStore::new(adapter.clone())
+            .await
+            .expect("test: store")
+            .commit_checkpoint(&key, generation("g1"), &positions)
+            .await
+            .expect("test: committed");
+        let reopened = DurableStore::new(adapter.clone())
+            .await
+            .expect("test: reopened"); // the process stopped before the candidate
         let rows = reopened.checkpoints(None, 8).await.expect("test: rows");
         assert_eq!(rows.len(), 1);
-        assert!(super::super::super::in_place::snapshot_due(&rows[0]), "still due after the reopen");
-        reopened.record_candidate(&rows[0], Uuid::new_v4()).await.expect("test: recorded");
+        assert!(
+            super::super::super::in_place::snapshot_due(&rows[0]),
+            "still due after the reopen"
+        );
+        reopened
+            .record_candidate(&rows[0], Uuid::new_v4())
+            .await
+            .expect("test: recorded");
         let rows = reopened.checkpoints(None, 8).await.expect("test: rows");
-        assert!(!super::super::super::in_place::snapshot_due(&rows[0]), "taken: not due again until more is learned");
-        let more = [Position { submission: Uuid::new_v4(), learned: competence }];
-        reopened.commit_checkpoint(&key, generation("g2"), &more).await.expect("test: committed");
+        assert!(
+            !super::super::super::in_place::snapshot_due(&rows[0]),
+            "taken: not due again until more is learned"
+        );
+        let more = [Position {
+            submission: Uuid::new_v4(),
+            learned: competence,
+        }];
+        reopened
+            .commit_checkpoint(&key, generation("g2"), &more)
+            .await
+            .expect("test: committed");
         let rows = reopened.checkpoints(None, 8).await.expect("test: rows");
-        assert_eq!((rows[0].candidate_at, rows[0].learned()), (competence, 2 * competence), "the candidate's place carries to the next generation");
+        assert_eq!(
+            (rows[0].candidate_at, rows[0].learned()),
+            (competence, 2 * competence),
+            "the candidate's place carries to the next generation"
+        );
         assert!(super::super::super::in_place::snapshot_due(&rows[0]));
     }
 
@@ -214,14 +314,57 @@ mod tests {
     async fn a_late_candidate_receipt_keeps_the_newer_generation() {
         let (adapter, _dir) = crate::orm::store::fresh_adapter().await;
         let store = DurableStore::new(adapter).await.expect("test: store");
-        let key = BucketKey { persona_id: Uuid::new_v4(), trait_kind: "code".into(), base_model: "qwen".into() };
+        let key = BucketKey {
+            persona_id: Uuid::new_v4(),
+            trait_kind: "code".into(),
+            base_model: "qwen".into(),
+        };
         let competence = crate::genome::competence::MIN_EXAMPLES as u32;
-        store.commit_checkpoint(&key, generation("g1"), &[Position { submission: Uuid::new_v4(), learned: competence }]).await.expect("test: g1");
-        let g1 = store.checkpoint_of(&key).await.expect("test: read").expect("test: g1 row"); // the sweep read g1
-        store.commit_checkpoint(&key, generation("g2"), &[Position { submission: Uuid::new_v4(), learned: 2 }]).await.expect("test: g2"); // learning committed g2 meanwhile
+        store
+            .commit_checkpoint(
+                &key,
+                generation("g1"),
+                &[Position {
+                    submission: Uuid::new_v4(),
+                    learned: competence,
+                }],
+            )
+            .await
+            .expect("test: g1");
+        let g1 = store
+            .checkpoint_of(&key)
+            .await
+            .expect("test: read")
+            .expect("test: g1 row"); // the sweep read g1
+        store
+            .commit_checkpoint(
+                &key,
+                generation("g2"),
+                &[Position {
+                    submission: Uuid::new_v4(),
+                    learned: 2,
+                }],
+            )
+            .await
+            .expect("test: g2"); // learning committed g2 meanwhile
         let trial = Uuid::new_v4();
-        store.record_candidate(&g1, trial).await.expect("test: g1's receipt");
-        let now = store.checkpoint_of(&key).await.expect("test: read").expect("test: row");
-        assert_eq!((now.name.as_str(), now.learned(), now.candidate_trial, now.candidate_at), ("g2", competence + 2, Some(trial), competence));
+        store
+            .record_candidate(&g1, trial)
+            .await
+            .expect("test: g1's receipt");
+        let now = store
+            .checkpoint_of(&key)
+            .await
+            .expect("test: read")
+            .expect("test: row");
+        assert_eq!(
+            (
+                now.name.as_str(),
+                now.learned(),
+                now.candidate_trial,
+                now.candidate_at
+            ),
+            ("g2", competence + 2, Some(trial), competence)
+        );
     }
 }

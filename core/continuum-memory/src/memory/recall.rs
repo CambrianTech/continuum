@@ -13,8 +13,8 @@
 //! 5. DecayResurface — spaced repetition (surface fading memories)
 //! 6. CrossContext — knowledge from other rooms/contexts
 
-use crate::memory::corpus::MemoryCorpus;
 use crate::ai::embedding::cosine_similarity;
+use crate::memory::corpus::MemoryCorpus;
 use crate::memory::types::*;
 use std::collections::HashMap;
 use std::time::Instant;

@@ -63,7 +63,10 @@ pub fn resident_bytes_for(model: &Model, window: u32, lanes: u32) -> Option<u64>
     // size on exactly the rows we failed to hydrate. `?` refuses instead, and the caller
     // already treats `None` as "cannot be sized" rather than "is empty".
     let projector = model.mmproj_bytes?;
-    Some(fp.peak_resident_bytes(window, lanes).saturating_add(projector))
+    Some(
+        fp.peak_resident_bytes(window, lanes)
+            .saturating_add(projector),
+    )
 }
 
 /// Which lane on the live snapshot an adapter answers for.
@@ -223,7 +226,9 @@ impl FootprintSource for CatalogFootprintSource {
             LaneClaim::HoldsNothing(reason) => {
                 FootprintReading::measured(ResourceKind::Vram, 0).because(reason)
             }
-            LaneClaim::Live(reason) => FootprintReading::unknown(ResourceKind::Vram).because(reason),
+            LaneClaim::Live(reason) => {
+                FootprintReading::unknown(ResourceKind::Vram).because(reason)
+            }
         };
 
         // THE GLASS BOX for this decision (Joel: "we can probe the logic and estimates
@@ -429,8 +434,14 @@ mod tests {
     // running is a real, usable zero — the distinction the Provenance ladder exists for.
     #[test]
     fn nothing_serving_is_a_real_zero() {
-        assert!(matches!(lane_claim(&snap(), false), LaneClaim::HoldsNothing(_)));
-        assert!(matches!(lane_claim(&snap(), true), LaneClaim::HoldsNothing(_)));
+        assert!(matches!(
+            lane_claim(&snap(), false),
+            LaneClaim::HoldsNothing(_)
+        ));
+        assert!(matches!(
+            lane_claim(&snap(), true),
+            LaneClaim::HoldsNothing(_)
+        ));
     }
 
     // what this catches: THE TWO ZEROS COLLAPSING BACK INTO ONE. Measured live
@@ -461,7 +472,10 @@ mod tests {
         };
 
         assert_ne!(blind, free_why, "two zeros, two meanings, two explanations");
-        assert!(blind.contains("cannot see"), "the bad zero names the harm: {blind}");
+        assert!(
+            blind.contains("cannot see"),
+            "the bad zero names the harm: {blind}"
+        );
         assert!(
             free_why.contains("no extra residency"),
             "the good zero names why it is free: {free_why}"

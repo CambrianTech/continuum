@@ -1,7 +1,11 @@
 use super::*;
 
 /// Handle a single WebSocket connection
-pub(super) async fn handle_connection(stream: TcpStream, addr: SocketAddr, manager: Arc<CallManager>) {
+pub(super) async fn handle_connection(
+    stream: TcpStream,
+    addr: SocketAddr,
+    manager: Arc<CallManager>,
+) {
     let ws_stream = match accept_async(stream).await {
         Ok(ws) => ws,
         Err(e) => {

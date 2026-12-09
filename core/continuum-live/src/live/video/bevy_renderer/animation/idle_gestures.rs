@@ -8,15 +8,13 @@ use super::components::*;
 /// Idle micro-movements on entities with IdleMotion + Skeleton.
 pub(in crate::live::video::bevy_renderer) fn animate_idle_gestures(
     time: Res<Time>,
-    mut query: Query<
-        (
-            &mut IdleMotion,
-            &Skeleton,
-            Option<&AnimationConfig>,
-            Has<Speaking>,
-            Has<GestureAnimation>,
-        ),
-    >,
+    mut query: Query<(
+        &mut IdleMotion,
+        &Skeleton,
+        Option<&AnimationConfig>,
+        Has<Speaking>,
+        Has<GestureAnimation>,
+    )>,
     speaking_entities: Query<Entity, With<Speaking>>,
     mut transforms: Query<&mut Transform>,
 ) {

@@ -27,13 +27,16 @@
 //! Nothing here holds a node, a model or a number of Joel's grid: a node that joins is
 //! one more offer; a bigger box is a better plan in its offer.
 
-use continuum_base::time::EpochMs;
-use crate::cognition::grid_allocation::{allocate, inputs_key, roles_from, GridAllocation, GridInputs, GridRoster, Hold, LanePlan, ask_within, Mind, NodeOffer, OfferBook, OfferTerms, OpenSeats, Role};
-use crate::inference::planning::serving_plan::ServingPlan;
+use crate::cognition::grid_allocation::{
+    allocate, ask_within, inputs_key, roles_from, GridAllocation, GridInputs, GridRoster, Hold,
+    LanePlan, Mind, NodeOffer, OfferBook, OfferTerms, OpenSeats, Role,
+};
 use crate::cognition::working_set::requirements_for;
-use crate::inference::planning::window_allocator::largest_known;
 use crate::experience::recipe::CitizenRecipe;
+use crate::inference::planning::serving_plan::ServingPlan;
+use crate::inference::planning::window_allocator::largest_known;
 use crate::runtime::{CommandResult, CommandSchema, ModuleConfig, ModulePriority, ServiceModule};
+use continuum_base::time::EpochMs;
 use futures::FutureExt;
 use std::any::Any;
 use std::panic::AssertUnwindSafe;
@@ -183,7 +186,12 @@ pub fn minds_over_the_grid(
     requirements
         .iter()
         // Read against the widest window (`Observed::within`): a bound past it is not unservable.
-        .filter_map(|r| Some((r.persona, r.measure.observed_need()?.within(widest_window).get())))
+        .filter_map(|r| {
+            Some((
+                r.persona,
+                r.measure.observed_need()?.within(widest_window).get(),
+            ))
+        })
         .filter(|(_, w)| *w > widest_window)
         .collect()
 }
@@ -191,10 +199,23 @@ pub fn minds_over_the_grid(
 pub fn build_inputs(f: &GridFacts, book: &mut OfferBook) -> GridInputs {
     // This node is heard every pass, plan or not: between plans (a relaunch) its last
     // rank still bounds the coder floor; the offer itself is dropped below (no seat).
-    book.hear(NodeOffer { node: f.this_node, owner: ONE_OWNER, terms: OfferTerms::open(), plans: f.local_plan.iter().cloned().collect() }, f.now_ms);
+    book.hear(
+        NodeOffer {
+            node: f.this_node,
+            owner: ONE_OWNER,
+            terms: OfferTerms::open(),
+            plans: f.local_plan.iter().cloned().collect(),
+        },
+        f.now_ms,
+    );
     for p in &f.peers {
         book.hear(
-            NodeOffer { node: p.node, owner: ONE_OWNER, terms: OfferTerms::open(), plans: p.plan.iter().cloned().collect() },
+            NodeOffer {
+                node: p.node,
+                owner: ONE_OWNER,
+                terms: OfferTerms::open(),
+                plans: p.plan.iter().cloned().collect(),
+            },
             p.heard_at_ms,
         );
     }
@@ -238,11 +259,18 @@ pub fn build_inputs(f: &GridFacts, book: &mut OfferBook) -> GridInputs {
                 .find(|(mind, _)| *mind == id)
                 .and_then(|(_, r)| roles.iter().position(|role| role.name == r.as_str()))
                 .unwrap_or(0); // unwrap_or: no stamped role, or a role no recipe declares = the first role, the pre-card seat
-            Mind { id, role, home: Some(f.this_node), owner: ONE_OWNER }
+            Mind {
+                id,
+                role,
+                home: Some(f.this_node),
+                owner: ONE_OWNER,
+            }
         }));
         for p in &f.peers {
             let Some(plan) = &p.plan else { continue };
-            let Some(role) = roles.iter().position(|r| plan.holds(&r.requirement)) else { continue };
+            let Some(role) = roles.iter().position(|r| plan.holds(&r.requirement)) else {
+                continue;
+            };
             if !nodes.iter().any(|n| n.node == p.node) {
                 continue;
             }
@@ -271,10 +299,18 @@ pub fn build_inputs(f: &GridFacts, book: &mut OfferBook) -> GridInputs {
 
 /// The dormant minds ordered by last-turn age, oldest first — the slow clip's queue.
 /// `last_turn_ms` = when her last turn began, `None` = none since boot (aged from boot).
-pub fn dormant_by_age(dormant: &[Uuid], now_ms: u64, boot_ms: u64, last_turn_ms: impl Fn(Uuid) -> Option<u64>) -> Vec<DormantMind> {
+pub fn dormant_by_age(
+    dormant: &[Uuid],
+    now_ms: u64,
+    boot_ms: u64,
+    last_turn_ms: impl Fn(Uuid) -> Option<u64>,
+) -> Vec<DormantMind> {
     let mut out: Vec<DormantMind> = dormant
         .iter()
-        .map(|&mind| DormantMind { mind, last_turn_age_ms: now_ms.saturating_sub(last_turn_ms(mind).unwrap_or(boot_ms)) }) // unwrap_or: no turn yet is aged from boot
+        .map(|&mind| DormantMind {
+            mind,
+            last_turn_age_ms: now_ms.saturating_sub(last_turn_ms(mind).unwrap_or(boot_ms)),
+        }) // unwrap_or: no turn yet is aged from boot
         .collect();
     out.sort_by_key(|d| std::cmp::Reverse(d.last_turn_age_ms));
     out
@@ -284,7 +320,9 @@ pub fn dormant_by_age(dormant: &[Uuid], now_ms: u64, boot_ms: u64, last_turn_ms:
 /// (`free_slots_live / lanes` — the seat's own admission truth, so a lane a leased-in
 /// generate is using counts less than an empty one).
 pub fn slack_seats(open: &[OpenSeats], idle_fraction_of: impl Fn(Uuid) -> f64) -> f64 {
-    open.iter().map(|o| o.count as f64 * idle_fraction_of(o.node)).sum()
+    open.iter()
+        .map(|o| o.count as f64 * idle_fraction_of(o.node))
+        .sum()
 }
 
 /// The share of a node's lanes free now, in [0, 1] by construction: a free count past the lanes (a
@@ -323,7 +361,10 @@ pub struct GridAllocatorModule {
 impl GridAllocatorModule {
     /// `plan_rx` = the serving daemon's published plan (`ServingDaemonModule::subscribe`);
     /// `citizens` = the recipe's resident roles (the same list the spawner hosts).
-    pub fn new(plan_rx: watch::Receiver<Option<ServingPlan>>, citizens: Vec<CitizenRecipe>) -> Self {
+    pub fn new(
+        plan_rx: watch::Receiver<Option<ServingPlan>>,
+        citizens: Vec<CitizenRecipe>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 plan_rx,
@@ -378,13 +419,17 @@ impl Inner {
             &serving,
             crate::capacity::window_grant::current_seat(),
             rank_of(serving.active_model.as_deref().unwrap_or("")) // unwrap_or: no model = no row anyway; `serving` returns None below
-                .unwrap_or(crate::inference::planning::serving_plan::footprint::UNMEASURED_RANK_CAP), // unwrap_or: an unmeasured model ranks at the proxy cap, exactly as a peer's would
+                .unwrap_or(
+                    crate::inference::planning::serving_plan::footprint::UNMEASURED_RANK_CAP,
+                ), // unwrap_or: an unmeasured model ranks at the proxy cap, exactly as a peer's would
             // The SAME rate this node beacons to its peers (own curve, fresh or stale), so
             // local and foreign rows are measured by one definition (card 86fef3c3).
             serving.active_model.as_deref().and_then(|model| {
-                crate::capacity::gossip::decode_tps_of(crate::capacity::gossip::beacon_decode_milli(
-                    &crate::inference::decode_knee::rate_for(model),
-                ))
+                crate::capacity::gossip::decode_tps_of(
+                    crate::capacity::gossip::beacon_decode_milli(
+                        &crate::inference::decode_knee::rate_for(model),
+                    ),
+                )
             }),
         );
         let peers = crate::capacity::gossip::global_ledger()
@@ -413,21 +458,38 @@ impl Inner {
                 lanes: o.lanes,
             })
             .collect();
-        let registry = crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global();
-        let minds: Vec<Uuid> = registry.as_ref().map(|r| r.live_personas()).unwrap_or_default(); // unwrap_or_default: no registry = no residents yet
+        let registry =
+            crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global();
+        let minds: Vec<Uuid> = registry
+            .as_ref()
+            .map(|r| r.live_personas())
+            .unwrap_or_default(); // unwrap_or_default: no registry = no residents yet
         let mind_roles: Vec<(Uuid, crate::experience::role::RoleId)> = registry
             .as_ref()
-            .map(|r| minds.iter().filter_map(|&id| r.role_of(id).map(|role| (id, role))).collect())
+            .map(|r| {
+                minds
+                    .iter()
+                    .filter_map(|&id| r.role_of(id).map(|role| (id, role)))
+                    .collect()
+            })
             .unwrap_or_default(); // unwrap_or_default: no registry = no residents, no roles
-        // ONE requirement notion in the crate (card 10bba591, Cormac on #4281): what a
-        // mind needs of a lane is `window_allocator::LaneRequirement` — the untrimmed
-        // demand with headroom, Unknown until she has turned — and an undeclared ROLE
-        // stands at the largest of those this seat knows. Never a second median here.
-        let undeclared_window = largest_known(&requirements_for(&minds, &crate::cognition::working_set::global()));
+                                  // ONE requirement notion in the crate (card 10bba591, Cormac on #4281): what a
+                                  // mind needs of a lane is `window_allocator::LaneRequirement` — the untrimmed
+                                  // demand with headroom, Unknown until she has turned — and an undeclared ROLE
+                                  // stands at the largest of those this seat knows. Never a second median here.
+        let undeclared_window = largest_known(&requirements_for(
+            &minds,
+            &crate::cognition::working_set::global(),
+        ));
         let hold = crate::persona::roster_hold::active().map(|h| {
             let ids: Vec<Uuid> = registry
                 .as_ref()
-                .map(|r| h.only.iter().filter_map(|n| r.get_by_agent_name(n).map(|rt| rt.persona_id())).collect())
+                .map(|r| {
+                    h.only
+                        .iter()
+                        .filter_map(|n| r.get_by_agent_name(n).map(|rt| rt.persona_id()))
+                        .collect()
+                })
                 .unwrap_or_default(); // unwrap_or_default: no registry = no name resolves
             Hold {
                 node: crate::capacity::gossip::this_process_origin(),
@@ -441,7 +503,10 @@ impl Inner {
             this_node: crate::capacity::gossip::this_process_origin(),
             local_plan,
             local_lanes: serving.lanes,
-            local_free_slots: crate::persona::placement_reservation::free_slots_live_now(serving.lanes, now),
+            local_free_slots: crate::persona::placement_reservation::free_slots_live_now(
+                serving.lanes,
+                now,
+            ),
             peers,
             minds,
             mind_roles,
@@ -466,7 +531,12 @@ impl Inner {
         }
         let allocation = allocate(&inputs);
         let boot = crate::cognition::turn_ledger::boot_ms();
-        let dormant = dormant_by_age(&allocation.dormant, facts.now_ms, boot, crate::cognition::turn_ledger::last_turn_ms);
+        let dormant = dormant_by_age(
+            &allocation.dormant,
+            facts.now_ms,
+            boot,
+            crate::cognition::turn_ledger::last_turn_ms,
+        );
         let idle_of = |node: Uuid| -> f64 {
             if node == facts.this_node {
                 return idle_fraction(facts.local_free_slots as u64, facts.local_lanes as u64);
@@ -479,7 +549,11 @@ impl Inner {
                 .unwrap_or(0.0) // unwrap_or: a node the facts do not name has no idle seat to lend
         };
         let slack = slack_seats(&allocation.open, idle_of);
-        let clip = clip_interval_ms(dormant.len(), slack, crate::cognition::turn_ledger::typical_turn_ms(&facts.minds));
+        let clip = clip_interval_ms(
+            dormant.len(),
+            slack,
+            crate::cognition::turn_ledger::typical_turn_ms(&facts.minds),
+        );
         let published = Published {
             key,
             at_ms: facts.now_ms,
@@ -609,7 +683,10 @@ impl ServiceModule for GridAllocatorModule {
                     }
                     _ = crate::capacity::gossip::heard_notify().notified() => {}
                 }
-                match AssertUnwindSafe(async { inner.pass() }).catch_unwind().await {
+                match AssertUnwindSafe(async { inner.pass() })
+                    .catch_unwind()
+                    .await
+                {
                     Ok(()) => panics = 0,
                     Err(_) => {
                         panics += 1;
@@ -633,12 +710,18 @@ impl ServiceModule for GridAllocatorModule {
         Ok(())
     }
 
-    async fn handle_command(&self, command: &str, _params: serde_json::Value) -> Result<CommandResult, String> {
+    async fn handle_command(
+        &self,
+        command: &str,
+        _params: serde_json::Value,
+    ) -> Result<CommandResult, String> {
         match command {
             "allocator/grid" => {
                 let published = current();
                 let json = match published.as_deref() {
-                    None => serde_json::json!({ "published": false, "passes": self.inner.passes.load(Ordering::Relaxed), "skipped": self.inner.skipped.load(Ordering::Relaxed) }),
+                    None => {
+                        serde_json::json!({ "published": false, "passes": self.inner.passes.load(Ordering::Relaxed), "skipped": self.inner.skipped.load(Ordering::Relaxed) })
+                    }
                     Some(p) => serde_json::json!({
                         "published": true,
                         "key": p.key,
@@ -667,7 +750,9 @@ impl ServiceModule for GridAllocatorModule {
                 };
                 Ok(CommandResult::Json(json))
             }
-            other => Err(format!("grid_allocator: unknown command '{other}' — try 'allocator/grid'")),
+            other => Err(format!(
+                "grid_allocator: unknown command '{other}' — try 'allocator/grid'"
+            )),
         }
     }
 
@@ -689,9 +774,20 @@ mod tests {
     use super::*;
 
     fn plan(model: &str, cap: u8, window: u32, lanes: u32) -> LanePlan {
-        LanePlan { model_id: model.into(), capability_rank: cap, window, lanes, decode_tps_per_lane: None }
+        LanePlan {
+            model_id: model.into(),
+            capability_rank: cap,
+            window,
+            lanes,
+            decode_tps_per_lane: None,
+        }
     }
-    fn facts(this_node: Uuid, local: Option<LanePlan>, peers: Vec<PeerFacts>, minds: Vec<Uuid>) -> GridFacts {
+    fn facts(
+        this_node: Uuid,
+        local: Option<LanePlan>,
+        peers: Vec<PeerFacts>,
+        minds: Vec<Uuid>,
+    ) -> GridFacts {
         GridFacts {
             now_ms: 100_000,
             this_node,
@@ -701,14 +797,24 @@ mod tests {
             peers,
             minds,
             mind_roles: vec![],
-            citizens: vec![CitizenRecipe { role: crate::experience::role::RoleId::Coder, requirement: None }],
+            citizens: vec![CitizenRecipe {
+                role: crate::experience::role::RoleId::Coder,
+                requirement: None,
+            }],
             undeclared_window: Some(70_000),
             hold: None,
         }
     }
     fn peer(node: Uuid, plan: Option<LanePlan>, residents: u32, heard_at_ms: u64) -> PeerFacts {
         let lanes = plan.as_ref().map(|p| p.lanes).unwrap_or(0);
-        PeerFacts { node, plan, residents, heard_at_ms, free_slots_live: 1, lanes }
+        PeerFacts {
+            node,
+            plan,
+            residents,
+            heard_at_ms,
+            free_slots_live: 1,
+            lanes,
+        }
     }
 
     // what this catches (card ccb316a7): a mind is seated as HER role (the spawner's
@@ -724,24 +830,57 @@ mod tests {
         let helper = Uuid::new_v4();
         // Ranks as the footprint proxy derives them from real weights (GB + 2 for tools):
         // Qwen3.8-27B Q4_K_M 16.5 GB → 18; qwen2.5-coder-7b Q4 4.7 GB → 6; 1.5B Q4 1 GB → 3.
-        let mut f = facts(me, Some(plan("27b", 18, 70_000, 2)), vec![peer(small, Some(plan("1.5b", 3, 32_768, 2)), 0, 99_000)], vec![kimi, helper]);
+        let mut f = facts(
+            me,
+            Some(plan("27b", 18, 70_000, 2)),
+            vec![peer(small, Some(plan("1.5b", 3, 32_768, 2)), 0, 99_000)],
+            vec![kimi, helper],
+        );
         f.citizens = vec![
-            CitizenRecipe { role: RoleId::Helper, requirement: None },
+            CitizenRecipe {
+                role: RoleId::Helper,
+                requirement: None,
+            },
             CitizenRecipe {
                 role: RoleId::Coder,
-                requirement: Some(CitizenRequirement { window_tokens: 40_448, min_capability: 12, decode_floor_tps: None }),
+                requirement: Some(CitizenRequirement {
+                    window_tokens: 40_448,
+                    min_capability: 12,
+                    decode_floor_tps: None,
+                }),
             },
         ];
         f.mind_roles = vec![(kimi, RoleId::Coder)];
         let mut book = OfferBook::default();
         let inputs = build_inputs(&f, &mut book);
-        let role_of = |id: Uuid| inputs.minds.iter().find(|m| m.id == id).map(|m| inputs.roles[m.role].name.clone());
+        let role_of = |id: Uuid| {
+            inputs
+                .minds
+                .iter()
+                .find(|m| m.id == id)
+                .map(|m| inputs.roles[m.role].name.clone())
+        };
         assert_eq!(role_of(kimi).as_deref(), Some("coder"), "her seed's role");
-        assert_eq!(role_of(helper).as_deref(), Some("helper"), "no stamped role = the first role");
-        let coder = &inputs.roles.iter().find(|r| r.name == "coder").unwrap().requirement;
-        assert!(!plan("1.5b", 3, 32_768, 2).holds(coder), "a 1.5B never holds a coder while a 27B is offered");
+        assert_eq!(
+            role_of(helper).as_deref(),
+            Some("helper"),
+            "no stamped role = the first role"
+        );
+        let coder = &inputs
+            .roles
+            .iter()
+            .find(|r| r.name == "coder")
+            .unwrap()
+            .requirement;
+        assert!(
+            !plan("1.5b", 3, 32_768, 2).holds(coder),
+            "a 1.5B never holds a coder while a 27B is offered"
+        );
         assert!(!plan("7b", 6, 65_536, 2).holds(coder), "nor a 7B");
-        assert!(plan("27b", 18, 70_000, 2).holds(coder), "the 27B's own proxy rank clears the floor");
+        assert!(
+            plan("27b", 18, 70_000, 2).holds(coder),
+            "the 27B's own proxy rank clears the floor"
+        );
 
         // The floor follows the grid: the Intel Mac ALONE (its 1.5B is the best seat there
         // is) seats the coder on it; the 27B joining raises the floor; leaving lowers it.
@@ -750,49 +889,113 @@ mod tests {
         alone.citizens = f.citizens.clone();
         alone.mind_roles = vec![(kimi, RoleId::Coder)];
         let inputs = build_inputs(&alone, &mut OfferBook::default());
-        let coder_alone = &inputs.roles.iter().find(|r| r.name == "coder").unwrap().requirement;
-        assert_eq!(coder_alone.min_capability, 3, "standalone: the floor is the best seat there is");
+        let coder_alone = &inputs
+            .roles
+            .iter()
+            .find(|r| r.name == "coder")
+            .unwrap()
+            .requirement;
+        assert_eq!(
+            coder_alone.min_capability, 3,
+            "standalone: the floor is the best seat there is"
+        );
         assert_eq!(coder_alone.window, 32_768, "and so is the window ask");
-        assert!(plan("1.5b", 3, 32_768, 2).holds(coder_alone), "she starts at CPU");
-        let mut joined = facts(intel, Some(plan("1.5b", 3, 32_768, 2)), vec![peer(me, Some(plan("27b", 18, 70_000, 2)), 0, 99_000)], vec![kimi]);
+        assert!(
+            plan("1.5b", 3, 32_768, 2).holds(coder_alone),
+            "she starts at CPU"
+        );
+        let mut joined = facts(
+            intel,
+            Some(plan("1.5b", 3, 32_768, 2)),
+            vec![peer(me, Some(plan("27b", 18, 70_000, 2)), 0, 99_000)],
+            vec![kimi],
+        );
         joined.citizens = f.citizens.clone();
         joined.mind_roles = vec![(kimi, RoleId::Coder)];
         let inputs = build_inputs(&joined, &mut OfferBook::default());
-        let coder_joined = &inputs.roles.iter().find(|r| r.name == "coder").unwrap().requirement;
-        assert_eq!(coder_joined.min_capability, 12, "the 27B joined: the floor rises to the declared tier");
-        assert_eq!(coder_joined.window, 40_448, "and the window ask is the declared one again");
-        assert!(!plan("1.5b", 3, 32_768, 2).holds(coder_joined), "and the 1.5B holds no coder any more — she moves up");
+        let coder_joined = &inputs
+            .roles
+            .iter()
+            .find(|r| r.name == "coder")
+            .unwrap()
+            .requirement;
+        assert_eq!(
+            coder_joined.min_capability, 12,
+            "the 27B joined: the floor rises to the declared tier"
+        );
+        assert_eq!(
+            coder_joined.window, 40_448,
+            "and the window ask is the declared one again"
+        );
+        assert!(
+            !plan("1.5b", 3, 32_768, 2).holds(coder_joined),
+            "and the 1.5B holds no coder any more — she moves up"
+        );
 
         // Relaunching is not unplugging: the 27B peer heard with NO plan for a pass keeps the
         // floor at 12 (the Kimi moment, both 27Bs relaunching); silent past the window, it
         // is unplugged and the floor is the standalone one again.
         let mut book = OfferBook::default();
         let _ = build_inputs(&joined, &mut book);
-        let mut blink = facts(intel, Some(plan("1.5b", 3, 32_768, 2)), vec![peer(me, None, 0, 100_500)], vec![kimi]);
+        let mut blink = facts(
+            intel,
+            Some(plan("1.5b", 3, 32_768, 2)),
+            vec![peer(me, None, 0, 100_500)],
+            vec![kimi],
+        );
         blink.now_ms = 101_000;
         blink.citizens = f.citizens.clone();
         blink.mind_roles = vec![(kimi, RoleId::Coder)];
         let inputs = build_inputs(&blink, &mut book);
-        let coder_blink = &inputs.roles.iter().find(|r| r.name == "coder").unwrap().requirement;
-        assert_eq!(coder_blink.min_capability, 12, "a live 27B between plans still bounds the floor");
-        assert!(!inputs.nodes.iter().any(|n| n.node == me && !n.plans.is_empty()), "but offers no seat while relaunching");
+        let coder_blink = &inputs
+            .roles
+            .iter()
+            .find(|r| r.name == "coder")
+            .unwrap()
+            .requirement;
+        assert_eq!(
+            coder_blink.min_capability, 12,
+            "a live 27B between plans still bounds the floor"
+        );
+        assert!(
+            !inputs
+                .nodes
+                .iter()
+                .any(|n| n.node == me && !n.plans.is_empty()),
+            "but offers no seat while relaunching"
+        );
         let mut gone = facts(intel, Some(plan("1.5b", 3, 32_768, 2)), vec![], vec![kimi]);
         gone.now_ms = 101_000 + SILENT_AFTER_MS + 1;
         gone.citizens = f.citizens.clone();
         gone.mind_roles = vec![(kimi, RoleId::Coder)];
         let inputs = build_inputs(&gone, &mut book);
-        let coder_gone = &inputs.roles.iter().find(|r| r.name == "coder").unwrap().requirement;
-        assert_eq!(coder_gone.min_capability, 3, "silent past the window = unplugged: the standalone floor");
+        let coder_gone = &inputs
+            .roles
+            .iter()
+            .find(|r| r.name == "coder")
+            .unwrap()
+            .requirement;
+        assert_eq!(
+            coder_gone.min_capability, 3,
+            "silent past the window = unplugged: the standalone floor"
+        );
         assert_eq!(coder_gone.window, 32_768);
 
         // Pairs, not a max per axis: a 27B at 35k beside a 7B at 65k must leave ONE seat
         // holding the coder — the 27B, at its own 35k — never an ask of (27B, 65k).
         let mixed = ask_within(
-            &crate::cognition::grid_allocation::Requirement { window: 40_448, target_window: None, min_capability: 12, decode_floor_tps: None },
+            &crate::cognition::grid_allocation::Requirement {
+                window: 40_448,
+                target_window: None,
+                min_capability: 12,
+                decode_floor_tps: None,
+            },
             &[(18, 35_000), (6, 65_536)],
         );
         assert_eq!((mixed.min_capability, mixed.window), (12, 35_000));
-        assert!(plan("27b", 18, 35_000, 1).holds(&mixed) && !plan("7b", 6, 65_536, 2).holds(&mixed));
+        assert!(
+            plan("27b", 18, 35_000, 1).holds(&mixed) && !plan("7b", 6, 65_536, 2).holds(&mixed)
+        );
     }
 
     // what this catches (card 10bba591): an UNCHANGED grid publishes nothing — the key
@@ -808,11 +1011,25 @@ mod tests {
         let k2 = inputs_key(&build_inputs(&f, &mut book));
         assert_eq!(k1, k2, "the same grid keys the same: the gate skips");
         let gpu = Uuid::new_v4();
-        let joined = facts(me, Some(plan("27b", 9, 70_000, 2)), vec![peer(gpu, Some(plan("27b", 9, 131_072, 3)), 0, 99_000)], minds.clone());
+        let joined = facts(
+            me,
+            Some(plan("27b", 9, 70_000, 2)),
+            vec![peer(gpu, Some(plan("27b", 9, 131_072, 3)), 0, 99_000)],
+            minds.clone(),
+        );
         let k3 = inputs_key(&build_inputs(&joined, &mut book));
         assert_ne!(k3, k1, "a node joining is a change");
-        let again = facts(me, Some(plan("27b", 9, 70_000, 2)), vec![peer(gpu, Some(plan("27b", 9, 131_072, 3)), 0, 99_500)], minds);
-        assert_eq!(inputs_key(&build_inputs(&again, &mut book)), k3, "a repeated beacon is silence");
+        let again = facts(
+            me,
+            Some(plan("27b", 9, 70_000, 2)),
+            vec![peer(gpu, Some(plan("27b", 9, 131_072, 3)), 0, 99_500)],
+            minds,
+        );
+        assert_eq!(
+            inputs_key(&build_inputs(&again, &mut book)),
+            k3,
+            "a repeated beacon is silence"
+        );
     }
 
     // what this catches: a peer's own RESIDENTS fill its seats before ours spill there —
@@ -822,16 +1039,37 @@ mod tests {
     fn a_peers_residents_fill_its_seats_first_and_a_widthless_beacon_is_no_seat() {
         let me = Uuid::new_v4();
         let full = Uuid::new_v4();
-        let f = facts(me, Some(plan("27b", 9, 70_000, 2)), vec![peer(full, Some(plan("27b", 9, 131_072, 2)), 4, 99_000)], (0..6).map(|_| Uuid::new_v4()).collect());
+        let f = facts(
+            me,
+            Some(plan("27b", 9, 70_000, 2)),
+            vec![peer(full, Some(plan("27b", 9, 131_072, 2)), 4, 99_000)],
+            (0..6).map(|_| Uuid::new_v4()).collect(),
+        );
         let a = allocate(&build_inputs(&f, &mut OfferBook::default()));
-        assert_eq!(a.seated.iter().filter(|s| s.node == full).count(), 4, "their four residents sit at home");
-        assert_eq!(a.seated.iter().filter(|s| s.node == me).count(), 4, "our four seats");
+        assert_eq!(
+            a.seated.iter().filter(|s| s.node == full).count(),
+            4,
+            "their four residents sit at home"
+        );
+        assert_eq!(
+            a.seated.iter().filter(|s| s.node == me).count(),
+            4,
+            "our four seats"
+        );
         assert_eq!(a.dormant.len(), 2, "two of ours wait: the peer is full");
         assert_eq!(a.open_total(), 0);
-        let blind = facts(me, Some(plan("27b", 9, 70_000, 2)), vec![peer(Uuid::new_v4(), None, 0, 99_000)], vec![]);
+        let blind = facts(
+            me,
+            Some(plan("27b", 9, 70_000, 2)),
+            vec![peer(Uuid::new_v4(), None, 0, 99_000)],
+            vec![],
+        );
         let i = build_inputs(&blind, &mut OfferBook::default());
         assert_eq!(i.nodes.len(), 2);
-        assert!(i.nodes.iter().any(|n| n.plans.is_empty()), "heard, offering nothing placeable");
+        assert!(
+            i.nodes.iter().any(|n| n.plans.is_empty()),
+            "heard, offering nothing placeable"
+        );
         let a = allocate(&i);
         assert_eq!(a.open_total(), 4, "only this node's seats are open");
     }
@@ -843,15 +1081,37 @@ mod tests {
         let me = Uuid::new_v4();
         let gpu = Uuid::new_v4();
         let mut book = OfferBook::default();
-        let f = facts(me, None, vec![peer(gpu, Some(plan("27b", 9, 131_072, 3)), 0, 100_000 - SILENT_AFTER_MS - 1)], vec![Uuid::new_v4()]);
+        let f = facts(
+            me,
+            None,
+            vec![peer(
+                gpu,
+                Some(plan("27b", 9, 131_072, 3)),
+                0,
+                100_000 - SILENT_AFTER_MS - 1,
+            )],
+            vec![Uuid::new_v4()],
+        );
         let i = build_inputs(&f, &mut book);
-        assert!(i.nodes.is_empty(), "no plan here, the peer silent: nobody live");
+        assert!(
+            i.nodes.is_empty(),
+            "no plan here, the peer silent: nobody live"
+        );
         assert_eq!(allocate(&i).dormant.len(), 1);
-        let fresh = facts(me, None, vec![peer(gpu, Some(plan("27b", 9, 131_072, 3)), 0, 99_000)], vec![Uuid::new_v4()]);
+        let fresh = facts(
+            me,
+            None,
+            vec![peer(gpu, Some(plan("27b", 9, 131_072, 3)), 0, 99_000)],
+            vec![Uuid::new_v4()],
+        );
         let i = build_inputs(&fresh, &mut book);
         assert_eq!(i.nodes.len(), 1);
         assert_eq!(i.nodes[0].node, gpu);
-        assert_eq!(allocate(&i).seat_of(fresh.minds[0]), Some(gpu), "she seats on the peer: residents exist between the grid");
+        assert_eq!(
+            allocate(&i).seat_of(fresh.minds[0]),
+            Some(gpu),
+            "she seats on the peer: residents exist between the grid"
+        );
     }
 
     // what this catches: the dormant order is OLDEST last turn first (never turned = since
@@ -865,16 +1125,44 @@ mod tests {
             2 => Some(50_000),
             _ => None,
         };
-        let order: Vec<Uuid> = dormant_by_age(&[a, b, c], 100_000, 10_000, last).into_iter().map(|d| d.mind).collect();
-        assert_eq!(order, vec![c, b, a], "never turned (since boot) first, then the staler turn");
+        let order: Vec<Uuid> = dormant_by_age(&[a, b, c], 100_000, 10_000, last)
+            .into_iter()
+            .map(|d| d.mind)
+            .collect();
+        assert_eq!(
+            order,
+            vec![c, b, a],
+            "never turned (since boot) first, then the staler turn"
+        );
         let n = Uuid::new_v4();
-        let open = vec![OpenSeats { node: n, owner: ONE_OWNER, role: 0, count: 2 }];
-        assert_eq!(slack_seats(&open, |_| 0.5), 1.0, "two open seats half idle = one seat of slack");
-        assert_eq!(clip_interval_ms(4, 1.0, Some(60_000)), Some(240_000), "four dormant share one seat: a turn each per four turns");
+        let open = vec![OpenSeats {
+            node: n,
+            owner: ONE_OWNER,
+            role: 0,
+            count: 2,
+        }];
+        assert_eq!(
+            slack_seats(&open, |_| 0.5),
+            1.0,
+            "two open seats half idle = one seat of slack"
+        );
+        assert_eq!(
+            clip_interval_ms(4, 1.0, Some(60_000)),
+            Some(240_000),
+            "four dormant share one seat: a turn each per four turns"
+        );
         assert_eq!(clip_interval_ms(4, 2.0, Some(60_000)), Some(120_000));
-        assert_eq!(clip_interval_ms(0, 2.0, Some(60_000)), None, "nobody dormant");
+        assert_eq!(
+            clip_interval_ms(0, 2.0, Some(60_000)),
+            None,
+            "nobody dormant"
+        );
         assert_eq!(clip_interval_ms(4, 0.0, Some(60_000)), None, "no slack");
-        assert_eq!(clip_interval_ms(4, 2.0, None), None, "no turn measured: an absence, never a number");
+        assert_eq!(
+            clip_interval_ms(4, 2.0, None),
+            None,
+            "no turn measured: an absence, never a number"
+        );
     }
 
     // what this catches: the exclusive hold is an INPUT (the box's roster is its names),
@@ -885,10 +1173,30 @@ mod tests {
         let minds: Vec<Uuid> = (0..2).map(|_| Uuid::new_v4()).collect();
         let mut f = facts(me, Some(plan("27b", 9, 70_000, 2)), vec![], minds.clone());
         let a = allocate(&build_inputs(&f, &mut OfferBook::default()));
-        assert_eq!(a.roster_on(me, ONE_OWNER), Some(GridRoster { seated: 2, open: 2, resuming: 0 }));
-        f.hold = Some(Hold { node: me, only: vec![minds[1]], unresolved: 0, exclusive: true });
+        assert_eq!(
+            a.roster_on(me, ONE_OWNER),
+            Some(GridRoster {
+                seated: 2,
+                open: 2,
+                resuming: 0
+            })
+        );
+        f.hold = Some(Hold {
+            node: me,
+            only: vec![minds[1]],
+            unresolved: 0,
+            exclusive: true,
+        });
         let a = allocate(&build_inputs(&f, &mut OfferBook::default()));
-        assert_eq!(a.roster_on(me, ONE_OWNER), Some(GridRoster { seated: 1, open: 0, resuming: 0 }), "a held box seats its name and mints nothing");
+        assert_eq!(
+            a.roster_on(me, ONE_OWNER),
+            Some(GridRoster {
+                seated: 1,
+                open: 0,
+                resuming: 0
+            }),
+            "a held box seats its name and mints nothing"
+        );
         assert_eq!(a.seat_of(minds[1]), Some(me));
         assert_eq!(a.dormant, vec![minds[0]]);
     }
@@ -924,7 +1232,11 @@ mod tests {
         ];
 
         let named = minds_over_the_grid(&reqs, 78_592);
-        assert_eq!(named, vec![(benchy, 110_396)], "only the mind the grid cannot serve: {named:?}");
+        assert_eq!(
+            named,
+            vec![(benchy, 110_396)],
+            "only the mind the grid cannot serve: {named:?}"
+        );
 
         // A grid wide enough for her names nobody.
         assert!(minds_over_the_grid(&reqs, 131_072).is_empty());
@@ -944,15 +1256,43 @@ mod tests {
         // what her turns cannot be sent below is the truth the grid names.
         let kimi = Uuid::new_v4();
         let wish = vec![LaneRequirement::wished(kimi, t(99_096), 1.25)];
-        assert_eq!(minds_over_the_grid(&wish, 75_776), vec![(kimi, 123_870)], "no need known: the wish gates, as before");
-        let fits = vec![LaneRequirement::wished(kimi, t(99_096), 1.25).held(crate::inference::planning::window_allocator::observed::Observed::Exact(t(74_000)))];
-        assert!(minds_over_the_grid(&fits, 75_776).is_empty(), "her held turns fit this grid: served, trimmed, not exiled");
-        let over = vec![LaneRequirement::wished(kimi, t(99_096), 1.25).held(crate::inference::planning::window_allocator::observed::Observed::Exact(t(80_000)))];
-        assert_eq!(minds_over_the_grid(&over, 75_776), vec![(kimi, 80_000)], "a need the grid cannot hold still names her, by the need");
-        let clamped = vec![LaneRequirement::wished(kimi, t(60_000), 1.0).held(crate::inference::planning::window_allocator::observed::Observed::Exact(t(90_000)))];
-        assert_eq!(minds_over_the_grid(&clamped, 60_000), vec![(kimi, 90_000)], "an exact need past a stale target is her need: named, never hidden under the wish");
-        let bound = vec![LaneRequirement::wished(kimi, t(99_096), 1.25).held(crate::inference::planning::window_allocator::observed::Observed::AtLeast { at_least: t(99_096) })];
-        assert!(minds_over_the_grid(&bound, 75_776).is_empty(), "a bound past the widest window is not unservable (Cormac on #5773)");
+        assert_eq!(
+            minds_over_the_grid(&wish, 75_776),
+            vec![(kimi, 123_870)],
+            "no need known: the wish gates, as before"
+        );
+        let fits = vec![LaneRequirement::wished(kimi, t(99_096), 1.25).held(
+            crate::inference::planning::window_allocator::observed::Observed::Exact(t(74_000)),
+        )];
+        assert!(
+            minds_over_the_grid(&fits, 75_776).is_empty(),
+            "her held turns fit this grid: served, trimmed, not exiled"
+        );
+        let over = vec![LaneRequirement::wished(kimi, t(99_096), 1.25).held(
+            crate::inference::planning::window_allocator::observed::Observed::Exact(t(80_000)),
+        )];
+        assert_eq!(
+            minds_over_the_grid(&over, 75_776),
+            vec![(kimi, 80_000)],
+            "a need the grid cannot hold still names her, by the need"
+        );
+        let clamped = vec![LaneRequirement::wished(kimi, t(60_000), 1.0).held(
+            crate::inference::planning::window_allocator::observed::Observed::Exact(t(90_000)),
+        )];
+        assert_eq!(
+            minds_over_the_grid(&clamped, 60_000),
+            vec![(kimi, 90_000)],
+            "an exact need past a stale target is her need: named, never hidden under the wish"
+        );
+        let bound = vec![LaneRequirement::wished(kimi, t(99_096), 1.25).held(
+            crate::inference::planning::window_allocator::observed::Observed::AtLeast {
+                at_least: t(99_096),
+            },
+        )];
+        assert!(
+            minds_over_the_grid(&bound, 75_776).is_empty(),
+            "a bound past the widest window is not unservable (Cormac on #5773)"
+        );
     }
 
     // what this catches (the M5, 2026-11-14, `grid.mind.unservable widest_window=132300`): the
@@ -960,7 +1300,9 @@ mod tests {
     // sequence) neither Benchy nor Atlas is unservable; against the share both were named.
     #[test]
     fn a_need_past_the_equal_share_is_servable_on_a_seat_that_holds_it() {
-        use crate::inference::planning::window_allocator::{observed::Observed, LaneRequirement, Tokens};
+        use crate::inference::planning::window_allocator::{
+            observed::Observed, LaneRequirement, Tokens,
+        };
         const fn t(n: u32) -> Tokens {
             match Tokens::new(n) {
                 Some(tokens) => tokens,
@@ -968,14 +1310,33 @@ mod tests {
             }
         }
         let (benchy, atlas) = (Uuid::new_v4(), Uuid::new_v4());
-        let held = |mind, need| LaneRequirement::wished(mind, t(need), 1.0).held(Observed::Exact(t(need)));
+        let held =
+            |mind, need| LaneRequirement::wished(mind, t(need), 1.0).held(Observed::Exact(t(need)));
         let minds = vec![held(benchy, 148_818), held(atlas, 135_619)];
-        assert!(minds_over_the_grid(&minds, 262_144).is_empty(), "after: one seat holds either need");
-        assert_eq!(minds_over_the_grid(&minds, 132_300).len(), 2, "before: the equal share named both");
+        assert!(
+            minds_over_the_grid(&minds, 262_144).is_empty(),
+            "after: one seat holds either need"
+        );
+        assert_eq!(
+            minds_over_the_grid(&minds, 132_300).len(),
+            2,
+            "before: the equal share named both"
+        );
         // the boot receipt (7f875ccfd, 07:52:27Z): 110,387 = 551,936 / 5 named three minds before the
         // grant owner reported; an unreported seat is no row, so the widest is 0 and nobody is named
-        let boot = vec![held(Uuid::new_v4(), 164_441), held(Uuid::new_v4(), 150_890), held(Uuid::new_v4(), 151_377)];
-        assert_eq!(minds_over_the_grid(&boot, 110_387).len(), 3, "before: the share stood in at boot");
-        assert!(minds_over_the_grid(&boot, 0).is_empty(), "after: no reported seat names nobody");
+        let boot = vec![
+            held(Uuid::new_v4(), 164_441),
+            held(Uuid::new_v4(), 150_890),
+            held(Uuid::new_v4(), 151_377),
+        ];
+        assert_eq!(
+            minds_over_the_grid(&boot, 110_387).len(),
+            3,
+            "before: the share stood in at boot"
+        );
+        assert!(
+            minds_over_the_grid(&boot, 0).is_empty(),
+            "after: no reported seat names nobody"
+        );
     }
 }

@@ -11,14 +11,24 @@ fn a_cut_act_records_that_it_did_not_land_and_what_it_was() {
     assert!(short.contains("a9c8f8ae"), "{short}");
     let long: String = format!("HEAD\n{}TAIL", "line of the payload\n".repeat(500));
     let fact = cut_act_fact(&long);
-    assert!(fact.contains(&format!("after {} chars", long.chars().count())), "{fact}");
+    assert!(
+        fact.contains(&format!("after {} chars", long.chars().count())),
+        "{fact}"
+    );
     assert!(fact.starts_with("my last act was CUT"), "{fact}");
-    assert!(fact.contains("HEAD") && fact.contains("TAIL"), "both edges survive");
-    assert!(fact.chars().count() < long.chars().count() / 2, "the record reads at a level, not the payload: {}", fact.chars().count());
+    assert!(
+        fact.contains("HEAD") && fact.contains("TAIL"),
+        "both edges survive"
+    );
+    assert!(
+        fact.chars().count() < long.chars().count() / 2,
+        "the record reads at a level, not the payload: {}",
+        fact.chars().count()
+    );
 }
 
-use super::*;
 use super::verdict::*;
+use super::*;
 
 use crate::ai::heuristic_adapter::HeuristicInferenceAdapter;
 
@@ -43,10 +53,24 @@ fn an_initiative_turn_takes_a_work_turns_hands_and_act_kind() {
     let work = super::test_support::writing_workspace(room, 0, true);
     let mut initiative = super::test_support::writing_workspace(room, 0, false);
     initiative.initiative = true;
-    assert!(!initiative.workspace_deliverable, "an initiative is not a deliverable turn");
-    assert_eq!(faculty.turn_kind(&initiative), faculty.turn_kind(&work), "the act allowance");
-    let (i, w) = (faculty.prompt_view(&initiative).tools, faculty.prompt_view(&work).tools);
-    assert_eq!((i.reason, i.specs), (w.reason, w.specs), "one surface for every kind of turn");
+    assert!(
+        !initiative.workspace_deliverable,
+        "an initiative is not a deliverable turn"
+    );
+    assert_eq!(
+        faculty.turn_kind(&initiative),
+        faculty.turn_kind(&work),
+        "the act allowance"
+    );
+    let (i, w) = (
+        faculty.prompt_view(&initiative).tools,
+        faculty.prompt_view(&work).tools,
+    );
+    assert_eq!(
+        (i.reason, i.specs),
+        (w.reason, w.specs),
+        "one surface for every kind of turn"
+    );
 }
 
 use crate::ai::types::{ToolCall, ToolInputSchema};
@@ -90,29 +114,49 @@ async fn remote_admission_bypasses_busy_local_resources_and_home_reacquires() {
 
     let lanes: &'static LaneAdmission = Box::leak(Box::new(LaneAdmission::new()));
     lanes.set_served_lane_count(1);
-    let held_lane = lanes.acquire_serving_lane(None, LanePriority::Directed, None).await;
+    let held_lane = lanes
+        .acquire_serving_lane(None, LanePriority::Directed, None)
+        .await;
     let polls = std::cell::Cell::new(0);
     let local = || async {
         polls.set(polls.get() + 1);
-        let lane = lanes.acquire_serving_lane(None, LanePriority::Directed, None).await;
+        let lane = lanes
+            .acquire_serving_lane(None, LanePriority::Directed, None)
+            .await;
         Some(GenerationAdmission::SharedLocal { _lane: lane })
     };
     let mut cx = Context::from_waker(Waker::noop());
     let mut remote = Box::pin(admit_target(GenerationAdmissionOwner::Adapter, local()));
-    assert!(matches!(remote.as_mut().poll(&mut cx), Poll::Ready(Some(GenerationAdmission::AdapterOwned))));
-    assert_eq!(polls.get(), 0, "remote dispatch must not enter the local queue");
+    assert!(matches!(
+        remote.as_mut().poll(&mut cx),
+        Poll::Ready(Some(GenerationAdmission::AdapterOwned))
+    ));
+    assert_eq!(
+        polls.get(),
+        0,
+        "remote dispatch must not enter the local queue"
+    );
     drop(remote);
 
     let mut home = Box::pin(admit_target(GenerationAdmissionOwner::SharedLocal, local()));
-    assert!(home.as_mut().poll(&mut cx).is_pending(), "local lane is occupied");
+    assert!(
+        home.as_mut().poll(&mut cx).is_pending(),
+        "local lane is occupied"
+    );
     drop(home); // cancelled while waiting for the lane
     drop(held_lane);
     let admission = admit_target(GenerationAdmissionOwner::SharedLocal, local()).await;
-    assert!(matches!(admission, Some(GenerationAdmission::SharedLocal { .. })));
+    assert!(matches!(
+        admission,
+        Some(GenerationAdmission::SharedLocal { .. })
+    ));
     drop(admission);
     // A completed call leaves the lane reusable.
     let next = admit_target(GenerationAdmissionOwner::SharedLocal, local()).await;
-    assert!(matches!(next, Some(GenerationAdmission::SharedLocal { .. })));
+    assert!(matches!(
+        next,
+        Some(GenerationAdmission::SharedLocal { .. })
+    ));
 }
 
 // what this catches (Atlas on the M5, 2026-11-04 07:09:18Z): a cycle that did not gather
@@ -132,13 +176,25 @@ fn a_standing_block_not_gathered_this_cycle_keeps_its_place_until_its_faculty_en
     let names = |blocks: &[Grounding]| blocks.iter().map(|b| b.faculty.clone()).collect::<Vec<_>>();
     let (room, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
 
-    let first = faculty.carry_held_blocks(room, vec![block("room-wall"), block("room-kanban")], &[]);
+    let first =
+        faculty.carry_held_blocks(room, vec![block("room-wall"), block("room-kanban")], &[]);
     let missed = faculty.carry_held_blocks(room, vec![block("room-kanban")], &[]);
-    assert_eq!(names(&missed), names(&first), "the wall this cycle did not gather keeps its place");
+    assert_eq!(
+        names(&missed),
+        names(&first),
+        "the wall this cycle did not gather keeps its place"
+    );
 
     let ended = faculty.carry_held_blocks(room, vec![block("room-kanban")], &["room-wall"]);
-    assert_eq!(names(&ended), ["room-kanban"], "a faculty that ran and said nothing has ended");
+    assert_eq!(
+        names(&ended),
+        ["room-kanban"],
+        "a faculty that ran and said nothing has ended"
+    );
 
     let elsewhere = faculty.carry_held_blocks(other, vec![], &[]);
-    assert!(elsewhere.is_empty(), "another room's blocks are never carried");
+    assert!(
+        elsewhere.is_empty(),
+        "another room's blocks are never carried"
+    );
 }

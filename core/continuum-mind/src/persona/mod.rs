@@ -11,18 +11,18 @@
 //!   - channel_queue: Generic per-domain queue container
 //!   - channel_registry: Domain-to-queue routing + service_cycle()
 
-pub mod awareness;
-pub mod awareness_source;
 pub mod airc_admission;
 pub mod airc_citizen;
-pub mod citizen_dir;
 pub mod airc_persona_conversation;
 pub mod airc_runtime;
-pub mod operator_avatar_seed;
+pub mod awareness;
+pub mod awareness_source;
+pub mod citizen_dir;
+pub mod command_inbound_pump;
 pub mod git_actor;
+pub mod operator_avatar_seed;
 pub mod operator_peer;
 pub mod org_room;
-pub mod command_inbound_pump;
 // `scripted_*` are SYSTEM-level test/replay primitives per
 // [[test-fixtures-are-system-primitives]] — ubiquitous across every
 // test in the substrate, never bespoke per module. They're gated to
@@ -35,15 +35,14 @@ pub mod airc_source;
 // The crate denies unwrap/expect/panic; allocator.rs keeps one `.unwrap()` and one `.expect()`
 // until card 1748c554 moves the allocator onto the memory authority (editing the file trips its
 // pre-existing touched-file debt). panic stays denied. Delete this allow with that card.
+pub mod act_question;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub mod allocator;
+pub mod board_nav;
 pub mod card;
-pub mod persona_scope;
 pub mod card_carry;
-pub mod card_hands;
 pub mod card_checkout;
-pub mod held_claims;
-pub mod held_work;
+pub mod card_hands;
 pub mod card_ledger_fact;
 pub mod channel_queue;
 pub mod channel_registry;
@@ -52,15 +51,21 @@ pub mod claim_rejections;
 pub mod cognition;
 pub mod cognition_extensions;
 pub mod cognition_pulse;
-pub mod substrate_governor;
 pub mod domain_classifier;
+pub mod dormancy;
 pub mod durable_history;
 pub mod evaluator;
+pub mod grid_roster_memory;
+pub mod held_claims;
+pub mod held_work;
 pub mod host;
 pub mod hw_tier_descriptor;
+pub mod identity_card_cache;
 pub mod identity_provider;
 pub mod inbox;
 pub mod inference_profile;
+pub mod initiative_turn;
+pub mod instance_env_fact;
 pub mod instance_manager;
 pub mod loop_dedup;
 pub mod media_perception_source;
@@ -68,61 +73,56 @@ pub mod media_policy;
 pub mod message_cache;
 pub mod mind_state;
 pub mod mind_store;
-pub mod senses;
-pub mod perception_region;
 pub mod model_override;
-pub mod grid_roster_memory;
+pub mod model_selection;
+/// The durable half of `wake_backlog::PendingInput`: one row per admitted, unfinished turn (card 920619c5).
+pub mod obligation;
+pub mod perception_region;
+pub mod persona_scope;
 pub mod placement_reservation;
 pub mod placement_switch;
-pub mod self_peer;
-pub mod remote_lane_factory;
-pub mod model_selection;
 pub mod profile_builder;
-pub mod viewstate_rag;
 pub mod rag_capture;
 pub mod rag_inspect;
 pub mod recorder;
+pub mod remote_lane_factory;
 pub mod response;
-pub mod resume_or_mint_provider;
-pub mod dormancy;
 pub mod resting_seat;
-pub mod roster_hold;
+pub mod resume_or_mint_provider;
 pub mod role_template;
-pub mod board_nav;
 pub mod room_board_source;
 pub mod room_doctrine_source;
-pub mod identity_card_cache;
 pub mod room_resolve;
 pub mod room_roster_source;
+pub mod roster_hold;
 pub mod roster_slot;
-pub mod stream_rail;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod scripted_adapter_factory;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod scripted_conversation;
 pub mod seed;
+pub mod self_peer;
 pub mod self_task_generator;
-pub mod act_question;
-pub mod initiative_turn;
+pub mod senses;
 pub mod service_loop;
-pub mod wake_backlog;
-/// The durable half of `wake_backlog::PendingInput`: one row per admitted, unfinished turn (card 920619c5).
-pub mod obligation;
-pub mod work_board;
-pub mod work_burst;
-pub mod instance_env_fact;
-pub mod work_focus;
-pub mod staged_workspace;
-pub mod workspace_transfer;
 pub mod spawner;
 pub mod spawner_module;
+pub mod staged_workspace;
+pub mod stream_rail;
+pub mod substrate_governor;
 pub mod supervisor;
 pub mod training_producer;
 pub mod turn_context;
 pub mod turn_frame;
 pub mod unified;
+pub mod viewstate_rag;
+pub mod wake_backlog;
 pub mod wall_source;
+pub mod work_board;
+pub mod work_burst;
+pub mod work_focus;
 pub mod workspace_map_source;
+pub mod workspace_transfer;
 
 pub use airc_admission::{
     airc_envelope_to_candidate, airc_envelope_to_ref, AircAdmissionConversionError,

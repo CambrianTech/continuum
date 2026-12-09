@@ -8,9 +8,9 @@
 //! Each item carries all data needed for TS processing after dequeue.
 //! Serialization via to_json() sends full item data through IPC.
 
-use continuum_base::time::EpochMs;
 use super::channel_types::{ActivityDomain, QueueItemBehavior};
 use super::types::SenderType;
+use continuum_base::time::EpochMs;
 use serde::{Deserialize, Serialize};
 use std::any::Any;
 use ts_rs::TS;
@@ -437,13 +437,14 @@ impl ChatQueueItem {
         let latest_with_media = all_messages.iter().rev().find(|m| !m.media.is_empty());
         // The last message in timestamp order, seeded with `self` so a consolidation set always
         // has one; `>=` keeps the later of equal timestamps, as the stable sort's last does.
-        let latest = all_messages
-            .iter()
-            .copied()
-            .fold(self, |latest, m| if m.timestamp >= latest.timestamp { m } else { latest });
-        let trigger = latest_with_media
-            .copied()
-            .unwrap_or(latest); // unwrap_or: no media in the set is the documented rule, the latest message triggers
+        let latest = all_messages.iter().copied().fold(self, |latest, m| {
+            if m.timestamp >= latest.timestamp {
+                m
+            } else {
+                latest
+            }
+        });
+        let trigger = latest_with_media.copied().unwrap_or(latest); // unwrap_or: no media in the set is the documented rule, the latest message triggers
         let prior: Vec<&ChatQueueItem> = all_messages
             .iter()
             .copied()

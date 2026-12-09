@@ -81,7 +81,9 @@ pub const ANSWERING_PROBE_BOUND: Duration = Duration::from_secs(2);
 /// from every caller this module already has (sync boot, `spawn_blocking`, the
 /// fd-pressure pool) without a runtime-in-runtime panic.
 pub fn answering() -> bool {
-    let Some(path) = socket_path() else { return false };
+    let Some(path) = socket_path() else {
+        return false;
+    };
     let probe = std::thread::Builder::new()
         .name("airc-daemon-answering".into())
         .spawn(move || {
@@ -140,8 +142,12 @@ pub fn spawn() -> Spawned {
         StartRoute::Refuse(why) => return Spawned::Failed(why),
         StartRoute::SpawnDirect(note) => note,
     };
-    let Some(scope) = scope_home() else { return Spawned::NoHome };
-    let Some(home) = scope.parent().map(|p| p.to_path_buf()) else { return Spawned::NoHome };
+    let Some(scope) = scope_home() else {
+        return Spawned::NoHome;
+    };
+    let Some(home) = scope.parent().map(|p| p.to_path_buf()) else {
+        return Spawned::NoHome;
+    };
     if socket_path().is_none() {
         return Spawned::Failed(
             "the machine socket path is unresolvable (`airc ipc-endpoint` answered nothing usable) — \
@@ -154,8 +160,14 @@ pub fn spawn() -> Spawned {
     // provisions the daemon's GitHub token itself, or logs that it could not. The core
     // starts airc only the way airc starts itself.
     let (log, log_note) = match daemon_log(&home) {
-        Ok(file) => (std::process::Stdio::from(file), "its words are in ~/.continuum/logs/airc-daemon.log".to_string()),
-        Err(e) => (std::process::Stdio::null(), format!("its words are lost: airc-daemon.log could not be opened ({e})")),
+        Ok(file) => (
+            std::process::Stdio::from(file),
+            "its words are in ~/.continuum/logs/airc-daemon.log".to_string(),
+        ),
+        Err(e) => (
+            std::process::Stdio::null(),
+            format!("its words are lost: airc-daemon.log could not be opened ({e})"),
+        ),
     };
     // The one quiet launch policy (no console window: the boot task has none; stdin closed).
     let mut command = continuum_cli_lifecycle::process::quiet_command("airc");
@@ -268,21 +280,29 @@ fn airc_supervisor_state() -> SupervisorState {
 /// (exit 113, "Could not find service") is Absent; "no such domain" (exit 112, measured
 /// by Cormac on the IntelMac for a gui domain with no login) is NoSession. Both permit a
 /// direct start. Anything else stays Unreadable with launchd's words.
-fn supervisor_state_from(answer: &crate::system_resources::bounded_command::Captured) -> SupervisorState {
+fn supervisor_state_from(
+    answer: &crate::system_resources::bounded_command::Captured,
+) -> SupervisorState {
     use crate::system_resources::bounded_command::Captured;
     match answer {
         Captured::Exited { code: Some(0), .. } => SupervisorState::Registered,
-        Captured::Exited { code: Some(113), stderr, .. } if stderr.contains("Could not find service") => {
-            SupervisorState::Absent
-        }
-        Captured::Exited { code: Some(112), .. } => SupervisorState::NoSession,
+        Captured::Exited {
+            code: Some(113),
+            stderr,
+            ..
+        } if stderr.contains("Could not find service") => SupervisorState::Absent,
+        Captured::Exited {
+            code: Some(112), ..
+        } => SupervisorState::NoSession,
         Captured::Exited { code, stderr, .. } => SupervisorState::Unreadable(format!(
             "launchctl print exited {}: {}",
             code.map_or_else(|| "on a signal".to_string(), |c| c.to_string()),
             stderr.trim()
         )),
         Captured::TimedOut => SupervisorState::Unreadable("launchctl print timed out".into()),
-        Captured::Unstartable { error } => SupervisorState::Unreadable(format!("launchctl print could not run: {error}")),
+        Captured::Unstartable { error } => {
+            SupervisorState::Unreadable(format!("launchctl print could not run: {error}"))
+        }
     }
 }
 
@@ -297,8 +317,12 @@ fn start_through_airc_supervisor() -> Spawned {
         // and killing it would restart that from zero (Cormac's review of #4672). A plain
         // kickstart starts the job only if it is not running.
         match capture("launchctl", &["kickstart", &target], ENDPOINT_RESOLVE_BOUND) {
-            Captured::Exited { code: Some(0), .. } => Spawned::Issued(format!("airc's login supervisor {target}")),
-            other => Spawned::Failed(format!("{target} is registered but launchd did not start it: {other:?}")),
+            Captured::Exited { code: Some(0), .. } => {
+                Spawned::Issued(format!("airc's login supervisor {target}"))
+            }
+            other => Spawned::Failed(format!(
+                "{target} is registered but launchd did not start it: {other:?}"
+            )),
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -315,7 +339,10 @@ fn start_through_airc_supervisor() -> Spawned {
 fn daemon_log(home: &std::path::Path) -> std::io::Result<std::fs::File> {
     let dir = home.join(".continuum").join("logs");
     std::fs::create_dir_all(&dir)?;
-    std::fs::OpenOptions::new().create(true).append(true).open(dir.join("airc-daemon.log"))
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("airc-daemon.log"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -352,7 +379,9 @@ mod tests {
     fn the_endpoint_is_the_resolvers_last_nonempty_line_or_nothing() {
         assert_eq!(
             resolved_endpoint(Some("/Users/x/.airc/runtime/airc-machine-ab-v5.sock\n")),
-            Some(PathBuf::from("/Users/x/.airc/runtime/airc-machine-ab-v5.sock"))
+            Some(PathBuf::from(
+                "/Users/x/.airc/runtime/airc-machine-ab-v5.sock"
+            ))
         );
         assert_eq!(resolved_endpoint(Some("\n")), None);
         assert_eq!(resolved_endpoint(Some("")), None);
@@ -364,8 +393,14 @@ mod tests {
     // unreadable launchd was treated as "no supervisor".
     #[test]
     fn a_registered_supervisor_is_never_bypassed_and_an_unreadable_one_refuses() {
-        assert_eq!(start_route(&SupervisorState::Registered), StartRoute::ThroughSupervisor);
-        assert_eq!(start_route(&SupervisorState::Absent), StartRoute::SpawnDirect(String::new()));
+        assert_eq!(
+            start_route(&SupervisorState::Registered),
+            StartRoute::ThroughSupervisor
+        );
+        assert_eq!(
+            start_route(&SupervisorState::Absent),
+            StartRoute::SpawnDirect(String::new())
+        );
         // what this also catches (Cormac's review of #4672): a core booted to the login
         // screen has no gui domain, so no supervisor can run; it starts directly and the
         // route says it is tokenless instead of refusing.
@@ -387,8 +422,14 @@ mod tests {
     #[test]
     fn spawns_worst_case_fits_the_budget_its_caller_waits() {
         let worst = spawn_worst_case();
-        assert!(worst <= SPAWN_BUDGET, "spawn can take {worst:?}, callers wait {SPAWN_BUDGET:?}");
-        assert!(worst > AUTOSTART_BOUND + ENDPOINT_RESOLVE_BOUND * 2, "the sum must include every bound it runs under");
+        assert!(
+            worst <= SPAWN_BUDGET,
+            "spawn can take {worst:?}, callers wait {SPAWN_BUDGET:?}"
+        );
+        assert!(
+            worst > AUTOSTART_BOUND + ENDPOINT_RESOLVE_BOUND * 2,
+            "the sum must include every bound it runs under"
+        );
     }
 
     // what this catches (review of #4672): every nonzero `launchctl print` read as
@@ -398,24 +439,44 @@ mod tests {
     #[test]
     fn only_launchds_no_such_service_answer_permits_a_direct_start() {
         use crate::system_resources::bounded_command::Captured;
-        let exited = |code: i32, stderr: &str| Captured::Exited { code: Some(code), stdout: String::new(), stderr: stderr.into(), truncated: false, cleanup: None };
-        assert_eq!(supervisor_state_from(&exited(0, "")), SupervisorState::Registered);
+        let exited = |code: i32, stderr: &str| Captured::Exited {
+            code: Some(code),
+            stdout: String::new(),
+            stderr: stderr.into(),
+            truncated: false,
+            cleanup: None,
+        };
         assert_eq!(
-            supervisor_state_from(&exited(113, "Bad request.\nCould not find service \"airc-join\" in domain for user gui: 501\n")),
+            supervisor_state_from(&exited(0, "")),
+            SupervisorState::Registered
+        );
+        assert_eq!(
+            supervisor_state_from(&exited(
+                113,
+                "Bad request.\nCould not find service \"airc-join\" in domain for user gui: 501\n"
+            )),
             SupervisorState::Absent
         );
         assert_eq!(
-            supervisor_state_from(&exited(112, "Bad request.\nCould not find domain for user gui: 99999\n")),
+            supervisor_state_from(&exited(
+                112,
+                "Bad request.\nCould not find domain for user gui: 99999\n"
+            )),
             SupervisorState::NoSession
         );
         for denied in [
             exited(113, "something else entirely"),
             exited(1, "Operation not permitted"),
             Captured::TimedOut,
-            Captured::Unstartable { error: "No such file or directory".into() },
+            Captured::Unstartable {
+                error: "No such file or directory".into(),
+            },
         ] {
             let state = supervisor_state_from(&denied);
-            assert!(matches!(state, SupervisorState::Unreadable(_)), "{denied:?} read as {state:?}");
+            assert!(
+                matches!(state, SupervisorState::Unreadable(_)),
+                "{denied:?} read as {state:?}"
+            );
             assert!(matches!(start_route(&state), StartRoute::Refuse(_)));
         }
     }

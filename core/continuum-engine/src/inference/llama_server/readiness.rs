@@ -18,7 +18,6 @@ pub(super) fn ready_budget(base: Duration, loading_and_alive: bool) -> Duration 
     }
 }
 
-
 /// Measured loading work for one owned child. Labels and repeated samples do not
 /// renew the existing quiet allowance. After the last measured advance (including
 /// a stage reaching 1.0), unmeasured context initialization and warmup must finish
@@ -30,7 +29,6 @@ pub(super) struct ReadyLoadProgress {
     pub(super) last_advanced: Duration,
 }
 
-
 /// Existing native load callback snapshot carried by the health response.
 #[derive(serde::Deserialize)]
 pub(super) struct LoadProgressSample {
@@ -40,15 +38,18 @@ pub(super) struct LoadProgressSample {
     pub(super) value: f64,
 }
 
-
 #[derive(serde::Deserialize)]
 pub(super) struct LoadingHealth {
     pub(super) load_progress: Option<LoadProgressSample>,
 }
 
-
 impl ReadyLoadProgress {
-    pub(super) fn observe(&mut self, sample: &LoadProgressSample, pid: u32, elapsed: Duration) -> bool {
+    pub(super) fn observe(
+        &mut self,
+        sample: &LoadProgressSample,
+        pid: u32,
+        elapsed: Duration,
+    ) -> bool {
         if sample.pid != pid {
             return false;
         }
@@ -85,12 +86,10 @@ impl ReadyLoadProgress {
     }
 }
 
-
 /// Poll cadence while waiting for `/health`. 503 → still loading, keep waiting.
 pub(super) const READY_POLL: Duration = Duration::from_millis(500);
 
 impl LlamaServerProcess {
-
     pub(super) async fn wait_ready(&self) -> Result<(), LlamaServerError> {
         // The live lane keeps the tight 90s fail-loud budget; an ephemeral
         // measurement lane gets the co-resident cold-large-model budget (it loads a

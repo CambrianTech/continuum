@@ -102,7 +102,11 @@ impl ReresolvingDaemonClient {
     /// The wiring used at boot: a real daemon client that re-resolves
     /// through `airc ipc-endpoint`.
     pub fn against_live_daemon(socket: PathBuf) -> Self {
-        Self::new(socket, Arc::new(DiscoverySocketResolver), live_daemon_client)
+        Self::new(
+            socket,
+            Arc::new(DiscoverySocketResolver),
+            live_daemon_client,
+        )
     }
 
     async fn snapshot(&self) -> Arc<dyn AircDaemonClient> {
@@ -135,10 +139,7 @@ impl AircDaemonClient for ReresolvingDaemonClient {
         }
     }
 
-    async fn inbox(
-        &self,
-        request: InboxRequest,
-    ) -> Result<InboxResponse, DaemonCallError> {
+    async fn inbox(&self, request: InboxRequest) -> Result<InboxResponse, DaemonCallError> {
         match self.snapshot().await.inbox(request.clone()).await {
             Err(DaemonCallError::Unreachable(cause)) => {
                 self.reresolve(&cause).await?.inbox(request).await
@@ -256,8 +257,7 @@ mod tests {
     #[tokio::test]
     async fn an_unreachable_daemon_re_resolves_and_retries_once() {
         let resolver = Resolver::ok();
-        let client =
-            ReresolvingDaemonClient::new("dead.sock".into(), resolver.clone(), factory);
+        let client = ReresolvingDaemonClient::new("dead.sock".into(), resolver.clone(), factory);
 
         let outcome = client.inbox(request()).await;
 
@@ -266,7 +266,11 @@ mod tests {
             SECOND_CLIENT,
             "retry must use the re-resolved client"
         );
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 1, "exactly one re-resolve");
+        assert_eq!(
+            resolver.calls.load(Ordering::SeqCst),
+            1,
+            "exactly one re-resolve"
+        );
     }
 
     // what this catches: re-resolving on ANY error would mask real faults
@@ -275,8 +279,7 @@ mod tests {
     #[tokio::test]
     async fn a_non_reachability_error_never_re_resolves() {
         let resolver = Resolver::ok();
-        let client =
-            ReresolvingDaemonClient::new("rejects.sock".into(), resolver.clone(), factory);
+        let client = ReresolvingDaemonClient::new("rejects.sock".into(), resolver.clone(), factory);
 
         let outcome = client.inbox(request()).await;
 
@@ -284,7 +287,11 @@ mod tests {
             outcome.unwrap_err().to_string().contains("not a member"),
             "original error surfaces"
         );
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 0, "no re-resolve attempted");
+        assert_eq!(
+            resolver.calls.load(Ordering::SeqCst),
+            0,
+            "no re-resolve attempted"
+        );
     }
 
     // what this catches: [[no-fallbacks-ever]] — when re-resolution
@@ -294,13 +301,18 @@ mod tests {
     #[tokio::test]
     async fn a_failed_re_resolution_reports_both_causes() {
         let resolver = Resolver::failing();
-        let client =
-            ReresolvingDaemonClient::new("dead.sock".into(), resolver.clone(), factory);
+        let client = ReresolvingDaemonClient::new("dead.sock".into(), resolver.clone(), factory);
 
         let error = client.inbox(request()).await.unwrap_err().to_string();
 
-        assert!(error.contains("not reachable"), "original cause kept: {error}");
-        assert!(error.contains("ipc-endpoint"), "re-resolution cause kept: {error}");
+        assert!(
+            error.contains("not reachable"),
+            "original cause kept: {error}"
+        );
+        assert!(
+            error.contains("ipc-endpoint"),
+            "re-resolution cause kept: {error}"
+        );
     }
 
     // what this catches: IntelMac's #3850 review — the recovery must be
@@ -332,13 +344,16 @@ mod tests {
     #[tokio::test]
     async fn a_repaired_client_is_reused_by_later_calls() {
         let resolver = Resolver::ok();
-        let client =
-            ReresolvingDaemonClient::new("dead.sock".into(), resolver.clone(), factory);
+        let client = ReresolvingDaemonClient::new("dead.sock".into(), resolver.clone(), factory);
 
         let _ = client.inbox(request()).await;
         let second = client.inbox(request()).await;
 
         assert_eq!(second.unwrap_err().to_string(), SECOND_CLIENT);
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 1, "no second re-resolve");
+        assert_eq!(
+            resolver.calls.load(Ordering::SeqCst),
+            1,
+            "no second re-resolve"
+        );
     }
 }

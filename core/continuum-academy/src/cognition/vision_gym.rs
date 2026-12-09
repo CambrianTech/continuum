@@ -64,11 +64,11 @@ fn render_png(shapes: &[Placed]) -> Vec<u8> {
                 }
                 let (dx, dy) = (x - cx, y - cy);
                 let inside = match p.shape {
-                    0 => dx * dx + dy * dy <= r * r,                  // circle
-                    1 => dx.abs() <= r - 8 && dy.abs() <= r - 8,      // square
+                    0 => dx * dx + dy * dy <= r * r,             // circle
+                    1 => dx.abs() <= r - 8 && dy.abs() <= r - 8, // square
                     _ => {
                         // upright triangle: apex at top, base at bottom
-                        let fy = (dy + r) as f32 / (2 * r) as f32;    // 0 top → 1 bottom
+                        let fy = (dy + r) as f32 / (2 * r) as f32; // 0 top → 1 bottom
                         dy.abs() <= r && (dx.abs() as f32) <= fy * r as f32
                     }
                 };
@@ -173,7 +173,10 @@ mod tests {
     fn gym_is_deterministic_parseable_and_oracle_held_out() {
         let a = vision_qa_jsonl();
         let b = vision_qa_jsonl();
-        assert!(std::ptr::eq(a, b) || a == b, "one build per process, stable");
+        assert!(
+            std::ptr::eq(a, b) || a == b,
+            "one build per process, stable"
+        );
         let mut n = 0;
         for line in a.lines() {
             let task: crate::cognition::eval::EvalTask =
@@ -188,7 +191,11 @@ mod tests {
             );
             let setup = task.setup_shell.expect("stages the image");
             assert!(setup.contains("look.png") && setup.contains("openssl base64"));
-            assert_eq!(task.needs_tools, Some(true), "seeing is an ACT — tools offered");
+            assert_eq!(
+                task.needs_tools,
+                Some(true),
+                "seeing is an ACT — tools offered"
+            );
             n += 1;
         }
         assert_eq!(n, 16);
@@ -200,8 +207,16 @@ mod tests {
     #[test]
     fn rendered_pngs_contain_the_declared_colors() {
         let placed = vec![
-            Placed { shape: 0, color: 0, cell: 0 },
-            Placed { shape: 1, color: 1, cell: 3 },
+            Placed {
+                shape: 0,
+                color: 0,
+                cell: 0,
+            },
+            Placed {
+                shape: 1,
+                color: 1,
+                cell: 3,
+            },
         ];
         let png = render_png(&placed);
         let img = image::load_from_memory(&png).expect("valid png").to_rgba8();

@@ -15,21 +15,30 @@ pub struct Frequency {
 
 impl Frequency {
     pub fn new(half_life_ms: Option<u64>, pricing: Pricing) -> Self {
-        Self { half_life_ms, pricing }
+        Self {
+            half_life_ms,
+            pricing,
+        }
     }
 }
 
 impl WorkingSetPolicy for Frequency {
     fn name(&self) -> String {
         match self.half_life_ms {
-            Some(half_life) if half_life % DAY_MS == 0 => format!("frequency {}d", half_life / DAY_MS),
+            Some(half_life) if half_life % DAY_MS == 0 => {
+                format!("frequency {}d", half_life / DAY_MS)
+            }
             Some(half_life) => format!("frequency {}h", half_life / 3_600_000),
             None => "frequency all".to_owned(),
         }
     }
 
     fn head_for_epoch(&self, history: &History<'_>, budget_tokens: u32) -> HeadSet {
-        self.pricing.head(history, &occurrence(history, self.half_life_ms, None), budget_tokens)
+        self.pricing.head(
+            history,
+            &occurrence(history, self.half_life_ms, None),
+            budget_tokens,
+        )
     }
 }
 

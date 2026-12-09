@@ -26,13 +26,23 @@ pub(crate) struct FakeEngineCache {
 
 impl FakeEngineCache {
     pub(crate) fn holding(held: u64) -> Arc<Self> {
-        Arc::new(Self { asked: std::sync::Mutex::new(Vec::new()), held: std::sync::Mutex::new(held), refusal: None, gate: None })
+        Arc::new(Self {
+            asked: std::sync::Mutex::new(Vec::new()),
+            held: std::sync::Mutex::new(held),
+            refusal: None,
+            gate: None,
+        })
     }
     pub(crate) fn full(grant_mib: u32) -> Arc<Self> {
         Self::holding(u64::from(grant_mib) * MIB)
     }
     fn refusing(refusal: PromptCacheRefusal) -> Arc<Self> {
-        Arc::new(Self { asked: std::sync::Mutex::new(Vec::new()), held: std::sync::Mutex::new(0), refusal: Some(refusal), gate: None })
+        Arc::new(Self {
+            asked: std::sync::Mutex::new(Vec::new()),
+            held: std::sync::Mutex::new(0),
+            refusal: Some(refusal),
+            gate: None,
+        })
     }
     pub(crate) fn asked(&self) -> Vec<u64> {
         self.asked.lock().unwrap().clone() // JUSTIFIED unwrap: a test mutex
@@ -55,7 +65,10 @@ impl PromptCacheControl for FakeEngineCache {
         let mut held = self.held.lock().unwrap(); // JUSTIFIED unwrap: a test mutex
         let freed = held.saturating_sub(limit_mib.get() * MIB);
         *held -= freed;
-        Ok(PromptCacheLimit { held_bytes: *held, freed_bytes: freed })
+        Ok(PromptCacheLimit {
+            held_bytes: *held,
+            freed_bytes: freed,
+        })
     }
 }
 
@@ -81,22 +94,50 @@ pub(crate) fn serving(grant_mib: u32) -> ServingSnapshot {
 
 /// The poll the monitor would publish: `deficit` host bytes, the cache's reported bytes at Batch
 /// beside `others` at higher priorities, and RAM "used" `used` of `total`.
-pub(crate) fn poll(shedder: &PromptCacheShedder, deficit: u64, others: &[HeldAtPriority], (used, total): (u64, u64)) -> PressureSnapshot {
-    let mut held_by_priority = vec![HeldAtPriority { priority: PRIORITY, bytes: shedder.report().bytes }];
+pub(crate) fn poll(
+    shedder: &PromptCacheShedder,
+    deficit: u64,
+    others: &[HeldAtPriority],
+    (used, total): (u64, u64),
+) -> PressureSnapshot {
+    let mut held_by_priority = vec![HeldAtPriority {
+        priority: PRIORITY,
+        bytes: shedder.report().bytes,
+    }];
     held_by_priority.extend_from_slice(others);
-    PressureSnapshot { total_bytes: total, available_bytes: total - used, deficit_bytes: deficit, held_by_priority, ..PressureSnapshot::default() }
+    PressureSnapshot {
+        total_bytes: total,
+        available_bytes: total - used,
+        deficit_bytes: deficit,
+        held_by_priority,
+        ..PressureSnapshot::default()
+    }
 }
 
 /// A shedder over `cache`, with the senders that play the daemon and the monitor.
-pub(crate) fn rig(cache: Arc<FakeEngineCache>, grant_mib: u32) -> (PromptCacheShedder, watch::Sender<ServingSnapshot>, watch::Sender<PressureSnapshot>) {
+pub(crate) fn rig(
+    cache: Arc<FakeEngineCache>,
+    grant_mib: u32,
+) -> (
+    PromptCacheShedder,
+    watch::Sender<ServingSnapshot>,
+    watch::Sender<PressureSnapshot>,
+) {
     let (serving_tx, serving_rx) = watch::channel(serving(grant_mib));
     let (pressure_tx, pressure_rx) = watch::channel(PressureSnapshot::default());
-    let shedder = PromptCacheShedder::new(cache, serving_rx, pressure_rx, tokio::runtime::Handle::current());
+    let shedder = PromptCacheShedder::new(
+        cache,
+        serving_rx,
+        pressure_rx,
+        tokio::runtime::Handle::current(),
+    );
     (shedder, serving_tx, pressure_tx)
 }
 
 async fn run(step: Option<JoinHandle<()>>) {
-    step.expect("test: a step was started").await.expect("test: the step ran to the end");
+    step.expect("test: a step was started")
+        .await
+        .expect("test: the step ran to the end");
 }
 
 const GIB: u64 = 1 << 30;
@@ -109,13 +150,24 @@ const QUIET_RAM: (u64, u64) = (0, 64 * GIB);
 async fn the_host_deficit_lowers_the_cache_first_by_its_share() {
     let cache = FakeEngineCache::full(M5_GRANT_MIB);
     let (shedder, _serving, pressure) = rig(cache.clone(), M5_GRANT_MIB);
-    let minds = [HeldAtPriority { priority: MemoryPriority::Interactive, bytes: 2 * GIB }];
+    let minds = [HeldAtPriority {
+        priority: MemoryPriority::Interactive,
+        bytes: 2 * GIB,
+    }];
     let snapshot = poll(&shedder, 4 * GIB, &minds, QUIET_RAM);
-    assert_eq!(snapshot.deficit_at(MemoryPriority::Interactive), 0, "the cache yields first: nothing left for the minds");
+    assert_eq!(
+        snapshot.deficit_at(MemoryPriority::Interactive),
+        0,
+        "the cache yields first: nothing left for the minds"
+    );
     pressure.send_replace(snapshot);
     run(shedder.shed_now()).await;
     assert_eq!(cache.asked(), vec![u64::from(M5_GRANT_MIB) - 4_096]);
-    assert_eq!(shedder.report().bytes, (u64::from(M5_GRANT_MIB) - 4_096) * MIB, "it reports what the engine said it holds");
+    assert_eq!(
+        shedder.report().bytes,
+        (u64::from(M5_GRANT_MIB) - 4_096) * MIB,
+        "it reports what the engine said it holds"
+    );
 }
 
 // what this catches: the fixed-fraction RAM gate lowering the cache on a host the OS calls normal,
@@ -126,12 +178,18 @@ async fn only_the_os_deficit_lowers_the_cache() {
     let cache = FakeEngineCache::full(M5_GRANT_MIB);
     let (shedder, serving_tx, pressure) = rig(cache.clone(), M5_GRANT_MIB);
     let snapshot = poll(&shedder, 0, &[], (60 * GIB, 64 * GIB));
-    assert!(snapshot.deficit_at(PRIORITY) > 0, "test: the RAM gate alone reads an overrun at Batch");
+    assert!(
+        snapshot.deficit_at(PRIORITY) > 0,
+        "test: the RAM gate alone reads an overrun at Batch"
+    );
     pressure.send_replace(snapshot);
     assert!(shedder.shed_now().is_none());
     pressure.send_replace(poll(&shedder, 4 * GIB, &[], QUIET_RAM));
     serving_tx.send_modify(|s| s.ready = false);
-    assert!(shedder.shed_now().is_none(), "no engine serving: nothing to lower");
+    assert!(
+        shedder.shed_now().is_none(),
+        "no engine serving: nothing to lower"
+    );
     assert!(cache.asked().is_empty());
 }
 
@@ -144,18 +202,38 @@ async fn the_cache_is_raised_by_the_measured_headroom_only_after_it_was_lowered(
     let room = NonZeroU64::new(GIB).expect("test: nonzero");
     let cache = FakeEngineCache::full(M5_GRANT_MIB);
     let (shedder, _serving, pressure) = rig(cache.clone(), M5_GRANT_MIB);
-    assert!(shedder.take_again_now(room).is_none(), "never lowered: nothing to take back");
+    assert!(
+        shedder.take_again_now(room).is_none(),
+        "never lowered: nothing to take back"
+    );
     pressure.send_replace(poll(&shedder, 4 * GIB, &[], QUIET_RAM));
     run(shedder.shed_now()).await;
-    let (step, claimed) = shedder.take_again_now(room).expect("test: a raise within the room");
+    let (step, claimed) = shedder
+        .take_again_now(room)
+        .expect("test: a raise within the room");
     step.await.expect("test: the raise ran");
     assert_eq!(claimed, GIB);
-    assert_eq!(cache.asked(), vec![u64::from(M5_GRANT_MIB) - 4_096, u64::from(M5_GRANT_MIB) - 3_072]);
-    assert!(shedder.take_again_now(room).is_none(), "the room it was given is not filled yet: nothing more");
+    assert_eq!(
+        cache.asked(),
+        vec![
+            u64::from(M5_GRANT_MIB) - 4_096,
+            u64::from(M5_GRANT_MIB) - 3_072
+        ]
+    );
+    assert!(
+        shedder.take_again_now(room).is_none(),
+        "the room it was given is not filled yet: nothing more"
+    );
     let wide = NonZeroU64::new(64 * GIB).expect("test: nonzero");
-    let (step, _) = shedder.take_again_now(wide).expect("test: room past the unfilled part");
+    let (step, _) = shedder
+        .take_again_now(wide)
+        .expect("test: room past the unfilled part");
     step.await.expect("test: the raise ran");
-    assert_eq!(cache.asked().last(), Some(&u64::from(M5_GRANT_MIB)), "never past the launch grant");
+    assert_eq!(
+        cache.asked().last(),
+        Some(&u64::from(M5_GRANT_MIB)),
+        "never past the launch grant"
+    );
 }
 
 // what this catches: two steps racing on the engine (a lowering and a raise, or two lowerings from
@@ -175,7 +253,12 @@ async fn one_step_on_the_engine_at_a_time() {
     let first = shedder.shed_now();
     assert!(first.is_some());
     assert!(shedder.shed_now().is_none(), "a step is in flight");
-    assert!(shedder.take_again_now(NonZeroU64::new(64 * GIB).expect("test: nonzero")).is_none(), "no raise beside a lowering");
+    assert!(
+        shedder
+            .take_again_now(NonZeroU64::new(64 * GIB).expect("test: nonzero"))
+            .is_none(),
+        "no raise beside a lowering"
+    );
     gate.add_permits(1);
     run(first).await;
     gate.add_permits(1);
@@ -193,10 +276,18 @@ async fn a_cache_holding_less_than_its_limit_frees_its_share_in_one_step() {
     let (shedder, _serving, pressure) = rig(cache.clone(), M5_GRANT_MIB);
     pressure.send_replace(poll(&shedder, GIB, &[], QUIET_RAM));
     run(shedder.shed_now()).await;
-    assert_eq!(cache.asked(), vec![u64::from(M5_GRANT_MIB) - 1_024, 1_024], "two calls, never more");
+    assert_eq!(
+        cache.asked(),
+        vec![u64::from(M5_GRANT_MIB) - 1_024, 1_024],
+        "two calls, never more"
+    );
     pressure.send_replace(poll(&shedder, GIB, &[], QUIET_RAM));
     run(shedder.shed_now()).await;
-    assert_eq!(cache.asked(), vec![u64::from(M5_GRANT_MIB) - 1_024, 1_024, 1], "planned from the 1 GiB it holds, down to the route's floor");
+    assert_eq!(
+        cache.asked(),
+        vec![u64::from(M5_GRANT_MIB) - 1_024, 1_024, 1],
+        "planned from the 1 GiB it holds, down to the route's floor"
+    );
 }
 
 // what this catches: a spent or missing lever wedging the shed path. An engine older than fork
@@ -227,14 +318,50 @@ async fn a_refusal_or_a_spent_cache_is_said_and_never_wedges() {
 #[test]
 fn only_a_different_engine_starts_again_from_its_launch_grant() {
     use super::lever::{current_limit, LastSet};
-    let engine = |pid| Some(EngineIncarnation { pid, started_s: 100, port: 8080 });
-    let set = |engine, mib| Some(LastSet { engine, limit_mib: NonZeroU64::new(mib).unwrap(), held_bytes: 0 }); // JUSTIFIED unwrap: test literals are nonzero
+    let engine = |pid| {
+        Some(EngineIncarnation {
+            pid,
+            started_s: 100,
+            port: 8080,
+        })
+    };
+    let set = |engine, mib| {
+        Some(LastSet {
+            engine,
+            limit_mib: NonZeroU64::new(mib).unwrap(),
+            held_bytes: 0,
+        })
+    }; // JUSTIFIED unwrap: test literals are nonzero
     let grant = NonZeroU64::new(9_369).unwrap(); // JUSTIFIED unwrap: a nonzero test literal
     let limit = |last, now| current_limit(last, now, grant).limit_mib.get();
-    assert_eq!(limit(set(engine(7), 4_000), engine(7)), 4_000, "the same engine");
-    assert_eq!(limit(set(engine(7), 4_000), engine(8)), 9_369, "a relaunched engine");
-    assert_eq!(current_limit(set(engine(7), 4_000), engine(8), grant).held_bytes, None, "its contents unknown");
-    assert_eq!(limit(set(engine(7), 4_000), None), 4_000, "an unknown engine is never raised");
-    assert_eq!(limit(set(engine(7), 12_000), engine(7)), 9_369, "never above the grant");
-    assert_eq!(limit(None, engine(7)), 9_369, "nothing set: the launch grant");
+    assert_eq!(
+        limit(set(engine(7), 4_000), engine(7)),
+        4_000,
+        "the same engine"
+    );
+    assert_eq!(
+        limit(set(engine(7), 4_000), engine(8)),
+        9_369,
+        "a relaunched engine"
+    );
+    assert_eq!(
+        current_limit(set(engine(7), 4_000), engine(8), grant).held_bytes,
+        None,
+        "its contents unknown"
+    );
+    assert_eq!(
+        limit(set(engine(7), 4_000), None),
+        4_000,
+        "an unknown engine is never raised"
+    );
+    assert_eq!(
+        limit(set(engine(7), 12_000), engine(7)),
+        9_369,
+        "never above the grant"
+    );
+    assert_eq!(
+        limit(None, engine(7)),
+        9_369,
+        "nothing set: the launch grant"
+    );
 }

@@ -16,9 +16,7 @@
 use std::sync::Arc;
 
 use crate::modules::cognition::CognitionState;
-use crate::persona::model_selection::{
-    select_model, ModelSelectionRequest, ModelSelectionResult,
-};
+use crate::persona::model_selection::{select_model, ModelSelectionRequest, ModelSelectionResult};
 use crate::sdk_codegen::CommandError;
 
 crate::action_command! {

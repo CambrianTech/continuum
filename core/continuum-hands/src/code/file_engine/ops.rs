@@ -82,7 +82,12 @@ impl FileEngine {
         content: &str,
         description: Option<&str>,
     ) -> Result<WriteResult, FileEngineError> {
-        self.write_in(relative_path, content, description, &crate::code::path_security::ReadScope::Sandbox)
+        self.write_in(
+            relative_path,
+            content,
+            description,
+            &crate::code::path_security::ReadScope::Sandbox,
+        )
     }
 
     /// [`Self::write`] under the caller's scope: an unconfined caller may write an absolute
@@ -176,7 +181,12 @@ impl FileEngine {
         edit_mode: &EditMode,
         description: Option<&str>,
     ) -> Result<WriteResult, FileEngineError> {
-        self.edit_in(relative_path, edit_mode, description, &crate::code::path_security::ReadScope::Sandbox)
+        self.edit_in(
+            relative_path,
+            edit_mode,
+            description,
+            &crate::code::path_security::ReadScope::Sandbox,
+        )
     }
 
     /// [`Self::edit`] under the caller's scope (see [`Self::write_in`]).
@@ -250,8 +260,8 @@ impl FileEngine {
         // gate cannot see it. Refuse the same way, for the same reason: the tool can prove
         // this specific harm. Measured on sympy-21379 — a 2-line edit calling an unimported
         // `clear_cache` reported success and destroyed 14 passing tests.
-        if let Some((names, one)) = introduced_undefined_calls(&abs_path, &old_content, &new_content)
-            .and_then(|names| {
+        if let Some((names, one)) =
+            introduced_undefined_calls(&abs_path, &old_content, &new_content).and_then(|names| {
                 let one = names.first()?.clone();
                 Some((names, one))
             })
@@ -658,5 +668,4 @@ impl FileEngine {
             error: None,
         }
     }
-
 }

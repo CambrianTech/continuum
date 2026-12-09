@@ -12,7 +12,9 @@ pub struct Teller<P: Component> {
 
 impl<P: Component> Clone for Teller<P> {
     fn clone(&self) -> Self {
-        Self { input: self.input.clone() }
+        Self {
+            input: self.input.clone(),
+        }
     }
 }
 
@@ -37,15 +39,26 @@ pub struct Running<P: Component> {
 }
 
 impl<P: Component> Running<P> {
-    pub(super) fn new(input: StageInput<Delivered<P::Input>>, worker: StageWorker<Delivered<P::Input>>, windows: super::wiring::Windows) -> Self {
-        Self { teller: Teller { input }, worker, windows }
+    pub(super) fn new(
+        input: StageInput<Delivered<P::Input>>,
+        worker: StageWorker<Delivered<P::Input>>,
+        windows: super::wiring::Windows,
+    ) -> Self {
+        Self {
+            teller: Teller { input },
+            worker,
+            windows,
+        }
     }
 
     /// Its window on `topic`, taken by the one owner that reserves room in it before producers send:
     /// a producer that must not lose a record grows the window first, synchronously. Taken once: the
     /// taker becomes the window's only sizer (the component's own `Ctx::resize` no longer reaches it),
     /// and a second take finds nothing. None when it hears no such topic, or it was taken.
-    pub fn take_window(&self, topic: continuum_flow::dataflow::TopicName) -> Option<std::sync::Arc<dyn continuum_flow::dataflow::Resize>> {
+    pub fn take_window(
+        &self,
+        topic: continuum_flow::dataflow::TopicName,
+    ) -> Option<std::sync::Arc<dyn continuum_flow::dataflow::Resize>> {
         self.windows.lock().remove(&topic)
     }
 

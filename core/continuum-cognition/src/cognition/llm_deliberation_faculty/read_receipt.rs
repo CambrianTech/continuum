@@ -25,18 +25,36 @@ impl LlmDeliberationFaculty {
     /// The newest event per room that the prompt just sent rendered: her stimulus and every
     /// conversation turn her view shows (room updates are conversation turns, keyed by event).
     pub(super) fn rendered_through(&self, ws: &Workspace) -> Vec<TurnSource> {
-        let stimulus = ws.turns.iter().rposition(|t| !t.is_self && t.voice == crate::cognition::workspace::TurnVoice::Speech);
+        let stimulus = ws
+            .turns
+            .iter()
+            .rposition(|t| !t.is_self && t.voice == crate::cognition::workspace::TurnVoice::Speech);
         let view = self.context_view.lock();
         let shown = |index: usize, source: &TurnSource| {
-            Some(index) == stimulus || view.as_ref().is_some_and(|v| v.renders("conversation", &source.event.to_string()))
+            Some(index) == stimulus
+                || view
+                    .as_ref()
+                    .is_some_and(|v| v.renders("conversation", &source.event.to_string()))
         };
-        let turns = ws.turns.iter().enumerate().filter_map(|(i, t)| t.source.filter(|s| shown(i, s)));
+        let turns = ws
+            .turns
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| t.source.filter(|s| shown(i, s)));
         let updates = ws
             .room_updates
             .iter()
-            .map(|m| TurnSource { room: m.room_id, event: m.event_id, lamport: m.lamport })
-            .filter(|source| view.as_ref().is_some_and(|v| v.renders("conversation", &source.event.to_string())));
-        let mut newest: std::collections::HashMap<uuid::Uuid, TurnSource> = std::collections::HashMap::new();
+            .map(|m| TurnSource {
+                room: m.room_id,
+                event: m.event_id,
+                lamport: m.lamport,
+            })
+            .filter(|source| {
+                view.as_ref()
+                    .is_some_and(|v| v.renders("conversation", &source.event.to_string()))
+            });
+        let mut newest: std::collections::HashMap<uuid::Uuid, TurnSource> =
+            std::collections::HashMap::new();
         for source in turns.chain(updates) {
             let entry = newest.entry(source.room).or_insert(source);
             if source.lamport > entry.lamport {
@@ -64,7 +82,10 @@ impl LlmDeliberationFaculty {
 /// The airc event each rendered newest line is, from the one revision the prompt carried. A line
 /// that revision does not hold (another room's, or one a newer arrival pushed out) is named and
 /// moves nothing.
-fn read_records(thread: &continuum_grounding::room_thread::RoomThread, rendered: Vec<TurnSource>) -> Vec<(uuid::Uuid, Arc<airc_core::TranscriptEvent>)> {
+fn read_records(
+    thread: &continuum_grounding::room_thread::RoomThread,
+    rendered: Vec<TurnSource>,
+) -> Vec<(uuid::Uuid, Arc<airc_core::TranscriptEvent>)> {
     rendered
         .into_iter()
         .filter_map(|source| match thread.item(source.event).filter(|_| thread.room == source.room) {
@@ -95,13 +116,36 @@ mod tests {
     #[test]
     fn a_receipt_resolves_against_the_revision_its_prompt_carried() {
         let (room, peer) = (uuid::Uuid::from_u128(9), uuid::Uuid::from_u128(2));
-        let a = RoomThread::new(room).with((1..=2).map(|n| said(room, n, n as u64, peer, "line")), 2).unwrap_or_default();
-        let b = a.with((3..=4).map(|n| said(room, n, n as u64, peer, "line")), 2).unwrap_or_default();
-        let newest_of_a = TurnSource { room, event: uuid::Uuid::from_u128(2), lamport: 2 };
+        let a = RoomThread::new(room)
+            .with((1..=2).map(|n| said(room, n, n as u64, peer, "line")), 2)
+            .unwrap_or_default();
+        let b = a
+            .with((3..=4).map(|n| said(room, n, n as u64, peer, "line")), 2)
+            .unwrap_or_default();
+        let newest_of_a = TurnSource {
+            room,
+            event: uuid::Uuid::from_u128(2),
+            lamport: 2,
+        };
         let from_a = read_records(&a, vec![newest_of_a]);
-        assert_eq!(from_a.iter().map(|(r, e)| (*r, e.lamport)).collect::<Vec<_>>(), [(room, 2)]);
-        assert!(read_records(&b, vec![newest_of_a]).is_empty(), "the newer revision no longer holds it");
-        let elsewhere = TurnSource { room: uuid::Uuid::from_u128(10), ..newest_of_a };
-        assert!(read_records(&a, vec![elsewhere]).is_empty(), "another room's line is not this thread's");
+        assert_eq!(
+            from_a
+                .iter()
+                .map(|(r, e)| (*r, e.lamport))
+                .collect::<Vec<_>>(),
+            [(room, 2)]
+        );
+        assert!(
+            read_records(&b, vec![newest_of_a]).is_empty(),
+            "the newer revision no longer holds it"
+        );
+        let elsewhere = TurnSource {
+            room: uuid::Uuid::from_u128(10),
+            ..newest_of_a
+        };
+        assert!(
+            read_records(&a, vec![elsewhere]).is_empty(),
+            "another room's line is not this thread's"
+        );
     }
 }

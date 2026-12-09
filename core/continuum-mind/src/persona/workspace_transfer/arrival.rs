@@ -15,26 +15,53 @@ pub enum ArrivalOutcome {
     Current { branch: String, sha: String },
     /// Same branch already contains the fetched history; keep unpublished commits
     /// and edits in place. This is local continuity, not a successful push/transfer.
-    LocalWorkPreserved { branch: String, sha: String, remote_sha: String, local_commits: u64, dirty: bool },
+    LocalWorkPreserved {
+        branch: String,
+        sha: String,
+        remote_sha: String,
+        local_commits: u64,
+        dirty: bool,
+    },
     /// The branch is checked out at the fetched commit. `stranded` names the ref that
     /// holds what this node had (its own commits and any dirty edit) when it diverged.
-    Transferred { branch: String, sha: String, from_node: Option<String>, stranded: Option<String> },
+    Transferred {
+        branch: String,
+        sha: String,
+        from_node: Option<String>,
+        stranded: Option<String>,
+    },
     /// A git step failed after the fetch; `stage` names it. The checkout is whatever
     /// that step left — the caller's probe carries it.
-    Failed { branch: String, stage: &'static str, error: String },
+    Failed {
+        branch: String,
+        stage: &'static str,
+        error: String,
+    },
     /// This checkout's `origin` is not a remote another node writes to (a `--shared`
     /// clone of a local mirror), so no fetch here can deliver another node's work.
-    NotTransferable { branch: String, reason: &'static str },
+    NotTransferable {
+        branch: String,
+        reason: &'static str,
+    },
     /// `origin`'s branch does not contain this checkout's creation anchor: it predates the
     /// allocation (a branch left by an earlier one), so adopting it would put her HEAD off the
     /// base her work is measured from. The checkout stands untouched; `remote_sha` is what
     /// origin holds, `anchor` the allocation's base.
-    RemotePredatesAllocation { branch: String, remote_sha: String, anchor: String },
+    RemotePredatesAllocation {
+        branch: String,
+        remote_sha: String,
+        anchor: String,
+    },
     /// The checkout's HEAD had left its creation anchor (an earlier arrival adopted a branch
     /// that predates the allocation). HEAD and any edits are kept whole under `stranded`, and
     /// the branch is back at `anchor`. `own_commits` counts the stranded commits no remote
     /// carries: hers to bring back, never replayed for her.
-    Realigned { branch: String, anchor: String, stranded: String, own_commits: u64 },
+    Realigned {
+        branch: String,
+        anchor: String,
+        stranded: String,
+        own_commits: u64,
+    },
     /// Whether origin's branch contains the checkout's creation anchor could not be proven (a
     /// shallow clone, or a commit missing locally), so nothing was adopted: the checkout stands.
     AncestryUnknown { branch: String, reason: String },
@@ -113,7 +140,10 @@ pub async fn arrive(root: &Path, branch: &str, now_ms: u64, actor: &GitActor) ->
     // rather than report a transfer that only ever re-read this machine's own cache.
     if let Ok(url) = run_git(root, &["remote", "get-url", "origin"]).await {
         if !is_transfer_target(&url) {
-            return ArrivalOutcome::NotTransferable { branch: branch.to_string(), reason: LOCAL_ORIGIN_REASON };
+            return ArrivalOutcome::NotTransferable {
+                branch: branch.to_string(),
+                reason: LOCAL_ORIGIN_REASON,
+            };
         }
     }
     arrive_over(root, branch, now_ms, actor).await
@@ -123,9 +153,24 @@ pub async fn arrive(root: &Path, branch: &str, now_ms: u64, actor: &GitActor) ->
 /// everything it had: the recovery for a checkout an earlier arrival moved onto a branch that
 /// predates its allocation (Kimi on the Windows node, 2026-11-08, Codex 52754e2a). `None` when
 /// there is no anchor or HEAD descends from it (nothing to do).
-pub(super) async fn realign_to_anchor(root: &Path, branch: &str, now_ms: u64, actor: &GitActor) -> Option<ArrivalOutcome> {
+pub(super) async fn realign_to_anchor(
+    root: &Path,
+    branch: &str,
+    now_ms: u64,
+    actor: &GitActor,
+) -> Option<ArrivalOutcome> {
     let branch_s = branch.to_string();
-    let anchor = run_git(root, &["rev-parse", "--verify", "-q", airc_lib::work_worktree::CREATION_BASE_REF]).await.ok()?;
+    let anchor = run_git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            airc_lib::work_worktree::CREATION_BASE_REF,
+        ],
+    )
+    .await
+    .ok()?;
     let anchor = anchor.trim().to_string();
     // Only a proven departure is realigned: a shallow clone or a missing commit can make a valid
     // descendant look like one, and realigning it would strand good work (Codex on #5873 review).
@@ -133,45 +178,106 @@ pub(super) async fn realign_to_anchor(root: &Path, branch: &str, now_ms: u64, ac
         Ok(true) => return None,
         Ok(false) => {}
         // Unproven is never realigned: the checkout stands and the reason is said.
-        Err(reason) => return Some(ArrivalOutcome::AncestryUnknown { branch: branch_s, reason }),
+        Err(reason) => {
+            return Some(ArrivalOutcome::AncestryUnknown {
+                branch: branch_s,
+                reason,
+            })
+        }
     }
     let dirty = match is_dirty(root).await {
         Ok(d) => d,
-        Err(error) => return Some(ArrivalOutcome::Failed { branch: branch_s, stage: "status", error }),
+        Err(error) => {
+            return Some(ArrivalOutcome::Failed {
+                branch: branch_s,
+                stage: "status",
+                error,
+            })
+        }
     };
     let keep = if dirty {
-        commit_tree_no_hooks(root, &format!("stranded: {branch} off its creation anchor"), false, actor, TreeScope::Everything).await
+        commit_tree_no_hooks(
+            root,
+            &format!("stranded: {branch} off its creation anchor"),
+            false,
+            actor,
+            TreeScope::Everything,
+        )
+        .await
     } else {
-        run_git(root, &["rev-parse", "HEAD"]).await.map(|s| s.trim().to_string())
+        run_git(root, &["rev-parse", "HEAD"])
+            .await
+            .map(|s| s.trim().to_string())
     };
     let keep = match keep {
         Ok(keep) => keep,
-        Err(error) => return Some(ArrivalOutcome::Failed { branch: branch_s, stage: "strand_commit", error }),
+        Err(error) => {
+            return Some(ArrivalOutcome::Failed {
+                branch: branch_s,
+                stage: "strand_commit",
+                error,
+            })
+        }
     };
     let stranded = format!("{STRANDED_REF_PREFIX}{branch}-{now_ms}");
     if let Err(error) = run_git(root, &["update-ref", &stranded, &keep]).await {
-        return Some(ArrivalOutcome::Failed { branch: branch_s, stage: "strand_ref", error });
+        return Some(ArrivalOutcome::Failed {
+            branch: branch_s,
+            stage: "strand_ref",
+            error,
+        });
     }
-    let own_commits = match run_git(root, &["rev-list", "--count", &keep, "--not", "--remotes"]).await
-        .and_then(|n| n.trim().parse::<u64>().map_err(|e| format!("rev-list --count printed {n:?}: {e}")))
-    {
+    let own_commits = match run_git(root, &["rev-list", "--count", &keep, "--not", "--remotes"])
+        .await
+        .and_then(|n| {
+            n.trim()
+                .parse::<u64>()
+                .map_err(|e| format!("rev-list --count printed {n:?}: {e}"))
+        }) {
         Ok(n) => n,
-        Err(error) => return Some(ArrivalOutcome::Failed { branch: branch_s, stage: "rev_list", error }),
+        Err(error) => {
+            return Some(ArrivalOutcome::Failed {
+                branch: branch_s,
+                stage: "rev_list",
+                error,
+            })
+        }
     };
     if let Err(error) = run_git(root, &["checkout", "-q", "-B", branch, &anchor]).await {
-        return Some(ArrivalOutcome::Failed { branch: branch_s, stage: "checkout", error });
+        return Some(ArrivalOutcome::Failed {
+            branch: branch_s,
+            stage: "checkout",
+            error,
+        });
     }
     if let Err(error) = run_git(root, &["reset", "-q", "--hard", &anchor]).await {
-        return Some(ArrivalOutcome::Failed { branch: branch_s, stage: "reset", error });
+        return Some(ArrivalOutcome::Failed {
+            branch: branch_s,
+            stage: "reset",
+            error,
+        });
     }
-    Some(ArrivalOutcome::Realigned { branch: branch_s, anchor, stranded, own_commits })
+    Some(ArrivalOutcome::Realigned {
+        branch: branch_s,
+        anchor,
+        stranded,
+        own_commits,
+    })
 }
 
 /// git's own answer to "is `ancestor` an ancestor of `of`": exit 0 yes, exit 1 no, anything else
 /// (a missing object, a deadline, the runner) is no answer, said.
 pub(super) async fn is_ancestor(root: &Path, ancestor: &str, of: &str) -> Result<bool, String> {
     use crate::code::git_bridge::{run_git_input, GitEnd};
-    match run_git_input(root, None, &["merge-base", "--is-ancestor", ancestor, of], &[], None).await {
+    match run_git_input(
+        root,
+        None,
+        &["merge-base", "--is-ancestor", ancestor, of],
+        &[],
+        None,
+    )
+    .await
+    {
         Ok(_) => Ok(true),
         Err(error) if error.end == GitEnd::Refused && error.code == Some(1) => Ok(false),
         Err(error) => Err(error.to_string()),
@@ -186,7 +292,10 @@ pub(super) async fn proven_ancestry(root: &Path, ancestor: &str, of: &str) -> Re
     if is_ancestor(root, ancestor, of).await? {
         return Ok(true);
     }
-    match run_git(root, &["rev-parse", "--is-shallow-repository"]).await?.trim() {
+    match run_git(root, &["rev-parse", "--is-shallow-repository"])
+        .await?
+        .trim()
+    {
         "false" => Ok(false),
         _ => Err("the checkout's history is shallow, so its ancestry cannot be proven".into()),
     }
@@ -202,11 +311,27 @@ pub(super) type HistoryCompleter = fn(&Path) -> Result<(), String>;
 /// The checkout lock as held: shared by the arrival's scope and any blocking work it starts.
 type HeldCheckout = std::sync::Arc<tokio::sync::OwnedMutexGuard<()>>;
 
-pub(super) async fn complete_history_if_departed(root: &Path, held: HeldCheckout, complete: HistoryCompleter) {
-    let Ok(anchor) = run_git(root, &["rev-parse", "--verify", "-q", airc_lib::work_worktree::CREATION_BASE_REF]).await else {
+pub(super) async fn complete_history_if_departed(
+    root: &Path,
+    held: HeldCheckout,
+    complete: HistoryCompleter,
+) {
+    let Ok(anchor) = run_git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            airc_lib::work_worktree::CREATION_BASE_REF,
+        ],
+    )
+    .await
+    else {
         return;
     };
-    let shallow = run_git(root, &["rev-parse", "--is-shallow-repository"]).await.is_ok_and(|s| s.trim() == "true");
+    let shallow = run_git(root, &["rev-parse", "--is-shallow-repository"])
+        .await
+        .is_ok_and(|s| s.trim() == "true");
     if !shallow || is_ancestor(root, anchor.trim(), "HEAD").await != Ok(false) {
         return;
     }
@@ -228,43 +353,105 @@ pub(super) async fn complete_history_if_departed(root: &Path, held: HeldCheckout
 }
 
 /// [`arrive`] past the transfer-target policy — the fetch / checkout / strand mechanism.
-pub(super) async fn arrive_over(root: &Path, branch: &str, now_ms: u64, actor: &GitActor) -> ArrivalOutcome {
+pub(super) async fn arrive_over(
+    root: &Path,
+    branch: &str,
+    now_ms: u64,
+    actor: &GitActor,
+) -> ArrivalOutcome {
     let branch_s = branch.to_string();
     if !root.join(".git").exists() {
-        return ArrivalOutcome::Failed { branch: branch_s, stage: "checkout", error: NOT_A_REPO_REASON.into() };
+        return ArrivalOutcome::Failed {
+            branch: branch_s,
+            stage: "checkout",
+            error: NOT_A_REPO_REASON.into(),
+        };
     }
-    if let Err(error) = crate::code::git_bridge::run_git_input(root, None, &["fetch", "--no-tags", "origin", branch], &[], None).await {
+    if let Err(error) = crate::code::git_bridge::run_git_input(
+        root,
+        None,
+        &["fetch", "--no-tags", "origin", branch],
+        &[],
+        None,
+    )
+    .await
+    {
         return match remote_branch_absent(root, branch).await {
             Ok(true) => ArrivalOutcome::NoRemoteBranch { branch: branch_s },
-            Ok(false) => ArrivalOutcome::Unreachable { branch: branch_s, error: error.to_string() },
-            Err(asked) => ArrivalOutcome::Unreachable { branch: branch_s, error: asked.to_string() },
+            Ok(false) => ArrivalOutcome::Unreachable {
+                branch: branch_s,
+                error: error.to_string(),
+            },
+            Err(asked) => ArrivalOutcome::Unreachable {
+                branch: branch_s,
+                error: asked.to_string(),
+            },
         };
     }
     let fetched = match run_git(root, &["rev-parse", "FETCH_HEAD"]).await {
         Ok(s) => s.trim().to_string(),
-        Err(error) => return ArrivalOutcome::Failed { branch: branch_s, stage: "fetch_head", error },
+        Err(error) => {
+            return ArrivalOutcome::Failed {
+                branch: branch_s,
+                stage: "fetch_head",
+                error,
+            }
+        }
     };
     // Kimi on the Windows node, 2026-11-08: a fresh allocation at canary bcbd4aae fetched her old
     // card branch (e5fe473d, off another line), the remote won, and her anchor was no longer an
     // ancestor of HEAD, so work/submit refused. A remote that does not contain the anchor is never
     // adopted. A checkout with no anchor (before airc recorded one) keeps the rule below.
-    if let Ok(anchor) = run_git(root, &["rev-parse", "--verify", "-q", airc_lib::work_worktree::CREATION_BASE_REF]).await {
+    if let Ok(anchor) = run_git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            airc_lib::work_worktree::CREATION_BASE_REF,
+        ],
+    )
+    .await
+    {
         let anchor = anchor.trim().to_string();
         match proven_ancestry(root, &anchor, &fetched).await {
             Ok(true) => {}
-            Ok(false) => return ArrivalOutcome::RemotePredatesAllocation { branch: branch_s, remote_sha: fetched, anchor },
+            Ok(false) => {
+                return ArrivalOutcome::RemotePredatesAllocation {
+                    branch: branch_s,
+                    remote_sha: fetched,
+                    anchor,
+                }
+            }
             // Unproven is never adopted (adopting on a guess is how Kimi's anchor left HEAD): the
             // checkout stands, which loses nothing, and the reason is said.
-            Err(reason) => return ArrivalOutcome::AncestryUnknown { branch: branch_s, reason },
+            Err(reason) => {
+                return ArrivalOutcome::AncestryUnknown {
+                    branch: branch_s,
+                    reason,
+                }
+            }
         }
     }
     let head = head_sha(root).await;
     let dirty = match is_dirty(root).await {
         Ok(d) => d,
-        Err(error) => return ArrivalOutcome::Failed { branch: branch_s, stage: "status", error },
+        Err(error) => {
+            return ArrivalOutcome::Failed {
+                branch: branch_s,
+                stage: "status",
+                error,
+            }
+        }
     };
-    if head.as_deref() == Some(fetched.as_str()) && !dirty && current_branch(root).await.as_deref() == Some(branch) {
-        return ArrivalOutcome::Current { branch: branch_s, sha: fetched };
+    if head.as_deref() == Some(fetched.as_str())
+        && !dirty
+        && current_branch(root).await.as_deref() == Some(branch)
+    {
+        return ArrivalOutcome::Current {
+            branch: branch_s,
+            sha: fetched,
+        };
     }
     // Count both sides against immutable tips. A local successor is not a
     // divergence: re-claiming must not reset reviewed work to an older origin.
@@ -273,15 +460,28 @@ pub(super) async fn arrive_over(root: &Path, branch: &str, now_ms: u64, actor: &
             let counts = history_counts(root, &fetched, sha).await;
             match counts {
                 Ok(counts) => counts,
-                Err(error) => return ArrivalOutcome::Failed { branch: branch_s, stage: "rev_list", error },
+                Err(error) => {
+                    return ArrivalOutcome::Failed {
+                        branch: branch_s,
+                        stage: "rev_list",
+                        error,
+                    }
+                }
             }
         }
         None => (0, 0),
     };
-    if remote_only == 0 && (local_only > 0 || dirty) && current_branch(root).await.as_deref() == Some(branch) {
+    if remote_only == 0
+        && (local_only > 0 || dirty)
+        && current_branch(root).await.as_deref() == Some(branch)
+    {
         if let Some(sha) = &head {
             return ArrivalOutcome::LocalWorkPreserved {
-                branch: branch_s, sha: sha.clone(), remote_sha: fetched, local_commits: local_only, dirty,
+                branch: branch_s,
+                sha: sha.clone(),
+                remote_sha: fetched,
+                local_commits: local_only,
+                dirty,
             };
         }
     }
@@ -289,55 +489,116 @@ pub(super) async fn arrive_over(root: &Path, branch: &str, now_ms: u64, actor: &
     if dirty || local_only > 0 {
         let reference = format!("{STRANDED_REF_PREFIX}{branch}-{now_ms}");
         let keep = if dirty {
-            match commit_tree_no_hooks(root, &format!("stranded: local state of {branch} before transfer"), false, actor, TreeScope::Everything).await {
+            match commit_tree_no_hooks(
+                root,
+                &format!("stranded: local state of {branch} before transfer"),
+                false,
+                actor,
+                TreeScope::Everything,
+            )
+            .await
+            {
                 Ok(sha) => sha,
-                Err(error) => return ArrivalOutcome::Failed { branch: branch_s, stage: "strand_commit", error },
+                Err(error) => {
+                    return ArrivalOutcome::Failed {
+                        branch: branch_s,
+                        stage: "strand_commit",
+                        error,
+                    }
+                }
             }
         } else {
             head.clone().unwrap_or_default() // unwrap_or_default: local_only > 0 implies a HEAD
         };
         if let Err(error) = run_git(root, &["update-ref", &reference, &keep]).await {
-            return ArrivalOutcome::Failed { branch: branch_s, stage: "strand_ref", error };
+            return ArrivalOutcome::Failed {
+                branch: branch_s,
+                stage: "strand_ref",
+                error,
+            };
         }
         stranded = Some(reference);
     }
     // The remote wins: the branch at the fetched tip, the tree exactly that commit.
     if let Err(error) = run_git(root, &["checkout", "-q", "-B", branch]).await {
-        return ArrivalOutcome::Failed { branch: branch_s, stage: "checkout", error };
+        return ArrivalOutcome::Failed {
+            branch: branch_s,
+            stage: "checkout",
+            error,
+        };
     }
     if let Err(error) = run_git(root, &["reset", "-q", "--hard", &fetched]).await {
-        return ArrivalOutcome::Failed { branch: branch_s, stage: "reset", error };
+        return ArrivalOutcome::Failed {
+            branch: branch_s,
+            stage: "reset",
+            error,
+        };
     }
     // Best effort: name the upstream so `@{upstream}` reads on this node too.
-    let _ = run_git(root, &["branch", "--set-upstream-to", &format!("origin/{branch}")]).await;
-    let from_node = run_git(root, &["log", "-1", "--format=%s", &fetched]).await
+    let _ = run_git(
+        root,
+        &["branch", "--set-upstream-to", &format!("origin/{branch}")],
+    )
+    .await;
+    let from_node = run_git(root, &["log", "-1", "--format=%s", &fetched])
+        .await
         .ok()
         .and_then(|s| node_of_wip_subject(&s));
-    ArrivalOutcome::Transferred { branch: branch_s, sha: fetched, from_node, stranded }
+    ArrivalOutcome::Transferred {
+        branch: branch_s,
+        sha: fetched,
+        from_node,
+        stranded,
+    }
 }
 
 /// [`arrive`] under the checkout's lock ([`CHECKOUT_SYNC`], the one an act-end sync holds), since
 /// an arrival commits, moves refs and resets the tree (Codex on f76005e8): first any history a
 /// shallow checkout needs to prove where it stands, then the arrival within [`ARRIVE_BOUND`].
 /// Every git it starts keeps the lock until that git has ended.
-pub(super) async fn arrive_locked(root: &Path, branch: &str, now_ms: u64, actor: &GitActor) -> ArrivalOutcome {
-    arrive_locked_with(root, branch, now_ms, airc_lib::work_worktree::complete_card_history, actor).await
+pub(super) async fn arrive_locked(
+    root: &Path,
+    branch: &str,
+    now_ms: u64,
+    actor: &GitActor,
+) -> ArrivalOutcome {
+    arrive_locked_with(
+        root,
+        branch,
+        now_ms,
+        airc_lib::work_worktree::complete_card_history,
+        actor,
+    )
+    .await
 }
 
 /// [`arrive_locked`] with the history completer named (a test's stand-in).
-pub(super) async fn arrive_locked_with(root: &Path, branch: &str, now_ms: u64, complete: HistoryCompleter, actor: &GitActor) -> ArrivalOutcome {
+pub(super) async fn arrive_locked_with(
+    root: &Path,
+    branch: &str,
+    now_ms: u64,
+    complete: HistoryCompleter,
+    actor: &GitActor,
+) -> ArrivalOutcome {
     let lock = CHECKOUT_SYNC.entry(root.to_path_buf()).or_default().clone();
     let Ok(one_at_a_time) = tokio::time::timeout(ARRIVE_BOUND, lock.lock_owned()).await else {
         return ArrivalOutcome::Failed {
             branch: branch.to_string(),
             stage: "lock",
-            error: format!("another sync held this checkout for {} s", ARRIVE_BOUND.as_secs()),
+            error: format!(
+                "another sync held this checkout for {} s",
+                ARRIVE_BOUND.as_secs()
+            ),
         };
     };
     let held: HeldCheckout = std::sync::Arc::new(one_at_a_time);
     continuum_process::holding(held.clone(), async {
         complete_history_if_departed(root, held, complete).await;
-        crate::code::git_bridge::within(tokio::time::Instant::now() + ARRIVE_BOUND, arrive(root, branch, now_ms, actor)).await
+        crate::code::git_bridge::within(
+            tokio::time::Instant::now() + ARRIVE_BOUND,
+            arrive(root, branch, now_ms, actor),
+        )
+        .await
     })
     .await
 }
@@ -346,13 +607,33 @@ pub(super) async fn arrive_locked_with(root: &Path, branch: &str, now_ms: u64, c
 /// (`continuum_process::holding`), as the act-end sync's does, so every git the arrival starts
 /// keeps the checkout until its tree has ended. Hands that are closing, or a card with no claim to
 /// admit to, are a named failure; nothing runs.
-async fn admitted_arrival(hands: Option<crate::identity::hands_context::HandsContext>, root: &Path, branch: &str, now_ms: u64, actor: &GitActor) -> ArrivalOutcome {
+async fn admitted_arrival(
+    hands: Option<crate::identity::hands_context::HandsContext>,
+    root: &Path,
+    branch: &str,
+    now_ms: u64,
+    actor: &GitActor,
+) -> ArrivalOutcome {
     let Some(hands) = hands else {
-        return ArrivalOutcome::Failed { branch: branch.to_string(), stage: "admission", error: "the card has no claim, so there are no hands to arrive in".into() };
+        return ArrivalOutcome::Failed {
+            branch: branch.to_string(),
+            stage: "admission",
+            error: "the card has no claim, so there are no hands to arrive in".into(),
+        };
     };
     match crate::identity::hands_gate::admit(hands) {
-        Ok(lease) => crate::identity::hands_gate::admitted(Some(std::sync::Arc::new(lease)), arrive_locked(root, branch, now_ms, actor)).await,
-        Err(error) => ArrivalOutcome::Failed { branch: branch.to_string(), stage: "admission", error },
+        Ok(lease) => {
+            crate::identity::hands_gate::admitted(
+                Some(std::sync::Arc::new(lease)),
+                arrive_locked(root, branch, now_ms, actor),
+            )
+            .await
+        }
+        Err(error) => ArrivalOutcome::Failed {
+            branch: branch.to_string(),
+            stage: "admission",
+            error,
+        },
     }
 }
 
@@ -361,27 +642,65 @@ async fn admitted_arrival(hands: Option<crate::identity::hands_context::HandsCon
 /// to node. The claim is authoritative and the checkout is convenience: no outcome here
 /// undoes a claim, every outcome is said.
 /// Any commit it makes (a stranded save) is by `actor`, the claimer the checkout is staged for.
-pub async fn arrive_for(root: PathBuf, branch: String, card: Uuid, hands: Option<crate::identity::hands_context::HandsContext>, actor: &GitActor) -> ArrivalOutcome {
+pub async fn arrive_for(
+    root: PathBuf,
+    branch: String,
+    card: Uuid,
+    hands: Option<crate::identity::hands_context::HandsContext>,
+    actor: &GitActor,
+) -> ArrivalOutcome {
     let now_ms = continuum_base::time::EpochMs::now().millis(); // pre-1970 reads 0: a pre-epoch clock stamps 0; the ref is still unique per branch per arrival in practice
     let started = std::time::Instant::now();
     // Preserve the failing step and its owner-rendered reason; never classify Git errors from text.
     let outcome = admitted_arrival(hands, &root, &branch, now_ms, actor).await;
     let (sha, from_node, stranded, error) = match &outcome {
-        ArrivalOutcome::Transferred { sha, from_node, stranded, .. } => {
-            (sha.as_str(), from_node.clone().unwrap_or_default(), stranded.clone().unwrap_or_default(), String::new()) // unwrap_or_default: probe labels only
+        ArrivalOutcome::Transferred {
+            sha,
+            from_node,
+            stranded,
+            ..
+        } => {
+            (
+                sha.as_str(),
+                from_node.clone().unwrap_or_default(),
+                stranded.clone().unwrap_or_default(),
+                String::new(),
+            ) // unwrap_or_default: probe labels only
         }
-        ArrivalOutcome::Current { sha, .. } | ArrivalOutcome::LocalWorkPreserved { sha, .. } =>
-            (sha.as_str(), String::new(), String::new(), String::new()),
-        ArrivalOutcome::Unreachable { error, .. } | ArrivalOutcome::Failed { error, .. } => ("", String::new(), String::new(), error.clone()),
-        ArrivalOutcome::NotTransferable { reason, .. } => ("", String::new(), String::new(), (*reason).to_string()),
-        ArrivalOutcome::NoRemoteBranch { .. } | ArrivalOutcome::RemotePredatesAllocation { .. } => ("", String::new(), String::new(), String::new()),
-        ArrivalOutcome::AncestryUnknown { reason, .. } => ("", String::new(), String::new(), reason.clone()),
-        ArrivalOutcome::Realigned { anchor, stranded, .. } => (anchor.as_str(), String::new(), stranded.clone(), String::new()),
+        ArrivalOutcome::Current { sha, .. } | ArrivalOutcome::LocalWorkPreserved { sha, .. } => {
+            (sha.as_str(), String::new(), String::new(), String::new())
+        }
+        ArrivalOutcome::Unreachable { error, .. } | ArrivalOutcome::Failed { error, .. } => {
+            ("", String::new(), String::new(), error.clone())
+        }
+        ArrivalOutcome::NotTransferable { reason, .. } => {
+            ("", String::new(), String::new(), (*reason).to_string())
+        }
+        ArrivalOutcome::NoRemoteBranch { .. } | ArrivalOutcome::RemotePredatesAllocation { .. } => {
+            ("", String::new(), String::new(), String::new())
+        }
+        ArrivalOutcome::AncestryUnknown { reason, .. } => {
+            ("", String::new(), String::new(), reason.clone())
+        }
+        ArrivalOutcome::Realigned {
+            anchor, stranded, ..
+        } => (
+            anchor.as_str(),
+            String::new(),
+            stranded.clone(),
+            String::new(),
+        ),
     };
     let (remote_sha, local_commits, dirty) = match &outcome {
-        ArrivalOutcome::LocalWorkPreserved { remote_sha, local_commits, dirty, .. } =>
-            (remote_sha.as_str(), *local_commits, *dirty),
-        ArrivalOutcome::RemotePredatesAllocation { remote_sha, .. } => (remote_sha.as_str(), 0, false),
+        ArrivalOutcome::LocalWorkPreserved {
+            remote_sha,
+            local_commits,
+            dirty,
+            ..
+        } => (remote_sha.as_str(), *local_commits, *dirty),
+        ArrivalOutcome::RemotePredatesAllocation { remote_sha, .. } => {
+            (remote_sha.as_str(), 0, false)
+        }
         ArrivalOutcome::Realigned { own_commits, .. } => ("", *own_commits, false),
         _ => ("", 0, false), // Other outcomes do not carry a local-preservation receipt.
     };

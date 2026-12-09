@@ -80,7 +80,8 @@ impl PortLease {
 
     /// Released, but not long enough ago for the port to go to anyone else.
     fn quarantined(&self, now_ms: u64) -> bool {
-        self.released_at_ms.is_some_and(|at| now_ms.saturating_sub(at) < RELEASE_QUARANTINE_MS)
+        self.released_at_ms
+            .is_some_and(|at| now_ms.saturating_sub(at) < RELEASE_QUARANTINE_MS)
     }
 }
 
@@ -111,17 +112,22 @@ pub enum PortLeaseError {
 impl From<PortLeaseError> for CommandError {
     fn from(e: PortLeaseError) -> Self {
         match e {
-            PortLeaseError::Store(_) | PortLeaseError::NodeUnknown => CommandError::Internal(e.to_string()),
-            PortLeaseError::InvalidService(_) | PortLeaseError::AtCap { .. } | PortLeaseError::RangeExhausted { .. } => {
-                CommandError::Invalid(e.to_string())
+            PortLeaseError::Store(_) | PortLeaseError::NodeUnknown => {
+                CommandError::Internal(e.to_string())
             }
+            PortLeaseError::InvalidService(_)
+            | PortLeaseError::AtCap { .. }
+            | PortLeaseError::RangeExhausted { .. } => CommandError::Invalid(e.to_string()),
         }
     }
 }
 
 /// Her leases as `service -> port`, for a refusal that names them.
 fn listed(held: &[(String, u16)]) -> String {
-    held.iter().map(|(service, port)| format!("{service} -> {port}")).collect::<Vec<_>>().join(", ")
+    held.iter()
+        .map(|(service, port)| format!("{service} -> {port}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Where a refusal names the blocks that would not bind, and how to see who reserved them.
@@ -129,7 +135,16 @@ fn unbindable_note(runs: &[(u16, u16)]) -> String {
     if runs.is_empty() {
         return String::new();
     }
-    let named: Vec<String> = runs.iter().map(|&(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") }).collect();
+    let named: Vec<String> = runs
+        .iter()
+        .map(|&(a, b)| {
+            if a == b {
+                a.to_string()
+            } else {
+                format!("{a}-{b}")
+            }
+        })
+        .collect();
     format!(
         "; these are in use or would not bind here: {} (on Windows, Hyper-V and WinNAT reserve port blocks: \
          netsh int ipv4 show excludedportrange protocol=tcp)",
@@ -138,7 +153,10 @@ fn unbindable_note(runs: &[(u16, u16)]) -> String {
 }
 
 /// PURE: `ports` (ascending) that `bindable` refuses, as contiguous `(first, last)` runs.
-fn unbindable_runs(ports: impl IntoIterator<Item = u16>, bindable: impl Fn(u16) -> bool) -> Vec<(u16, u16)> {
+fn unbindable_runs(
+    ports: impl IntoIterator<Item = u16>,
+    bindable: impl Fn(u16) -> bool,
+) -> Vec<(u16, u16)> {
     let mut runs: Vec<(u16, u16)> = Vec::new();
     for port in ports.into_iter().filter(|&p| !bindable(p)) {
         match runs.last_mut() {
@@ -152,7 +170,9 @@ fn unbindable_runs(ports: impl IntoIterator<Item = u16>, bindable: impl Fn(u16) 
 /// A service name: short, and safe to show in her grounding and in a log.
 fn validate_service(service: &str) -> Result<(), PortLeaseError> {
     let ok = (1..=48).contains(&service.len())
-        && service.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'));
+        && service
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'));
     if ok {
         Ok(())
     } else {
@@ -182,25 +202,42 @@ pub(crate) fn decide(
     pick: impl FnOnce(&BTreeSet<u16>) -> Option<u16>,
 ) -> Result<LeaseDecision, PortLeaseError> {
     validate_service(service)?;
-    if let Some(existing) = on_node.iter().find(|l| l.holder == holder && l.service == service) {
+    if let Some(existing) = on_node
+        .iter()
+        .find(|l| l.holder == holder && l.service == service)
+    {
         return Ok(if existing.active() {
             LeaseDecision::Held(existing.clone())
         } else {
             LeaseDecision::Reclaim(existing.clone())
         });
     }
-    let hers: Vec<(String, u16)> = on_node.iter().filter(|l| l.holder == holder && l.active()).map(|l| (l.service.clone(), l.port)).collect();
+    let hers: Vec<(String, u16)> = on_node
+        .iter()
+        .filter(|l| l.holder == holder && l.active())
+        .map(|l| (l.service.clone(), l.port))
+        .collect();
     if hers.len() >= MAX_LEASES_PER_CITIZEN {
         return Err(PortLeaseError::AtCap { held: hers });
     }
-    let unavailable: BTreeSet<u16> = on_node.iter().filter(|l| l.active() || l.quarantined(now_ms)).map(|l| l.port).collect();
-    pick(&unavailable).map(LeaseDecision::Take).ok_or(PortLeaseError::RangeExhausted { unbindable: Vec::new() })
+    let unavailable: BTreeSet<u16> = on_node
+        .iter()
+        .filter(|l| l.active() || l.quarantined(now_ms))
+        .map(|l| l.port)
+        .collect();
+    pick(&unavailable)
+        .map(LeaseDecision::Take)
+        .ok_or(PortLeaseError::RangeExhausted {
+            unbindable: Vec::new(),
+        })
 }
 
 /// The first port in [`CITIZEN_PORT_RANGE`] not in `unavailable` that nothing uses right now.
 /// BLOCKING (a loopback connect per candidate): [`PortLeases::lease`] runs it off the runtime.
 fn first_free_citizen_port(unavailable: &BTreeSet<u16>) -> Option<u16> {
-    crate::system_resources::ports::first_unused(CITIZEN_PORT_RANGE.filter(|p| !unavailable.contains(p)))
+    crate::system_resources::ports::first_unused(
+        CITIZEN_PORT_RANGE.filter(|p| !unavailable.contains(p)),
+    )
 }
 
 /// The node's port leases: the store, and every lease row held in memory for the synchronous
@@ -222,15 +259,35 @@ fn row_id(lease: &PortLease) -> Result<Uuid, PortLeaseError> {
 
 impl PortLeases {
     /// Load every lease from `store`; `node` names this node once it is known.
-    pub async fn load(store: OrmStore<PortLease>, node: NodeIdentity) -> Result<Self, PortLeaseError> {
-        let leases = store.find_all().await.map_err(|e| PortLeaseError::Store(e.to_string()))?.into_iter().map(|(_, l)| l).collect();
-        Ok(Self { store, leases: parking_lot::RwLock::new(leases), write: tokio::sync::Mutex::new(()), node })
+    pub async fn load(
+        store: OrmStore<PortLease>,
+        node: NodeIdentity,
+    ) -> Result<Self, PortLeaseError> {
+        let leases = store
+            .find_all()
+            .await
+            .map_err(|e| PortLeaseError::Store(e.to_string()))?
+            .into_iter()
+            .map(|(_, l)| l)
+            .collect();
+        Ok(Self {
+            store,
+            leases: parking_lot::RwLock::new(leases),
+            write: tokio::sync::Mutex::new(()),
+            node,
+        })
     }
 
     /// This node's rows, released ones included (empty until the node is known).
     fn on_this_node(&self) -> Vec<PortLease> {
         match (self.node)() {
-            Some(node) => self.leases.read().iter().filter(|l| l.node == node).cloned().collect(),
+            Some(node) => self
+                .leases
+                .read()
+                .iter()
+                .filter(|l| l.node == node)
+                .cloned()
+                .collect(),
             None => Vec::new(),
         }
     }
@@ -244,7 +301,11 @@ impl PortLeases {
 
     /// Lease a port to `holder` for `service`; `true` when it is a new port. Asking again for
     /// a service she holds, or released, returns the same port.
-    pub async fn lease(&self, holder: PeerId, service: &str) -> Result<(PortLease, bool), PortLeaseError> {
+    pub async fn lease(
+        &self,
+        holder: PeerId,
+        service: &str,
+    ) -> Result<(PortLease, bool), PortLeaseError> {
         let _serialized = self.write.lock().await;
         let node = (self.node)().ok_or(PortLeaseError::NodeUnknown)?;
         let now = EpochMs::now().millis();
@@ -256,11 +317,17 @@ impl PortLeases {
             decide(&decide_on, holder, &wanted, now, first_free_citizen_port).map_err(|e| match e {
                 // only on this refusal is the whole range probed, to name what is in use
                 PortLeaseError::RangeExhausted { .. } => {
-                    let unavailable: BTreeSet<u16> =
-                        decide_on.iter().filter(|l| l.active() || l.quarantined(now)).map(|l| l.port).collect();
+                    let unavailable: BTreeSet<u16> = decide_on
+                        .iter()
+                        .filter(|l| l.active() || l.quarantined(now))
+                        .map(|l| l.port)
+                        .collect();
                     let candidates = CITIZEN_PORT_RANGE.filter(|p| !unavailable.contains(p));
-                    let usable = |p: u16| crate::system_resources::ports::first_unused([p]).is_some();
-                    PortLeaseError::RangeExhausted { unbindable: unbindable_runs(candidates, usable) }
+                    let usable =
+                        |p: u16| crate::system_resources::ports::first_unused([p]).is_some();
+                    PortLeaseError::RangeExhausted {
+                        unbindable: unbindable_runs(candidates, usable),
+                    }
                 }
                 other => other,
             })
@@ -272,14 +339,20 @@ impl PortLeases {
             LeaseDecision::Reclaim(mut lease) => {
                 lease.released_at_ms = None;
                 lease.leased_at_ms = now;
-                self.store.update(row_id(&lease)?, &lease).await.map_err(|e| PortLeaseError::Store(e.to_string()))?;
+                self.store
+                    .update(row_id(&lease)?, &lease)
+                    .await
+                    .map_err(|e| PortLeaseError::Store(e.to_string()))?;
                 self.remember(&lease);
                 Ok((lease, false))
             }
             LeaseDecision::Take(port) => {
                 // a row whose quarantine is over still holds unique(node, port): retire it first
                 if let Some(stale) = on_node.iter().find(|l| l.port == port) {
-                    self.store.delete(row_id(stale)?).await.map_err(|e| PortLeaseError::Store(e.to_string()))?;
+                    self.store
+                        .delete(row_id(stale)?)
+                        .await
+                        .map_err(|e| PortLeaseError::Store(e.to_string()))?;
                     self.leases.write().retain(|l| l.base.id != stale.base.id);
                 }
                 let lease = PortLease {
@@ -291,7 +364,10 @@ impl PortLeases {
                     leased_at_ms: now,
                     released_at_ms: None,
                 };
-                self.store.save(row_id(&lease)?, &lease).await.map_err(|e| PortLeaseError::Store(e.to_string()))?;
+                self.store
+                    .save(row_id(&lease)?, &lease)
+                    .await
+                    .map_err(|e| PortLeaseError::Store(e.to_string()))?;
                 self.remember(&lease);
                 continuum_base::probe!(
                     class = "ports.leased",
@@ -307,13 +383,24 @@ impl PortLeases {
 
     /// Release `holder`'s lease for `service`: the port stays unavailable to others for
     /// [`RELEASE_QUARANTINE_MS`]. The lease that ended, if she held one.
-    pub async fn release(&self, holder: PeerId, service: &str) -> Result<Option<PortLease>, PortLeaseError> {
+    pub async fn release(
+        &self,
+        holder: PeerId,
+        service: &str,
+    ) -> Result<Option<PortLease>, PortLeaseError> {
         let _serialized = self.write.lock().await;
-        let Some(mut lease) = self.on_this_node().into_iter().find(|l| l.holder == holder && l.service == service && l.active()) else {
+        let Some(mut lease) = self
+            .on_this_node()
+            .into_iter()
+            .find(|l| l.holder == holder && l.service == service && l.active())
+        else {
             return Ok(None);
         };
         lease.released_at_ms = Some(EpochMs::now().millis());
-        self.store.update(row_id(&lease)?, &lease).await.map_err(|e| PortLeaseError::Store(e.to_string()))?;
+        self.store
+            .update(row_id(&lease)?, &lease)
+            .await
+            .map_err(|e| PortLeaseError::Store(e.to_string()))?;
         self.remember(&lease);
         continuum_base::probe!(
             class = "ports.released",
@@ -327,14 +414,22 @@ impl PortLeases {
 
     /// `holder`'s active leases on this node, by service name.
     pub fn held_by(&self, holder: PeerId) -> Vec<PortLease> {
-        let mut hers: Vec<PortLease> = self.on_this_node().into_iter().filter(|l| l.holder == holder && l.active()).collect();
+        let mut hers: Vec<PortLease> = self
+            .on_this_node()
+            .into_iter()
+            .filter(|l| l.holder == holder && l.active())
+            .collect();
         hers.sort_by(|a, b| a.service.cmp(&b.service));
         hers
     }
 
     /// Every active lease on this node, by port.
     pub fn all(&self) -> Vec<PortLease> {
-        let mut all: Vec<PortLease> = self.on_this_node().into_iter().filter(PortLease::active).collect();
+        let mut all: Vec<PortLease> = self
+            .on_this_node()
+            .into_iter()
+            .filter(PortLease::active)
+            .collect();
         all.sort_by_key(|l| l.port);
         all
     }
@@ -342,7 +437,10 @@ impl PortLeases {
 
 /// `holder`'s leases on this node, for her grounding; empty before the ports module is up.
 pub fn held_by(holder: PeerId) -> Vec<PortLease> {
-    NODE_LEASES.get().map(|leases| leases.held_by(holder)).unwrap_or_default() // unwrap_or_default: before the ports module is up nobody holds a lease; her grounding shows none
+    NODE_LEASES
+        .get()
+        .map(|leases| leases.held_by(holder))
+        .unwrap_or_default() // unwrap_or_default: before the ports module is up nobody holds a lease; her grounding shows none
 }
 
 /// Make `leases` the node's, for [`held_by`]: the ports module installs them once at boot (a
@@ -376,7 +474,9 @@ mod tests {
     }
 
     fn first_not_in(unavailable: &BTreeSet<u16>) -> Option<u16> {
-        CITIZEN_PORT_RANGE.clone().find(|p| !unavailable.contains(p))
+        CITIZEN_PORT_RANGE
+            .clone()
+            .find(|p| !unavailable.contains(p))
     }
 
     // what this catches: the lease contract. Asking again for a service she holds is the SAME
@@ -388,19 +488,39 @@ mod tests {
         let (kimi, iris) = (peer(1), peer(2));
         let on_node = vec![lease(kimi, "cw-web", 31_000), lease(iris, "api", 31_001)];
 
-        let again = decide(&on_node, kimi, "cw-web", 5, |_| panic!("a held service picks nothing")).expect("held");
+        let again = decide(&on_node, kimi, "cw-web", 5, |_| {
+            panic!("a held service picks nothing")
+        })
+        .expect("held");
         assert!(matches!(again, LeaseDecision::Held(l) if l.port == 31_000));
-        assert_eq!(decide(&on_node, kimi, "cw-db", 5, first_not_in), Ok(LeaseDecision::Take(31_002)), "the first port nobody leases");
+        assert_eq!(
+            decide(&on_node, kimi, "cw-db", 5, first_not_in),
+            Ok(LeaseDecision::Take(31_002)),
+            "the first port nobody leases"
+        );
 
-        let full: Vec<PortLease> = (0..MAX_LEASES_PER_CITIZEN as u16).map(|i| lease(kimi, &format!("s{i}"), 31_100 + i)).collect();
+        let full: Vec<PortLease> = (0..MAX_LEASES_PER_CITIZEN as u16)
+            .map(|i| lease(kimi, &format!("s{i}"), 31_100 + i))
+            .collect();
         match decide(&full, kimi, "one-more", 5, |_| Some(31_500)) {
             Err(PortLeaseError::AtCap { held }) => assert_eq!(held.len(), MAX_LEASES_PER_CITIZEN),
             other => panic!("at the cap she is refused, got {other:?}"),
         }
-        assert!(decide(&full, iris, "one-more", 5, |_| Some(31_500)).is_ok(), "the cap is per citizen");
+        assert!(
+            decide(&full, iris, "one-more", 5, |_| Some(31_500)).is_ok(),
+            "the cap is per citizen"
+        );
 
-        assert_eq!(decide(&on_node, kimi, "Bad Name", 5, |_| Some(31_500)), Err(PortLeaseError::InvalidService("Bad Name".into())));
-        assert_eq!(decide(&on_node, kimi, "x", 5, |_| None), Err(PortLeaseError::RangeExhausted { unbindable: Vec::new() }));
+        assert_eq!(
+            decide(&on_node, kimi, "Bad Name", 5, |_| Some(31_500)),
+            Err(PortLeaseError::InvalidService("Bad Name".into()))
+        );
+        assert_eq!(
+            decide(&on_node, kimi, "x", 5, |_| None),
+            Err(PortLeaseError::RangeExhausted {
+                unbindable: Vec::new()
+            })
+        );
     }
 
     // what this catches (Codex on the plan): a released port handed to another citizen while
@@ -416,11 +536,24 @@ mod tests {
         let on_node = vec![old];
 
         let during = released_at + RELEASE_QUARANTINE_MS - 1;
-        assert_eq!(decide(&on_node, iris, "api", during, first_not_in), Ok(LeaseDecision::Take(31_001)), "not the quarantined port");
-        assert!(matches!(decide(&on_node, kimi, "cw-web", during, first_not_in), Ok(LeaseDecision::Reclaim(l)) if l.port == 31_000));
+        assert_eq!(
+            decide(&on_node, iris, "api", during, first_not_in),
+            Ok(LeaseDecision::Take(31_001)),
+            "not the quarantined port"
+        );
+        assert!(
+            matches!(decide(&on_node, kimi, "cw-web", during, first_not_in), Ok(LeaseDecision::Reclaim(l)) if l.port == 31_000)
+        );
         let after = released_at + RELEASE_QUARANTINE_MS;
-        assert_eq!(decide(&on_node, iris, "api", after, first_not_in), Ok(LeaseDecision::Take(31_000)), "free once the quarantine is over");
-        assert!(decide(&on_node, kimi, "other", during, first_not_in).is_ok(), "a released lease does not count toward her cap");
+        assert_eq!(
+            decide(&on_node, iris, "api", after, first_not_in),
+            Ok(LeaseDecision::Take(31_000)),
+            "free once the quarantine is over"
+        );
+        assert!(
+            decide(&on_node, kimi, "other", during, first_not_in).is_ok(),
+            "a released lease does not count toward her cap"
+        );
     }
 
     // what this catches: the probe choosing a port that is in use on the host (a process with
@@ -435,7 +568,11 @@ mod tests {
         assert!(CITIZEN_PORT_RANGE.contains(&chosen));
         assert_ne!(chosen, first, "a leased port is never chosen");
         if squatter.is_some() {
-            assert_ne!(chosen, first + 1, "a port a wildcard server listens on is never chosen");
+            assert_ne!(
+                chosen,
+                first + 1,
+                "a port a wildcard server listens on is never chosen"
+            );
         }
     }
 
@@ -445,10 +582,23 @@ mod tests {
     #[test]
     fn an_exhausted_range_names_the_blocks_that_would_not_bind() {
         let binds = |p: u16| !(31_100..=31_227).contains(&p) && p != 31_500;
-        assert_eq!(unbindable_runs(31_000..=31_999, binds), vec![(31_100, 31_227), (31_500, 31_500)]);
-        let refusal = PortLeaseError::RangeExhausted { unbindable: vec![(31_100, 31_227), (31_500, 31_500)] }.to_string();
-        assert!(refusal.contains("31100-31227, 31500") && refusal.contains("excludedportrange"), "{refusal}");
-        assert!(!PortLeaseError::RangeExhausted { unbindable: Vec::new() }.to_string().contains("netsh"));
+        assert_eq!(
+            unbindable_runs(31_000..=31_999, binds),
+            vec![(31_100, 31_227), (31_500, 31_500)]
+        );
+        let refusal = PortLeaseError::RangeExhausted {
+            unbindable: vec![(31_100, 31_227), (31_500, 31_500)],
+        }
+        .to_string();
+        assert!(
+            refusal.contains("31100-31227, 31500") && refusal.contains("excludedportrange"),
+            "{refusal}"
+        );
+        assert!(!PortLeaseError::RangeExhausted {
+            unbindable: Vec::new()
+        }
+        .to_string()
+        .contains("netsh"));
     }
 
     // what this catches: leases that do not survive the store (a restart loses every port,
@@ -458,8 +608,14 @@ mod tests {
     #[tokio::test]
     async fn leases_survive_a_reload_and_stay_on_their_node() {
         let (adapter, _tmp) = crate::orm::store::fresh_adapter().await;
-        let store = || async { OrmStore::<PortLease>::new(Arc::clone(&adapter)).await.expect("store") };
-        let leases = PortLeases::load(store().await, node(100)).await.expect("load");
+        let store = || async {
+            OrmStore::<PortLease>::new(Arc::clone(&adapter))
+                .await
+                .expect("store")
+        };
+        let leases = PortLeases::load(store().await, node(100))
+            .await
+            .expect("load");
         let kimi = peer(7);
         let (first, new) = leases.lease(kimi, "cw-web").await.expect("lease");
         assert!(new);
@@ -467,17 +623,51 @@ mod tests {
         assert!(!new_again);
         assert_eq!(again.port, first.port, "the same port on asking again");
 
-        let reloaded = PortLeases::load(store().await, node(100)).await.expect("reload");
-        assert_eq!(reloaded.held_by(kimi).iter().map(|l| l.port).collect::<Vec<_>>(), vec![first.port], "durable across a restart");
-        let other_node = PortLeases::load(store().await, node(200)).await.expect("other node");
-        assert!(other_node.held_by(kimi).is_empty(), "a lease is a fact about one node");
+        let reloaded = PortLeases::load(store().await, node(100))
+            .await
+            .expect("reload");
+        assert_eq!(
+            reloaded
+                .held_by(kimi)
+                .iter()
+                .map(|l| l.port)
+                .collect::<Vec<_>>(),
+            vec![first.port],
+            "durable across a restart"
+        );
+        let other_node = PortLeases::load(store().await, node(200))
+            .await
+            .expect("other node");
+        assert!(
+            other_node.held_by(kimi).is_empty(),
+            "a lease is a fact about one node"
+        );
 
-        assert_eq!(reloaded.release(kimi, "cw-web").await.expect("release").map(|l| l.port), Some(first.port));
-        assert!(reloaded.held_by(kimi).is_empty(), "released: no longer in her grounding");
+        assert_eq!(
+            reloaded
+                .release(kimi, "cw-web")
+                .await
+                .expect("release")
+                .map(|l| l.port),
+            Some(first.port)
+        );
+        assert!(
+            reloaded.held_by(kimi).is_empty(),
+            "released: no longer in her grounding"
+        );
         let (reclaimed, reclaimed_new) = reloaded.lease(kimi, "cw-web").await.expect("reclaim");
-        assert_eq!((reclaimed.port, reclaimed_new), (first.port, false), "hers again, the same port");
+        assert_eq!(
+            (reclaimed.port, reclaimed_new),
+            (first.port, false),
+            "hers again, the same port"
+        );
 
-        let unknown = PortLeases::load(store().await, Arc::new(|| None)).await.expect("load");
-        assert_eq!(unknown.lease(kimi, "cw-web").await.map(|_| ()), Err(PortLeaseError::NodeUnknown));
+        let unknown = PortLeases::load(store().await, Arc::new(|| None))
+            .await
+            .expect("load");
+        assert_eq!(
+            unknown.lease(kimi, "cw-web").await.map(|_| ()),
+            Err(PortLeaseError::NodeUnknown)
+        );
     }
 }

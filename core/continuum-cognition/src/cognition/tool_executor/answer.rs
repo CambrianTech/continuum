@@ -69,8 +69,23 @@ impl Status {
 /// The arguments that say WHICH call this was (a path, a command line, an id), echoed whole in
 /// line 1. Everything else she passed is in her own call, which sits right above the result.
 const IDENTIFYING: &[&str] = &[
-    "file_path", "path", "cmd", "command", "pattern", "query", "url", "execution_id", "outputId",
-    "act", "card_id", "cardId", "submission_id", "room", "name", "branch", "title",
+    "file_path",
+    "path",
+    "cmd",
+    "command",
+    "pattern",
+    "query",
+    "url",
+    "execution_id",
+    "outputId",
+    "act",
+    "card_id",
+    "cardId",
+    "submission_id",
+    "room",
+    "name",
+    "branch",
+    "title",
 ];
 
 /// Line 1: what ended, how, and which call it was. The arguments go through the one call
@@ -79,7 +94,12 @@ const IDENTIFYING: &[&str] = &[
 pub fn status_line(status: Status, tool: &str, input: &Value, cause: Option<&str>) -> String {
     let identifying: serde_json::Map<String, Value> = IDENTIFYING
         .iter()
-        .filter_map(|key| input.get(*key).filter(|v| !v.is_null()).map(|v| ((*key).to_owned(), v.clone())))
+        .filter_map(|key| {
+            input
+                .get(*key)
+                .filter(|v| !v.is_null())
+                .map(|v| ((*key).to_owned(), v.clone()))
+        })
         .collect();
     let args = crate::cognition::act_observe::call_args(&Value::Object(identifying));
     let cause = cause.map(|c| format!(" {c}")).unwrap_or_default(); // unwrap_or_default: no cause, nothing after the call
@@ -88,14 +108,23 @@ pub fn status_line(status: Status, tool: &str, input: &Value, cause: Option<&str
 
 /// The whole result as she reads it: line 1, the body, and the footer line when the call became
 /// a task (`wake:`), so she never polls for an end that is delivered to her.
-pub fn render(status: Status, tool: &str, input: &Value, cause: Option<&str>, body: &str, task: Option<&str>) -> String {
+pub fn render(
+    status: Status,
+    tool: &str,
+    input: &Value,
+    cause: Option<&str>,
+    body: &str,
+    task: Option<&str>,
+) -> String {
     let mut out = status_line(status, tool, input, cause);
     if !body.is_empty() {
         out.push('\n');
         out.push_str(body);
     }
     if let Some(task) = task {
-        out.push_str(&format!("\nwake: task {task} is running; its end is delivered to you. Do not poll."));
+        out.push_str(&format!(
+            "\nwake: task {task} is running; its end is delivered to you. Do not poll."
+        ));
     }
     out
 }
@@ -111,7 +140,10 @@ pub fn without_empty_fields(value: &mut Value) {
 
 /// The cause a failed result names on line 1: its exit code when it reports one.
 pub fn exit_cause(value: &Value) -> Option<String> {
-    ["exit_code", "exitCode"].iter().find_map(|key| value.get(*key)?.as_i64()).map(|code| format!("exit {code}"))
+    ["exit_code", "exitCode"]
+        .iter()
+        .find_map(|key| value.get(*key)?.as_i64())
+        .map(|code| format!("exit {code}"))
 }
 
 #[cfg(test)]
@@ -125,22 +157,42 @@ mod tests {
     #[test]
     fn every_outcome_leads_with_one_status_word_and_the_call() {
         let read = json!({"file_path": "src/a.rs", "start_line": 10});
-        assert_eq!(status_line(Status::Ok, "read_file", &read, None), "ok read_file(file_path=src/a.rs)");
+        assert_eq!(
+            status_line(Status::Ok, "read_file", &read, None),
+            "ok read_file(file_path=src/a.rs)"
+        );
         let shell = json!({"cmd": "cargo test -p x"});
         assert_eq!(
-            render(Status::Failed, "bash", &shell, Some("exit 101"), "error[E0432]", None),
+            render(
+                Status::Failed,
+                "bash",
+                &shell,
+                Some("exit 101"),
+                "error[E0432]",
+                None
+            ),
             "failed bash(cmd=cargo test -p x) exit 101\nerror[E0432]"
         );
         assert_eq!(
             render(Status::Running, "bash", &shell, None, "", Some("ed17d2d1")),
             "running bash(cmd=cargo test -p x)\nwake: task ed17d2d1 is running; its end is delivered to you. Do not poll."
         );
-        assert!(render(Status::Refused, "code_shell-poll", &json!({"execution_id": "3f2a"}), Some("invalid"), "no shell 3f2a", None)
-            .starts_with("refused code_shell-poll(execution_id=3f2a) invalid\n"));
+        assert!(render(
+            Status::Refused,
+            "code_shell-poll",
+            &json!({"execution_id": "3f2a"}),
+            Some("invalid"),
+            "no shell 3f2a",
+            None
+        )
+        .starts_with("refused code_shell-poll(execution_id=3f2a) invalid\n"));
         // A heredoc is named by its shape, never echoed: line 1 stays one line (Cormac on #5635).
         let heredoc = json!({"cmd": "cat > a.rs <<'EOF'\nfn main() {}\nEOF"});
         let line = status_line(Status::Failed, "bash", &heredoc, Some("exit 1"));
-        assert!(!line.contains('\n') && line.contains("3 lines") && line.ends_with(" exit 1"), "{line}");
+        assert!(
+            !line.contains('\n') && line.contains("3 lines") && line.ends_with(" exit 1"),
+            "{line}"
+        );
     }
 
     // what this catches: line 1 claiming `ok` for a result nobody could read (schema drift) or for a
@@ -148,9 +200,18 @@ mod tests {
     #[test]
     fn only_an_asserted_success_reads_ok() {
         use crate::sdk_codegen::{ActVerdict, ToolVerdict};
-        assert_eq!(Status::of(ActVerdict::Declared(ToolVerdict::Succeeded)), Status::Ok);
-        assert_eq!(Status::of(ActVerdict::Declared(ToolVerdict::Failed)), Status::Failed);
-        assert_eq!(Status::of(ActVerdict::Declared(ToolVerdict::Running)), Status::Running);
+        assert_eq!(
+            Status::of(ActVerdict::Declared(ToolVerdict::Succeeded)),
+            Status::Ok
+        );
+        assert_eq!(
+            Status::of(ActVerdict::Declared(ToolVerdict::Failed)),
+            Status::Failed
+        );
+        assert_eq!(
+            Status::of(ActVerdict::Declared(ToolVerdict::Running)),
+            Status::Running
+        );
         assert_eq!(Status::of(ActVerdict::Undecodable), Status::Unreadable);
         assert_eq!(Status::of(ActVerdict::Unprojected), Status::Ran);
     }
@@ -162,7 +223,10 @@ mod tests {
         let mut found = json!({"error": null, "stderr": "", "files_searched": 251, "matches": []});
         without_empty_fields(&mut found);
         assert_eq!(found, json!({"files_searched": 251, "matches": []}));
-        assert_eq!(exit_cause(&json!({"exit_code": 101})).as_deref(), Some("exit 101"));
+        assert_eq!(
+            exit_cause(&json!({"exit_code": 101})).as_deref(),
+            Some("exit 101")
+        );
         assert_eq!(exit_cause(&json!({"exitCode": null})), None);
     }
 }

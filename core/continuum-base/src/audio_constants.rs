@@ -17,4 +17,3 @@ pub const AUDIO_FRAME_DURATION_MS: u64 = 32;
 
 /// Audio broadcast channel capacity (number of frames)
 pub const AUDIO_CHANNEL_CAPACITY: usize = 2000;
-

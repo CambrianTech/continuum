@@ -11,8 +11,8 @@
 //!
 //! Keyed on the AUTHENTICATED caller, like `focus/nudge`: she writes her own mind only.
 
-use continuum_base::time::EpochMs;
 use async_trait::async_trait;
+use continuum_base::time::EpochMs;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -24,7 +24,10 @@ use crate::sdk_codegen::{ActionCommand, CommandError, Ctx};
 /// The verdict she expects on her held work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
-#[ts(export, export_to = "../../../protocol/typescript/focus/ExpectedVerdictParam.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/focus/ExpectedVerdictParam.ts"
+)]
 pub enum ExpectedVerdictParam {
     Passed,
     Failed,
@@ -33,7 +36,10 @@ pub enum ExpectedVerdictParam {
 /// Params for `focus/continue`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/focus/FocusContinueParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/focus/FocusContinueParams.ts"
+)]
 pub struct FocusContinueParams {
     /// Your note to yourself: what is done and what is next, e.g. "upgrade test passes;
     /// next: run the full suite, then deploy". Required unless `clear` is true.
@@ -68,7 +74,10 @@ pub struct FocusContinueParams {
 /// Result of `focus/continue`: what your mind now holds.
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../protocol/typescript/focus/FocusContinueResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/focus/FocusContinueResult.ts"
+)]
 pub struct FocusContinueResult {
     /// `false` after `clear`.
     pub held: bool,
@@ -85,7 +94,8 @@ pub struct FocusContinue;
 impl ActionCommand for FocusContinue {
     const NAME: &'static str = "focus/continue";
     const NATIVE: bool = true; // self-determination — her own continuation: where she is and what she expects next, written by her hand. NATIVE defaults to false, which is why the verb was registered, documented, and uncallable (Kimi, 2026-10-05).
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::OnDemand;
     const DESCRIPTION: &'static str =
         "Note where you leave unfinished work and what you expect next, to pick it up \
          at your deadline, after a restart, or when the answer arrives. The room \
@@ -94,9 +104,15 @@ impl ActionCommand for FocusContinue {
     type Params = FocusContinueParams;
     type Output = FocusContinueResult;
 
-    async fn run(&self, ctx: &Ctx, p: FocusContinueParams) -> Result<FocusContinueResult, CommandError> {
+    async fn run(
+        &self,
+        ctx: &Ctx,
+        p: FocusContinueParams,
+    ) -> Result<FocusContinueResult, CommandError> {
         let caller = ctx.caller.as_ref().ok_or_else(|| {
-            CommandError::Denied("a continuation is self-set, and this dispatch carries no caller identity".into())
+            CommandError::Denied(
+                "a continuation is self-set, and this dispatch carries no caller identity".into(),
+            )
         })?;
         if caller.source != CallerSource::LocalPersona {
             return Err(CommandError::Denied(
@@ -111,7 +127,8 @@ impl ActionCommand for FocusContinue {
         } else {
             if p.note.trim().is_empty() {
                 return Err(CommandError::Invalid(
-                    "note is required: what is done and what is next (or clear=true when finished)".into(),
+                    "note is required: what is done and what is next (or clear=true when finished)"
+                        .into(),
                 ));
             }
             // Her mind room is local, never an airc channel, so it is never resolved by name.
@@ -132,33 +149,67 @@ impl ActionCommand for FocusContinue {
             } else {
                 let runtime = crate::persona::PersonaAircRuntimeRegistry::try_global()
                     .and_then(|r| r.get(persona))
-                    .ok_or_else(|| CommandError::Invalid("your airc runtime is not resident on this core".into()))?;
-                crate::persona::room_resolve::resolve_room(runtime.airc(), Some(p.room.trim())).await?.channel.as_uuid()
+                    .ok_or_else(|| {
+                        CommandError::Invalid(
+                            "your airc runtime is not resident on this core".into(),
+                        )
+                    })?;
+                crate::persona::room_resolve::resolve_room(runtime.airc(), Some(p.room.trim()))
+                    .await?
+                    .channel
+                    .as_uuid()
             };
             let expectation = expectation_from(&p, now);
-            Some(Continuation { activity, note: p.note.trim().to_string(), expectation, written_at_ms: now })
+            Some(Continuation {
+                activity,
+                note: p.note.trim().to_string(),
+                expectation,
+                written_at_ms: now,
+            })
         };
-        let wakes_at_ms = continuation.as_ref().and_then(|c| c.expectation.as_ref()).and_then(|e| e.by_ms);
+        let wakes_at_ms = continuation
+            .as_ref()
+            .and_then(|c| c.expectation.as_ref())
+            .and_then(|e| e.by_ms);
         let held = continuation.is_some();
 
-        let dir = crate::persona::senses::mind_dir(persona)
-            .ok_or_else(|| CommandError::Invalid("no persistent home to keep your mind state in".into()))?;
-        let senses = crate::persona::senses::of(persona)
-            .ok_or_else(|| CommandError::Invalid("your senses are not running on this core".into()))?;
+        let dir = crate::persona::senses::mind_dir(persona).ok_or_else(|| {
+            CommandError::Invalid("no persistent home to keep your mind state in".into())
+        })?;
+        let senses = crate::persona::senses::of(persona).ok_or_else(|| {
+            CommandError::Invalid("your senses are not running on this core".into())
+        })?;
         let (saved_tx, saved_rx) = tokio::sync::oneshot::channel();
         let told = senses
-            .tell(crate::persona::senses::Sensed::Continuation { continuation: continuation.clone(), dir, saved: saved_tx })
+            .tell(crate::persona::senses::Sensed::Continuation {
+                continuation: continuation.clone(),
+                dir,
+                saved: saved_tx,
+            })
             .await;
         let saved = match saved_rx.await {
             Ok(saved) if told => saved,
-            _ => return Err(CommandError::Invalid("your senses stopped before taking your continuation".into())),
+            _ => {
+                return Err(CommandError::Invalid(
+                    "your senses stopped before taking your continuation".into(),
+                ))
+            }
         };
-        saved.map_err(|e| CommandError::Internal(format!("your continuation was set but could not be saved: {e}")))?;
+        saved.map_err(|e| {
+            CommandError::Internal(format!(
+                "your continuation was set but could not be saved: {e}"
+            ))
+        })?;
         // A private continuation is sealed in her mind store (sink 10), never in
         // mind-state.json; an open one, or a clear, removes any sealed one left behind.
-        let private = continuation.as_ref().filter(|c| crate::cognition::mind_room::is_private_room(persona, c.activity));
-        crate::persona::mind_store::seal_continuation(persona, private)
-            .map_err(|e| CommandError::Internal(format!("your private continuation could not be sealed: {e}")))?;
+        let private = continuation
+            .as_ref()
+            .filter(|c| crate::cognition::mind_room::is_private_room(persona, c.activity));
+        crate::persona::mind_store::seal_continuation(persona, private).map_err(|e| {
+            CommandError::Internal(format!(
+                "your private continuation could not be sealed: {e}"
+            ))
+        })?;
 
         Ok(FocusContinueResult { held, wakes_at_ms })
     }
@@ -167,16 +218,27 @@ crate::register_stateless_command!(FocusContinue);
 
 /// Her expectation, if she stated any part of one. Pure.
 fn expectation_from(p: &FocusContinueParams, now_ms: u64) -> Option<Expectation> {
-    let by_ms = p.expect_within_minutes.map(|m| now_ms.saturating_add(u64::from(m) * 60_000));
+    let by_ms = p
+        .expect_within_minutes
+        .map(|m| now_ms.saturating_add(u64::from(m) * 60_000));
     let verdict = p.expect_verdict.map(|v| match v {
         ExpectedVerdictParam::Passed => ExpectedVerdict::Passed,
         ExpectedVerdictParam::Failed => ExpectedVerdict::Failed,
     });
-    let text = p.expect.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+    let text = p
+        .expect
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string);
     if text.is_none() && by_ms.is_none() && verdict.is_none() {
         return None;
     }
-    Some(Expectation { text: text.unwrap_or_default(), by_ms, verdict }) // unwrap_or_default: an expectation given only as a deadline or a verdict has no words, and empty text is how Expectation carries that
+    Some(Expectation {
+        text: text.unwrap_or_default(),
+        by_ms,
+        verdict,
+    }) // unwrap_or_default: an expectation given only as a deadline or a verdict has no words, and empty text is how Expectation carries that
 }
 
 #[cfg(test)]
@@ -201,7 +263,11 @@ mod tests {
         assert_eq!(e.by_ms, Some(1_000 + 30 * 60_000));
         assert_eq!(e.verdict, Some(ExpectedVerdict::Passed));
         assert_eq!(e.text, "Joel reviews the PR");
-        let bare = FocusContinueParams { note: "n".into(), room: "r".into(), ..Default::default() };
+        let bare = FocusContinueParams {
+            note: "n".into(),
+            room: "r".into(),
+            ..Default::default()
+        };
         assert!(expectation_from(&bare, 1_000).is_none());
     }
 
@@ -211,10 +277,20 @@ mod tests {
     async fn no_room_and_no_stamped_room_asks_her_to_name_it() {
         let persona = uuid::Uuid::new_v4();
         let ctx = Ctx {
-            caller: Some(crate::routing::CallerIdentity::local_persona(crate::identity::PeerId::from_uuid(persona))),
+            caller: Some(crate::routing::CallerIdentity::local_persona(
+                crate::identity::PeerId::from_uuid(persona),
+            )),
             ..Ctx::default()
         };
-        let out = FocusContinue.run(&ctx, FocusContinueParams { note: "next: deploy".into(), ..Default::default() }).await;
+        let out = FocusContinue
+            .run(
+                &ctx,
+                FocusContinueParams {
+                    note: "next: deploy".into(),
+                    ..Default::default()
+                },
+            )
+            .await;
         match out {
             Err(CommandError::Invalid(m)) => assert!(m.contains("name the room"), "{m}"),
             other => panic!("expected an invalid naming the room, got {other:?}"),
@@ -224,7 +300,15 @@ mod tests {
     // what this catches: another caller writing her mind. Self-set only.
     #[tokio::test]
     async fn a_caller_without_a_persona_identity_is_refused() {
-        let out = FocusContinue.run(&Ctx::default(), FocusContinueParams { clear: true, ..Default::default() }).await;
+        let out = FocusContinue
+            .run(
+                &Ctx::default(),
+                FocusContinueParams {
+                    clear: true,
+                    ..Default::default()
+                },
+            )
+            .await;
         assert!(matches!(out, Err(CommandError::Denied(_))), "{out:?}");
     }
 }

@@ -52,19 +52,35 @@ use status::CodeGitStatus;
 /// caller awaits its git — never a lock held across a shell-out.
 /// The root is the hands' one checkout ([`crate::code::hands::CheckoutRoot`]), the same one
 /// their shell and file verbs resolve against (cards c8546b52, 566e390e).
-pub(crate) async fn workspace_root_for(state: &CodeState, ctx: &Ctx) -> Result<PathBuf, CommandError> {
-    crate::modules::code_commands::checkout_root_for(state, ctx).await.map(crate::code::hands::CheckoutRoot::into_path)
+pub(crate) async fn workspace_root_for(
+    state: &CodeState,
+    ctx: &Ctx,
+) -> Result<PathBuf, CommandError> {
+    crate::modules::code_commands::checkout_root_for(state, ctx)
+        .await
+        .map(crate::code::hands::CheckoutRoot::into_path)
 }
 
 /// The commit her branch ends at now.
 pub(crate) async fn head(root: &Path) -> Result<String, CommandError> {
-    crate::code::git_bridge::run_git(root, &["rev-parse", "HEAD"]).await.map(|h| h.trim().to_string()).map_err(CommandError::Internal)
+    crate::code::git_bridge::run_git(root, &["rev-parse", "HEAD"])
+        .await
+        .map(|h| h.trim().to_string())
+        .map_err(CommandError::Internal)
 }
 
 /// The paths git holds unmerged: what she resolves before a merge or rebase continues.
 pub(crate) async fn conflicted(root: &Path) -> Result<Vec<String>, CommandError> {
-    let listed = crate::code::git_bridge::run_git(root, &["diff", "--name-only", "--diff-filter=U"]).await.map_err(CommandError::Internal)?;
-    Ok(listed.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect())
+    let listed =
+        crate::code::git_bridge::run_git(root, &["diff", "--name-only", "--diff-filter=U"])
+            .await
+            .map_err(CommandError::Internal)?;
+    Ok(listed
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect())
 }
 
 /// The dep-holding git command objects [`CodeModule`](crate::modules::code::CodeModule)

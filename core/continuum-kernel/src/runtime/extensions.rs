@@ -11,7 +11,8 @@ use std::time::Duration;
 /// form) to its canonical name. Installed by the layer that owns that vocabulary.
 pub type CommandNameResolver = fn(&str) -> String;
 
-static NAME_RESOLVER: parking_lot::RwLock<Option<CommandNameResolver>> = parking_lot::RwLock::new(None);
+static NAME_RESOLVER: parking_lot::RwLock<Option<CommandNameResolver>> =
+    parking_lot::RwLock::new(None);
 
 /// Install the one command-name resolver. A second install replaces the first.
 pub fn install_command_name_resolver(resolver: CommandNameResolver) {
@@ -34,7 +35,10 @@ pub fn resolve_command_name(command: &str) -> String {
 pub trait SettleBeforeStop: Send + Sync + 'static {
     /// Its description, for logs. Identity is the participant's type.
     fn name(&self) -> &'static str;
-    fn settle(&self, cap: Duration) -> Pin<Box<dyn Future<Output = Vec<super::HeldCustody>> + Send + 'static>>;
+    fn settle(
+        &self,
+        cap: Duration,
+    ) -> Pin<Box<dyn Future<Output = Vec<super::HeldCustody>> + Send + 'static>>;
 }
 
 static SETTLERS: parking_lot::RwLock<Vec<(std::any::TypeId, Arc<dyn SettleBeforeStop>)>> =
@@ -55,7 +59,8 @@ pub fn install_settle_before_stop<S: SettleBeforeStop>(settler: Arc<S>) {
 /// a cap per participant (the M5, 2026-10-27 22:20Z: the turns took the whole 300 s, the page
 /// checkpoint then ran past the CLI's 315 s wait, and the core was killed before it saved).
 pub async fn settle_before_stop(cap: Duration) -> Vec<super::SettledCustody> {
-    let settlers: Vec<Arc<dyn SettleBeforeStop>> = SETTLERS.read().iter().map(|(_, s)| Arc::clone(s)).collect();
+    let settlers: Vec<Arc<dyn SettleBeforeStop>> =
+        SETTLERS.read().iter().map(|(_, s)| Arc::clone(s)).collect();
     settle_within(&settlers, cap, &SETTLING).await
 }
 
@@ -105,7 +110,11 @@ mod tests {
         fn name(&self) -> &'static str {
             "spends"
         }
-        fn settle(&self, cap: Duration) -> Pin<Box<dyn Future<Output = Vec<crate::runtime::HeldCustody>> + Send + 'static>> {
+        fn settle(
+            &self,
+            cap: Duration,
+        ) -> Pin<Box<dyn Future<Output = Vec<crate::runtime::HeldCustody>> + Send + 'static>>
+        {
             self.given.lock().push(cap);
             let takes = self.takes.min(cap);
             Box::pin(async move {
@@ -121,16 +130,37 @@ mod tests {
     async fn participants_share_one_stop_budget() {
         let given = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let settlers: Vec<Arc<dyn SettleBeforeStop>> = vec![
-            Arc::new(Spends { takes: Duration::from_secs(250), given: given.clone() }),
-            Arc::new(Spends { takes: Duration::from_secs(250), given: given.clone() }),
-            Arc::new(Spends { takes: Duration::from_secs(250), given: given.clone() }),
+            Arc::new(Spends {
+                takes: Duration::from_secs(250),
+                given: given.clone(),
+            }),
+            Arc::new(Spends {
+                takes: Duration::from_secs(250),
+                given: given.clone(),
+            }),
+            Arc::new(Spends {
+                takes: Duration::from_secs(250),
+                given: given.clone(),
+            }),
         ];
         let started = tokio::time::Instant::now();
-        settle_within(&settlers, Duration::from_secs(300), &parking_lot::RwLock::new(None)).await;
-        assert!(started.elapsed() <= Duration::from_secs(301), "the whole stop fits its one cap");
+        settle_within(
+            &settlers,
+            Duration::from_secs(300),
+            &parking_lot::RwLock::new(None),
+        )
+        .await;
+        assert!(
+            started.elapsed() <= Duration::from_secs(301),
+            "the whole stop fits its one cap"
+        );
         let given = given.lock().clone();
         assert_eq!(given[0], Duration::from_secs(300));
-        assert!(given[1] <= Duration::from_secs(50), "the second gets what the first left: {:?}", given[1]);
+        assert!(
+            given[1] <= Duration::from_secs(50),
+            "the second gets what the first left: {:?}",
+            given[1]
+        );
         assert_eq!(given[2], Duration::ZERO, "nothing left for the third");
     }
 
@@ -141,7 +171,11 @@ mod tests {
         fn name(&self) -> &'static str {
             "wedged"
         }
-        fn settle(&self, _cap: Duration) -> Pin<Box<dyn Future<Output = Vec<crate::runtime::HeldCustody>> + Send + 'static>> {
+        fn settle(
+            &self,
+            _cap: Duration,
+        ) -> Pin<Box<dyn Future<Output = Vec<crate::runtime::HeldCustody>> + Send + 'static>>
+        {
             Box::pin(std::future::pending())
         }
     }
@@ -158,7 +192,11 @@ mod tests {
             async move { settle_within(&settlers, Duration::from_secs(300), &settling).await }
         });
         tokio::task::yield_now().await;
-        assert_eq!(*settling.read(), Some("wedged"), "the stalled step is named");
+        assert_eq!(
+            *settling.read(),
+            Some("wedged"),
+            "the stalled step is named"
+        );
         stalled.abort();
         settle_within(&[], Duration::from_secs(1), &settling).await;
         assert_eq!(*settling.read(), None, "a finished settle names nothing");

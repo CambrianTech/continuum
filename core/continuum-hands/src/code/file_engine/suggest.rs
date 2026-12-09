@@ -5,8 +5,19 @@ use super::*;
 /// are never the file she meant, and on SOMEONE ELSE'S COMPUTER walking them is
 /// the difference between a helpful error and a stalled laptop.
 pub(super) const SUGGEST_SKIP_DIRS: &[&str] = &[
-    ".git", "node_modules", "target", "__pycache__", ".venv", "venv", "build",
-    "dist", ".tox", ".mypy_cache", ".pytest_cache", ".cargo", "site-packages",
+    ".git",
+    "node_modules",
+    "target",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "build",
+    "dist",
+    ".tox",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".cargo",
+    "site-packages",
 ];
 
 /// Hard ceiling on entries visited while looking for a near-miss. A suggestion

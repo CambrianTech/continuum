@@ -45,7 +45,12 @@ pub(super) async fn record_refusal<T: Transport>(
         receipt: receipt.clone(),
         refused_at_ms: continuum_base::time::EpochMs::now().millis(),
     };
-    write_batch(conn, persona_name, vec![delete(id), create(id.to_string(), &row)?]).await
+    write_batch(
+        conn,
+        persona_name,
+        vec![delete(id), create(id.to_string(), &row)?],
+    )
+    .await
 }
 
 /// Forget submission `id`'s refusal, in the acceptance's own batch: an accepted credit never

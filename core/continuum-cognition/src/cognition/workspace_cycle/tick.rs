@@ -1,7 +1,6 @@
 use super::*;
 
 impl WorkspaceCycle {
-
     /// The full cognitive tick. [`TurnFraming`] is set on the [`Workspace`] so the
     /// deliberation faculty knows whether to offer the silence escape (see
     /// [`Workspace::directed_at_self`]) and whether to frame the turn as the
@@ -29,16 +28,30 @@ impl WorkspaceCycle {
         // it never touches the conversation turns.
         // S1: what the ROOM's recipe lets her do, read before the burst is consumed.
         let activity_room_id = match self.acting() {
-            Some(body) => crate::cognition::admission_clock::stage("board_walk.activity_room", super::super::persona_workspace::activity_room_for(
-                body.persona_id, burst.hands, burst.room.as_uuid(),
-            )).await,
+            Some(body) => {
+                crate::cognition::admission_clock::stage(
+                    "board_walk.activity_room",
+                    super::super::persona_workspace::activity_room_for(
+                        body.persona_id,
+                        burst.hands,
+                        burst.room.as_uuid(),
+                    ),
+                )
+                .await
+            }
             None => burst.room.as_uuid(),
         };
         let room_affordances = self.room_affordances_for(activity_room_id);
         // Her held work, read once for the tick: her surface and her view both follow it
         // (STATE-DRIVEN-SURFACE.md). No body or a failed read carries none.
         let held = match self.acting() {
-            Some(body) => crate::cognition::admission_clock::stage("board_walk.held_work", crate::cognition::extensions::held_work(body.persona_id)).await,
+            Some(body) => {
+                crate::cognition::admission_clock::stage(
+                    "board_walk.held_work",
+                    crate::cognition::extensions::held_work(body.persona_id),
+                )
+                .await
+            }
             None => None,
         };
         let mut ws = Workspace::from_burst(burst)
@@ -153,9 +166,7 @@ impl WorkspaceCycle {
             world_state: &ws.world_state,
             situation,
         };
-        let focused = self
-            .arbiter
-            .focus(context_bids.clone(), &focus_ctx);
+        let focused = self.arbiter.focus(context_bids.clone(), &focus_ctx);
         // Bids-vs-focused receipt at the attention seam. Together with
         // `delib.context.render` (received-vs-rendered) this closes the glass box
         // over a surfaced finding's whole path: faculty bid → attention →
@@ -340,5 +351,4 @@ impl WorkspaceCycle {
             .find(|f| &f.id() == id)
             .map(|f| f.reacts_to_broadcast())
     }
-
 }

@@ -90,16 +90,31 @@ mod tests {
     use super::*;
 
     fn schema(name: &str, tokens: u32) -> ToolSchema {
-        ToolSchema { name: name.to_owned(), description: String::new(), tokens }
+        ToolSchema {
+            name: name.to_owned(),
+            description: String::new(),
+            tokens,
+        }
     }
 
     // what this catches: ids depending on the order the registry listed its verbs, which
     // would make a head chosen on one load mean different verbs on the next.
     #[test]
     fn ids_follow_canonical_name_order_whatever_the_input_order() {
-        let forward = Vocabulary::new(vec![schema("code/read", 3), schema("work/get", 5), schema("code/edit", 7)]);
-        let backward = Vocabulary::new(vec![schema("code/edit", 7), schema("work/get", 5), schema("code/read", 3)]);
-        let (forward, backward) = (forward.expect("small vocabulary"), backward.expect("small vocabulary"));
+        let forward = Vocabulary::new(vec![
+            schema("code/read", 3),
+            schema("work/get", 5),
+            schema("code/edit", 7),
+        ]);
+        let backward = Vocabulary::new(vec![
+            schema("code/edit", 7),
+            schema("work/get", 5),
+            schema("code/read", 3),
+        ]);
+        let (forward, backward) = (
+            forward.expect("small vocabulary"),
+            backward.expect("small vocabulary"),
+        );
         for name in ["code/edit", "code/read", "work/get"] {
             assert_eq!(forward.id(name), backward.id(name), "{name}");
         }

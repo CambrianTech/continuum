@@ -15,7 +15,10 @@ use super::*;
 
 /// Her staged rows on `card_id`, read through the substrate; `None` when they cannot be read
 /// (named by the probe; the caller then settles as before).
-async fn card_rows(persona_name: &str, card_id: Uuid) -> Option<(Connection<InProcessTransport>, Vec<StagedCredit>)> {
+async fn card_rows(
+    persona_name: &str,
+    card_id: Uuid,
+) -> Option<(Connection<InProcessTransport>, Vec<StagedCredit>)> {
     let executor = EXECUTOR.cloned()?;
     let substrate = substrate_connection(&executor);
     let listed = substrate
@@ -57,7 +60,11 @@ pub(super) async fn reject_on_failed_review(persona_name: &str, card_id: Uuid) {
 /// `Corrected` when an earlier failure rejected a row on this card and `revision` is not one
 /// of them (her revised work after the failure), else `Passed`. A pass of the very revision a
 /// failure rejected is a changed verdict, not a correction.
-pub(super) async fn passing_verdict(persona_name: &str, card_id: Uuid, revision: Uuid) -> CardVerdict {
+pub(super) async fn passing_verdict(
+    persona_name: &str,
+    card_id: Uuid,
+    revision: Uuid,
+) -> CardVerdict {
     let Some((_, rows)) = card_rows(persona_name, card_id).await else {
         return CardVerdict::Passed;
     };
@@ -97,8 +104,20 @@ mod tests {
         let failed = row(Some(50));
         let revised = row(None);
         let rows = [failed.clone(), revised.clone()];
-        assert_eq!(corrected_or_passed(&rows, revised.id), CardVerdict::Corrected, "her revised work after the failure");
-        assert_eq!(corrected_or_passed(&rows, failed.id), CardVerdict::Passed, "a re-pass of the rejected revision is a changed verdict");
-        assert_eq!(corrected_or_passed(&[row(None)], revised.id), CardVerdict::Passed, "never failed: a plain pass");
+        assert_eq!(
+            corrected_or_passed(&rows, revised.id),
+            CardVerdict::Corrected,
+            "her revised work after the failure"
+        );
+        assert_eq!(
+            corrected_or_passed(&rows, failed.id),
+            CardVerdict::Passed,
+            "a re-pass of the rejected revision is a changed verdict"
+        );
+        assert_eq!(
+            corrected_or_passed(&[row(None)], revised.id),
+            CardVerdict::Passed,
+            "never failed: a plain pass"
+        );
     }
 }

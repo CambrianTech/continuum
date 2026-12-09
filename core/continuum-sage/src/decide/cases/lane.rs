@@ -29,7 +29,9 @@ pub const SLOTS: usize = Mask::BITS as usize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     /// Tokens of her prompt still to prefill.
-    Prefill { remaining: u64 },
+    Prefill {
+        remaining: u64,
+    },
     Decode,
 }
 
@@ -65,7 +67,11 @@ impl<K> Mind<K> {
     /// What is left of her bound once her wait and her measured switch cost are spent (an unmeasured
     /// switch is a cost not yet seen); `None` when she has no per-item bound (background work).
     pub fn slack(&self) -> Option<Duration> {
-        self.deadline.map(|bound| bound.saturating_sub(self.waited).saturating_sub(self.switch_in.value().unwrap_or(Duration::ZERO))) // unwrap_or: an unmeasured switch is a cost not yet seen
+        self.deadline.map(|bound| {
+            bound
+                .saturating_sub(self.waited)
+                .saturating_sub(self.switch_in.value().unwrap_or(Duration::ZERO))
+        }) // unwrap_or: an unmeasured switch is a cost not yet seen
     }
 
     /// The time her features are measured against: her bound, or for background work the bound acts
@@ -121,12 +127,27 @@ pub struct Outcome {
 /// for a step, let a crowd overrun by a step apiece (the M5, 2026-11-25 21:45 to 21:55Z: 1,005 act
 /// violations at p50 1.02 of the bound).
 pub fn room<K: PartialEq>(situation: &Situation<K>, stepping: Option<&K>) -> Option<Duration> {
-    let waiting = || situation.running.iter().chain(situation.ready.iter().take(SLOTS)).filter(move |mind| stepping != Some(&mind.mind)).filter_map(|mind| mind.slack().map(|left| (mind, left)));
-    let turn = waiting().map(|(mind, _)| mind.step.value().unwrap_or(Duration::ZERO) + mind.switch_in.value().unwrap_or(Duration::ZERO)).max()?; // unwrap_or: an unmeasured step or switch is a cost not yet seen
+    let waiting = || {
+        situation
+            .running
+            .iter()
+            .chain(situation.ready.iter().take(SLOTS))
+            .filter(move |mind| stepping != Some(&mind.mind))
+            .filter_map(|mind| mind.slack().map(|left| (mind, left)))
+    };
+    let turn = waiting()
+        .map(|(mind, _)| {
+            mind.step.value().unwrap_or(Duration::ZERO)
+                + mind.switch_in.value().unwrap_or(Duration::ZERO)
+        })
+        .max()?; // unwrap_or: an unmeasured step or switch is a cost not yet seen
     waiting()
         .enumerate()
         .map(|(at, (_, left))| {
-            let ahead = waiting().enumerate().filter(|&(other_at, (_, other))| (other, other_at) < (left, at)).count() as u32;
+            let ahead = waiting()
+                .enumerate()
+                .filter(|&(other_at, (_, other))| (other, other_at) < (left, at))
+                .count() as u32;
             left.saturating_sub(turn * ahead)
         })
         .min()
@@ -151,12 +172,19 @@ fn worthwhile_step<K>(mind: &Mind<K>) -> Duration {
 /// (her first step, which measures it), the whole batch. At least one token, so she always advances.
 /// The M5, 2026-11-25 19:40 to 19:50Z: prefill chunks a whole batch long left other minds 7 to 9 s
 /// without a step under a 1 s bound.
-pub fn step_tokens<K: PartialEq>(situation: &Situation<K>, stepped: &Mind<K>, most: std::num::NonZeroU64) -> u64 {
+pub fn step_tokens<K: PartialEq>(
+    situation: &Situation<K>,
+    stepped: &Mind<K>,
+    most: std::num::NonZeroU64,
+) -> u64 {
     let room = room(situation, Some(&stepped.mind));
     // the chunk's fixed part comes off the room first; what is left buys tokens at her part a token
     let fixed = stepped.overhead.value().unwrap_or(Duration::ZERO); // unwrap_or: an unmeasured fixed part is a cost not yet seen
     match (room, stepped.step.value()) {
-        (Some(room), Some(per_token)) if per_token > Duration::ZERO => ((room.saturating_sub(fixed).as_secs_f64() / per_token.as_secs_f64()) as u64).clamp(1, most.get()),
+        (Some(room), Some(per_token)) if per_token > Duration::ZERO => {
+            ((room.saturating_sub(fixed).as_secs_f64() / per_token.as_secs_f64()) as u64)
+                .clamp(1, most.get())
+        }
         _ => most.get(),
     }
 }
@@ -193,20 +221,41 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         // rank's steps (earliest deadline first, counting the queue). Checked one at a time, a crowd
         // nearing the bound together each looked safe and overran by a step apiece (the M5, 2026-11-25
         // 20:54 to 21:04Z: 929 violations, p50 1.02 of the bound, twelve resident turns at once).
-        let next = situation.running.as_ref().map_or(Duration::ZERO, worthwhile_step); // map_or: no one running takes no step
-        // Only minds with a per-item bound crowd it (`room`); background work has none.
-        let crowded = room(situation, situation.running.as_ref().map(|running| &running.mind)).is_some_and(|room| room <= next);
-        let overdue = ready.iter().enumerate().filter(|_| crowded).filter_map(|(slot, mind)| mind.slack().map(|left| (slot, left))).min_by_key(|&(_, left)| left);
+        let next = situation
+            .running
+            .as_ref()
+            .map_or(Duration::ZERO, worthwhile_step); // map_or: no one running takes no step
+                                                      // Only minds with a per-item bound crowd it (`room`); background work has none.
+        let crowded = room(
+            situation,
+            situation.running.as_ref().map(|running| &running.mind),
+        )
+        .is_some_and(|room| room <= next);
+        let overdue = ready
+            .iter()
+            .enumerate()
+            .filter(|_| crowded)
+            .filter_map(|(slot, mind)| mind.slack().map(|left| (slot, left)))
+            .min_by_key(|&(_, left)| left);
         if let Some((slot, _)) = overdue {
             return Gate::Forced(Action::Switch(slot as Slot));
         }
         // Background work's guarantee: when its class is owed (served behind arrival, its queue would
         // grow), it takes this step, the one running it continuing or its longest waiter brought in.
         if situation.background_owed {
-            if situation.running.as_ref().is_some_and(|running| running.deadline.is_none()) {
+            if situation
+                .running
+                .as_ref()
+                .is_some_and(|running| running.deadline.is_none())
+            {
                 return Gate::Forced(Action::Continue);
             }
-            if let Some((slot, _)) = ready.iter().enumerate().filter(|(_, mind)| mind.deadline.is_none()).max_by_key(|(_, mind)| mind.waited) {
+            if let Some((slot, _)) = ready
+                .iter()
+                .enumerate()
+                .filter(|(_, mind)| mind.deadline.is_none())
+                .max_by_key(|(_, mind)| mind.waited)
+            {
                 return Gate::Forced(Action::Switch(slot as Slot));
             }
         }
@@ -215,9 +264,17 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         // her above. A policy's objective (finish the least work left first) would otherwise serve
         // short background work ahead of a mind's act (the M5, 2026-11-25 21:09 to 21:19Z: dream
         // consolidation at Content took 62% of the Core from residents at Want).
-        let top = ready.iter().map(|mind| mind.urgency).chain(situation.running.iter().map(|running| running.urgency)).max();
+        let top = ready
+            .iter()
+            .map(|mind| mind.urgency)
+            .chain(situation.running.iter().map(|running| running.urgency))
+            .max();
         let in_class = |mind: &Mind<K>| Some(mind.urgency) == top;
-        let switches = ready.iter().enumerate().filter(|(_, mind)| in_class(mind)).map(|(slot, _)| Action::Switch(slot as Slot));
+        let switches = ready
+            .iter()
+            .enumerate()
+            .filter(|(_, mind)| in_class(mind))
+            .map(|(slot, _)| Action::Switch(slot as Slot));
         let Some(running) = &situation.running else {
             if ready.is_empty() {
                 return Gate::Forced(Action::Idle);
@@ -238,7 +295,9 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         admissible.extend(switches);
         // the running mind and the first `others` ready minds (the lowest `others` bits, 1..=SLOTS),
         // when all of them are of the top class
-        let others = (situation.batch_width as usize).saturating_sub(1).min(ready.len());
+        let others = (situation.batch_width as usize)
+            .saturating_sub(1)
+            .min(ready.len());
         if others > 0 && !outranked && ready[..others].iter().all(in_class) {
             admissible.push(Action::Batch(!0 >> (SLOTS - others)));
         }
@@ -261,7 +320,12 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
     }
 
     fn empty() -> Situation<K> {
-        Situation { running: None, ready: Vec::new(), batch_width: 1, background_owed: false } // cold: an empty slot is built once, at the decider's construction
+        Situation {
+            running: None,
+            ready: Vec::new(),
+            batch_width: 1,
+            background_owed: false,
+        } // cold: an empty slot is built once, at the decider's construction
     }
 }
 
@@ -274,13 +338,23 @@ pub struct NeedFirst;
 
 impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for NeedFirst {
     fn id(&self) -> PolicyId {
-        PolicyId { name: "need-first", parameters: 0 }
+        PolicyId {
+            name: "need-first",
+            parameters: 0,
+        }
     }
 
     fn choose(&mut self, situation: &Situation<K>, admissible: &[Action]) -> Choice {
-        let best = situation.ready.iter().take(SLOTS).enumerate().max_by(|(_, a), (_, b)| a.urgency.cmp(&b.urgency).then(a.waited.cmp(&b.waited)));
+        let best = situation
+            .ready
+            .iter()
+            .take(SLOTS)
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.urgency.cmp(&b.urgency).then(a.waited.cmp(&b.waited)));
         let wanted = match (&situation.running, best) {
-            (Some(running), Some((slot, mind))) if mind.urgency > running.urgency => Action::Switch(slot as Slot),
+            (Some(running), Some((slot, mind))) if mind.urgency > running.urgency => {
+                Action::Switch(slot as Slot)
+            }
             (Some(_), _) => Action::Continue,
             (None, Some((slot, _))) => Action::Switch(slot as Slot),
             (None, None) => Action::Idle,
@@ -303,11 +377,18 @@ pub const DECISIONS: std::num::NonZeroUsize = match std::num::NonZeroUsize::new(
 /// The lane's algorithms by name: the baseline, need-first, the cost model over the lane's history,
 /// and the stock linear UCB over the lane's features. A caller (the Core's driver) creates the one
 /// its configuration names.
-pub fn algorithms<K: Copy + Debug + PartialEq + Send + 'static>() -> Result<super::super::Algorithms<Lane<K>>, super::super::Unknown> {
+pub fn algorithms<K: Copy + Debug + PartialEq + Send + 'static>(
+) -> Result<super::super::Algorithms<Lane<K>>, super::super::Unknown> {
     use super::lane_features::{FEATURES, TARGETS};
     super::super::Algorithms::default()
         .register("baseline", || Box::new(super::super::Baseline))? // cold: the registry is built once, when the lane is
         .register("need-first", || Box::new(NeedFirst))? // cold: the registry is built once, when the lane is
-        .register("cost-model", || Box::new(super::lane_cost::CostModel::default()))? // cold: the registry is built once, when the lane is
-        .register(super::super::linear_ucb::NAME, || Box::new(super::super::LinearUcb::<Lane<K>, FEATURES, TARGETS>::new(DECISIONS))) // cold: the registry is built once, when the lane is
+        .register("cost-model", || {
+            Box::new(super::lane_cost::CostModel::default())
+        })? // cold: the registry is built once, when the lane is
+        .register(super::super::linear_ucb::NAME, || {
+            Box::new(super::super::LinearUcb::<Lane<K>, FEATURES, TARGETS>::new(
+                DECISIONS,
+            ))
+        }) // cold: the registry is built once, when the lane is
 }

@@ -92,7 +92,11 @@ impl Restart {
 
     /// When the last mind is acting again.
     pub(crate) fn all_acting_ms(&self) -> u64 {
-        self.minds.iter().map(|m| m.first_act_ms).max().unwrap_or_default() // unwrap_or_default: no minds act at once
+        self.minds
+            .iter()
+            .map(|m| m.first_act_ms)
+            .max()
+            .unwrap_or_default() // unwrap_or_default: no minds act at once
     }
 }
 
@@ -121,7 +125,12 @@ impl RestartDay {
     /// costs the sum on one lane and the largest save on a lane each. Re-prefills share the
     /// engine's aggregate prefill rate equally while they run (processor sharing), so the
     /// smallest context is warm first.
-    pub(crate) fn restart(&self, at_stop: &[AtStop], cold_pages: ColdPages, page_lanes: usize) -> Restart {
+    pub(crate) fn restart(
+        &self,
+        at_stop: &[AtStop],
+        cold_pages: ColdPages,
+        page_lanes: usize,
+    ) -> Restart {
         let contexts = &self.contexts_tokens.value;
         let has_page: Vec<bool> = at_stop
             .iter()
@@ -137,7 +146,10 @@ impl RestartDay {
             .filter(|(_, at)| **at == AtStop::Resident)
             .map(|(tokens, _)| self.page_bytes(*tokens) / self.save_bytes_per_ms.value)
             .collect();
-        let stop_save_ms = completions(&saves_ms, page_lanes).into_iter().max().unwrap_or_default(); // unwrap_or_default: no resident, no save
+        let stop_save_ms = completions(&saves_ms, page_lanes)
+            .into_iter()
+            .max()
+            .unwrap_or_default(); // unwrap_or_default: no resident, no save
 
         let mut minds: Vec<Option<MindReturn>> = vec![None; contexts.len()];
         let mut restoring: Vec<(usize, u64)> = Vec::new();
@@ -151,7 +163,11 @@ impl RestartDay {
         }
         let restores_ms: Vec<u64> = restoring.iter().map(|(_, ms)| *ms).collect();
         for ((i, _), done_ms) in restoring.iter().zip(completions(&restores_ms, page_lanes)) {
-            minds[*i] = Some(MindReturn { how: Return::Restored, reprefilled_tokens: 0, first_act_ms: done_ms });
+            minds[*i] = Some(MindReturn {
+                how: Return::Restored,
+                reprefilled_tokens: 0,
+                first_act_ms: done_ms,
+            });
         }
         cold.sort_by_key(|(_, tokens)| *tokens);
         let (mut done_tokens, mut previous) = (0u64, 0u64);
@@ -166,7 +182,10 @@ impl RestartDay {
                 first_act_ms: done_tokens * 1000 / rate,
             });
         }
-        Restart { stop_save_ms, minds: minds.into_iter().flatten().collect() }
+        Restart {
+            stop_save_ms,
+            minds: minds.into_iter().flatten().collect(),
+        }
     }
 }
 
@@ -191,16 +210,44 @@ mod tests {
         let cold = day.restart(&[AtStop::NoPage; 4], ColdPages::Keep, lanes);
         let warm = day.restart(&[AtStop::Resident; 4], ColdPages::Keep, lanes);
 
-        assert_eq!(cold.reprefilled_tokens(), 253_321, "every mind re-prefills her whole context");
-        assert!((400_000..=401_000).contains(&cold.all_acting_ms()), "cold: {} ms", cold.all_acting_ms());
+        assert_eq!(
+            cold.reprefilled_tokens(),
+            253_321,
+            "every mind re-prefills her whole context"
+        );
+        assert!(
+            (400_000..=401_000).contains(&cold.all_acting_ms()),
+            "cold: {} ms",
+            cold.all_acting_ms()
+        );
         assert_eq!(cold.stop_save_ms, 0);
 
-        assert_eq!(warm.reprefilled_tokens(), 0, "a restored prefix is never prefilled again");
+        assert_eq!(
+            warm.reprefilled_tokens(),
+            0,
+            "a restored prefix is never prefilled again"
+        );
         assert!(warm.minds.iter().all(|m| m.how == Return::Restored));
-        assert!((5_000..=6_000).contains(&warm.all_acting_ms()), "warm: {} ms", warm.all_acting_ms());
-        assert!((13_000..=14_000).contains(&warm.stop_save_ms), "the stop pays {} ms to save", warm.stop_save_ms);
-        let first_cold = cold.minds.iter().map(|m| m.first_act_ms).min().expect("test: four minds");
-        assert!(warm.stop_save_ms + warm.all_acting_ms() < first_cold / 10, "saving and restoring all costs under a tenth of the first cold wait");
+        assert!(
+            (5_000..=6_000).contains(&warm.all_acting_ms()),
+            "warm: {} ms",
+            warm.all_acting_ms()
+        );
+        assert!(
+            (13_000..=14_000).contains(&warm.stop_save_ms),
+            "the stop pays {} ms to save",
+            warm.stop_save_ms
+        );
+        let first_cold = cold
+            .minds
+            .iter()
+            .map(|m| m.first_act_ms)
+            .min()
+            .expect("test: four minds");
+        assert!(
+            warm.stop_save_ms + warm.all_acting_ms() < first_cold / 10,
+            "saving and restoring all costs under a tenth of the first cold wait"
+        );
     }
 
     // what this catches (Joel, 2026-11-14: "independent work runs concurrently ... never serial
@@ -213,13 +260,33 @@ mod tests {
         let day = day();
         let serial = day.restart(&[AtStop::Resident; 4], ColdPages::Keep, 1);
         let overlapped = day.restart(&[AtStop::Resident; 4], ColdPages::Keep, 4);
-        let largest_save = day.contexts_tokens.value.iter().map(|t| t * day.page_bytes_per_token.value / day.save_bytes_per_ms.value).max();
-        assert_eq!(Some(overlapped.stop_save_ms), largest_save, "the stop is its largest save, not the sum");
-        assert!((4_800..=4_900).contains(&overlapped.stop_save_ms), "{} ms", overlapped.stop_save_ms);
+        let largest_save = day
+            .contexts_tokens
+            .value
+            .iter()
+            .map(|t| t * day.page_bytes_per_token.value / day.save_bytes_per_ms.value)
+            .max();
+        assert_eq!(
+            Some(overlapped.stop_save_ms),
+            largest_save,
+            "the stop is its largest save, not the sum"
+        );
+        assert!(
+            (4_800..=4_900).contains(&overlapped.stop_save_ms),
+            "{} ms",
+            overlapped.stop_save_ms
+        );
         for (mind, tokens) in overlapped.minds.iter().zip(&day.contexts_tokens.value) {
-            assert_eq!(mind.first_act_ms, tokens * day.page_bytes_per_token.value / day.restore_bytes_per_ms.value, "her own restore only");
+            assert_eq!(
+                mind.first_act_ms,
+                tokens * day.page_bytes_per_token.value / day.restore_bytes_per_ms.value,
+                "her own restore only"
+            );
         }
-        assert!(overlapped.all_acting_ms() < serial.all_acting_ms() / 2, "{overlapped:?} vs {serial:?}");
+        assert!(
+            overlapped.all_acting_ms() < serial.all_acting_ms() / 2,
+            "{overlapped:?} vs {serial:?}"
+        );
     }
 
     // what this catches (the same night: 29 paged-out minds' pages taken by the store at volume
@@ -231,16 +298,36 @@ mod tests {
     fn a_paged_out_mind_keeps_her_page_under_the_recorded_pressure() {
         let day = day();
         let lanes = day.engine_page_lanes.value;
-        assert_eq!(day.recorded_cold_pages(), ColdPages::Keep, "the recorded pressure is the volume's, not the store's");
+        assert_eq!(
+            day.recorded_cold_pages(),
+            ColdPages::Keep,
+            "the recorded pressure is the volume's, not the store's"
+        );
         // SHAPE, not a receipt: the second mind out of a slot at the stop (the M5 ran 5 personas on
         // 4 warm slots, `serving.plan decision="warm-slot-oversubscribed"` at 23:45:23Z).
-        let at_stop = [AtStop::Resident, AtStop::PagedOut, AtStop::Resident, AtStop::Resident];
+        let at_stop = [
+            AtStop::Resident,
+            AtStop::PagedOut,
+            AtStop::Resident,
+            AtStop::Resident,
+        ];
 
         let kept = day.restart(&at_stop, day.recorded_cold_pages(), lanes);
-        assert_eq!(kept.reprefilled_tokens(), 0, "she restores like the residents");
+        assert_eq!(
+            kept.reprefilled_tokens(),
+            0,
+            "she restores like the residents"
+        );
 
         let yielded = day.restart(&at_stop, ColdPages::Yield, lanes);
-        assert_eq!(yielded.reprefilled_tokens(), 36_893, "her page was taken: her whole context again");
-        assert!(yielded.all_acting_ms() > 10 * kept.all_acting_ms(), "{yielded:?} vs {kept:?}");
+        assert_eq!(
+            yielded.reprefilled_tokens(),
+            36_893,
+            "her page was taken: her whole context again"
+        );
+        assert!(
+            yielded.all_acting_ms() > 10 * kept.all_acting_ms(),
+            "{yielded:?} vs {kept:?}"
+        );
     }
 }

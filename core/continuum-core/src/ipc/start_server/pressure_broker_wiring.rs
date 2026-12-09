@@ -39,11 +39,15 @@ pub(super) fn register_pressure_broker(
     // silently left without retention.
     match continuum_capture::capture::prompt_class() {
         Ok(class) => {
-            pressure_broker.broker().register(Arc::new(continuum_capture::capture_pool::CapturesPool::new(&class)));
+            pressure_broker.broker().register(Arc::new(
+                continuum_capture::capture_pool::CapturesPool::new(&class),
+            ));
             continuum_capture::capture_writer::start_node(class);
         }
-        Err(error) => continuum_base::probe!(class = "boot.captures_pool_unregistered", error = %error,
-            "the captures disk class did not resolve: capture generations have no retention owner this run"),
+        Err(error) => {
+            continuum_base::probe!(class = "boot.captures_pool_unregistered", error = %error,
+            "the captures disk class did not resolve: capture generations have no retention owner this run")
+        }
     }
     runtime.register(pressure_broker);
     // InferenceCoordinatorModule — stands up the multi-persona-one-model
@@ -146,7 +150,11 @@ pub(super) fn register_pressure_broker(
         if let Some(dir) = crate::system_resources::tracked_dir("kv-pages") {
             broker.register(Arc::new(crate::inference::slots::KvPageStorePool::new(dir))
                 as Arc<dyn crate::paging::pool::ResourcePool>);
-            log_info!("ipc", "server", "KvPageStorePool registered with PressureBroker (class=kv-pages, value-ordered)");
+            log_info!(
+                "ipc",
+                "server",
+                "KvPageStorePool registered with PressureBroker (class=kv-pages, value-ordered)"
+            );
         }
 
         // NVMe serving-tier eviction owner (#302): the genome-models class
@@ -262,9 +270,7 @@ pub(super) fn register_pressure_broker(
                         SPILL_POOL_SOFT_CAP_BYTES,
                     )
                     // A handle a live mind still points at is never evicted (card 9197cd01).
-                    .removing_with(Arc::new(
-                        crate::cognition::result_store::evict_unless_live,
-                    )),
+                    .removing_with(Arc::new(crate::cognition::result_store::evict_unless_live)),
                 )
                     as Arc<dyn crate::paging::pool::ResourcePool>);
                 log_info!(

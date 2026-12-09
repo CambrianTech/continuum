@@ -8,11 +8,18 @@ use crate::resources::ledger::{External, PlaceAccount};
 use crate::resources::{PhysicalSample, Reading};
 
 fn sample(used: u64, ours: u64, observed: crate::resources::Observed) -> PhysicalSample {
-    PhysicalSample { used, ours: Reading::Measured(ours), observed }
+    PhysicalSample {
+        used,
+        ours: Reading::Measured(ours),
+        observed,
+    }
 }
 
 fn vram(l: &ResourceLeaseLedger) -> PlaceAccount {
-    l.accounts().into_iter().find(|account| account.place == ResourceKind::Vram).expect("test: VRAM is its own place")
+    l.accounts()
+        .into_iter()
+        .find(|account| account.place == ResourceKind::Vram)
+        .expect("test: VRAM is its own place")
 }
 
 // what this catches (card a8df4e33; Codex on step 1 part 3): the account's placed total drifting from what
@@ -22,22 +29,70 @@ fn vram(l: &ResourceLeaseLedger) -> PlaceAccount {
 fn the_account_reconciles_through_carve_shrink_a_move_in_flight_and_release() {
     let mut l = ResourceLeaseLedger::new();
     l.set_capacity(ResourceKind::Vram, 10_000);
-    l.acquire(&req("learning:her", ResourceKind::Vram, 6_000, ReclaimPolicy::Graceful), "reserve".into(), 0).expect("test: fits");
+    l.acquire(
+        &req(
+            "learning:her",
+            ResourceKind::Vram,
+            6_000,
+            ReclaimPolicy::Graceful,
+        ),
+        "reserve".into(),
+        0,
+    )
+    .expect("test: fits");
     assert!(l.set_physical_sample(ResourceKind::Vram, sample(9_000, 7_000, obs(1))));
     let check = |l: &ResourceLeaseLedger, placed: u64, why: &str| {
         let account = vram(l);
         assert_eq!(account.placed, placed, "{why}: placed is the core's");
-        assert_eq!(account.placed, l.granted(ResourceKind::Vram), "{why}: placed equals what the core holds");
-        assert_eq!(account.unowned, Some(7_000 - placed as i64), "{why}: unowned = ours - placed");
-        assert_eq!(account.external, External::Measured(2_000), "{why}: external = physical - ours");
+        assert_eq!(
+            account.placed,
+            l.granted(ResourceKind::Vram),
+            "{why}: placed equals what the core holds"
+        );
+        assert_eq!(
+            account.unowned,
+            Some(7_000 - placed as i64),
+            "{why}: unowned = ours - placed"
+        );
+        assert_eq!(
+            account.external,
+            External::Measured(2_000),
+            "{why}: external = physical - ours"
+        );
     };
     check(&l, 6_000, "acquired");
-    l.carve("reserve", &req("learning:her", ResourceKind::Vram, 2_000, ReclaimPolicy::Graceful), "weights", 1).expect("test: carved");
-    check(&l, 6_000, "carved: bytes moved between leases, none placed or freed");
+    l.carve(
+        "reserve",
+        &req(
+            "learning:her",
+            ResourceKind::Vram,
+            2_000,
+            ReclaimPolicy::Graceful,
+        ),
+        "weights",
+        1,
+    )
+    .expect("test: carved");
+    check(
+        &l,
+        6_000,
+        "carved: bytes moved between leases, none placed or freed",
+    );
     l.shrink("reserve", 1_000).expect("test: shrunk");
     check(&l, 5_000, "shrunk");
-    l.make_elastic("reserve", Elastic { floor: 0, priority: 1 }).expect("test: elastic");
-    let Ok(Asked::Waiting { ask, .. }) = l.ask(&req("serving", ResourceKind::Vram, 7_500, ReclaimPolicy::Pinned), "turn", 2) else {
+    l.make_elastic(
+        "reserve",
+        Elastic {
+            floor: 0,
+            priority: 1,
+        },
+    )
+    .expect("test: elastic");
+    let Ok(Asked::Waiting { ask, .. }) = l.ask(
+        &req("serving", ResourceKind::Vram, 7_500, ReclaimPolicy::Pinned),
+        "turn",
+        2,
+    ) else {
         panic!("test: the turn waits")
     };
     l.prioritize(ask, 200);
@@ -52,9 +107,25 @@ fn the_account_reconciles_through_carve_shrink_a_move_in_flight_and_release() {
 fn an_unmeasured_place_is_unavailable_and_a_contradiction_is_named() {
     let mut l = ResourceLeaseLedger::new();
     let account = vram(&l);
-    assert_eq!((account.physical, account.ours, account.unowned, account.external), (Reading::Unavailable, Reading::Unavailable, None, External::Unavailable));
+    assert_eq!(
+        (
+            account.physical,
+            account.ours,
+            account.unowned,
+            account.external
+        ),
+        (
+            Reading::Unavailable,
+            Reading::Unavailable,
+            None,
+            External::Unavailable
+        )
+    );
     assert!(l.set_physical_sample(ResourceKind::Vram, sample(4_000, 5_000, obs(1))));
-    assert_eq!(vram(&l).external, External::OursExceedsPhysical { by: 1_000 });
+    assert_eq!(
+        vram(&l).external,
+        External::OursExceedsPhysical { by: 1_000 }
+    );
 }
 
 // what this catches: unified memory counted twice, VRAM and RAM each reporting the same physical bytes.
@@ -64,13 +135,36 @@ fn a_backed_kind_is_counted_once_on_its_pool() {
     l.set_capacity(ResourceKind::Ram, 20_000);
     l.set_capacity(ResourceKind::Vram, 20_000);
     l.set_backing(ResourceKind::Vram, Some(ResourceKind::Ram));
-    l.acquire(&req("serving", ResourceKind::Vram, 4_000, ReclaimPolicy::Pinned), "kv".into(), 0).expect("test: fits");
-    l.acquire(&req("staging", ResourceKind::Ram, 1_000, ReclaimPolicy::Graceful), "stage".into(), 0).expect("test: fits");
+    l.acquire(
+        &req("serving", ResourceKind::Vram, 4_000, ReclaimPolicy::Pinned),
+        "kv".into(),
+        0,
+    )
+    .expect("test: fits");
+    l.acquire(
+        &req("staging", ResourceKind::Ram, 1_000, ReclaimPolicy::Graceful),
+        "stage".into(),
+        0,
+    )
+    .expect("test: fits");
     let places: Vec<ResourceKind> = l.accounts().iter().map(|account| account.place).collect();
-    assert!(!places.contains(&ResourceKind::Vram), "VRAM is counted on RAM: {places:?}");
-    let ram = l.accounts().into_iter().find(|account| account.place == ResourceKind::Ram).expect("test: RAM");
+    assert!(
+        !places.contains(&ResourceKind::Vram),
+        "VRAM is counted on RAM: {places:?}"
+    );
+    let ram = l
+        .accounts()
+        .into_iter()
+        .find(|account| account.place == ResourceKind::Ram)
+        .expect("test: RAM");
     assert_eq!(ram.placed, 5_000, "both kinds' placements on the one pool");
-    assert_eq!(ram.holders.iter().map(|holder| holder.consumer_id.as_str()).collect::<Vec<_>>(), ["serving", "staging"]);
+    assert_eq!(
+        ram.holders
+            .iter()
+            .map(|holder| holder.consumer_id.as_str())
+            .collect::<Vec<_>>(),
+        ["serving", "staging"]
+    );
 }
 
 // what this catches (Codex on #6322 at d44d4ccb9): a holder leased before its first read shown as a measured
@@ -80,19 +174,48 @@ fn a_backed_kind_is_counted_once_on_its_pool() {
 fn a_holder_is_unread_until_read_and_its_reading_keeps_its_instant_through_missed_polls() {
     let mut l = ResourceLeaseLedger::new();
     l.set_capacity(ResourceKind::Vram, 10_000);
-    l.acquire(&req("serving", ResourceKind::Vram, 4_000, ReclaimPolicy::Pinned), "kv".into(), 0).expect("test: fits");
-    let holder = |l: &ResourceLeaseLedger| vram(l).holders.into_iter().find(|holder| holder.consumer_id == "serving").expect("test: the lease's holder");
+    l.acquire(
+        &req("serving", ResourceKind::Vram, 4_000, ReclaimPolicy::Pinned),
+        "kv".into(),
+        0,
+    )
+    .expect("test: fits");
+    let holder = |l: &ResourceLeaseLedger| {
+        vram(l)
+            .holders
+            .into_iter()
+            .find(|holder| holder.consumer_id == "serving")
+            .expect("test: the lease's holder")
+    };
     let before = holder(&l);
-    assert_eq!((before.measured, before.drift), (None, None), "leased, never read: no measured zero, no drift");
+    assert_eq!(
+        (before.measured, before.drift),
+        (None, None),
+        "leased, never read: no measured zero, no drift"
+    );
     let unread = vram(&l).shape();
     l.set_measured("serving", Vec::new(), obs(5));
     let read = holder(&l);
-    assert_eq!(read.measured, Some(crate::resources::ledger::HolderReading { bytes: 0, read_at: obs(5) }), "a successful zero is measured");
+    assert_eq!(
+        read.measured,
+        Some(crate::resources::ledger::HolderReading {
+            bytes: 0,
+            read_at: obs(5)
+        }),
+        "a successful zero is measured"
+    );
     assert_eq!(read.drift, Some(-4_000));
-    assert!(vram(&l).shape().moved_from(&unread), "becoming read is an event");
+    assert!(
+        vram(&l).shape().moved_from(&unread),
+        "becoming read is an event"
+    );
     // polls that miss the holder do not call set_measured: its reading keeps the instant it was read
     assert!(l.set_physical_sample(ResourceKind::Vram, sample(6_000, 5_000, obs(9))));
-    assert_eq!(holder(&l).measured.map(|reading| reading.read_at), Some(obs(5)), "a missed poll never re-dates the reading");
+    assert_eq!(
+        holder(&l).measured.map(|reading| reading.read_at),
+        Some(obs(5)),
+        "a missed poll never re-dates the reading"
+    );
 }
 
 // what this catches (Codex on #6322 at 53334d91f): a daemon poll that read 100 bytes at t1 outside the
@@ -102,12 +225,40 @@ fn a_holder_is_unread_until_read_and_its_reading_keeps_its_instant_through_misse
 fn a_footprint_read_that_began_before_the_held_one_is_refused() {
     let mut l = ResourceLeaseLedger::new();
     l.set_capacity(ResourceKind::Vram, 10_000);
-    let foot = |bytes| vec![ConsumerFootprint { kind: ResourceKind::Vram, bytes, detail: "kv".into() }];
-    assert!(l.set_measured("serving", foot(120), obs(2)), "the guard's publish at t2 lands first");
-    assert!(!l.set_measured("serving", foot(100), obs(1)), "the poll begun at t1 lands late and is refused");
-    assert_eq!((l.measured_by("serving", ResourceKind::Vram), l.measured_at("serving")), (120, Some(obs(2))), "the newer bytes and instant survive");
-    assert!(l.set_measured("serving", foot(130), obs(3)), "a later read replaces it");
-    assert_eq!((l.measured_by("serving", ResourceKind::Vram), l.measured_at("serving")), (130, Some(obs(3))));
+    let foot = |bytes| {
+        vec![ConsumerFootprint {
+            kind: ResourceKind::Vram,
+            bytes,
+            detail: "kv".into(),
+        }]
+    };
+    assert!(
+        l.set_measured("serving", foot(120), obs(2)),
+        "the guard's publish at t2 lands first"
+    );
+    assert!(
+        !l.set_measured("serving", foot(100), obs(1)),
+        "the poll begun at t1 lands late and is refused"
+    );
+    assert_eq!(
+        (
+            l.measured_by("serving", ResourceKind::Vram),
+            l.measured_at("serving")
+        ),
+        (120, Some(obs(2))),
+        "the newer bytes and instant survive"
+    );
+    assert!(
+        l.set_measured("serving", foot(130), obs(3)),
+        "a later read replaces it"
+    );
+    assert_eq!(
+        (
+            l.measured_by("serving", ResourceKind::Vram),
+            l.measured_at("serving")
+        ),
+        (130, Some(obs(3)))
+    );
 }
 
 // what this catches: the account probe flooding (a steady or jittering account reported every tick), or
@@ -116,20 +267,45 @@ fn a_footprint_read_that_began_before_the_held_one_is_refused() {
 fn the_probe_gate_reports_an_octave_or_a_change_of_shape_and_nothing_less() {
     let mut l = ResourceLeaseLedger::new();
     l.set_capacity(ResourceKind::Vram, 10_000_000);
-    l.acquire(&req("serving", ResourceKind::Vram, 1_000, ReclaimPolicy::Pinned), "kv".into(), 0).expect("test: fits");
+    l.acquire(
+        &req("serving", ResourceKind::Vram, 1_000, ReclaimPolicy::Pinned),
+        "kv".into(),
+        0,
+    )
+    .expect("test: fits");
     let shape_at = |l: &mut ResourceLeaseLedger, ours: u64, nanos: u64| {
         assert!(l.set_physical_sample(ResourceKind::Vram, sample(ours * 2, ours, obs(nanos))));
         vram(l).shape()
     };
     let reported = shape_at(&mut l, 2_000, 1); // unowned 1,000
     assert!(!shape_at(&mut l, 2_000, 2).moved_from(&reported), "steady");
-    assert!(!shape_at(&mut l, 2_500, 3).moved_from(&reported), "1.5x jitter inside an octave");
-    assert!(!shape_at(&mut l, 1_600, 4).moved_from(&reported), "0.6x jitter inside an octave");
+    assert!(
+        !shape_at(&mut l, 2_500, 3).moved_from(&reported),
+        "1.5x jitter inside an octave"
+    );
+    assert!(
+        !shape_at(&mut l, 1_600, 4).moved_from(&reported),
+        "0.6x jitter inside an octave"
+    );
     assert!(shape_at(&mut l, 3_000, 5).moved_from(&reported), "doubled");
     assert!(shape_at(&mut l, 1_500, 6).moved_from(&reported), "halved");
-    assert!(shape_at(&mut l, 500, 7).moved_from(&reported), "the sign flipped");
+    assert!(
+        shape_at(&mut l, 500, 7).moved_from(&reported),
+        "the sign flipped"
+    );
     let zero = shape_at(&mut l, 1_000, 8);
-    assert!(!shape_at(&mut l, 1_000, 9).moved_from(&zero), "a steady zero is silent");
-    l.acquire(&req("embed", ResourceKind::Vram, 10, ReclaimPolicy::Graceful), "e".into(), 0).expect("test: fits");
-    assert!(shape_at(&mut l, 1_000, 10).moved_from(&zero), "a new holder is an event");
+    assert!(
+        !shape_at(&mut l, 1_000, 9).moved_from(&zero),
+        "a steady zero is silent"
+    );
+    l.acquire(
+        &req("embed", ResourceKind::Vram, 10, ReclaimPolicy::Graceful),
+        "e".into(),
+        0,
+    )
+    .expect("test: fits");
+    assert!(
+        shape_at(&mut l, 1_000, 10).moved_from(&zero),
+        "a new holder is an event"
+    );
 }

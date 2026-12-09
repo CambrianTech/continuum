@@ -73,7 +73,10 @@ mod tests {
 
     fn test_module() -> PersonaAllocatorModule {
         // A fixed device, never the runner's (`detect()` panics with no GPU; card c4d84be3).
-        let manager = Arc::new(GpuMemoryManager::simulated("test:synthetic", 16 * 1024 * 1024 * 1024));
+        let manager = Arc::new(GpuMemoryManager::simulated(
+            "test:synthetic",
+            16 * 1024 * 1024 * 1024,
+        ));
         PersonaAllocatorModule::new(manager)
     }
 

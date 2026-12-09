@@ -20,17 +20,16 @@ impl PersonaAircRuntime {
         // Slice 4 of #142: symmetric citizens/<kind>/<label>/airc/
         // layout. Use the shared helper so every actor kind shares
         // the same path schema.
-        let home = crate::identity::citizen_path::citizen_home_path(
-            continuum_root,
-            kind,
-            &agent_name,
-        );
+        let home =
+            crate::identity::citizen_path::citizen_home_path(continuum_root, kind, &agent_name);
 
         // Migration: refuse to use the pre-Slice-4 layout. Hard-error
         // with the exact `mv` command per [[no-fallbacks-ever]].
-        if let Some(legacy) =
-            crate::identity::citizen_path::legacy_home_path(continuum_root, kind.identity_kind(), &agent_name)
-        {
+        if let Some(legacy) = crate::identity::citizen_path::legacy_home_path(
+            continuum_root,
+            kind.identity_kind(),
+            &agent_name,
+        ) {
             if tokio::fs::try_exists(&legacy).await.unwrap_or(false) {
                 let new_parent = home
                     .parent()
@@ -507,9 +506,11 @@ impl PersonaAircRuntime {
                     // A lapsed hold nobody else has taken is re-claimed here.
                     {
                         let now_ms = EpochMs::now().millis(); // pre-1970 reads 0: nothing recorded / a pre-epoch clock = 0, never a guess
-                        if let Ok(board) =
-                            crate::persona::work_board::board_index::room_board(hb_airc.as_ref(), None)
-                                .await
+                        if let Ok(board) = crate::persona::work_board::board_index::room_board(
+                            hb_airc.as_ref(),
+                            None,
+                        )
+                        .await
                         {
                             let me = hb_airc.peer_id();
                             let snapshot = &*board;
@@ -606,7 +607,11 @@ impl PersonaAircRuntime {
                     // Renew what the BOARD says she holds (board_held_by) — the roster
                     // reads empty right after a boot, and a lease not renewed in that
                     // window lapses out from under her.
-                    match crate::persona::work_board::board_index::scoped_board_held_by(hb_airc.as_ref()).await {
+                    match crate::persona::work_board::board_index::scoped_board_held_by(
+                        hb_airc.as_ref(),
+                    )
+                    .await
+                    {
                         Ok(mine) => {
                             let mut renewed = 0usize;
                             let mut failed = 0usize;
@@ -672,7 +677,10 @@ impl PersonaAircRuntime {
                                 // 21 acts and 0 writes an hour. Read the card in the room
                                 // the claim landed in; settled forgets the record. An
                                 // unreadable board renews as before.
-                                if let Ok(board) = crate::persona::work_board::board_index::for_peer(hb_airc.peer_id())
+                                if let Ok(board) =
+                                    crate::persona::work_board::board_index::for_peer(
+                                        hb_airc.peer_id(),
+                                    )
                                     .board(hb_airc.as_ref(), &h.room, EpochMs::now().millis())
                                     .await
                                 {

@@ -92,10 +92,7 @@ pub enum StagingPlan {
     },
     /// Not even one page fits. NOW refuse, and name the shortfall — never allocate hopefully and
     /// let the allocator arbitrate, which is how a benchmark takes a live call down with it.
-    Refuse {
-        needed: u64,
-        available: u64,
-    },
+    Refuse { needed: u64, available: u64 },
 }
 
 impl StagingPlan {
@@ -350,7 +347,9 @@ mod tests {
                 available: 500
             }
         );
-        let why = plan.explain_refusal().expect("a refusal must explain itself");
+        let why = plan
+            .explain_refusal()
+            .expect("a refusal must explain itself");
         assert!(
             why.contains("1000") && why.contains("500"),
             "the shortfall must be NAMED, not described as 'insufficient': {why}"
@@ -460,7 +459,11 @@ mod tests {
         area.hold(1_000);
         assert_eq!(area.yield_requests(), 0);
         assert_eq!(area.release(), 1_000);
-        assert_eq!(area.yield_requests(), 1, "the ask must be visible to the holder");
+        assert_eq!(
+            area.yield_requests(),
+            1,
+            "the ask must be visible to the holder"
+        );
         assert_eq!(area.held_bytes(), 0);
     }
 }

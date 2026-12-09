@@ -59,9 +59,9 @@ use crate::inference::handle_store::{HANDLE_OWNER, HANDLE_TYPE_TAG};
 use crate::inference::lane::LaneClass;
 use crate::inference::recipe_budget::TaskKind;
 use crate::runtime::cell_shapes::HandleRef;
-use crate::runtime::{CommandResult, ModuleConfig, ModulePriority, ServiceModule};
 #[cfg(test)]
 use crate::runtime::CommandRequest;
+use crate::runtime::{CommandResult, ModuleConfig, ModulePriority, ServiceModule};
 
 // ── Command name constants ─────────────────────────────────────────
 

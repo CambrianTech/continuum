@@ -100,10 +100,21 @@ pub async fn record_pending<T: Transport>(
     let same = |prior: &PendingCreditBinding| {
         prior.persona_id == persona_id && prior.selection.publication == selection.publication
     };
-    if let Some(prior) = read_one::<_, PendingCreditBinding>(conn, persona_name, &id.to_string()).await? {
-        return if same(&prior) { Ok(()) } else { Err(CreditBindingError::ConflictingSubmission(id)) };
+    if let Some(prior) =
+        read_one::<_, PendingCreditBinding>(conn, persona_name, &id.to_string()).await?
+    {
+        return if same(&prior) {
+            Ok(())
+        } else {
+            Err(CreditBindingError::ConflictingSubmission(id))
+        };
     }
-    let row = PendingCreditBinding { id, persona_id, card_id: selection.publication.card_id, selection: selection.clone() };
+    let row = PendingCreditBinding {
+        id,
+        persona_id,
+        card_id: selection.publication.card_id,
+        selection: selection.clone(),
+    };
     if let Err(error) = write_batch(conn, persona_name, vec![create(id.to_string(), &row)?]).await {
         // A lost acknowledgement or a racing retry: the row that exists decides.
         match read_one::<_, PendingCreditBinding>(conn, persona_name, &id.to_string()).await? {
@@ -127,7 +138,9 @@ pub async fn resolve_pending<T: Transport>(
 ) -> Result<Option<Result<WorkCreditBinding, Held>>, CreditBindingError> {
     ensure_storage(conn, persona_name).await?;
     let id = submitted.submission_id.as_uuid();
-    let Some(pending) = read_one::<_, PendingCreditBinding>(conn, persona_name, &id.to_string()).await? else {
+    let Some(pending) =
+        read_one::<_, PendingCreditBinding>(conn, persona_name, &id.to_string()).await?
+    else {
         return Ok(None);
     };
     if !matches_publication(&pending, persona_id, room_id, submitted) {
@@ -137,7 +150,9 @@ pub async fn resolve_pending<T: Transport>(
     let row = match generation_row(conn, persona_name, persona_id, submitted, generation).await {
         Ok(row) => row,
         Err(CreditBindingError::Storage(e)) => return Err(e.into()),
-        Err(CreditBindingError::StagedElsewhere { card, .. }) => return Ok(Some(Err(Held::StagedElsewhere(card)))),
+        Err(CreditBindingError::StagedElsewhere { card, .. }) => {
+            return Ok(Some(Err(Held::StagedElsewhere(card))))
+        }
         Err(other) => return Ok(Some(Err(Held::Unresolved(other.to_string())))),
     };
     if let Some(other) = issued_elsewhere(conn, persona_name, &row, id).await? {
@@ -177,9 +192,15 @@ pub async fn issued_elsewhere<T: Transport>(
     // retry, which work/submit's error names and record_pending accepts, keeping its first
     // generation; it is never superseded by a new id.
     let others = pending_on_card(conn, persona_name, row.card_id).await?;
-    let row_generations: Vec<&str> = row.receipts.iter().map(|r| r.submitted_request_id.as_str()).collect();
-    let issued: Vec<(Uuid, &str)> =
-        others.iter().map(|o| (o.id, o.selection.issuing_generation.as_str())).collect();
+    let row_generations: Vec<&str> = row
+        .receipts
+        .iter()
+        .map(|r| r.submitted_request_id.as_str())
+        .collect();
+    let issued: Vec<(Uuid, &str)> = others
+        .iter()
+        .map(|o| (o.id, o.selection.issuing_generation.as_str()))
+        .collect();
     if let Some(other) = shared_with(&row_generations, submission, &issued) {
         return Ok(Some(other));
     }
@@ -208,7 +229,11 @@ fn matches_publication(
 }
 
 /// PURE: another submission whose issuing generation sits in this row, if any.
-fn shared_with(row_generations: &[&str], submission: Uuid, issued: &[(Uuid, &str)]) -> Option<Uuid> {
+fn shared_with(
+    row_generations: &[&str],
+    submission: Uuid,
+    issued: &[(Uuid, &str)],
+) -> Option<Uuid> {
     issued
         .iter()
         .find(|(other, generation)| *other != submission && row_generations.contains(generation))
@@ -224,9 +249,11 @@ pub async fn issues_pending<T: Transport>(
     receipts: &[crate::ai::provenance::GenerationReceipt],
 ) -> Result<bool, ClientError> {
     let pending = pending_on_card(conn, persona_name, card_id).await?;
-    Ok(pending
-        .iter()
-        .any(|p| receipts.iter().any(|r| r.submitted_request_id == p.selection.issuing_generation)))
+    Ok(pending.iter().any(|p| {
+        receipts
+            .iter()
+            .any(|r| r.submitted_request_id == p.selection.issuing_generation)
+    }))
 }
 
 /// Every pending row on the card. An incomplete list is an error, never "no other submission".
@@ -248,7 +275,9 @@ async fn pending_on_card<T: Transport>(
         .await?;
     let result: crate::orm::list_result::DataListResult = serde_json::from_value(value)?; // Decode the data/list command envelope once at the storage boundary.
     if result.items.len() != result.total as usize {
-        return Err(ClientError::Transport("incomplete pending credit lookup".into()));
+        return Err(ClientError::Transport(
+            "incomplete pending credit lookup".into(),
+        ));
     }
     result
         .items
@@ -276,6 +305,10 @@ mod tests {
         assert_eq!(shared_with(&shared, m, &issued), Some(s));
         assert_eq!(shared_with(&shared, s, &issued), Some(m));
         assert_eq!(shared_with(&["gen-x", "gen-m"], m, &issued), None);
-        assert_eq!(shared_with(&["gen-m"], m, &[(m, "gen-m")]), None, "her own generation is not a share");
+        assert_eq!(
+            shared_with(&["gen-m"], m, &[(m, "gen-m")]),
+            None,
+            "her own generation is not a share"
+        );
     }
 }

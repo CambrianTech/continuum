@@ -130,12 +130,12 @@ pub async fn attach_until_live(
         // The typed error is kept until the probe renders it — classification happens on
         // the variant, and only the SENTENCE is a string.
         let outcome = match socket {
-            Ok(socket) => match airc_lib::Airc::attach_as(root.clone(), agent_name, socket.clone())
-                .await
-            {
-                Ok(airc) => Ok((airc, socket)),
-                Err(error) => Err((blocker_of(&error), error.to_string())),
-            },
+            Ok(socket) => {
+                match airc_lib::Airc::attach_as(root.clone(), agent_name, socket.clone()).await {
+                    Ok(airc) => Ok((airc, socket)),
+                    Err(error) => Err((blocker_of(&error), error.to_string())),
+                }
+            }
             // Discovery failing is the transport case by construction: there is no store
             // to conflict with when there is no socket to attach to.
             Err(why) => Err((AttachBlocker::Transport, why)),
@@ -186,10 +186,18 @@ mod tests {
     // after boot; the node must still be asking then, at the cadence the card names.
     #[test]
     fn the_ladder_warms_to_the_named_cadence_and_never_gives_up() {
-        assert_eq!(retry_delay(1), REATTACH_FLOOR, "a restarting daemon is back in seconds");
+        assert_eq!(
+            retry_delay(1),
+            REATTACH_FLOOR,
+            "a restarting daemon is back in seconds"
+        );
         assert_eq!(retry_delay(2), Duration::from_secs(2));
         assert_eq!(retry_delay(3), Duration::from_secs(4));
-        assert_eq!(retry_delay(6), REATTACH_CEILING, "warm at the card's 30 s cadence");
+        assert_eq!(
+            retry_delay(6),
+            REATTACH_CEILING,
+            "warm at the card's 30 s cadence"
+        );
         // An hour of failures, then a day of them: still asking, still at the ceiling —
         // no overflow, no give-up branch.
         assert_eq!(retry_delay(120), REATTACH_CEILING);
@@ -210,9 +218,8 @@ mod tests {
     // pinning a second crate from that repo for one assertion.)
     #[test]
     fn the_blocker_comes_from_the_variant_never_from_the_message() {
-        let liar = airc_lib::AircError::Transport(
-            "pubkey mismatch, requires signed TrustRotation".into(),
-        );
+        let liar =
+            airc_lib::AircError::Transport("pubkey mismatch, requires signed TrustRotation".into());
         assert_eq!(
             blocker_of(&liar),
             AttachBlocker::Transport,
@@ -227,9 +234,15 @@ mod tests {
     // measured case) and a line per attempt (the chatty floor that buries it).
     #[test]
     fn a_still_unattached_core_speaks_once_then_once_a_minute() {
-        assert!(should_report(None, 10_000), "the first failure always speaks");
+        assert!(
+            should_report(None, 10_000),
+            "the first failure always speaks"
+        );
         assert!(!should_report(Some(10_000), 10_001), "not once per attempt");
         assert!(!should_report(Some(10_000), 69_999));
-        assert!(should_report(Some(10_000), 70_000), "once a minute thereafter");
+        assert!(
+            should_report(Some(10_000), 70_000),
+            "once a minute thereafter"
+        );
     }
 }

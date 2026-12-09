@@ -185,7 +185,10 @@ mod tests {
     async fn despawn_of_offline_persona_is_not_found() {
         use crate::sdk_codegen::ActionCommand;
         let registry = PersonaAircRuntimeRegistry::new();
-        let cmd = PersonaDespawn { registry, dormancy: Arc::new(LateBound::new("test dormancy")) };
+        let cmd = PersonaDespawn {
+            registry,
+            dormancy: Arc::new(LateBound::new("test dormancy")),
+        };
         let params = PersonaDespawnParams {
             persona_id: Uuid::new_v4().to_string().into(),
             dormant: false,
@@ -204,7 +207,10 @@ mod tests {
     async fn despawn_of_malformed_id_is_invalid() {
         use crate::sdk_codegen::ActionCommand;
         let registry = PersonaAircRuntimeRegistry::new();
-        let cmd = PersonaDespawn { registry, dormancy: Arc::new(LateBound::new("test dormancy")) };
+        let cmd = PersonaDespawn {
+            registry,
+            dormancy: Arc::new(LateBound::new("test dormancy")),
+        };
         let params = PersonaDespawnParams {
             persona_id: "not-a-uuid".to_string().into(),
             dormant: true,
@@ -217,10 +223,14 @@ mod tests {
         assert!(
             matches!(
                 err,
-                CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::Field(crate::sdk_codegen::FieldRefusal {
-                    problem: crate::sdk_codegen::FieldProblem::Id(airc_core::shown_id::ShownIdError::NotAnId { .. }),
-                    ..
-                }))
+                CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::Field(
+                    crate::sdk_codegen::FieldRefusal {
+                        problem: crate::sdk_codegen::FieldProblem::Id(
+                            airc_core::shown_id::ShownIdError::NotAnId { .. }
+                        ),
+                        ..
+                    }
+                ))
             ),
             "airc's typed id refusal, kept whole: {err:?}"
         );

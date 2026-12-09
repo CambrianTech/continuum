@@ -171,7 +171,8 @@ mod tests {
     // what this catches: the renewal reaching only the walk; the record leaking past a
     // release; a refused hold retried without bound; the record lost at a seam.
     #[test]
-    fn a_followed_claim_is_renewed_beyond_the_walk_survives_a_restart_and_ends_on_release_or_refusal() {
+    fn a_followed_claim_is_renewed_beyond_the_walk_survives_a_restart_and_ends_on_release_or_refusal(
+    ) {
         let dir = tempfile::tempdir().expect("test: tempdir");
         let home = dir.path();
         let peer = Uuid::from_u128(0xfeed);
@@ -182,7 +183,11 @@ mod tests {
         // The walk sees only the bench card on the subscribed board.
         let walk = vec![walked.card_id];
         let beyond = beyond_the_walk(&walk, &held(peer));
-        assert_eq!(beyond, vec![followed.clone()], "exactly the card the walk cannot see");
+        assert_eq!(
+            beyond,
+            vec![followed.clone()],
+            "exactly the card the walk cannot see"
+        );
         // A restart: memory empty, the file brings both back.
         with(peer, |h| h.clear());
         assert_eq!(load(peer, home), 2);
@@ -191,19 +196,41 @@ mod tests {
         let mut again = followed.clone();
         again.claim_id = Uuid::from_u128(0x9999);
         record(peer, home, again.clone());
-        assert_eq!(held(peer).iter().filter(|h| h.card_id == followed.card_id).count(), 1);
-        assert_eq!(held(peer).iter().find(|h| h.card_id == followed.card_id).map(|h| h.claim_id), Some(again.claim_id));
+        assert_eq!(
+            held(peer)
+                .iter()
+                .filter(|h| h.card_id == followed.card_id)
+                .count(),
+            1
+        );
+        assert_eq!(
+            held(peer)
+                .iter()
+                .find(|h| h.card_id == followed.card_id)
+                .map(|h| h.claim_id),
+            Some(again.claim_id)
+        );
         // Refusals: two are counted, the third drops the record; a success in between resets.
         assert!(!note_refusal(peer, home, followed.card_id));
         note_renewed(peer, followed.card_id);
         assert!(!note_refusal(peer, home, followed.card_id));
         assert!(!note_refusal(peer, home, followed.card_id));
-        assert!(note_refusal(peer, home, followed.card_id), "the third consecutive refusal forgets");
+        assert!(
+            note_refusal(peer, home, followed.card_id),
+            "the third consecutive refusal forgets"
+        );
         assert!(held(peer).iter().all(|h| h.card_id != followed.card_id));
         // Release forgets the other, and the file agrees.
         assert!(forget(peer, home, walked.card_id));
-        assert!(!forget(peer, home, walked.card_id), "forgetting twice is a no-op");
+        assert!(
+            !forget(peer, home, walked.card_id),
+            "forgetting twice is a no-op"
+        );
         with(peer, |h| h.clear());
-        assert_eq!(load(peer, home), 0, "the file carries the same truth as memory");
+        assert_eq!(
+            load(peer, home),
+            0,
+            "the file carries the same truth as memory"
+        );
     }
 }

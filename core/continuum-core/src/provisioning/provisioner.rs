@@ -20,8 +20,7 @@ pub struct EvictionReport {
     pub errors: Vec<(String, String)>,
 }
 
-impl EvictionReport {
-}
+impl EvictionReport {}
 
 /// Owns the artifact catalog across all sources + turns a demand plan into a cache
 /// decision. Sources are trait objects so voices/binaries slot in with no changes.
@@ -98,7 +97,6 @@ impl Provisioner {
         }
         parts.join(" · ")
     }
-
 }
 
 #[cfg(test)]
@@ -199,5 +197,4 @@ mod tests {
             "avatars present too"
         );
     }
-
 }

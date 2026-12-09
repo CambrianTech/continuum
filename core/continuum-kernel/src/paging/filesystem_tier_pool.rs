@@ -25,9 +25,9 @@
 //! space-pressure axis. Together they bound disk usage from both
 //! directions.
 
+use parking_lot::Mutex;
 use std::fs;
 use std::path::{Path, PathBuf};
-use parking_lot::Mutex;
 use std::time::SystemTime;
 
 use crate::paging::pool::{ResourcePool, ResourcePoolEntry};
@@ -104,7 +104,10 @@ impl FilesystemTierPool {
     }
 
     /// Remove each file through `remove`, which may protect it. Oldest-first still orders them.
-    pub fn removing_with(mut self, remove: std::sync::Arc<dyn Fn(&Path) -> Removal + Send + Sync>) -> Self {
+    pub fn removing_with(
+        mut self,
+        remove: std::sync::Arc<dyn Fn(&Path) -> Removal + Send + Sync>,
+    ) -> Self {
         self.remove = Some(remove);
         self
     }
@@ -347,7 +350,11 @@ mod tests {
         let oldest = paths[0].clone();
         let pool = FilesystemTierPool::new("guarded", dir.path().to_path_buf(), 10_000)
             .removing_with(std::sync::Arc::new(move |p: &Path| {
-                if p == oldest { Removal::Protected } else { fs::remove_file(p).into() }
+                if p == oldest {
+                    Removal::Protected
+                } else {
+                    fs::remove_file(p).into()
+                }
             }));
         assert_eq!(pool.evict_at_least(1000), 1000);
         assert!(paths[0].exists(), "the protected oldest file survives");

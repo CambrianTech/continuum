@@ -63,7 +63,8 @@ pub struct CodeListParams {
 #[async_trait]
 impl ActionCommand for CodeList {
     const NAME: &'static str = "code/list";
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
+    const EFFECT: continuum_base::tool_effect::ToolEffect =
+        continuum_base::tool_effect::ToolEffect::Observes;
     const ALIASES: &'static [&'static str] = &["list_files", "list_dir", "glob", "ls"];
     const NATIVE: bool = true; // core agentic working set — offered natively (auto-derived)
     const DESCRIPTION: &'static str =
@@ -74,19 +75,17 @@ impl ActionCommand for CodeList {
     async fn run(&self, ctx: &Ctx, p: CodeListParams) -> Result<ListResult, CommandError> {
         let engine = engine!(self, ctx);
         let requested = p.path.as_deref().unwrap_or("."); // unwrap_or: no path lists the workspace root
-        // Ergonomic recovery: models trained on SWE-agent scaffolds reflexively
-        // reach for `list_files("**/*.rs")` — a recursive GLOB where code/list
-        // wants a single directory. list_dir rightly fails that (it's a flat
-        // lister), but a bare NotFound teaches nothing and the model retries the
-        // same glob (mined: 38% of live code/list calls, every failure a glob).
-        // Meet the idiom: when the path IS a glob, resolve it via code/glob and
-        // project the matches back as a listing — honest (they asked to "list"
-        // these files, they get them), and it widens the surface without a new
-        // verb. [[px-persona-experience-tools-as-good-ux]]
+                                                          // Ergonomic recovery: models trained on SWE-agent scaffolds reflexively
+                                                          // reach for `list_files("**/*.rs")` — a recursive GLOB where code/list
+                                                          // wants a single directory. list_dir rightly fails that (it's a flat
+                                                          // lister), but a bare NotFound teaches nothing and the model retries the
+                                                          // same glob (mined: 38% of live code/list calls, every failure a glob).
+                                                          // Meet the idiom: when the path IS a glob, resolve it via code/glob and
+                                                          // project the matches back as a listing — honest (they asked to "list"
+                                                          // these files, they get them), and it widens the surface without a new
+                                                          // verb. [[px-persona-experience-tools-as-good-ux]]
         if looks_like_file_glob(requested) {
-            let glob = engine
-                .glob_match(requested, None)
-                .map_err(engine_err)?;
+            let glob = engine.glob_match(requested, None).map_err(engine_err)?;
             let mut result = list_result_from_glob(requested, glob);
             // A zero-match glob is the OTHER "empty workspace" confabulation source
             // (glass-boxed 2026-07-14: a persona ran `code/list(path=**/)` — `**/`
@@ -107,7 +106,8 @@ impl ActionCommand for CodeList {
             }
             return Ok(result);
         }
-        match engine.list_dir(requested, p.include_hidden.unwrap_or(false)) { // unwrap_or: hidden entries show only when she asks for them
+        match engine.list_dir(requested, p.include_hidden.unwrap_or(false)) {
+            // unwrap_or: hidden entries show only when she asks for them
             Ok(listing) => Ok(listing),
             // A miss on a NON-glob path is the "empty workspace" confabulation source
             // (glass-boxed 2026-07-13: a persona reached for `src/persona.rs` — no such
@@ -128,7 +128,11 @@ impl ActionCommand for CodeList {
 /// root itself can't be listed, fall back to the original error rather than inventing
 /// a layout ([[fallbacks-are-illegal-fail-loud]] — this is enrichment, never a silent
 /// swallow; the miss still fails).
-pub(super) fn teach_layout_on_miss(engine: &FileEngine, requested: &str, original: &str) -> CommandError {
+pub(super) fn teach_layout_on_miss(
+    engine: &FileEngine,
+    requested: &str,
+    original: &str,
+) -> CommandError {
     match top_level_dir_names(engine) {
         // The root is named whole, so a miss in another checkout than she believes is visible
         // in the refusal itself (cards c8546b52, 566e390e).
@@ -205,7 +209,8 @@ pub struct CodeExistsParams {
 #[async_trait]
 impl ActionCommand for CodeExists {
     const NAME: &'static str = "code/exists";
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
+    const EFFECT: continuum_base::tool_effect::ToolEffect =
+        continuum_base::tool_effect::ToolEffect::Observes;
     const DESCRIPTION: &'static str =
         "Check whether a path exists and its kind (file / directory / symlink) in one roundtrip.";
     type Params = CodeExistsParams;
@@ -213,9 +218,7 @@ impl ActionCommand for CodeExists {
 
     async fn run(&self, ctx: &Ctx, p: CodeExistsParams) -> Result<ExistsResult, CommandError> {
         let engine = engine!(self, ctx);
-        engine
-            .exists(&p.file_path)
-            .map_err(engine_err)
+        engine.exists(&p.file_path).map_err(engine_err)
     }
 }
 
@@ -238,7 +241,8 @@ pub struct CodeGlobParams {
 #[async_trait]
 impl ActionCommand for CodeGlob {
     const NAME: &'static str = "code/glob";
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
+    const EFFECT: continuum_base::tool_effect::ToolEffect =
+        continuum_base::tool_effect::ToolEffect::Observes;
     const DESCRIPTION: &'static str =
         "Find files by glob pattern (e.g. `**/*.rs` matches Rust files at any depth, layout-independent). Returns matching workspace-relative paths.";
     type Params = CodeGlobParams;
@@ -275,7 +279,8 @@ pub struct CodeTreeParams {
 #[async_trait]
 impl ActionCommand for CodeTree {
     const NAME: &'static str = "code/tree";
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
+    const EFFECT: continuum_base::tool_effect::ToolEffect =
+        continuum_base::tool_effect::ToolEffect::Observes;
     const ALIASES: &'static [&'static str] = &["file_tree", "directory_tree", "tree"];
     const NATIVE: bool = true; // core agentic working set — offered natively (auto-derived)
     const DESCRIPTION: &'static str =
@@ -335,7 +340,8 @@ pub struct CodeSearchParams {
 #[async_trait]
 impl ActionCommand for CodeSearch {
     const NAME: &'static str = "code/search";
-    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
+    const EFFECT: continuum_base::tool_effect::ToolEffect =
+        continuum_base::tool_effect::ToolEffect::Observes;
     const ALIASES: &'static [&'static str] = &["grep", "search_files", "ripgrep", "rg", "search"];
     const NATIVE: bool = true; // core agentic working set — offered natively (auto-derived)
     const DESCRIPTION: &'static str =
@@ -356,9 +362,7 @@ impl ActionCommand for CodeSearch {
         // the matching FILES (code/glob's job) and hand them back + a one-line note on the right
         // shape, so a single call makes progress instead of looping. [[px-persona-experience-tools-as-good-ux]]
         if p.file_glob.is_none() && looks_like_file_glob(&p.pattern) {
-            let g = engine
-                .glob_match(&p.pattern, None)
-                .map_err(engine_err)?;
+            let g = engine.glob_match(&p.pattern, None).map_err(engine_err)?;
             let matches: Vec<SearchMatch> = g
                 .matches
                 .iter()
@@ -437,8 +441,8 @@ impl ActionCommand for CodeSearch {
                         .collect()
                 })
                 .unwrap_or_default(); // unwrap_or_default: an unreadable root names no directories; the message still names the root itself
-            // Every top-level directory: the layout is the grounding, and the shared executor's
-            // whole-or-handle custody sizes what she is handed (no count cut here).
+                                      // Every top-level directory: the layout is the grounding, and the shared executor's
+                                      // whole-or-handle custody sizes what she is handed (no count cut here).
             tops.sort();
             error = Some(format!(
                 "No files matched glob {:?}. Workspace root is {} and all paths are \
@@ -501,7 +505,10 @@ pub struct CodeShellParams {
 /// Snapshot an execution's current state into the wire response. Used both when a
 /// command COMPLETES within the inline window and when it's still RUNNING (handle
 /// handed back with partial output + `exit_code: None`).
-pub(super) fn shell_response(s: &crate::code::shell_session::ExecutionState, cwd: &std::path::Path) -> ShellExecuteResponse {
+pub(super) fn shell_response(
+    s: &crate::code::shell_session::ExecutionState,
+    cwd: &std::path::Path,
+) -> ShellExecuteResponse {
     ShellExecuteResponse {
         execution_id: s.id.clone(),
         status: s.status.clone(),
@@ -553,7 +560,8 @@ impl ActionCommand for CodeShell {
             let mut shell = self.state.shell_sessions.get_mut(&who).ok_or_else(|| {
                 CommandError::Internal("shell vanished after provisioning".into())
             })?;
-            let resident = super::engine_err::resident_shell(&self.state, ctx).map_err(|e| CommandError::Internal(e.to_string()))?;
+            let resident = super::engine_err::resident_shell(&self.state, ctx)
+                .map_err(|e| CommandError::Internal(e.to_string()))?;
             let exec_id = shell
                 .execute_as(&p.cmd, p.kill_after_ms, &self.state.rt_handle, resident)
                 .map_err(CommandError::Internal)?;
@@ -617,7 +625,8 @@ impl ActionCommand for CodeShellPoll {
     // read of a running one only invites the next read (Benchy on the M5, 2026-11-11: 7 of 16 calls,
     // each 'still running', while the end was already being delivered). Joel: "never polling. Use
     // handles and interrupts."
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::Withheld;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::Withheld;
     const WITHHELD: Option<continuum_base::tool_disclosure::WithheldGuidance> = Some(continuum_base::tool_disclosure::WithheldGuidance {
         why: "A command you started is never read by polling: its end (exit, crash or loss) is delivered to you in your [tasks], whatever else you are doing.",
         instead: "Carry on with any other work; when it ends, its result is in your [tasks] item, and its whole output reopens with tool/output by its handle.",
@@ -638,7 +647,8 @@ impl ActionCommand for CodeShellPoll {
         let (state_arc, cwd) = self
             .state
             .with_execution(&hands_of(&self.state, ctx), &p.execution_id, |s, id| {
-                s.get_execution_state(id).map(|execution| (execution, s.cwd().to_path_buf()))
+                s.get_execution_state(id)
+                    .map(|execution| (execution, s.cwd().to_path_buf()))
             })
             .map_err(execution_lookup_error)?;
         let s = state_arc
@@ -653,9 +663,9 @@ impl ActionCommand for CodeShellPoll {
 pub(super) fn execution_lookup_error(e: crate::modules::code::ExecutionLookup) -> CommandError {
     use crate::modules::code::ExecutionLookup;
     match e {
-        ExecutionLookup::NoSession => CommandError::NotFound(
-            "no shell session for caller: run a shell command first".into(),
-        ),
+        ExecutionLookup::NoSession => {
+            CommandError::NotFound("no shell session for caller: run a shell command first".into())
+        }
         ExecutionLookup::Unresolved(why) => CommandError::Invalid(format!(
             "{why}. The handle may belong to a finished-and-collected command or be ambiguous; \
              use the full execution_id the shell command returned"

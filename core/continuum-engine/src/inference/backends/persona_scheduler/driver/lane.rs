@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::decide::cases::lane::{self, Lane, Mind, SLOTS};
 use continuum_sage::decide::cases::lane_history::{LaneHistory, Observation, Views};
-use continuum_sage::decide::{DecisionId, Decided, Decider, Fraction, Measured, Unknown};
+use continuum_sage::decide::{Decided, Decider, DecisionId, Fraction, Measured, Unknown};
 use continuum_saved_state::{OwnedFile, Rebuildable, Retention, SavedState, Store};
 
 use super::{Driver, Phase, Turn};
@@ -34,7 +34,9 @@ pub(super) struct LaneContract {
 impl SavedState for LearnedLane {
     const KIND: &'static str = "lane-learned";
     const FORMAT: u32 = 1;
-    const RETENTION: Retention = Retention::PerKey { bound: "one per model this node has served" };
+    const RETENTION: Retention = Retention::PerKey {
+        bound: "one per model this node has served",
+    };
     /// The served model's class: a v5 uuid of its name, so each model keeps what was learned on it.
     type Key = uuid::Uuid;
     type Contract = LaneContract;
@@ -91,7 +93,12 @@ impl Lanes {
         Ok(Self {
             decider: Decider::new(policy, lane::DECISIONS), // cold: the lane is built once, with the driver
             history: LaneHistory::new(Views::default()),
-            situation: lane::Situation { running: None, ready: Vec::with_capacity(SLOTS), batch_width: 1, background_owed: false }, // cold: built once; refilled in place
+            situation: lane::Situation {
+                running: None,
+                ready: Vec::with_capacity(SLOTS),
+                batch_width: 1,
+                background_owed: false,
+            }, // cold: built once; refilled in place
             slots: Vec::with_capacity(SLOTS), // cold: built once; refilled in place
             running: None,
             open: None,
@@ -112,7 +119,10 @@ impl Lanes {
     pub(super) fn resume(&mut self, home: &Path, model: &str) {
         let store = Store::<LearnedLane>::at(home.join(LearnedLane::KIND)); // cold: once, at start
         let class = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, model.as_bytes());
-        let contract = LaneContract { algorithm: self.algorithm, model: model.to_owned() }; // cold: once, at start
+        let contract = LaneContract {
+            algorithm: self.algorithm,
+            model: model.to_owned(),
+        }; // cold: once, at start
         let saved = store.load_rebuildable(&class, &contract);
         if let Err(refused) = self.decider.load(&saved) {
             continuum_base::probe!(class = "persona.lane.learned_refused", algorithm = self.algorithm, refused = ?refused, "the lane's saved state was refused; it learns again from its start");
@@ -123,7 +133,9 @@ impl Lanes {
     /// Keep what the algorithm has learned, at the stop. A failed save is probed by the store and the
     /// next stop saves afresh.
     pub(super) fn save(&self) {
-        let Some((store, class, contract)) = &self.learned else { return };
+        let Some((store, class, contract)) = &self.learned else {
+            return;
+        };
         let mut state = Vec::new(); // cold: once, at the stop
         self.decider.save(&mut state);
         store.save_rebuildable(class, contract, &state);
@@ -159,8 +171,12 @@ impl Lanes {
 /// What the lane sees of one turn's mind now: her turn's own facts, then her history's measurements.
 fn mind(turn: &Turn, history: &LaneHistory<PersonaId>) -> Mind<PersonaId> {
     let phase = match turn.phase {
-        Phase::Prefilling { pos } => lane::Phase::Prefill { remaining: turn.prompt.len().saturating_sub(pos) as u64 },
-        Phase::Waiting => lane::Phase::Prefill { remaining: turn.prompt.len() as u64 },
+        Phase::Prefilling { pos } => lane::Phase::Prefill {
+            remaining: turn.prompt.len().saturating_sub(pos) as u64,
+        },
+        Phase::Waiting => lane::Phase::Prefill {
+            remaining: turn.prompt.len() as u64,
+        },
         Phase::Decoding { .. } => lane::Phase::Decode,
     };
     let mut mind = Mind {
@@ -213,33 +229,74 @@ impl Driver<'_, '_> {
         // against her own bound; and the background class's account (its backlog now, and the Core
         // time it got under that decision)
         let mut served_background = Duration::ZERO;
-        if let Some(Open { id, at, left, background }) = lanes.open.take() {
-            let worst = situation.ready.iter().filter_map(|mind| mind.deadline.map(|bound| (mind.waited, bound))).max_by_key(|&(waited, _)| waited);
+        if let Some(Open {
+            id,
+            at,
+            left,
+            background,
+        }) = lanes.open.take()
+        {
+            let worst = situation
+                .ready
+                .iter()
+                .filter_map(|mind| mind.deadline.map(|bound| (mind.waited, bound)))
+                .max_by_key(|&(waited, _)| waited);
             let (worst_wait, worst_deadline) = worst.unwrap_or((Duration::ZERO, Duration::MAX)); // unwrap_or: no bounded mind waiting is no wait against any bound
             let moved = std::mem::take(&mut lanes.moved);
             let engine = now.saturating_duration_since(at);
             if background {
                 served_background = engine;
             }
-            let outcome = lane::Outcome { tokens: Measured::Value(moved), engine, worst_wait, worst_deadline, switching: std::mem::take(&mut lanes.switching), served: lane::served(moved, left) };
+            let outcome = lane::Outcome {
+                tokens: Measured::Value(moved),
+                engine,
+                worst_wait,
+                worst_deadline,
+                switching: std::mem::take(&mut lanes.switching),
+                served: lane::served(moved, left),
+            };
             let _ = lanes.decider.outcome(id, outcome);
         }
         // the background class: her dreams' predicted remaining Core time, and the learning jobs waiting at
         // their measured cost a job; served, what each took since the last decision
-        let job = lanes.learning_job.mean().value().and_then(|secs| Duration::try_from_secs_f64(secs).ok());
-        let learning_backlog = job.map_or(Duration::ZERO, |job| job.mul_f64(learning_waiting as f64)); // map_or: a job not yet measured is a cost not yet seen
-        let dreams: Duration = situation.running.iter().chain(situation.ready.iter()).filter(|mind| mind.deadline.is_none()).filter_map(|mind| mind.remaining.value().zip(mind.step.value()).map(|(left, step)| step.mul_f64(left as f64))).sum();
+        let job = lanes
+            .learning_job
+            .mean()
+            .value()
+            .and_then(|secs| Duration::try_from_secs_f64(secs).ok());
+        let learning_backlog =
+            job.map_or(Duration::ZERO, |job| job.mul_f64(learning_waiting as f64)); // map_or: a job not yet measured is a cost not yet seen
+        let dreams: Duration = situation
+            .running
+            .iter()
+            .chain(situation.ready.iter())
+            .filter(|mind| mind.deadline.is_none())
+            .filter_map(|mind| {
+                mind.remaining
+                    .value()
+                    .zip(mind.step.value())
+                    .map(|(left, step)| step.mul_f64(left as f64))
+            })
+            .sum();
         let backlog = dreams + learning_backlog;
         served_background += std::mem::take(&mut lanes.learning_served);
         situation.background_owed = lanes.history.background(backlog, served_background);
         // learning first in its class (her learning through the day; dreams are the occasional part),
         // when the queue's room holds one job so no act is carried past her bound by it
         // (a job not yet measured is a cost not yet seen: the first runs as soon as it waits, and measures it)
-        let fits = lane::room(situation, situation.running.as_ref().map(|running| &running.mind)).is_none_or(|room| room >= job.unwrap_or(Duration::ZERO)); // unwrap_or: a job not yet measured is a cost not yet seen
+        let fits = lane::room(
+            situation,
+            situation.running.as_ref().map(|running| &running.mind),
+        )
+        .is_none_or(|room| room >= job.unwrap_or(Duration::ZERO)); // unwrap_or: a job not yet measured is a cost not yet seen
         let owed = learning_waiting > 0 && (situation.background_owed || job.is_none()) && fits;
-        if owed && !lanes.learning_owed && !(situation.ready.is_empty() && situation.running.is_none()) {
+        if owed
+            && !lanes.learning_owed
+            && !(situation.ready.is_empty() && situation.running.is_none())
+        {
             continuum_base::probe!(class = "persona.lane.learning_owed", waiting_jobs = learning_waiting as u64, backlog_ms = backlog.as_millis() as u64,
-                job_ms = ?job.map(|job| job.as_millis()), "learning is owed a step while turns wait: its queue would grow"); // job_ms: None until a job is measured
+                job_ms = ?job.map(|job| job.as_millis()), "learning is owed a step while turns wait: its queue would grow");
+            // job_ms: None until a job is measured
         }
         lanes.learning_owed = owed;
         let (id, action) = match lanes.decider.decide(&lanes.situation, &[]) {
@@ -247,7 +304,10 @@ impl Driver<'_, '_> {
             // the lane never defers, and every decision is closed at the next one, so neither occurs;
             // the oldest turn is stepped and the case is counted, never a stall
             Decided::Defer(..) | Decided::Full { .. } => {
-                continuum_base::probe!(class = "persona.lane.undecided", "the lane answered no action: the oldest turn steps");
+                continuum_base::probe!(
+                    class = "persona.lane.undecided",
+                    "the lane answered no action: the oldest turn steps"
+                );
                 return lanes.slots.first().copied().or(lanes.running);
             }
         };
@@ -256,14 +316,22 @@ impl Driver<'_, '_> {
             lane::Action::Switch(slot) => lanes.situation.ready.get(usize::from(slot)),
             lane::Action::Batch(_) | lane::Action::Idle => None,
         };
-        lanes.open = Some(Open { id, at: now, left: stepped.map_or(Measured::Unmeasured, |mind| mind.remaining), background: stepped.is_some_and(|mind| mind.deadline.is_none()) }); // map_or: a batch or idle steps no one mind
+        lanes.open = Some(Open {
+            id,
+            at: now,
+            left: stepped.map_or(Measured::Unmeasured, |mind| mind.remaining),
+            background: stepped.is_some_and(|mind| mind.deadline.is_none()),
+        }); // map_or: a batch or idle steps no one mind
         if let Some(mind) = stepped {
-            lanes.tokens = lane::step_tokens(&lanes.situation, mind, most) as usize; // lossless: at most `most`, the batch, itself a usize
+            lanes.tokens = lane::step_tokens(&lanes.situation, mind, most) as usize;
+            // lossless: at most `most`, the batch, itself a usize
         }
         match action {
             lane::Action::Continue => lanes.running,
             lane::Action::Switch(slot) => lanes.slots.get(usize::from(slot)).copied(),
-            lane::Action::Batch(_) | lane::Action::Idle => lanes.running.or(lanes.slots.first().copied()),
+            lane::Action::Batch(_) | lane::Action::Idle => {
+                lanes.running.or(lanes.slots.first().copied())
+            }
         }
     }
 }
@@ -277,8 +345,20 @@ mod tests {
     #[test]
     fn the_learned_lane_keeps_every_saved_state_outcome() {
         let dir = tempfile::tempdir().expect("test: a temp dir"); // expect: the test's own precondition
-        let live = LaneContract { algorithm: "cost-model", model: "qwen3.6-35b-a3b".to_owned() };
-        let other = LaneContract { algorithm: "cost-model", model: "qwen2.5-0.5b".to_owned() };
-        continuum_saved_state::round_trip::every_outcome::<LearnedLane>(dir.path(), uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, live.model.as_bytes()), live, Some(other), vec![1, 2, 3]);
+        let live = LaneContract {
+            algorithm: "cost-model",
+            model: "qwen3.6-35b-a3b".to_owned(),
+        };
+        let other = LaneContract {
+            algorithm: "cost-model",
+            model: "qwen2.5-0.5b".to_owned(),
+        };
+        continuum_saved_state::round_trip::every_outcome::<LearnedLane>(
+            dir.path(),
+            uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, live.model.as_bytes()),
+            live,
+            Some(other),
+            vec![1, 2, 3],
+        );
     }
 }

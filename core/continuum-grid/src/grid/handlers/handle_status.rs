@@ -42,7 +42,8 @@ pub async fn handle_ping(state: &Arc<GridState>, params: Value) -> Result<Comman
         .first()
         .ok_or_else(|| format!("Node {node_id} has no addresses"))?;
 
-    let transport = address.carrier(&state.transports)
+    let transport = address
+        .carrier(&state.transports)
         .ok_or_else(|| format!("No transport available for {}", address.display_address()))?;
 
     let start = std::time::Instant::now();
@@ -142,7 +143,8 @@ pub async fn dispatch_to_node(
         .first()
         .ok_or_else(|| format!("Node {} has no addresses", node.node_id))?;
 
-    let transport = address.carrier(&state.transports)
+    let transport = address
+        .carrier(&state.transports)
         .ok_or_else(|| format!("No transport for {}", address.display_address()))?;
 
     let our_address = transport
@@ -561,7 +563,9 @@ pub async fn handle_job_control(
     // A job with no recorded pid has no process to signal. Never signal pid 0: kill(0, sig)
     // reaches every process in the CALLER's group — pausing such a job would stop the core.
     if pid <= 0 && matches!(action, "pause" | "resume") {
-        return Err(format!("Job '{job_id}' has no recorded process to {action}"));
+        return Err(format!(
+            "Job '{job_id}' has no recorded process to {action}"
+        ));
     }
     let new_state = match action {
         "pause" => {

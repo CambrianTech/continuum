@@ -34,7 +34,6 @@ pub(super) enum MainLaneMmproj {
     NoneResolved,
 }
 
-
 /// The sidecar + description bridge are a PROSTHESIS for text-only minds (Joel,
 /// 2026-09-18: "be smart about models even needing the feature if all loaded have
 /// it naturally"). A model that sees natively wears its own projector when that is
@@ -70,7 +69,6 @@ pub(super) fn main_lane_mmproj_decision(
         Some(false) | None => MainLaneMmproj::WearAsOnlyEyes,
     }
 }
-
 
 /// The live decision for a model row on THIS node: consults the registry + the
 /// sidecar search only when the row prefers a sidecar and a projector resolved
@@ -132,10 +130,12 @@ fn memory_cannot_shift(model: &crate::model_registry::types::Model) -> bool {
 impl MainLaneMmproj {
     /// Does this decision put a projector on the lane?
     pub(super) fn wears(self) -> bool {
-        matches!(self, Self::Wear | Self::WearAsOnlyEyes | Self::WearReuseInert)
+        matches!(
+            self,
+            Self::Wear | Self::WearAsOnlyEyes | Self::WearReuseInert
+        )
     }
 }
-
 
 pub fn vision_lane_ready(
     declares_vision: bool,

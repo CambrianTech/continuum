@@ -11,7 +11,11 @@ mod tests {
     use crate::sdk_codegen::ext::command_registry_live;
 
     fn call(name: &str, input: serde_json::Value) -> ToolCall {
-        ToolCall { id: "t1".into(), name: name.into(), input }
+        ToolCall {
+            id: "t1".into(),
+            name: name.into(),
+            input,
+        }
     }
 
     fn spec(n: &str) -> NativeToolSpec {
@@ -37,20 +41,34 @@ mod tests {
     #[test]
     fn a_tools_namespace_prefix_resolves_to_the_command() {
         let mut c = call("tools/work/list", serde_json::json!({"state": "open"}));
-        assert_eq!(normalize_call(&mut c), None, "a clean name with a prefix needs no repair note");
+        assert_eq!(
+            normalize_call(&mut c),
+            None,
+            "a clean name with a prefix needs no repair note"
+        );
         assert_eq!(c.name, "work/list");
-        assert_eq!(resolve_wire_name("tools/not/a/command"), "tools/not/a/command");
+        assert_eq!(
+            resolve_wire_name("tools/not/a/command"),
+            "tools/not/a/command"
+        );
     }
 
     // what this catches: an offered name or an alias that ALSO carries args — both halves of
     // the adapter have to compose, or `work_list(state=open)` still dies.
     #[test]
     fn a_name_carrying_arguments_resolves_through_both_halves() {
-        for (name, canonical, arg) in [("work_list(state=open)", "work/list", "state"), ("read_file(file_path=a.rs)", "code/read", "file_path")] {
+        for (name, canonical, arg) in [
+            ("work_list(state=open)", "work/list", "state"),
+            ("read_file(file_path=a.rs)", "code/read", "file_path"),
+        ] {
             let mut c = call(name, serde_json::json!({}));
             normalize_call(&mut c);
             assert_eq!(c.name, canonical, "{name}");
-            assert!(c.input.get(arg).is_some(), "{name} keeps its argument: {}", c.input);
+            assert!(
+                c.input.get(arg).is_some(),
+                "{name} keeps its argument: {}",
+                c.input
+            );
         }
     }
 
@@ -63,12 +81,25 @@ mod tests {
     #[test]
     fn every_registered_command_is_offered_by_its_path_and_resolves_back() {
         let registry = command_registry_live();
-        assert!(registry.iter().any(|d| d.name == "work/release"), "the live registry is linked");
+        assert!(
+            registry.iter().any(|d| d.name == "work/release"),
+            "the live registry is linked"
+        );
         for d in &registry {
             let offered = to_wire_spec(spec(d.name)).name;
-            assert_eq!(offered, d.name.replace('/', "_"), "{} is offered by its path", d.name);
+            assert_eq!(
+                offered,
+                d.name.replace('/', "_"),
+                "{} is offered by its path",
+                d.name
+            );
             assert_eq!(offered, wire_name(d.name), "{}", d.name);
-            assert_eq!(resolve_wire_name(&offered), d.name, "the name offered for {} resolves to it", d.name);
+            assert_eq!(
+                resolve_wire_name(&offered),
+                d.name,
+                "the name offered for {} resolves to it",
+                d.name
+            );
         }
     }
 
@@ -81,17 +112,39 @@ mod tests {
         let mut families: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         for d in command_registry_live() {
             if let Some((family, _verb)) = d.name.rsplit_once('/') {
-                families.entry(family).or_default().push(to_wire_spec(spec(d.name)).name);
+                families
+                    .entry(family)
+                    .or_default()
+                    .push(to_wire_spec(spec(d.name)).name);
             }
         }
         for (family, offered) in &families {
             let prefix = format!("{}_", family.replace('/', "_"));
-            let strays: Vec<&String> = offered.iter().filter(|name| !name.starts_with(&prefix)).collect();
-            assert!(strays.is_empty(), "family {family} offers {strays:?} outside `{prefix}*`");
+            let strays: Vec<&String> = offered
+                .iter()
+                .filter(|name| !name.starts_with(&prefix))
+                .collect();
+            assert!(
+                strays.is_empty(),
+                "family {family} offers {strays:?} outside `{prefix}*`"
+            );
         }
-        let Some(work) = families.get("work") else { panic!("the work family is registered") };
-        for verb in ["work_claim", "work_create", "work_release", "work_review", "work_submit", "work_list", "work_get"] {
-            assert!(work.iter().any(|name| name == verb), "the work family offers {verb}: {work:?}");
+        let Some(work) = families.get("work") else {
+            panic!("the work family is registered")
+        };
+        for verb in [
+            "work_claim",
+            "work_create",
+            "work_release",
+            "work_review",
+            "work_submit",
+            "work_list",
+            "work_get",
+        ] {
+            assert!(
+                work.iter().any(|name| name == verb),
+                "the work family offers {verb}: {work:?}"
+            );
         }
         assert_eq!(resolve_wire_name("work_release"), "work/release");
     }
@@ -101,19 +154,42 @@ mod tests {
     #[test]
     fn aliases_never_shadow_an_offered_name_and_the_work_family_has_none() {
         let registry = command_registry_live();
-        let offered: std::collections::HashMap<String, &str> = registry.iter().map(|d| (wire_name(d.name), d.name)).collect();
+        let offered: std::collections::HashMap<String, &str> = registry
+            .iter()
+            .map(|d| (wire_name(d.name), d.name))
+            .collect();
         for d in &registry {
             for alias in d.aliases {
                 if let Some(other) = offered.get(*alias) {
-                    assert_eq!(*other, d.name, "{}'s alias `{alias}` is the offered name of {other}", d.name);
+                    assert_eq!(
+                        *other, d.name,
+                        "{}'s alias `{alias}` is the offered name of {other}",
+                        d.name
+                    );
                 }
             }
             if d.name.starts_with("work/") {
-                assert!(d.aliases.is_empty(), "{} declares per-verb aliases {:?}", d.name, d.aliases);
+                assert!(
+                    d.aliases.is_empty(),
+                    "{} declares per-verb aliases {:?}",
+                    d.name,
+                    d.aliases
+                );
             }
         }
-        for retired in ["claim_task", "release_task", "list_tasks", "get_task", "update_task", "heartbeat_task"] {
-            assert_eq!(resolve_wire_name(retired), retired, "`{retired}` no longer names a work verb");
+        for retired in [
+            "claim_task",
+            "release_task",
+            "list_tasks",
+            "get_task",
+            "update_task",
+            "heartbeat_task",
+        ] {
+            assert_eq!(
+                resolve_wire_name(retired),
+                retired,
+                "`{retired}` no longer names a work verb"
+            );
         }
     }
 

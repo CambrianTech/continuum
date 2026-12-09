@@ -121,9 +121,11 @@ pub async fn generate_text(
             )
         })?;
 
-    let mut response = crate::ai::stream_sinks::drain_generation(|sink| adapter.generate_admitted(request, terms, sink))
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut response = crate::ai::stream_sinks::drain_generation(|sink| {
+        adapter.generate_admitted(request, terms, sink)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
 
     RoutingInfo::stamp(
         &mut response.routing,

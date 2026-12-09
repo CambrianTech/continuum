@@ -26,7 +26,10 @@ use crate::persona::training_producer::reviewed::StagedCreditEvidence;
 
 /// The counts over EVERY staged row for the card, whichever rows the answer shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/work/StagedEvidenceSummary.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/work/StagedEvidenceSummary.ts"
+)]
 pub struct StagedEvidenceSummary {
     pub total_rows: usize,
     pub matching_claim: usize,
@@ -39,7 +42,10 @@ pub struct StagedEvidenceSummary {
 /// Which staged rows a page is taken from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../../protocol/typescript/work/StagedEvidenceRows.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/work/StagedEvidenceRows.ts"
+)]
 pub enum StagedEvidenceRows {
     #[default]
     NotMatchingClaim,
@@ -72,7 +78,10 @@ impl StagedEvidenceRows {
 /// The page an answer shows: its rows, where it starts among them, and the limit asked for
 /// (`None`: the summary alone, no rows).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/work/StagedEvidenceSelection.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/work/StagedEvidenceSelection.ts"
+)]
 pub struct StagedEvidenceSelection {
     pub rows: StagedEvidenceRows,
     pub offset: usize,
@@ -83,15 +92,26 @@ pub struct StagedEvidenceSelection {
 pub type EvidenceRequest = StagedEvidenceSelection;
 
 impl StagedEvidenceSelection {
-    pub fn from_params(rows: Option<StagedEvidenceRows>, offset: Option<usize>, limit: Option<usize>) -> Self {
-        Self { rows: rows.unwrap_or_default(), offset: offset.unwrap_or_default(), limit } // unwrap_or_default: absent = the mismatches, from their first row
+    pub fn from_params(
+        rows: Option<StagedEvidenceRows>,
+        offset: Option<usize>,
+        limit: Option<usize>,
+    ) -> Self {
+        Self {
+            rows: rows.unwrap_or_default(),
+            offset: offset.unwrap_or_default(),
+            limit,
+        } // unwrap_or_default: absent = the mismatches, from their first row
     }
 }
 
 /// The staged-evidence answer: a summary of all rows, one page of rows in full, and what was
 /// left out with how to read it.
 #[derive(Debug, Clone, Serialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/work/StagedEvidencePage.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/work/StagedEvidencePage.ts"
+)]
 pub struct StagedEvidencePage {
     pub summary: StagedEvidenceSummary,
     pub selection: StagedEvidenceSelection,
@@ -109,8 +129,14 @@ fn chars_of(row: &StagedCreditEvidence) -> Result<usize, serde_json::Error> {
 
 impl StagedEvidencePage {
     /// `rows` (every staged row for the card, in staged order) answered as `request` asks.
-    pub fn answer(rows: Vec<StagedCreditEvidence>, request: EvidenceRequest) -> Result<Self, serde_json::Error> {
-        let matching_claim = rows.iter().filter(|row| row.matches_submission_claim).count();
+    pub fn answer(
+        rows: Vec<StagedCreditEvidence>,
+        request: EvidenceRequest,
+    ) -> Result<Self, serde_json::Error> {
+        let matching_claim = rows
+            .iter()
+            .filter(|row| row.matches_submission_claim)
+            .count();
         let predating_submission = rows.iter().filter(|row| row.predates_submission).count();
         let summary = StagedEvidenceSummary {
             total_rows: rows.len(),
@@ -126,7 +152,9 @@ impl StagedEvidencePage {
             let admitted = request.rows.admits(&row);
             let on_page = admitted
                 && seen >= request.offset
-                && request.limit.is_some_and(|limit| seen - request.offset < limit);
+                && request
+                    .limit
+                    .is_some_and(|limit| seen - request.offset < limit);
             if admitted {
                 seen += 1;
             }
@@ -137,8 +165,22 @@ impl StagedEvidencePage {
             }
         }
         let omitted_rows = summary.total_rows - shown.len();
-        let note = Self::note(&summary, request, selected, shown.len(), omitted_rows, omitted_chars);
-        Ok(Self { summary, selection: request, rows: shown, omitted_rows, omitted_chars, note })
+        let note = Self::note(
+            &summary,
+            request,
+            selected,
+            shown.len(),
+            omitted_rows,
+            omitted_chars,
+        );
+        Ok(Self {
+            summary,
+            selection: request,
+            rows: shown,
+            omitted_rows,
+            omitted_chars,
+            note,
+        })
     }
 
     fn note(
@@ -151,7 +193,8 @@ impl StagedEvidencePage {
     ) -> String {
         let total = summary.total_rows;
         if total == 0 {
-            return "no rows are staged for this card, so nothing is shown and nothing is omitted".into();
+            return "no rows are staged for this card, so nothing is shown and nothing is omitted"
+                .into();
         }
         let counts = format!(
             "{total} staged rows: {} match this submission's claim, {} do not; {} predate the submission",
@@ -168,7 +211,10 @@ impl StagedEvidencePage {
             );
         };
         let shown_part = if shown == 0 {
-            format!("shown: none of the {selected} {named} (offset {} is past the last)", request.offset)
+            format!(
+                "shown: none of the {selected} {named} (offset {} is past the last)",
+                request.offset
+            )
         } else {
             format!(
                 "shown in full: {named} {}-{} of {selected} in staged order (evidence_limit={limit})",
@@ -213,7 +259,9 @@ mod tests {
 
     /// Aris's shape (M5, 2026-10-26): 578 rows, 2 of which do not match the claim.
     fn aris_rows() -> Vec<StagedCreditEvidence> {
-        (0..578u64).map(|at| row(at, at != 100 && at != 400)).collect()
+        (0..578u64)
+            .map(|at| row(at, at != 100 && at != 400))
+            .collect()
     }
 
     fn size(value: &impl Serialize) -> Result<usize, serde_json::Error> {
@@ -227,16 +275,39 @@ mod tests {
     // what this catches: the default answer returning rows at all (Aris's 254,799-char
     // evidence, more than her slot): with no evidence_limit it is the summary and the note.
     #[test]
-    fn the_default_answer_is_the_summary_and_names_how_to_ask_for_rows() -> Result<(), serde_json::Error> {
+    fn the_default_answer_is_the_summary_and_names_how_to_ask_for_rows(
+    ) -> Result<(), serde_json::Error> {
         let rows = aris_rows();
         let whole = size(&rows)?;
-        let page = StagedEvidencePage::answer(rows, EvidenceRequest::from_params(None, None, None))?;
-        assert_eq!((page.summary.total_rows, page.summary.matching_claim, page.summary.not_matching_claim), (578, 576, 2));
+        let page =
+            StagedEvidencePage::answer(rows, EvidenceRequest::from_params(None, None, None))?;
+        assert_eq!(
+            (
+                page.summary.total_rows,
+                page.summary.matching_claim,
+                page.summary.not_matching_claim
+            ),
+            (578, 576, 2)
+        );
         assert!(page.rows.is_empty() && page.omitted_rows == 578);
-        assert_eq!(page.omitted_chars, whole - 579, "the omitted size is measured, not guessed");
-        assert!(size(&page)? < 2_048, "a summary, not the evidence: {} chars", size(&page)?);
+        assert_eq!(
+            page.omitted_chars,
+            whole - 579,
+            "the omitted size is measured, not guessed"
+        );
+        assert!(
+            size(&page)? < 2_048,
+            "a summary, not the evidence: {} chars",
+            size(&page)?
+        );
         let ask = "evidence_rows=\"not_matching_claim\" evidence_offset=0 evidence_limit=<n>";
-        assert!(page.note.contains("576 match") && page.note.contains("2 do not") && page.note.contains(ask), "{}", page.note);
+        assert!(
+            page.note.contains("576 match")
+                && page.note.contains("2 do not")
+                && page.note.contains(ask),
+            "{}",
+            page.note
+        );
         Ok(())
     }
 
@@ -246,45 +317,83 @@ mod tests {
     #[test]
     fn all_rows_mismatched_default_to_the_summary_alone() -> Result<(), serde_json::Error> {
         let rows: Vec<_> = (0..578u64).map(|at| row(at, false)).collect();
-        let page = StagedEvidencePage::answer(rows, EvidenceRequest::from_params(None, None, None))?;
+        let page =
+            StagedEvidencePage::answer(rows, EvidenceRequest::from_params(None, None, None))?;
         assert!(page.rows.is_empty() && page.summary.not_matching_claim == 578);
         assert!(size(&page)? < 2_048, "{} chars", size(&page)?);
-        assert!(page.note.contains("pages the 578 rows that do not match"), "{}", page.note);
+        assert!(
+            page.note.contains("pages the 578 rows that do not match"),
+            "{}",
+            page.note
+        );
         Ok(())
     }
 
     // what this catches: an explicit limit answering other than exactly what was asked.
     #[test]
     fn an_explicit_limit_returns_exactly_those_mismatches() -> Result<(), serde_json::Error> {
-        let page = StagedEvidencePage::answer(aris_rows(), EvidenceRequest::from_params(None, Some(0), Some(10)))?;
+        let page = StagedEvidencePage::answer(
+            aris_rows(),
+            EvidenceRequest::from_params(None, Some(0), Some(10)),
+        )?;
         assert_eq!(at_ms(&page), vec![100, 400]);
         assert_eq!(page.omitted_rows, 576);
-        assert!(page.note.contains("nothing omitted") || page.note.contains("evidence_rows=\"all\""), "{}", page.note);
-        let second = StagedEvidencePage::answer(aris_rows(), EvidenceRequest::from_params(None, Some(1), Some(1)))?;
-        assert_eq!(at_ms(&second), vec![400], "an offset pages within the mismatches");
+        assert!(
+            page.note.contains("nothing omitted") || page.note.contains("evidence_rows=\"all\""),
+            "{}",
+            page.note
+        );
+        let second = StagedEvidencePage::answer(
+            aris_rows(),
+            EvidenceRequest::from_params(None, Some(1), Some(1)),
+        )?;
+        assert_eq!(
+            at_ms(&second),
+            vec![400],
+            "an offset pages within the mismatches"
+        );
         Ok(())
     }
 
     // what this catches: a page that returns other rows than asked, or a note that does not
     // name the next page.
     #[test]
-    fn an_explicit_page_returns_exactly_those_rows_and_names_the_next() -> Result<(), serde_json::Error> {
+    fn an_explicit_page_returns_exactly_those_rows_and_names_the_next(
+    ) -> Result<(), serde_json::Error> {
         let all = Some(StagedEvidenceRows::All);
-        let page = StagedEvidencePage::answer(aris_rows(), EvidenceRequest::from_params(all, Some(10), Some(5)))?;
+        let page = StagedEvidencePage::answer(
+            aris_rows(),
+            EvidenceRequest::from_params(all, Some(10), Some(5)),
+        )?;
         assert_eq!(at_ms(&page), vec![10, 11, 12, 13, 14]);
         assert_eq!(page.omitted_rows, 573);
-        assert!(page.note.contains("11-15") && page.note.contains("evidence_offset=15"), "{}", page.note);
-        let last = StagedEvidencePage::answer(aris_rows(), EvidenceRequest::from_params(all, Some(575), Some(50)))?;
+        assert!(
+            page.note.contains("11-15") && page.note.contains("evidence_offset=15"),
+            "{}",
+            page.note
+        );
+        let last = StagedEvidencePage::answer(
+            aris_rows(),
+            EvidenceRequest::from_params(all, Some(575), Some(50)),
+        )?;
         assert_eq!(last.rows.len(), 3);
-        let past = StagedEvidencePage::answer(aris_rows(), EvidenceRequest::from_params(all, Some(900), Some(5)))?;
-        assert!(past.rows.is_empty() && past.note.contains("past the last"), "{}", past.note);
+        let past = StagedEvidencePage::answer(
+            aris_rows(),
+            EvidenceRequest::from_params(all, Some(900), Some(5)),
+        )?;
+        assert!(
+            past.rows.is_empty() && past.note.contains("past the last"),
+            "{}",
+            past.note
+        );
         Ok(())
     }
 
     // what this catches: an empty store read as a failure or as rows hidden from her.
     #[test]
     fn zero_rows_read_honestly() -> Result<(), serde_json::Error> {
-        let page = StagedEvidencePage::answer(Vec::new(), EvidenceRequest::from_params(None, None, None))?;
+        let page =
+            StagedEvidencePage::answer(Vec::new(), EvidenceRequest::from_params(None, None, None))?;
         assert_eq!(page.summary.total_rows, 0);
         assert!(page.rows.is_empty() && page.omitted_rows == 0);
         assert!(page.note.contains("no rows are staged"), "{}", page.note);

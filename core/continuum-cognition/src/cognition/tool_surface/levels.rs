@@ -60,7 +60,15 @@ impl VerbLevels {
     /// A level whose charged cost is no smaller than the one above is not a rung (`Rungs::kept`).
     fn rungs(&self, charge: &impl Fn(usize) -> u32) -> (Rungs, Vec<usize>) {
         let whole = charge(self.levels[0].1);
-        Rungs::kept(whole, 0, self.levels.iter().enumerate().skip(1).map(|(level, (_, cost))| (charge(*cost), level)))
+        Rungs::kept(
+            whole,
+            0,
+            self.levels
+                .iter()
+                .enumerate()
+                .skip(1)
+                .map(|(level, (_, cost))| (charge(*cost), level)),
+        )
     }
 
     pub fn spec(&self, level: usize) -> &NativeToolSpec {
@@ -102,8 +110,15 @@ fn summary(spec: &NativeToolSpec) -> NativeToolSpec {
     };
     NativeToolSpec {
         name: spec.name.clone(),
-        description: continuum_context::levels::summarize(&spec.description, continuum_context::levels::Shape::Output).unwrap_or_else(|| spec.description.clone()), // unwrap_or_else: a description with no smaller level is its own summary
-        input_schema: ToolInputSchema { properties, ..spec.input_schema.clone() },
+        description: continuum_context::levels::summarize(
+            &spec.description,
+            continuum_context::levels::Shape::Output,
+        )
+        .unwrap_or_else(|| spec.description.clone()), // unwrap_or_else: a description with no smaller level is its own summary
+        input_schema: ToolInputSchema {
+            properties,
+            ..spec.input_schema.clone()
+        },
     }
 }
 
@@ -147,8 +162,15 @@ impl ToolSet {
     pub fn new(entries: Vec<(String, VerbLevels, u8)>) -> Self {
         let mut importance: Vec<usize> = (0..entries.len()).collect();
         importance.sort_by_key(|&i| (entries[i].2, i));
-        let (names, levels): (Vec<String>, Vec<VerbLevels>) = entries.into_iter().map(|(name, levels, _)| (name, levels)).unzip();
-        Self { names, levels, importance }
+        let (names, levels): (Vec<String>, Vec<VerbLevels>) = entries
+            .into_iter()
+            .map(|(name, levels, _)| (name, levels))
+            .unzip();
+        Self {
+            names,
+            levels,
+            importance,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -164,7 +186,10 @@ impl ToolSet {
             items.push(rungs);
             rung_levels.push(map);
         }
-        ToolsLeveled { leveled: Leveled::new(items), rung_levels }
+        ToolsLeveled {
+            leveled: Leveled::new(items),
+            rung_levels,
+        }
     }
 
     /// The verb levels `rungs` (one per item, importance order, a choice over `leveled`'s own
@@ -182,13 +207,27 @@ impl ToolSet {
         if levels.len() != self.names.len() {
             return None;
         }
-        self.importance.iter().zip(&leveled.rung_levels).map(|(&i, map)| map.iter().position(|&level| level == levels[i])).collect()
+        self.importance
+            .iter()
+            .zip(&leveled.rung_levels)
+            .map(|(&i, map)| map.iter().position(|&level| level == levels[i]))
+            .collect()
     }
 
     /// The schemas at sent-order `levels`, and what they cost.
     pub fn render(&self, levels: &[usize]) -> (Vec<NativeToolSpec>, usize) {
-        let specs: Vec<NativeToolSpec> = self.levels.iter().zip(levels).map(|(verb, &level)| verb.spec(level).clone()).collect();
-        let tokens = self.levels.iter().zip(levels).map(|(verb, &level)| verb.cost(level)).sum();
+        let specs: Vec<NativeToolSpec> = self
+            .levels
+            .iter()
+            .zip(levels)
+            .map(|(verb, &level)| verb.spec(level).clone())
+            .collect();
+        let tokens = self
+            .levels
+            .iter()
+            .zip(levels)
+            .map(|(verb, &level)| verb.cost(level))
+            .sum();
         (specs, tokens)
     }
 
@@ -211,9 +250,11 @@ mod tests {
         let levels = VerbLevels::of(&whole, "code/edit", "commands_help", Floor::Pointer);
         for index in 0..levels.len() {
             for name in ["file_path", "old_string", "new_string", "replace_all"] {
-                assert_eq!(levels.spec(index).input_schema.properties[name]["type"],
+                assert_eq!(
+                    levels.spec(index).input_schema.properties[name]["type"],
                     whole.input_schema.properties[name]["type"],
-                    "callable level {index} widened {name} beyond its decoder");
+                    "callable level {index} widened {name} beyond its decoder"
+                );
             }
         }
     }
@@ -228,7 +269,8 @@ mod tests {
             "replace_all": {"type":"boolean", "enum":[false]},
             "nested": {"type":"array", "items":{"type":"object", "properties":{"cmd":{"type":"string"}}, "required":["cmd"], "additionalProperties":false}}
         });
-        whole.input_schema.definitions = Some(serde_json::json!({"Path":{"type":"string","pattern":"^[a-z]+$"}}));
+        whole.input_schema.definitions =
+            Some(serde_json::json!({"Path":{"type":"string","pattern":"^[a-z]+$"}}));
         let levels = VerbLevels::of(&whole, "code/edit", "commands_help", Floor::Pointer);
         for index in 0..levels.len() {
             let schema = &levels.spec(index).input_schema;
@@ -265,17 +307,38 @@ mod tests {
     fn each_level_is_smaller_keeps_every_parameter_and_the_pointer_names_its_expand_handle() {
         let levels = VerbLevels::of(&spec(), "code/edit", "commands_help", Floor::Pointer);
         assert_eq!(levels.len(), 3);
-        assert!(levels.cost(0) > levels.cost(1) && levels.cost(1) > levels.cost(2), "{} {} {}", levels.cost(0), levels.cost(1), levels.cost(2));
+        assert!(
+            levels.cost(0) > levels.cost(1) && levels.cost(1) > levels.cost(2),
+            "{} {} {}",
+            levels.cost(0),
+            levels.cost(1),
+            levels.cost(2)
+        );
         for level in 0..levels.len() {
             let level = levels.spec(level);
-            let names: Vec<&String> = level.input_schema.properties.as_object().map(|p| p.keys().collect()).unwrap_or_default(); // JUSTIFIED: test fixture
+            let names: Vec<&String> = level
+                .input_schema
+                .properties
+                .as_object()
+                .map(|p| p.keys().collect())
+                .unwrap_or_default(); // JUSTIFIED: test fixture
             assert_eq!(names.len(), 4, "every parameter at every level: {level:?}");
             assert_eq!(level.input_schema.required, spec().input_schema.required);
         }
-        assert!(levels.spec(1).description.len() <= spec().description.len(), "the summary's description is no longer than the whole's");
-        assert_eq!(levels.spec(2).description, expand_handle("commands_help", "code/edit"));
+        assert!(
+            levels.spec(1).description.len() <= spec().description.len(),
+            "the summary's description is no longer than the whole's"
+        );
+        assert_eq!(
+            levels.spec(2).description,
+            expand_handle("commands_help", "code/edit")
+        );
         let verdict = VerbLevels::of(&spec(), "conclude", "commands_help", Floor::Summary);
-        assert_eq!(verdict.len(), 2, "a verb nothing expands floors at its summary");
+        assert_eq!(
+            verdict.len(),
+            2,
+            "a verb nothing expands floors at its summary"
+        );
     }
 
     // what this catches: the wire order moving with the order detail is given up in (every act's
@@ -283,14 +346,24 @@ mod tests {
     #[test]
     fn levels_map_back_to_sent_order_through_the_importance_order() {
         let verb = || VerbLevels::of(&spec(), "code/edit", "commands_help", Floor::Pointer);
-        let set = ToolSet::new(vec![("a".into(), verb(), 2), ("b".into(), verb(), 0), ("c".into(), verb(), 1)]);
+        let set = ToolSet::new(vec![
+            ("a".into(), verb(), 2),
+            ("b".into(), verb(), 0),
+            ("c".into(), verb(), 1),
+        ]);
         let leveled = set.leveled(|tokens| tokens as u32);
         let rungs = leveled.leveled.reduce(leveled.leveled.hard_limit());
         let levels = set.levels_of(&leveled, &rungs.rungs);
         assert_eq!(levels, [2, 2, 2]);
-        let one_up = leveled.leveled.reduce(leveled.leveled.hard_limit() + (verb().cost(0) - verb().cost(2)) as u32);
+        let one_up = leveled
+            .leveled
+            .reduce(leveled.leveled.hard_limit() + (verb().cost(0) - verb().cost(2)) as u32);
         let levels = set.levels_of(&leveled, &one_up.rungs);
-        assert_eq!(levels, [0, 2, 2], "the most important verb (a) rises first, in its sent place");
+        assert_eq!(
+            levels,
+            [0, 2, 2],
+            "the most important verb (a) rises first, in its sent place"
+        );
         assert_eq!(set.rungs_of(&leveled, &levels), Some(one_up.rungs.clone()));
         let (specs, tokens) = set.render(&levels);
         assert_eq!(specs.len(), 3);

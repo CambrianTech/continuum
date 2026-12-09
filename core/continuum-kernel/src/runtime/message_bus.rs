@@ -162,7 +162,11 @@ impl MessageBus {
             return;
         }
         if self.seen_names.len() >= SEEN_NAMES_CAP {
-            if self.seen_names.insert(String::from("\u{0}cap"), ()).is_none() {
+            if self
+                .seen_names
+                .insert(String::from("\u{0}cap"), ())
+                .is_none()
+            {
                 continuum_base::probe!(
                     class = "runtime.event_graph.names_capped",
                     cap = SEEN_NAMES_CAP as u64,
@@ -348,7 +352,10 @@ impl MessageBus {
             .collect();
         for module_name in glob_matched {
             if let Some(module) = registry.get_by_name(module_name) {
-                if let Err(e) = module.handle_event(event_name, payload.as_ref().clone()).await {
+                if let Err(e) = module
+                    .handle_event(event_name, payload.as_ref().clone())
+                    .await
+                {
                     warn!(
                         "Event handler error: module={}, event={}, error={}",
                         module_name, event_name, e
@@ -380,7 +387,10 @@ impl MessageBus {
             .collect();
         for module_name in artifact_matched {
             if let Some(module) = registry.get_by_name(module_name) {
-                if let Err(e) = module.handle_event(event_name, payload.as_ref().clone()).await {
+                if let Err(e) = module
+                    .handle_event(event_name, payload.as_ref().clone())
+                    .await
+                {
                     warn!(
                         "Artifact handler error: module={}, key={}, error={}",
                         module_name, event_name, e
@@ -497,9 +507,18 @@ mod tests {
         ];
         assert!(super::is_declared(&declared, "serving.snapshot"));
         assert!(super::is_declared(&declared, "persona:act"));
-        assert!(!super::is_declared(&declared, "serving.snapshotx"), "exact means exact");
-        assert!(!super::is_declared(&declared, "chat:message"), "nobody declares it");
-        assert!(!super::is_declared(&[], "anything"), "no declarations, nothing declared");
+        assert!(
+            !super::is_declared(&declared, "serving.snapshotx"),
+            "exact means exact"
+        );
+        assert!(
+            !super::is_declared(&declared, "chat:message"),
+            "nobody declares it"
+        );
+        assert!(
+            !super::is_declared(&[], "anything"),
+            "no declarations, nothing declared"
+        );
     }
 
     // what this catches: the seen-name set is the per-name gate for the probe, so each

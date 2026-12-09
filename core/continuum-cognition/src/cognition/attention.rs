@@ -42,16 +42,25 @@ pub struct AttentionDial {
 
 impl Default for AttentionDial {
     fn default() -> Self {
-        Self { depth: Depth::Normal, pass: SalienceLevel::Addressed }
+        Self {
+            depth: Depth::Normal,
+            pass: SalienceLevel::Addressed,
+        }
     }
 }
 
 impl AttentionDial {
     pub fn deep() -> Self {
-        Self { depth: Depth::Deep, pass: SalienceLevel::Urgent }
+        Self {
+            depth: Depth::Deep,
+            pass: SalienceLevel::Urgent,
+        }
     }
     pub fn broad() -> Self {
-        Self { depth: Depth::Broad, pass: SalienceLevel::Notable }
+        Self {
+            depth: Depth::Broad,
+            pass: SalienceLevel::Notable,
+        }
     }
 
     /// Whether `level` may interrupt her at this setting. `Urgent` always may.
@@ -110,7 +119,10 @@ mod tests {
         let broad = AttentionDial::broad();
         assert!(broad.admits(SalienceLevel::Notable));
         assert!(!broad.admits(SalienceLevel::Quiet));
-        let shut = AttentionDial { depth: Depth::Deep, pass: SalienceLevel::Urgent };
+        let shut = AttentionDial {
+            depth: Depth::Deep,
+            pass: SalienceLevel::Urgent,
+        };
         assert!(shut.admits(SalienceLevel::Urgent));
         assert!(deep.strip_lines() < normal.strip_lines());
     }
@@ -123,7 +135,11 @@ mod tests {
         let mut c = Continuation {
             activity: Uuid::from_u128(1),
             note: "next: run the suite".into(),
-            expectation: Some(Expectation { text: "Cormac replies".into(), by_ms: Some(1_000), verdict: None }),
+            expectation: Some(Expectation {
+                text: "Cormac replies".into(),
+                by_ms: Some(1_000),
+                verdict: None,
+            }),
             written_at_ms: 0,
         };
         assert!(!c.is_due(999));

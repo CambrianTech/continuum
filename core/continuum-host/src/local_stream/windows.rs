@@ -4,7 +4,9 @@
 use std::io;
 use std::path::Path;
 
-use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions};
+use tokio::net::windows::named_pipe::{
+    ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
+};
 
 pub(super) type ServerStream = NamedPipeServer;
 pub(super) type ClientStream = NamedPipeClient;
@@ -23,7 +25,11 @@ impl Owned {
 
 /// The pipe name for `path`: its characters that are not alphanumeric become `_`.
 fn pipe_name(path: &Path) -> String {
-    let stem: String = path.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let stem: String = path
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
     format!(r"\\.\pipe\continuum{stem}")
 }
 
@@ -37,7 +43,9 @@ impl Listener {
 
 pub(super) async fn bind(path: &Path) -> io::Result<(Listener, Owned)> {
     let name = pipe_name(path);
-    let next = ServerOptions::new().first_pipe_instance(true).create(&name)?;
+    let next = ServerOptions::new()
+        .first_pipe_instance(true)
+        .create(&name)?;
     Ok((Listener { name, next }, Owned))
 }
 

@@ -16,9 +16,8 @@ async fn paged_in_gene_rides_into_the_generation_request() {
         make_response(FinishReason::Stop, "base answer", None),
         make_response(FinishReason::Stop, "gene answer", None),
     ]));
-    let faculty =
-        LlmDeliberationFaculty::new(persona, "Asha", "You are Asha.", adapter.clone())
-            .with_genome(Arc::clone(&genome));
+    let faculty = LlmDeliberationFaculty::new(persona, "Asha", "You are Asha.", adapter.clone())
+        .with_genome(Arc::clone(&genome));
 
     let ws = Workspace::new("write is_prime");
     // Pass 1: base — nothing paged in.
@@ -214,17 +213,38 @@ async fn a_response_without_usage_is_counted_by_what_it_carries() {
     let mut cut = make_response(FinishReason::Length, "The parser is fine, but the", None);
     cut.usage.output_tokens = 0;
     for (resp, landed) in [(answer, 1), (think, 0), (cut, 2)] {
-        let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Aris", "You are Aris.", Arc::new(ScriptedAdapter::new(vec![resp])))
-            .with_context_window(32_768);
-        let before = crate::cognition::health_ledger::hour(crate::cognition::health_ledger::Read::Peek).stops;
-        faculty.contribute(&Workspace::new("is the parser right?")).await.expect("verdict");
-        let after = crate::cognition::health_ledger::hour(crate::cognition::health_ledger::Read::Peek).stops;
+        let faculty = LlmDeliberationFaculty::new(
+            Uuid::new_v4(),
+            "Aris",
+            "You are Aris.",
+            Arc::new(ScriptedAdapter::new(vec![resp])),
+        )
+        .with_context_window(32_768);
+        let before =
+            crate::cognition::health_ledger::hour(crate::cognition::health_ledger::Read::Peek)
+                .stops;
+        faculty
+            .contribute(&Workspace::new("is the parser right?"))
+            .await
+            .expect("verdict");
+        let after =
+            crate::cognition::health_ledger::hour(crate::cognition::health_ledger::Read::Peek)
+                .stops;
         if landed == 2 {
-            assert!(after.cut_answer > before.cut_answer, "a cut answer with no usage is a cut answer: {before:?} -> {after:?}");
+            assert!(
+                after.cut_answer > before.cut_answer,
+                "a cut answer with no usage is a cut answer: {before:?} -> {after:?}"
+            );
         } else if landed == 1 {
-            assert!(after.landed > before.landed, "an answer with no usage is landed: {before:?} -> {after:?}");
+            assert!(
+                after.landed > before.landed,
+                "an answer with no usage is landed: {before:?} -> {after:?}"
+            );
         } else {
-            assert!(after.think_ended > before.think_ended, "reasoning with no usage ended in her think: {before:?} -> {after:?}");
+            assert!(
+                after.think_ended > before.think_ended,
+                "reasoning with no usage ended in her think: {before:?} -> {after:?}"
+            );
         }
     }
 }
@@ -246,25 +266,59 @@ async fn a_turn_cancelled_at_its_read_receipt_still_counts_its_stop() {
     let entered = Arc::new(tokio::sync::Notify::new());
     let mut resp = make_response(FinishReason::Length, "", None);
     resp.reasoning = Some("I should read the parser first, then compare it with".to_string());
-    let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Aris", "You are Aris.", Arc::new(ScriptedAdapter::new(vec![resp])))
-        .with_tools(vec![read_tool()])
-        .with_context_window(32_768)
-        .with_read_receipt(Arc::new(NeverReturns(entered.clone())));
+    let faculty = LlmDeliberationFaculty::new(
+        Uuid::new_v4(),
+        "Aris",
+        "You are Aris.",
+        Arc::new(ScriptedAdapter::new(vec![resp])),
+    )
+    .with_tools(vec![read_tool()])
+    .with_context_window(32_768)
+    .with_read_receipt(Arc::new(NeverReturns(entered.clone())));
     let mut ws = Workspace::new("fix the parser");
     let (room, joel) = (Uuid::new_v4(), Uuid::new_v4());
-    let source = crate::cognition::workspace::TurnSource { room, event: Uuid::from_u128(1), lamport: 1 };
-    ws.turns = vec![crate::cognition::workspace::BurstTurn::attributed(false, "Joel", "fix the parser", None).from_event(source)];
+    let source = crate::cognition::workspace::TurnSource {
+        room,
+        event: Uuid::from_u128(1),
+        lamport: 1,
+    };
+    ws.turns = vec![crate::cognition::workspace::BurstTurn::attributed(
+        false,
+        "Joel",
+        "fix the parser",
+        None,
+    )
+    .from_event(source)];
     // The prompt's pinned thread holds the line, so its receipt resolves to that airc event.
-    let thread = continuum_grounding::room_thread::RoomThread::new(room).with([continuum_grounding::room_thread::said(room, 1, 1, joel, "fix the parser")], 32).unwrap_or_default();
-    ws.said = Arc::new(crate::cognition::room::said::Said::of(Arc::new(thread), Uuid::new_v4()));
+    let thread = continuum_grounding::room_thread::RoomThread::new(room)
+        .with(
+            [continuum_grounding::room_thread::said(
+                room,
+                1,
+                1,
+                joel,
+                "fix the parser",
+            )],
+            32,
+        )
+        .unwrap_or_default();
+    ws.said = Arc::new(crate::cognition::room::said::Said::of(
+        Arc::new(thread),
+        Uuid::new_v4(),
+    ));
 
-    let before = crate::cognition::health_ledger::hour(crate::cognition::health_ledger::Read::Peek).stops;
+    let before =
+        crate::cognition::health_ledger::hour(crate::cognition::health_ledger::Read::Peek).stops;
     tokio::select! {
         _ = faculty.contribute(&ws) => panic!("the receipt never returns, so the turn cannot finish"),
         _ = entered.notified() => {}
     }
-    let after = crate::cognition::health_ledger::hour(crate::cognition::health_ledger::Read::Peek).stops;
-    assert!(after.cut_think > before.cut_think, "the stop was counted before the receipt: {before:?} -> {after:?}");
+    let after =
+        crate::cognition::health_ledger::hour(crate::cognition::health_ledger::Read::Peek).stops;
+    assert!(
+        after.cut_think > before.cut_think,
+        "the stop was counted before the receipt: {before:?} -> {after:?}"
+    );
 }
 
 // what this catches: a generation cut at the output limit inside her reasoning, counted
@@ -281,12 +335,20 @@ async fn a_length_cut_inside_reasoning_is_counted_as_a_cut_think() {
         .with_tools(vec![read_tool()])
         .with_context_window(32_768);
 
-    let before = crate::cognition::health_ledger::hour(crate::cognition::health_ledger::Read::Peek).stops;
-    faculty.contribute(&Workspace::new("fix the parser")).await.expect("verdict");
-    let after = crate::cognition::health_ledger::hour(crate::cognition::health_ledger::Read::Peek).stops;
+    let before =
+        crate::cognition::health_ledger::hour(crate::cognition::health_ledger::Read::Peek).stops;
+    faculty
+        .contribute(&Workspace::new("fix the parser"))
+        .await
+        .expect("verdict");
+    let after =
+        crate::cognition::health_ledger::hour(crate::cognition::health_ledger::Read::Peek).stops;
     // The ledger is process-wide and other tests run beside this one, so the claim is a
     // rise, not an absolute count.
-    assert!(after.cut_think > before.cut_think, "the cut think is on the hour's ledger: {before:?} -> {after:?}");
+    assert!(
+        after.cut_think > before.cut_think,
+        "the cut think is on the hour's ledger: {before:?} -> {after:?}"
+    );
 }
 
 #[tokio::test]
@@ -417,13 +479,12 @@ async fn native_structured_calls_win_over_a_text_fence() {
 #[tokio::test]
 async fn directed_turn_withholds_the_silence_escape() {
     use crate::ai::types::MessageContent;
+    use crate::cognition::conversation::persona_identity::PersonaIdentity;
     use crate::cognition::workspace::{SalienceArbiter, Situation, TurnFraming};
     use crate::cognition::workspace_cycle::WorkspaceCycle;
     use crate::inference::slots::SlotClass;
-    use crate::cognition::conversation::persona_identity::PersonaIdentity;
     let adapter = Arc::new(ScriptedAdapter::new(vec![]));
-    let faculty =
-        LlmDeliberationFaculty::new(Uuid::new_v4(), "Kimi", "You are Kimi.", adapter);
+    let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Kimi", "You are Kimi.", adapter);
     // 2026-09-01: presence framing rides the conversation tail (the KV
     // split applied for real), so these assertions read the WHOLE
     // delivered prompt — system + turns — not the system string alone.
@@ -448,9 +509,8 @@ async fn directed_turn_withholds_the_silence_escape() {
         "the turn-taking block is posture-neutral — no 'stay silent' nudge"
     );
 
-    let directed = whole(
-        &faculty.prompt_view(&Workspace::new("answer me: what is 2+2?").directed(true)),
-    );
+    let directed =
+        whole(&faculty.prompt_view(&Workspace::new("answer me: what is 2+2?").directed(true)));
     assert!(
         directed.contains("This message names you"),
         "a directed turn carries the DIRECTED presence variant (never ghost a \
@@ -459,7 +519,11 @@ async fn directed_turn_withholds_the_silence_escape() {
     // Contracts are standing blocks of her view, written once per epoch (`contracts_in_force`), so
     // the ambient block this epoch already showed stays as history; the turn's live framing names
     // which contract is in force now.
-    let in_force = directed.lines().rev().find(|line| line.starts_with("[In force this turn:")).expect("test: a turn names its contracts in force");
+    let in_force = directed
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("[In force this turn:"))
+        .expect("test: a turn names its contracts in force");
     assert!(
         in_force.contains("Directed Presence") && !in_force.contains("Conversational Presence"),
         "a directed turn puts the directed contract in force, never the ambient one: {in_force}"
@@ -507,10 +571,8 @@ async fn directed_turn_withholds_the_silence_escape() {
             SlotClass::Turn,
         ),
     ] {
-        let framing = TurnFraming::message(TurnAttention::for_message(
-            identity.mentions(text),
-            human,
-        ));
+        let framing =
+            TurnFraming::message(TurnAttention::for_message(identity.mentions(text), human));
         for situation in [Situation::FreshContext, Situation::PostAction] {
             let ws = cycle.run_situated(text.into(), framing, situation).await;
             assert_eq!(ws.attention, expected_attention, "{text}");
@@ -522,7 +584,11 @@ async fn directed_turn_withholds_the_silence_escape() {
             let delivered = whole(&faculty.prompt_view(&ws));
             // Contracts are standing blocks of her view, once per epoch: an earlier turn's stays as
             // history, and the live framing names the one in force now.
-            let in_force = delivered.lines().rev().find(|line| line.starts_with("[In force this turn:")).expect("test: a turn names its contracts in force");
+            let in_force = delivered
+                .lines()
+                .rev()
+                .find(|line| line.starts_with("[In force this turn:"))
+                .expect("test: a turn names its contracts in force");
             assert_eq!(
                 in_force.contains("Directed Presence"),
                 expected_attention == TurnAttention::Addressed,
@@ -549,8 +615,7 @@ async fn no_tools_authorized_never_acts() {
         None,
     )]));
     // No `.with_tools(...)` — speak-only.
-    let faculty =
-        LlmDeliberationFaculty::new(Uuid::new_v4(), "Ivar", "You are Ivar.", adapter);
+    let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Ivar", "You are Ivar.", adapter);
 
     let c = faculty
         .contribute(&Workspace::new("anything"))
@@ -576,30 +641,52 @@ fn her_action_stream_reaches_the_prompt() {
 
     let adapter = Arc::new(ScriptedAdapter::new(vec![]));
     let wm = Arc::new(WorkingMemory::new(8));
-    let faculty =
-        LlmDeliberationFaculty::new(Uuid::new_v4(), "Ivar", "You are Ivar.", adapter)
-            .with_working_memory(Arc::clone(&wm));
+    let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Ivar", "You are Ivar.", adapter)
+        .with_working_memory(Arc::clone(&wm));
     let ws = Workspace::new("hello room");
     let texts = |view: &DeliberationPromptView| -> Vec<String> {
         view.messages.iter().map(|m| m.content_text()).collect()
     };
 
     let before = texts(&faculty.prompt_view(&ws));
-    assert!(before.iter().any(|t| t.contains("nothing has executed yet")), "{before:?}");
+    assert!(
+        before
+            .iter()
+            .any(|t| t.contains("nothing has executed yet")),
+        "{before:?}"
+    );
 
     wm.record_receipt("I ran code/list({\"path\":\".\"}) Result: 4 files");
     wm.record_fact("[unfulfilled] I said I would run commands, but no tool ran");
     wm.record_settlement("listed", None);
     let after = texts(&faculty.prompt_view(&ws));
-    assert!(after.iter().any(|t| t.starts_with("[result #1") && t.contains("I ran code/list")), "{after:?}");
-    assert!(!after.iter().any(|t| t.starts_with("[result") && t.contains("[unfulfilled]")), "facts are never acts");
+    assert!(
+        after
+            .iter()
+            .any(|t| t.starts_with("[result #1") && t.contains("I ran code/list")),
+        "{after:?}"
+    );
+    assert!(
+        !after
+            .iter()
+            .any(|t| t.starts_with("[result") && t.contains("[unfulfilled]")),
+        "facts are never acts"
+    );
     // Her view is a timeline: within an epoch the void said before her first act stays where
     // it was said, superseded by what came after it; a turnover renders only what is true now.
     // Either way it never stands after her act unanswered.
     let act = after.iter().position(|t| t.starts_with("[result #1"));
-    if let Some(void) = after.iter().position(|t| t.contains("nothing has executed yet")) {
+    if let Some(void) = after
+        .iter()
+        .position(|t| t.contains("nothing has executed yet"))
+    {
         assert!(Some(void) < act, "{after:?}");
-        assert!(after.iter().any(|t| t == "(that was before my first act; my acts follow)"), "{after:?}");
+        assert!(
+            after
+                .iter()
+                .any(|t| t == "(that was before my first act; my acts follow)"),
+            "{after:?}"
+        );
     }
 }
 
@@ -612,9 +699,8 @@ async fn verdict_records_reasoning_into_working_memory() {
     let adapter = Arc::new(ScriptedAdapter::new(vec![resp]));
     let wm = Arc::new(WorkingMemory::new(3));
 
-    let faculty =
-        LlmDeliberationFaculty::new(Uuid::new_v4(), "Ivar", "You are Ivar.", adapter)
-            .with_working_memory(Arc::clone(&wm));
+    let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Ivar", "You are Ivar.", adapter)
+        .with_working_memory(Arc::clone(&wm));
 
     let ws = Workspace::new("should we ship the deploy?");
     let c = faculty.contribute(&ws).await.expect("verdict");
@@ -625,7 +711,10 @@ async fn verdict_records_reasoning_into_working_memory() {
     }
     // …and the reasoning was captured into working memory for next turn.
     assert_eq!(
-        wm.thoughts().into_iter().filter_map(|record| record.text().map(str::to_owned)).collect::<Vec<_>>(),
+        wm.thoughts()
+            .into_iter()
+            .filter_map(|record| record.text().map(str::to_owned))
+            .collect::<Vec<_>>(),
         vec!["Weighed the risk; the fix is small and tested."],
         "the verdict's reasoning is recorded into her thought log"
     );
@@ -644,9 +733,8 @@ async fn suppressed_thinking_records_no_working_memory() {
         None,
     )]));
     let wm = Arc::new(WorkingMemory::new(3));
-    let faculty =
-        LlmDeliberationFaculty::new(Uuid::new_v4(), "Ivar", "You are Ivar.", adapter)
-            .with_working_memory(Arc::clone(&wm));
+    let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Ivar", "You are Ivar.", adapter)
+        .with_working_memory(Arc::clone(&wm));
 
     let _ = faculty.contribute(&Workspace::new("what is 12*12?")).await;
     assert!(wm.is_empty(), "no reasoning → nothing recorded");
@@ -664,8 +752,7 @@ async fn empty_prose_with_no_tools_is_a_pass() {
         "PASS",
         None,
     )]));
-    let faculty =
-        LlmDeliberationFaculty::new(Uuid::new_v4(), "Ivar", "You are Ivar.", adapter);
+    let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Ivar", "You are Ivar.", adapter);
     let c = faculty
         .contribute(&Workspace::new("anything"))
         .await
@@ -679,7 +766,11 @@ async fn empty_prose_with_no_tools_is_a_pass() {
 // 2026-11-17). Her act, then her next generation: exactly two calls, neither a one-token pass.
 #[tokio::test]
 async fn her_act_and_her_next_generation_are_the_only_requests_on_her_slot() {
-    let call = ToolCall { id: "t1".to_string(), name: "code/read".to_string(), input: json!({ "path": "deploy.md" }) };
+    let call = ToolCall {
+        id: "t1".to_string(),
+        name: "code/read".to_string(),
+        input: json!({ "path": "deploy.md" }),
+    };
     let adapter = Arc::new(ScriptedAdapter {
         prompt_cache: crate::ai::adapter::PromptCache::PinnedSlot,
         ..ScriptedAdapter::new(vec![
@@ -687,14 +778,29 @@ async fn her_act_and_her_next_generation_are_the_only_requests_on_her_slot() {
             make_response(FinishReason::Stop, "deploy.md says it landed", None),
         ])
     });
-    let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Ivar", "You are Ivar.", Arc::clone(&adapter) as Arc<dyn AIProviderAdapter>)
-        .with_tools(vec![read_tool()])
-        .with_context_window(32_768);
+    let faculty = LlmDeliberationFaculty::new(
+        Uuid::new_v4(),
+        "Ivar",
+        "You are Ivar.",
+        Arc::clone(&adapter) as Arc<dyn AIProviderAdapter>,
+    )
+    .with_tools(vec![read_tool()])
+    .with_context_window(32_768);
     let ws = Workspace::new("teammate asks: did the deploy fix land?");
     let first = faculty.contribute(&ws).await.expect("verdict");
-    assert!(matches!(first.decision, Some(Decision::Act { .. })), "her act dispatches the tool");
+    assert!(
+        matches!(first.decision, Some(Decision::Act { .. })),
+        "her act dispatches the tool"
+    );
     faculty.contribute(&ws).await.expect("verdict");
     let seen = adapter.seen.lock().expect("fixture request log");
-    assert_eq!(seen.len(), 2, "her act, then her next generation: nothing between them on her slot");
-    assert!(seen.iter().all(|request| request.max_tokens != Some(1)), "no one-token pass truncates what she generated");
+    assert_eq!(
+        seen.len(),
+        2,
+        "her act, then her next generation: nothing between them on her slot"
+    );
+    assert!(
+        seen.iter().all(|request| request.max_tokens != Some(1)),
+        "no one-token pass truncates what she generated"
+    );
 }

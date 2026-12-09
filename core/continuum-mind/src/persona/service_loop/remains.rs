@@ -10,7 +10,9 @@ pub trait CitizenConversation: PersonaConversation {
     /// so the forwarder can hold it `'static`. `None` for scripted / stub
     /// conversations — they don't stream to a live room; the airc conversation
     /// returns its runtime handle.
-    fn stream_citizen(&self) -> Option<std::sync::Arc<dyn crate::persona::airc_citizen::AircCitizen>> {
+    fn stream_citizen(
+        &self,
+    ) -> Option<std::sync::Arc<dyn crate::persona::airc_citizen::AircCitizen>> {
         None
     }
 }
@@ -61,9 +63,7 @@ impl Default for ServeOptions {
         Self {
             page_recent_limit: 50,
             rag_fetch_limit: 50,
-            now_ms: || {
-                EpochMs::now().millis()
-            },
+            now_ms: || EpochMs::now().millis(),
             // A private, never-set flag: a persona built with default options is
             // simply never quiesced (no lease can reach this atomic). Production
             // overrides it with the registry's shared flag.

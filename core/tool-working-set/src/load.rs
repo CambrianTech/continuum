@@ -15,7 +15,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::cost::ActSample;
-use crate::history::{ActivityId, EpochMs, Call};
+use crate::history::{ActivityId, Call, EpochMs};
 use crate::vocab::{ToolSchema, Vocabulary};
 
 #[derive(Deserialize)]
@@ -36,7 +36,8 @@ struct RegistryCommand {
 /// The vocabulary of a `commands/list` response, each verb priced as the request carries a
 /// native tool: name, description and input schema, at the core's schema estimate.
 pub fn registry(text: &str) -> Result<Vocabulary, String> {
-    let registry: Registry = serde_json::from_str(text).map_err(|e| format!("registry is not a commands/list response: {e}"))?;
+    let registry: Registry = serde_json::from_str(text)
+        .map_err(|e| format!("registry is not a commands/list response: {e}"))?;
     let schemas = registry
         .commands
         .into_iter()
@@ -86,7 +87,8 @@ pub struct MindRecord {
 
 /// A mind's tool calls from a `cognition/recall-engrams` response.
 pub fn engrams(text: &str, vocab: &Vocabulary) -> Result<MindRecord, String> {
-    let export: EngramExport = serde_json::from_str(text).map_err(|e| format!("not a recall-engrams response: {e}"))?;
+    let export: EngramExport =
+        serde_json::from_str(text).map_err(|e| format!("not a recall-engrams response: {e}"))?;
     let mut record = MindRecord::default();
     let mut seen: HashSet<Uuid> = HashSet::new();
     for engram in export.engrams {
@@ -96,12 +98,17 @@ pub fn engrams(text: &str, vocab: &Vocabulary) -> Result<MindRecord, String> {
         let Some(reference) = engram.origin.get("ref") else {
             continue;
         };
-        let (Some(name), Some(at)) =
-            (reference.get("tool_name").and_then(Value::as_str), reference.get("invoked_at_ms").and_then(Value::as_u64))
-        else {
+        let (Some(name), Some(at)) = (
+            reference.get("tool_name").and_then(Value::as_str),
+            reference.get("invoked_at_ms").and_then(Value::as_u64),
+        ) else {
             continue;
         };
-        if let Some(invocation) = reference.get("invocation_id").and_then(Value::as_str).and_then(|id| Uuid::parse_str(id).ok()) {
+        if let Some(invocation) = reference
+            .get("invocation_id")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok())
+        {
             if !seen.insert(invocation) {
                 record.duplicates += 1;
                 continue;
@@ -111,8 +118,17 @@ pub fn engrams(text: &str, vocab: &Vocabulary) -> Result<MindRecord, String> {
             *record.not_verbs.entry(name.to_owned()).or_insert(0) += 1;
             continue;
         };
-        let activity = engram.context_id.as_deref().and_then(|id| Uuid::parse_str(id).ok()).map(ActivityId);
-        record.calls.push(Call { at: EpochMs::from_millis(at), tool, activity, text: engram.content });
+        let activity = engram
+            .context_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .map(ActivityId);
+        record.calls.push(Call {
+            at: EpochMs::from_millis(at),
+            tool,
+            activity,
+            text: engram.content,
+        });
     }
     record.calls.sort_by_key(|call| call.at);
     Ok(record)
@@ -127,8 +143,13 @@ pub fn act_samples(dir: &Path) -> Result<Vec<ActSample>, String> {
         if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
             continue;
         }
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        samples.extend(text.lines().filter(|line| line.contains("\"event\":\"completed\"")).filter_map(act_sample));
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        samples.extend(
+            text.lines()
+                .filter(|line| line.contains("\"event\":\"completed\""))
+                .filter_map(act_sample),
+        );
     }
     Ok(samples)
 }
@@ -151,7 +172,10 @@ fn act_sample(line: &str) -> Option<ActSample> {
 
 /// A list of verb names, one per line; `#` starts a comment.
 pub fn names(text: &str) -> Vec<&str> {
-    text.lines().map(|line| line.split('#').next().map_or("", str::trim)).filter(|name| !name.is_empty()).collect() // map_or: split always yields a first piece
+    text.lines()
+        .map(|line| line.split('#').next().map_or("", str::trim))
+        .filter(|name| !name.is_empty())
+        .collect() // map_or: split always yields a first piece
 }
 
 #[cfg(test)]
@@ -176,11 +200,18 @@ mod tests {
             {"content":"x","origin":{"kind":"Tool","ref":{"tool_name":"django/db/models/query.py","invoked_at_ms":30}}},
             {"content":"hi","origin":{"kind":"Chat","ref":{"message_id":"m"}}}]}"#;
         let record = engrams(export, &vocab).expect("export");
-        let tools: Vec<&str> = record.calls.iter().map(|call| vocab.name(call.tool)).collect();
+        let tools: Vec<&str> = record
+            .calls
+            .iter()
+            .map(|call| vocab.name(call.tool))
+            .collect();
         assert_eq!(tools, ["code/read", "work/get"]);
         assert_eq!(record.duplicates, 1);
         assert_eq!(record.not_verbs.get("django/db/models/query.py"), Some(&1));
         assert!(record.calls[1].activity.is_some() && record.calls[0].activity.is_none());
-        assert_eq!(names("# hands\ncode/read\n\nwork/get  # board\n"), ["code/read", "work/get"]);
+        assert_eq!(
+            names("# hands\ncode/read\n\nwork/get  # board\n"),
+            ["code/read", "work/get"]
+        );
     }
 }

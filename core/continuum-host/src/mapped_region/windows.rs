@@ -13,13 +13,14 @@ use std::ptr::NonNull;
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NOT_LOCKED, HANDLE};
 use windows_sys::Win32::Storage::FileSystem::FlushFileBuffers;
-use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, FlushViewOfFile, MapViewOfFile, PrefetchVirtualMemory, UnmapViewOfFile, VirtualUnlock, FILE_MAP_READ, FILE_MAP_WRITE,
-    MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE, WIN32_MEMORY_RANGE_ENTRY,
-};
-use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+use windows_sys::Win32::System::Memory::{
+    CreateFileMappingW, FlushViewOfFile, MapViewOfFile, PrefetchVirtualMemory, UnmapViewOfFile,
+    VirtualUnlock, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
+    WIN32_MEMORY_RANGE_ENTRY,
+};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use windows_sys::Win32::System::IO::DeviceIoControl;
 
 /// The file mapping object, closed after the view is unmapped.
 pub(super) struct Map(HANDLE);
@@ -28,7 +29,16 @@ pub(super) fn extend(file: &File, len: u64) -> io::Result<()> {
     let mut returned = 0u32;
     // SAFETY: an open file handle; FSCTL_SET_SPARSE with no input buffer marks the file sparse.
     let marked = unsafe {
-        DeviceIoControl(file.as_raw_handle() as HANDLE, FSCTL_SET_SPARSE, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut returned, std::ptr::null_mut())
+        DeviceIoControl(
+            file.as_raw_handle() as HANDLE,
+            FSCTL_SET_SPARSE,
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
     };
     if marked == 0 {
         let error = io::Error::last_os_error();
@@ -40,7 +50,16 @@ pub(super) fn extend(file: &File, len: u64) -> io::Result<()> {
 pub(super) fn map(file: &File, len: usize) -> io::Result<(Map, NonNull<u8>)> {
     let size = len as u64;
     // SAFETY: a mapping object over an open file handle, sized to `len`.
-    let object = unsafe { CreateFileMappingW(file.as_raw_handle() as HANDLE, std::ptr::null(), PAGE_READWRITE, (size >> 32) as u32, size as u32, std::ptr::null()) };
+    let object = unsafe {
+        CreateFileMappingW(
+            file.as_raw_handle() as HANDLE,
+            std::ptr::null(),
+            PAGE_READWRITE,
+            (size >> 32) as u32,
+            size as u32,
+            std::ptr::null(),
+        )
+    };
     if object.is_null() {
         return Err(io::Error::last_os_error());
     }
@@ -81,7 +100,10 @@ pub(super) fn release(base: NonNull<u8>, len: usize) -> io::Result<()> {
 }
 
 pub(super) fn prefetch(base: NonNull<u8>, len: usize) -> io::Result<()> {
-    let range = WIN32_MEMORY_RANGE_ENTRY { VirtualAddress: base.as_ptr().cast(), NumberOfBytes: len };
+    let range = WIN32_MEMORY_RANGE_ENTRY {
+        VirtualAddress: base.as_ptr().cast(),
+        NumberOfBytes: len,
+    };
     // SAFETY: one range of a live view of this process.
     if unsafe { PrefetchVirtualMemory(GetCurrentProcess(), 1, &range, 0) } == 0 {
         return Err(io::Error::last_os_error());
@@ -92,7 +114,9 @@ pub(super) fn prefetch(base: NonNull<u8>, len: usize) -> io::Result<()> {
 pub(super) fn unmap(map: &Map, base: NonNull<u8>, _len: usize) {
     // SAFETY: the view and the object are owned by the region being dropped; nothing reads them after.
     unsafe {
-        UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: base.as_ptr().cast() });
+        UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+            Value: base.as_ptr().cast(),
+        });
         CloseHandle(map.0);
     }
 }
@@ -100,12 +124,22 @@ pub(super) fn unmap(map: &Map, base: NonNull<u8>, _len: usize) {
 /// The bytes NTFS has allocated to `file` (`FILE_STANDARD_INFO.AllocationSize`), for the contract's test.
 #[cfg(test)]
 pub(super) fn allocated(file: &File) -> io::Result<u64> {
-    use windows_sys::Win32::Storage::FileSystem::{FileStandardInfo, GetFileInformationByHandleEx, FILE_STANDARD_INFO};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileStandardInfo, GetFileInformationByHandleEx, FILE_STANDARD_INFO,
+    };
     // SAFETY: FILE_STANDARD_INFO is plain data; zero is a valid value for each field.
     let mut info: FILE_STANDARD_INFO = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<FILE_STANDARD_INFO>() as u32;
     // SAFETY: an open handle and a buffer of exactly `size` bytes.
-    if unsafe { GetFileInformationByHandleEx(file.as_raw_handle() as HANDLE, FileStandardInfo, std::ptr::from_mut(&mut info).cast(), size) } == 0 {
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as HANDLE,
+            FileStandardInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            size,
+        )
+    } == 0
+    {
         return Err(io::Error::last_os_error());
     }
     u64::try_from(info.AllocationSize).map_err(|_| io::Error::other("a negative allocation size"))

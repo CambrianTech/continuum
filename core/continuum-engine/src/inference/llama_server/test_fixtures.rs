@@ -183,7 +183,11 @@ where
         &prepared.invocation,
         Some(prepared.clone()),
         &process.engine_bin().unwrap(),
-        ObservedGeometry { context_window: 11008, lanes: 4, pool_tokens: 11008 * 4 },
+        ObservedGeometry {
+            context_window: 11008,
+            lanes: 4,
+            pool_tokens: 11008 * 4,
+        },
     );
     drop(transition);
     let captured = process.owned_serving_target().unwrap();
@@ -316,7 +320,11 @@ where
         &prepared.invocation,
         Some(prepared.clone()),
         &process.engine_bin().unwrap(),
-        ObservedGeometry { context_window: 11008, lanes: 4, pool_tokens: 11008 * 4 },
+        ObservedGeometry {
+            context_window: 11008,
+            lanes: 4,
+            pool_tokens: 11008 * 4,
+        },
     );
     let transition = endpoint.transition().await;
     transition
@@ -338,11 +346,11 @@ where
         .unwrap();
     drop(transition);
     let pool = endpoint.admit().await.unwrap().pool.unwrap();
-    let key = crate::inference::slots::PageKey::mind(uuid::Uuid::new_v4())
-        .unwrap();
+    let key = crate::inference::slots::PageKey::mind(uuid::Uuid::new_v4()).unwrap();
     let sem = crate::inference::slots::DecodeBound::with_permits(4);
     let mut turn = crate::inference::turn_admission::admit_turn(
-        &sem, crate::inference::slots::SlotClass::Turn,
+        &sem,
+        crate::inference::slots::SlotClass::Turn,
         Some(key),
         Some(pool),
         &process.client,

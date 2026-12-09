@@ -11,12 +11,12 @@ use continuum_bridge_protocol::{BridgeCommand, BridgeEvent, BridgeResponse};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 // Same framed media protocol on both platforms: Unix socket or Windows loopback.
+use parking_lot::{Condvar, Mutex};
 #[cfg(windows)]
 use std::net::TcpStream as UnixStream;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU64, Ordering};
-use parking_lot::{Condvar, Mutex};
 use std::sync::Arc;
 
 use crate::{clog_info, clog_warn};

@@ -126,8 +126,15 @@ mod tests {
         assert_eq!(wire["artifact_title"], "index.html — pricing card");
         assert_eq!(wire["observed_at_ms"], 5);
         assert_eq!(wire["revision"], 3);
-        assert!(wire.get("artifact_html").is_none(), "absent stays absent, never null");
+        assert!(
+            wire.get("artifact_html").is_none(),
+            "absent stays absent, never null"
+        );
         let empty = serde_json::to_value(CanvasViewState::default()).expect("serializes");
-        assert_eq!(empty, serde_json::json!({}), "empty snapshot is the honest awaiting frame");
+        assert_eq!(
+            empty,
+            serde_json::json!({}),
+            "empty snapshot is the honest awaiting frame"
+        );
     }
 }

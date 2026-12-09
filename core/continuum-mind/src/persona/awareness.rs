@@ -79,9 +79,21 @@ impl AwarenessSnapshot {
         let (contradicted, judged) = self
             .lines
             .iter()
-            .filter(|l| l.surprise.since_ms > 0 && self.at_ms.saturating_sub(l.surprise.since_ms) <= SURPRISE_WINDOW_MS)
-            .fold((0u32, 0u32), |(c, n), l| (c + l.surprise.contradicted, n + l.surprise.confirmed + l.surprise.contradicted));
-        (judged >= MIN_JUDGED).then(|| VerdictSurprise { s: contradicted as f32 / judged as f32, contradicted, judged })
+            .filter(|l| {
+                l.surprise.since_ms > 0
+                    && self.at_ms.saturating_sub(l.surprise.since_ms) <= SURPRISE_WINDOW_MS
+            })
+            .fold((0u32, 0u32), |(c, n), l| {
+                (
+                    c + l.surprise.contradicted,
+                    n + l.surprise.confirmed + l.surprise.contradicted,
+                )
+            });
+        (judged >= MIN_JUDGED).then(|| VerdictSurprise {
+            s: contradicted as f32 / judged as f32,
+            contradicted,
+            judged,
+        })
     }
 }
 
@@ -107,17 +119,26 @@ pub fn fold(
         lines,
         continuation,
         dial,
-        load: Load { live_activities: 0, unread_total: 0, context_share: 0.0 },
+        load: Load {
+            live_activities: 0,
+            unread_total: 0,
+            context_share: 0.0,
+        },
         at_ms,
     };
-    let rendered_chars: usize = snapshot.render_lines().iter().map(|l| l.chars().count()).sum();
+    let rendered_chars: usize = snapshot
+        .render_lines()
+        .iter()
+        .map(|l| l.chars().count())
+        .sum();
     snapshot.load = Load {
         live_activities: snapshot.lines.len() as u32,
         unread_total: snapshot.lines.iter().map(|l| l.unread).sum(),
         context_share: if turn_budget_tokens == 0 {
             0.0
         } else {
-            (rendered_chars / continuum_base::token_estimate::GUARD_CHARS_PER_TOKEN) as f32 / turn_budget_tokens as f32
+            (rendered_chars / continuum_base::token_estimate::GUARD_CHARS_PER_TOKEN) as f32
+                / turn_budget_tokens as f32
         },
     };
     snapshot
@@ -126,7 +147,9 @@ pub fn fold(
 impl AwarenessSnapshot {
     /// The loudest activity, if any is above `Quiet`: what would wake her.
     pub fn loudest(&self) -> Option<&ActivityLine> {
-        self.lines.first().filter(|l| l.salience.level > SalienceLevel::Quiet)
+        self.lines
+            .first()
+            .filter(|l| l.salience.level > SalienceLevel::Quiet)
     }
 
     /// The lines she sees at her dial's depth.
@@ -147,7 +170,8 @@ impl AwarenessSnapshot {
     /// reaches a public turn's prompt or capture.
     pub fn render_lines_in(&self, persona: Uuid, room: Option<Uuid>) -> Vec<String> {
         self.render_with(|c| {
-            !crate::cognition::mind_room::is_private_room(persona, c.activity) || room == Some(c.activity)
+            !crate::cognition::mind_room::is_private_room(persona, c.activity)
+                || room == Some(c.activity)
         })
     }
 
@@ -211,7 +235,10 @@ mod tests {
             activity: Uuid::new_v4(),
             name: name.into(),
             unread,
-            salience: Salience { level, reasons: vec![] },
+            salience: Salience {
+                level,
+                reasons: vec![],
+            },
             last_activity_ms: at,
             surprise: Default::default(),
             waiting_on_me: vec![],
@@ -226,26 +253,47 @@ mod tests {
     fn verdict_surprise_folds_by_counts_and_is_none_until_judged() {
         use crate::persona::perception_region::SurpriseTally;
         use crate::persona::perception_region::SURPRISE_WINDOW_MS;
-        let tally = |confirmed, contradicted, since_ms| SurpriseTally { confirmed, contradicted, since_ms };
+        let tally = |confirmed, contradicted, since_ms| SurpriseTally {
+            confirmed,
+            contradicted,
+            since_ms,
+        };
         let mut a = line("a", SalienceLevel::Quiet, 0, 1);
         let mut b = line("b", SalienceLevel::Quiet, 0, 1);
-        let read = |lines: Vec<ActivityLine>, at| fold(lines, None, AttentionDial::broad(), 1_000, at).verdict_surprise();
+        let read = |lines: Vec<ActivityLine>, at| {
+            fold(lines, None, AttentionDial::broad(), 1_000, at).verdict_surprise()
+        };
         assert_eq!(read(vec![a.clone(), b.clone()], 10), None);
         a.surprise = tally(1, 0, 5); // 0 of 1
         b.surprise = tally(0, 19, 5); // 19 of 19
         let v = read(vec![a.clone(), b.clone()], 10).expect("judged");
         assert_eq!((v.contradicted, v.judged), (19, 20));
-        assert!((v.s - 0.95).abs() < 1e-6, "by counts, 19/20, not the mean of 0 and 1: {v:?}");
+        assert!(
+            (v.s - 0.95).abs() < 1e-6,
+            "by counts, 19/20, not the mean of 0 and 1: {v:?}"
+        );
         // A tally whose window closed contributes nothing: the room stopped judging her,
         // so she is NOT MEASURED, never held at her last number.
-        assert_eq!(read(vec![a.clone(), b.clone()], 5 + SURPRISE_WINDOW_MS + 1), None, "a stale tally is not a reading");
+        assert_eq!(
+            read(vec![a.clone(), b.clone()], 5 + SURPRISE_WINDOW_MS + 1),
+            None,
+            "a stale tally is not a reading"
+        );
         // Fewer than MIN_JUDGED expectations is not a reading either: one confirmation
         // after a reset must not read as surprise 0.0.
         a.surprise = tally(1, 0, 5);
         b.surprise = tally(1, 0, 5);
-        assert_eq!(read(vec![a.clone(), b.clone()], 10), None, "2 judged < MIN_JUDGED");
+        assert_eq!(
+            read(vec![a.clone(), b.clone()], 10),
+            None,
+            "2 judged < MIN_JUDGED"
+        );
         b.surprise = tally(2, 0, 5);
-        assert_eq!(read(vec![a, b], 10).map(|v| v.s), Some(0.0), "3 judged, none contradicted: measured 0");
+        assert_eq!(
+            read(vec![a, b], 10).map(|v| v.s),
+            Some(0.0),
+            "3 judged, none contradicted: measured 0"
+        );
     }
 
     // what this catches: the strip's order and the dial's depth. Loudest first, then
@@ -263,11 +311,24 @@ mod tests {
         ];
         let deep = fold(lines.clone(), None, AttentionDial::deep(), 1_000, 10);
         let names: Vec<_> = deep.lines.iter().map(|l| l.name.as_str()).collect();
-        assert_eq!(names, ["urgent", "addressed", "notable-new", "notable-old", "quiet-old"]);
+        assert_eq!(
+            names,
+            [
+                "urgent",
+                "addressed",
+                "notable-new",
+                "notable-old",
+                "quiet-old"
+            ]
+        );
         assert_eq!(deep.visible().len(), 3);
         assert_eq!(deep.load.live_activities, 5);
         assert_eq!(deep.load.unread_total, 8);
-        assert!(deep.load.context_share > 0.0 && deep.load.context_share < 0.2, "{}", deep.load.context_share);
+        assert!(
+            deep.load.context_share > 0.0 && deep.load.context_share < 0.2,
+            "{}",
+            deep.load.context_share
+        );
         assert_eq!(deep.loudest().map(|l| l.name.as_str()), Some("urgent"));
 
         let broad = fold(lines, None, AttentionDial::broad(), 1_000, 10);
@@ -284,14 +345,27 @@ mod tests {
     #[test]
     fn the_strip_names_the_reason_and_leads_with_her_continuation() {
         let mut l = line("career-wrangler", SalienceLevel::Urgent, 1, 1);
-        l.salience.reasons.push(SalienceReason::Blocker { card_id: Uuid::nil(), what: "CI red".into() });
+        l.salience.reasons.push(SalienceReason::Blocker {
+            card_id: Uuid::nil(),
+            what: "CI red".into(),
+        });
         l.waiting_on_me.push(Uuid::nil());
-        let c = Continuation { activity: Uuid::from_u128(0xabcdef), note: "next: run the suite".into(), expectation: None, written_at_ms: 0 };
+        let c = Continuation {
+            activity: Uuid::from_u128(0xabcdef),
+            note: "next: run the suite".into(),
+            expectation: None,
+            written_at_ms: 0,
+        };
         let snap = fold(vec![l], Some(c), AttentionDial::default(), 1_000, 1);
         let text = snap.render_lines();
         assert!(text[0].starts_with("[working]"), "{text:?}");
         assert!(text[0].contains("next: run the suite"));
-        assert!(text[1].contains("career-wrangler") && text[1].contains("BLOCKER") && text[1].contains("1 waiting on you"), "{text:?}");
+        assert!(
+            text[1].contains("career-wrangler")
+                && text[1].contains("BLOCKER")
+                && text[1].contains("1 waiting on you"),
+            "{text:?}"
+        );
     }
 
     // what this catches: a private continuation (her note, in her mind room) rendered into
@@ -301,7 +375,12 @@ mod tests {
     fn a_private_continuation_shows_its_note_only_in_her_mind_room() {
         let her = Uuid::new_v4();
         let mind = crate::cognition::mind_room::mind_room_id(her);
-        let c = Continuation { activity: mind, note: "a private plan".into(), expectation: None, written_at_ms: 0 };
+        let c = Continuation {
+            activity: mind,
+            note: "a private plan".into(),
+            expectation: None,
+            written_at_ms: 0,
+        };
         let snap = fold(vec![], Some(c), AttentionDial::default(), 1_000, 1);
         let public = snap.render_lines_in(her, Some(Uuid::new_v4()));
         assert!(!public.concat().contains("a private plan"), "{public:?}");

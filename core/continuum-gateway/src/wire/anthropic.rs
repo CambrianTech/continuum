@@ -1,9 +1,15 @@
 //! Anthropic Messages (`POST /v1/messages`): Claude Code, via `ANTHROPIC_BASE_URL`.
 
-use super::{decode, event, place_system, stopped_for_tools, text_of, tool_calls, BadRequest, Call, ErrorKind, Finish, Frame, Wire};
+use super::{
+    decode, event, place_system, stopped_for_tools, text_of, tool_calls, BadRequest, Call,
+    ErrorKind, Finish, Frame, Wire,
+};
 use continuum_engine::ai::adapter::GenerationChunk;
 use continuum_engine::ai::types::ImageInput;
-use continuum_engine::ai::{ChatMessage, ContentPart, MessageContent, NativeToolSpec, TextGenerationRequest, TextGenerationResponse, ToolChoice};
+use continuum_engine::ai::{
+    ChatMessage, ContentPart, MessageContent, NativeToolSpec, TextGenerationRequest,
+    TextGenerationResponse, ToolChoice,
+};
 use serde_json::{json, Value};
 
 /// A Messages request's required fields; everything else stays in `rest`.
@@ -34,7 +40,12 @@ impl Wire for Anthropic {
     const NAME: &'static str = "anthropic_messages";
 
     fn decode(body: Value) -> Result<Call, BadRequest> {
-        let Required { model, max_tokens, messages, rest } = decode::fields(body)?;
+        let Required {
+            model,
+            max_tokens,
+            messages,
+            rest,
+        } = decode::fields(body)?;
         let body = Value::Object(rest);
         let mut request = TextGenerationRequest {
             model: Some(model),
@@ -48,8 +59,14 @@ impl Wire for Anthropic {
             ..Default::default()
         };
         decode::sampling(&body, &mut request)?;
-        (request.system_prompt, request.messages) = place_system(request.system_prompt.take(), std::mem::take(&mut request.messages));
-        Ok(Call { request, stream: decode::streamed(&body)? })
+        (request.system_prompt, request.messages) = place_system(
+            request.system_prompt.take(),
+            std::mem::take(&mut request.messages),
+        );
+        Ok(Call {
+            request,
+            stream: decode::streamed(&body)?,
+        })
     }
 
     fn answer(response: &TextGenerationResponse, finish: Finish, id: &str) -> Value {
@@ -81,7 +98,12 @@ impl Wire for Anthropic {
     }
 
     fn streamer(model: &str, id: &str) -> Self {
-        Self { model: model.to_owned(), id: id.to_owned(), open: None, next: 0 }
+        Self {
+            model: model.to_owned(),
+            id: id.to_owned(),
+            open: None,
+            next: 0,
+        }
     }
 
     fn opened(&mut self) -> Vec<Frame> {
@@ -96,12 +118,20 @@ impl Wire for Anthropic {
 
     fn chunk(&mut self, chunk: &GenerationChunk) -> Vec<Frame> {
         let (block, delta) = match chunk {
-            GenerationChunk::Token(text) => (Block::Text, json!({"type": "text_delta", "text": text})),
-            GenerationChunk::Reasoning(text) => (Block::Thinking, json!({"type": "thinking_delta", "thinking": text})),
+            GenerationChunk::Token(text) => {
+                (Block::Text, json!({"type": "text_delta", "text": text}))
+            }
+            GenerationChunk::Reasoning(text) => (
+                Block::Thinking,
+                json!({"type": "thinking_delta", "thinking": text}),
+            ),
             _ => return Vec::new(), // prefill progress has no Anthropic form
         };
         let (mut events, index) = self.switch_to(block);
-        events.push(event(Some("content_block_delta"), &json!({"type": "content_block_delta", "index": index, "delta": delta})));
+        events.push(event(
+            Some("content_block_delta"),
+            &json!({"type": "content_block_delta", "index": index, "delta": delta}),
+        ));
         events
     }
 
@@ -109,22 +139,40 @@ impl Wire for Anthropic {
         let mut events = self.close();
         for (call_id, name, input) in tool_calls(response) {
             let index = self.next_index();
-            events.push(event(Some("content_block_start"), &json!({"type": "content_block_start", "index": index,
-                "content_block": {"type": "tool_use", "id": call_id, "name": name, "input": {}}})));
-            events.push(event(Some("content_block_delta"), &json!({"type": "content_block_delta", "index": index,
-                "delta": {"type": "input_json_delta", "partial_json": input.to_string()}})));
-            events.push(event(Some("content_block_stop"), &json!({"type": "content_block_stop", "index": index})));
+            events.push(event(
+                Some("content_block_start"),
+                &json!({"type": "content_block_start", "index": index,
+                "content_block": {"type": "tool_use", "id": call_id, "name": name, "input": {}}}),
+            ));
+            events.push(event(
+                Some("content_block_delta"),
+                &json!({"type": "content_block_delta", "index": index,
+                "delta": {"type": "input_json_delta", "partial_json": input.to_string()}}),
+            ));
+            events.push(event(
+                Some("content_block_stop"),
+                &json!({"type": "content_block_stop", "index": index}),
+            ));
         }
-        events.push(event(Some("message_delta"), &json!({"type": "message_delta",
+        events.push(event(
+            Some("message_delta"),
+            &json!({"type": "message_delta",
             "delta": {"stop_reason": stop_reason(response, finish), "stop_sequence": null},
-            "usage": usage(response)})));
-        events.push(event(Some("message_stop"), &json!({"type": "message_stop"})));
+            "usage": usage(response)}),
+        ));
+        events.push(event(
+            Some("message_stop"),
+            &json!({"type": "message_stop"}),
+        ));
         events
     }
 
     fn failed(&mut self, message: &str) -> Vec<Frame> {
         let mut events = self.close();
-        events.push(event(Some("error"), &Self::error(ErrorKind::Engine, message)));
+        events.push(event(
+            Some("error"),
+            &Self::error(ErrorKind::Engine, message),
+        ));
         events
     }
 }
@@ -143,14 +191,20 @@ impl Anthropic {
             Block::Text => json!({"type": "text", "text": ""}),
             Block::Thinking => json!({"type": "thinking", "thinking": ""}),
         };
-        events.push(event(Some("content_block_start"), &json!({"type": "content_block_start", "index": index, "content_block": content_block})));
+        events.push(event(
+            Some("content_block_start"),
+            &json!({"type": "content_block_start", "index": index, "content_block": content_block}),
+        ));
         self.open = Some((block, index));
         (events, index)
     }
 
     fn close(&mut self) -> Vec<Frame> {
         match self.open.take() {
-            Some((_, index)) => vec![event(Some("content_block_stop"), &json!({"type": "content_block_stop", "index": index}))],
+            Some((_, index)) => vec![event(
+                Some("content_block_stop"),
+                &json!({"type": "content_block_stop", "index": index}),
+            )],
             None => Vec::new(),
         }
     }
@@ -178,26 +232,45 @@ fn stop_reason(response: &TextGenerationResponse, finish: Finish) -> &'static st
 }
 
 fn message(value: &Value) -> Result<ChatMessage, BadRequest> {
-    let role = value.get("role").and_then(Value::as_str).ok_or_else(|| BadRequest("a message has no `role`".into()))?;
+    let role = value
+        .get("role")
+        .and_then(Value::as_str)
+        .ok_or_else(|| BadRequest("a message has no `role`".into()))?;
     let content = match value.get("content") {
         Some(Value::String(text)) => MessageContent::Text(text.clone()),
-        Some(Value::Array(blocks)) => MessageContent::Parts(blocks.iter().filter_map(part).collect()),
+        Some(Value::Array(blocks)) => {
+            MessageContent::Parts(blocks.iter().filter_map(part).collect())
+        }
         _ => return Err(BadRequest("a message has no `content`".into())),
     };
-    Ok(ChatMessage { role: role.to_owned(), content, name: None })
+    Ok(ChatMessage {
+        role: role.to_owned(),
+        content,
+        name: None,
+    })
 }
 
 /// One content block. A prior thinking block is not sent back to the engine.
 fn part(block: &Value) -> Option<ContentPart> {
     match block.get("type").and_then(Value::as_str)? {
-        "text" => Some(ContentPart::Text { text: block.get("text").and_then(Value::as_str)?.to_owned() }),
+        "text" => Some(ContentPart::Text {
+            text: block.get("text").and_then(Value::as_str)?.to_owned(),
+        }),
         "image" => {
             let source = block.get("source")?;
-            Some(ContentPart::Image { image: ImageInput {
-                url: source.get("url").and_then(Value::as_str).map(str::to_owned),
-                base64: source.get("data").and_then(Value::as_str).map(str::to_owned),
-                mime_type: source.get("media_type").and_then(Value::as_str).map(str::to_owned),
-            }})
+            Some(ContentPart::Image {
+                image: ImageInput {
+                    url: source.get("url").and_then(Value::as_str).map(str::to_owned),
+                    base64: source
+                        .get("data")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    mime_type: source
+                        .get("media_type")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                },
+            })
         }
         "tool_use" => Some(ContentPart::ToolUse {
             id: block.get("id").and_then(Value::as_str)?.to_owned(),
@@ -219,7 +292,10 @@ fn part(block: &Value) -> Option<ContentPart> {
 fn tool(entry: &Value) -> Result<NativeToolSpec, String> {
     match decode::tool_type(entry)? {
         None | Some("custom") => {
-            let schema = entry.get("input_schema").filter(|s| !s.is_null()).ok_or("has no `input_schema`")?;
+            let schema = entry
+                .get("input_schema")
+                .filter(|s| !s.is_null())
+                .ok_or("has no `input_schema`")?;
             decode::tool_spec(entry.get("name"), entry.get("description"), Some(schema))
         }
         Some(other) => Err(decode::unserved(other, "custom")),
@@ -233,7 +309,10 @@ fn tool_choice(body: &Value) -> Result<Option<ToolChoice>, BadRequest> {
     };
     match choice.get("type").and_then(Value::as_str) {
         Some("tool") => decode::choice_named(choice.get("name")).map(Some),
-        Some(mode) => decode::choice_mode(mode, &[("auto", "auto"), ("any", "any"), ("none", "none")]).map(Some),
+        Some(mode) => {
+            decode::choice_mode(mode, &[("auto", "auto"), ("any", "any"), ("none", "none")])
+                .map(Some)
+        }
         None => Err(BadRequest("`tool_choice` has no `type`".into())),
     }
 }

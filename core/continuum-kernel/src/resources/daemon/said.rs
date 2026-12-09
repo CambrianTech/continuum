@@ -2,8 +2,8 @@
 //! derived from the board it publishes, in the order the board changed (card 9d856843). A
 //! component waiting for memory watches it instead of sampling the board on its own wakes.
 
-use continuum_sage::component::{Bus, Key, Source, Taken};
 use continuum_flow::dataflow::TopicName;
+use continuum_sage::component::{Bus, Key, Source, Taken};
 
 use super::super::lease::ResourceKind;
 use super::super::ledger::LeaseBoard;

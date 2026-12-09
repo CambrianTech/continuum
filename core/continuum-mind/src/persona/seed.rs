@@ -48,9 +48,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::experience::role::RoleId;
 use crate::live::avatar::types::AvatarGender;
 use crate::persona::card::PersonaCard;
-use crate::experience::role::RoleId;
 
 /// The on-disk seed record. Schema-versioned so we can evolve
 /// fields without breaking older installs.
@@ -229,8 +229,7 @@ pub enum PersonaSeedError {
     NotFound { path: PathBuf },
 }
 
-impl PersonaSeedError {
-}
+impl PersonaSeedError {}
 
 /// Read a seed file from the given path. Returns `Ok(seed)` if
 /// present + valid; `Err(NotFound)` if absent; `Err(Malformed)` if
@@ -581,8 +580,8 @@ mod tests {
     // This is the load-bearing "the existing 8 stabilize, nobody reshuffles" guard.
     #[tokio::test]
     async fn ensure_seed_upgrades_v1_to_v2_without_shifting() {
-        use crate::live::avatar::types::AvatarGender;
         use crate::live::avatar::names::gender_from_name;
+        use crate::live::avatar::types::AvatarGender;
 
         let temp = TempDir::new().unwrap();
         let path = temp.path().join("seed.json");
@@ -630,8 +629,8 @@ mod tests {
     // prove it survives a respawn.
     #[tokio::test]
     async fn ensure_seed_preserves_a_v2_card_gender_across_respawn() {
-        use crate::live::avatar::types::AvatarGender;
         use crate::live::avatar::names::gender_from_name;
+        use crate::live::avatar::types::AvatarGender;
 
         let temp = TempDir::new().unwrap();
         let path = temp.path().join("seed.json");
@@ -771,7 +770,10 @@ mod tests {
                 Uuid::parse_str("df72dbf2-b177-4d59-8325-b52c6ff71adf").unwrap(),
             ];
             want.sort();
-            assert_eq!(ids, want, "exactly the parseable seeds, sorted, nothing invented");
+            assert_eq!(
+                ids, want,
+                "exactly the parseable seeds, sorted, nothing invented"
+            );
         }
 
         // what this catches: a missing personas dir is the FIRST-BOOT state, not an
@@ -809,5 +811,4 @@ mod tests {
             assert_eq!(a.len(), 1, "one persona, however many homes carry her seed");
         }
     }
-
 }

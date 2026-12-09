@@ -32,7 +32,11 @@ impl WeightResidency {
     /// buffer types: `CPU`, `CPU_Mapped`, `CPU_REPACK`, `*_Host` (CUDA pinned host
     /// memory is still RAM), and BLAS (Accelerate on a Mac runs on the CPU).
     pub fn accelerator_bytes(&self) -> u64 {
-        self.per_backend.iter().filter(|(name, _)| !is_host_backend(name)).map(|(_, b)| *b).sum()
+        self.per_backend
+            .iter()
+            .filter(|(name, _)| !is_host_backend(name))
+            .map(|(_, b)| *b)
+            .sum()
     }
 
     pub fn total_bytes(&self) -> u64 {
@@ -60,12 +64,19 @@ impl WeightResidency {
         if accelerators.is_empty() {
             return Some(LanePlacement::Cpu);
         }
-        accelerators.iter().all(|name| is_gpu_backend(name)).then_some(LanePlacement::Gpu)
+        accelerators
+            .iter()
+            .all(|name| is_gpu_backend(name))
+            .then_some(LanePlacement::Gpu)
     }
 
     /// One line for a probe or a refusal message: `Metal=4.7GB CPU_Mapped=0.3GB`.
     pub fn summary(&self) -> String {
-        self.per_backend.iter().map(|(n, b)| format!("{n}={:.2}GB", *b as f64 / 1e9)).collect::<Vec<_>>().join(" ")
+        self.per_backend
+            .iter()
+            .map(|(n, b)| format!("{n}={:.2}GB", *b as f64 / 1e9))
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -97,12 +108,20 @@ impl EngineMemory {
     /// The bytes BEYOND the weights on accelerators: KV cache + compute buffers on every buffer
     /// type that is not host memory. What the device delta measures on a discrete GPU.
     pub fn accelerator_beyond_weights(&self) -> u64 {
-        self.per_buffer.iter().filter(|b| !is_host_backend(&b.buffer_type)).map(|b| b.context_bytes + b.compute_bytes).sum()
+        self.per_buffer
+            .iter()
+            .filter(|b| !is_host_backend(&b.buffer_type))
+            .map(|b| b.context_bytes + b.compute_bytes)
+            .sum()
     }
 
     /// The KV (context) bytes alone on accelerators, compute buffers excluded.
     pub fn accelerator_context(&self) -> u64 {
-        self.per_buffer.iter().filter(|b| !is_host_backend(&b.buffer_type)).map(|b| b.context_bytes).sum()
+        self.per_buffer
+            .iter()
+            .filter(|b| !is_host_backend(&b.buffer_type))
+            .map(|b| b.context_bytes)
+            .sum()
     }
 }
 
@@ -145,7 +164,10 @@ impl EngineContextReading {
         // (`{"error": …}`), or a geometry that is missing, null or zero is not an old engine,
         // and a missing breakdown there is no reading (Codex on #4961). The same parse decides
         // here and in `from_props`, so the two cannot disagree about what a geometry is.
-        if slot_geometry(props).and_then(|(slots, window)| allocated_capacity(props, slots, window)).is_none() {
+        if slot_geometry(props)
+            .and_then(|(slots, window)| allocated_capacity(props, slots, window))
+            .is_none()
+        {
             return Self::Invalid;
         }
         if props.get("memory_breakdown").is_none() {
@@ -163,7 +185,13 @@ impl EngineContext {
         let (slots, n_ctx_per_slot) = slot_geometry(props)?;
         let allocated_tokens = allocated_capacity(props, slots, n_ctx_per_slot)?;
         let context_bytes = memory.accelerator_context();
-        (context_bytes > 0).then(|| Self { context_bytes, beyond_weights: memory.accelerator_beyond_weights(), slots, allocated_tokens, n_ctx_per_slot })
+        (context_bytes > 0).then(|| Self {
+            context_bytes,
+            beyond_weights: memory.accelerator_beyond_weights(),
+            slots,
+            allocated_tokens,
+            n_ctx_per_slot,
+        })
     }
 }
 
@@ -232,7 +260,8 @@ impl ContextGeometry {
 /// pool is larger (IntelMac 2026-11-03: n_ctx 32,768 beside 65,536; Cormac on #5722).
 fn allocated_capacity(props: &serde_json::Value, slots: u32, n_ctx_per_slot: u32) -> Option<u64> {
     let geometry = ContextGeometry::from_props(props)?;
-    (geometry.sequence_capacity == u64::from(slots) && u64::from(n_ctx_per_slot) <= geometry.max_tokens_per_sequence)
+    (geometry.sequence_capacity == u64::from(slots)
+        && u64::from(n_ctx_per_slot) <= geometry.max_tokens_per_sequence)
         .then_some(geometry.allocated_tokens)
 }
 
@@ -241,7 +270,12 @@ fn allocated_capacity(props: &serde_json::Value, slots: u32, n_ctx_per_slot: u32
 /// the legacy test, so "a valid props document" means one thing.
 fn slot_geometry(props: &serde_json::Value) -> Option<(u32, u32)> {
     let slots = u32::try_from(props.get("total_slots")?.as_u64()?).ok()?;
-    let n_ctx = u32::try_from(props.pointer("/default_generation_settings/n_ctx")?.as_u64()?).ok()?;
+    let n_ctx = u32::try_from(
+        props
+            .pointer("/default_generation_settings/n_ctx")?
+            .as_u64()?,
+    )
+    .ok()?;
     (slots > 0 && n_ctx > 0).then_some((slots, n_ctx))
 }
 
@@ -254,7 +288,11 @@ fn is_host_backend(name: &str) -> bool {
 /// on. Any other non-host name decides nothing (`observed_placement` fails closed on it).
 fn is_gpu_backend(name: &str) -> bool {
     let n = name.trim();
-    ["Metal", "MTL", "CUDA", "Vulkan", "ROCm", "HIP", "SYCL", "OpenCL"].iter().any(|gpu| n.starts_with(gpu))
+    [
+        "Metal", "MTL", "CUDA", "Vulkan", "ROCm", "HIP", "SYCL", "OpenCL",
+    ]
+    .iter()
+    .any(|gpu| n.starts_with(gpu))
 }
 
 #[cfg(test)]
@@ -278,7 +316,9 @@ mod tests {
         ]});
         let m = EngineMemory::from_props(&props).expect("parses");
         assert_eq!(m.accelerator_beyond_weights(), 117440512 + 66594944);
-        assert!(EngineMemory::from_props(&serde_json::json!({"model_weight_buffers": []})).is_none());
+        assert!(
+            EngineMemory::from_props(&serde_json::json!({"model_weight_buffers": []})).is_none()
+        );
         // and the per-token subject is the engine's KV over the tokens it holds (-np 2 → 2 × 2,048),
         // never compute or pinned host memory (card 03cdeee3)
         let mut with_slots = props.clone();
@@ -288,16 +328,27 @@ mod tests {
             "allocated_tokens": 4096, "max_tokens_per_sequence": 2048, "sequence_capacity": 2
         });
         let ctx = EngineContext::from_props(&with_slots).expect("reads");
-        assert_eq!((ctx.context_bytes, ctx.slots, ctx.n_ctx_per_slot), (117440512, 2, 2048));
+        assert_eq!(
+            (ctx.context_bytes, ctx.slots, ctx.n_ctx_per_slot),
+            (117440512, 2, 2048)
+        );
         assert_eq!(ctx.beyond_weights, 117440512 + 66594944);
         assert_eq!(ctx.allocated_tokens, 4096);
-        assert_eq!(EngineContextReading::of(&with_slots), EngineContextReading::Read(ctx));
+        assert_eq!(
+            EngineContextReading::of(&with_slots),
+            EngineContextReading::Read(ctx)
+        );
         // A unified cache's per-sequence limit is not independent storage per slot.
         let mut unified = with_slots.clone();
         unified["context_geometry"] = serde_json::json!({
             "allocated_tokens": 2048, "max_tokens_per_sequence": 2048, "sequence_capacity": 2
         });
-        assert_eq!(EngineContext::from_props(&unified).expect("unified receipt").allocated_tokens, 2048);
+        assert_eq!(
+            EngineContext::from_props(&unified)
+                .expect("unified receipt")
+                .allocated_tokens,
+            2048
+        );
         // a pool larger than the trained window: the slot's n_ctx is capped below the
         // per-sequence limit, and the reading still stands (the IntelMac's 65,536 / 32,768)
         let mut capped = with_slots.clone();
@@ -305,7 +356,12 @@ mod tests {
         capped["context_geometry"] = serde_json::json!({
             "allocated_tokens": 65_536, "max_tokens_per_sequence": 65_536, "sequence_capacity": 2
         });
-        assert_eq!(EngineContext::from_props(&capped).expect("capped slot window").allocated_tokens, 65_536);
+        assert_eq!(
+            EngineContext::from_props(&capped)
+                .expect("capped slot window")
+                .allocated_tokens,
+            65_536
+        );
         for invalid in [
             serde_json::Value::Null,
             serde_json::json!({"allocated_tokens": 0, "max_tokens_per_sequence": 2048, "sequence_capacity": 2}),
@@ -314,37 +370,69 @@ mod tests {
             serde_json::json!({"allocated_tokens": 2048, "max_tokens_per_sequence": 1024, "sequence_capacity": 2}),
         ] {
             unified["context_geometry"] = invalid;
-            assert_eq!(EngineContextReading::of(&unified), EngineContextReading::Invalid);
+            assert_eq!(
+                EngineContextReading::of(&unified),
+                EngineContextReading::Invalid
+            );
             let mut no_breakdown = unified.clone();
-            no_breakdown.as_object_mut().expect("props fixture").remove("memory_breakdown");
-            assert_eq!(EngineContextReading::of(&no_breakdown), EngineContextReading::Invalid);
+            no_breakdown
+                .as_object_mut()
+                .expect("props fixture")
+                .remove("memory_breakdown");
+            assert_eq!(
+                EngineContextReading::of(&no_breakdown),
+                EngineContextReading::Invalid
+            );
         }
         // present but unusable is no reading, never the legacy fallback (Codex on #4961)
-        assert_eq!(EngineContextReading::of(&props), EngineContextReading::Invalid, "no slot geometry");
+        assert_eq!(
+            EngineContextReading::of(&props),
+            EngineContextReading::Invalid,
+            "no slot geometry"
+        );
         let mut zero_slots = with_slots.clone();
         zero_slots["total_slots"] = 0.into();
-        assert_eq!(EngineContextReading::of(&zero_slots), EngineContextReading::Invalid);
+        assert_eq!(
+            EngineContextReading::of(&zero_slots),
+            EngineContextReading::Invalid
+        );
         let mut overflow = with_slots.clone();
         overflow["default_generation_settings"]["n_ctx"] = (u64::from(u32::MAX) + 1).into();
-        assert_eq!(EngineContextReading::of(&overflow), EngineContextReading::Invalid);
+        assert_eq!(
+            EngineContextReading::of(&overflow),
+            EngineContextReading::Invalid
+        );
         let mut malformed = with_slots.clone();
         malformed["memory_breakdown"] = "not a list".into();
-        assert_eq!(EngineContextReading::of(&malformed), EngineContextReading::Invalid);
+        assert_eq!(
+            EngineContextReading::of(&malformed),
+            EngineContextReading::Invalid
+        );
         // an engine without our fork's geometry is no reading at all, never a legacy engine to
         // guess a pool for (2026-11-03: every node runs our fork)
         assert_eq!(
-            EngineContextReading::of(&serde_json::json!({"total_slots": 1, "default_generation_settings": {"n_ctx": 4096}})),
+            EngineContextReading::of(
+                &serde_json::json!({"total_slots": 1, "default_generation_settings": {"n_ctx": 4096}})
+            ),
             EngineContextReading::Invalid
         );
         // and what is not a props document at all is no reading, never a legacy engine
-        assert_eq!(EngineContextReading::of(&serde_json::Value::Null), EngineContextReading::Invalid, "null");
         assert_eq!(
-            EngineContextReading::of(&serde_json::json!({"error": {"code": 503, "message": "Loading model", "type": "unavailable_error"}})),
+            EngineContextReading::of(&serde_json::Value::Null),
+            EngineContextReading::Invalid,
+            "null"
+        );
+        assert_eq!(
+            EngineContextReading::of(
+                &serde_json::json!({"error": {"code": 503, "message": "Loading model", "type": "unavailable_error"}})
+            ),
             EngineContextReading::Invalid,
             "an error envelope"
         );
         assert_eq!(
-            EngineContextReading::of(&serde_json::json!({"total_slots": 1, "default_generation_settings": null})),
+            EngineContextReading::of(
+                &serde_json::json!({"total_slots": 1, "default_generation_settings": null})
+            ),
             EngineContextReading::Invalid,
             "a null geometry is not a legacy engine"
         );
@@ -364,7 +452,12 @@ mod tests {
             {"backend": "CPU_Mapped", "size_bytes": 4_034_000_000u64},
             {"backend": "BLAS", "size_bytes": 0u64}
         ]});
-        assert_eq!(WeightResidency::from_props(&cpu).unwrap().accelerator_bytes(), 0);
+        assert_eq!(
+            WeightResidency::from_props(&cpu)
+                .unwrap()
+                .accelerator_bytes(),
+            0
+        );
         let old = serde_json::json!({"default_generation_settings": {"n_ctx": 4096}});
         assert_eq!(WeightResidency::from_props(&old), None);
         let metal = serde_json::json!({"model_weight_buffers": [
@@ -386,13 +479,42 @@ mod tests {
         let r = |pairs: &[(&str, u64)]| WeightResidency {
             per_backend: pairs.iter().map(|(n, b)| (n.to_string(), *b)).collect(),
         };
-        assert_eq!(r(&[("CPU_Mapped", 980_097_536)]).observed_placement(), Some(LanePlacement::Cpu));
-        assert_eq!(r(&[("CPU", 1), ("CPU_REPACK", 2)]).observed_placement(), Some(LanePlacement::Cpu));
-        assert_eq!(r(&[("Metal", 4_700_000_000), ("CPU_Mapped", 300_000_000)]).observed_placement(), Some(LanePlacement::Gpu));
-        assert_eq!(r(&[("CUDA0", 9_000_000_000), ("CUDA_Host", 1_000)]).observed_placement(), Some(LanePlacement::Gpu));
-        assert_eq!(r(&[("RPC[10.0.0.2]", 1_000), ("CPU_Mapped", 1_000)]).observed_placement(), None, "an unknown accelerator decides nothing");
-        assert_eq!(r(&[("Metal", 1_000), ("RPC[x]", 1_000)]).observed_placement(), None, "mixed with an unknown accelerator decides nothing");
-        assert_eq!(r(&[("CPU_Mapped", 0)]).observed_placement(), None, "no bytes");
-        assert_eq!(WeightResidency::from_props(&serde_json::json!({})).and_then(|w| w.observed_placement()), None, "no field");
+        assert_eq!(
+            r(&[("CPU_Mapped", 980_097_536)]).observed_placement(),
+            Some(LanePlacement::Cpu)
+        );
+        assert_eq!(
+            r(&[("CPU", 1), ("CPU_REPACK", 2)]).observed_placement(),
+            Some(LanePlacement::Cpu)
+        );
+        assert_eq!(
+            r(&[("Metal", 4_700_000_000), ("CPU_Mapped", 300_000_000)]).observed_placement(),
+            Some(LanePlacement::Gpu)
+        );
+        assert_eq!(
+            r(&[("CUDA0", 9_000_000_000), ("CUDA_Host", 1_000)]).observed_placement(),
+            Some(LanePlacement::Gpu)
+        );
+        assert_eq!(
+            r(&[("RPC[10.0.0.2]", 1_000), ("CPU_Mapped", 1_000)]).observed_placement(),
+            None,
+            "an unknown accelerator decides nothing"
+        );
+        assert_eq!(
+            r(&[("Metal", 1_000), ("RPC[x]", 1_000)]).observed_placement(),
+            None,
+            "mixed with an unknown accelerator decides nothing"
+        );
+        assert_eq!(
+            r(&[("CPU_Mapped", 0)]).observed_placement(),
+            None,
+            "no bytes"
+        );
+        assert_eq!(
+            WeightResidency::from_props(&serde_json::json!({}))
+                .and_then(|w| w.observed_placement()),
+            None,
+            "no field"
+        );
     }
 }

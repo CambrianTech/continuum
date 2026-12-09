@@ -19,8 +19,14 @@ impl EngineResidency<'_> {
     /// Weights + resident KV + staging, in bytes.
     pub fn bytes(&self) -> u64 {
         let kv = self.footprint.kv_per_token.saturating_mul(self.kv_tokens);
-        let staging = self.footprint.compute_buffer_per_lane().saturating_mul(u64::from(self.sequences));
-        self.footprint.weights_bytes.saturating_add(kv).saturating_add(staging)
+        let staging = self
+            .footprint
+            .compute_buffer_per_lane()
+            .saturating_mul(u64::from(self.sequences));
+        self.footprint
+            .weights_bytes
+            .saturating_add(kv)
+            .saturating_add(staging)
     }
 }
 
@@ -34,8 +40,14 @@ pub struct Conservation {
 impl Conservation {
     /// The accounting: weights + resident KV + staging of every engine on the device.
     pub fn of(device_bytes: u64, engines: &[EngineResidency<'_>]) -> Self {
-        let resident_bytes = engines.iter().map(EngineResidency::bytes).fold(0u64, u64::saturating_add);
-        Self { device_bytes, resident_bytes }
+        let resident_bytes = engines
+            .iter()
+            .map(EngineResidency::bytes)
+            .fold(0u64, u64::saturating_add);
+        Self {
+            device_bytes,
+            resident_bytes,
+        }
     }
 
     /// The invariant: nothing resident spends bytes the device does not have.

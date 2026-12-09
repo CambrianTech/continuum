@@ -3,7 +3,9 @@
 
 use crate::genome::fine_tuning::types::TrainingExample;
 use crate::inference::learning::Lesson;
-use crate::inference::request_body::{close_trailing_assistant, openai_tools, wire_messages, wire_tool_call};
+use crate::inference::request_body::{
+    close_trailing_assistant, openai_tools, wire_messages, wire_tool_call,
+};
 use serde_json::{json, Value};
 
 /// Frame `example` for the engine. A lived call goes as its served conversation: the system prompt
@@ -15,13 +17,22 @@ use serde_json::{json, Value};
 pub fn learn_messages(example: &TrainingExample) -> Lesson {
     let Some(call) = example.lived.as_ref() else {
         return Lesson {
-            messages: vec![json!({"role": "user", "content": example.prompt}), json!({"role": "assistant", "content": example.completion})],
+            messages: vec![
+                json!({"role": "user", "content": example.prompt}),
+                json!({"role": "assistant", "content": example.completion}),
+            ],
             tools: None,
         };
     };
     // the history exactly as serving framed it; images drop (learning is text-only, and a text
     // model was served the description bridge anyway)
-    let mut messages = wire_messages(&call.request.messages, call.request.system_prompt.as_deref(), false, false, "learner");
+    let mut messages = wire_messages(
+        &call.request.messages,
+        call.request.system_prompt.as_deref(),
+        false,
+        false,
+        "learner",
+    );
     // serving closes a history that ends in her own turn before she replies (a self-tick's
     // continuation); without it the learned render has two assistant turns in a row
     close_trailing_assistant(&mut messages);
@@ -29,7 +40,12 @@ pub fn learn_messages(example: &TrainingExample) -> Lesson {
         message["train"] = json!(false);
     }
     let reply = &call.response;
-    let calls: Vec<Value> = reply.tool_calls.iter().flatten().map(|c| wire_tool_call(&c.id, &c.name, &c.input)).collect();
+    let calls: Vec<Value> = reply
+        .tool_calls
+        .iter()
+        .flatten()
+        .map(|c| wire_tool_call(&c.id, &c.name, &c.input))
+        .collect();
     let mut answer = json!({"role": "assistant", "content": reply.text});
     if let Some(reasoning) = reply.reasoning.as_deref().filter(|s| !s.is_empty()) {
         answer["reasoning_content"] = json!(reasoning);
@@ -38,5 +54,13 @@ pub fn learn_messages(example: &TrainingExample) -> Lesson {
         answer["tool_calls"] = json!(calls);
     }
     messages.push(answer);
-    Lesson { messages, tools: call.request.tools.as_deref().filter(|t| !t.is_empty()).map(|tools| json!(openai_tools(tools))) }
+    Lesson {
+        messages,
+        tools: call
+            .request
+            .tools
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .map(|tools| json!(openai_tools(tools))),
+    }
 }

@@ -50,16 +50,19 @@ pub mod track_response;
 pub mod vision_describe;
 
 // The stateless commands are continuum-cognition's; the old paths still name them.
-pub use continuum_cognition::commands::{embed_tools, generate_recipe, generate_response, plan_turn_batch, rate_proposals, semantic_search_tools, should_respond, validate_response_decision};
+pub use continuum_cognition::commands::{
+    embed_tools, generate_recipe, generate_response, plan_turn_batch, rate_proposals,
+    semantic_search_tools, should_respond, validate_response_decision,
+};
 
 use admit_inbox_message::AdmitInboxMessage;
 use cache_message::CacheMessage;
+use calculate_priority::CalculatePriority;
 use check_content_dedup::CheckContentDedup;
 use classify_domain::ClassifyDomain;
 use configure_rate_limiter::ConfigureRateLimiter;
 use create_engine::CreateEngine;
 use dream_now::DreamNow;
-use calculate_priority::CalculatePriority;
 use enqueue_message::EnqueueMessage;
 use fast_path_decision::FastPathDecision;
 use forget_context::ForgetContext;

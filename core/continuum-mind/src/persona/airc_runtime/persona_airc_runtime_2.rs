@@ -1,7 +1,6 @@
 use super::*;
 
 impl PersonaAircRuntime {
-
     /// Join a room UNDER THIS CITIZEN'S IDENTITY at runtime and bump the
     /// membership epoch so her live perception stream re-opens with the
     /// enlarged channel snapshot (P0 20b44763). This — not `airc().join`
@@ -185,7 +184,6 @@ impl PersonaAircRuntime {
     pub fn default_room(&self) -> RoomId {
         self.default_room
     }
-
 }
 
 // AircCitizen + AircTranscriptReader impls — substrate's universal
@@ -195,11 +193,17 @@ impl PersonaAircRuntime {
 // peers (human, web, browser). See `persona::airc_citizen` for the
 // trait definition + rationale.
 #[async_trait::async_trait]
-impl crate::cognition::conversation::transcript_reader::AircTranscriptReader for PersonaAircRuntime {
+impl crate::cognition::conversation::transcript_reader::AircTranscriptReader
+    for PersonaAircRuntime
+{
     async fn page_recent(&self, limit: usize) -> Result<Vec<airc_lib::TranscriptEvent>, AircError> {
         // Route through the ONE kinds-filtered impl on `airc_lib::Airc`
         // (persona/airc_source.rs, #297) — never the raw inherent page.
-        crate::cognition::conversation::transcript_reader::AircTranscriptReader::page_recent(&*self.airc, limit).await
+        crate::cognition::conversation::transcript_reader::AircTranscriptReader::page_recent(
+            &*self.airc,
+            limit,
+        )
+        .await
     }
 
     async fn page_recent_in(
@@ -209,8 +213,12 @@ impl crate::cognition::conversation::transcript_reader::AircTranscriptReader for
     ) -> Result<Vec<airc_lib::TranscriptEvent>, AircError> {
         // Explicit forward (#367) — inheriting the trait default here would
         // silently drop the turn-room scope (#262-class regression).
-        crate::cognition::conversation::transcript_reader::AircTranscriptReader::page_recent_in(&*self.airc, room, limit)
-            .await
+        crate::cognition::conversation::transcript_reader::AircTranscriptReader::page_recent_in(
+            &*self.airc,
+            room,
+            limit,
+        )
+        .await
     }
 }
 
@@ -269,10 +277,21 @@ impl crate::persona::wall_source::WallReader for PersonaAircRuntime {
 
     /// The cards of the wall's room, from her board index: no board read while the room's
     /// board is unchanged (it was one full board read per act).
-    async fn card_labels(&self, room: Option<uuid::Uuid>) -> Option<crate::persona::wall_source::CardLabels> {
+    async fn card_labels(
+        &self,
+        room: Option<uuid::Uuid>,
+    ) -> Option<crate::persona::wall_source::CardLabels> {
         let board =
-            crate::persona::work_board::board_index::room_board(self.airc.as_ref(), Some(room?)).await.ok()?;
-        Some(board.cards.iter().map(|card| (card.card_id.as_uuid(), (card.title.clone(), card.state))).collect())
+            crate::persona::work_board::board_index::room_board(self.airc.as_ref(), Some(room?))
+                .await
+                .ok()?;
+        Some(
+            board
+                .cards
+                .iter()
+                .map(|card| (card.card_id.as_uuid(), (card.title.clone(), card.state)))
+                .collect(),
+        )
     }
 }
 
@@ -324,7 +343,8 @@ impl crate::persona::room_board_source::RoomBoardReader for PersonaAircRuntime {
         &self,
         room: Option<uuid::Uuid>,
     ) -> Result<airc_work::BoardSnapshot, AircError> {
-        let board = crate::persona::work_board::board_index::room_board(self.airc.as_ref(), room).await?;
+        let board =
+            crate::persona::work_board::board_index::room_board(self.airc.as_ref(), room).await?;
         Ok(airc_work::BoardSnapshot::clone(&board))
     }
 
@@ -428,11 +448,13 @@ impl crate::persona::airc_citizen::AircCitizen for PersonaAircRuntime {
     }
 
     async fn held_cards(&self) -> Result<Vec<(Uuid, airc_lib::WorkCard)>, AircError> {
-        Ok(crate::persona::work_board::board_index::scoped_board_held_by(self.airc.as_ref())
-            .await?
-            .into_iter()
-            .map(|(room, card)| (room.channel.as_uuid(), card))
-            .collect())
+        Ok(
+            crate::persona::work_board::board_index::scoped_board_held_by(self.airc.as_ref())
+                .await?
+                .into_iter()
+                .map(|(room, card)| (room.channel.as_uuid(), card))
+                .collect(),
+        )
     }
 }
 

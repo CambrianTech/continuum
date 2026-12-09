@@ -225,7 +225,10 @@ mod tests {
         ]);
         assert_eq!(partial.prefill_processed, 27_547);
         assert_eq!(partial.prefill_total, 30_000);
-        assert_eq!(partial.reasoning_chars, "I should read the file first.".chars().count());
+        assert_eq!(
+            partial.reasoning_chars,
+            "I should read the file first.".chars().count()
+        );
         assert_eq!(partial.answer_chars, 62);
         assert_eq!(
             partial.tool_calls,
@@ -250,6 +253,9 @@ mod tests {
     // chars is a fact (the lane never produced a token), not a missing measurement.
     #[test]
     fn an_empty_stream_folds_to_an_empty_report() {
-        assert_eq!(partial_from_chunks(Vec::<GenerationChunk>::new()), PartialOutput::default());
+        assert_eq!(
+            partial_from_chunks(Vec::<GenerationChunk>::new()),
+            PartialOutput::default()
+        );
     }
 }

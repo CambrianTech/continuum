@@ -72,7 +72,11 @@ fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
     }
     values.sort_by(f64::total_cmp);
     let mid = values.len() / 2;
-    Some(if values.len().is_multiple_of(2) { (values[mid - 1] + values[mid]) / 2.0 } else { values[mid] })
+    Some(if values.len().is_multiple_of(2) {
+        (values[mid - 1] + values[mid]) / 2.0
+    } else {
+        values[mid]
+    })
 }
 
 #[cfg(test)]
@@ -80,7 +84,13 @@ mod tests {
     use super::*;
 
     fn sample(at: u64, output: f64, prefill: f64, decode: f64, overhead: f64) -> ActSample {
-        ActSample { at: EpochMs::from_millis(at), output_tokens: output, prefill_tokens_per_s: prefill, decode_tokens_per_s: decode, overhead_ms: overhead }
+        ActSample {
+            at: EpochMs::from_millis(at),
+            output_tokens: output,
+            prefill_tokens_per_s: prefill,
+            decode_tokens_per_s: decode,
+            overhead_ms: overhead,
+        }
     }
 
     // what this catches: a stale regime (an older build or engine) pricing today's misses, and
@@ -94,8 +104,14 @@ mod tests {
             sample(1_000_200, 200.0, 100.0, 10.0, 2_000.0),
         ];
         let cost = CostModel::from_samples(&samples, 10_000).expect("recent samples");
-        assert_eq!(cost.samples, 3, "the sample a million ms older is another regime");
-        assert_eq!((cost.act_decode_tokens, cost.act_overhead_ms), (200.0, 2_000.0));
+        assert_eq!(
+            cost.samples, 3,
+            "the sample a million ms older is another regime"
+        );
+        assert_eq!(
+            (cost.act_decode_tokens, cost.act_overhead_ms),
+            (200.0, 2_000.0)
+        );
         assert_eq!(cost.miss_tokens(), 200.0 * 10.0 + 2.0 * 100.0);
         assert_eq!(cost.seconds(500.0), 5.0);
         assert_eq!(CostModel::from_samples(&[], 10), None);

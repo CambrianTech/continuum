@@ -27,8 +27,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::watch;
 
-use crate::genome::fine_tuning::mlx_train::MlxTrainOutput;
 use crate::forge::protocol::{TrainProgress, TrainStatus};
+use crate::genome::fine_tuning::mlx_train::MlxTrainOutput;
 use crate::runtime::MessageBus;
 
 /// Bus topic: a native training run has started (payload `{jobId}`).

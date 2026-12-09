@@ -14,10 +14,10 @@ use super::*;
 // inherited engine's model plans at its fit, above the residents' requirement, not the floor.
 #[test]
 fn a_core_restart_over_an_engine_larger_than_free_memory_plans_that_engine_not_the_floor() {
+    use super::own_credit::{own_bytes_in_system_memory, plan_by_credit, pressure_mode};
     use crate::capacity::power_mode::{PowerMode, ECO_ENTER_BYTES};
     use crate::gpu::monitor::MemoryMode;
     use crate::inference::planning::serving_plan::persona_lane_holds;
-    use super::own_credit::{own_bytes_in_system_memory, plan_by_credit, pressure_mode};
     // The probes' numbers, 16:41:33Z.
     let credited = 36_051_076_408u64;
     let requirement = 16_521u32;
@@ -33,20 +33,41 @@ fn a_core_restart_over_an_engine_larger_than_free_memory_plans_that_engine_not_t
     // memory free is not in the probes; any reading under the Eco line reproduces the case.
     let system_free = ECO_ENTER_BYTES / 2;
     let unified = own_bytes_in_system_memory(ResourceKind::Vram, Some(MemoryMode::Unified));
-    assert!(unified, "on unified memory serving's bytes are system memory");
+    assert!(
+        unified,
+        "on unified memory serving's bytes are system memory"
+    );
     let credit = OwnCredit::of_own_bytes(credited);
     let demand = ServingDemand::new(4, Some(requirement));
     let plan_at = |mode: PowerMode| {
-        let budget = HostBudget { usable_bytes: plan_fill(credited, mode.serving_fraction()), perf_cores: 10 };
-        plan_by_credit(credit, &budget, std::slice::from_ref(&engine), Some(&engine.model_id), &demand)
-            .map(|t| t.plan)
+        let budget = HostBudget {
+            usable_bytes: plan_fill(credited, mode.serving_fraction()),
+            perf_cores: 10,
+        };
+        plan_by_credit(
+            credit,
+            &budget,
+            std::slice::from_ref(&engine),
+            Some(&engine.model_id),
+            &demand,
+        )
+        .map(|t| t.plan)
     };
 
     // The defect, to the byte: the mode read without the credit is Eco, and Eco's fill of the
     // engine-only budget is the probe's usable_bytes, below the weights.
-    let blind = pressure_mode(system_free, OwnCredit::ToApply, unified, Some(PowerMode::Comfort));
+    let blind = pressure_mode(
+        system_free,
+        OwnCredit::ToApply,
+        unified,
+        Some(PowerMode::Comfort),
+    );
     assert_eq!(blind, PowerMode::Eco);
-    assert_eq!(plan_fill(credited, blind.serving_fraction()), 19_828_092_024, "the probe's usable_bytes");
+    assert_eq!(
+        plan_fill(credited, blind.serving_fraction()),
+        19_828_092_024,
+        "the probe's usable_bytes"
+    );
     assert!(
         !plan_at(blind).is_some_and(|p| p.fits_on_gpu && persona_lane_holds(p.served_context_window, Some(requirement))),
         "the negative control: Eco's fill cannot host a resident, so the assertion below is not vacuous"
@@ -54,10 +75,17 @@ fn a_core_restart_over_an_engine_larger_than_free_memory_plans_that_engine_not_t
 
     // In the budget's view the engine's own bytes are not pressure, from either side of the band.
     for previous in [Some(PowerMode::Comfort), Some(PowerMode::Eco), None] {
-        assert_eq!(pressure_mode(system_free, credit, unified, previous), PowerMode::Comfort, "from {previous:?}");
+        assert_eq!(
+            pressure_mode(system_free, credit, unified, previous),
+            PowerMode::Comfort,
+            "from {previous:?}"
+        );
     }
     let plan = plan_at(PowerMode::Comfort).expect("the inherited engine's model plans"); // expect: the assertion under test
-    assert_eq!(plan.base_model.model_id, engine.model_id, "the engine it inherited, never a flight to a smaller one");
+    assert_eq!(
+        plan.base_model.model_id, engine.model_id,
+        "the engine it inherited, never a flight to a smaller one"
+    );
     assert!(plan.fits_on_gpu);
     assert!(
         persona_lane_holds(plan.served_context_window, Some(requirement)),
@@ -73,8 +101,8 @@ fn a_core_restart_over_an_engine_larger_than_free_memory_plans_that_engine_not_t
 // not hold it, never VRAM to system memory.
 #[test]
 fn owned_bytes_are_never_credited_twice() {
-    use crate::gpu::monitor::MemoryMode;
     use super::own_credit::{own_bytes_in_system_memory, plan_by_credit};
+    use crate::gpu::monitor::MemoryMode;
     let m = ModelFootprint {
         model_id: "qwen3.8-27b".into(),
         weights_bytes: 17 * GB,
@@ -83,23 +111,47 @@ fn owned_bytes_are_never_credited_twice() {
         capability_rank: 9,
         fixed_per_lane_bytes: 0,
     };
-    let at_rest = HostBudget { usable_bytes: 32 * GB, perf_cores: 8 };
+    let at_rest = HostBudget {
+        usable_bytes: 32 * GB,
+        perf_cores: 8,
+    };
     let demand = ServingDemand::new(2, Some(120_000));
     let included = OwnCredit::of_own_bytes(m.weights_bytes);
-    assert_eq!(included, OwnCredit::Included { own_bytes: m.weights_bytes });
-    assert_eq!(OwnCredit::of_own_bytes(0), OwnCredit::ToApply, "nothing reported is nothing credited");
+    assert_eq!(
+        included,
+        OwnCredit::Included {
+            own_bytes: m.weights_bytes
+        }
+    );
+    assert_eq!(
+        OwnCredit::of_own_bytes(0),
+        OwnCredit::ToApply,
+        "nothing reported is nothing credited"
+    );
 
-    let once = plan_by_credit(included, &at_rest, std::slice::from_ref(&m), Some(&m.model_id), &demand)
-        .expect("an at-rest plan") // expect: the assertion under test
-        .plan;
+    let once = plan_by_credit(
+        included,
+        &at_rest,
+        std::slice::from_ref(&m),
+        Some(&m.model_id),
+        &demand,
+    )
+    .expect("an at-rest plan") // expect: the assertion under test
+    .plan;
     assert_eq!(
         once.served_context_window,
         m.window_within(at_rest.usable_bytes, once.lanes),
         "a budget that holds the credit plans its own fit"
     );
-    let applied = plan_by_credit(OwnCredit::ToApply, &at_rest, std::slice::from_ref(&m), Some(&m.model_id), &demand)
-        .expect("a stable plan") // expect: the assertion under test
-        .plan;
+    let applied = plan_by_credit(
+        OwnCredit::ToApply,
+        &at_rest,
+        std::slice::from_ref(&m),
+        Some(&m.model_id),
+        &demand,
+    )
+    .expect("a stable plan") // expect: the assertion under test
+    .plan;
     assert!(
         applied.served_context_window > once.served_context_window,
         "the negative control: `ToApply` credits the weights on top, the second credit `Included` must never get"
@@ -111,9 +163,21 @@ fn owned_bytes_are_never_credited_twice() {
     let discrete = own_bytes_in_system_memory(ResourceKind::Vram, Some(MemoryMode::Discrete));
     assert!(!discrete && own_bytes_in_system_memory(ResourceKind::Ram, None));
     let held = OwnCredit::Included { own_bytes: own };
-    assert_eq!(held.pressure_available(system, unified), system + own, "added back exactly once");
-    assert_eq!(OwnCredit::ToApply.pressure_available(system, unified), system, "no credit in the budget, none in the pressure");
-    assert_eq!(held.pressure_available(system, discrete), system, "a discrete card's VRAM never was system memory");
+    assert_eq!(
+        held.pressure_available(system, unified),
+        system + own,
+        "added back exactly once"
+    );
+    assert_eq!(
+        OwnCredit::ToApply.pressure_available(system, unified),
+        system,
+        "no credit in the budget, none in the pressure"
+    );
+    assert_eq!(
+        held.pressure_available(system, discrete),
+        system,
+        "a discrete card's VRAM never was system memory"
+    );
 }
 
 /// Serving registered with `authority` as the measured consumer production registers
@@ -148,7 +212,9 @@ async fn until_the_board(
         let mut tick = tokio::time::interval(Duration::from_millis(10));
         loop {
             tick.tick().await;
-            if settled(&authority.replacement_budget_snapshot(SERVING_CONSUMER_ID, serving_pool_kind())) {
+            if settled(
+                &authority.replacement_budget_snapshot(SERVING_CONSUMER_ID, serving_pool_kind()),
+            ) {
                 return;
             }
         }
@@ -176,13 +242,17 @@ fn m5_engine_footprint() -> ModelFootprint {
 // uncredited floor for another relaunch's window; and before it lands nothing may be invented.
 // The mode fraction is the host's, so every bound below holds at any fraction in (0, 1).
 #[tokio::test]
-async fn the_credit_lands_once_through_the_budget_owner_and_the_uncredited_history_does_not_hold_it() {
+async fn the_credit_lands_once_through_the_budget_owner_and_the_uncredited_history_does_not_hold_it(
+) {
     use super::own_credit::plan_by_credit;
     let capacity = 53 * GB;
     let engine = 36 * GB; // the inherited engine (the M5's 36.05 GB)
     let others = 9 * GB;
     let free = capacity - engine - others;
-    let source = Arc::new(crate::resources::MockCapacitySource::new(serving_pool_kind(), capacity));
+    let source = Arc::new(crate::resources::MockCapacitySource::new(
+        serving_pool_kind(),
+        capacity,
+    ));
     source.set_used(engine + others);
     let authority = ticking_resource_daemon(source);
     let daemon = daemon_on_authority(
@@ -194,9 +264,16 @@ async fn the_credit_lands_once_through_the_budget_owner_and_the_uncredited_histo
     serving_measured_by(&daemon, &authority, measured.clone());
 
     // Before the attribution: the board scanned, serving reported nothing.
-    until_the_board(&authority, |r| r.capacity_bytes == capacity && r.bytes == free).await;
+    until_the_board(&authority, |r| {
+        r.capacity_bytes == capacity && r.bytes == free
+    })
+    .await;
     let before = daemon.host_budget_snapshot();
-    assert_eq!(before.credit, OwnCredit::ToApply, "nothing reported is nothing credited");
+    assert_eq!(
+        before.credit,
+        OwnCredit::ToApply,
+        "nothing reported is nothing credited"
+    );
     assert!(
         before.host.usable_bytes <= free,
         "nothing fabricated before the attribution: {} > the {free} free",
@@ -249,7 +326,10 @@ async fn a_fully_leased_pool_budgets_nothing_and_the_credit_resurrects_nothing()
     use super::own_credit::plan_by_credit;
     let capacity = 53 * GB;
     let engine = 36 * GB;
-    let source = Arc::new(crate::resources::MockCapacitySource::new(serving_pool_kind(), capacity));
+    let source = Arc::new(crate::resources::MockCapacitySource::new(
+        serving_pool_kind(),
+        capacity,
+    ));
     let authority = ticking_resource_daemon(source.clone());
     let daemon = daemon_on_authority(
         Arc::new(FakeServer::healthy(Arc::new(AtomicUsize::new(0)), true)),
@@ -266,23 +346,47 @@ async fn a_fully_leased_pool_budgets_nothing_and_the_credit_resurrects_nothing()
     });
     assert!(training.is_ok(), "an empty pool leases whole");
     source.set_used(engine);
-    serving_measured_by(&daemon, &authority, Arc::new(std::sync::atomic::AtomicU64::new(engine)));
+    serving_measured_by(
+        &daemon,
+        &authority,
+        Arc::new(std::sync::atomic::AtomicU64::new(engine)),
+    );
     until_the_board(&authority, |r| r.own_bytes == engine).await;
 
     // The replacement quote and the host budget both retain the outstanding training lease.
-    assert_eq!(governed_vram_ceiling(&authority), Some(0), "the training lease still owns the entire pool");
+    assert_eq!(
+        governed_vram_ceiling(&authority),
+        Some(0),
+        "the training lease still owns the entire pool"
+    );
 
     let budget = daemon.host_budget_snapshot();
-    assert_eq!(budget.host.usable_bytes, 0, "a fully leased pool budgets nothing: no prior, no own bytes back");
-    assert_eq!(budget.credit, OwnCredit::Included { own_bytes: engine }, "the engine was counted; nothing more to credit");
+    assert_eq!(
+        budget.host.usable_bytes, 0,
+        "a fully leased pool budgets nothing: no prior, no own bytes back"
+    );
+    assert_eq!(
+        budget.credit,
+        OwnCredit::Included { own_bytes: engine },
+        "the engine was counted; nothing more to credit"
+    );
     assert!(
-        budget.leases.iter().any(|l| l.consumer_id == "training" && l.bytes == capacity),
+        budget
+            .leases
+            .iter()
+            .any(|l| l.consumer_id == "training" && l.bytes == capacity),
         "the lease that took the pool stays charged"
     );
     let m = m5_engine_footprint();
     assert!(
-        !plan_by_credit(budget.credit, &budget.host, std::slice::from_ref(&m), Some(&m.model_id), &ServingDemand::new(4, Some(16_521)))
-            .is_some_and(|t| t.plan.fits_on_gpu),
+        !plan_by_credit(
+            budget.credit,
+            &budget.host,
+            std::slice::from_ref(&m),
+            Some(&m.model_id),
+            &ServingDemand::new(4, Some(16_521))
+        )
+        .is_some_and(|t| t.plan.fits_on_gpu),
         "no plan is built on bytes a lease holds"
     );
     drop(training);

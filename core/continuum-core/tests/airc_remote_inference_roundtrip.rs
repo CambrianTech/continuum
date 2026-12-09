@@ -206,7 +206,9 @@ async fn round_trip() {
     };
 
     let started = std::time::Instant::now();
-    let terms = continuum_core::ai::types::DispatchTerms::thinking(continuum_core::ai::types::Think::ModelDefault);
+    let terms = continuum_core::ai::types::DispatchTerms::thinking(
+        continuum_core::ai::types::Think::ModelDefault,
+    );
     let response: TextGenerationResponse = adapter
         .generate_under(request, terms)
         .await

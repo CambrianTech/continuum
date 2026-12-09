@@ -43,9 +43,18 @@ impl Lexical {
             }
         }
         let count = documents.len() as f32;
-        let idf = seen_in.into_iter().map(|(word, n)| (word, ((count + 1.0) / (n as f32 + 1.0)).ln())).collect();
-        let mut lexical = Self { idf, tools: Vec::new() };
-        lexical.tools = documents.iter().map(|document| lexical.vector(document)).collect();
+        let idf = seen_in
+            .into_iter()
+            .map(|(word, n)| (word, ((count + 1.0) / (n as f32 + 1.0)).ln()))
+            .collect();
+        let mut lexical = Self {
+            idf,
+            tools: Vec::new(),
+        };
+        lexical.tools = documents
+            .iter()
+            .map(|document| lexical.vector(document))
+            .collect();
         lexical
     }
 
@@ -57,9 +66,17 @@ impl Lexical {
         }
         let mut vector: HashMap<String, f32> = counts
             .into_iter()
-            .filter_map(|(word, n)| self.idf.get(word).map(|idf| (word.to_owned(), (1.0 + n.ln()) * idf)))
+            .filter_map(|(word, n)| {
+                self.idf
+                    .get(word)
+                    .map(|idf| (word.to_owned(), (1.0 + n.ln()) * idf))
+            })
             .collect();
-        let norm = vector.values().map(|value| value * value).sum::<f32>().sqrt();
+        let norm = vector
+            .values()
+            .map(|value| value * value)
+            .sum::<f32>()
+            .sqrt();
         if norm > 0.0 {
             vector.values_mut().for_each(|value| *value /= norm);
         }
@@ -72,7 +89,12 @@ impl Relevance for Lexical {
         let query = self.vector(&words(context));
         self.tools
             .iter()
-            .map(|tool| query.iter().map(|(word, weight)| tool.get(word).map_or(0.0, |other| weight * other)).sum::<f32>()) // map_or: a word the tool never uses adds nothing to the cosine
+            .map(|tool| {
+                query
+                    .iter()
+                    .map(|(word, weight)| tool.get(word).map_or(0.0, |other| weight * other))
+                    .sum::<f32>()
+            }) // map_or: a word the tool never uses adds nothing to the cosine
             .collect()
     }
 }
@@ -95,18 +117,26 @@ mod tests {
     // one property a cold start needs from it (her act about a git diff ranks the diff verb).
     #[test]
     fn an_act_ranks_the_tool_whose_description_shares_its_rare_words() {
-        let schema = |name: &str, description: &str| ToolSchema { name: name.into(), description: description.into(), tokens: 1 };
+        let schema = |name: &str, description: &str| ToolSchema {
+            name: name.into(),
+            description: description.into(),
+            tokens: 1,
+        };
         let vocab = Vocabulary::new(vec![
             schema("code/git/diff", "Show the git diff of the working tree"),
             schema("web/fetch", "Fetch a web page by URL"),
             schema("work/get", "Read one card of the work board"),
         ])
         .expect("small vocabulary");
-        let relevance = Lexical::new(&vocab).relevance("I should look at the diff before committing to git");
+        let relevance =
+            Lexical::new(&vocab).relevance("I should look at the diff before committing to git");
         let diff = vocab.id("code/git/diff").expect("listed").index();
         let best = (0..relevance.len()).max_by(|a, b| relevance[*a].total_cmp(&relevance[*b]));
         assert_eq!(best, Some(diff), "{relevance:?}");
-        assert!(relevance.iter().all(|r| (0.0..=1.0 + 1e-6).contains(r)), "{relevance:?}");
+        assert!(
+            relevance.iter().all(|r| (0.0..=1.0 + 1e-6).contains(r)),
+            "{relevance:?}"
+        );
         assert!(Lexical::new(&vocab).relevance("").iter().all(|r| *r == 0.0));
     }
 }

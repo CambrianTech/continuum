@@ -71,7 +71,11 @@ pub fn prefetch(seats: &[GeneSeat], pinned: &BTreeSet<String>) -> Vec<PageMove> 
     seats
         .iter()
         .filter(|s| !s.on_device && pinned.contains(&s.path))
-        .map(|s| PageMove { id: s.id, path: s.path.clone(), to_device: true })
+        .map(|s| PageMove {
+            id: s.id,
+            path: s.path.clone(),
+            to_device: true,
+        })
         .collect()
 }
 
@@ -88,7 +92,12 @@ pub fn victims(
         .filter(|s| s.on_device && !pinned.contains(&s.path))
         .filter_map(|s| s.n_bytes.map(|b| (s, b)))
         .collect();
-    cold.sort_by_key(|(s, _)| (heat.get(&s.path).copied().unwrap_or_default().key(), s.path.clone())); // unwrap_or_default: a gene no turn has run since this process started is the coldest there is
+    cold.sort_by_key(|(s, _)| {
+        (
+            heat.get(&s.path).copied().unwrap_or_default().key(),
+            s.path.clone(),
+        )
+    }); // unwrap_or_default: a gene no turn has run since this process started is the coldest there is
     let mut freed = 0u64;
     let mut moves = Vec::new();
     for (seat, bytes) in cold {
@@ -96,7 +105,11 @@ pub fn victims(
             break;
         }
         freed += bytes;
-        moves.push(PageMove { id: seat.id, path: seat.path.clone(), to_device: false });
+        moves.push(PageMove {
+            id: seat.id,
+            path: seat.path.clone(),
+            to_device: false,
+        });
     }
     (moves, freed)
 }
@@ -112,7 +125,12 @@ struct State {
 
 impl State {
     fn pinned(&self) -> BTreeSet<String> {
-        self.phenotypes.values().flatten().filter(|g| g.scale != 0.0).map(|g| g.path.clone()).collect()
+        self.phenotypes
+            .values()
+            .flatten()
+            .filter(|g| g.scale != 0.0)
+            .map(|g| g.path.clone())
+            .collect()
     }
 }
 
@@ -133,7 +151,11 @@ impl GeneResidency {
     pub fn record_turn(&self, persona: Uuid, phenotype: &Phenotype, now_ms: u64) {
         let mut state = self.state.lock();
         for gene in &phenotype.genes {
-            state.heat.entry(gene.path.clone()).or_default().touch(now_ms);
+            state
+                .heat
+                .entry(gene.path.clone())
+                .or_default()
+                .touch(now_ms);
         }
         if phenotype.genes.is_empty() {
             state.phenotypes.remove(&persona);
@@ -194,7 +216,13 @@ impl GeneResidency {
 
 impl DeviceTenant for GeneResidency {
     fn device_bytes(&self) -> u64 {
-        self.state.lock().seats.iter().filter(|s| s.on_device).filter_map(|s| s.n_bytes).sum()
+        self.state
+            .lock()
+            .seats
+            .iter()
+            .filter(|s| s.on_device)
+            .filter_map(|s| s.n_bytes)
+            .sum()
     }
 
     /// Decides the coldest unpinned genes now and pages them out off the broker's thread; the

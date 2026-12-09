@@ -22,7 +22,10 @@ pub struct ActTimes(Vec<(ServedBy, ActTimeFit)>);
 impl ActTimes {
     /// The fit measured under `served`; empty when none was.
     pub fn fit(&self, served: &ServedBy) -> ActTimeFit {
-        self.0.iter().find(|(by, _)| by == served).map_or_else(ActTimeFit::default, |(_, fit)| *fit) // map_or_else: an engine and model never measured has an empty fit
+        self.0
+            .iter()
+            .find(|(by, _)| by == served)
+            .map_or_else(ActTimeFit::default, |(_, fit)| *fit) // map_or_else: an engine and model never measured has an empty fit
     }
 
     /// Fold one completed act served by `served` into its fit.
@@ -64,14 +67,31 @@ mod tests {
     // checkpoint round trip, and another model's acts never join them.
     #[test]
     fn a_fit_is_kept_per_engine_and_model_across_a_checkpoint() {
-        let served = |model: &str| ServedBy { provider: "llama-server".into(), model: model.into() };
-        let act = |input: u32| ActSample { input, cached: input / 2, fresh: input / 2, prefill_ms: f64::from(input) / 10.0, output: 300, decode_ms: 20_000.0 + f64::from(input) };
+        let served = |model: &str| ServedBy {
+            provider: "llama-server".into(),
+            model: model.into(),
+        };
+        let act = |input: u32| ActSample {
+            input,
+            cached: input / 2,
+            fresh: input / 2,
+            prefill_ms: f64::from(input) / 10.0,
+            output: 300,
+            decode_ms: 20_000.0 + f64::from(input),
+        };
         let mut times = ActTimes::default();
         for input in [10_000, 20_000, 30_000, 40_000] {
             times.observe(served("a"), &act(input));
         }
         times.observe(served("b"), &act(10_000));
-        assert_eq!((times.fit(&served("a")).acts(), times.fit(&served("b")).acts(), times.fit(&served("c")).acts()), (4, 1, 0));
+        assert_eq!(
+            (
+                times.fit(&served("a")).acts(),
+                times.fit(&served("b")).acts(),
+                times.fit(&served("c")).acts()
+            ),
+            (4, 1, 0)
+        );
         let saved = serde_json::to_string(&times).expect("test: serializes"); // JUSTIFIED: test fixture
         let restored: ActTimes = serde_json::from_str(&saved).expect("test: restores"); // JUSTIFIED: test fixture
         assert_eq!(restored, times);

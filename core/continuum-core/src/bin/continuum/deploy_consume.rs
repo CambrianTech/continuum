@@ -13,7 +13,11 @@ pub(super) static DEPLOY_LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock
 /// fine with it. Only a CHILD needs `open_log_for_child` (Fable, #4233).
 pub(super) fn deploy_log_file() -> Option<std::fs::File> {
     let path = DEPLOY_LOG.get()?;
-    std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()
 }
 
 /// A log handle a CHILD can be handed as its stdout/stderr. NOT `.append(true)`:
@@ -25,7 +29,10 @@ pub(super) fn deploy_log_file() -> Option<std::fs::File> {
 /// child accepts.
 pub(super) fn open_log_for_child(path: &Path) -> std::io::Result<std::fs::File> {
     use std::io::Seek;
-    let mut file = std::fs::OpenOptions::new().create(true).write(true).open(path)?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .open(path)?;
     file.seek(std::io::SeekFrom::End(0))?;
     Ok(file)
 }
@@ -61,7 +68,9 @@ pub(super) fn consumer_uses_service(os: &str) -> bool {
 /// Missing capability is a rollout refusal, never permission to clear a condition.
 pub(super) fn retry_launcher(ping: &Value) -> Result<PathBuf, String> {
     use continuum_cli_lifecycle::prebuilt_artifact::CONSUMER_LEASE_PROTOCOL;
-    if ping.get("deployConsumerProtocol").and_then(Value::as_u64) != Some(u64::from(CONSUMER_LEASE_PROTOCOL)) {
+    if ping.get("deployConsumerProtocol").and_then(Value::as_u64)
+        != Some(u64::from(CONSUMER_LEASE_PROTOCOL))
+    {
         return Err("resource retry requires a running core with the cooperating consumer lease protocol; finish the supported rollout and quiesce older consumers first".into());
     }
     ping.get("deployConsumerCli").and_then(Value::as_str).map(PathBuf::from)
@@ -71,12 +80,17 @@ pub(super) fn retry_launcher(ping: &Value) -> Result<PathBuf, String> {
 
 pub(super) async fn verify_consumer_protocol(cli: &Path) -> Result<(), String> {
     let mut command = supervisor_install::quiet_command(cli);
-    command.args(["deploy-consume", "--protocol"]).stdin(Stdio::null());
+    command
+        .args(["deploy-consume", "--protocol"])
+        .stdin(Stdio::null());
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
     // Same bounded startup diagnostic as the existing live-core provenance probe.
     let output = tokio::time::timeout(std::time::Duration::from_secs(30), command.output())
-        .await.map_err(|_| "consumer protocol probe exceeded the existing 30s provenance bound".to_string())?
+        .await
+        .map_err(|_| {
+            "consumer protocol probe exceeded the existing 30s provenance bound".to_string()
+        })?
         .map_err(|e| format!("cannot verify consumer protocol at {}: {e}", cli.display()))?;
     let expected = continuum_cli_lifecycle::prebuilt_artifact::CONSUMER_LEASE_PROTOCOL.to_string();
     if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim() != expected {
@@ -86,29 +100,49 @@ pub(super) async fn verify_consumer_protocol(cli: &Path) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-pub(super) fn retry_task_matches(report: &supervisor_install::TaskReport, envelope: &continuum_cli_lifecycle::installed_release::Envelope, mode: &str, sid: &str) -> bool {
-    report.present && report.enabled && report.actions == 1
+pub(super) fn retry_task_matches(
+    report: &supervisor_install::TaskReport,
+    envelope: &continuum_cli_lifecycle::installed_release::Envelope,
+    mode: &str,
+    sid: &str,
+) -> bool {
+    report.present
+        && report.enabled
+        && report.actions == 1
         && report.command.eq_ignore_ascii_case(&envelope.bootstrap)
-        && report.arguments == envelope.arguments(mode) && report.user_sid == sid
+        && report.arguments == envelope.arguments(mode)
+        && report.user_sid == sid
 }
 
 #[cfg(windows)]
-pub(super) async fn verify_registered_consumer(root: &Path) -> Result<continuum_cli_lifecycle::installed_release::ValidatedRelease, String> {
+pub(super) async fn verify_registered_consumer(
+    root: &Path,
+) -> Result<continuum_cli_lifecycle::installed_release::ValidatedRelease, String> {
     use continuum_cli_lifecycle::installed_release;
     let sid = supervisor_install::caller_sid().await?;
-    let program_files = PathBuf::from(std::env::var_os("ProgramFiles").ok_or("ProgramFiles is unset")?);
+    let program_files =
+        PathBuf::from(std::env::var_os("ProgramFiles").ok_or("ProgramFiles is unset")?);
     let mut selected = None;
     let mut selected_text = None;
-    for (task, mode) in [(supervisor_install::CORE_TASK, "core"), (supervisor_install::DEPLOY_TASK, "deploy")] {
+    for (task, mode) in [
+        (supervisor_install::CORE_TASK, "core"),
+        (supervisor_install::DEPLOY_TASK, "deploy"),
+    ] {
         let report = supervisor_install::task_report(task).await?;
-        let envelope = installed_release::envelope(&report.description)?
-            .ok_or_else(|| format!("{task} has a legacy/unreadable launcher; complete supervisor rollout before retry"))?;
+        let envelope = installed_release::envelope(&report.description)?.ok_or_else(|| {
+            format!(
+                "{task} has a legacy/unreadable launcher; complete supervisor rollout before retry"
+            )
+        })?;
         envelope.validate(root, &program_files, &sid)?;
         if !retry_task_matches(&report, &envelope, mode, &sid) {
             return Err(format!("{task} does not match its registered supervisor authority; preserve resource conditions"));
         }
         let text = installed_release::read_receipt(Path::new(&envelope.active_release))?;
-        if selected_text.as_ref().is_some_and(|previous| previous != &text) {
+        if selected_text
+            .as_ref()
+            .is_some_and(|previous| previous != &text)
+        {
             return Err("registered release changed while verifying consumer rollout".into());
         }
         if selected.is_none() {
@@ -159,14 +193,18 @@ pub(super) fn handoff_refusal(error: PublishedCoreError, preparation: PathBuf) -
 
 pub(super) async fn deploy_consume(options: DeployConsumeOptions) -> Result<(), String> {
     if options.protocol {
-        println!("{}", continuum_cli_lifecycle::prebuilt_artifact::CONSUMER_LEASE_PROTOCOL); // boundary: read-only CLI capability wire for retry rollout admission
+        println!(
+            "{}",
+            continuum_cli_lifecycle::prebuilt_artifact::CONSUMER_LEASE_PROTOCOL
+        ); // boundary: read-only CLI capability wire for retry rollout admission
         return Ok(());
     }
     // The parent's launch permit ends at spawn. Reacquire in the consumer and
     // retain custody for its whole pass so a delayed Scheduler/detached child
     // cannot begin work inside a maintenance window.
     #[cfg(windows)]
-    let _maintenance_permit = supervisor_install::maintenance::StartupPermit::acquire_deploy(&continuum_root()?)?;
+    let _maintenance_permit =
+        supervisor_install::maintenance::StartupPermit::acquire_deploy(&continuum_root()?)?;
     let attempts_path = consume_attempts_path()?;
     let _consumer_lease = ConsumeLedger::take_lease(&attempts_path)?;
     if let Some((build, digest)) = options.retry_resource {
@@ -176,7 +214,10 @@ pub(super) async fn deploy_consume(options: DeployConsumeOptions) -> Result<(), 
         // Supported launchers must have completed the cooperating-protocol rollout.
         // Previously launched old consumers must be quiesced by their lifecycle owner;
         // this lease cannot exclude arbitrary manually launched noncooperating binaries.
-        let cli = retry_launcher(&running_core_provenance("deploy/consumer-capability", "resource retry rollout").await?)?;
+        let cli = retry_launcher(
+            &running_core_provenance("deploy/consumer-capability", "resource retry rollout")
+                .await?,
+        )?;
         verify_consumer_protocol(&cli).await?;
         #[cfg(windows)]
         let _registered_release = verify_registered_consumer(&root).await?;
@@ -184,7 +225,8 @@ pub(super) async fn deploy_consume(options: DeployConsumeOptions) -> Result<(), 
         if claim_path.exists() && continuum_cli_lifecycle::deploy_claim::read(&root).is_none() {
             return Err("deploy claim is unreadable; preserve it and resolve ownership before resource retry".into());
         }
-        let owner_active = continuum_cli_lifecycle::deploy_claim::read(&root).is_some_and(|claim| pid_alive(claim.pid));
+        let owner_active = continuum_cli_lifecycle::deploy_claim::read(&root)
+            .is_some_and(|claim| pid_alive(claim.pid));
         ConsumeLedger::retry_resource(&attempts_path, &build, &digest, owner_active)?;
         println!("resource retry authorized for exact build {build}; other conditions and failure counts preserved; normal consumer will recheck admission");
         return Ok(());
@@ -192,7 +234,9 @@ pub(super) async fn deploy_consume(options: DeployConsumeOptions) -> Result<(), 
     loop {
         match deploy_consume_pass().await? {
             PassEnd::Superseded(new_tip) => {
-                deploy_note(&format!("deploy-consume: request superseded by {new_tip}; starting over on it"));
+                deploy_note(&format!(
+                    "deploy-consume: request superseded by {new_tip}; starting over on it"
+                ));
                 continue;
             }
             PassEnd::Done => return Ok(()),
@@ -224,17 +268,25 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
     let repo = tracked_repo_dir()?;
     // An operator's work, judged by the one predicate the tracker reads too: a moved submodule
     // pointer is this consumer's to align (below), a change inside one is not (card a1e1af51).
-    let dirty = continuum_git::submodules::has_operator_work(&git_in(&repo, &continuum_git::submodules::STATUS_ARGS)?);
+    let dirty = continuum_git::submodules::has_operator_work(&git_in(
+        &repo,
+        &continuum_git::submodules::STATUS_ARGS,
+    )?);
     // The deploy claim is the tracker's own input (`deploy_claim::in_flight`). A LIVE owner
     // excludes this consumer whether or not its claim expired: its checkout is its own, and
     // checking out a new tip under it dooms its build (card 634f644d). Only a dead owner's
     // claim is swept (by `reboot` itself).
     let gate = continuum_root()
-        .map(|root| continuum_cli_lifecycle::deploy_claim::in_flight(&root, continuum_base::time::EpochMs::now().millis()))
+        .map(|root| {
+            continuum_cli_lifecycle::deploy_claim::in_flight(
+                &root,
+                continuum_base::time::EpochMs::now().millis(),
+            )
+        })
         .ok(); // no root = no claim file = nothing in flight
-    if let Some(continuum_cli_lifecycle::deploy_claim::DeployGate::Abandoned { pid, age_ms, .. }) = gate
-        .as_ref()
-        .filter(|g| g.excludes_deploy())
+    if let Some(continuum_cli_lifecycle::deploy_claim::DeployGate::Abandoned {
+        pid, age_ms, ..
+    }) = gate.as_ref().filter(|g| g.excludes_deploy())
     {
         deploy_note(&format!(
             "deploy owner pid {pid} is alive but made no progress ({}s old): not checking out under \
@@ -245,14 +297,18 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
     let build_in_flight = gate.as_ref().is_some_and(|g| g.excludes_deploy());
     let attempts_path = consume_attempts_path()?;
     let mut ledger = ConsumeLedger::read(&attempts_path)?;
-    if running.as_deref().is_some_and(|sha| ledger.observe_running(sha)) {
+    if running
+        .as_deref()
+        .is_some_and(|sha| ledger.observe_running(sha))
+    {
         ledger.save(&attempts_path)?;
     }
     // The tip's build key, read from the same checkout the tracker fetched into.
     let tip_build_key = tip.as_deref().and_then(|t| build_key_in(&repo, t));
     if let (Some(request), Some(build)) = (tip.as_ref(), tip_build_key.as_ref()) {
         let selection = continuum_cli_lifecycle::deploy_health::DeploySelection {
-            request: request.clone(), build: build.clone(),
+            request: request.clone(),
+            build: build.clone(),
         };
         if ledger.selection.as_ref() != Some(&selection) {
             ledger.selection = Some(selection);
@@ -275,14 +331,21 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
     );
     if let Some(request) = tip.as_deref() {
         let refusal = match &verdict {
-            ConsumeVerdict::RefuseDirty => Some((RefusalKind::CheckoutDirty,
-                "tracked checkout has uncommitted work; consumer preserves it".to_string())),
-            ConsumeVerdict::GaveUp => Some((RefusalKind::AttemptsExhausted,
-                format!("requested build exhausted {prior_failures} attempts"))),
+            ConsumeVerdict::RefuseDirty => Some((
+                RefusalKind::CheckoutDirty,
+                "tracked checkout has uncommitted work; consumer preserves it".to_string(),
+            )),
+            ConsumeVerdict::GaveUp => Some((
+                RefusalKind::AttemptsExhausted,
+                format!("requested build exhausted {prior_failures} attempts"),
+            )),
             _ => None,
         };
         if let Some((kind, reason)) = refusal {
-            let build = match tip_build_key.as_deref() { Some(key) => key, None => request };
+            let build = match tip_build_key.as_deref() {
+                Some(key) => key,
+                None => request,
+            };
             ledger.record_refusal(request, build, kind, &reason);
             ledger.save(&attempts_path)?;
         }
@@ -293,7 +356,9 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
         running.as_deref().unwrap_or("none") // unwrap_or: display only — no core answering prints as "none"
     ));
     match verdict {
-        ConsumeVerdict::NothingOwed | ConsumeVerdict::AlreadyRunning | ConsumeVerdict::BuildInFlight => Ok(PassEnd::Done),
+        ConsumeVerdict::NothingOwed
+        | ConsumeVerdict::AlreadyRunning
+        | ConsumeVerdict::BuildInFlight => Ok(PassEnd::Done),
         ConsumeVerdict::GaveUp => Err(format!(
             "deploy-consume: tip {} failed {prior_failures} times on this box — not retrying; \
              the tracker's deploy.stranded is the receipt, and a NEW tip resets this",
@@ -306,9 +371,9 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
         )),
         ConsumeVerdict::Deploy => {
             let tip = tip.unwrap_or_default(); // unwrap_or_default: Deploy is only returned with a tip present
-            // A lock left by a git that died mid-write refused every checkout for hours and
-            // spent the tip's attempts (card 677437fa). Judge it before the attempt: a stale
-            // one is cleared with a receipt, a possibly-live one is named and waited on.
+                                               // A lock left by a git that died mid-write refused every checkout for hours and
+                                               // spent the tip's attempts (card 677437fa). Judge it before the attempt: a stale
+                                               // one is cleared with a receipt, a possibly-live one is named and waited on.
             if !settle_index_lock(&repo)? {
                 return Ok(PassEnd::Done);
             }
@@ -424,7 +489,11 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
                         ledger.landed(build); // a pass that handed off selected a build
                     }
                     ledger.save(&attempts_path)?;
-                    let request = if deployed == tip { String::new() } else { format!(" (request {tip})") };
+                    let request = if deployed == tip {
+                        String::new()
+                    } else {
+                        format!(" (request {tip})")
+                    };
                     deploy_note(&format!("✓ deploy-consume: {deployed} handed off{request}"));
                 }
                 Ok(PassEnd::ResourceBlocked(why)) => {
@@ -434,7 +503,9 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
                     };
                     ledger.record_refusal(&tip, build, RefusalKind::ResourceAdmission, why);
                     ledger.save(&attempts_path)?;
-                    deploy_note(&format!("deploy resource custody refused: {why}; no build failure charged"));
+                    deploy_note(&format!(
+                        "deploy resource custody refused: {why}; no build failure charged"
+                    ));
                 }
                 Ok(PassEnd::Superseded(_)) => {} // not this tip's failure; the outer loop follows the new request
                 Err(why) => {
@@ -464,8 +535,18 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
 /// invalid artifact never authorizes a source build. `Superseded` = the request
 /// (`request_path`) no longer names `requested_tip`:
 /// the caller lists candidates again against the new tip.
-pub(super) async fn ci_core_for(repo: &Path, candidates: &[String], request_path: &Path, requested_tip: &str, ledger: &mut ConsumeLedger, ledger_path: &Path) -> CiCore {
-    use continuum_cli_lifecycle::prebuilt_artifact::{select_published_core, platform_key, when_artifact_missing, MissingArtifact, PublishedCoreError, recheck_resource_deferral};
+pub(super) async fn ci_core_for(
+    repo: &Path,
+    candidates: &[String],
+    request_path: &Path,
+    requested_tip: &str,
+    ledger: &mut ConsumeLedger,
+    ledger_path: &Path,
+) -> CiCore {
+    use continuum_cli_lifecycle::prebuilt_artifact::{
+        platform_key, recheck_resource_deferral, select_published_core, when_artifact_missing,
+        MissingArtifact, PublishedCoreError,
+    };
     let platform = platform_key(std::env::consts::OS, std::env::consts::ARCH);
     let newest = &candidates[0]; // deploy_candidates always puts the tip's key first
     let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -479,25 +560,44 @@ pub(super) async fn ci_core_for(repo: &Path, candidates: &[String], request_path
         }
         let previous_conditions = ledger.resource_deferrals.clone();
         for key in candidates {
-            let Some(deferred) = ledger.resource_deferrals.get(key).cloned() else { continue };
-            if deferred.condition != continuum_cli_lifecycle::prebuilt_artifact::ResourceCondition::VolumeCapacity {
+            let Some(deferred) = ledger.resource_deferrals.get(key).cloned() else {
+                continue;
+            };
+            if deferred.condition
+                != continuum_cli_lifecycle::prebuilt_artifact::ResourceCondition::VolumeCapacity
+            {
                 continue; // A volume sample cannot authorize retry of an unmeasured filesystem refusal.
             }
-            let measured = continuum_core::paths::artifacts::check_capacity(&deferred.path, deferred.projected_bytes).await;
+            let measured = continuum_core::paths::artifacts::check_capacity(
+                &deferred.path,
+                deferred.projected_bytes,
+            )
+            .await;
             let mut pending = Some((key.clone(), deferred));
-            if let Some(MissingArtifact::Refuse(why)) = recheck_resource_deferral(&mut pending, measured) {
+            if let Some(MissingArtifact::Refuse(why)) =
+                recheck_resource_deferral(&mut pending, measured)
+            {
                 return CiCore::Refused(why);
             }
-            if let Some((_, updated)) = pending { ledger.resource_deferrals.insert(key.clone(), updated); }
-            else { ledger.resource_deferrals.remove(key); }
+            if let Some((_, updated)) = pending {
+                ledger.resource_deferrals.insert(key.clone(), updated);
+            } else {
+                ledger.resource_deferrals.remove(key);
+            }
         }
         if ledger.resource_deferrals != previous_conditions {
-            if let Err(why) = ledger.save(ledger_path) { return CiCore::ResourceBlocked(why); }
+            if let Err(why) = ledger.save(ledger_path) {
+                return CiCore::ResourceBlocked(why);
+            }
         }
         let missing = match platform {
             None => when_artifact_missing(None, 0),
             Some(p) => {
-                let source = CiPublishedCore { repo, platform: p, deferred: &ledger.resource_deferrals };
+                let source = CiPublishedCore {
+                    repo,
+                    platform: p,
+                    deferred: &ledger.resource_deferrals,
+                };
                 match select_published_core(candidates, &source).await {
                     None => when_artifact_missing(Some(p), tip_age_secs(repo, newest)),
                     Some((key, artifact)) => match artifact {
@@ -554,7 +654,9 @@ pub(super) async fn ci_core_for(repo: &Path, candidates: &[String], request_path
             }
         };
         let wait_kind = match &missing {
-            MissingArtifact::AdmissionWait(_) => continuum_cli_lifecycle::deploy_claim::WaitKind::Admission,
+            MissingArtifact::AdmissionWait(_) => {
+                continuum_cli_lifecycle::deploy_claim::WaitKind::Admission
+            }
             _ => continuum_cli_lifecycle::deploy_claim::WaitKind::Publication,
         };
         match missing {
@@ -570,7 +672,9 @@ pub(super) async fn ci_core_for(repo: &Path, candidates: &[String], request_path
                     let pid = std::process::id() as i32;
                     let now = continuum_base::time::EpochMs::now().millis();
                     let _ = continuum_cli_lifecycle::deploy_claim::renew(&root, pid, now, true);
-                    if let Err(e) = continuum_cli_lifecycle::deploy_claim::mark_waiting_for(&root, pid, now, wait_kind) {
+                    if let Err(e) = continuum_cli_lifecycle::deploy_claim::mark_waiting_for(
+                        &root, pid, now, wait_kind,
+                    ) {
                         deploy_note(&format!(
                             "deploy-consume: could not mark the wait ({e}); the claim keeps blocking as a build would"
                         ));

@@ -12,10 +12,9 @@
 
 use std::sync::Arc;
 
-
-use continuum_sage::component::{Bus, Component, Ctx, Key, Source, Taken, Urgency, Wiring};
 use continuum_flow::dataflow::{Event, Snapshot, TopicName};
 use continuum_flow::Qos;
+use continuum_sage::component::{Bus, Component, Ctx, Key, Source, Taken, Urgency, Wiring};
 
 use super::cleaner::{Seated, SEATED};
 use super::{OwnedKind, TrainingTriggerState};
@@ -100,7 +99,10 @@ impl Trainer {
     pub fn on(state: Arc<TrainingTriggerState>, bus: &Bus) -> Result<Self, Taken> {
         let mut no_shadows = Source::on(bus, SEATED, Key::ONE, "training-trigger")?;
         no_shadows.say(Seated(std::collections::BTreeSet::new()));
-        let out = TrainerOut { arrivals: Source::on(bus, ARRIVALS, Key::ONE, "training-trigger")?, _no_shadows: no_shadows };
+        let out = TrainerOut {
+            arrivals: Source::on(bus, ARRIVALS, Key::ONE, "training-trigger")?,
+            _no_shadows: no_shadows,
+        };
         state.install_out(out);
         Ok(Self { state })
     }
@@ -129,7 +131,13 @@ impl Component for Trainer {
             Wake::Said(said) => {
                 let state = Arc::clone(&self.state);
                 // owned, so shutdown's join waits for a seat's act in flight
-                if let Err(refused) = self.state.run_operation(OwnedKind::Settle, None, async move { state.heard_from_engine(said).await }).await {
+                if let Err(refused) = self
+                    .state
+                    .run_operation(OwnedKind::Settle, None, async move {
+                        state.heard_from_engine(said).await
+                    })
+                    .await
+                {
                     continuum_base::probe!(class = "training.on_engine.refused", refused = %refused, "a Said arrived as the trigger stopped; its seat is settled at shutdown");
                 }
                 ctx.need(Urgency::Content);
@@ -138,7 +146,13 @@ impl Component for Trainer {
             Wake::Free(free) => {
                 let state = Arc::clone(&self.state);
                 // only the buckets held for memory are looked at: never a whole pass per board change
-                if let Err(refused) = self.state.run_operation(OwnedKind::Replan, None, async move { state.heard_free(&free).await }).await {
+                if let Err(refused) = self
+                    .state
+                    .run_operation(OwnedKind::Replan, None, async move {
+                        state.heard_free(&free).await
+                    })
+                    .await
+                {
                     continuum_base::probe!(class = "training.on_engine.refused", refused = %refused, "a free-memory change arrived as the trigger stopped");
                 }
                 ctx.need(Urgency::Content);
@@ -147,13 +161,22 @@ impl Component for Trainer {
         };
         let state = Arc::clone(&self.state);
         // an owned operation, so shutdown's join waits for a pass in flight and refuses one after it
-        let pass = self.state.run_operation(OwnedKind::Recover, None, async move { state.recover_pass().await }).await;
+        let pass = self
+            .state
+            .run_operation(OwnedKind::Recover, None, async move {
+                state.recover_pass().await
+            })
+            .await;
         match pass {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => continuum_base::probe!(class = "training.pass.failed", woke_by, error = %error,
-                "a recovery pass failed; durable work stays owned and the next wake tries again"),
-            Err(refused) => continuum_base::probe!(class = "training.pass.refused", woke_by, refused = %refused,
-                "a recovery pass was not admitted or lost its result; the next wake tries again"),
+            Ok(Err(error)) => {
+                continuum_base::probe!(class = "training.pass.failed", woke_by, error = %error,
+                "a recovery pass failed; durable work stays owned and the next wake tries again")
+            }
+            Err(refused) => {
+                continuum_base::probe!(class = "training.pass.refused", woke_by, refused = %refused,
+                "a recovery pass was not admitted or lost its result; the next wake tries again")
+            }
         }
         ctx.need(Urgency::Content);
     }
@@ -162,8 +185,8 @@ impl Component for Trainer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use continuum_sage::component::{presence_key, Owner, Telemetry, TELEMETRY};
     use continuum_flow::dataflow::OwnerId;
+    use continuum_sage::component::{presence_key, Owner, Telemetry, TELEMETRY};
 
     /// The trainer's handled count once it reaches `at_least`: the first count at or past it, so a
     /// pass nothing asked for shows as a count past the one expected.
@@ -173,7 +196,10 @@ mod tests {
             if let Some(now) = telemetry.latest().filter(|t| t.value.handled >= at_least) {
                 return now.value.handled;
             }
-            telemetry.changed().await.expect("test: the bus outlives the trainer");
+            telemetry
+                .changed()
+                .await
+                .expect("test: the bus outlives the trainer");
         }
     }
 
@@ -183,26 +209,57 @@ mod tests {
     // outlives its owner.
     #[tokio::test]
     async fn the_trainer_runs_a_pass_per_change_and_none_on_a_clock() {
-        let (trigger, executor, _dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
+        let (trigger, executor, _dir) =
+            crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
         let bus = Arc::new(Bus::new());
         let mut owner = Owner::with_bus(Arc::clone(&bus), OwnerId(uuid::Uuid::new_v4()), 0);
-        let teller = owner.start(trigger.trainer(&bus).expect("test: the first trainer on this bus"));
-        assert!(trigger.trainer(&bus).is_err(), "a second trainer on one bus is refused");
+        let teller = owner.start(
+            trigger
+                .trainer(&bus)
+                .expect("test: the first trainer on this bus"),
+        );
+        assert!(
+            trigger.trainer(&bus).is_err(),
+            "a second trainer on one bus is refused"
+        );
 
-        assert_eq!(handled(&bus, 1).await, 1, "one pass at boot, for whatever was already waiting");
+        assert_eq!(
+            handled(&bus, 1).await,
+            1,
+            "one pass at boot, for whatever was already waiting"
+        );
 
         let params = serde_json::json!({
             "personaId": uuid::Uuid::new_v4(), "personaName": "trainer-fixture", "baseModel": "qwen", "traitKind": "geography",
             "examples": [crate::commands::training_trigger::test_support::ex("What is the capital of Kansas?", "Topeka.")], "source": "operator_curated",
         });
-        let answer = executor.execute_json("genome/training-trigger/submit", params).await.expect("test: submit routes");
-        assert_eq!(answer["success"], true, "test: the arrival is accepted: {answer}");
-        assert_eq!(handled(&bus, 2).await, 2, "an accepted example wakes exactly one pass");
+        let answer = executor
+            .execute_json("genome/training-trigger/submit", params)
+            .await
+            .expect("test: submit routes");
+        assert_eq!(
+            answer["success"], true,
+            "test: the arrival is accepted: {answer}"
+        );
+        assert_eq!(
+            handled(&bus, 2).await,
+            2,
+            "an accepted example wakes exactly one pass"
+        );
 
-        let _serving = crate::inference::llama_server::ServingState::on(&bus, ServingSnapshot::empty()).expect("test: the serving state on this bus");
-        assert_eq!(handled(&bus, 3).await, 3, "a serving change wakes exactly one pass");
+        let _serving =
+            crate::inference::llama_server::ServingState::on(&bus, ServingSnapshot::empty())
+                .expect("test: the serving state on this bus");
+        assert_eq!(
+            handled(&bus, 3).await,
+            3,
+            "a serving change wakes exactly one pass"
+        );
 
         drop(owner);
-        assert!(!teller.rest().await, "a dropped owner's trainer has stopped and takes nothing more");
+        assert!(
+            !teller.rest().await,
+            "a dropped owner's trainer has stopped and takes nothing more"
+        );
     }
 }

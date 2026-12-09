@@ -182,7 +182,9 @@ pub async fn materialize_gym(limit: Option<usize>) -> Result<(std::path::PathBuf
         names.truncate(cap);
     }
     if names.is_empty() {
-        return Err("algotune: zero task dirs with description.txt — upstream layout changed".into());
+        return Err(
+            "algotune: zero task dirs with description.txt — upstream layout changed".into(),
+        );
     }
     let mut lines = Vec::with_capacity(names.len());
     for name in &names {
@@ -214,7 +216,10 @@ mod tests {
         assert!(dod.starts_with("cd /cache/algotune-repo &&"), "{dod}");
         assert!(dod.contains("algotune_harness.py svd"), "{dod}");
         assert!(t.prompt.contains("algotune/svd/solver.py"));
-        assert!(t.prompt.contains("AlgoTuneTasks/svd/svd.py"), "she must be told where the reference lives");
+        assert!(
+            t.prompt.contains("AlgoTuneTasks/svd/svd.py"),
+            "she must be told where the reference lives"
+        );
     }
 
     // what this catches: the harness's own contract drifting. The embedded harness
@@ -225,8 +230,17 @@ mod tests {
     fn harness_keeps_the_papers_timing_discipline() {
         assert!(HARNESS_PY.contains("perf_counter_ns"));
         assert!(HARNESS_PY.contains("untimed warmup"));
-        assert!(HARNESS_PY.contains("is_solution"), "correctness gate must be the task's own checker");
-        assert!(HARNESS_PY.contains("min(speedups)"), "no cherry-picking across seeds");
-        assert!(HARNESS_PY.contains("sys.exit(1)"), "invalid must exit nonzero");
+        assert!(
+            HARNESS_PY.contains("is_solution"),
+            "correctness gate must be the task's own checker"
+        );
+        assert!(
+            HARNESS_PY.contains("min(speedups)"),
+            "no cherry-picking across seeds"
+        );
+        assert!(
+            HARNESS_PY.contains("sys.exit(1)"),
+            "invalid must exit nonzero"
+        );
     }
 }

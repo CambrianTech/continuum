@@ -70,7 +70,14 @@ mod tests {
     // (moved from the forge's publish_request tests with the validator).
     #[test]
     fn malformed_repo_ids_are_refused() {
-        for bad in ["noSlash", "too/many/slashes", "/name", "ns/", "ns/na me", "ns/../x"] {
+        for bad in [
+            "noSlash",
+            "too/many/slashes",
+            "/name",
+            "ns/",
+            "ns/na me",
+            "ns/../x",
+        ] {
             assert!(RepoId::parse(bad).is_err(), "'{bad}' should be rejected");
         }
         // a normal one parses.

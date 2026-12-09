@@ -21,9 +21,9 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::cognition::conversation::types::InboxMessage;
-use crate::modules::cognition::CognitionState;
-use crate::cognition::trace::CognitionTrace;
 use crate::cognition::engram::AdmissionDecision;
+use crate::cognition::trace::CognitionTrace;
+use crate::modules::cognition::CognitionState;
 use crate::sdk_codegen::CommandError;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ts_rs::TS, schemars::JsonSchema)]

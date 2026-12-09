@@ -55,8 +55,19 @@ pub(super) struct Meter {
 impl Meter {
     /// One handled input: how long it `waited` in the intake, how long it `took`, the frame it came
     /// `from` (none for an act or a timer), and how many inputs are `waiting` behind it.
-    pub(super) fn record(&mut self, waited: Duration, took: Duration, from: Option<InputRevision>, waiting: usize) -> Telemetry {
-        let skipped = match from.map(|frame| (frame.through, self.last_frames.insert(frame.topic, frame.through))) {
+    pub(super) fn record(
+        &mut self,
+        waited: Duration,
+        took: Duration,
+        from: Option<InputRevision>,
+        waiting: usize,
+    ) -> Telemetry {
+        let skipped = match from.map(|frame| {
+            (
+                frame.through,
+                self.last_frames.insert(frame.topic, frame.through),
+            )
+        }) {
             Some((through, Some(last))) => through.saturating_sub(last + 1),
             // Its first frame on this topic, or no frame at all: nothing to compare.
             _ => 0,

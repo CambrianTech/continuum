@@ -31,7 +31,10 @@ use ts_rs::TS;
 
 /// One participant in a live call, and whether the CORE can actually reach her.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/positron/LiveParticipantView.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/positron/LiveParticipantView.ts"
+)]
 pub struct LiveParticipantView {
     /// Stable id — a persona's citizen id, or a human's user id.
     pub user_id: String,
@@ -53,7 +56,10 @@ pub struct LiveParticipantView {
 
 /// One call the transport is actually running.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/positron/LiveCallView.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/positron/LiveCallView.ts"
+)]
 pub struct LiveCallView {
     /// The call id, which IS the airc room id — `session_id == room_id`, no
     /// parallel identity (#193 slice B, enforced fail-loud in `call_server.rs`).
@@ -72,7 +78,10 @@ pub struct LiveCallView {
 
 /// The live-call glass box — what a call panel draws, on every interface.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/positron/LiveCallViewState.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/positron/LiveCallViewState.ts"
+)]
 pub struct LiveCallViewState {
     /// Calls the transport is running. EMPTY means no call is live — an honest
     /// nothing, never a fabricated idle state.

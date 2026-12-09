@@ -38,6 +38,10 @@ mod tests {
         let before = Reading::now();
         count_failure();
         assert!(Reading::now().since(before) >= 1);
-        assert_eq!(before.since(Reading::now()), 0, "an earlier reading never goes negative");
+        assert_eq!(
+            before.since(Reading::now()),
+            0,
+            "an earlier reading never goes negative"
+        );
     }
 }

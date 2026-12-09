@@ -28,14 +28,14 @@ mod replay;
 mod ridge;
 mod use_case;
 
-pub use capacity::{Capacity, Lease, Price, Rate};
-pub use measured::{Ewma, Fraction, LineFit, Measured, Window};
 pub use algorithms::{Algorithms, Factory, Unknown};
+pub use capacity::{Capacity, Lease, Price, Rate};
 pub use linear_ucb::{Featured, LinearUcb};
-pub use ridge::{Predicted, Ridge};
+pub use measured::{Ewma, Fraction, LineFit, Measured, Window};
 pub use policy::{Baseline, Choice, Param, Policy, PolicyId, Refused};
-pub use record::{DecisionId, Decided, Decider, Record, Verdict};
+pub use record::{Decided, Decider, DecisionId, Record, Verdict};
 pub use replay::{replay, Replayed};
+pub use ridge::{Predicted, Ridge};
 pub use use_case::{Deferred, Gate, UseCase, Violation};
 
 #[cfg(test)]

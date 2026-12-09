@@ -40,7 +40,11 @@ impl Said {
     /// Her own recent utterances in this room, oldest first (empty where she has said nothing,
     /// which is the right reading for a room she just entered).
     pub fn own(&self) -> Vec<&str> {
-        self.lines().iter().filter(|item| item.sender == self.me).map(|item| item.text.as_str()).collect()
+        self.lines()
+            .iter()
+            .filter(|item| item.sender == self.me)
+            .map(|item| item.text.as_str())
+            .collect()
     }
 
     /// The room's recent lines, hers included (the echo counters skip exactly one copy of
@@ -58,14 +62,31 @@ mod tests {
     // one copy of hers), or a peer's line counted as hers.
     #[test]
     fn the_room_holds_every_line_and_hers_are_named_among_them() {
-        let (me, peer, room) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2), uuid::Uuid::from_u128(9));
-        let said_by = |n: u128, from: uuid::Uuid, text: &str| continuum_grounding::room_thread::said(room, 10 + n, n as u64, from, text);
+        let (me, peer, room) = (
+            uuid::Uuid::from_u128(1),
+            uuid::Uuid::from_u128(2),
+            uuid::Uuid::from_u128(9),
+        );
+        let said_by = |n: u128, from: uuid::Uuid, text: &str| {
+            continuum_grounding::room_thread::said(room, 10 + n, n as u64, from, text)
+        };
         let thread = RoomThread::new(room).with(
-            [said_by(1, peer, "are the wordstats tests green yet"), said_by(2, me, "the wordstats tests are green"), said_by(3, peer, "thanks, merging")],
+            [
+                said_by(1, peer, "are the wordstats tests green yet"),
+                said_by(2, me, "the wordstats tests are green"),
+                said_by(3, peer, "thanks, merging"),
+            ],
             32,
         );
         let said = Said::of(Arc::new(thread.unwrap_or_default()), me);
-        assert_eq!(said.room(), ["are the wordstats tests green yet", "the wordstats tests are green", "thanks, merging"]);
+        assert_eq!(
+            said.room(),
+            [
+                "are the wordstats tests green yet",
+                "the wordstats tests are green",
+                "thanks, merging"
+            ]
+        );
         assert_eq!(said.own(), ["the wordstats tests are green"]);
     }
 }

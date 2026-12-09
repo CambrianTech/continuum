@@ -137,14 +137,15 @@ pub(crate) async fn ask_the_act_question(
             let claims_result = citizen.active_claims().await;
             let claims_err = claims_result.as_ref().err().map(|e| e.to_string());
             let claims = claims_result.unwrap_or_default(); // JUSTIFIED: an unreadable board holds nothing this beat; claims_err keeps her initiative off and rides the probe
-            // ONE card per work turn — her freshest live claim (the FOCUS rule,
-            // `bench_round::room_for_card`): with two held cards the staging
-            // resolution was ambiguous, her hands stayed at home, and every act
-            // landed in her own repo copy (Lorcan, 2026-09-04). The other card
-            // stays held; its turn comes when it is the freshest.
-            let held: Vec<&airc_lib::WorkCard> = crate::persona::work_focus::focus_actionable_card(claims.iter())
-                .into_iter()
-                .collect();
+                                                            // ONE card per work turn — her freshest live claim (the FOCUS rule,
+                                                            // `bench_round::room_for_card`): with two held cards the staging
+                                                            // resolution was ambiguous, her hands stayed at home, and every act
+                                                            // landed in her own repo copy (Lorcan, 2026-09-04). The other card
+                                                            // stays held; its turn comes when it is the freshest.
+            let held: Vec<&airc_lib::WorkCard> =
+                crate::persona::work_focus::focus_actionable_card(claims.iter())
+                    .into_iter()
+                    .collect();
             // HER INITIATIVE (Joel, 2026-10-23: "They're supposed to be as capable as you so
             // don't constrain them"). Holding nothing used to end her moment here, so she
             // could act only once something had handed her a card. Offered when the board
@@ -188,13 +189,16 @@ pub(crate) async fn ask_the_act_question(
                     // This hold began when the board recorded her claim's decision (durable across a
                     // reboot, preserved through lease recovery); her acts count in this turn's room
                     // only. A claim with no recorded decision time has no known start: no count.
-                    let since = held.first().and_then(|card| card.claim_provenance.as_ref()).map(|provenance| provenance.selected_at_ms);
-                    let acts_without_write = cycle
-                        .acting()
-                        .zip(since)
-                        .map(|(body, since)| body.working_memory.acts_since_change(turn_room, since));
-                    if acts_without_write.is_some_and(|acts| acts >= crate::persona::work_burst::WRITE_OR_RELEASE_AFTER_ACTS)
-                    {
+                    let since = held
+                        .first()
+                        .and_then(|card| card.claim_provenance.as_ref())
+                        .map(|provenance| provenance.selected_at_ms);
+                    let acts_without_write = cycle.acting().zip(since).map(|(body, since)| {
+                        body.working_memory.acts_since_change(turn_room, since)
+                    });
+                    if acts_without_write.is_some_and(|acts| {
+                        acts >= crate::persona::work_burst::WRITE_OR_RELEASE_AFTER_ACTS
+                    }) {
                         continuum_base::probe!(
                             class = "persona.work.write_or_release_gate",
                             persona = %ctx.identity.agent_name,
@@ -209,7 +213,8 @@ pub(crate) async fn ask_the_act_question(
                     // her edits uncommitted. The gate probe above records the stretch; a card leaves
                     // her only by her own release, an explicit reassignment, or an activity's
                     // declared policy (the benchmark round's idle reconciler is one).
-                    let burst_text = crate::persona::work_burst::held_work_burst_gated(acts_without_write);
+                    let burst_text =
+                        crate::persona::work_burst::held_work_burst_gated(acts_without_write);
                     // The producer's CONTEXT half, kept before the burst is
                     // moved into the driver — one construction, so the
                     // training example records the prompt she was actually
@@ -217,11 +222,10 @@ pub(crate) async fn ask_the_act_question(
                     let work_context = burst_text.clone();
                     // Her held-work turn happens IN the room she was asked in —
                     // non-nil by the witness her caller handed in (#425).
-                    let burst = crate::cognition::workspace::Burst::raw_in(
-                        activity_room,
-                        burst_text,
-                    );
-                    let work_framing = crate::cognition::workspace::TurnFraming::self_thread(false).on_workspace();
+                    let burst =
+                        crate::cognition::workspace::Burst::raw_in(activity_room, burst_text);
+                    let work_framing =
+                        crate::cognition::workspace::TurnFraming::self_thread(false).on_workspace();
                     // HANDS FOLLOW THE CARD (#456). Her held card may be a
                     // staged benchmark checkout — a real git repo under
                     // `workspace/swe/<instance>`. Without rooting her hands
@@ -274,7 +278,8 @@ pub(crate) async fn ask_the_act_question(
                         // to benchmark recipes, never to an ordinary project.
                         if held.first().is_some_and(|card| {
                             crate::recipe::bench_title::parse_card_title(&card.title).is_some()
-                                || crate::recipe::bench_title::parse_review_title(&card.title).is_some()
+                                || crate::recipe::bench_title::parse_review_title(&card.title)
+                                    .is_some()
                         }) {
                             // THE ENVIRONMENT, as a fact. Live 2026-09-07: a
                             // holder ran `pip install --no-build-isolation -e .`
@@ -288,9 +293,7 @@ pub(crate) async fn ask_the_act_question(
                             );
                             // THE GRADING CONTRACT, as a fact (card 2bb8ae13): the
                             // tests that grade her are not in the checkout.
-                            if let Some(instance) =
-                                ws.file_name().and_then(|n| n.to_str())
-                            {
+                            if let Some(instance) = ws.file_name().and_then(|n| n.to_str()) {
                                 body.working_memory.pin_fact(
                                     "grading",
                                     &crate::persona::instance_env_fact::grading_fact(instance),
@@ -305,10 +308,14 @@ pub(crate) async fn ask_the_act_question(
                         // turn, the previous holder's, or the owner's for a
                         // review card. Absence is named with the instruction
                         // (2026-09-12: 78 acts of re-orientation on worked cards).
-                        let (reference, detail) = crate::persona::card_ledger_fact::ledger_fact_for(
-                            ctx.identity.peer_id.as_uuid(), &held,
-                        ).await;
-                        body.working_memory.pin_expandable_fact("ledger", &reference, detail);
+                        let (reference, detail) =
+                            crate::persona::card_ledger_fact::ledger_fact_for(
+                                ctx.identity.peer_id.as_uuid(),
+                                &held,
+                            )
+                            .await;
+                        body.working_memory
+                            .pin_expandable_fact("ledger", &reference, detail);
                     }
                     if let Some(ws) = &card_root {
                         continuum_base::probe!(
@@ -335,24 +342,30 @@ pub(crate) async fn ask_the_act_question(
                     // (`GenerationReceipt::genes`). Unreadable: the genome she has.
                     let persona_uuid = ctx.identity.peer_id.as_uuid();
                     let need = crate::cognition::recall_faculty::focused_query(&burst.rendered);
-                    cycle.compose_genes(persona_uuid, &ctx.identity.agent_name, need).await;
+                    cycle
+                        .compose_genes(persona_uuid, &ctx.identity.agent_name, need)
+                        .await;
                     // Her credit follows the card she holds through the turn (card 12ddd78f).
-                    let mut credit_capture = crate::persona::training_producer::ClaimFollowingCapture::new(
-                        selected_credit.as_ref(),
-                        conversation.stream_citizen(),
-                        crate::persona::training_producer::TurnCreditCapture::opener(
-                            ctx.identity.peer_id.as_uuid(),
-                            &ctx.identity.agent_name,
-                            &work_context,
-                        ),
-                    );
+                    let mut credit_capture =
+                        crate::persona::training_producer::ClaimFollowingCapture::new(
+                            selected_credit.as_ref(),
+                            conversation.stream_citizen(),
+                            crate::persona::training_producer::TurnCreditCapture::opener(
+                                ctx.identity.peer_id.as_uuid(),
+                                &ctx.identity.agent_name,
+                                &work_context,
+                            ),
+                        );
                     let work = crate::cognition::act_observe::drive_to_settle_with_credit(
                         &cycle,
                         burst,
                         LIVE_MAX_ACTS,
                         work_framing,
                         conversation,
-                        Some(&mut credit_capture as &mut dyn crate::cognition::act_observe::TurnCredit),
+                        Some(
+                            &mut credit_capture
+                                as &mut dyn crate::cognition::act_observe::TurnCredit,
+                        ),
                     )
                     .await;
                     // The turn's work is synced to its card's branch; her hands stay where
@@ -540,4 +553,3 @@ pub(crate) async fn ask_the_act_question(
     // was present) — nothing was driven this call.
     WorkQuestionOutcome::default()
 }
-

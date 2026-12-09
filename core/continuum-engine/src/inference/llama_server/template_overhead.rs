@@ -66,37 +66,65 @@ pub struct MessageShape {
 impl MessageShape {
     pub fn of(message: &ChatMessage) -> Self {
         let count = |pick: fn(&ContentPart) -> Option<u32>| -> Option<(u32, u32)> {
-            let MessageContent::Parts(parts) = &message.content else { return None };
+            let MessageContent::Parts(parts) = &message.content else {
+                return None;
+            };
             let picked: Vec<u32> = parts.iter().filter_map(pick).collect();
             (!picked.is_empty()).then(|| (picked.len() as u32, picked.iter().sum()))
         };
-        if let Some((units, _)) = count(|part| matches!(part, ContentPart::ToolResult { .. }).then_some(0)) {
-            return Self { kind: MessageKind::ToolResult, units, parameters: 0 };
+        if let Some((units, _)) =
+            count(|part| matches!(part, ContentPart::ToolResult { .. }).then_some(0))
+        {
+            return Self {
+                kind: MessageKind::ToolResult,
+                units,
+                parameters: 0,
+            };
         }
         let parameters_of = |part: &ContentPart| match part {
-            ContentPart::ToolUse { input, .. } => Some(input.as_object().map_or(0, |object| object.len() as u32)), // map_or: arguments that are no object carry no named parameter
+            ContentPart::ToolUse { input, .. } => {
+                Some(input.as_object().map_or(0, |object| object.len() as u32))
+            } // map_or: arguments that are no object carry no named parameter
             _ => None,
         };
         if let Some((units, parameters)) = count(parameters_of) {
-            return Self { kind: MessageKind::ToolCall, units, parameters };
+            return Self {
+                kind: MessageKind::ToolCall,
+                units,
+                parameters,
+            };
         }
         let kind = match message.role.as_str() {
             "system" => MessageKind::System,
             "assistant" => MessageKind::Assistant,
             _ => MessageKind::User,
         };
-        Self { kind, units: 1, parameters: 0 }
+        Self {
+            kind,
+            units: 1,
+            parameters: 0,
+        }
     }
 }
 
 /// The texts each plain kind is probed with: short and long, a trailing newline (a BPE join at the
 /// template's own newline), non-ASCII, JSON.
-const PROBE_TEXTS: [&str; 5] = ["ok", "Result: 4 files changed.", "line one\nline two\n", "了解しました", "{\"a\": 1}"];
+const PROBE_TEXTS: [&str; 5] = [
+    "ok",
+    "Result: 4 files changed.",
+    "line one\nline two\n",
+    "了解しました",
+    "{\"a\": 1}",
+];
 
 fn call(name: &str, input: serde_json::Value) -> ChatMessage {
     ChatMessage {
         role: "assistant".into(),
-        content: MessageContent::Parts(vec![ContentPart::ToolUse { id: "c1".into(), name: name.into(), input }]),
+        content: MessageContent::Parts(vec![ContentPart::ToolUse {
+            id: "c1".into(),
+            name: name.into(),
+            input,
+        }]),
         name: None,
     }
 }
@@ -106,13 +134,27 @@ fn call(name: &str, input: serde_json::Value) -> ChatMessage {
 pub fn probe_messages() -> Vec<ChatMessage> {
     let mut probes = Vec::new();
     for role in ["system", "user", "assistant"] {
-        probes.extend(PROBE_TEXTS.iter().map(|text| ChatMessage::text(role, *text)));
+        probes.extend(
+            PROBE_TEXTS
+                .iter()
+                .map(|text| ChatMessage::text(role, *text)),
+        );
     }
-    probes.extend(PROBE_TEXTS.iter().map(|text| ChatMessage::tool_result("c1", *text, false)));
+    probes.extend(
+        PROBE_TEXTS
+            .iter()
+            .map(|text| ChatMessage::tool_result("c1", *text, false)),
+    );
     probes.push(call("f", serde_json::json!({})));
     probes.push(call("code_read", serde_json::json!({ "path": "main.rs" })));
-    probes.push(call("work_list", serde_json::json!({ "room": continuum_base::reserved_rooms::GENERAL, "limit": 5 })));
-    probes.push(call("code_edit", serde_json::json!({ "path": "src/lib.rs", "old": "a", "new": "b\nc" })));
+    probes.push(call(
+        "work_list",
+        serde_json::json!({ "room": continuum_base::reserved_rooms::GENERAL, "limit": 5 }),
+    ));
+    probes.push(call(
+        "code_edit",
+        serde_json::json!({ "path": "src/lib.rs", "old": "a", "new": "b\nc" }),
+    ));
     probes
 }
 
@@ -124,15 +166,26 @@ fn framed(probe: &ChatMessage) -> (Vec<ChatMessage>, Vec<ChatMessage>) {
         MessageKind::System => (vec![probe.clone(), user.clone()], vec![user]),
         MessageKind::ToolResult => {
             let asked = call("f", serde_json::json!({}));
-            (vec![user.clone(), asked.clone(), probe.clone(), user.clone()], vec![user.clone(), asked, user])
+            (
+                vec![user.clone(), asked.clone(), probe.clone(), user.clone()],
+                vec![user.clone(), asked, user],
+            )
         }
-        _ => (vec![user.clone(), probe.clone(), user.clone()], vec![user.clone(), user]),
+        _ => (
+            vec![user.clone(), probe.clone(), user.clone()],
+            vec![user.clone(), user],
+        ),
     }
 }
 
 /// The engine's `/apply-template` render of `messages`, on the wire the way a request sends them.
-async fn rendered(client: &reqwest::Client, root: &str, messages: &[ChatMessage]) -> Option<String> {
-    let wire = crate::inference::request_body::wire_messages(messages, None, false, false, "llama-server");
+async fn rendered(
+    client: &reqwest::Client,
+    root: &str,
+    messages: &[ChatMessage],
+) -> Option<String> {
+    let wire =
+        crate::inference::request_body::wire_messages(messages, None, false, false, "llama-server");
     let resp = client
         .post(format!("{root}/apply-template"))
         .timeout(super::PROBE_TIMEOUT)
@@ -150,7 +203,9 @@ async fn counted(client: &reqwest::Client, root: &str, content: &str) -> Option<
     let resp = client
         .post(format!("{root}/tokenize"))
         .timeout(super::PROBE_TIMEOUT)
-        .json(&serde_json::json!({ "content": content, "add_special": false, "parse_special": true }))
+        .json(
+            &serde_json::json!({ "content": content, "add_special": false, "parse_special": true }),
+        )
         .send()
         .await
         .ok()
@@ -173,7 +228,10 @@ pub(super) async fn measure(client: &reqwest::Client, root: &str) -> Option<Vec<
         let (with, without) = framed(&message);
         let with = counted(client, root, &rendered(client, root, &with).await?).await?;
         let without = counted(client, root, &rendered(client, root, &without).await?).await?;
-        samples.push(TemplateSample { message, added: added(with, without)? });
+        samples.push(TemplateSample {
+            message,
+            added: added(with, without)?,
+        });
     }
     Some(samples)
 }
@@ -191,27 +249,48 @@ static SERVED_TEMPLATE: parking_lot::Mutex<Option<Measurement>> = parking_lot::M
 
 /// Whether the serving lane's measurement is for this engine process and model already.
 pub(super) fn measured_for(incarnation: Option<EngineIncarnation>, model: &str) -> bool {
-    SERVED_TEMPLATE.lock().as_ref().is_some_and(|m| m.incarnation == incarnation && m.model == model)
+    SERVED_TEMPLATE
+        .lock()
+        .as_ref()
+        .is_some_and(|m| m.incarnation == incarnation && m.model == model)
 }
 
 /// Record the serving lane's measurement for `incarnation` and `model` (an unanswered measurement
 /// is recorded `Unmeasured`, so it is taken again only for the next engine or model).
-pub(super) fn record(incarnation: Option<EngineIncarnation>, model: &str, samples: Option<Vec<TemplateSample>>) {
-    let added: Vec<u32> = samples.iter().flatten().map(|sample| sample.added).collect();
+pub(super) fn record(
+    incarnation: Option<EngineIncarnation>,
+    model: &str,
+    samples: Option<Vec<TemplateSample>>,
+) {
+    let added: Vec<u32> = samples
+        .iter()
+        .flatten()
+        .map(|sample| sample.added)
+        .collect();
     continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.template_overhead",
         model = model,
         measured = samples.is_some(),
         added = ?added,
         "the serving model's chat template measured from the engine: tokens each probe message added"
     );
-    let measured = samples.map_or(TemplateMeasurement::Unmeasured, |samples| TemplateMeasurement::Measured(samples.into())); // map_or: no answer is the unmeasured state, a type
-    *SERVED_TEMPLATE.lock() = Some(Measurement { incarnation, model: model.to_owned(), measured });
+    let measured = samples.map_or(TemplateMeasurement::Unmeasured, |samples| {
+        TemplateMeasurement::Measured(samples.into())
+    }); // map_or: no answer is the unmeasured state, a type
+    *SERVED_TEMPLATE.lock() = Some(Measurement {
+        incarnation,
+        model: model.to_owned(),
+        measured,
+    });
 }
 
 /// The serving lane's template measurement for `model`, `Unmeasured` when the lane's measurement
 /// is for another model or none was taken.
 pub fn serving_template_overhead(model: &str) -> TemplateMeasurement {
-    SERVED_TEMPLATE.lock().as_ref().filter(|m| m.model == model).map_or(TemplateMeasurement::Unmeasured, |m| m.measured.clone()) // map_or: no measurement for this model is the unmeasured state
+    SERVED_TEMPLATE
+        .lock()
+        .as_ref()
+        .filter(|m| m.model == model)
+        .map_or(TemplateMeasurement::Unmeasured, |m| m.measured.clone()) // map_or: no measurement for this model is the unmeasured state
 }
 
 #[cfg(test)]
@@ -223,13 +302,43 @@ mod tests {
     #[test]
     fn a_message_is_classified_by_what_the_template_wraps() {
         let shape = |message: &ChatMessage| MessageShape::of(message);
-        assert_eq!(shape(&ChatMessage::tool_result("c1", "x", false)), MessageShape { kind: MessageKind::ToolResult, units: 1, parameters: 0 });
-        let edit = call("code_edit", serde_json::json!({ "path": "a", "old": "b", "new": "c" }));
-        assert_eq!(shape(&edit), MessageShape { kind: MessageKind::ToolCall, units: 1, parameters: 3 });
-        assert_eq!(shape(&ChatMessage::text("system", "x")).kind, MessageKind::System);
-        assert_eq!(shape(&ChatMessage::text("assistant", "x")).kind, MessageKind::Assistant);
-        assert_eq!(shape(&ChatMessage::text("user", "x")).kind, MessageKind::User);
+        assert_eq!(
+            shape(&ChatMessage::tool_result("c1", "x", false)),
+            MessageShape {
+                kind: MessageKind::ToolResult,
+                units: 1,
+                parameters: 0
+            }
+        );
+        let edit = call(
+            "code_edit",
+            serde_json::json!({ "path": "a", "old": "b", "new": "c" }),
+        );
+        assert_eq!(
+            shape(&edit),
+            MessageShape {
+                kind: MessageKind::ToolCall,
+                units: 1,
+                parameters: 3
+            }
+        );
+        assert_eq!(
+            shape(&ChatMessage::text("system", "x")).kind,
+            MessageKind::System
+        );
+        assert_eq!(
+            shape(&ChatMessage::text("assistant", "x")).kind,
+            MessageKind::Assistant
+        );
+        assert_eq!(
+            shape(&ChatMessage::text("user", "x")).kind,
+            MessageKind::User
+        );
         assert_eq!(added(15, 9), Some(6));
-        assert_eq!(added(9, 9), None, "a render that did not grow is no observation");
+        assert_eq!(
+            added(9, 9),
+            None,
+            "a render that did not grow is no observation"
+        );
     }
 }

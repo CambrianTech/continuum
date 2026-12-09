@@ -9,8 +9,8 @@
 
 use crate::governor::{load_policy_file, LocalSubstrateGovernor, PolicyFile, PolicyFileError};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use std::path::{Path, PathBuf};
 use parking_lot::Mutex;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
@@ -56,7 +56,6 @@ impl PolicyDirectoryWatcher {
     pub fn last_error(&self) -> Option<String> {
         self.last_error.lock().clone()
     }
-
 }
 
 pub fn watch_policy_directory(

@@ -37,8 +37,12 @@ impl WireChange {
         match self {
             WireChange::Arrived { resident, fresh } => SequenceChange::Arrived { resident, fresh },
             WireChange::Ready => SequenceChange::Ready,
-            WireChange::BlockedOnMemory => SequenceChange::Blocked { on: BlockedOn::Memory },
-            WireChange::BlockedOnPageIn => SequenceChange::Blocked { on: BlockedOn::PageIn },
+            WireChange::BlockedOnMemory => SequenceChange::Blocked {
+                on: BlockedOn::Memory,
+            },
+            WireChange::BlockedOnPageIn => SequenceChange::Blocked {
+                on: BlockedOn::PageIn,
+            },
             WireChange::Resumed => SequenceChange::Resumed,
             WireChange::Completed { decoded } => SequenceChange::Completed { decoded },
             WireChange::Cancelled => SequenceChange::Cancelled,
@@ -64,9 +68,25 @@ struct WireWork {
 enum Record {
     /// The stream's first record: the clock origin every `at_us` counts from.
     Opened { origin_us: u64 },
-    Began { seq: u64, at_us: u64, step: u64, chosen: Vec<u64> },
-    Ended { seq: u64, at_us: u64, step: u64, work: Vec<WireWork> },
-    Sequence { seq: u64, at_us: u64, task: u64, mind: uuid::Uuid, change: WireChange },
+    Began {
+        seq: u64,
+        at_us: u64,
+        step: u64,
+        chosen: Vec<u64>,
+    },
+    Ended {
+        seq: u64,
+        at_us: u64,
+        step: u64,
+        work: Vec<WireWork>,
+    },
+    Sequence {
+        seq: u64,
+        at_us: u64,
+        task: u64,
+        mind: uuid::Uuid,
+        change: WireChange,
+    },
     /// `count` records the engine's ring could not keep, at this position.
     Missed { seq: u64, count: u64 },
 }
@@ -113,22 +133,63 @@ impl Reader<'_> {
         let engine = self.engine;
         match record {
             Record::Opened { origin_us } => self.anchor = Some((Instant::now(), origin_us)),
-            Record::Began { seq, at_us, step, chosen } => {
+            Record::Began {
+                seq,
+                at_us,
+                step,
+                chosen,
+            } => {
                 self.sequenced(seq);
                 let chosen = chosen.into_iter().map(SequenceId).collect();
-                self.sink.record(self.when(at_us)?, WorkloadEvent::StepBegan { engine, step: StepId(step), chosen });
+                self.sink.record(
+                    self.when(at_us)?,
+                    WorkloadEvent::StepBegan {
+                        engine,
+                        step: StepId(step),
+                        chosen,
+                    },
+                );
             }
-            Record::Ended { seq, at_us, step, work } => {
+            Record::Ended {
+                seq,
+                at_us,
+                step,
+                work,
+            } => {
                 self.sequenced(seq);
                 let work = work
                     .into_iter()
-                    .map(|w| StepWork { sequence: SequenceId(w.task), depth: w.depth, prefilled: w.prefilled, decoded: w.decoded, accepted_draft: w.accepted_draft })
+                    .map(|w| StepWork {
+                        sequence: SequenceId(w.task),
+                        depth: w.depth,
+                        prefilled: w.prefilled,
+                        decoded: w.decoded,
+                        accepted_draft: w.accepted_draft,
+                    })
                     .collect();
-                self.sink.record(self.when(at_us)?, WorkloadEvent::StepEnded { engine, step: StepId(step), work });
+                self.sink.record(
+                    self.when(at_us)?,
+                    WorkloadEvent::StepEnded {
+                        engine,
+                        step: StepId(step),
+                        work,
+                    },
+                );
             }
-            Record::Sequence { seq, at_us, task, mind, change } => {
+            Record::Sequence {
+                seq,
+                at_us,
+                task,
+                mind,
+                change,
+            } => {
                 self.sequenced(seq);
-                let event = WorkloadEvent::Sequence { engine, sequence: SequenceId(task), mind: OwnerId(mind), change: change.typed() };
+                let event = WorkloadEvent::Sequence {
+                    engine,
+                    sequence: SequenceId(task),
+                    mind: OwnerId(mind),
+                    change: change.typed(),
+                };
                 self.sink.record(self.when(at_us)?, event);
             }
             Record::Missed { seq, count } => {
@@ -150,15 +211,33 @@ pub struct StepSource<'a> {
 }
 
 /// Record `source`'s step stream into `sink` until it ends.
-pub async fn record_steps(client: &reqwest::Client, source: StepSource<'_>, sink: &dyn CaptureSink<WorkloadEvent>) -> StepStreamEnd {
+pub async fn record_steps(
+    client: &reqwest::Client,
+    source: StepSource<'_>,
+    sink: &dyn CaptureSink<WorkloadEvent>,
+) -> StepStreamEnd {
     use futures::StreamExt;
-    let StepSource { root, engine, capacity } = source;
-    let response = match client.get(format!("{root}/engine/steps")).query(&[("capacity", capacity.get())]).send().await {
+    let StepSource {
+        root,
+        engine,
+        capacity,
+    } = source;
+    let response = match client
+        .get(format!("{root}/engine/steps"))
+        .query(&[("capacity", capacity.get())])
+        .send()
+        .await
+    {
         Ok(response) if response.status().is_success() => response,
         Ok(response) => return StepStreamEnd::Refused(response.status()),
         Err(error) => return StepStreamEnd::Unreachable(error),
     };
-    let mut reader = Reader { engine, sink, anchor: None, next_seq: 0 };
+    let mut reader = Reader {
+        engine,
+        sink,
+        anchor: None,
+        next_seq: 0,
+    };
     let mut pending = String::new();
     let mut body = response.bytes_stream();
     while let Some(chunk) = body.next().await {

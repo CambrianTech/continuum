@@ -57,7 +57,9 @@ impl RosterHold {
 }
 
 fn hold_path() -> Option<PathBuf> {
-    crate::paths::continuum_home().ok().map(|h| h.join("roster-hold.json"))
+    crate::paths::continuum_home()
+        .ok()
+        .map(|h| h.join("roster-hold.json"))
 }
 
 /// Where a lapsed hold is kept: no longer gating anything, but the decision it encoded
@@ -76,7 +78,11 @@ pub fn last_recorded() -> Option<RosterHold> {
 /// Testable core of [`last_recorded`]: the active file (even past its expiry), else the
 /// lapsed record beside it.
 pub fn last_recorded_at(active: &std::path::Path) -> Option<RosterHold> {
-    let read = |p: &std::path::Path| std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<RosterHold>(&b).ok());
+    let read = |p: &std::path::Path| {
+        std::fs::read(p)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<RosterHold>(&b).ok())
+    };
     read(active).or_else(|| read(&lapsed_path_for(active)))
 }
 
@@ -97,7 +103,8 @@ pub fn active() -> Option<RosterHold> {
 /// and replaced by [`set`] / [`clear`], the only writers. It was read and parsed on
 /// every `seats()` call (card 948c30c2). `None` inside = read, and no hold stands;
 /// the outer `None` = not read yet (or a write invalidated it).
-static OPERATOR_HELD: parking_lot::RwLock<Option<Option<RosterHold>>> = parking_lot::RwLock::new(None);
+static OPERATOR_HELD: parking_lot::RwLock<Option<Option<RosterHold>>> =
+    parking_lot::RwLock::new(None);
 
 fn operator_hold(now: u64) -> Option<RosterHold> {
     let held = OPERATOR_HELD.read().clone();
@@ -182,8 +189,11 @@ pub fn set(only: Vec<String>, minutes: u64, reason: String) -> Result<RosterHold
         std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&hold).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    std::fs::write(
+        &tmp,
+        serde_json::to_vec_pretty(&hold).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &path).map_err(|e| format!("promote {}: {e}", path.display()))?;
     drop_held();
     Ok(hold)
@@ -204,11 +214,21 @@ mod tests {
     // (the fixture the host and spawner tests seat with).
     #[test]
     fn a_named_team_hold_gates_by_name() {
-        let hold = from_team_names(vec!["Atlas".into(), "Kira".into()], 1_000).expect("a named team holds");
+        let hold = from_team_names(vec!["Atlas".into(), "Kira".into()], 1_000)
+            .expect("a named team holds");
         assert!(hold.allows("atlas") && hold.allows("Kira"));
-        assert!(!hold.allows("Cyrus"), "not named = not seated while the hold stands");
-        assert!(!hold.expired(1_000 + 59 * 60 * 1000), "stands for the hour it was derived for");
-        assert!(from_team_names(vec![], 1_000).is_none(), "no team named = no hold, the roster seats as before");
+        assert!(
+            !hold.allows("Cyrus"),
+            "not named = not seated while the hold stands"
+        );
+        assert!(
+            !hold.expired(1_000 + 59 * 60 * 1000),
+            "stands for the hour it was derived for"
+        );
+        assert!(
+            from_team_names(vec![], 1_000).is_none(),
+            "no team named = no hold, the roster seats as before"
+        );
     }
 
     // what this catches: the whole contract in one pass — a hold gates by name
@@ -230,24 +250,40 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec(&hold).expect("ser")).expect("write");
 
         let live = active_at(&path, 5_000).expect("hold is live before until_ms");
-        assert!(live.allows("Atlas") && live.allows("atlas"), "name match is case-insensitive");
+        assert!(
+            live.allows("Atlas") && live.allows("atlas"),
+            "name match is case-insensitive"
+        );
         assert!(!live.allows("Benchy"), "unlisted citizens are held out");
 
-        assert!(active_at(&path, 10_000).is_none(), "hold lapses AT until_ms");
+        assert!(
+            active_at(&path, 10_000).is_none(),
+            "hold lapses AT until_ms"
+        );
         assert!(!path.exists(), "a lapsed hold self-cleans");
         let kept = last_recorded_at(&path).expect("the lapsed hold is kept as the last record");
-        assert_eq!(kept.only, vec!["Atlas".to_string()], "its allow-list survives the lapse");
+        assert_eq!(
+            kept.only,
+            vec!["Atlas".to_string()],
+            "its allow-list survives the lapse"
+        );
 
         std::fs::write(&path, b"{not json").expect("write corrupt");
         assert!(active_at(&path, 0).is_none(), "corrupt hold fails OPEN");
-        assert!(!path.exists(), "corrupt hold is removed, not left to re-fail");
+        assert!(
+            !path.exists(),
+            "corrupt hold is removed, not left to re-fail"
+        );
     }
 
     // what this catches: an empty allow-list silently becoming a fleet outage,
     // and unbounded holds outliving the operator's memory of setting them.
     #[test]
     fn empty_allow_list_is_refused_and_minutes_are_capped() {
-        assert!(set(vec![], 10, "x".into()).is_err(), "empty only-list must refuse");
+        assert!(
+            set(vec![], 10, "x".into()).is_err(),
+            "empty only-list must refuse"
+        );
         // (set() writes to the real home path; only the refusal branch is
         // exercised here — the write path is covered by the gating test's
         // hand-written file, keeping this test filesystem-neutral.)

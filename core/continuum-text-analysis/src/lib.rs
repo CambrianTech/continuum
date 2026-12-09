@@ -10,6 +10,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod ascii_case;
 pub mod garbage_detection;
 pub mod loop_detection;
 pub mod mention_detection;
@@ -18,7 +19,6 @@ mod scan;
 pub mod similarity;
 pub mod types;
 pub mod validation;
-pub mod ascii_case;
 
 pub use garbage_detection::is_garbage;
 pub use loop_detection::{has_truncated_tool_call, LoopDetector};

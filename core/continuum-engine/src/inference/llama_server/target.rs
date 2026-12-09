@@ -92,7 +92,6 @@ pub struct ServingTarget {
     pub vision_sidecar: bool,
 }
 
-
 /// Where a serving lane's model weights are resident — see [`ServingTarget::placement`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -119,13 +118,14 @@ impl LanePlacement {
     }
 }
 
-
 /// Where the host's serving plan places MAIN lanes. `CONTINUUM_SERVING_PLACEMENT=cpu` in
 /// config.env (the layer the installer writes — #3729's Intel-Mac arm builds the server
 /// with Metal OFF and records the decision here) pins every main lane to the CPU; anything
 /// else is the GPU. A decision, read from config, never a raw env var (concurrency guide).
 pub fn main_lane_placement() -> LanePlacement {
-    placement_from_config(continuum_base::config_env::read("CONTINUUM_SERVING_PLACEMENT").as_deref())
+    placement_from_config(
+        continuum_base::config_env::read("CONTINUUM_SERVING_PLACEMENT").as_deref(),
+    )
 }
 
 /// The pool the main lane's bytes live in: the ONE decision every serving site keyed by a
@@ -137,14 +137,12 @@ pub fn serving_pool_kind() -> crate::resources::ResourceKind {
     main_lane_placement().pool_kind()
 }
 
-
 pub fn placement_from_config(value: Option<&str>) -> LanePlacement {
     match value.map(|v| v.trim().to_ascii_lowercase()) {
         Some(v) if v == "cpu" => LanePlacement::Cpu,
         _ => LanePlacement::Gpu,
     }
 }
-
 
 /// One LoRA genome layer to load into the serving catalog at spawn. The `path`
 /// is llama.cpp's load identity (what `--lora` takes and what the per-request
@@ -156,7 +154,6 @@ pub struct AdapterEntry {
     /// Absolute path to the GGUF-lora the server loads via `--lora`.
     pub path: PathBuf,
 }
-
 
 impl ServingTarget {
     /// The model id the running server should report — used to decide whether a
@@ -207,7 +204,6 @@ impl ServingTarget {
         cold_expert_offload_ot(&p.hot_layers, p.n_layers)
     }
 }
-
 
 /// Build the `--override-tensor` (`-ot`) VALUE that offloads every COLD MoE layer's
 /// stacked expert tensor to CPU, keeping `hot_layers` on the GPU (the default placement).

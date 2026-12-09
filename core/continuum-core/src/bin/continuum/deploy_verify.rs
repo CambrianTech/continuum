@@ -30,11 +30,15 @@ pub(super) const CLI_BUILD_SHA: &str = env!("CONTINUUM_BUILD_GIT_SHA");
 /// dark reboot's rollback (`dark_build::PreviousCore::restore`) proves what came back with it.
 pub(super) async fn restored_build_identity(slot: &Path) -> Result<String, String> {
     let expected = binary_build_sha(slot).await?;
-    let actual = running_core_build_sha("restore-verify").await?.unwrap_or_default(); // unwrap_or_default: an absent sha is the mismatch the check below names
+    let actual = running_core_build_sha("restore-verify")
+        .await?
+        .unwrap_or_default(); // unwrap_or_default: an absent sha is the mismatch the check below names
     if sha_matches(&actual, &expected) {
         Ok(expected)
     } else {
-        Err(format!("the slot holds {expected} but the answering core reports {actual:?}"))
+        Err(format!(
+            "the slot holds {expected} but the answering core reports {actual:?}"
+        ))
     }
 }
 
@@ -44,7 +48,10 @@ pub(super) async fn restored_build_identity(slot: &Path) -> Result<String, Strin
 /// read both the deploy receipt and the rollback's identity check use.
 pub(super) async fn running_core_build_sha(what: &str) -> Result<Option<String>, String> {
     let reply = running_core_provenance("ping", what).await?;
-    Ok(reply.get("buildSha").and_then(|v| v.as_str()).map(str::to_string))
+    Ok(reply
+        .get("buildSha")
+        .and_then(|v| v.as_str())
+        .map(str::to_string))
 }
 
 pub(super) async fn running_core_provenance(command: &str, what: &str) -> Result<Value, String> {
@@ -52,13 +59,15 @@ pub(super) async fn running_core_provenance(command: &str, what: &str) -> Result
 }
 
 /// [`running_core_provenance`] with `params`: the one bounded call to the running core.
-pub(super) async fn running_core_call(command: &str, params: Value, what: &str) -> Result<Value, String> {
+pub(super) async fn running_core_call(
+    command: &str,
+    params: Value,
+    what: &str,
+) -> Result<Value, String> {
     let socket = socket_path();
     let reply = tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        connection()
-            .commands()
-            .execute_value(command, params),
+        connection().commands().execute_value(command, params),
     )
     .await
     .map_err(|_| {

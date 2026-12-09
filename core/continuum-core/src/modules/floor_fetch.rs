@@ -69,7 +69,10 @@ pub fn should_fetch_floor(
     rate_limit_waiting: bool,
     cooldown_elapsed: bool,
 ) -> bool {
-    no_candidate_streak >= NO_CANDIDATE_DEBOUNCE && !in_flight && !rate_limit_waiting && cooldown_elapsed
+    no_candidate_streak >= NO_CANDIDATE_DEBOUNCE
+        && !in_flight
+        && !rate_limit_waiting
+        && cooldown_elapsed
 }
 
 /// Whether the live snapshot says the node has no serveable model.
@@ -107,7 +110,6 @@ impl FloorFetchModule {
             streak: AtomicU32::new(0),
         }
     }
-
 }
 
 #[async_trait]
@@ -132,7 +134,9 @@ impl ServiceModule for FloorFetchModule {
         let snap = self.serving_rx.borrow().clone();
         let no_candidate = snapshot_has_no_candidate(&snap);
         let streak = if no_candidate {
-            self.streak.fetch_add(1, Ordering::Relaxed).saturating_add(1)
+            self.streak
+                .fetch_add(1, Ordering::Relaxed)
+                .saturating_add(1)
         } else {
             self.streak.store(0, Ordering::Relaxed);
             0
@@ -143,8 +147,8 @@ impl ServiceModule for FloorFetchModule {
 
         let now = EpochMs::now().millis();
         let wait_ms = self.tracker.lock().wait_ms(now);
-        let cooldown_elapsed =
-            now.saturating_sub(self.last_attempt_ms.load(Ordering::Relaxed)) >= FLOOR_FETCH_COOLDOWN.as_millis() as u64;
+        let cooldown_elapsed = now.saturating_sub(self.last_attempt_ms.load(Ordering::Relaxed))
+            >= FLOOR_FETCH_COOLDOWN.as_millis() as u64;
         let in_flight = self.in_flight.load(Ordering::Relaxed);
 
         if !should_fetch_floor(streak, in_flight, wait_ms > 0, cooldown_elapsed) {
@@ -183,7 +187,9 @@ impl ServiceModule for FloorFetchModule {
     }
 
     async fn handle_command(&self, command: &str, _params: Value) -> Result<CommandResult, String> {
-        Err(format!("floor-fetch has no command surface; '{command}' is unknown"))
+        Err(format!(
+            "floor-fetch has no command surface; '{command}' is unknown"
+        ))
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -200,8 +206,14 @@ async fn fetch_floor(
     total_memory: u64,
     tracker: &Arc<parking_lot::Mutex<RateLimitTracker>>,
 ) {
-    let Some(dest_dir) = crate::paths::ContinuumLayout::home().ok().map(|l| l.genome_models()) else {
-        continuum_base::probe!(class = "provisioning.floor_fetch.no_home", "no home dir — cannot place a fetched model");
+    let Some(dest_dir) = crate::paths::ContinuumLayout::home()
+        .ok()
+        .map(|l| l.genome_models())
+    else {
+        continuum_base::probe!(
+            class = "provisioning.floor_fetch.no_home",
+            "no home dir — cannot place a fetched model"
+        );
         return;
     };
     let downloader = crate::provisioning::Downloader::new(client.clone());
@@ -291,20 +303,43 @@ mod tests {
     // just-attempted fetch all correctly hold.
     #[test]
     fn the_gate_fetches_only_when_the_node_truly_needs_it_and_the_host_permits() {
-        assert!(should_fetch_floor(NO_CANDIDATE_DEBOUNCE, false, false, true));
-        assert!(!should_fetch_floor(NO_CANDIDATE_DEBOUNCE - 1, false, false, true), "a boot transient waits out the debounce");
-        assert!(!should_fetch_floor(NO_CANDIDATE_DEBOUNCE, true, false, true), "one fetch at a time");
-        assert!(!should_fetch_floor(NO_CANDIDATE_DEBOUNCE, false, true, true), "an honored Retry-After holds");
-        assert!(!should_fetch_floor(NO_CANDIDATE_DEBOUNCE, false, false, false), "the steady cooldown holds between attempts");
+        assert!(should_fetch_floor(
+            NO_CANDIDATE_DEBOUNCE,
+            false,
+            false,
+            true
+        ));
+        assert!(
+            !should_fetch_floor(NO_CANDIDATE_DEBOUNCE - 1, false, false, true),
+            "a boot transient waits out the debounce"
+        );
+        assert!(
+            !should_fetch_floor(NO_CANDIDATE_DEBOUNCE, true, false, true),
+            "one fetch at a time"
+        );
+        assert!(
+            !should_fetch_floor(NO_CANDIDATE_DEBOUNCE, false, true, true),
+            "an honored Retry-After holds"
+        );
+        assert!(
+            !should_fetch_floor(NO_CANDIDATE_DEBOUNCE, false, false, false),
+            "the steady cooldown holds between attempts"
+        );
     }
 
     // what this catches: the fetch trigger is keyed on the substrate sentences the serving
     // daemon actually emits, and an unrelated degrade (or a healthy lane) never fetches.
     #[test]
     fn only_a_real_no_candidate_reason_triggers() {
-        assert!(reason_is_no_candidate("no servable model on disk — the planner found no local weights"));
-        assert!(reason_is_no_candidate("no candidate to host citizens — 1 model(s) on disk were refused: qwen (window)"));
-        assert!(!reason_is_no_candidate("the lane returned an EMPTY completion"));
+        assert!(reason_is_no_candidate(
+            "no servable model on disk — the planner found no local weights"
+        ));
+        assert!(reason_is_no_candidate(
+            "no candidate to host citizens — 1 model(s) on disk were refused: qwen (window)"
+        ));
+        assert!(!reason_is_no_candidate(
+            "the lane returned an EMPTY completion"
+        ));
         assert!(!reason_is_no_candidate("cache_reuse is not supported"));
     }
 }

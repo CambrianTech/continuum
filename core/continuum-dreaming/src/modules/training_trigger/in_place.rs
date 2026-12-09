@@ -16,9 +16,10 @@ use uuid::Uuid;
 /// PURE: the example a row's next step starts at: past everything its journal row, its learner's
 /// newest generation and its volatile progress hold (a row neither names holds none there).
 pub(crate) fn start(journal: u32, checkpointed: Option<u32>, progress: Option<u32>) -> u32 {
-    journal.max(checkpointed.unwrap_or(0)).max(progress.unwrap_or(0)) // unwrap_or: a row the generation or progress does not name holds none there
+    journal
+        .max(checkpointed.unwrap_or(0))
+        .max(progress.unwrap_or(0)) // unwrap_or: a row the generation or progress does not name holds none there
 }
-
 
 /// What a bucket learns with, decided before any engine is touched: the competence decision, its
 /// policy, and the bucket's newest generation (projected, so a crash between a commit and its
@@ -54,15 +55,27 @@ pub(crate) async fn decide(
     pending: Pending<'_>,
     in_flight: &[(Uuid, crate::genome::signature::GeneSignature)],
 ) -> Result<Decision, String> {
-    let Pending { row, examples, mut signature } = pending;
+    let Pending {
+        row,
+        examples,
+        mut signature,
+    } = pending;
     // WHICH gene this competence trains, by the one rule (competence::decide): the bucket's pending
     // examples are the competence; nothing of hers learns it yet (no learner is seated for it).
     if let Some(sig) = signature.as_mut() {
-        let asking = super::competence::Asking { persona_id: key.persona_id, persona_name: &row.persona_name, trait_kind: &key.trait_kind, base_model: &key.base_model, examples };
+        let asking = super::competence::Asking {
+            persona_id: key.persona_id,
+            persona_name: &row.persona_name,
+            trait_kind: &key.trait_kind,
+            base_model: &key.base_model,
+            examples,
+        };
         let adoption = crate::genome::gene_trial::Adoption::default_paths();
         match super::competence::decide(&asking, sig, &adoption, in_flight).await {
             Ok(crate::genome::competence::Decision::Mint) => {}
-            Ok(crate::genome::competence::Decision::Fork { parent, .. }) => sig.parent = Some(parent), // learned from the base with its lineage, as the trainer it replaces did
+            Ok(crate::genome::competence::Decision::Fork { parent, .. }) => {
+                sig.parent = Some(parent)
+            } // learned from the base with its lineage, as the trainer it replaces did
             Ok(crate::genome::competence::Decision::Reuse { gene, similarity }) => {
                 super::competence::reuse(&asking, &gene, similarity, &adoption).await; // probed either way; the examples wait for its trial
                 return Ok(Decision::NotNow);
@@ -91,9 +104,12 @@ pub(crate) async fn decide(
     if let Some(generation) = &generation {
         store.project(generation).await?; // a crash between a commit and its projection is repaired here
     }
-    Ok(Decision::Learn(Decided { policy, signature, generation }))
+    Ok(Decision::Learn(Decided {
+        policy,
+        signature,
+        generation,
+    }))
 }
-
 
 /// The buckets with a pending submission, split by whether `served_model` names their base: keys
 /// only (a projected scan of the pending journal), so a pass never holds another bucket's rows. A
@@ -105,18 +121,30 @@ pub(crate) struct Waiting {
     pub(crate) elsewhere: Vec<BucketKey>,
 }
 
-pub(crate) async fn waiting_by_base(store: &super::durable::DurableStore, served_model: &str) -> Result<Waiting, String> {
+pub(crate) async fn waiting_by_base(
+    store: &super::durable::DurableStore,
+    served_model: &str,
+) -> Result<Waiting, String> {
     let keys = store.pending_keys().await?;
-    let (here, elsewhere) = keys.into_iter().partition(|key| crate::model_registry::artifacts::names_the_same_base(served_model, &key.base_model));
+    let (here, elsewhere) = keys.into_iter().partition(|key| {
+        crate::model_registry::artifacts::names_the_same_base(served_model, &key.base_model)
+    });
     Ok(Waiting { here, elsewhere })
 }
 
 /// PURE: the competences of `key`'s persona already learning on `key`'s base, from the seated
 /// learners `seats` (bucket, seat id, signature): her others on this base, never this bucket, another
 /// persona's, or another base's; a learner without a signature is not comparable and is left out.
-pub(crate) fn in_flight<'a, S: Clone + 'a>(key: &BucketKey, seats: impl Iterator<Item = (&'a BucketKey, Uuid, Option<&'a S>)>) -> Vec<(Uuid, S)> {
+pub(crate) fn in_flight<'a, S: Clone + 'a>(
+    key: &BucketKey,
+    seats: impl Iterator<Item = (&'a BucketKey, Uuid, Option<&'a S>)>,
+) -> Vec<(Uuid, S)> {
     seats
-        .filter(|(other, _, _)| *other != key && other.persona_id == key.persona_id && other.base_model == key.base_model)
+        .filter(|(other, _, _)| {
+            *other != key
+                && other.persona_id == key.persona_id
+                && other.base_model == key.base_model
+        })
         .filter_map(|(_, id, signature)| signature.cloned().map(|signature| (id, signature)))
         .collect()
 }
@@ -137,11 +165,13 @@ pub(crate) fn bucket_stem(key: &BucketKey) -> String {
     format!("{}-{hex}", key.persona_id.simple())
 }
 
-
-
 impl TrainingTriggerState {
     /// `key`'s newest generation, offered as a candidate the way the sweep offers every bucket's.
-    pub(crate) async fn sweep_bucket(self: &Arc<Self>, key: &BucketKey, served_model: &str) -> Result<(), String> {
+    pub(crate) async fn sweep_bucket(
+        self: &Arc<Self>,
+        key: &BucketKey,
+        served_model: &str,
+    ) -> Result<(), String> {
         let store = self.durable.require()?;
         match store.checkpoint_of(key).await? {
             Some(current) => self.sweep_candidates(vec![current], served_model).await,
@@ -167,13 +197,24 @@ impl TrainingTriggerState {
     }
 
     /// Take each due candidate in `page` whose base `served_model` serves, under its bucket's gate.
-    async fn sweep_candidates(self: &Arc<Self>, page: Vec<LearnCheckpoint>, served_model: &str) -> Result<(), String> {
+    async fn sweep_candidates(
+        self: &Arc<Self>,
+        page: Vec<LearnCheckpoint>,
+        served_model: &str,
+    ) -> Result<(), String> {
         for generation in page {
-            if !crate::model_registry::artifacts::names_the_same_base(served_model, &generation.base_model) {
+            if !crate::model_registry::artifacts::names_the_same_base(
+                served_model,
+                &generation.base_model,
+            ) {
                 continue;
             }
             // under the bucket's owned gate, so it is ordered with that bucket's learning
-            let key = BucketKey { persona_id: generation.persona_id, trait_kind: generation.trait_kind.clone(), base_model: generation.base_model.clone() };
+            let key = BucketKey {
+                persona_id: generation.persona_id,
+                trait_kind: generation.trait_kind.clone(),
+                base_model: generation.base_model.clone(),
+            };
             let persona = key.persona_id;
             let swept = self
                 .run_owned(key, super::OwnedKind::Sweep, move |state, key| async move {
@@ -203,18 +244,27 @@ async fn evict(key: &BucketKey, current: &LearnCheckpoint) {
             "the bucket's generation name is not its own pattern; nothing of it is evicted");
         return;
     };
-    let Some(dir) = std::path::Path::new(&current.path).parent().map(std::path::Path::to_path_buf) else {
+    let Some(dir) = std::path::Path::new(&current.path)
+        .parent()
+        .map(std::path::Path::to_path_buf)
+    else {
         return; // a generation path with no directory names no train dir
     };
     let swept = tokio::task::spawn_blocking(move || evict::sweep(&dir, &stem, newest)).await;
     match swept {
         Ok(Ok(0)) => {}
-        Ok(Ok(deleted)) => continuum_base::probe!(class = "training.in_place.evicted", persona = %key.persona_id, deleted = deleted as u64,
-            "a bucket's superseded generations left the train dir"),
-        Ok(Err(why)) => continuum_base::probe!(class = "training.in_place.evict_failed", persona = %key.persona_id, reason = %why,
-            "a bucket's old files could not all be deleted; the next sweep tries again"),
-        Err(join) => continuum_base::probe!(class = "training.in_place.evict_failed", persona = %key.persona_id, reason = %join,
-            "a bucket's eviction task ended without an answer; the next sweep tries again"),
+        Ok(Ok(deleted)) => {
+            continuum_base::probe!(class = "training.in_place.evicted", persona = %key.persona_id, deleted = deleted as u64,
+            "a bucket's superseded generations left the train dir")
+        }
+        Ok(Err(why)) => {
+            continuum_base::probe!(class = "training.in_place.evict_failed", persona = %key.persona_id, reason = %why,
+            "a bucket's old files could not all be deleted; the next sweep tries again")
+        }
+        Err(join) => {
+            continuum_base::probe!(class = "training.in_place.evict_failed", persona = %key.persona_id, reason = %join,
+            "a bucket's eviction task ended without an answer; the next sweep tries again")
+        }
     }
 }
 

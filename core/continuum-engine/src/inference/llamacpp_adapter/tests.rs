@@ -30,7 +30,10 @@ fn for_launch_populates_all_overrides_from_the_launch() {
         PathBuf::from("/tmp/test-qwen2.5-0.5b-instruct-q4_k_m.gguf")
     );
     assert_eq!(adapter.default_model, launch.model_id);
-    assert!(matches!(adapter.generation, GenerationSupport::Enabled { context: 2048 }));
+    assert!(matches!(
+        adapter.generation,
+        GenerationSupport::Enabled { context: 2048 }
+    ));
     assert_eq!(adapter.n_seq_max_override, Some(1));
     assert_eq!(adapter.n_ubatch_override, Some(512));
     assert_eq!(adapter.n_gpu_layers_override, Some(0));
@@ -122,8 +125,7 @@ fn try_new_from_errors_when_no_llamacpp_local_rows() {
 
 #[test]
 fn json_object_response_format_enables_json_grammar() {
-    let sampling =
-        sampling_config_from_request(&text_request(Some(ResponseFormat::JsonObject)));
+    let sampling = sampling_config_from_request(&text_request(Some(ResponseFormat::JsonObject)));
     assert_eq!(sampling.grammar.as_deref(), Some(JSON_GRAMMAR));
 }
 
@@ -312,12 +314,15 @@ async fn owned_gene_page_in_changes_output() {
         .expect("base generation failed")
         .text;
     let out_gene = adapter
-        .generate_text(make_req(Some(vec![ActiveAdapterRequest {
-            name: "coder-3b-dense".to_string(),
-            path: gene.clone(),
-            domain: "code".to_string(),
-            scale: 1.0,
-        }])), crate::ai::adapter::Dispatched::fixture())
+        .generate_text(
+            make_req(Some(vec![ActiveAdapterRequest {
+                name: "coder-3b-dense".to_string(),
+                path: gene.clone(),
+                domain: "code".to_string(),
+                scale: 1.0,
+            }])),
+            crate::ai::adapter::Dispatched::fixture(),
+        )
         .await
         .expect("gene generation failed")
         .text;
@@ -336,9 +341,18 @@ async fn owned_gene_page_in_changes_output() {
 #[tokio::test]
 async fn embedding_only_adapter_refuses_generation_before_model_loading() {
     let adapter = LlamaCppAdapter::with_model_id(
-        PathBuf::from("/nonexistent/embedding-only.gguf"), "embedding-only".into());
-    let result = adapter.generate_text(TextGenerationRequest::default(), crate::ai::adapter::Dispatched::fixture()).await;
-    assert_eq!(result.expect_err("unsupported operation"),
-        "embedding-only adapter does not support text generation");
+        PathBuf::from("/nonexistent/embedding-only.gguf"),
+        "embedding-only".into(),
+    );
+    let result = adapter
+        .generate_text(
+            TextGenerationRequest::default(),
+            crate::ai::adapter::Dispatched::fixture(),
+        )
+        .await;
+    assert_eq!(
+        result.expect_err("unsupported operation"),
+        "embedding-only adapter does not support text generation"
+    );
     assert!(adapter.backend.read().is_none());
 }

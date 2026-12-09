@@ -56,7 +56,15 @@ impl<const D: usize, const M: usize> Ridge<D, M> {
             gram[i][i] = PRIOR;
             factor[i][i] = PRIOR.sqrt();
         }
-        Self { gram, moment: [[0.0; D]; M], residual: [Ewma::new(smoothing); M], factor, weights: [[0.0; D]; M], keep, smoothing }
+        Self {
+            gram,
+            moment: [[0.0; D]; M],
+            residual: [Ewma::new(smoothing); M],
+            factor,
+            weights: [[0.0; D]; M],
+            keep,
+            smoothing,
+        }
     }
 
     /// The memory it was built with, in observations.
@@ -70,20 +78,35 @@ impl<const D: usize, const M: usize> Ridge<D, M> {
             mean[m] = dot(weights, x);
         }
         let z = forward(&self.factor, x);
-        Predicted { mean, width: dot(&z, &z).sqrt() }
+        Predicted {
+            mean,
+            width: dot(&z, &z).sqrt(),
+        }
     }
 
     /// Each target's residual scale: the root mean squared error of its predictions so far, in its own
     /// units; `Unmeasured` before its first observation.
     pub fn scale(&self, target: usize) -> Measured<f64> {
-        self.residual.get(target).map_or(Measured::Unmeasured, |residual| residual.mean().value().map_or(Measured::Unmeasured, |square| Measured::Value(square.sqrt())))
+        self.residual
+            .get(target)
+            .map_or(Measured::Unmeasured, |residual| {
+                residual
+                    .mean()
+                    .value()
+                    .map_or(Measured::Unmeasured, |square| {
+                        Measured::Value(square.sqrt())
+                    })
+            })
     }
 
     /// Learn that features `x` led to targets `y`. Refused (the learner unchanged) when the decayed
     /// Gram matrix does not factor, which a prior of at least `PRIOR·I` rules out short of a NaN input.
     pub fn observe(&mut self, x: &[f64; D], y: &[f64; M]) -> Result<(), Refused> {
         if !x.iter().chain(y.iter()).all(|value| value.is_finite()) {
-            return Err(Refused::State { algorithm: "ridge", bytes: 0 });
+            return Err(Refused::State {
+                algorithm: "ridge",
+                bytes: 0,
+            });
         }
         let mut gram = self.gram;
         for i in 0..D {
@@ -92,7 +115,10 @@ impl<const D: usize, const M: usize> Ridge<D, M> {
                 gram[i][j] = self.keep * (gram[i][j] - prior) + prior + x[i] * x[j];
             }
         }
-        let factor = cholesky(&gram).ok_or(Refused::State { algorithm: "ridge", bytes: 0 })?;
+        let factor = cholesky(&gram).ok_or(Refused::State {
+            algorithm: "ridge",
+            bytes: 0,
+        })?;
         for m in 0..M {
             self.residual[m].observe((y[m] - dot(&self.weights[m], x)).powi(2));
             for i in 0..D {
@@ -108,7 +134,12 @@ impl<const D: usize, const M: usize> Ridge<D, M> {
     /// The bytes of what it learned: the Gram matrix, the moments, each residual scale (a flag byte,
     /// then its mean square).
     pub fn save(&self, into: &mut Vec<u8>) {
-        for value in self.gram.iter().flatten().chain(self.moment.iter().flatten()) {
+        for value in self
+            .gram
+            .iter()
+            .flatten()
+            .chain(self.moment.iter().flatten())
+        {
             into.extend_from_slice(&value.to_le_bytes());
         }
         for residual in &self.residual {
@@ -123,11 +154,19 @@ impl<const D: usize, const M: usize> Ridge<D, M> {
 
     /// The bytes `save` wrote for this shape, or refused whole.
     pub fn load(&mut self, from: &[u8], algorithm: &'static str) -> Result<(), Refused> {
-        let refused = Refused::State { algorithm, bytes: from.len() };
+        let refused = Refused::State {
+            algorithm,
+            bytes: from.len(),
+        };
         if from.len() != Self::saved_len() {
             return Err(refused);
         }
-        let mut reals = from.chunks_exact(8).map(|bytes| bytes.try_into().map(f64::from_le_bytes).map_err(|_| refused));
+        let mut reals = from.chunks_exact(8).map(|bytes| {
+            bytes
+                .try_into()
+                .map(f64::from_le_bytes)
+                .map_err(|_| refused)
+        });
         let mut gram = [[0.0; D]; D];
         let mut moment = [[0.0; D]; M];
         for value in gram.iter_mut().flatten().chain(moment.iter_mut().flatten()) {

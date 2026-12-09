@@ -33,7 +33,8 @@ fn missing(slot: &'static str) {
 
 /// Publish `text` into `room` as `persona`, through her airc citizen. `None` when she has no
 /// airc runtime on this node (nothing to speak through); `Some(Err)` when the publish failed.
-pub type RoomVoice = fn(persona: Uuid, room: Uuid, text: String) -> SlotFuture<Option<Result<(), String>>>;
+pub type RoomVoice =
+    fn(persona: Uuid, room: Uuid, text: String) -> SlotFuture<Option<Result<(), String>>>;
 
 static ROOM_VOICE: RwLock<Option<RoomVoice>> = RwLock::new(None);
 
@@ -42,7 +43,11 @@ pub fn install_room_voice(voice: RoomVoice) {
 }
 
 /// Speak into a room as her. Empty slot: probed, and nothing is published (`None`).
-pub async fn publish_in_room(persona: Uuid, room: Uuid, text: String) -> Option<Result<(), String>> {
+pub async fn publish_in_room(
+    persona: Uuid,
+    room: Uuid,
+    text: String,
+) -> Option<Result<(), String>> {
     let Some(voice) = *ROOM_VOICE.read() else {
         missing("room_voice");
         return None;
@@ -74,7 +79,14 @@ pub fn request_card_carry() {
 /// Where cognition's judgments become training credit (persona's training producer).
 pub trait CreditSink: Send + Sync + 'static {
     /// Stage a gated echo (`marker`: the gate that refused it) as a speech-discipline example.
-    fn speech_discipline(&self, persona_id: Uuid, persona_name: String, base_model: String, burst: String, marker: &'static str);
+    fn speech_discipline(
+        &self,
+        persona_id: Uuid,
+        persona_name: String,
+        base_model: String,
+        burst: String,
+        marker: &'static str,
+    );
     /// Settle the staged credit of every card that worked `instance`.
     fn settle_instance(&self, instance: &str, passed: bool);
     /// Settle one card's staged credit.
@@ -96,7 +108,13 @@ fn credit_sink(slot: &'static str) -> Option<Arc<dyn CreditSink>> {
 }
 
 /// Empty slot: probed, and the echo is not staged.
-pub fn produce_speech_discipline(persona_id: Uuid, persona_name: String, base_model: String, burst: String, marker: &'static str) {
+pub fn produce_speech_discipline(
+    persona_id: Uuid,
+    persona_name: String,
+    base_model: String,
+    burst: String,
+    marker: &'static str,
+) {
     if let Some(sink) = credit_sink("credit_sink.speech_discipline") {
         sink.speech_discipline(persona_id, persona_name, base_model, burst, marker);
     }
@@ -136,7 +154,8 @@ pub fn touch_cognition_pulse(persona: Uuid, now_ms: u64) {
 }
 
 /// Mark a room line perceived in her mind state: `room`, its `lamport` and `event`, at `now_ms`.
-pub type MarkPerceived = fn(persona: Uuid, room: Uuid, lamport: u64, event: Option<Uuid>, now_ms: u64);
+pub type MarkPerceived =
+    fn(persona: Uuid, room: Uuid, lamport: u64, event: Option<Uuid>, now_ms: u64);
 
 static MARK_PERCEIVED: RwLock<Option<MarkPerceived>> = RwLock::new(None);
 
@@ -236,7 +255,8 @@ pub async fn room_holding_card(persona: Uuid, card: Uuid) -> Option<Uuid> {
 /// What `persona`'s board shows she holds now, with the claims that ended since her last good
 /// read (STATE-DRIVEN-SURFACE.md). `None` when the read failed or she has no citizen here: a
 /// degraded read is an absence, never an empty board (which would read as every claim lost).
-pub type HeldWorkRead = fn(persona: Uuid) -> SlotFuture<Option<crate::cognition::workspace::HeldWork>>;
+pub type HeldWorkRead =
+    fn(persona: Uuid) -> SlotFuture<Option<crate::cognition::workspace::HeldWork>>;
 
 static HELD_WORK: RwLock<Option<HeldWorkRead>> = RwLock::new(None);
 
@@ -256,7 +276,8 @@ pub async fn held_work(persona: Uuid) -> Option<crate::cognition::workspace::Hel
 // ─── The pinned workspace map ────────────────────────────────────────────────────────────
 
 /// The workspace-map grounding source for `persona`, rooted at a pinned `root`.
-pub type PinnedWorkspaceMap = fn(persona: Uuid, root: &Path) -> Arc<dyn crate::cognition::rag_budget::RagSource>;
+pub type PinnedWorkspaceMap =
+    fn(persona: Uuid, root: &Path) -> Arc<dyn crate::cognition::rag_budget::RagSource>;
 
 static PINNED_WORKSPACE_MAP: RwLock<Option<PinnedWorkspaceMap>> = RwLock::new(None);
 
@@ -265,7 +286,10 @@ pub fn install_pinned_workspace_map(source: PinnedWorkspaceMap) {
 }
 
 /// Empty slot: probed, and `None`: the map keeps the root it was built with.
-pub fn pinned_workspace_map(persona: Uuid, root: &Path) -> Option<Arc<dyn crate::cognition::rag_budget::RagSource>> {
+pub fn pinned_workspace_map(
+    persona: Uuid,
+    root: &Path,
+) -> Option<Arc<dyn crate::cognition::rag_budget::RagSource>> {
     match *PINNED_WORKSPACE_MAP.read() {
         Some(source) => Some(source(persona, root)),
         None => {
@@ -300,7 +324,11 @@ pub fn lived_turn_settled_installed() -> bool {
 }
 
 /// Empty slot: probed, and nothing recorded.
-pub fn lived_turn_settled(root: &Path, peer: crate::identity::PeerId, settled: &crate::cognition::act_observe::SettleOutcome) {
+pub fn lived_turn_settled(
+    root: &Path,
+    peer: crate::identity::PeerId,
+    settled: &crate::cognition::act_observe::SettleOutcome,
+) {
     match *LIVED_TURN_SETTLED.read() {
         Some(record) => record(root, peer, settled),
         None => missing("lived_turn_settled"),

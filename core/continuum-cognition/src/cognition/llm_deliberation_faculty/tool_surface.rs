@@ -13,8 +13,11 @@ impl LlmDeliberationFaculty {
             self.surface = ToolSurface::default();
             return;
         }
-        self.surface =
-            ToolSurface::build(persona_tools::native_offers(), self.tools.clone(), crate::ai::tool_dialect::to_wire_spec);
+        self.surface = ToolSurface::build(
+            persona_tools::native_offers(),
+            self.tools.clone(),
+            crate::ai::tool_dialect::to_wire_spec,
+        );
         self.share_vocabulary();
     }
 
@@ -63,7 +66,10 @@ impl LlmDeliberationFaculty {
             return selected;
         };
         let binding = self.binding.load();
-        if !binding.adapter.accepts_tail_tools(binding.requested_model()) {
+        if !binding
+            .adapter
+            .accepts_tail_tools(binding.requested_model())
+        {
             return selected;
         }
         let head = memory.tool_head();
@@ -86,8 +92,13 @@ impl LlmDeliberationFaculty {
         let (Some(memory), Some(cost)) = (self.working_memory.as_deref(), self.act_cost()) else {
             return;
         };
-        let at = ws.now_ms.map_or_else(continuum_base::time::EpochMs::now, continuum_base::time::EpochMs::from_millis); // map_or_else: a workspace that carries no clock reading decides at now
-        let _reserved = memory.tool_head().next(at, Some(ws.room_id), grant_tokens, &cost);
+        let at = ws.now_ms.map_or_else(
+            continuum_base::time::EpochMs::now,
+            continuum_base::time::EpochMs::from_millis,
+        ); // map_or_else: a workspace that carries no clock reading decides at now
+        let _reserved = memory
+            .tool_head()
+            .next(at, Some(ws.room_id), grant_tokens, &cost);
     }
 
     /// Her native tool surfaces, as built for her tool set and model.
@@ -98,7 +109,9 @@ impl LlmDeliberationFaculty {
     /// Her hands for this act, every verb whole: her activity's surface (her core hands, or the
     /// room's recipe, with her held cards' moves) and her learned head's verbs.
     pub fn select_tool_surface(&self, ws: &Workspace) -> SelectedSurface {
-        let activity = self.surface.select(&ws.room_affordances, &ws.held.move_commands());
+        let activity = self
+            .surface
+            .select(&ws.room_affordances, &ws.held.move_commands());
         self.with_learned_head(activity)
     }
 
@@ -110,7 +123,10 @@ impl LlmDeliberationFaculty {
         let Some(memory) = self.working_memory.as_deref() else {
             return;
         };
-        let Some(cost) = memory.tool_head().turn_over_reserved(continuum_base::time::EpochMs::now()) else {
+        let Some(cost) = memory
+            .tool_head()
+            .turn_over_reserved(continuum_base::time::EpochMs::now())
+        else {
             return;
         };
         continuum_base::probe!(

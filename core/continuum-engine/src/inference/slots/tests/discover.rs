@@ -10,13 +10,25 @@ use crate::inference::slots::discover::props_status_proves_endpoint_absent;
 // both read `None`, and the adopted checkpoint refused "requires a known pool" instead of
 // discovering it. Each engine state answers its own `Probed` variant, owned launches included.
 #[tokio::test]
-async fn each_engine_state_answers_its_own_probed_variant() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = SlotDirectory { endpoints: dashmap::DashMap::new() };
-    assert!(matches!(dir.get("unprobed"), Probed::NotAsked), "never probed asks, never reads as absent");
+async fn each_engine_state_answers_its_own_probed_variant() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = SlotDirectory {
+        endpoints: dashmap::DashMap::new(),
+    };
+    assert!(
+        matches!(dir.get("unprobed"), Probed::NotAsked),
+        "never probed asks, never reads as absent"
+    );
     dir.latch_unsupported("latched");
-    assert!(matches!(dir.get("latched"), Probed::Absent(PropsAbsent)), "latched unsupported refuses with its reason");
+    assert!(
+        matches!(dir.get("latched"), Probed::Absent(PropsAbsent)),
+        "latched unsupported refuses with its reason"
+    );
     let adopted = dir.ensure_pool("adopted", 2);
-    assert!(matches!(dir.get("adopted"), Probed::Known(pool) if Arc::ptr_eq(&pool, &adopted)), "an adopted pool is known");
+    assert!(
+        matches!(dir.get("adopted"), Probed::Known(pool) if Arc::ptr_eq(&pool, &adopted)),
+        "an adopted pool is known"
+    );
 
     // An owned launch keeps what was probed before it until it verifies ready.
     for (root, before) in [("unprobed", "not asked"), ("latched", "absent")] {
@@ -25,7 +37,11 @@ async fn each_engine_state_answers_its_own_probed_variant() -> Result<(), Box<dy
         let generation = transition.start_generation()?;
         match (dir.get(root), before) {
             (Probed::NotAsked, "not asked") | (Probed::Absent(PropsAbsent), "absent") => {}
-            (_, before) => return Err(format!("an unready launch over a {before} pool changed its answer").into()),
+            (_, before) => {
+                return Err(
+                    format!("an unready launch over a {before} pool changed its answer").into(),
+                )
+            }
         }
         let contract = KvPageContract {
             model_id: "fixture".into(),
@@ -39,7 +55,10 @@ async fn each_engine_state_answers_its_own_probed_variant() -> Result<(), Box<dy
             revisions: None,
         };
         transition.ready(root, &generation, contract)?;
-        assert!(matches!(dir.get(root), Probed::Known(pool) if pool.n_slots() == 2), "a verified install is known");
+        assert!(
+            matches!(dir.get(root), Probed::Known(pool) if pool.n_slots() == 2),
+            "a verified install is known"
+        );
     }
     Ok(())
 }
@@ -81,9 +100,12 @@ fn a_loading_lane_must_not_latch_slot_affinity_off() {
 // disk, 20 ms before `ledger_adopted loaded=4` named her. A pool is published only settled, so an
 // admission racing the adoption finds no pool yet (and discovers), or finds her page restorable.
 #[tokio::test]
-async fn an_admission_racing_the_ledger_adoption_restores_her_page() -> Result<(), Box<dyn std::error::Error>> {
+async fn an_admission_racing_the_ledger_adoption_restores_her_page(
+) -> Result<(), Box<dyn std::error::Error>> {
     use crate::inference::slots::discover::{NotAdopted, SettledPageStore};
-    let dir = Arc::new(SlotDirectory { endpoints: dashmap::DashMap::new() });
+    let dir = Arc::new(SlotDirectory {
+        endpoints: dashmap::DashMap::new(),
+    });
     let root = "test://adopted-mid-restart";
     let pages = tempfile::tempdir()?;
     let engine = (4242, 1_700_000_000);
@@ -106,8 +128,13 @@ async fn an_admission_racing_the_ledger_adoption_restores_her_page() -> Result<(
                 let _ = reading.send(());
                 let _ = resume.recv(); // test: held until the admission has looked
                 let (adoption, snapshot) =
-                    crate::inference::slots::engine_generation::settle_engine_ledger(pool, &pages, engine.0, engine.1);
-                SettledPageStore { adoption: adoption.map_err(NotAdopted::Refused), snapshot }
+                    crate::inference::slots::engine_generation::settle_engine_ledger(
+                        pool, &pages, engine.0, engine.1,
+                    );
+                SettledPageStore {
+                    adoption: adoption.map_err(NotAdopted::Refused),
+                    snapshot,
+                }
             })
         }
     });
@@ -118,14 +145,26 @@ async fn an_admission_racing_the_ledger_adoption_restores_her_page() -> Result<(
     );
     looked.send(())?;
     let installed = first_probe.await?;
-    let Probed::Known(pool) = dir.get(root) else { return Err("the settled pool was not published".into()) };
+    let Probed::Known(pool) = dir.get(root) else {
+        return Err("the settled pool was not published".into());
+    };
     assert!(Arc::ptr_eq(&pool, &installed));
     let slot = pool.lease(aris).await.ok_or("test: a free slot")?;
-    assert_eq!(pool.page_on_disk(&aris), Some(true), "her page is found beside the adopted ledger, never `no_page_dir`");
-    assert!(pool.plan_paging(slot, aris).restore, "her first turn after the restart restores, never a cold prefill");
+    assert_eq!(
+        pool.page_on_disk(&aris),
+        Some(true),
+        "her page is found beside the adopted ledger, never `no_page_dir`"
+    );
+    assert!(
+        pool.plan_paging(slot, aris).restore,
+        "her first turn after the restart restores, never a cold prefill"
+    );
 
     // A second settled install (a racing probe) loses: the published pool and its settlement stand.
-    let second = dir.install_settled_pool(root, 2, |_| SettledPageStore { adoption: Err(NotAdopted::NoLiveLaneRecord), snapshot: None });
+    let second = dir.install_settled_pool(root, 2, |_| SettledPageStore {
+        adoption: Err(NotAdopted::NoLiveLaneRecord),
+        snapshot: None,
+    });
     assert!(Arc::ptr_eq(&second, &pool), "one pool per root");
     Ok(())
 }

@@ -37,18 +37,18 @@ pub mod command_envelope;
 pub mod command_events;
 pub mod command_executor;
 pub mod command_interceptor;
-pub mod dispatch_hook;
-pub mod extensions;
-pub mod ipc_ready;
 pub mod control;
+pub mod daemon;
+pub mod dispatch_hook;
 pub mod event_classes;
 pub mod event_graph;
-pub mod tracked_checkout;
-pub mod daemon;
+pub mod extensions;
 pub mod governor_bus;
 pub mod handle;
 pub mod in_process_transport;
+pub mod ipc_ready;
 pub mod late_bound;
+pub mod tracked_checkout;
 // Poisoned std locks unwrap here until card 461a951e (kernel buffers and GPU detection get
 // owners) lands; then delete this allow.
 #[allow(clippy::unwrap_used)]
@@ -58,26 +58,27 @@ pub mod module_context;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod module_harness;
 pub mod module_init_record;
-pub mod module_readiness;
 pub mod module_logger;
 pub mod module_metrics;
+pub mod module_readiness;
 pub mod orientation_shares;
+pub mod params;
 pub mod per_key_gate;
 pub mod provided_provider;
 pub mod ready_buffer;
 pub mod region_telemetry;
 pub mod registry;
-pub mod wiring_defect;
 #[allow(clippy::module_inception)]
 pub mod runtime;
 pub mod service_module;
 pub mod share_controller;
 pub mod shared_compute;
 pub mod storage_provider;
-pub mod params;
+pub mod wiring_defect;
 
 pub use boot_mode::{extract_boot_mode, BootMode, BootModeParseError};
 
+pub use admission_gate::{AdmissionGate, Permit};
 pub use artifact_handle::{ArtifactKey, ArtifactSelector, Cadence};
 pub use brain_region::{
     BrainRegion, CadenceHint, ComputeClass, MemoryClass, Orientation, PersonaLifecycle,
@@ -101,9 +102,13 @@ pub use in_process_transport::InProcessTransport;
 pub use late_bound::LateBound;
 pub use message_bus::{BusEvent, MessageBus};
 pub use module_context::ModuleContext;
-pub use storage_provider::StorageProvider;
+pub use module_init_record::{InitRecordStore, SlowestHealthyInit};
 pub use module_logger::ModuleLogger;
 pub use module_metrics::{CommandTiming, ModuleMetrics, ModuleStats};
+pub use module_readiness::{
+    DegradedReason, InitDeadline, ModuleReadiness, ModuleReadinessRow, ModuleState,
+    ModuleUnavailable,
+};
 pub use orientation_shares::{
     apportion, orientation_index, OrientationCounts, OrientationShares, ORIENTATIONS,
 };
@@ -114,22 +119,19 @@ pub use provided_provider::{
 pub use ready_buffer::{DashMapReadyBuffer, ReadyBuffer};
 pub use region_telemetry::RegionTelemetry;
 pub use registry::ModuleRegistry;
-pub use wiring_defect::{WiringDefect, WiringDefects};
-pub use admission_gate::{AdmissionGate, Permit};
 pub use runtime::{
-    await_shutdown, begin_shutdown, install_signal_shutdown, run_signal_shutdown,
-    signal_runtime, shutdown_receipt, ShutdownUnavailable, DrainOutcome, InitPlan, InitSettled, ModuleStop,
-    MeshPresence, ModuleStopOutcome, Runtime, ShutdownReceipt, SettledCustody, SettledProcess, HeldCustody, CustodyState,
-};
-pub use module_init_record::{InitRecordStore, SlowestHealthyInit};
-pub use module_readiness::{
-    DegradedReason, InitDeadline, ModuleReadiness, ModuleReadinessRow, ModuleState, ModuleUnavailable,
+    await_shutdown, begin_shutdown, install_signal_shutdown, run_signal_shutdown, shutdown_receipt,
+    signal_runtime, CustodyState, DrainOutcome, HeldCustody, InitPlan, InitSettled, MeshPresence,
+    ModuleStop, ModuleStopOutcome, Runtime, SettledCustody, SettledProcess, ShutdownReceipt,
+    ShutdownUnavailable,
 };
 pub use service_module::{
     CommandResult, CommandSchema, ModuleConfig, ModulePriority, ParamSchema, ServiceModule,
 };
 pub use share_controller::ShareController;
 pub use shared_compute::SharedCompute;
+pub use storage_provider::StorageProvider;
+pub use wiring_defect::{WiringDefect, WiringDefects};
 
 // ============================================================================
 // Global Logger Access

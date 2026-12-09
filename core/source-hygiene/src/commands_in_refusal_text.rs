@@ -32,7 +32,13 @@ pub fn declared_commands(corpus: &str) -> BTreeSet<String> {
         .filter_map(|line| {
             let code = line.trim();
             let code = code.strip_prefix("pub ").unwrap_or(code); // unwrap_or: a private const reads the same
-            let value = ["const NAME: &'static str = ", "const NAME: &str = ", "name: "].iter().find_map(|form| code.strip_prefix(form))?;
+            let value = [
+                "const NAME: &'static str = ",
+                "const NAME: &str = ",
+                "name: ",
+            ]
+            .iter()
+            .find_map(|form| code.strip_prefix(form))?;
             let (name, _) = value.strip_prefix('"')?.split_once('"')?;
             is_command_path(name).then(|| name.to_owned())
         })
@@ -43,7 +49,10 @@ pub fn declared_commands(corpus: &str) -> BTreeSet<String> {
 fn is_command_path(name: &str) -> bool {
     name.contains('/')
         && name.split('/').all(|segment| {
-            !segment.is_empty() && segment.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+            !segment.is_empty()
+                && segment
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
         })
 }
 
@@ -58,9 +67,13 @@ fn refusal_spans(code: &[Token]) -> Vec<(usize, usize)> {
     for at in 0..code.len().saturating_sub(1) {
         let open = at + 1;
         let opens = match code[at].text {
-            variant if VARIANTS.contains(&variant) => path(at, "CommandError") && code[open].is('('),
+            variant if VARIANTS.contains(&variant) => {
+                path(at, "CommandError") && code[open].is('(')
+            }
             "Refused" => path(at, "ClientError") && code[open].is('{'),
-            "error" => at >= 2 && code[at - 1].is('[') && code[at - 2].is('#') && code[open].is('('),
+            "error" => {
+                at >= 2 && code[at - 1].is('[') && code[at - 2].is('#') && code[open].is('(')
+            }
             _ => false,
         };
         if code[at].kind == Kind::Ident && opens {
@@ -76,11 +89,15 @@ fn named_in(literal: &str, line: usize, commands: &BTreeSet<String>) -> Vec<(usi
     if !literal.contains(char::is_whitespace) {
         return Vec::new();
     }
-    let bounded = |c: Option<char>| !c.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '/' | '-'));
+    let bounded = |c: Option<char>| {
+        !c.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '/' | '-'))
+    };
     let mut found = Vec::new();
     for command in commands {
         for (at, _) in literal.match_indices(command.as_str()) {
-            if bounded(literal[..at].chars().next_back()) && bounded(literal[at + command.len()..].chars().next()) {
+            if bounded(literal[..at].chars().next_back())
+                && bounded(literal[at + command.len()..].chars().next())
+            {
                 found.push((line + literal[..at].matches('\n').count(), command.clone()));
             }
         }
@@ -94,9 +111,19 @@ pub fn sites_in(file: &SourceFile, commands: &BTreeSet<String>) -> Vec<Violation
     let code = &tokens.code;
     let mut sites = Vec::new();
     for (first, close) in refusal_spans(code) {
-        for token in code.get(first..close).into_iter().flatten().filter(|t| t.kind == Kind::Literal) {
+        for token in code
+            .get(first..close)
+            .into_iter()
+            .flatten()
+            .filter(|t| t.kind == Kind::Literal)
+        {
             for (line, command) in named_in(token.text, token.line, commands) {
-                sites.push(Violation { rule: RULE, file: file.repo.clone(), line, source: format!("names `{command}` in a refusal's text") });
+                sites.push(Violation {
+                    rule: RULE,
+                    file: file.repo.clone(),
+                    line,
+                    source: format!("names `{command}` in a refusal's text"),
+                });
             }
         }
     }
@@ -110,7 +137,10 @@ impl CrateRule for CommandsInRefusalText {
 
     fn check_crate(&self, files: &[SourceFile], corpus: &str) -> Vec<Violation> {
         let commands = declared_commands(corpus);
-        files.iter().flat_map(|file| sites_in(file, &commands)).collect()
+        files
+            .iter()
+            .flat_map(|file| sites_in(file, &commands))
+            .collect()
     }
 }
 
@@ -132,7 +162,12 @@ mod tests {
              Or say the move without naming the command."
                 .to_string()
         };
-        crate::ratchet::hold_sites("commands_in_refusal_text", &violations, crate::ratchet::Touched::EndsClean, advice);
+        crate::ratchet::hold_sites(
+            "commands_in_refusal_text",
+            &violations,
+            crate::ratchet::Touched::EndsClean,
+            advice,
+        );
     }
 
     // what this catches: the rule missing the shapes it exists for (a command in a refusal's
@@ -143,7 +178,11 @@ mod tests {
         let commands = declared_commands(
             "    const NAME: &'static str = \"work/note\";\n    name: \"work/state\",\n    const NAME: &str = \"ping\";\n",
         );
-        assert_eq!(commands.iter().map(String::as_str).collect::<Vec<_>>(), ["work/note", "work/state"], "namespaced names only");
+        assert_eq!(
+            commands.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["work/note", "work/state"],
+            "namespaced names only"
+        );
         let file = SourceFile::for_test(
             "x.rs",
             "fn f() -> CommandError {\n\
@@ -156,7 +195,10 @@ mod tests {
              #[derive(thiserror::Error)]\n\
              enum E { #[error(\"close it with work/state\")] A }\n",
         );
-        let sites: Vec<(usize, String)> = sites_in(&file, &commands).into_iter().map(|v| (v.line, v.source)).collect();
+        let sites: Vec<(usize, String)> = sites_in(&file, &commands)
+            .into_iter()
+            .map(|v| (v.line, v.source))
+            .collect();
         assert_eq!(
             sites,
             [

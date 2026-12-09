@@ -84,9 +84,21 @@ mod tests {
     fn a_four_minute_hole_is_an_absence_and_a_late_tick_is_not() {
         let t0 = 1_788_800_000_000u64;
         assert_eq!(absence_gap_s(t0, t0 + 240_000), Some(240));
-        assert_eq!(absence_gap_s(t0, t0 + 91_000), Some(91), "just over three periods");
-        assert_eq!(absence_gap_s(t0, t0 + 89_000), None, "under three periods is a late tick");
+        assert_eq!(
+            absence_gap_s(t0, t0 + 91_000),
+            Some(91),
+            "just over three periods"
+        );
+        assert_eq!(
+            absence_gap_s(t0, t0 + 89_000),
+            None,
+            "under three periods is a late tick"
+        );
         assert_eq!(absence_gap_s(t0, t0 + 30_000), None);
-        assert_eq!(absence_gap_s(t0 + 10, t0), None, "a clock stepping backwards is not an absence");
+        assert_eq!(
+            absence_gap_s(t0 + 10, t0),
+            None,
+            "a clock stepping backwards is not an absence"
+        );
     }
 }

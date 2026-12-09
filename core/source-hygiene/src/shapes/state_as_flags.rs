@@ -57,11 +57,18 @@ impl Shape for StateAsFlags {
         for item in items(&unit.code, "struct") {
             let optional: BTreeSet<FieldName> = fields(&unit.code, &item.body)
                 .into_iter()
-                .filter(|f| unit.code.get(f.ty.start).is_some_and(|t| t.is_ident("Option")))
+                .filter(|f| {
+                    unit.code
+                        .get(f.ty.start)
+                        .is_some_and(|t| t.is_ident("Option"))
+                })
                 .filter_map(|f| f.name.map(|n| FieldName(n.to_owned())))
                 .collect();
             if optional.len() >= 2 {
-                self.optional_fields.push(OptionalFields { krate: unit.text.krate.clone(), fields: optional });
+                self.optional_fields.push(OptionalFields {
+                    krate: unit.text.krate.clone(),
+                    fields: optional,
+                });
             }
         }
     }
@@ -70,13 +77,33 @@ impl Shape for StateAsFlags {
         let code = &unit.code;
         let mut out: Vec<Site> = items(code, "struct")
             .into_iter()
-            .filter(|item| fields(code, &item.body).iter().filter(|f| type_is(code, &f.ty, FLAGS)).count() >= 2)
-            .map(|item| Site { line: item.line, what: FLAG_STRUCT })
+            .filter(|item| {
+                fields(code, &item.body)
+                    .iter()
+                    .filter(|f| type_is(code, &f.ty, FLAGS))
+                    .count()
+                    >= 2
+            })
+            .map(|item| Site {
+                line: item.line,
+                what: FLAG_STRUCT,
+            })
             .collect();
-        let structs: Vec<&BTreeSet<FieldName>> = self.optional_fields.iter().filter(|o| o.krate == unit.text.krate).map(|o| &o.fields).collect();
+        let structs: Vec<&BTreeSet<FieldName>> = self
+            .optional_fields
+            .iter()
+            .filter(|o| o.krate == unit.text.krate)
+            .map(|o| &o.fields)
+            .collect();
         for at in 0..code.len() {
-            if code[at].is_ident("match") && code.get(at + 1).is_some_and(|t| t.is('(')) && matches_options_together(code, at + 1, &structs) {
-                out.push(Site { line: code[at].line, what: OPTION_TUPLE });
+            if code[at].is_ident("match")
+                && code.get(at + 1).is_some_and(|t| t.is('('))
+                && matches_options_together(code, at + 1, &structs)
+            {
+                out.push(Site {
+                    line: code[at].line,
+                    what: OPTION_TUPLE,
+                });
             }
         }
         out.sort_by_key(|s| s.line);
@@ -98,7 +125,9 @@ fn matches_options_together(code: &[Token], open: usize, structs: &[&BTreeSet<Fi
         .filter_map(|e| e.end.checked_sub(1).and_then(|end| read_name(code, end)))
         .map(|n| FieldName(n.to_owned()))
         .collect();
-    structs.iter().any(|optional| names.iter().filter(|n| optional.contains(*n)).count() >= 2)
+    structs
+        .iter()
+        .any(|optional| names.iter().filter(|n| optional.contains(*n)).count() >= 2)
 }
 
 #[cfg(test)]
@@ -108,8 +137,18 @@ mod tests {
     use crate::shapes::{Half, Target, Text};
 
     fn found(src: &str) -> Vec<&'static str> {
-        let text = Text { repo: "core/x/src/a.rs".into(), krate: CrateDir("x".into()), half: Half::Production, target: Target::Library, text: src.into() };
-        let unit = Unit { text: &text, code: tokenize(&text.text).code, lines: text.text.lines().collect() };
+        let text = Text {
+            repo: "core/x/src/a.rs".into(),
+            krate: CrateDir("x".into()),
+            half: Half::Production,
+            target: Target::Library,
+            text: src.into(),
+        };
+        let unit = Unit {
+            text: &text,
+            code: tokenize(&text.text).code,
+            lines: text.text.lines().collect(),
+        };
         let mut rule = StateAsFlags::default();
         rule.learn(&unit);
         rule.sites(&unit).into_iter().map(|s| s.what).collect()
@@ -124,8 +163,14 @@ mod tests {
     // what this catches: the predicate missing a shape the 2026-11-14 review found.
     #[test]
     fn flags_and_options_matched_together_are_sites() {
-        assert_eq!(found("pub struct Demand { pub in_flight: bool, settled: bool, tokens: u32 }"), [FLAG_STRUCT]);
-        assert_eq!(found("struct Cache { in_flight: AtomicBool, stuck_said: AtomicBool }"), [FLAG_STRUCT]);
+        assert_eq!(
+            found("pub struct Demand { pub in_flight: bool, settled: bool, tokens: u32 }"),
+            [FLAG_STRUCT]
+        );
+        assert_eq!(
+            found("struct Cache { in_flight: AtomicBool, stuck_said: AtomicBool }"),
+            [FLAG_STRUCT]
+        );
         assert_eq!(
             found("struct Record { text: Option<String>, handle: Option<Handle>, stored_chars: Option<usize> }\n\
                    fn f(r: Record) { match (r.text, r.handle.as_ref(), r.stored_chars) { (Some(t), _, _) => t, _ => d() } }"),
@@ -138,8 +183,18 @@ mod tests {
     #[test]
     fn one_flag_and_unrelated_tuples_are_not_sites() {
         assert!(found("struct S { enabled: bool, n: u32 }").is_empty());
-        assert!(found("struct A { a: Option<u8>, n: u8 }\nfn f() { match (x.a, y.n) { _ => () } }").is_empty());
-        assert!(found("struct R { a: Option<u8>, b: Option<u8> }\nfn f() { match (left, right) { _ => () } }").is_empty());
-        assert!(found("struct R { a: Option<u8>, b: Option<u8> }\nfn f() { match (r.a) { _ => () } }").is_empty(), "a group, not a tuple");
+        assert!(found(
+            "struct A { a: Option<u8>, n: u8 }\nfn f() { match (x.a, y.n) { _ => () } }"
+        )
+        .is_empty());
+        assert!(found(
+            "struct R { a: Option<u8>, b: Option<u8> }\nfn f() { match (left, right) { _ => () } }"
+        )
+        .is_empty());
+        assert!(
+            found("struct R { a: Option<u8>, b: Option<u8> }\nfn f() { match (r.a) { _ => () } }")
+                .is_empty(),
+            "a group, not a tuple"
+        );
     }
 }

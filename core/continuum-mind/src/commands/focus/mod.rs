@@ -29,6 +29,8 @@ fn lock_focus(
     handle: &std::sync::Mutex<FocusState>,
 ) -> Result<std::sync::MutexGuard<'_, FocusState>, CommandError> {
     handle.lock().map_err(|_| {
-        CommandError::Internal("focus state poisoned by a prior panic mid-mutation; not read or written".into())
+        CommandError::Internal(
+            "focus state poisoned by a prior panic mid-mutation; not read or written".into(),
+        )
     })
 }

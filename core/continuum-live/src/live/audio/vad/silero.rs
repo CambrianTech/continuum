@@ -14,8 +14,8 @@
 //! - Works on 8kHz and 16kHz audio
 
 use super::{VADError, VADResult, VoiceActivityDetection};
-use continuum_base::audio_constants::AUDIO_SAMPLE_RATE;
 use crate::{clog_info, clog_warn};
+use continuum_base::audio_constants::AUDIO_SAMPLE_RATE;
 use ndarray::{Array1, Array2};
 use once_cell::sync::OnceCell;
 use ort::session::builder::GraphOptimizationLevel;
@@ -113,7 +113,8 @@ impl SileroVAD {
     /// - Shape: [batch=1, samples]
     fn preprocess_audio(&self, samples: &[i16]) -> Array2<f32> {
         // from_shape_fn builds the [1, n] array directly: no shape/length mismatch to fail.
-        Array2::from_shape_fn((1, samples.len()), |(_, i)| samples[i] as f32 / 32768.0) // i16 to [-1, 1]
+        Array2::from_shape_fn((1, samples.len()), |(_, i)| samples[i] as f32 / 32768.0)
+        // i16 to [-1, 1]
     }
 
     /// Run inference on blocking thread

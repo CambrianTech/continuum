@@ -70,18 +70,27 @@ pub(super) struct PassEnd {
 
 impl PassEnd {
     fn settled(freed: u64) -> Self {
-        Self { freed, settles: true }
+        Self {
+            freed,
+            settles: true,
+        }
     }
 
     fn open(freed: u64) -> Self {
-        Self { freed, settles: false }
+        Self {
+            freed,
+            settles: false,
+        }
     }
 }
 
 impl CargoTargetPool {
     /// Record a node that is not quiescent. A running compiler is remembered by its identity, so
     /// the next pass waits on that process ending, not on another read of the table.
-    fn not_quiescent(&self, refusal: crate::system_resources::citizen_workspace_pool::NotQuiescent) -> u64 {
+    fn not_quiescent(
+        &self,
+        refusal: crate::system_resources::citizen_workspace_pool::NotQuiescent,
+    ) -> u64 {
         use crate::system_resources::citizen_workspace_pool::NotQuiescent;
         let reason = DeclinedEviction::CitizenBusy(refusal.to_string());
         if let NotQuiescent::CompilerRunning(compiler) = refusal {
@@ -110,7 +119,10 @@ impl CargoTargetPool {
     /// Whether an image this pool watches has exited: a one-process read each, never the table.
     /// A settled pool reopens on it, since the exit freed its profile with the tree unchanged.
     fn a_watched_image_exited(&self) -> bool {
-        self.profile_images.lock().iter().any(|(_, process, _)| !(self.process_alive)(process.identity))
+        self.profile_images
+            .lock()
+            .iter()
+            .any(|(_, process, _)| !(self.process_alive)(process.identity))
     }
 
     /// A process this pool found executing an image under `rung` (a profile), still running: that
@@ -137,7 +149,11 @@ impl CargoTargetPool {
         if !root.exists() {
             return PassEnd::settled(self.declined(DeclinedEviction::NoSuchDirectory));
         }
-        let trees = if is_cargo_target(&root) { Vec::new() } else { Self::trees_longest_unbuilt_first(&root) };
+        let trees = if is_cargo_target(&root) {
+            Vec::new()
+        } else {
+            Self::trees_longest_unbuilt_first(&root)
+        };
         if trees.is_empty() {
             return self.evict_tree(&root, want_bytes, &mut table);
         }
@@ -150,7 +166,10 @@ impl CargoTargetPool {
             freed = freed.saturating_add(pass.freed);
             settles &= pass.settles;
         }
-        PassEnd { freed, settles: settles && freed < want_bytes.max(1) }
+        PassEnd {
+            freed,
+            settles: settles && freed < want_bytes.max(1),
+        }
     }
 
     /// The cargo trees directly under a root that holds them, the one built longest ago first:
@@ -162,7 +181,11 @@ impl CargoTargetPool {
         let built = |tree: &Path| {
             [tree.to_path_buf(), tree.join("debug"), tree.join("release")]
                 .iter()
-                .filter_map(|dir| std::fs::symlink_metadata(dir).and_then(|meta| meta.modified()).ok())
+                .filter_map(|dir| {
+                    std::fs::symlink_metadata(dir)
+                        .and_then(|meta| meta.modified())
+                        .ok()
+                })
                 .max()
         };
         let mut trees: Vec<(Option<std::time::SystemTime>, PathBuf)> = entries
@@ -177,31 +200,58 @@ impl CargoTargetPool {
     }
 
     /// One cargo tree's ladder, under that tree's own locks.
-    fn evict_tree(&self, root: &Path, want_bytes: u64, table: &mut crate::system_resources::process_tree::PassTable) -> PassEnd {
+    fn evict_tree(
+        &self,
+        root: &Path,
+        want_bytes: u64,
+        table: &mut crate::system_resources::process_tree::PassTable,
+    ) -> PassEnd {
         let root = root.to_path_buf();
         // The cheap declines first: an unsafe path or a held lock never pays for the node's
         // quiescence (a table read).
         let citizen_custody = self.tracked.eviction_custody();
         let _hands = if let Some(peer) = *citizen_custody {
             let Some(hands) = PersonaHandsLease::try_take(peer) else {
-                return PassEnd::open(self.declined(DeclinedEviction::CitizenBusy("hands are in use".into())));
+                return PassEnd::open(
+                    self.declined(DeclinedEviction::CitizenBusy("hands are in use".into())),
+                );
             };
             let home = match crate::paths::continuum_home() {
                 Ok(home) => home,
-                Err(error) => return PassEnd::open(self.declined(DeclinedEviction::CitizenBusy(error.to_string()))),
+                Err(error) => {
+                    return PassEnd::open(
+                        self.declined(DeclinedEviction::CitizenBusy(error.to_string())),
+                    )
+                }
             };
             Some((hands, home))
-        } else { None };
+        } else {
+            None
+        };
         // Validate lock locations before opening them: a profile or lock symlink
         // must not redirect custody to an unrelated file outside this cache.
-        for path in [&root, &root.join(".cargo-lock"), &root.join("debug"),
-            &root.join("debug/.cargo-lock"), &root.join("release"), &root.join("release/.cargo-lock")] {
+        for path in [
+            &root,
+            &root.join(".cargo-lock"),
+            &root.join("debug"),
+            &root.join("debug/.cargo-lock"),
+            &root.join("release"),
+            &root.join("release/.cargo-lock"),
+        ] {
             match std::fs::symlink_metadata(path) {
-                Ok(_) => if let Err(error) = Self::owned_metadata(path, &root) {
-                    return PassEnd::settled(self.declined(DeclinedEviction::UnsafePath(error)));
-                },
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-                Err(error) => return PassEnd::settled(self.declined(DeclinedEviction::UnsafePath(error.to_string()))),
+                Ok(_) => {
+                    if let Err(error) = Self::owned_metadata(path, &root) {
+                        return PassEnd::settled(
+                            self.declined(DeclinedEviction::UnsafePath(error)),
+                        );
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return PassEnd::settled(
+                        self.declined(DeclinedEviction::UnsafePath(error.to_string())),
+                    )
+                }
             }
         }
         // Safety invariant 1: hold cargo's lock files exclusively for the
@@ -225,7 +275,9 @@ impl CargoTargetPool {
                 match try_exclusive_flock_detailed(&lock_path) {
                     LockAttempt::Acquired(lock) => profile_locks.push(lock),
                     LockAttempt::HeldByAnother => return PassEnd::open(self.declined(held_reason)),
-                    LockAttempt::Unavailable(why) => return PassEnd::open(self.declined(DeclinedEviction::LockUnavailable(why))),
+                    LockAttempt::Unavailable(why) => {
+                        return PassEnd::open(self.declined(DeclinedEviction::LockUnavailable(why)))
+                    }
                 }
             }
         }
@@ -278,8 +330,13 @@ impl CargoTargetPool {
                 }
                 if let Some((process, exe)) = table.get().executing_under(&rung) {
                     let (process, exe) = (process.clone(), exe.display().to_string());
-                    let reason = DeclinedEviction::ProfileInUse { pid: process.identity.pid, exe };
-                    self.profile_images.lock().push((rung.clone(), process, reason.clone()));
+                    let reason = DeclinedEviction::ProfileInUse {
+                        pid: process.identity.pid,
+                        exe,
+                    };
+                    self.profile_images
+                        .lock()
+                        .push((rung.clone(), process, reason.clone()));
                     self.declined(reason);
                     continue;
                 }
@@ -287,7 +344,9 @@ impl CargoTargetPool {
             freed = freed.saturating_add(Self::free_rung(&rung, &root));
             if rung == release && freed < want_bytes.max(1) {
                 let bytes = dir_size_bytes(&release);
-                if bytes > 0 { self.declined(DeclinedEviction::ReleaseInputsRetained { bytes }); }
+                if bytes > 0 {
+                    self.declined(DeclinedEviction::ReleaseInputsRetained { bytes });
+                }
             }
         }
         if freed > 0 {
@@ -299,7 +358,10 @@ impl CargoTargetPool {
             );
             self.note_eviction();
         }
-        PassEnd { freed, settles: !met && !transient }
+        PassEnd {
+            freed,
+            settles: !met && !transient,
+        }
     }
 }
 
@@ -344,7 +406,9 @@ impl ActiveArtifactSet {
     /// Resolve before the synchronous serving admission, through the shared bounded
     /// path worker. Failed resolution is published as unresolved custody, never guessed.
     pub async fn resolve(path: &Path) -> Option<PathBuf> {
-        if !path.is_absolute() { return None; }
+        if !path.is_absolute() {
+            return None;
+        }
         match super::super::disk_reporters::resolve_existing_storage_path(path).await {
             Ok(physical) => Some(physical),
             Err(error) => {
@@ -363,9 +427,12 @@ impl ActiveArtifactSet {
 
     pub fn replace(&self, old: Option<&Path>, new: Option<(PathBuf, Option<PathBuf>)>) {
         if let Ok(mut set) = self.paths.write() {
-            if let Some(old) = old { set.remove(old); }
+            if let Some(old) = old {
+                set.remove(old);
+            }
             if let Some((raw, physical)) = new {
-                let physical = physical.filter(|resolved| raw.is_absolute() && resolved.is_absolute());
+                let physical =
+                    physical.filter(|resolved| raw.is_absolute() && resolved.is_absolute());
                 set.insert(raw, physical);
             }
         }
@@ -391,9 +458,12 @@ impl ActiveArtifactSet {
         };
         set.values().any(|physical| match physical {
             None => true,
-            Some(active) => !active.is_absolute() || !candidate.is_absolute()
-                || crate::paths::has_path_prefix(active, candidate)
-                || crate::paths::has_path_prefix(candidate, active),
+            Some(active) => {
+                !active.is_absolute()
+                    || !candidate.is_absolute()
+                    || crate::paths::has_path_prefix(active, candidate)
+                    || crate::paths::has_path_prefix(candidate, active)
+            }
         })
     }
 }
@@ -620,7 +690,9 @@ impl ResourcePool for NvmeServingTierPool {
                 break;
             }
             // Invariant 1: never the actively-paged artifact.
-            let Ok(physical) = std::fs::canonicalize(&path) else { continue };
+            let Ok(physical) = std::fs::canonicalize(&path) else {
+                continue;
+            };
             if self.active.protects(&physical) {
                 continue;
             }

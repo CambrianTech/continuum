@@ -54,7 +54,8 @@ fn the_cache_holds_the_active_rosters_states_not_every_seed_on_disk() {
         .map(|i| (28_000 + i * 500, 225_000 + i * 12_000))
         .collect();
     population.push((0, 505_000));
-    let active = crate::persona::spawner_module::bounded_by_warm_slots(population.len(), Some(2), 2);
+    let active =
+        crate::persona::spawner_module::bounded_by_warm_slots(population.len(), Some(2), 2);
     assert_eq!(active, 4, "two lanes seat four active minds");
     let states = active_cache_states(&population, 67_072, active, 2);
     assert_eq!(
@@ -78,10 +79,7 @@ fn the_cache_holds_the_active_rosters_states_not_every_seed_on_disk() {
     );
     // No bound known (a derivation before any plan) keeps the FLOOR, never everything:
     // unknown is not "all 23 at their peaks" — that is the want this law deletes.
-    assert_eq!(
-        active_cache_states(&population, 67_072, 0, 2).len(),
-        2
-    );
+    assert_eq!(active_cache_states(&population, 67_072, 0, 2).len(), 2);
     // Through the decision: the same population on a 2-lane serve asks for a
     // demand-sized cache, not the whole afford.
     let fp = crate::inference::planning::serving_plan::ModelFootprint {
@@ -384,8 +382,9 @@ fn prompt_cache_diagnostics_preserve_priors_and_distinguish_measurements() {
     // The grant leaves the planner's co-consumer headroom — a cache fills to its
     // grant, so a grant of everything above the floor ends at the floor (the M5,
     // 2026-09-19: 6 GB of swap under a 19.5 GB grant).
-    let afford =
-        (above_floor as f64 * (1.0 - crate::inference::planning::serving_plan::CACHE_GRANT_HEADROOM)) as u64;
+    let afford = (above_floor as f64
+        * (1.0 - crate::inference::planning::serving_plan::CACHE_GRANT_HEADROOM))
+        as u64;
     assert!(
         afford < above_floor,
         "the cache never gets everything above the floor"

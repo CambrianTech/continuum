@@ -143,7 +143,9 @@ pub(super) fn teardown_authority(pid: i32) -> Result<(), String> {
         if err.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
             return Ok(());
         }
-        return Err(format!("OpenProcess(pid {pid}, PROCESS_TERMINATE) failed: {err}"));
+        return Err(format!(
+            "OpenProcess(pid {pid}, PROCESS_TERMINATE) failed: {err}"
+        ));
     }
     // SAFETY: handle came from a successful OpenProcess above and is closed once.
     unsafe { CloseHandle(handle) };
@@ -181,7 +183,12 @@ pub(super) async fn installed_core_dir() -> Result<String, String> {
     Path::new(&description.artifact)
         .parent()
         .map(|d| d.display().to_string())
-        .ok_or_else(|| format!("the installed artifact {} has no directory", description.artifact))
+        .ok_or_else(|| {
+            format!(
+                "the installed artifact {} has no directory",
+                description.artifact
+            )
+        })
 }
 
 /// The core pid the pidfile CLAIMS. `None` means no pidfile, or one that names nothing
@@ -230,7 +237,9 @@ impl MayDrain {
     /// only while it is holding the handle it will terminate with.
     #[cfg(windows)]
     pub(super) fn proven_by_held_handle() -> Self {
-        Self { borrow_authority_for: None }
+        Self {
+            borrow_authority_for: None,
+        }
     }
 }
 
@@ -250,13 +259,19 @@ pub(super) fn preflight_teardown(
             eprintln!(
                 "▶ no teardown authority over pid {pid} ({why}); one consent will be asked for after the drain"
             );
-            return Ok(MayDrain { borrow_authority_for: Some(*pid) });
+            return Ok(MayDrain {
+                borrow_authority_for: Some(*pid),
+            });
         }
         // Err by construction — `may_begin_shutdown` only dresses an Err in the reason
         // the drain is being refused. The `map` is how that flows out as this signature.
-        return may_begin_shutdown(Err(why)).map(|()| MayDrain { borrow_authority_for: None });
+        return may_begin_shutdown(Err(why)).map(|()| MayDrain {
+            borrow_authority_for: None,
+        });
     }
-    Ok(MayDrain { borrow_authority_for: None })
+    Ok(MayDrain {
+        borrow_authority_for: None,
+    })
 }
 
 /// How long a core gets to leave the process table after being asked to stop and
@@ -385,7 +400,6 @@ pub(super) async fn request_graceful_stop(_authority_preflighted: &MayDrain) -> 
     }
 }
 
-
 /// Turn an error answer to `system/shutdown` into a stop outcome — never `NoAnswer`.
 ///
 /// The verdict must not depend on what the core said (#3940): any error from a reachable
@@ -429,24 +443,26 @@ pub(super) fn classify_shutdown_error(rendered: &str) -> GracefulStop {
 pub(super) fn render_graceful_outcome(outcome: &GracefulStop) -> (bool, String) {
     match outcome {
         GracefulStop::Durable(summary) => (false, format!("core stopped gracefully — {summary}")),
-        GracefulStop::Incomplete(summary) => (
-            true,
-            format!("core stopped WITH UNSAVED STATE — {summary}"),
-        ),
+        GracefulStop::Incomplete(summary) => {
+            (true, format!("core stopped WITH UNSAVED STATE — {summary}"))
+        }
         GracefulStop::NoAnswer(why) => (
             true,
             format!("no graceful stop ({why}); forcing — modules did not save"),
         ),
-        GracefulStop::NothingRunning => (false, "no core is listening; sweeping for survivors".into()),
-        GracefulStop::LegacyCore(why) => {
-            (true, format!("FIRST UPGRADE — {why}; forcing, and its volatile state is lost"))
+        GracefulStop::NothingRunning => {
+            (false, "no core is listening; sweeping for survivors".into())
         }
+        GracefulStop::LegacyCore(why) => (
+            true,
+            format!("FIRST UPGRADE — {why}; forcing, and its volatile state is lost"),
+        ),
         GracefulStop::CannotAttest(why) => (
             true,
             format!(
                 "core answered but cannot attest a final checkpoint ({why}); forcing — \
                  its volatile state is lost"
             ),
-        )
+        ),
     }
 }

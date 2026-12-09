@@ -30,8 +30,11 @@ impl ServiceModule for GeneExaminerModule {
 
     async fn initialize(&self, ctx: &ModuleContext) -> Result<(), String> {
         let adapter = ctx.storage("the gene examiner")?.adapter("main").await?;
-        let receipts = crate::orm::OrmStore::<GeneExamReceipt>::new(adapter).await.map_err(|e| e.to_string())?;
-        let trials = GeneTrials::default_store().ok_or_else(|| "gene examiner: no home for the trial file".to_string())?;
+        let receipts = crate::orm::OrmStore::<GeneExamReceipt>::new(adapter)
+            .await
+            .map_err(|e| e.to_string())?;
+        let trials = GeneTrials::default_store()
+            .ok_or_else(|| "gene examiner: no home for the trial file".to_string())?;
         let examiner = Examiner::new(
             trials,
             receipts,

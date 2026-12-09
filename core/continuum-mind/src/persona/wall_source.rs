@@ -76,8 +76,10 @@ pub trait WallReader: Send + Sync {
     /// [`crate::persona::room_board_source::RoomBoardReader::work_board`]
     /// takes it. Passing it makes gate and read ONE decision instead of two
     /// that merely tend to agree. `None` = unscoped legacy construction.
-    async fn wall_posts(&self, room: Option<uuid::Uuid>)
-        -> Result<Vec<WallPostPublished>, AircError>;
+    async fn wall_posts(
+        &self,
+        room: Option<uuid::Uuid>,
+    ) -> Result<Vec<WallPostPublished>, AircError>;
 
     /// Each card on the bound room's work board, as (title, wire state), so a card-ledger
     /// post can name the card it is about (card 4cfd4530). `None` when the board could not be
@@ -120,7 +122,10 @@ pub type CardLabels = std::collections::HashMap<uuid::Uuid, (String, airc_work::
 ///
 /// Board unread (`None`): every post renders verbatim. Nothing is dropped and nothing is
 /// labelled, since a board that could not be read cannot say a card is over or gone.
-fn ledgers_for_context(posts: Vec<WallPostPublished>, labels: Option<&CardLabels>) -> Vec<WallPostPublished> {
+fn ledgers_for_context(
+    posts: Vec<WallPostPublished>,
+    labels: Option<&CardLabels>,
+) -> Vec<WallPostPublished> {
     let Some(labels) = labels else {
         return posts;
     };
@@ -130,14 +135,21 @@ fn ledgers_for_context(posts: Vec<WallPostPublished>, labels: Option<&CardLabels
             if post.category != crate::experience::ledger::LEDGER_WALL_CATEGORY {
                 return Some(post);
             }
-            let Ok(ledger) = serde_json::from_str::<crate::experience::ledger::CardLedger>(&post.body) else {
+            let Ok(ledger) =
+                serde_json::from_str::<crate::experience::ledger::CardLedger>(&post.body)
+            else {
                 return Some(post); // an unreadable ledger renders as it is, unlabelled
             };
             let short = airc_core::shown_id::shown_form(ledger.card_id);
             let head = match labels.get(&ledger.card_id) {
-                Some((_, state)) if crate::cognition::card_facts::is_concluded(state) => return None,
+                Some((_, state)) if crate::cognition::card_facts::is_concluded(state) => {
+                    return None
+                }
                 Some((title, state)) => {
-                    format!("ledger of card {short} \"{title}\" ({})\n", crate::cognition::card_facts::state_str(state))
+                    format!(
+                        "ledger of card {short} \"{title}\" ({})\n",
+                        crate::cognition::card_facts::state_str(state)
+                    )
                 }
                 None => format!("ledger of card {short} (not on this room's board)\n"),
             };
@@ -220,14 +232,18 @@ impl WallReader for airc_lib::Airc {
     /// ledgers then read as before, never as cards that are gone.
     async fn card_labels(&self, room: Option<uuid::Uuid>) -> Option<CardLabels> {
         let id = room?;
-        let resolved = airc_lib::Airc::room_by_channel(self, airc_core::RoomId::from_uuid(id)).await.ok()??;
+        let resolved = airc_lib::Airc::room_by_channel(self, airc_core::RoomId::from_uuid(id))
+            .await
+            .ok()??;
         let board = airc_lib::Airc::work_board_in(self, &resolved).await.ok()?;
-        Some(board
-            .snapshot()
-            .cards
-            .iter()
-            .map(|card| (card.card_id.as_uuid(), (card.title.clone(), card.state)))
-            .collect())
+        Some(
+            board
+                .snapshot()
+                .cards
+                .iter()
+                .map(|card| (card.card_id.as_uuid(), (card.title.clone(), card.state)))
+                .collect(),
+        )
     }
 }
 
@@ -282,19 +298,37 @@ impl WallSource {
     fn item(post: &WallPostPublished) -> RagRenderUnit {
         let content = Self::render(post);
         let mut meta = serde_json::Map::new();
-        meta.insert("post_id".into(), serde_json::json!(post.post_id.to_string()));
+        meta.insert(
+            "post_id".into(),
+            serde_json::json!(post.post_id.to_string()),
+        );
         meta.insert("category".into(), serde_json::json!(post.category));
-        meta.insert("supersedes".into(), serde_json::json!(post.supersedes.map(|u| u.to_string())));
-        meta.insert("published_by".into(), serde_json::json!(post.published_by.as_uuid().to_string()));
-        meta.insert("published_at_ms".into(), serde_json::json!(post.published_at_ms));
-        let mut unit = RagRenderUnit::new(post.post_id, content, meta)
-            .pointer(format!("[wall post {} ({}): persona/wall/list]", post.post_id, post.category));
+        meta.insert(
+            "supersedes".into(),
+            serde_json::json!(post.supersedes.map(|u| u.to_string())),
+        );
+        meta.insert(
+            "published_by".into(),
+            serde_json::json!(post.published_by.as_uuid().to_string()),
+        );
+        meta.insert(
+            "published_at_ms".into(),
+            serde_json::json!(post.published_at_ms),
+        );
+        let mut unit = RagRenderUnit::new(post.post_id, content, meta).pointer(format!(
+            "[wall post {} ({}): persona/wall/list]",
+            post.post_id, post.category
+        ));
         if let Some(line) = post.body.lines().map(str::trim).find(|l| !l.is_empty()) {
             unit = unit.summary(format!("[{}] {line}", post.category));
         }
         if post.category == crate::experience::ledger::LEDGER_WALL_CATEGORY {
             use continuum_context::nav::{Expand, Fold, Group};
-            let ledgers = Group { label: "ledgers", expand: Expand::verb("persona/wall/list"), fold: Fold::Recent };
+            let ledgers = Group {
+                label: "ledgers",
+                expand: Expand::verb("persona/wall/list"),
+                fold: Fold::Recent,
+            };
             unit = unit.in_group(ledgers, post.published_at_ms);
         }
         unit
@@ -425,7 +459,6 @@ impl RagSource for WallSource {
 
         RagDelivery::of(WALL, items, false)
     }
-
 }
 
 #[cfg(test)]

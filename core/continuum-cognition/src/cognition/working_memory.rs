@@ -44,7 +44,6 @@ use uuid::Uuid;
 
 use parking_lot::Mutex;
 
-
 // How many recent steps to carry forward is NOT a constant. It is
 // `ContextBudget::WORKING_MEMORY_STEPS` — the COUNT sibling of the per-step SIZE bound
 // right below, derived from the same calibrated fractions.
@@ -74,7 +73,6 @@ use parking_lot::Mutex;
 /// carrying two opposite meanings in one prompt. One token, one meaning.
 pub const WM_SETTLEMENT_PREFIX: &str = "[answered]";
 
-
 // The trail-head and latest-action bounds are NOT constants. They are fractions of this
 // mind's LIVE served context window, owned by `ContextBudget` — see
 // `cognition/context_budget.rs` for the calibration (the old `WM_ACTION_HEAD_CHARS = 800`
@@ -87,8 +85,6 @@ use crate::cognition::result_store::reopen::Reopen;
 /// Her context view, the type her working memory checkpoints.
 pub(crate) type ContextView =
     continuum_context::view::View<crate::cognition::context_streams::ContextMessage>;
-
-
 
 /// Borrowed provenance already carried by the result ring. Displaying a result
 /// in another activity must not erase where it came from or which operation ran.
@@ -134,10 +130,12 @@ impl<'a> ResultAttribution<'a> {
     /// her next act, re-reading what she already holds (the IntelMac, 2026-11-22: a 1.5B resident
     /// reopened one saved read 4 times in a row, the whole of it in her prompt each time).
     pub fn shown_whole(record: &'a action_log::ActionRecord) -> Self {
-        Self { spill_handle: None, ..Self::of(record) }
+        Self {
+            spill_handle: None,
+            ..Self::of(record)
+        }
     }
 }
-
 
 /// Lifecycle of a dispatched (background) command the persona sent away — a sentinel,
 /// a compile, a debugger. Streams continuously: `Running` updates arrive in place, then a
@@ -161,7 +159,6 @@ struct DispatchedAction {
     /// Recency ordinal (shared monotonic stamp) — orders handles + picks the eviction victim.
     seq: u64,
 }
-
 
 /// A keyed working-memory fact with a lifetime in work turns.
 #[derive(Debug, Clone)]
@@ -334,7 +331,10 @@ pub enum WmKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClaimGone {
     /// A live lease on it, someone else's.
-    HeldBy { peer: uuid::Uuid, expires_at_ms: Option<u64> },
+    HeldBy {
+        peer: uuid::Uuid,
+        expires_at_ms: Option<u64>,
+    },
     /// The last lease (hers or anyone's) expired and nobody holds it; open to claim.
     Lapsed { expired_at_ms: Option<u64> },
     /// The card left the claimable states (Review / Merged / Closed) — its life advanced.
@@ -422,11 +422,19 @@ pub struct VolatileSnapshot {
     pub(crate) actions: Vec<action_log::ActionRecord>,
     /// Her thoughts, whole ([`thought_log`]). A checkpoint from before them carries her thoughts
     /// as `entries` of kind `Thought`; a restore moves those into the log.
-    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "thought_log::readable")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "thought_log::readable"
+    )]
     pub thoughts: Vec<ThoughtRecord>,
     /// Her context view ([`WorkingMemory`]'s `view`), derived: absent, or no longer decodable
     /// (`derived::or_none`), her first act after the restore starts a new one.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "derived::or_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "derived::or_none"
+    )]
     pub(crate) context_view: Option<ContextView>,
     /// Each retained receipt's per-call dependencies ([`WorkingMemory`]'s `receipt_children`),
     /// so a restart keeps what a restored receipt points at reachable. Empty on snapshots
@@ -448,7 +456,10 @@ impl VolatileSnapshot {
     /// saved, #4963) through one pin held until the restored memory publishes, and re-file each
     /// newly saved receipt's dependencies under its new key: from `seq:N` to its handle, or the
     /// next publish would prune them as belonging to no receipt (Codex on #4987).
-    pub fn retain_handleless(&mut self, persona_id: Uuid) -> crate::cognition::result_store::LivePin {
+    pub fn retain_handleless(
+        &mut self,
+        persona_id: Uuid,
+    ) -> crate::cognition::result_store::LivePin {
         // One shape to save into: a checkpoint from before the records gets them here.
         if self.actions.is_empty() {
             self.actions = self.action_records();
@@ -456,9 +467,12 @@ impl VolatileSnapshot {
         let unsaved = self.unsaved_receipts();
         let pin = crate::cognition::result_store::retain_handleless(
             persona_id,
-            self.actions
-                .iter_mut()
-                .filter_map(|record| record.result.as_deref().map(|text| (text, &mut record.handle))),
+            self.actions.iter_mut().filter_map(|record| {
+                record
+                    .result
+                    .as_deref()
+                    .map(|text| (text, &mut record.handle))
+            }),
         );
         self.refile_children(&unsaved);
         pin
@@ -473,7 +487,11 @@ impl VolatileSnapshot {
         if self.actions.is_empty() {
             self.actions = self.action_records();
         }
-        for record in self.actions.iter_mut().filter(|r| r.result.is_none() && r.stored_chars.is_none()) {
+        for record in self
+            .actions
+            .iter_mut()
+            .filter(|r| r.result.is_none() && r.stored_chars.is_none())
+        {
             if let Some(handle) = record.handle.as_deref() {
                 record.stored_chars = whole_of(handle);
             }
@@ -489,8 +507,13 @@ impl VolatileSnapshot {
     /// memory publishes live, through the same log and the same rule.
     pub(crate) fn reachable_handles(&self) -> HashSet<String> {
         let log = action_log::ActionLog::from_records(self.action_records());
-        let mut handles = reachable_handles(log.receipt_keys(), &self.receipt_children, &self.open_views);
-        handles.extend(self.thoughts.iter().filter_map(|thought| thought.saved_handle().map(str::to_owned)));
+        let mut handles =
+            reachable_handles(log.receipt_keys(), &self.receipt_children, &self.open_views);
+        handles.extend(
+            self.thoughts
+                .iter()
+                .filter_map(|thought| thought.saved_handle().map(str::to_owned)),
+        );
         handles
     }
 
@@ -520,7 +543,6 @@ impl VolatileSnapshot {
     }
 }
 
-
 /// "; workspace <dir>" for a result recorded under a root; empty for one recorded before.
 fn workspace_label(root: Option<&str>) -> String {
     workspace_name(root).map_or(String::new(), |name| format!("; workspace {name}"))
@@ -528,7 +550,8 @@ fn workspace_label(root: Option<&str>) -> String {
 
 /// The name a workspace root is shown by: its last path component.
 fn workspace_name(root: Option<&str>) -> Option<String> {
-    root.and_then(|r| std::path::Path::new(r).file_name()).map(|n| n.to_string_lossy().into_owned())
+    root.and_then(|r| std::path::Path::new(r).file_name())
+        .map(|n| n.to_string_lossy().into_owned())
 }
 
 /// Unknown provenance remains visible, matching the existing entry projection.
@@ -608,10 +631,9 @@ pub struct WmEntry {
     pub scope: Option<String>,
 }
 
-
-mod derived;
 mod action_log;
 mod archive;
+mod derived;
 mod history;
 mod in_hand;
 pub use in_hand::{ActSeq, ThoughtOccurrence};

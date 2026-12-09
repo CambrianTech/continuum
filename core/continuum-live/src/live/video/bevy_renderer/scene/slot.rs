@@ -171,5 +171,4 @@ impl SlotRegistry {
     pub fn active_slots(&self) -> impl Iterator<Item = (&u8, &RenderSlot)> {
         self.slots.iter().filter(|(_, s)| s.is_active())
     }
-
 }

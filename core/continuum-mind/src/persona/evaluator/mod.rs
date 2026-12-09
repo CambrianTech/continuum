@@ -40,10 +40,10 @@ pub use adequacy::{check_response_adequacy, AdequacyResult, RecentResponse};
 pub use rate_limiter::{RateLimiterState, RoomRateState};
 pub use sleep_state::{SleepMode, SleepState};
 
+use crate::cognition::conversation::types::{InboxMessage, Modality, SenderType};
 use crate::persona::cognition::PersonaCognitionEngine;
 use crate::persona::message_cache::RecentMessageCache;
 use continuum_text_analysis as text_analysis;
-use crate::cognition::conversation::types::{InboxMessage, Modality, SenderType};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 use ts_rs::TS;

@@ -19,7 +19,6 @@ pub(super) enum Reuse {
     Restart(Miss),
 }
 
-
 /// Why nothing she holds could be reused: each is a loud probe reason, never a silent re-prefill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Miss {
@@ -63,7 +62,11 @@ pub(super) struct Decision {
     pub action: Reuse,
 }
 
-pub(super) fn choose<'a, B: PartialEq + 'a>(held: History<'_, B>, kept: impl IntoIterator<Item = Kept<'a, B>>, next: History<'_, B>) -> Decision {
+pub(super) fn choose<'a, B: PartialEq + 'a>(
+    held: History<'_, B>,
+    kept: impl IntoIterator<Item = Kept<'a, B>>,
+    next: History<'_, B>,
+) -> Decision {
     let comparison = held.compare(&next);
     let shared = comparison.shared;
     let decide = |action| Decision { shared, action };
@@ -73,18 +76,26 @@ pub(super) fn choose<'a, B: PartialEq + 'a>(held: History<'_, B>, kept: impl Int
     }
     let mut kept = kept.into_iter().peekable();
     if kept.peek().is_none() {
-        return decide(Reuse::Restart(if held.is_empty() { Miss::Cold } else { Miss::NoCheckpoint }));
+        return decide(Reuse::Restart(if held.is_empty() {
+            Miss::Cold
+        } else {
+            Miss::NoCheckpoint
+        }));
     }
     let mut same_genes = kept.filter(|kept| kept.basis == basis).peekable();
     if same_genes.peek().is_none() {
         return decide(Reuse::Restart(Miss::Basis));
     }
     // A checkpoint's end must be held unchanged by both, and leave a token to sample from.
-    decide(same_genes
-        .map(|kept| kept.end)
-        .filter(|end| *end > 0 && *end < prompt.len() && *end <= shared)
-        .max()
-        .map_or(Reuse::Restart(Miss::Diverged), |from| Reuse::Rewind { from }))
+    decide(
+        same_genes
+            .map(|kept| kept.end)
+            .filter(|end| *end > 0 && *end < prompt.len() && *end <= shared)
+            .max()
+            .map_or(Reuse::Restart(Miss::Diverged), |from| Reuse::Rewind {
+                from,
+            }),
+    )
 }
 
 #[cfg(test)]
@@ -106,21 +117,42 @@ mod tests {
         let held: Vec<i32> = (0..100).collect(); // her view (0..80), the old trailer, her generated tokens
         let mut next: Vec<i32> = (0..80).collect();
         next.extend([900, 901, 902]); // a new trailer and her call, rendered differently
-        let kept = [Kept { end: 80, basis: &genes }];
-        assert_eq!(choose(h(&held, &genes), kept, h(&next, &genes)).action, Reuse::Rewind { from: 80 });
+        let kept = [Kept {
+            end: 80,
+            basis: &genes,
+        }];
+        assert_eq!(
+            choose(h(&held, &genes), kept, h(&next, &genes)).action,
+            Reuse::Rewind { from: 80 }
+        );
 
         let mut early: Vec<i32> = (0..40).collect();
         early.push(777); // her view itself changed (a new epoch): before her checkpoint
         early.extend(41..90);
-        assert_eq!(choose(h(&held, &genes), kept, h(&early, &genes)).action, Reuse::Restart(Miss::Diverged));
+        assert_eq!(
+            choose(h(&held, &genes), kept, h(&early, &genes)).action,
+            Reuse::Restart(Miss::Diverged)
+        );
 
-        assert_eq!(choose(h(&held, &genes), kept, h(&next, &"tuned")).action, Reuse::Restart(Miss::Basis));
-        assert_eq!(choose(h(&held, &genes), [], h(&next, &genes)).action, Reuse::Restart(Miss::NoCheckpoint));
-        assert_eq!(choose(h(&[], &genes), [], h(&next, &genes)).action, Reuse::Restart(Miss::Cold));
+        assert_eq!(
+            choose(h(&held, &genes), kept, h(&next, &"tuned")).action,
+            Reuse::Restart(Miss::Basis)
+        );
+        assert_eq!(
+            choose(h(&held, &genes), [], h(&next, &genes)).action,
+            Reuse::Restart(Miss::NoCheckpoint)
+        );
+        assert_eq!(
+            choose(h(&[], &genes), [], h(&next, &genes)).action,
+            Reuse::Restart(Miss::Cold)
+        );
 
         let mut extends = held.clone();
         extends.extend([5, 6]);
-        assert_eq!(choose(h(&held, &genes), kept, h(&extends, &genes)).action, Reuse::Append { from: 100 });
+        assert_eq!(
+            choose(h(&held, &genes), kept, h(&extends, &genes)).action,
+            Reuse::Append { from: 100 }
+        );
     }
 
     // what this catches (the M5, 2026-11-19, 48a1dc80cd: 17 of 30 turns re-prefilled from 0 behind
@@ -131,20 +163,51 @@ mod tests {
     fn a_turnover_rewinds_to_her_head_and_the_furthest_held_checkpoint_wins() {
         let genes = "base";
         let held: Vec<i32> = (0..100).collect(); // her head (0..20), her view (20..80), the trailer
-        let kept = [Kept { end: 80, basis: &genes }, Kept { end: 20, basis: &genes }];
+        let kept = [
+            Kept {
+                end: 80,
+                basis: &genes,
+            },
+            Kept {
+                end: 20,
+                basis: &genes,
+            },
+        ];
         let mut turned: Vec<i32> = (0..20).collect();
         turned.extend(500..560); // a new epoch: her view re-rendered behind the same head
-        assert_eq!(choose(h(&held, &genes), kept, h(&turned, &genes)).action, Reuse::Rewind { from: 20 });
+        assert_eq!(
+            choose(h(&held, &genes), kept, h(&turned, &genes)).action,
+            Reuse::Rewind { from: 20 }
+        );
 
         let mut trailer: Vec<i32> = (0..80).collect();
         trailer.push(900);
-        assert_eq!(choose(h(&held, &genes), kept, h(&trailer, &genes)).action, Reuse::Rewind { from: 80 });
+        assert_eq!(
+            choose(h(&held, &genes), kept, h(&trailer, &genes)).action,
+            Reuse::Rewind { from: 80 }
+        );
 
         let mut head_changed: Vec<i32> = vec![777];
         head_changed.extend(1..90);
-        assert_eq!(choose(h(&held, &genes), kept, h(&head_changed, &genes)).action, Reuse::Restart(Miss::Diverged));
+        assert_eq!(
+            choose(h(&held, &genes), kept, h(&head_changed, &genes)).action,
+            Reuse::Restart(Miss::Diverged)
+        );
 
-        let mixed = [Kept { end: 80, basis: &"tuned" }, Kept { end: 20, basis: &genes }];
-        assert_eq!(choose(h(&held, &genes), mixed, h(&trailer, &genes)).action, Reuse::Rewind { from: 20 }, "only her checkpoints under these genes count");
+        let mixed = [
+            Kept {
+                end: 80,
+                basis: &"tuned",
+            },
+            Kept {
+                end: 20,
+                basis: &genes,
+            },
+        ];
+        assert_eq!(
+            choose(h(&held, &genes), mixed, h(&trailer, &genes)).action,
+            Reuse::Rewind { from: 20 },
+            "only her checkpoints under these genes count"
+        );
     }
 }

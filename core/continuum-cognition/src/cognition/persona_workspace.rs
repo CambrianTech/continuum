@@ -29,7 +29,6 @@ use uuid::Uuid;
 use crate::identity::{PeerId, PersonaRef};
 
 use super::deferred_faculty::DeferredFaculty;
-use crate::ai::embedding::{CachingEmbeddingProvider, EmbeddingProvider, LexicalEmbedder};
 use super::llm_deliberation_faculty::LlmDeliberationFaculty;
 use super::rag_source_faculty::{RagSourceFaculty, SaliencePolicy};
 use super::recall_faculty::RecallFaculty;
@@ -37,6 +36,7 @@ use super::working_memory::WorkingMemory;
 use super::workspace::{Faculty, SituationFocusArbiter};
 use super::workspace_cycle::{ActingBody, WorkspaceCycle};
 use crate::ai::adapter::AIProviderAdapter;
+use crate::ai::embedding::{CachingEmbeddingProvider, EmbeddingProvider, LexicalEmbedder};
 use crate::cognition::admission_state::AdmissionState;
 use crate::cognition::rag_budget::RagSource;
 
@@ -59,7 +59,7 @@ mod acting_hands;
 pub use acting_hands::*;
 mod root_acting_workspace;
 pub use root_acting_workspace::*;
-mod volatile_checkpoint;
 mod mind_results_reporter;
+mod volatile_checkpoint;
 pub use mind_results_reporter::MindResultsReporter;
 use volatile_checkpoint::*;

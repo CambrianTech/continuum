@@ -257,8 +257,9 @@ impl PersonaConversation for AircPersonaConversation {
     }
 
     async fn initial_water_mark(&self, _limit: usize) -> Result<u64, String> {
-        self.initial_watermark.ok_or_else(||
-            "conversation initial watermark requested before successful prime()".to_string())
+        self.initial_watermark.ok_or_else(|| {
+            "conversation initial watermark requested before successful prime()".to_string()
+        })
     }
 
     async fn high_water_mark(&self, limit: usize) -> Result<u64, String> {
@@ -304,7 +305,6 @@ impl PersonaConversation for AircPersonaConversation {
             .map(|_event_id| ())
             .map_err(|e| format!("say failed: {e}"))
     }
-
 }
 
 impl crate::persona::service_loop::CitizenConversation for AircPersonaConversation {
@@ -345,7 +345,9 @@ impl crate::persona::service_loop::CitizenConversation for AircPersonaConversati
 /// envelope for the web/replay/durable consumers; the persona learns to
 /// read it rather than forcing a lossy plain-text downgrade on the send
 /// side.
-pub(super) fn perceptual_from_event(event: &TranscriptEvent) -> Result<IncomingMessage, &'static str> {
+pub(super) fn perceptual_from_event(
+    event: &TranscriptEvent,
+) -> Result<IncomingMessage, &'static str> {
     // Both on-wire room-turn shapes (say() text + chat_transcript envelope) and
     // all three named skip reasons live in the ONE decoder `room_turn_from_event`
     // (realtime_wire) — shared with the digest element and the positron
@@ -355,13 +357,11 @@ pub(super) fn perceptual_from_event(event: &TranscriptEvent) -> Result<IncomingM
     // not a new utterance to append after every action: doing that bypassed
     // AircRagSource's existing presence folding and filled active turns with
     // other residents' work broadcasts. Media-bearing messages remain input.
-    if turn.media.is_empty()
-        && crate::cognition::presence_glyph::is_presence_line(&turn.text)
-    {
+    if turn.media.is_empty() && crate::cognition::presence_glyph::is_presence_line(&turn.text) {
         return Err("work_presence");
     }
     Ok(IncomingMessage {
-    work: None,
+        work: None,
         media: turn.media,
         event_id: event.event_id.as_uuid(),
         lamport: event.lamport,
@@ -406,7 +406,8 @@ impl AircPersonaConversation {
         // so a citizen's own `work/state` echo counts. State events dedup by
         // event id; reviewed-credit delivery selects the publisher observer
         // and retains its durable retry identity.
-        crate::persona::work_board::events::bridge_wire_work_event(&event, self.runtime.peer_id()).await;
+        crate::persona::work_board::events::bridge_wire_work_event(&event, self.runtime.peer_id())
+            .await;
         self.last_lamport = self.last_lamport.max(event.lamport);
         // Recover a perceptual room turn. Two on-wire shapes
         // reach a persona's subscribe stream and both are

@@ -87,7 +87,9 @@ impl StorageAdapter for SqliteAdapter {
         tokio::task::spawn_blocking(move || {
             let conn = match conn.lock() {
                 Ok(conn) => conn,
-                Err(e) => return StorageResult::err(format!("SQLite connection lock poisoned: {e}")),
+                Err(e) => {
+                    return StorageResult::err(format!("SQLite connection lock poisoned: {e}"))
+                }
             };
             apply_memory_pressure(&conn, &pressure);
             do_read(&conn, &collection, &id, types.as_deref())
@@ -105,7 +107,9 @@ impl StorageAdapter for SqliteAdapter {
             let table = naming::to_table_name(&query.collection);
             let types = self.declared_types(&query.collection);
             let ensure_result = tokio::task::spawn_blocking(move || {
-                let conn = writer.lock().map_err(|e| format!("SQLite writer lock poisoned: {e}"))?;
+                let conn = writer
+                    .lock()
+                    .map_err(|e| format!("SQLite writer lock poisoned: {e}"))?;
                 ensure_table_exists(&conn, &table, &dummy)?;
                 evolve_table_schema(&conn, &table, &dummy, types.as_deref());
                 Ok::<(), String>(())
@@ -127,7 +131,9 @@ impl StorageAdapter for SqliteAdapter {
         tokio::task::spawn_blocking(move || {
             let conn = match conn.lock() {
                 Ok(conn) => conn,
-                Err(e) => return StorageResult::err(format!("SQLite connection lock poisoned: {e}")),
+                Err(e) => {
+                    return StorageResult::err(format!("SQLite connection lock poisoned: {e}"))
+                }
             };
             apply_memory_pressure(&conn, &pressure);
             let start = std::time::Instant::now();
@@ -158,7 +164,9 @@ impl StorageAdapter for SqliteAdapter {
         tokio::task::spawn_blocking(move || {
             let conn = match conn.lock() {
                 Ok(conn) => conn,
-                Err(e) => return StorageResult::err(format!("SQLite connection lock poisoned: {e}")),
+                Err(e) => {
+                    return StorageResult::err(format!("SQLite connection lock poisoned: {e}"))
+                }
             };
             apply_memory_pressure(&conn, &pressure);
             do_count(&conn, query)
@@ -175,7 +183,9 @@ impl StorageAdapter for SqliteAdapter {
         tokio::task::spawn_blocking(move || {
             let conn = match conn.lock() {
                 Ok(conn) => conn,
-                Err(e) => return StorageResult::err(format!("SQLite connection lock poisoned: {e}")),
+                Err(e) => {
+                    return StorageResult::err(format!("SQLite connection lock poisoned: {e}"))
+                }
             };
             do_list_collections(&conn)
         })
@@ -221,7 +231,9 @@ impl StorageAdapter for SqliteAdapter {
         tokio::task::spawn_blocking(move || {
             let conn = match conn.lock() {
                 Ok(conn) => conn,
-                Err(e) => return StorageResult::err(format!("SQLite connection lock poisoned: {e}")),
+                Err(e) => {
+                    return StorageResult::err(format!("SQLite connection lock poisoned: {e}"))
+                }
             };
             apply_memory_pressure(&conn, &pressure);
             do_create(&conn, record, types.as_deref())
@@ -248,10 +260,19 @@ impl StorageAdapter for SqliteAdapter {
         tokio::task::spawn_blocking(move || {
             let conn = match conn.lock() {
                 Ok(conn) => conn,
-                Err(e) => return StorageResult::err(format!("SQLite connection lock poisoned: {e}")),
+                Err(e) => {
+                    return StorageResult::err(format!("SQLite connection lock poisoned: {e}"))
+                }
             };
             apply_memory_pressure(&conn, &pressure);
-            do_update(&conn, &collection, &id, data, increment_version, types.as_deref())
+            do_update(
+                &conn,
+                &collection,
+                &id,
+                data,
+                increment_version,
+                types.as_deref(),
+            )
         })
         .await
         .answered()
@@ -267,7 +288,9 @@ impl StorageAdapter for SqliteAdapter {
         tokio::task::spawn_blocking(move || {
             let conn = match conn.lock() {
                 Ok(conn) => conn,
-                Err(e) => return StorageResult::err(format!("SQLite connection lock poisoned: {e}")),
+                Err(e) => {
+                    return StorageResult::err(format!("SQLite connection lock poisoned: {e}"))
+                }
             };
             do_delete(&conn, &collection, &id)
         })
@@ -304,7 +327,9 @@ impl StorageAdapter for SqliteAdapter {
         tokio::task::spawn_blocking(move || {
             let conn = match conn.lock() {
                 Ok(conn) => conn,
-                Err(e) => return StorageResult::err(format!("SQLite connection lock poisoned: {e}")),
+                Err(e) => {
+                    return StorageResult::err(format!("SQLite connection lock poisoned: {e}"))
+                }
             };
             apply_memory_pressure(&conn, &pressure);
             let result = do_batch(&conn, operations, &declared);
@@ -337,8 +362,11 @@ impl StorageAdapter for SqliteAdapter {
             Err(e) => return StorageResult::err(e),
         };
         // Remember the declared column types: reads decode by them (row_to_record).
-        let types: HashMap<String, FieldType> =
-            schema.fields.iter().map(|f| (f.name.clone(), f.field_type.clone())).collect();
+        let types: HashMap<String, FieldType> = schema
+            .fields
+            .iter()
+            .map(|f| (f.name.clone(), f.field_type.clone()))
+            .collect();
         if let Ok(mut declared) = self.declared.write() {
             declared.insert(schema.collection.clone(), Arc::new(types));
         }
@@ -379,7 +407,9 @@ impl StorageAdapter for SqliteAdapter {
         tokio::task::spawn_blocking(move || {
             let conn = match conn.lock() {
                 Ok(conn) => conn,
-                Err(e) => return StorageResult::err(format!("SQLite connection lock poisoned: {e}")),
+                Err(e) => {
+                    return StorageResult::err(format!("SQLite connection lock poisoned: {e}"))
+                }
             };
             do_truncate(&conn, &collection)
         })
@@ -395,7 +425,9 @@ impl StorageAdapter for SqliteAdapter {
         tokio::task::spawn_blocking(move || {
             let conn = match conn.lock() {
                 Ok(conn) => conn,
-                Err(e) => return StorageResult::err(format!("SQLite connection lock poisoned: {e}")),
+                Err(e) => {
+                    return StorageResult::err(format!("SQLite connection lock poisoned: {e}"))
+                }
             };
             do_clear_all(&conn)
         })
@@ -406,7 +438,9 @@ impl StorageAdapter for SqliteAdapter {
     async fn cleanup(&self) -> Result<(), String> {
         let conn = self.get_writer()?;
         tokio::task::spawn_blocking(move || {
-            let conn = conn.lock().map_err(|e| format!("SQLite connection lock poisoned: {e}"))?;
+            let conn = conn
+                .lock()
+                .map_err(|e| format!("SQLite connection lock poisoned: {e}"))?;
             do_cleanup(&conn)
         })
         .await

@@ -1,21 +1,21 @@
 #![cfg(test)]
 
 use super::*;
-use crate::cognition::workspace::Decision;
-use crate::cognition::workspace::Situation;
-use crate::cognition::workspace::TurnFraming;
-use crate::cognition::workspace_cycle::WorkspaceCycle;
+use crate::ai::types::ToolCall;
+use crate::cognition::working_memory::WorkingMemory;
 use crate::cognition::workspace::Contribution;
+use crate::cognition::workspace::Decision;
 use crate::cognition::workspace::Faculty;
 use crate::cognition::workspace::FacultyId;
 use crate::cognition::workspace::SalienceArbiter;
+use crate::cognition::workspace::Situation;
+use crate::cognition::workspace::TurnFraming;
 use crate::cognition::workspace::Workspace;
-use crate::ai::types::ToolCall;
-use uuid::Uuid;
+use crate::cognition::workspace_cycle::WorkspaceCycle;
 use async_trait::async_trait;
 use std::sync::Arc;
 use std::sync::Mutex;
-use crate::cognition::working_memory::WorkingMemory;
+use uuid::Uuid;
 
 /// A deliberation faculty that is a small *investigator*: its next move is a
 /// pure function of what it has DISCOVERED so far (the observations folded
@@ -40,7 +40,8 @@ impl Faculty for Investigator {
         // working-memory render of its own recent acts (proprioception),
         // where each act-observation head carries the executor's result tokens
         // (ENTRY=…/CALLS=…). Not the raw burst, not the deleted fold.
-        let perceived = crate::cognition::act_observe::test_support::perceived_with(ws, Some(&self.0));
+        let perceived =
+            crate::cognition::act_observe::test_support::perceived_with(ws, Some(&self.0));
         let after = |key: &str| -> Option<String> {
             perceived
                 .split(key)
@@ -53,7 +54,9 @@ impl Faculty for Investigator {
                 Decision::Act {
                     calls: vec![probe("find where the program starts")],
                     intent: "find where the program starts".into(),
-                    origin: crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+                    origin: crate::ai::types::CallOrigin::Generated(
+                        crate::ai::types::GenerationEnd::Finished,
+                    ),
                 },
                 0.9,
                 "I don't know the entry point yet — reach for it",
@@ -62,7 +65,9 @@ impl Faculty for Investigator {
                 Decision::Act {
                     calls: vec![probe("see what the entry calls")],
                     intent: "find what the entry calls".into(),
-                    origin: crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+                    origin: crate::ai::types::CallOrigin::Generated(
+                        crate::ai::types::GenerationEnd::Finished,
+                    ),
                 },
                 0.9,
                 "I know the entry; now I need what it calls",
@@ -105,9 +110,7 @@ async fn the_hands_change_the_mind_across_a_multi_act_investigation() {
     let adm = admission();
     let wm = Arc::new(WorkingMemory::new(3));
     let cycle = WorkspaceCycle::new(
-        vec![
-            Arc::new(Investigator(Arc::clone(&wm))),
-        ],
+        vec![Arc::new(Investigator(Arc::clone(&wm)))],
         Arc::new(SalienceArbiter),
     )
     .with_acting(body_with_wm(exec.clone(), adm.clone(), Arc::clone(&wm)));
@@ -181,10 +184,20 @@ async fn the_hands_change_the_mind_across_a_multi_act_investigation() {
 // next read, retry or differently scoped discovery. Exercise the actual act seam.
 #[tokio::test]
 async fn repeated_reads_and_scoped_discovery_reach_the_executor() {
-    let exec = Arc::new(ScriptedExecutor::new([
-        "old", "edited", "new", "missing", "available",
-        "schema one", "schema two", "tree one", "tree two",
-    ]).with_error_at(4));
+    let exec = Arc::new(
+        ScriptedExecutor::new([
+            "old",
+            "edited",
+            "new",
+            "missing",
+            "available",
+            "schema one",
+            "schema two",
+            "tree one",
+            "tree two",
+        ])
+        .with_error_at(4),
+    );
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
         .with_acting(body(exec.clone(), admission()));
     let room = Uuid::new_v4();
@@ -194,14 +207,45 @@ async fn repeated_reads_and_scoped_discovery_reach_the_executor() {
         ("code/edit", serde_json::json!({"file_path":"x"}), "edited"),
         ("code/read", serde_json::json!({"file_path":"x"}), "new"),
         ("code/read", serde_json::json!({"file_path":"y"}), "missing"),
-        ("code/read", serde_json::json!({"file_path":"y"}), "available"),
-        ("commands/help", serde_json::json!({"name":"code/read"}), "schema one"),
-        ("commands/help", serde_json::json!({"name":"code/edit"}), "schema two"),
+        (
+            "code/read",
+            serde_json::json!({"file_path":"y"}),
+            "available",
+        ),
+        (
+            "commands/help",
+            serde_json::json!({"name":"code/read"}),
+            "schema one",
+        ),
+        (
+            "commands/help",
+            serde_json::json!({"name":"code/edit"}),
+            "schema two",
+        ),
         ("code/tree", serde_json::json!({"path":"a"}), "tree one"),
         ("code/tree", serde_json::json!({"path":"b"}), "tree two"),
-    ].into_iter().enumerate() {
-        let call = ToolCall { id: format!("call-{i}"), name: name.into(), input };
-        let acts = acts_of(apply_act(&cycle, &[call], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "inspect", room, &chain, None, None).await);
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let call = ToolCall {
+            id: format!("call-{i}"),
+            name: name.into(),
+            input,
+        };
+        let acts = acts_of(
+            apply_act(
+                &cycle,
+                &[call],
+                crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+                "inspect",
+                room,
+                &chain,
+                None,
+                None,
+            )
+            .await,
+        );
         assert!(matches!(acts[0].status, ActStatus::Executed));
         assert!(acts[0].output.result.content.contains(expected));
         assert_eq!(acts[0].output.result.is_error, (i == 3).then_some(true));
@@ -225,7 +269,19 @@ async fn repeated_request_keeps_current_room_and_returns_fresh_evidence() {
             name: "code/read".into(),
             input: serde_json::json!({"file_path": "README.md"}),
         };
-        let acts = acts_of(apply_act(&cycle, &[call], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "inspect", room, &ActChain::new(), None, None).await);
+        let acts = acts_of(
+            apply_act(
+                &cycle,
+                &[call],
+                crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+                "inspect",
+                room,
+                &ActChain::new(),
+                None,
+                None,
+            )
+            .await,
+        );
         assert!(matches!(acts[0].status, ActStatus::Executed));
         assert_eq!(acts[0].output.result.tool_use_id, id);
         assert!(acts[0].output.result.content.contains(if i == 0 {
@@ -265,9 +321,7 @@ async fn it_settles_then_re_awakens_without_cranking_to_a_halt() {
     // still-buffered proprioception for "already answered".
     let wm = Arc::new(WorkingMemory::new(3));
     let cycle = WorkspaceCycle::new(
-        vec![
-            Arc::new(ActThenSpeak::new().with_memory(Arc::clone(&wm))),
-        ],
+        vec![Arc::new(ActThenSpeak::new().with_memory(Arc::clone(&wm)))],
         Arc::new(SalienceArbiter),
     )
     .with_acting(body_with_wm(exec.clone(), adm.clone(), Arc::clone(&wm)));
@@ -408,12 +462,26 @@ async fn a_near_identical_copy_of_a_peers_line_is_a_pass_not_a_post() {
         Arc::new(SalienceArbiter),
     )
     .with_acting(body_with_wm(exec.clone(), admission(), Arc::clone(&wm)));
-    let (step, _, _) = settle_step(&cycle, burst(), true, TurnFraming::ambient(), Situation::FreshContext, &ActChain::new()).await;
+    let (step, _, _) = settle_step(
+        &cycle,
+        burst(),
+        true,
+        TurnFraming::ambient(),
+        Situation::FreshContext,
+        &ActChain::new(),
+    )
+    .await;
     match step {
-        SettleStep::Passed { reason: Some(r) } => assert!(r.contains("peer_echo:near_identical"), "{r}"),
+        SettleStep::Passed { reason: Some(r) } => {
+            assert!(r.contains("peer_echo:near_identical"), "{r}")
+        }
         other => panic!("a verbatim copy of a peer's line must not post: {other:?}"),
     }
-    assert!(wm.recent().iter().any(|l| l.contains("[echo]")), "{:?}", wm.recent());
+    assert!(
+        wm.recent().iter().any(|l| l.contains("[echo]")),
+        "{:?}",
+        wm.recent()
+    );
 
     let wm2 = Arc::new(WorkingMemory::new(4));
     let own = "The failing test is test_datetime_mean; the pivot's tzinfo is naive while the inputs are aware, so align it before subtracting.";
@@ -422,8 +490,19 @@ async fn a_near_identical_copy_of_a_peers_line_is_a_pass_not_a_post() {
         Arc::new(SalienceArbiter),
     )
     .with_acting(body_with_wm(exec, admission(), Arc::clone(&wm2)));
-    let (step2, _, _) = settle_step(&cycle2, burst(), true, TurnFraming::ambient(), Situation::FreshContext, &ActChain::new()).await;
-    assert!(matches!(step2, SettleStep::Spoke(_)), "her own substantial line speaks: {step2:?}");
+    let (step2, _, _) = settle_step(
+        &cycle2,
+        burst(),
+        true,
+        TurnFraming::ambient(),
+        Situation::FreshContext,
+        &ActChain::new(),
+    )
+    .await;
+    assert!(
+        matches!(step2, SettleStep::Spoke(_)),
+        "her own substantial line speaks: {step2:?}"
+    );
 }
 
 // what this catches: the CONFABULATION backstop (Joel 2026-07-11) — under a

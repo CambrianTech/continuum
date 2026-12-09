@@ -39,17 +39,17 @@
 //! (the airc keypair-first change, Slice 1b), `gender_from_name(name)` will equal
 //! `gender_from_identity(id)` and genesis collapses to pure `project_persona(id)`.
 
-use std::collections::HashMap;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 
 use std::collections::BTreeMap;
 
 use uuid::Uuid;
 
-use crate::live::avatar::gender::{gender_from_identity, pronouns_for_gender, PronounSet};
-use crate::live::avatar::types::AvatarGender;
-use crate::live::avatar::names::gender_from_name;
 use crate::experience::role::RoleId;
+use crate::live::avatar::gender::{gender_from_identity, pronouns_for_gender, PronounSet};
+use crate::live::avatar::names::gender_from_name;
+use crate::live::avatar::types::AvatarGender;
 
 /// The coherent identity card. Every field agrees with `gender`, the presentation
 /// spine (avatar, voice, and pronouns all follow from it). Owned + serializable via
@@ -272,6 +272,10 @@ mod tests {
         );
         remove(&key);
         assert_eq!(get(&key), None, "removed card is gone");
-        assert_eq!(registered_gender(&key), None, "removal retracts the published gender");
+        assert_eq!(
+            registered_gender(&key),
+            None,
+            "removal retracts the published gender"
+        );
     }
 }

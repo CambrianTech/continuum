@@ -20,9 +20,9 @@
 //! deliberate so we never get racy mid-lifetime schema swaps.
 
 use crate::orm::types::CollectionSchema;
+use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use parking_lot::RwLock;
 use std::sync::OnceLock;
 use ts_rs::TS;
 

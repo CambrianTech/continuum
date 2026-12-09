@@ -22,7 +22,10 @@ pub trait UseCase: 'static {
     /// [`Gate::Choose`], or answer the one action the situation forces, or [`Gate::Defer`] when no
     /// action may be taken now (no volume has room: the pressure owner reclaims, then the decision is
     /// asked again on fresh observations).
-    fn envelope(situation: &Self::Situation, admissible: &mut Vec<Self::Action>) -> Gate<Self::Action>;
+    fn envelope(
+        situation: &Self::Situation,
+        admissible: &mut Vec<Self::Action>,
+    ) -> Gate<Self::Action>;
 
     /// An outcome no policy may trade against its objective (continuity after a move; the codec's law),
     /// named when it was broken. `None`: the outcome kept every constraint.

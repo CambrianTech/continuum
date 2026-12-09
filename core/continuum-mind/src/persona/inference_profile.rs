@@ -282,11 +282,16 @@ impl PersonaInferenceProfile {
     /// The local llama.cpp launch this profile resolves to. Refuses a profile with no local
     /// GGUF per [[no-fallbacks-ever]]: cloud-only profiles route through the Anthropic/OpenAI
     /// adapters, never a local launch with a "default" model.
-    pub fn llamacpp_launch(&self) -> Result<crate::inference::llamacpp_adapter::LlamaCppLaunch, InferenceProfileError> {
-        let gguf_path = self.gguf_local_path.clone().ok_or_else(|| InferenceProfileError::NoLocalGguf {
-            model_id: self.model_id.clone(),
-            gguf_hint: None,
-        })?;
+    pub fn llamacpp_launch(
+        &self,
+    ) -> Result<crate::inference::llamacpp_adapter::LlamaCppLaunch, InferenceProfileError> {
+        let gguf_path =
+            self.gguf_local_path
+                .clone()
+                .ok_or_else(|| InferenceProfileError::NoLocalGguf {
+                    model_id: self.model_id.clone(),
+                    gguf_hint: None,
+                })?;
         Ok(crate::inference::llamacpp_adapter::LlamaCppLaunch {
             model_id: self.model_id.clone(),
             gguf_path,
@@ -442,10 +447,21 @@ mod tests {
             }
             Err(other) => panic!("unexpected error variant: {other:?}"),
         }
-        let launch = PersonaInferenceProfile { gguf_local_path: Some(PathBuf::from("/tmp/q.gguf")), ..profile }
-            .llamacpp_launch()
-            .expect("a local profile launches");
-        assert_eq!((launch.context_length, launch.n_seq_max, launch.n_ubatch, launch.n_gpu_layers), (2048, 1, 512, 0), "every knob carried from the profile");
+        let launch = PersonaInferenceProfile {
+            gguf_local_path: Some(PathBuf::from("/tmp/q.gguf")),
+            ..profile
+        }
+        .llamacpp_launch()
+        .expect("a local profile launches");
+        assert_eq!(
+            (
+                launch.context_length,
+                launch.n_seq_max,
+                launch.n_ubatch,
+                launch.n_gpu_layers
+            ),
+            (2048, 1, 512, 0),
+            "every knob carried from the profile"
+        );
     }
-
 }

@@ -14,7 +14,6 @@ use crate::cognition::channel_digest::ChannelDigest;
 use crate::cognition::conversation::transcript_reader::AircTranscriptReader;
 use crate::runtime::ready_buffer::DashMapReadyBuffer;
 
-
 /// A persona's transcript reader and the room (channel) to digest. Implemented on
 /// `PersonaAircRuntimeRegistry` in production; stubbed in tests so no live airc daemon is needed.
 pub trait PersonaChannelReader: Send + Sync {

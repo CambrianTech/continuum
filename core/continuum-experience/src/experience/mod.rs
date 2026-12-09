@@ -66,17 +66,17 @@ use ts_rs::TS;
 use crate::routing::command_acl::required_trust;
 use crate::routing::trust_level::TrustLevel;
 
+pub mod activity_state;
 pub mod binding;
 pub mod children;
-pub mod spawned_rooms;
+pub mod ledger;
 pub mod membership;
 pub mod recipe;
 pub mod role;
 pub mod room_path;
 pub mod room_purpose;
 pub mod source;
-pub mod ledger;
-pub mod activity_state;
+pub mod spawned_rooms;
 pub mod standing;
 pub mod wall_records;
 
@@ -308,7 +308,9 @@ impl Affordance {
 /// (`QuiesceLease`/`cleanLane` for [`ProofSpec::CleanLane`]; forge-alloy's
 /// `IntegrityAttestation`/`AlloyReceipt` for [`ProofSpec::Attestation`]) and get
 /// bound in a follow-up slice. Settlement/invoice remain forge-alloy aspiration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS, schemars::JsonSchema,
+)]
 #[ts(
     export,
     export_to = "../../../protocol/typescript/experience/ProofSpec.ts"
@@ -377,8 +379,8 @@ pub fn benchmark_experience(
     examinee_peer_id: crate::identity::PeerId,
     owner_peer_id: crate::identity::PeerId,
 ) -> Result<Experience, source::RecipeLoadError> {
-    Ok(source::RecipeExperienceSource::shipped(source::shipped::BENCHMARK_HARD_RS)?
-        .project(vec![
+    Ok(
+        source::RecipeExperienceSource::shipped(source::shipped::BENCHMARK_HARD_RS)?.project(vec![
             Member {
                 peer_id: examinee_peer_id,
                 standing: Standing::Examinee,
@@ -387,7 +389,8 @@ pub fn benchmark_experience(
                 peer_id: owner_peer_id,
                 standing: Standing::Owner,
             },
-        ]))
+        ]),
+    )
 }
 
 /// The **chat** room's manifest — outlier B (social · freeform · durable). Primary
@@ -403,8 +406,8 @@ pub fn chat_experience(
     owner_peer_id: crate::identity::PeerId,
     member_peer_id: crate::identity::PeerId,
 ) -> Result<Experience, source::RecipeLoadError> {
-    Ok(source::RecipeExperienceSource::shipped(source::shipped::CHAT)?
-        .project(vec![
+    Ok(
+        source::RecipeExperienceSource::shipped(source::shipped::CHAT)?.project(vec![
             Member {
                 peer_id: owner_peer_id,
                 standing: Standing::Owner,
@@ -413,7 +416,8 @@ pub fn chat_experience(
                 peer_id: member_peer_id,
                 standing: Standing::Member,
             },
-        ]))
+        ]),
+    )
 }
 
 #[cfg(test)]
@@ -522,5 +526,4 @@ mod tests {
         let round: Experience = serde_json::from_str(&json).expect("and round-trips");
         assert_eq!(round, exp);
     }
-
 }

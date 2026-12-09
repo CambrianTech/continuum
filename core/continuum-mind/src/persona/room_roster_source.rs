@@ -110,10 +110,17 @@ impl AircRosterReader for airc_lib::Airc {
         window: usize,
         room: Option<uuid::Uuid>,
     ) -> Result<Vec<RoomMember>, AircError> {
-        let live = airc_lib::Airc::active_agents_in(self, room.map(airc_core::RoomId::from_uuid), within, window).await?;
+        let live = airc_lib::Airc::active_agents_in(
+            self,
+            room.map(airc_core::RoomId::from_uuid),
+            within,
+            window,
+        )
+        .await?;
         let mut members = Vec::with_capacity(live.len());
         for liveness in live {
-            let identity = crate::persona::identity_card_cache::identity_for(self, liveness.peer).await?;
+            let identity =
+                crate::persona::identity_card_cache::identity_for(self, liveness.peer).await?;
             // an empty published name is an honest "unknown", not an empty display string
             let display_name = identity.map(|i| i.name).filter(|n| !n.trim().is_empty());
             members.push(RoomMember {
@@ -133,10 +140,17 @@ impl AircRosterReader for airc_lib::Airc {
         window: usize,
         room: Option<uuid::Uuid>,
     ) -> Result<Vec<airc_lib::RoomMemberCard>, AircError> {
-        let live = airc_lib::Airc::active_agents_in(self, room.map(airc_core::RoomId::from_uuid), within, window).await?;
+        let live = airc_lib::Airc::active_agents_in(
+            self,
+            room.map(airc_core::RoomId::from_uuid),
+            within,
+            window,
+        )
+        .await?;
         let mut members = Vec::with_capacity(live.len());
         for liveness in live {
-            let identity = crate::persona::identity_card_cache::identity_for(self, liveness.peer).await?;
+            let identity =
+                crate::persona::identity_card_cache::identity_for(self, liveness.peer).await?;
             members.push(airc_lib::RoomMemberCard {
                 peer_id: liveness.peer,
                 runtime: liveness.runtime,

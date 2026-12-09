@@ -11,7 +11,11 @@ impl DataState {
     /// touches. Each typed `data/*` command in `commands/data/*` calls the
     /// corresponding `handle_*` directly, bypassing this string match — this
     /// stays only until every arm is migrated and Registry A is retired.
-    pub(crate) async fn dispatch(&self, command: &str, params: Value) -> Result<CommandResult, String> {
+    pub(crate) async fn dispatch(
+        &self,
+        command: &str,
+        params: Value,
+    ) -> Result<CommandResult, String> {
         log_info!(
             "data",
             "handle_command",
@@ -341,7 +345,9 @@ impl DataState {
             crate::orm::OrmEntityRegistry::global().resolve(collection)
         {
             rust_schema
-        } else if let Some(entity) = crate::entity_schemas::resolve(collection).map_err(|e| e.to_string())? {
+        } else if let Some(entity) =
+            crate::entity_schemas::resolve(collection).map_err(|e| e.to_string())?
+        {
             crate::entity_schemas::to_collection_schema(entity)
         } else {
             return Err(format!(
@@ -542,7 +548,9 @@ impl DataState {
         }
 
         // Check cache status
-        let cached_count = self.vector_cache.get::<Vec<CachedVector>>(&scope, collection)
+        let cached_count = self
+            .vector_cache
+            .get::<Vec<CachedVector>>(&scope, collection)
             .map_or(0, |vectors| vectors.len());
 
         let total_ms = start.elapsed().as_millis();

@@ -13,8 +13,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use continuum_sage::component::{node, Bus, Key, Source};
 use continuum_flow::dataflow::TopicName;
+use continuum_sage::component::{node, Bus, Key, Source};
 use parking_lot::Mutex;
 use uuid::Uuid;
 
@@ -69,7 +69,10 @@ impl Sayings {
 
     /// Sayings on `bus`, with no writer claimed yet.
     pub fn on(bus: &'static Bus) -> Self {
-        Self { bus, sources: Mutex::default() }
+        Self {
+            bus,
+            sources: Mutex::default(),
+        }
     }
 
     /// Say `basis` as what `persona`'s blocks hold now.
@@ -80,7 +83,11 @@ impl Sayings {
     /// A driver starts: every mind said before and not among `resumed` holds no blocks now.
     pub fn begin(&self, resumed: &[Uuid]) {
         let mut sources = self.sources.lock();
-        let gone: Vec<Uuid> = sources.keys().filter(|persona| !resumed.contains(persona)).copied().collect();
+        let gone: Vec<Uuid> = sources
+            .keys()
+            .filter(|persona| !resumed.contains(persona))
+            .copied()
+            .collect();
         for persona in gone {
             self.say_held(&mut sources, persona, HeldBasis::Cold);
         }
@@ -88,7 +95,10 @@ impl Sayings {
 
     /// What `persona`'s blocks were computed under, as last said here.
     pub fn of(&self, persona: Uuid) -> Applied {
-        let latest = self.bus.reader::<HeldBasis>(APPLIED_BASIS, Key::of(persona)).latest();
+        let latest = self
+            .bus
+            .reader::<HeldBasis>(APPLIED_BASIS, Key::of(persona))
+            .latest();
         match latest.as_ref().map(|snapshot| snapshot.value.as_ref()) {
             Some(HeldBasis::Held(basis)) => Applied::Observed(basis.clone()),
             Some(HeldBasis::Cold) | None => Applied::Unobserved,
@@ -100,20 +110,32 @@ impl Sayings {
         self.sources.lock().len()
     }
 
-    fn say_held(&self, sources: &mut HashMap<Uuid, Source<HeldBasis>>, persona: Uuid, held: HeldBasis) {
+    fn say_held(
+        &self,
+        sources: &mut HashMap<Uuid, Source<HeldBasis>>,
+        persona: Uuid,
+        held: HeldBasis,
+    ) {
         if let Some(source) = sources.get_mut(&persona) {
             source.say(held);
             return;
         }
-        match Source::on(self.bus, APPLIED_BASIS, Key::of(persona), "engine.applied_basis") {
+        match Source::on(
+            self.bus,
+            APPLIED_BASIS,
+            Key::of(persona),
+            "engine.applied_basis",
+        ) {
             Ok(mut source) => {
                 source.say(held);
                 sources.insert(persona, source);
             }
             // Only these sayings claim the topic, under the lock above; a claim they did not make is a
             // second writer somewhere, said loudly and never overwritten.
-            Err(taken) => continuum_base::probe!(class = "engine.applied_basis.taken", persona = %persona, topic = taken.0 .0,
-                "another writer holds this mind's applied basis; the engine's is not said"),
+            Err(taken) => {
+                continuum_base::probe!(class = "engine.applied_basis.taken", persona = %persona, topic = taken.0 .0,
+                "another writer holds this mind's applied basis; the engine's is not said")
+            }
         }
     }
 }
@@ -127,8 +149,12 @@ pub fn say(persona: Uuid, basis: AppliedBasis) {
 pub fn begin(resumed: &[Uuid]) {
     let sayings = Sayings::node();
     sayings.begin(resumed);
-    continuum_base::probe!(class = "engine.applied_basis.begin", resumed = resumed.len() as u64, writers = sayings.writers() as u64,
-        "a driver started: minds it did not resume are said cold");
+    continuum_base::probe!(
+        class = "engine.applied_basis.begin",
+        resumed = resumed.len() as u64,
+        writers = sayings.writers() as u64,
+        "a driver started: minds it did not resume are said cold"
+    );
 }
 
 /// What `persona`'s blocks were computed under, as the engine last said it on the node.
@@ -141,7 +167,12 @@ mod tests {
     use super::*;
 
     fn one_gene(path: &str, scale: f32) -> AppliedBasis {
-        AppliedBasis { genes: vec![AppliedGene { path: PathBuf::from(path), scale }] }
+        AppliedBasis {
+            genes: vec![AppliedGene {
+                path: PathBuf::from(path),
+                scale,
+            }],
+        }
     }
 
     // what this catches (card 81af5ae5; Codex on the design): a mind the engine never spoke of read as one
@@ -151,9 +182,17 @@ mod tests {
         let persona = Uuid::new_v4();
         assert_eq!(of(persona), Applied::Unobserved, "nothing said yet");
         say(persona, AppliedBasis::default());
-        assert_eq!(of(persona), Applied::Observed(AppliedBasis::default()), "said: the base alone");
+        assert_eq!(
+            of(persona),
+            Applied::Observed(AppliedBasis::default()),
+            "said: the base alone"
+        );
         say(persona, one_gene("/genes/code-owner.gguf", 0.1735131));
-        assert_eq!(of(persona), Applied::Observed(one_gene("/genes/code-owner.gguf", 0.1735131)), "the newest saying");
+        assert_eq!(
+            of(persona),
+            Applied::Observed(one_gene("/genes/code-owner.gguf", 0.1735131)),
+            "the newest saying"
+        );
     }
 
     // what this catches (Codex on the design): a driver that starts again without resuming a mind, whose
@@ -164,7 +203,15 @@ mod tests {
         say(resumed, one_gene("/genes/speech.gguf", 0.0629));
         say(dropped, one_gene("/genes/speech.gguf", 0.0629));
         begin(&[resumed]);
-        assert_eq!(of(resumed), Applied::Observed(one_gene("/genes/speech.gguf", 0.0629)), "resumed: her basis stands");
-        assert_eq!(of(dropped), Applied::Unobserved, "not resumed: she holds no blocks here");
+        assert_eq!(
+            of(resumed),
+            Applied::Observed(one_gene("/genes/speech.gguf", 0.0629)),
+            "resumed: her basis stands"
+        );
+        assert_eq!(
+            of(dropped),
+            Applied::Unobserved,
+            "not resumed: she holds no blocks here"
+        );
     }
 }

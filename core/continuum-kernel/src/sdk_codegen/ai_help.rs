@@ -82,7 +82,11 @@ pub fn did_you_mean<'a>(query: &str, authorized: &[&'a str]) -> Vec<&'a str> {
             .then(a.1.cmp(b.1))
     });
     let strongest = scored.first().map(|(score, _)| *score);
-    scored.into_iter().take_while(|(score, _)| Some(*score) == strongest).map(|(_, n)| n).collect()
+    scored
+        .into_iter()
+        .take_while(|(score, _)| Some(*score) == strongest)
+        .map(|(_, n)| n)
+        .collect()
 }
 
 /// Path segments in a command name — `work/list` is 2, `ai/providers/list` is 3.
@@ -127,11 +131,11 @@ fn render_manual(name: &str, description: &str, schema: &Value) -> String {
                 .get("description")
                 .and_then(Value::as_str)
                 .unwrap_or(""); // unwrap_or: an undocumented param renders no description
-            // Resolve the param's real shape — a scalar `type`, OR an enum (`oneOf`/
-            // `anyOf`, possibly behind a `$ref`/`allOf`) whose variants we EXPAND into
-            // a hint + a concrete example. Without this, a complex param (e.g. an
-            // `EditMode` enum) collapsed to a useless `"any"`, so a model literally
-            // could not tell what to pass — the invisible-contract bug.
+                                // Resolve the param's real shape — a scalar `type`, OR an enum (`oneOf`/
+                                // `anyOf`, possibly behind a `$ref`/`allOf`) whose variants we EXPAND into
+                                // a hint + a concrete example. Without this, a complex param (e.g. an
+                                // `EditMode` enum) collapsed to a useless `"any"`, so a model literally
+                                // could not tell what to pass — the invisible-contract bug.
             let (ty, placeholder) = param_shape(spec, schema);
             // Only canonical required arguments belong in the example. Conditional
             // requirements must be represented by the owning command's typed schema;
@@ -261,7 +265,10 @@ fn param_shape(spec: &Value, root: &Value) -> (String, Value) {
             // A list the contract requires to hold items (`minItems` >= 1) shows that many items of their own type:
             // fewer would be refused at the parse (work/note's `known`, card 60a8875d).
             "array" => match <ArraySpec as serde::Deserialize>::deserialize(spec) {
-                Ok(ArraySpec { min_items: Some(min), items: Some(items) }) if min >= 1 => {
+                Ok(ArraySpec {
+                    min_items: Some(min),
+                    items: Some(items),
+                }) if min >= 1 => {
                     let item = param_shape(&items, root).1;
                     Value::Array(std::iter::repeat_n(item, min as usize).collect())
                 }
@@ -274,7 +281,9 @@ fn param_shape(spec: &Value, root: &Value) -> (String, Value) {
             // A typed id must decode as one, or a copy fails on shape (`roomId did not
             // decode: UUID parsing failed ... found '<'`, 48 manuals, card 1d9c0a64). The nil
             // id decodes and names nothing, so a copy fails on meaning: not found.
-            "string" if spec.get("format").and_then(Value::as_str) == Some("uuid") => json!(uuid::Uuid::nil()),
+            "string" if spec.get("format").and_then(Value::as_str) == Some("uuid") => {
+                json!(uuid::Uuid::nil())
+            }
             // A string placeholder IS a valid string: it parses, then fails on content.
             _ => json!(format!("<replace-with-{ty}>")),
         };
@@ -293,7 +302,11 @@ fn param_shape(spec: &Value, root: &Value) -> (String, Value) {
                         // shape for a unit variant beside data variants, e.g. TurnBudget's
                         // `"unbounded"` beside `{"steps": n}`, which rendered as `<any>`)
                         let units = v.get("const").and_then(Value::as_str).into_iter().chain(
-                            v.get("enum").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str),
+                            v.get("enum")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str),
                         );
                         for (j, c) in units.enumerate() {
                             names.push(format!("\"{c}\""));
@@ -391,7 +404,11 @@ fn numeric_example(spec: &Value, integer: bool) -> Value {
         value = value.ceil();
     }
     if let Some(bound) = exclusive {
-        let above = if integer { bound.floor() + 1.0 } else { bound.next_up() };
+        let above = if integer {
+            bound.floor() + 1.0
+        } else {
+            bound.next_up()
+        };
         value = value.max(above);
     }
     if integer && value >= 0.0 {
@@ -462,27 +479,50 @@ mod tests {
     #[test]
     fn nullable_scalar_and_tagged_fields_keep_their_json_types() {
         let schema = json!({"type": ["integer", "null"]});
-        assert_eq!(param_shape(&schema, &schema), ("integer | null".into(), json!(0)));
+        assert_eq!(
+            param_shape(&schema, &schema),
+            ("integer | null".into(), json!(0))
+        );
         let schema = json!({"oneOf": [{"type":"object",
-            "required":["type", "count", "enabled"], "properties": {
-                "type":{"const":"example"}, "count":{"type":"integer"},
-                "enabled":{"type":"boolean"}, "optional":{"type":"string"}
-            }}]});
+        "required":["type", "count", "enabled"], "properties": {
+            "type":{"const":"example"}, "count":{"type":"integer"},
+            "enabled":{"type":"boolean"}, "optional":{"type":"string"}
+        }}]});
         let (_, example) = param_shape(&schema, &schema);
-        assert_eq!(example, json!({"type":"example", "count":0, "enabled":true}));
+        assert_eq!(
+            example,
+            json!({"type":"example", "count":0, "enabled":true})
+        );
         assert_eq!(numeric_example(&json!({"minimum":1}), true), json!(1));
-        assert_eq!(numeric_example(&json!({"exclusiveMinimum":1}), true), json!(2));
-        assert!(numeric_example(&json!({"exclusiveMinimum":0.5}), false).as_f64().unwrap() > 0.5);
+        assert_eq!(
+            numeric_example(&json!({"exclusiveMinimum":1}), true),
+            json!(2)
+        );
+        assert!(
+            numeric_example(&json!({"exclusiveMinimum":0.5}), false)
+                .as_f64()
+                .unwrap()
+                > 0.5
+        );
         // what this catches: a unit variant beside a data variant rendered as `<any>`
         // (cognition/eval's `budget`), and a typed id whose placeholder is not an id.
         let schema = json!({"oneOf": [{"type":"string","enum":["unbounded"]},
             {"type":"object","required":["steps"],"properties":{"steps":{"type":"integer","minimum":0}}}]});
-        assert_eq!(param_shape(&schema, &schema), ("one of: \"unbounded\" | steps".into(), json!("unbounded")));
+        assert_eq!(
+            param_shape(&schema, &schema),
+            ("one of: \"unbounded\" | steps".into(), json!("unbounded"))
+        );
         let nested = json!({"type":"object","required":["envelope"],"properties":{"envelope":{"type":"object",
             "required":["eventId"],"properties":{"eventId":{"type":"string"},"note":{"type":"string"}}}}});
-        assert_eq!(param_shape(&nested, &nested).1, json!({"envelope":{"eventId":"<replace-with-string>"}}));
+        assert_eq!(
+            param_shape(&nested, &nested).1,
+            json!({"envelope":{"eventId":"<replace-with-string>"}})
+        );
         let id = json!({"type":"string","format":"uuid"});
-        assert_eq!(param_shape(&id, &id).1, json!("00000000-0000-0000-0000-000000000000"));
+        assert_eq!(
+            param_shape(&id, &id).1,
+            json!("00000000-0000-0000-0000-000000000000")
+        );
     }
 
     // what this catches: regression for card 6c55f7a7 — a string placeholder that reads
@@ -549,7 +589,10 @@ mod tests {
                 "object" => placeholder.is_object(),
                 _ => placeholder.is_string(),
             };
-            assert!(ok, "{field} ({ty}) placeholder is not a {ty}: {placeholder}");
+            assert!(
+                ok,
+                "{field} ({ty}) placeholder is not a {ty}: {placeholder}"
+            );
         }
     }
 
@@ -569,11 +612,24 @@ mod tests {
         let example = |field: &str| param_shape(&schema["properties"][field], &schema).1;
         let facts = example("facts");
         assert_eq!(facts.as_array().map(Vec::len), Some(1));
-        assert!(facts[0].is_string(), "a fact placeholder is a string: {facts}");
+        assert!(
+            facts[0].is_string(),
+            "a fact placeholder is a string: {facts}"
+        );
         let pair = example("pair");
-        assert_eq!(pair.as_array().map(Vec::len), Some(2), "minItems 2 shows two items: {pair}");
-        assert!(pair.as_array().is_some_and(|items| items.iter().all(Value::is_number)));
-        assert_eq!(example("open"), json!([]), "an optional-length list stays empty");
+        assert_eq!(
+            pair.as_array().map(Vec::len),
+            Some(2),
+            "minItems 2 shows two items: {pair}"
+        );
+        assert!(pair
+            .as_array()
+            .is_some_and(|items| items.iter().all(Value::is_number)));
+        assert_eq!(
+            example("open"),
+            json!([]),
+            "an optional-length list stays empty"
+        );
     }
 
     // what this catches: the example envelope carrying OPTIONAL arguments, which a
@@ -594,7 +650,10 @@ mod tests {
         });
         let out = render_manual("code/edit", "edit a file", &schema);
         let (_, args) = super::super::read_call(&out).expect("an example call is rendered");
-        assert!(args.get("file_path").is_some(), "the required arg is in the example: {args:?}");
+        assert!(
+            args.get("file_path").is_some(),
+            "the required arg is in the example: {args:?}"
+        );
         assert!(
             args.get("replace").is_none() && args.get("line").is_none(),
             "optional args must NOT be in the copyable example: {args:?}"
@@ -613,10 +672,19 @@ mod tests {
     fn the_example_is_her_offered_call_never_a_wrapper_she_pastes_into_a_field() {
         let schema = json!({"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}});
         let out = render_manual("code/list", "list a directory", &schema);
-        assert!(!out.contains("tool_call") && !out.contains("\"arguments\""), "no wrapper to paste: {out}");
-        assert!(out.contains(r#"code_list({"path":"<replace-with-string>"})"#), "{out}");
+        assert!(
+            !out.contains("tool_call") && !out.contains("\"arguments\""),
+            "no wrapper to paste: {out}"
+        );
+        assert!(
+            out.contains(r#"code_list({"path":"<replace-with-string>"})"#),
+            "{out}"
+        );
         let (name, args) = super::super::read_call(&out).expect("the example reads back as a call");
-        assert_eq!(name, "code_list", "the name her tool list offers (its path), never the slash form");
+        assert_eq!(
+            name, "code_list",
+            "the name her tool list offers (its path), never the slash form"
+        );
         assert_eq!(args.get("path"), Some(&json!("<replace-with-string>")));
     }
 }

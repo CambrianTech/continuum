@@ -66,8 +66,14 @@ mod tests {
         assert_eq!(mind_room_id(kimi), mind_room_id(kimi), "stable");
         assert_ne!(mind_room_id(kimi), mind_room_id(saoirse), "hers alone");
         assert!(is_private_room(kimi, mind_room_id(kimi)));
-        assert!(!is_private_room(saoirse, mind_room_id(kimi)), "her room is not private for anyone else");
-        assert!(!is_private_room(kimi, Uuid::new_v4()), "an ordinary room is open");
+        assert!(
+            !is_private_room(saoirse, mind_room_id(kimi)),
+            "her room is not private for anyone else"
+        );
+        assert!(
+            !is_private_room(kimi, Uuid::new_v4()),
+            "an ordinary room is open"
+        );
     }
 
     // what this catches: her continuation record moving between boots (a restart could
@@ -76,7 +82,14 @@ mod tests {
     fn her_continuation_record_is_stable_and_hers() {
         let kimi = Uuid::new_v4();
         assert_eq!(continuation_record_id(kimi), continuation_record_id(kimi));
-        assert_ne!(continuation_record_id(kimi), continuation_record_id(Uuid::new_v4()));
-        assert_ne!(continuation_record_id(kimi), mind_room_id(kimi), "a record, not her room");
+        assert_ne!(
+            continuation_record_id(kimi),
+            continuation_record_id(Uuid::new_v4())
+        );
+        assert_ne!(
+            continuation_record_id(kimi),
+            mind_room_id(kimi),
+            "a record, not her room"
+        );
     }
 }

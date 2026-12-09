@@ -75,9 +75,9 @@ impl Protocol {
         // hole or a renumbering refuses at load instead of remapping every
         // later code. Tokens past the span (canopylabs has one) are not audio.
         let span = codec.codes * FRAME_LAYOUT.len() as u32;
-        if let Some(k) = (0..span).find(|k| {
-            lookup(&format!("<custom_token_{}>", 10 + k)) != audio_base.checked_add(*k)
-        }) {
+        if let Some(k) = (0..span)
+            .find(|k| lookup(&format!("<custom_token_{}>", 10 + k)) != audio_base.checked_add(*k))
+        {
             return Err(TTSError::ModelNotLoaded(format!(
                 "GGUF audio span breaks at <custom_token_{}>: the codec addresses {span} contiguous ids from <custom_token_10>",
                 10 + k
@@ -116,9 +116,12 @@ impl Protocol {
 /// codes per frame for the same frame count. Anything else cannot decode the
 /// windows `snac_decode` builds, so it refuses at load.
 pub(super) fn snac_window(shapes: &[Vec<i64>]) -> Result<Option<usize>, String> {
-    let malformed = || format!("SNAC decoder inputs {shapes:?} are not [batch, codes] at 1:2:4 per frame");
+    let malformed =
+        || format!("SNAC decoder inputs {shapes:?} are not [batch, codes] at 1:2:4 per frame");
     if shapes.len() != NUM_CODEBOOKS
-        || shapes.iter().any(|shape| shape.len() != 2 || !matches!(shape[0], 1 | -1))
+        || shapes
+            .iter()
+            .any(|shape| shape.len() != 2 || !matches!(shape[0], 1 | -1))
     {
         return Err(malformed());
     }
@@ -173,7 +176,10 @@ mod tests {
             (p.human_start, p.text_end, p.human_end, p.third_end),
             (128259, 128009, 128260, 128261)
         );
-        assert_eq!((p.audio_start, p.audio_end, p.audio_base), (128257, 128258, 128266));
+        assert_eq!(
+            (p.audio_start, p.audio_end, p.audio_base),
+            (128257, 128258, 128266)
+        );
         assert_eq!(p.band, 4096);
         Ok(())
     }
@@ -182,7 +188,11 @@ mod tests {
     fn a_vocabulary_without_the_framing_refuses_at_load() {
         // what this catches: a different fine-tune loading, then speaking
         // garbage; the first cut framed with tokens the model never had.
-        assert!(Protocol::resolve(|name| (name == "<custom_token_10>").then_some(7), &SNAC_24KHZ).is_err());
+        assert!(Protocol::resolve(
+            |name| (name == "<custom_token_10>").then_some(7),
+            &SNAC_24KHZ
+        )
+        .is_err());
         assert!(Protocol::resolve(|_| None, &SNAC_24KHZ).is_err());
     }
 

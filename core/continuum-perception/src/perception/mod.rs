@@ -249,7 +249,8 @@ impl crate::sdk_codegen::CommandSpec for ObserveCommand {
     const NAME: &'static str = "perception/observe";
     const ACCESS_LEVEL: crate::sdk_codegen::AccessLevel = crate::sdk_codegen::AccessLevel::AiSafe;
     const NATIVE: bool = true; // SEE + REASON — offered natively beside interface/screenshot
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::OnDemand;
     const DESCRIPTION: &'static str =
         "Observe pixels AND structure: a web URL returns page elements and layout; \
          file:///absolute/document.pdf#page=1 returns one PDF page's text and image, \
@@ -262,7 +263,6 @@ impl crate::sdk_codegen::CommandSpec for ObserveCommand {
     fn params_schema() -> Result<serde_json::Value, serde_json::Error> {
         crate::sdk_codegen::input_schema::<Self::Params>()
     }
-
 }
 
 crate::register_command!(ObserveCommand);
@@ -282,9 +282,16 @@ mod tests {
         ] {
             let d = registry.iter().find(|d| d.name == name).unwrap();
             assert_eq!(d.wire, WireShape::Provided);
-            assert!(d.params_schema["required"].as_array().unwrap().iter().any(|v| v == required));
+            assert!(d.params_schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == required));
         }
-        let d = registry.iter().find(|d| d.name == "perception/interact").unwrap();
+        let d = registry
+            .iter()
+            .find(|d| d.name == "perception/interact")
+            .unwrap();
         assert_eq!(d.wire, WireShape::Provided);
         assert!(d.params_schema["properties"]["actions"].is_object());
         assert!(d.params_schema.to_string().contains("hotPatchCss"));
@@ -294,19 +301,25 @@ mod tests {
     // without publishing a reference to bytes that failed to persist.
     #[test]
     fn capture_pixels_are_durable_and_history_is_reference_only() {
-        use base64::Engine;
         use crate::media::artifact::{retain_capture_with, ImageArtifact};
+        use base64::Engine;
         let dir = tempfile::tempdir().unwrap();
         let open = || airc_blobs::FsStore::new(dir.path()).map_err(|e| e.to_string());
         let attachments = dir.path().join("captures");
         let mut bytes = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgb8(32, 24)
-            .write_to(&mut bytes, image::ImageFormat::Png).unwrap();
-        let data = format!("data:image/png;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(bytes.get_ref()));
-        let original = serde_json::json!({"success":true,"image":{"dataUrl":data,"width":32,"height":24}});
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let data = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes.get_ref())
+        );
+        let original =
+            serde_json::json!({"success":true,"image":{"dataUrl":data,"width":32,"height":24}});
         let mut capture = original.clone();
-        let reference = retain_capture_with("perception/observe", &mut capture, open, &attachments).unwrap().unwrap();
+        let reference = retain_capture_with("perception/observe", &mut capture, open, &attachments)
+            .unwrap()
+            .unwrap();
         assert!(capture["image"].get("dataUrl").is_none());
         let attachment = capture["image"]["filepath"].as_str().unwrap();
         assert_eq!(std::fs::read(attachment).unwrap(), *bytes.get_ref());
@@ -315,15 +328,29 @@ mod tests {
         retain_capture_with("perception/observe", &mut repeated, open, &attachments).unwrap();
         assert_eq!(repeated["image"]["filepath"], capture["image"]["filepath"]);
         assert_eq!(reference.read(&open().unwrap()).unwrap(), *bytes.get_ref());
-        let restored: ImageArtifact = serde_json::from_value(capture["image"]["artifact"].clone()).unwrap();
+        let restored: ImageArtifact =
+            serde_json::from_value(capture["image"]["artifact"].clone()).unwrap();
         assert_eq!(restored.hash, reference.hash);
-        assert_eq!((restored.width, restored.height), (32,24));
+        assert_eq!((restored.width, restored.height), (32, 24));
         let mut other = original.clone();
-        assert!(retain_capture_with("code/shell", &mut other, open, &attachments).unwrap().is_none());
+        assert!(
+            retain_capture_with("code/shell", &mut other, open, &attachments)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(other, original);
         let mut failed = original.clone();
-        assert!(retain_capture_with("perception/observe", &mut failed, || Err("disk unavailable".into()), &attachments).is_err());
-        assert_eq!(failed, original, "failed storage must not erase the only source");
+        assert!(retain_capture_with(
+            "perception/observe",
+            &mut failed,
+            || Err("disk unavailable".into()),
+            &attachments
+        )
+        .is_err());
+        assert_eq!(
+            failed, original,
+            "failed storage must not erase the only source"
+        );
         // Correct hash/size cannot authenticate a forged geometry or MIME.
         let mut bad_geometry = restored.clone();
         bad_geometry.width = 1;
@@ -343,14 +370,21 @@ mod tests {
             {"participant":"unavailable","error":"frame unavailable"}
         ]});
         let frames = crate::media::artifact::retain_captures_with(
-            "perception/look", &mut gallery, open, &attachments,
-        ).unwrap();
+            "perception/look",
+            &mut gallery,
+            open,
+            &attachments,
+        )
+        .unwrap();
         assert_eq!(frames.len(), 2);
         assert!(gallery["views"][2]["error"].is_string());
         for (index, frame) in frames.iter().enumerate() {
             assert_eq!(frame.read(&open().unwrap()).unwrap(), *bytes.get_ref());
             assert!(gallery["views"][index]["image"].get("dataUrl").is_none());
-            assert_eq!(gallery["views"][index]["image"]["artifact"]["hash"], frame.hash);
+            assert_eq!(
+                gallery["views"][index]["image"]["artifact"]["hash"],
+                frame.hash
+            );
         }
     }
 
@@ -382,6 +416,9 @@ mod tests {
             WireShape::Provided,
             "observe is adapter-served (an eye-node), never a substrate ServiceModule"
         );
-        assert!(descriptor.native, "observe must be offered natively beside interface/screenshot");
+        assert!(
+            descriptor.native,
+            "observe must be offered natively beside interface/screenshot"
+        );
     }
 }

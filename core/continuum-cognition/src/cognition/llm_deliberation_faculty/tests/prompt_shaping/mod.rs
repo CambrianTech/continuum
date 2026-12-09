@@ -1,7 +1,7 @@
 #![cfg(test)]
 
-use super::*;
 use super::super::test_support::*;
+use super::*;
 
 mod turn_window;
 
@@ -18,8 +18,7 @@ mod reply_reserve;
 fn board_like(units: usize) -> Contribution {
     let mut parts = vec![
         "[your work] you HOLD 1 card — 0dd1123c \"wire the gather fallback\"".to_string(),
-        "[available work] 60 card(s) are claimable — pick one up with work/claim"
-            .to_string(),
+        "[available work] 60 card(s) are claimable — pick one up with work/claim".to_string(),
     ];
     for i in 0..units {
         parts.push(format!(

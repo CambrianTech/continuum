@@ -317,7 +317,10 @@ impl AIProviderAdapter for AircRemoteInferenceAdapter {
         request: TextGenerationRequest,
         dispatched: crate::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, String> {
-        crate::ai::stream_sinks::drain_generation(|sink| self.generate_stream(request, sink, dispatched)).await
+        crate::ai::stream_sinks::drain_generation(|sink| {
+            self.generate_stream(request, sink, dispatched)
+        })
+        .await
     }
 
     /// The streaming primitive on the remote lane: every chunk the peer publishes
@@ -329,7 +332,8 @@ impl AIProviderAdapter for AircRemoteInferenceAdapter {
         sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
         dispatched: crate::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, String> {
-        self.generate_with(request, dispatched.terms().think.budget(), sink).await
+        self.generate_with(request, dispatched.terms().think.budget(), sink)
+            .await
     }
 
     async fn health_check(&self) -> HealthStatus {
@@ -387,7 +391,8 @@ impl AIProviderAdapter for AircRemoteInferenceAdapter {
         let learned = self.learned_window.load(Ordering::Relaxed);
         if advertised.is_some()
             && (learned == 0
-                || advertised != *self.offer_at_feedback.read().expect("remote offer lock")) // A poisoned witness cannot safely authorize another generation.
+                || advertised != *self.offer_at_feedback.read().expect("remote offer lock"))
+        // A poisoned witness cannot safely authorize another generation.
         {
             return advertised;
         }
@@ -442,7 +447,6 @@ impl AIProviderAdapter for AircRemoteInferenceAdapter {
     }
 }
 
-
 impl AircRemoteInferenceAdapter {
     /// The remote lane's generation, carrying the requester's think budget to the seat.
     async fn generate_with(
@@ -492,8 +496,9 @@ impl AircRemoteInferenceAdapter {
                 "the seat refused her as overloaded and has not offered a slot since; not asked again"
             );
             return Err(RemoteInferenceError::SeatOverloaded {
-                message: "refused as overloaded; waiting for the seat's beacon to offer a free slot"
-                    .to_string(),
+                message:
+                    "refused as overloaded; waiting for the seat's beacon to offer a free slot"
+                        .to_string(),
             }
             .to_string());
         }
@@ -505,10 +510,13 @@ impl AircRemoteInferenceAdapter {
         let sent = self.transport.send_request_streaming(envelope, sink).await;
         self.observe(&sent.as_ref().map(|_| ()));
         let refused_at_ms = match sent {
-            Err(RemoteInferenceError::SeatOverloaded { .. }) => EpochMs::now_or_latest().millis().max(1),
+            Err(RemoteInferenceError::SeatOverloaded { .. }) => {
+                EpochMs::now_or_latest().millis().max(1)
+            }
             _ => 0,
         };
-        self.overloaded_since_ms.store(refused_at_ms, Ordering::Relaxed);
+        self.overloaded_since_ms
+            .store(refused_at_ms, Ordering::Relaxed);
         // Every request ends in exactly one row. Before this the only remote
         // rows were the breaker's — a turn that timed out, errored, or answered
         // was invisible here, and 9 misses in 200 s could not be told from 3
@@ -572,8 +580,13 @@ impl AircRemoteInferenceAdapter {
     /// The seat this lane reaches takes a think budget: its beacon advertises
     /// `CapabilityId::RemoteThinkBudget` (affirmative membership, never a version guess).
     fn seat_takes_think(&self, model: Option<&str>) -> bool {
-        let seat = self.default_target_peer.as_deref().and_then(|peer| uuid::Uuid::parse_str(peer).ok());
-        let offer = seat.and_then(|seat| super::seat_deadline::heard_seat_offer(seat, model, EpochMs::now_or_latest().millis()));
+        let seat = self
+            .default_target_peer
+            .as_deref()
+            .and_then(|peer| uuid::Uuid::parse_str(peer).ok());
+        let offer = seat.and_then(|seat| {
+            super::seat_deadline::heard_seat_offer(seat, model, EpochMs::now_or_latest().millis())
+        });
         takes_think(offer.as_ref())
     }
 }
@@ -581,8 +594,10 @@ impl AircRemoteInferenceAdapter {
 /// Whether a seat's offer advertises the think budget; no offer heard takes nothing.
 fn takes_think(offer: Option<&crate::capacity::gossip::CapacityOffer>) -> bool {
     offer.is_some_and(|offer| {
-        crate::capacity::gossip::capability_decision(offer, crate::capacity::gossip::CapabilityId::RemoteThinkBudget)
-            == crate::capacity::gossip::CapabilityDecision::Allow
+        crate::capacity::gossip::capability_decision(
+            offer,
+            crate::capacity::gossip::CapabilityId::RemoteThinkBudget,
+        ) == crate::capacity::gossip::CapabilityDecision::Allow
     })
 }
 
@@ -599,11 +614,15 @@ impl crate::ai::adapter::DispatchTermsPolicy for AircRemoteInferenceAdapter {
         crate::ai::adapter::refuse_unenforceable_admission(&request, &terms)?;
         let model = self.default_model.as_deref().or(request.model.as_deref());
         if terms.think.budget().is_some() && !self.seat_takes_think(model) {
-            return Err(crate::ai::inference_error::InferenceError::ThinkUnenforceable {
-                model: model.unwrap_or_default().to_owned(), // unwrap_or_default: no lane model and none requested is said as empty
-            });
+            return Err(
+                crate::ai::inference_error::InferenceError::ThinkUnenforceable {
+                    model: model.unwrap_or_default().to_owned(), // unwrap_or_default: no lane model and none requested is said as empty
+                },
+            );
         }
-        self.generate_with(request, terms.think.budget(), sink).await.map_err(Into::into)
+        self.generate_with(request, terms.think.budget(), sink)
+            .await
+            .map_err(Into::into)
     }
 }
 

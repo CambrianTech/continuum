@@ -125,7 +125,8 @@ impl crate::sdk_codegen::CommandSpec for HotEditCommand {
     const NAME: &'static str = "perception/hot-edit";
     const ACCESS_LEVEL: crate::sdk_codegen::AccessLevel = crate::sdk_codegen::AccessLevel::AiSafe;
     const NATIVE: bool = true; // the TWEAK half of the design loop — offered beside perception/observe
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::OnDemand;
     const DESCRIPTION: &'static str =
         "Apply a CSS patch to a live page and re-observe it — hot css, no deployments. \
          Pass `target` (a URL) and `css` (a stylesheet); you get back the same image + \
@@ -139,7 +140,6 @@ impl crate::sdk_codegen::CommandSpec for HotEditCommand {
     fn params_schema() -> Result<serde_json::Value, serde_json::Error> {
         crate::sdk_codegen::input_schema::<Self::Params>()
     }
-
 }
 
 crate::register_command!(HotEditCommand);
@@ -176,10 +176,16 @@ mod tests {
 
         let json = serde_json::to_value(&result).expect("HotEditResult must serialize");
         // Flattened: the observation's fields sit at the TOP level, no `observation` key.
-        assert!(json.get("observation").is_none(), "must flatten, got {json}");
+        assert!(
+            json.get("observation").is_none(),
+            "must flatten, got {json}"
+        );
         assert_eq!(json["success"], serde_json::json!(true));
         assert_eq!(json["title"], serde_json::json!("Dashboard"));
-        assert_eq!(json["appliedCss"], serde_json::json!("body{background:#111318}"));
+        assert_eq!(
+            json["appliedCss"],
+            serde_json::json!("body{background:#111318}")
+        );
         assert_eq!(json["delta"]["pixelsChanged"], serde_json::json!(1200));
         assert_eq!(json["delta"]["ratio"], serde_json::json!(0.25));
         // Absent optionals are OMITTED, not null — the bare-wire hygiene observe keeps.
@@ -199,7 +205,10 @@ mod tests {
             selector: Some("main".into()),
         };
         let pj = serde_json::to_value(&params).expect("HotEditParams must serialize");
-        assert!(pj.get("viewport").is_none(), "absent viewport must be omitted");
+        assert!(
+            pj.get("viewport").is_none(),
+            "absent viewport must be omitted"
+        );
         let pback: HotEditParams =
             serde_json::from_value(pj).expect("HotEditParams must deserialize");
         assert_eq!(pback.css, params.css);
@@ -231,6 +240,9 @@ mod tests {
             WireShape::Provided,
             "hot-edit is adapter-served (an eye-node), never a substrate ServiceModule"
         );
-        assert!(descriptor.native, "hot-edit must be offered natively beside perception/observe");
+        assert!(
+            descriptor.native,
+            "hot-edit must be offered natively beside perception/observe"
+        );
     }
 }

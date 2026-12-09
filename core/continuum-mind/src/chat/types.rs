@@ -152,7 +152,9 @@ pub struct ChatSendParams {
 
 impl ChatSendParams {
     /// This send as the chat-transcript line its envelope carries.
-    pub fn transcript_line(&self) -> crate::cognition::conversation::room_event::ChatTranscriptLine<'_> {
+    pub fn transcript_line(
+        &self,
+    ) -> crate::cognition::conversation::room_event::ChatTranscriptLine<'_> {
         crate::cognition::conversation::room_event::ChatTranscriptLine {
             room_id: self.room_id,
             sender_id: self.sender_id,

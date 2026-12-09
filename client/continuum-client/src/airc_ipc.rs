@@ -176,7 +176,10 @@ impl Transport for AircIpcTransport {
 
         Self::decode_reply(Some(reply.body().clone())).map_err(|e| match e {
             ClientError::Refused {
-                reason, outcome, refusal, ..
+                reason,
+                outcome,
+                refusal,
+                ..
             } => ClientError::Refused {
                 command: command.to_string(),
                 reason,

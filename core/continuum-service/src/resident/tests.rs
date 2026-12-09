@@ -5,14 +5,21 @@ use crate::detect::Insufficient;
 const HOUR: u64 = 3_600_000;
 
 fn policy() -> ServicePolicy {
-    ServicePolicy { history: 8, min_evidence: 3, sustained: 2 }
+    ServicePolicy {
+        history: 8,
+        min_evidence: 3,
+        sustained: 2,
+    }
 }
 
 /// The 5090 as Kimi's node reported it on 2026-10-26.
 fn stream() -> StreamFacts {
     StreamFacts {
         node: "bigmama".into(),
-        builds: Builds { core: "b2deeee1a".into(), engine: String::new() },
+        builds: Builds {
+            core: "b2deeee1a".into(),
+            engine: String::new(),
+        },
         config: ServingConfig {
             lanes: 2,
             ctx_per_lane: 49_152,
@@ -21,21 +28,34 @@ fn stream() -> StreamFacts {
             backend: String::new(),
             expert_residency: String::new(),
         },
-        incarnation: EngineIncarnation { pid: 4242, started_ms: 0 },
+        incarnation: EngineIncarnation {
+            pid: 4242,
+            started_ms: 0,
+        },
         residents_active: 2,
         memory_ceiling_bytes: 0,
     }
 }
 
 fn span(hour: u64) -> Window {
-    Window { start_ms: hour * HOUR, end_ms: (hour + 1) * HOUR }
+    Window {
+        start_ms: hour * HOUR,
+        end_ms: (hour + 1) * HOUR,
+    }
 }
 
 /// Kimi's refusal: required 26,101 > budget 17,829 at a 49,152 window.
-const KIMI: Refusal = Refusal::PromptCapacity { required_tokens: 26_101, budget_tokens: 17_829, context_window: Some(49_152) };
+const KIMI: Refusal = Refusal::PromptCapacity {
+    required_tokens: 26_101,
+    budget_tokens: 17_829,
+    context_window: Some(49_152),
+};
 
 fn refused(refusal: Refusal) -> Turn {
-    Turn { completion: None, refusal: Some(refusal) }
+    Turn {
+        completion: None,
+        refusal: Some(refusal),
+    }
 }
 
 /// A turn that served its 3 generations (each counted as served) and then settled.
@@ -73,17 +93,40 @@ fn every_turn_refused_at_capacity_is_a_stall_within_one_window_naming_the_number
     }
     let window = ledger.close(span(0), None);
     let verdict = judge(&mut state, &policy(), &window, span(0), &stream());
-    assert_eq!(verdict, Verdict::Stalled { offered: 12, failures: 12 });
+    assert_eq!(
+        verdict,
+        Verdict::Stalled {
+            offered: 12,
+            failures: 12
+        }
+    );
     let kimi = Uuid::from_u128(0x5090);
-    let Some(alarm) = ResidentAlarm::of(kimi, "Kimi", &window, span(0), &verdict) else { panic!("a stall raises an alarm") };
-    assert_eq!((alarm.persona_id, alarm.state.clone(), alarm.demand, alarm.completions, alarm.refusals), (kimi, AlarmState::Stalled, 12, 0, 12));
+    let Some(alarm) = ResidentAlarm::of(kimi, "Kimi", &window, span(0), &verdict) else {
+        panic!("a stall raises an alarm")
+    };
+    assert_eq!(
+        (
+            alarm.persona_id,
+            alarm.state.clone(),
+            alarm.demand,
+            alarm.completions,
+            alarm.refusals
+        ),
+        (kimi, AlarmState::Stalled, 12, 0, 12)
+    );
     assert_eq!(alarm.refusal, Some(KIMI));
     assert!(alarm.parked);
     assert_eq!(alarm.line(), "Kimi stalled: 12 asked, 0 completed, prompt capacity 26101 > 17829 at context 49152, parked");
 
     let parked = ledger.close(span(1), None);
     assert_eq!((parked.offered, parked.dominant), (1, Some((KIMI, 0))));
-    assert_eq!(judge(&mut state, &policy(), &parked, span(1), &stream()), Verdict::Stalled { offered: 1, failures: 0 });
+    assert_eq!(
+        judge(&mut state, &policy(), &parked, span(1), &stream()),
+        Verdict::Stalled {
+            offered: 1,
+            failures: 0
+        }
+    );
 }
 
 // what this catches: the alarm must never cry wolf on a working mind. Turns that complete at her
@@ -100,16 +143,48 @@ fn a_working_resident_is_healthy_and_a_completed_turn_that_then_parks_stalls_the
         let window = ledger.close(span(hour), None);
         assert_eq!(window.warmup, Warmup::Warm);
         let verdict = judge(&mut state, &policy(), &window, span(hour), &stream());
-        let expected = if hour < 3 { Verdict::Insufficient(Insufficient::NoReference) } else { Verdict::Healthy };
+        let expected = if hour < 3 {
+            Verdict::Insufficient(Insufficient::NoReference)
+        } else {
+            Verdict::Healthy
+        };
         assert_eq!(verdict, expected, "hour {hour}");
-        assert_eq!(ResidentAlarm::of(Uuid::nil(), "Aiko", &window, span(hour), &verdict), None);
+        assert_eq!(
+            ResidentAlarm::of(Uuid::nil(), "Aiko", &window, span(hour), &verdict),
+            None
+        );
     }
 
-    let sahar = Refusal::PromptCapacity { required_tokens: 63_840, budget_tokens: 49_152, context_window: Some(49_152) };
+    let sahar = Refusal::PromptCapacity {
+        required_tokens: 63_840,
+        budget_tokens: 49_152,
+        context_window: Some(49_152),
+    };
     note_completed(&mut ledger, 55_000);
-    ledger.note(Turn { completion: None, refusal: Some(sahar) });
-    assert_eq!(judge(&mut state, &policy(), &ledger.close(span(4), None), span(4), &stream()), Verdict::Healthy);
-    assert!(matches!(judge(&mut state, &policy(), &ledger.close(span(5), None), span(5), &stream()), Verdict::Stalled { .. }));
+    ledger.note(Turn {
+        completion: None,
+        refusal: Some(sahar),
+    });
+    assert_eq!(
+        judge(
+            &mut state,
+            &policy(),
+            &ledger.close(span(4), None),
+            span(4),
+            &stream()
+        ),
+        Verdict::Healthy
+    );
+    assert!(matches!(
+        judge(
+            &mut state,
+            &policy(),
+            &ledger.close(span(5), None),
+            span(5),
+            &stream()
+        ),
+        Verdict::Stalled { .. }
+    ));
 }
 
 // what this catches: an idle resident (nothing asked) and a stopped one (her loop ended while
@@ -118,24 +193,66 @@ fn a_working_resident_is_healthy_and_a_completed_turn_that_then_parks_stalls_the
 #[test]
 fn an_idle_or_stopped_resident_is_insufficient_never_stalled() {
     let (mut ledger, mut state) = (ResidentLedger::default(), ServiceState::default());
-    ledger.note(Turn { completion: None, refusal: None });
+    ledger.note(Turn {
+        completion: None,
+        refusal: None,
+    });
     let idle = ledger.close(span(0), None);
     let verdict = judge(&mut state, &policy(), &idle, span(0), &stream());
     assert_eq!(verdict, Verdict::Insufficient(Insufficient::NoDemand));
-    assert_eq!(ResidentAlarm::of(Uuid::nil(), "Atlas", &idle, span(0), &verdict), None);
+    assert_eq!(
+        ResidentAlarm::of(Uuid::nil(), "Atlas", &idle, span(0), &verdict),
+        None
+    );
 
     ledger.note(refused(KIMI));
     ledger.unpark();
-    assert!(matches!(judge(&mut state, &policy(), &ledger.close(span(1), None), span(1), &stream()), Verdict::Stalled { .. }), "the refused hour itself was a stall");
-    assert_eq!(judge(&mut state, &policy(), &ledger.close(span(2), None), span(2), &stream()), Verdict::Insufficient(Insufficient::NoDemand), "stopped, not stalled");
+    assert!(
+        matches!(
+            judge(
+                &mut state,
+                &policy(),
+                &ledger.close(span(1), None),
+                span(1),
+                &stream()
+            ),
+            Verdict::Stalled { .. }
+        ),
+        "the refused hour itself was a stall"
+    );
+    assert_eq!(
+        judge(
+            &mut state,
+            &policy(),
+            &ledger.close(span(2), None),
+            span(2),
+            &stream()
+        ),
+        Verdict::Insufficient(Insufficient::NoDemand),
+        "stopped, not stalled"
+    );
 }
 
 // what this catches: the dominant refusal is the class met MOST, at its latest numbers, so a
 // lane-starved blip does not hide the capacity refusal that is the real cause.
 #[test]
 fn the_dominant_refusal_is_the_class_met_most_at_its_latest_numbers() {
-    let earlier = Refusal::PromptCapacity { required_tokens: 25_000, budget_tokens: 17_829, context_window: None };
-    let window = ResidentWindow::of(vec![refused(earlier), refused(KIMI), refused(Refusal::LaneStarved)], None, None, "", 0);
+    let earlier = Refusal::PromptCapacity {
+        required_tokens: 25_000,
+        budget_tokens: 17_829,
+        context_window: None,
+    };
+    let window = ResidentWindow::of(
+        vec![
+            refused(earlier),
+            refused(KIMI),
+            refused(Refusal::LaneStarved),
+        ],
+        None,
+        None,
+        "",
+        0,
+    );
     assert_eq!(window.dominant, Some((KIMI, 2)));
 }
 
@@ -152,10 +269,22 @@ fn a_turn_in_flight_across_the_whole_window_is_a_stall_never_idle() {
     let started = span(1).start_ms - 900_000;
     let window = ledger.close(span(1), Some(started));
     let verdict = judge(&mut state, &policy(), &window, span(1), &stream());
-    assert_eq!(verdict, Verdict::Stalled { offered: 1, failures: 0 });
-    let Some(alarm) = ResidentAlarm::of(Uuid::from_u128(7), "Eitan", &window, span(1), &verdict) else { panic!("a stuck turn raises an alarm") };
+    assert_eq!(
+        verdict,
+        Verdict::Stalled {
+            offered: 1,
+            failures: 0
+        }
+    );
+    let Some(alarm) = ResidentAlarm::of(Uuid::from_u128(7), "Eitan", &window, span(1), &verdict)
+    else {
+        panic!("a stuck turn raises an alarm")
+    };
     assert_eq!(alarm.in_flight_since_ms, Some(started));
-    assert_eq!(alarm.line(), "Eitan stalled: 1 asked, 0 completed, one turn in flight 4500 s");
+    assert_eq!(
+        alarm.line(),
+        "Eitan stalled: 1 asked, 0 completed, one turn in flight 4500 s"
+    );
 }
 
 // what this catches: the fix must not cry wolf on a long turn that completes. A 40-minute turn
@@ -168,13 +297,23 @@ fn a_long_turn_that_began_inside_the_window_never_alarms_it() {
     let window = ledger.close(span(0), Some(started));
     let verdict = judge(&mut state, &policy(), &window, span(0), &stream());
     assert_eq!(verdict, Verdict::Insufficient(Insufficient::NoDemand));
-    assert_eq!(ResidentAlarm::of(Uuid::nil(), "Paige", &window, span(0), &verdict), None);
+    assert_eq!(
+        ResidentAlarm::of(Uuid::nil(), "Paige", &window, span(0), &verdict),
+        None
+    );
 
     note_completed(&mut ledger, 2_400_000);
     let settled = ledger.close(span(1), None);
     let verdict = judge(&mut state, &policy(), &settled, span(1), &stream());
-    assert_eq!(verdict, Verdict::Insufficient(Insufficient::NoReference), "her first measured hour, not a stall");
-    assert_eq!(ResidentAlarm::of(Uuid::nil(), "Paige", &settled, span(1), &verdict), None);
+    assert_eq!(
+        verdict,
+        Verdict::Insufficient(Insufficient::NoReference),
+        "her first measured hour, not a stall"
+    );
+    assert_eq!(
+        ResidentAlarm::of(Uuid::nil(), "Paige", &settled, span(1), &verdict),
+        None
+    );
 }
 
 // what this catches: Aris on the M5, 2026-10-31. Her turns run unlimited acts, and one turn stayed
@@ -188,7 +327,10 @@ fn generations_served_inside_an_open_turn_are_progress_not_a_stall() {
         ledger.note_generation();
     }
     let window = ledger.close(span(1), Some(span(0).start_ms));
-    assert_eq!((window.offered, window.generations, window.completions), (1, 20, 0));
+    assert_eq!(
+        (window.offered, window.generations, window.completions),
+        (1, 20, 0)
+    );
     let verdict = judge(&mut state, &policy(), &window, span(1), &stream());
     assert!(!matches!(verdict, Verdict::Stalled { .. }), "{verdict:?}");
     // The next window with nothing served while the same turn stays open is a stall.

@@ -29,9 +29,16 @@ impl ServingConfig {
     pub fn fingerprint(&self) -> u64 {
         let text = format!(
             "{}|{}|{}|{}|{}|{}",
-            self.lanes, self.ctx_per_lane, self.cache_ram_mib, self.kv_type, self.backend, self.expert_residency
+            self.lanes,
+            self.ctx_per_lane,
+            self.cache_ram_mib,
+            self.kv_type,
+            self.backend,
+            self.expert_residency
         );
-        text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+        text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
     }
 }
 
@@ -135,7 +142,11 @@ pub struct ServiceSample {
 impl ServiceSample {
     /// Observed over predicted median latency: 1.0 is the engine at its measured speed.
     pub fn prediction_ratio(&self) -> Option<f64> {
-        let predicted = self.prediction.as_ref().map(|p| p.p50_ms).filter(|p| *p > 0)?;
+        let predicted = self
+            .prediction
+            .as_ref()
+            .map(|p| p.p50_ms)
+            .filter(|p| *p > 0)?;
         Some(self.latency_p50_ms as f64 / predicted as f64)
     }
 

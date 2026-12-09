@@ -472,8 +472,14 @@ impl EmbeddingProvider for CachingEmbeddingProvider {
     }
 
     async fn embed_many(&self, texts: &[String]) -> Vec<Vec<f32>> {
-        let keys: Vec<_> = texts.iter().map(|t| EmbeddingCache::key(self.inner.id(), t)).collect();
-        let mut out: Vec<Option<Vec<f32>>> = keys.iter().map(|k| self.cache.map.get(k).map(|v| v.clone())).collect();
+        let keys: Vec<_> = texts
+            .iter()
+            .map(|t| EmbeddingCache::key(self.inner.id(), t))
+            .collect();
+        let mut out: Vec<Option<Vec<f32>>> = keys
+            .iter()
+            .map(|k| self.cache.map.get(k).map(|v| v.clone()))
+            .collect();
         let misses: Vec<usize> = (0..texts.len()).filter(|&i| out[i].is_none()).collect();
         if !misses.is_empty() {
             let batch: Vec<String> = misses.iter().map(|&i| texts[i].clone()).collect();

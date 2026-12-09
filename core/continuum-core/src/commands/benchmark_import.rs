@@ -9,11 +9,9 @@
 //!   writer ([`prepare_cards`]). No side effects: no room, no board, no env pre-warm.
 //! - `coursework/import` — a coursework lesson set, projected the same way.
 
-use crate::recipe::benchmark_catalog::known_benchmarks;
-use crate::commands::benchmark::{
-    prepare_cards, CardSelection, CardWork, PreparedCard,
-};
+use crate::commands::benchmark::{prepare_cards, CardSelection, CardWork, PreparedCard};
 use crate::recipe::bench_title::parse_card_title;
+use crate::recipe::benchmark_catalog::known_benchmarks;
 use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
 use async_trait::async_trait;
 use schemars::JsonSchema;
@@ -23,7 +21,10 @@ use ts_rs::TS;
 // ─────────────────────────── benchmark/import ───────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/benchmark/BenchmarkImportParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/benchmark/BenchmarkImportParams.ts"
+)]
 #[serde(rename_all = "camelCase")]
 pub struct BenchmarkImportParams {
     /// The suite (`benchmark/list` names them): `swe-bench-verified`, `hard-rs`, …
@@ -70,7 +71,10 @@ fn default_true() -> bool {
 /// One card, ready to post — title and body from the ONE card writer, so the grader
 /// (`benchmark_grade`, keyed on the title) and on-claim staging read what was posted.
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/benchmark/ImportedCard.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/benchmark/ImportedCard.ts"
+)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportedCard {
     pub title: String,
@@ -87,7 +91,10 @@ pub struct ImportedCard {
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
-#[ts(export, export_to = "../../../protocol/typescript/benchmark/BenchmarkImportResult.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/benchmark/BenchmarkImportResult.ts"
+)]
 #[serde(rename_all = "camelCase")]
 pub struct BenchmarkImportResult {
     pub suite: String,
@@ -106,7 +113,10 @@ pub struct BenchmarkImport;
 
 /// The row an authored pipeline fans out over. Pure, so the projection is testable
 /// without a dataset: the title's key is the task id (one parser, one writer).
-pub(crate) fn imported_from(pc: &PreparedCard, gym_repo: &str) -> Result<ImportedCard, CommandError> {
+pub(crate) fn imported_from(
+    pc: &PreparedCard,
+    gym_repo: &str,
+) -> Result<ImportedCard, CommandError> {
     let (_, task_id) = parse_card_title(&pc.title).ok_or_else(|| {
         CommandError::Internal(format!(
             "prepared card title is not a benchmark title: {:?} — the ONE writer and the ONE \
@@ -140,12 +150,19 @@ impl ActionCommand for BenchmarkImport {
     type Params = BenchmarkImportParams;
     type Output = BenchmarkImportResult;
 
-    async fn run(&self, _ctx: &Ctx, p: BenchmarkImportParams) -> Result<Self::Output, CommandError> {
+    async fn run(
+        &self,
+        _ctx: &Ctx,
+        p: BenchmarkImportParams,
+    ) -> Result<Self::Output, CommandError> {
         let spec = known_benchmarks()
             .iter()
             .find(|b| b.name == p.suite)
             .ok_or_else(|| {
-                CommandError::Invalid(format!("unknown benchmark '{}' — see benchmark/list", p.suite))
+                CommandError::Invalid(format!(
+                    "unknown benchmark '{}' — see benchmark/list",
+                    p.suite
+                ))
             })?;
         let prepared = prepare_cards(
             spec,
@@ -164,7 +181,8 @@ impl ActionCommand for BenchmarkImport {
             let row = imported_from(pc, p.repo.as_deref().unwrap_or(""))?;
             if p.skip_already_resolved
                 && row.kind == "swe"
-                && crate::cognition::swe_bench::read_verdict(&row.task_id).is_some_and(|v| v.resolved)
+                && crate::cognition::swe_bench::read_verdict(&row.task_id)
+                    .is_some_and(|v| v.resolved)
             {
                 continuum_base::probe!(
                     class = "bench.round.already_resolved",
@@ -195,7 +213,12 @@ impl ActionCommand for BenchmarkImport {
         if let Some(n) = p.limit.filter(|n| *n > 0) {
             cards.truncate(n as usize);
         }
-        Ok(BenchmarkImportResult { suite: p.suite, cards, skipped_already_resolved, skipped_ungradeable })
+        Ok(BenchmarkImportResult {
+            suite: p.suite,
+            cards,
+            skipped_already_resolved,
+            skipped_ungradeable,
+        })
     }
 }
 
@@ -205,7 +228,10 @@ impl ActionCommand for BenchmarkImport {
 /// (`commands::genome::teach::lesson_tasks`). Only TESTED lessons become cards; a lesson's test
 /// is its card's verdict (ONE-RESIDENT-MODEL §10.2).
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/benchmark/CourseworkImportParams.ts")]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/benchmark/CourseworkImportParams.ts"
+)]
 #[serde(rename_all = "camelCase")]
 pub struct CourseworkImportParams {
     /// A citizen whose own objectively graded failures are the lessons (her experience
@@ -240,7 +266,11 @@ impl ActionCommand for CourseworkImport {
     type Params = CourseworkImportParams;
     type Output = BenchmarkImportResult;
 
-    async fn run(&self, _ctx: &Ctx, p: CourseworkImportParams) -> Result<Self::Output, CommandError> {
+    async fn run(
+        &self,
+        _ctx: &Ctx,
+        p: CourseworkImportParams,
+    ) -> Result<Self::Output, CommandError> {
         let from_experience = p.from_experience.filter(|s| !s.is_empty());
         let teach_set = p.teach_set.filter(|s| !s.is_empty());
         // The selector reads files (her experience stream, a teach set): off the async thread.
@@ -255,12 +285,18 @@ impl ActionCommand for CourseworkImport {
         .await
         .map_err(|e| CommandError::Internal(format!("lesson selection task failed: {e}")))??;
         let home = crate::paths::continuum_home()?;
-        let set = crate::cognition::coursework::write_set(&home, &tasks).map_err(CommandError::Invalid)?;
+        let set = crate::cognition::coursework::write_set(&home, &tasks)
+            .map_err(CommandError::Invalid)?;
         let reference = crate::cognition::eval_set::eval_set_reference(&set).ok_or_else(|| {
-            CommandError::Internal(format!("coursework set {set} was written but does not resolve"))
+            CommandError::Internal(format!(
+                "coursework set {set} was written but does not resolve"
+            ))
         })?;
         let prepared = crate::commands::benchmark::prepare_gym_cards(&set, &reference)?;
-        let limit = p.limit.filter(|n| *n > 0).map_or(usize::MAX, |n| n as usize);
+        let limit = p
+            .limit
+            .filter(|n| *n > 0)
+            .map_or(usize::MAX, |n| n as usize);
         let cards = prepared
             .iter()
             .take(limit)
@@ -288,8 +324,8 @@ crate::register_command!(CourseworkImport);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::recipe::bench_title::dispatch_card_title;
     use crate::commands::benchmark::dispatch_swe_card_body;
+    use crate::recipe::bench_title::dispatch_card_title;
 
     // what this catches: a recipe-posted card and a dispatch-posted card must be the
     // SAME card to the grader, which keys on the title. `imported_from` recovers the
@@ -311,14 +347,25 @@ mod tests {
             log_parser: None,
         };
         let pc = PreparedCard {
-            title: dispatch_card_title("swe-bench-verified", &inst.instance_id, &inst.problem_statement),
+            title: dispatch_card_title(
+                "swe-bench-verified",
+                &inst.instance_id,
+                &inst.problem_statement,
+            ),
             body: dispatch_swe_card_body("swe-bench-verified", &inst),
-            work: CardWork::Swe { instance: Box::new(inst) },
+            work: CardWork::Swe {
+                instance: Box::new(inst),
+            },
         };
         let row = imported_from(&pc, "").expect("a writer's title parses");
         assert_eq!(row.task_id, "demo__repo-1");
         assert_eq!(row.kind, "swe");
-        assert!(row.title.starts_with("[bench swe-bench-verified] demo__repo-1:"));
-        assert!(!row.body.contains("GOLD_PATCH_MARKER"), "import never leaks the oracle");
+        assert!(row
+            .title
+            .starts_with("[bench swe-bench-verified] demo__repo-1:"));
+        assert!(
+            !row.body.contains("GOLD_PATCH_MARKER"),
+            "import never leaks the oracle"
+        );
     }
 }

@@ -86,7 +86,6 @@ impl AircRealtimePayloadRef {
             digest: None,
         }
     }
-
 }
 
 /// Presence states used by chat, avatars, and rooms.
@@ -226,7 +225,10 @@ impl AircReplayCursor {
     }
 
     pub fn to_airc(&self) -> airc_core::TranscriptCursor {
-        airc_core::TranscriptCursor { lamport: self.lamport, event_id: airc_core::EventId::from_uuid(self.event_id) }
+        airc_core::TranscriptCursor {
+            lamport: self.lamport,
+            event_id: airc_core::EventId::from_uuid(self.event_id),
+        }
     }
 }
 

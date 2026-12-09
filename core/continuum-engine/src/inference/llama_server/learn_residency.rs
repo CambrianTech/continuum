@@ -73,7 +73,13 @@ pub struct ResidencyRow {
 
 impl ResidencyRow {
     pub fn of(row: MeasuredRow, kind: RowKind) -> Self {
-        Self { device: row.device, buffer_type: row.buffer_type, kind, bytes: row.bytes, host: row.host }
+        Self {
+            device: row.device,
+            buffer_type: row.buffer_type,
+            kind,
+            bytes: row.bytes,
+            host: row.host,
+        }
     }
 }
 
@@ -151,13 +157,24 @@ pub struct WeightsPlan {
 
 impl LearningEngine {
     /// `dry_run` of loading an adapter file: the weights it would take, nothing allocated.
-    pub async fn plan_load(&self, name: &str) -> Result<LedgerAnswer<WeightsPlan>, LlamaServerError> {
+    pub async fn plan_load(
+        &self,
+        name: &str,
+    ) -> Result<LedgerAnswer<WeightsPlan>, LlamaServerError> {
         let body = serde_json::json!({ "name": name, "dry_run": true });
-        self.plan_request(self.client.post(format!("{}/lora-adapters/load", self.root)).json(&body)).await
+        self.plan_request(
+            self.client
+                .post(format!("{}/lora-adapters/load", self.root))
+                .json(&body),
+        )
+        .await
     }
 
     /// `POST /learn/residency`: mirror the core's leases for `terms` in the engine.
-    pub async fn register_residency(&self, terms: &ResidencyTerms) -> Result<LedgerAnswer<Registered<ResidencyRefusal>>, LlamaServerError> {
+    pub async fn register_residency(
+        &self,
+        terms: &ResidencyTerms,
+    ) -> Result<LedgerAnswer<Registered<ResidencyRefusal>>, LlamaServerError> {
         let body = serde_json::json!({
             "id": terms.id.to_string(),
             "engine": terms.engine,
@@ -166,49 +183,103 @@ impl LearningEngine {
             "rows": terms.rows,
             "leases": terms.leases,
         });
-        let reply = self.ledger_request::<ResidencyRefusal>(self.client.post(format!("{}/learn/residency", self.root)).json(&body)).await?;
+        let reply = self
+            .ledger_request::<ResidencyRefusal>(
+                self.client
+                    .post(format!("{}/learn/residency", self.root))
+                    .json(&body),
+            )
+            .await?;
         Ok(reply.map(LedgerReply::registered))
     }
 
     /// `POST /learn/residency/release`: the engine forgets a residency whose allocations have left;
     /// refused (busy) while any is pending or live.
-    pub async fn release_residency(&self, engine: &LedgerEngine, id: &str) -> Result<LedgerAnswer<Registered<ResidencyRefusal>>, LlamaServerError> {
+    pub async fn release_residency(
+        &self,
+        engine: &LedgerEngine,
+        id: &str,
+    ) -> Result<LedgerAnswer<Registered<ResidencyRefusal>>, LlamaServerError> {
         // the incarnation the residency was registered with: another one refuses stale_engine unchanged
         let body = serde_json::json!({ "engine": engine, "id": id });
-        let reply = self.ledger_request::<ResidencyRefusal>(self.client.post(format!("{}/learn/residency/release", self.root)).json(&body)).await?;
+        let reply = self
+            .ledger_request::<ResidencyRefusal>(
+                self.client
+                    .post(format!("{}/learn/residency/release", self.root))
+                    .json(&body),
+            )
+            .await?;
         Ok(reply.map(LedgerReply::registered))
     }
 
     /// `POST /lora-adapters/load` inside `residency`: the engine claims the residency, checks its rows
     /// cover the adapter file `name` (under its train dir), and loads it. The loaded adapter.
-    pub async fn seat_load(&self, name: &str, residency: ResidencyId) -> Result<LoadedAdapter, LlamaServerError> {
+    pub async fn seat_load(
+        &self,
+        name: &str,
+        residency: ResidencyId,
+    ) -> Result<LoadedAdapter, LlamaServerError> {
         let body = serde_json::json!({ "name": name, "residency": residency.to_string() });
-        self.adapter_change(self.client.post(format!("{}/lora-adapters/load", self.root)).json(&body)).await
+        self.adapter_change(
+            self.client
+                .post(format!("{}/lora-adapters/load", self.root))
+                .json(&body),
+        )
+        .await
     }
 
     /// `POST /lora-adapters/unload`: the shadow leaves the engine (its optimizer released first).
-    pub async fn unseat(&self, engine: &LedgerEngine, lora_id: i64) -> Result<LoadedAdapter, LlamaServerError> {
+    pub async fn unseat(
+        &self,
+        engine: &LedgerEngine,
+        lora_id: i64,
+    ) -> Result<LoadedAdapter, LlamaServerError> {
         // bound to the incarnation that loaded it: a relaunch reusing the id refuses, never unloads
         let body = serde_json::json!({ "engine": engine, "id": lora_id });
-        self.adapter_change(self.client.post(format!("{}/lora-adapters/unload", self.root)).json(&body)).await
+        self.adapter_change(
+            self.client
+                .post(format!("{}/lora-adapters/unload", self.root))
+                .json(&body),
+        )
+        .await
     }
 
-    async fn adapter_change(&self, request: reqwest::RequestBuilder) -> Result<LoadedAdapter, LlamaServerError> {
-        let resp = request.timeout(super::genome::LORA_LOAD_TIMEOUT).send().await.map_err(|e| LlamaServerError::Unreachable(e.to_string()))?;
+    async fn adapter_change(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<LoadedAdapter, LlamaServerError> {
+        let resp = request
+            .timeout(super::genome::LORA_LOAD_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| LlamaServerError::Unreachable(e.to_string()))?;
         let status = resp.status();
-        let bytes = resp.bytes().await.map_err(|e| LlamaServerError::Unreachable(e.to_string()))?;
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| LlamaServerError::Unreachable(e.to_string()))?;
         if status.as_u16() == 503 {
             return Err(LlamaServerError::AdapterChange(AdapterChangeRefusal::Busy));
         }
         if !status.is_success() {
             let detail = String::from_utf8_lossy(&bytes).into_owned();
-            return Err(LlamaServerError::AdapterChange(AdapterChangeRefusal::Refused { status: status.as_u16(), detail }));
+            return Err(LlamaServerError::AdapterChange(
+                AdapterChangeRefusal::Refused {
+                    status: status.as_u16(),
+                    detail,
+                },
+            ));
         }
         serde_json::from_slice::<LoadedAdapter>(&bytes) // engine HTTP wire: the adapter change reply
-            .map_err(|e| LlamaServerError::Unreachable(format!("adapter change answered no id: {e}")))
+            .map_err(|e| {
+                LlamaServerError::Unreachable(format!("adapter change answered no id: {e}"))
+            })
     }
 
-    async fn plan_request<T: serde::de::DeserializeOwned>(&self, request: reqwest::RequestBuilder) -> Result<LedgerAnswer<T>, LlamaServerError> {
+    async fn plan_request<T: serde::de::DeserializeOwned>(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<LedgerAnswer<T>, LlamaServerError> {
         let resp = request
             .timeout(PROBE_TIMEOUT)
             .send()
@@ -219,12 +290,19 @@ impl LearningEngine {
             404 | 405 => return Ok(LedgerAnswer::NoLedger),
             status => {
                 let text = resp.text().await.unwrap_or_default(); // unwrap_or_default: the status alone still names the failure
-                return Err(LlamaServerError::Unreachable(format!("learning plan status {status}: {text}")));
+                return Err(LlamaServerError::Unreachable(format!(
+                    "learning plan status {status}: {text}"
+                )));
             }
         }
-        let bytes = resp.bytes().await.map_err(|e| LlamaServerError::Unreachable(e.to_string()))?;
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| LlamaServerError::Unreachable(e.to_string()))?;
         serde_json::from_slice(&bytes) // engine HTTP wire: a measured plan
             .map(LedgerAnswer::Ledger)
-            .map_err(|e| LlamaServerError::Unreachable(format!("the learning plan answered no plan: {e}")))
+            .map_err(|e| {
+                LlamaServerError::Unreachable(format!("the learning plan answered no plan: {e}"))
+            })
     }
 }

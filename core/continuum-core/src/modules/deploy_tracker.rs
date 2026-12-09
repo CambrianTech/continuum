@@ -32,8 +32,10 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::modules::deploy_actuator::{ActuateOutcome, DeployActuator};
-use continuum_cli_lifecycle::deploy_tracker::{decide, Checks, DeployRequest, DeploySource, DeployVerdict, Hold, RequestOutcome, TickInputs};
 use crate::runtime::{CommandResult, ModuleConfig, ModulePriority, ServiceModule};
+use continuum_cli_lifecycle::deploy_tracker::{
+    decide, Checks, DeployRequest, DeploySource, DeployVerdict, Hold, RequestOutcome, TickInputs,
+};
 
 /// The deploy tracker checks the tip on this cadence.
 pub const DEPLOY_TRACK_INTERVAL: Duration = Duration::from_secs(300);
@@ -102,7 +104,12 @@ pub struct TipChecks {
 /// not answer (`None` or not JSON) = every check counts, as before — a degraded read, not
 /// a lie. Pure over the JSON bodies so it is assertable without gh.
 pub fn parse_tip_checks(check_runs_body: &str, workflow_runs_body: Option<&str>) -> TipChecks {
-    let unknown = |total, excluded, filtered| TipChecks { checks: Checks::Unknown, total, excluded, filtered };
+    let unknown = |total, excluded, filtered| TipChecks {
+        checks: Checks::Unknown,
+        total,
+        excluded,
+        filtered,
+    };
     let Ok(v) = serde_json::from_str::<Value>(check_runs_body) else {
         return unknown(0, 0, false);
     };
@@ -116,8 +123,16 @@ pub fn parse_tip_checks(check_runs_body: &str, workflow_runs_body: Option<&str>)
         .and_then(|w| w.get("workflow_runs")?.as_array().cloned())
         .map(|runs| {
             runs.iter()
-                .filter(|r| r.get("event").and_then(|e| e.as_str()).is_some_and(|e| OWN_SUITE_EVENTS.contains(&e)))
-                .filter(|r| !r.get("path").and_then(|p| p.as_str()).is_some_and(|p| NON_DEPLOY_WORKFLOW_PATHS.contains(&p)))
+                .filter(|r| {
+                    r.get("event")
+                        .and_then(|e| e.as_str())
+                        .is_some_and(|e| OWN_SUITE_EVENTS.contains(&e))
+                })
+                .filter(|r| {
+                    !r.get("path")
+                        .and_then(|p| p.as_str())
+                        .is_some_and(|p| NON_DEPLOY_WORKFLOW_PATHS.contains(&p))
+                })
                 .filter_map(|r| r.get("check_suite_id").and_then(|id| id.as_u64()))
                 .collect()
         });
@@ -126,7 +141,12 @@ pub fn parse_tip_checks(check_runs_body: &str, workflow_runs_body: Option<&str>)
         Some(own) => all
             .iter()
             .copied()
-            .filter(|c| c.get("check_suite").and_then(|s| s.get("id")).and_then(|id| id.as_u64()).is_some_and(|id| own.contains(&id)))
+            .filter(|c| {
+                c.get("check_suite")
+                    .and_then(|s| s.get("id"))
+                    .and_then(|id| id.as_u64())
+                    .is_some_and(|id| own.contains(&id))
+            })
             .collect(),
         None => all.clone(),
     };
@@ -151,7 +171,12 @@ pub fn parse_tip_checks(check_runs_body: &str, workflow_runs_body: Option<&str>)
     } else {
         Checks::Green
     };
-    TipChecks { checks, total, excluded, filtered }
+    TipChecks {
+        checks,
+        total,
+        excluded,
+        filtered,
+    }
 }
 
 /// The git+gh source of the deployable tip. Reads the tracked branch's tip SHA (after a
@@ -201,14 +226,20 @@ fn origin_repo(repo_dir: &std::path::Path) -> Option<String> {
         .rsplit_once("github.com")
         .map(|(_, r)| r.trim_start_matches([':', '/']))
         .unwrap_or(url); // unwrap_or: a non-github URL passes through unchanged
-    Some(after_host.trim_end_matches(".git").trim_matches('/').to_string())
+    Some(
+        after_host
+            .trim_end_matches(".git")
+            .trim_matches('/')
+            .to_string(),
+    )
 }
 
 /// Read one exact revision with the same bounded source and suite policy used by tracking.
 /// Call from a blocking task; a missing origin or source answer never authorizes a build.
 pub fn revision_checks(repo_dir: &std::path::Path, tip: &str) -> Result<Checks, String> {
     use crate::system_resources::bounded_command::probe;
-    let repo = origin_repo(repo_dir).ok_or_else(|| format!("checkout {} has no github origin", repo_dir.display()))?;
+    let repo = origin_repo(repo_dir)
+        .ok_or_else(|| format!("checkout {} has no github origin", repo_dir.display()))?;
     // Check-state via gh (gh manages its own rate-limiting). gh unreachable → Unknown → wait.
     // Both reads ask gh for ONLY the fields `parse_tip_checks` uses: the raw bodies
     // (31 KB and 90 KB on a canary tip, growing with every check) overran the 64 KB
@@ -229,7 +260,12 @@ pub fn revision_checks(repo_dir: &std::path::Path, tip: &str) -> Result<Checks, 
     let runs_path = format!("repos/{repo}/actions/runs?head_sha={tip}&per_page=100");
     let runs_out = probe(
         "gh",
-        &["api", &runs_path, "--jq", "{workflow_runs: [.workflow_runs[] | {event, path, check_suite_id}]}"],
+        &[
+            "api",
+            &runs_path,
+            "--jq",
+            "{workflow_runs: [.workflow_runs[] | {event, path, check_suite_id}]}",
+        ],
         GH_TIMEOUT,
     );
     let read = parse_tip_checks(check_runs, runs_out.stdout_if_ok());
@@ -275,20 +311,39 @@ impl DeploySource for GitGhDeploySource {
             let repo_dir = checkout_now()?;
             let dir = repo_dir.to_string_lossy().into_owned();
             // Fetch (bounded); a fetch failure is a source outage, not a deploy trigger.
-            let fetched = probe("git", &["-C", &dir, "fetch", "-q", "origin", &branch], GIT_TIMEOUT);
+            let fetched = probe(
+                "git",
+                &["-C", &dir, "fetch", "-q", "origin", &branch],
+                GIT_TIMEOUT,
+            );
             if fetched.stdout_if_ok().is_none() && fetched.outcome() != "ok" {
                 return Err(format!("git fetch {branch} {}", fetched.outcome()));
             }
-            let tip_out = probe("git", &["-C", &dir, "rev-parse", &format!("origin/{branch}")], GIT_TIMEOUT);
-            let Some(tip) = tip_out.stdout_if_ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
-                return Err(format!("git rev-parse origin/{branch} {}", tip_out.outcome()));
+            let tip_out = probe(
+                "git",
+                &["-C", &dir, "rev-parse", &format!("origin/{branch}")],
+                GIT_TIMEOUT,
+            );
+            let Some(tip) = tip_out
+                .stdout_if_ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            else {
+                return Err(format!(
+                    "git rev-parse origin/{branch} {}",
+                    tip_out.outcome()
+                ));
             };
             Ok::<_, String>((repo_dir, tip))
         })
         .await
         .map_err(|e| format!("deploy-source task join error: {e}"))??;
         let newest_key = self.build_key(&tip).await.unwrap_or_else(|| tip.clone()); // unwrap_or_else: unresolved build key names only the fetched tip
-        if continuum_cli_lifecycle::deploy_tracker::running_satisfies(running_sha(), &tip, Some(&newest_key)) {
+        if continuum_cli_lifecycle::deploy_tracker::running_satisfies(
+            running_sha(),
+            &tip,
+            Some(&newest_key),
+        ) {
             // up to date: the tip changed no build input. Said, so it never reads as a stall.
             continuum_base::probe!(class = "deploy.track.current", tip = %tip, build_key = %newest_key, running = running_sha(),
                 "the running build already is the tip's newest build: nothing to deploy");
@@ -296,9 +351,16 @@ impl DeploySource for GitGhDeploySource {
         }
         let repo = repo_dir.clone();
         let target = tip.clone();
-        let candidates = tokio::task::spawn_blocking(move ||
-            super::deploy_candidate::deploy_candidates(&repo, Some(running_sha()), &target, &newest_key))
-            .await.map_err(|e| format!("deploy-candidates task join error: {e}"))?;
+        let candidates = tokio::task::spawn_blocking(move || {
+            super::deploy_candidate::deploy_candidates(
+                &repo,
+                Some(running_sha()),
+                &target,
+                &newest_key,
+            )
+        })
+        .await
+        .map_err(|e| format!("deploy-candidates task join error: {e}"))?;
         match super::deploy_candidate::deployable_candidate(&repo_dir, &candidates).await? {
             Some(candidate) => Ok(Some((candidate, Checks::Green))),
             None => {
@@ -339,10 +401,12 @@ fn clear_deploy_request(state_dir: &std::path::Path) {
 /// [`read_deploy_request`] reads and the consumer's `deploy_request_path` names): replaced whole, so
 /// a reader sees the old request or the new one. A failed write is said; the next tick writes again.
 fn write_deploy_request(req: &DeployRequest) {
-    let written = serde_json::to_vec_pretty(req).map_err(std::io::Error::other).and_then(|bytes| {
-        crate::system_resources::disk_reporters::ClassWriter::of("state")?
-            .replace(std::path::Path::new("deploy-request.json"), &bytes)
-    });
+    let written = serde_json::to_vec_pretty(req)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| {
+            crate::system_resources::disk_reporters::ClassWriter::of("state")?
+                .replace(std::path::Path::new("deploy-request.json"), &bytes)
+        });
     if let Err(error) = written {
         continuum_base::probe!(
             class = "deploy.track.request_unwritten",
@@ -370,7 +434,9 @@ pub struct DeployTrackerModule {
 }
 
 impl DeployTrackerModule {
-    pub fn new(serving: tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>) -> Self {
+    pub fn new(
+        serving: tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>,
+    ) -> Self {
         let root = crate::paths::continuum_home().unwrap_or_else(|_| PathBuf::from(".")); // unwrap_or_else: no home = cwd; the deploy source degrades, never deploys on a guess
         let state_dir = root.join("state");
         let actuator = Arc::new(DeployActuator::new(root.clone()));
@@ -386,13 +452,24 @@ impl DeployTrackerModule {
 
     /// THE ACTION for a wanted deploy of `tip_sha`: not while live work holds the engine (the
     /// request stands for the first tick after the release), else the actuator's one decision.
-    async fn actuate(&self, req: DeployRequest, tip_sha: &str, stranded: bool, now: u64) -> Result<(), String> {
+    async fn actuate(
+        &self,
+        req: DeployRequest,
+        tip_sha: &str,
+        stranded: bool,
+        now: u64,
+    ) -> Result<(), String> {
         // NOT WHILE LIVE WORK HOLDS THE ENGINE. The consumer's handoff refuses then (no
         // attempt charged on its side), but each launch spends one of the actuator's: the
         // IntelMac, 2026-11-07, three launches behind genome-train f44eda06 and the tip was
         // given up for good after the run ended (card fd833a10). The request stands; the
         // first tick after the hold is released acts on it.
-        let held = self.serving.borrow().held_for.as_ref().and_then(|hold| hold.live_work());
+        let held = self
+            .serving
+            .borrow()
+            .held_for
+            .as_ref()
+            .and_then(|hold| hold.live_work());
         if let Some(work) = held {
             continuum_base::probe!(
                 class = "deploy.actuate.decision",
@@ -406,9 +483,10 @@ impl DeployTrackerModule {
         // THE ACTION, off the tick: the actuator defers to an installed owner,
         // launches the consumer once per request, and keeps the receipt.
         let actuator = self.actuator.clone();
-        let outcome = tokio::task::spawn_blocking(move || actuator.on_deploy_wanted(&req, stranded, now))
-            .await
-            .map_err(|e| format!("deploy-actuator task join error: {e}"))?;
+        let outcome =
+            tokio::task::spawn_blocking(move || actuator.on_deploy_wanted(&req, stranded, now))
+                .await
+                .map_err(|e| format!("deploy-actuator task join error: {e}"))?;
         // One row says what the ACTION did this tick, so a deploy that was
         // wanted but not taken is never silent: who owns the node instead, which
         // attempt was launched and how, or which guard skipped it.
@@ -435,7 +513,12 @@ impl DeployTrackerModule {
                 decision = ?decision,
                 "this request was not actuated again this tick — its own bound or attempt cap decided"
             ),
-            ActuateOutcome::Spawned { attempt, pid, mode, child } => {
+            ActuateOutcome::Spawned {
+                attempt,
+                pid,
+                mode,
+                child,
+            } => {
                 continuum_base::probe!(
                     class = "deploy.actuate.decision",
                     verdict = "spawned",
@@ -468,7 +551,10 @@ impl DeployTrackerModule {
 
     fn tree_dirty(&self) -> bool {
         // The same per-tick resolution the source uses; no checkout = nothing to be dirty.
-        let Some(dir) = checkout_now().ok().map(|p| p.to_string_lossy().into_owned()) else {
+        let Some(dir) = checkout_now()
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
+        else {
             return false;
         };
         // TRACKED changes only (an untracked file cannot change what a detached checkout of the
@@ -478,7 +564,9 @@ impl DeployTrackerModule {
         let mut args = vec!["-C", dir.as_str()];
         args.extend(continuum_git::submodules::STATUS_ARGS);
         let out = crate::system_resources::bounded_command::probe("git", &args, GIT_TIMEOUT);
-        out.stdout_if_ok().map(|s| continuum_git::submodules::has_operator_work(&s)).unwrap_or(false) // unwrap_or: an unreadable git status = assume clean; a real dirty tree still refuses via the guard
+        out.stdout_if_ok()
+            .map(|s| continuum_git::submodules::has_operator_work(&s))
+            .unwrap_or(false) // unwrap_or: an unreadable git status = assume clean; a real dirty tree still refuses via the guard
     }
 }
 
@@ -500,21 +588,30 @@ impl ServiceModule for DeployTrackerModule {
         // The last actuation, graded against the build now running: landed / stale /
         // unknown, once per boot, on the receipt (`deploy.actuate.outcome`).
         // A pre-1970 clock reads 0 here: the decision degrades safely.
-        self.actuator.report_boot_outcome(running_sha(), EpochMs::now().millis());
+        self.actuator
+            .report_boot_outcome(running_sha(), EpochMs::now().millis());
         // an older hold file becomes the typed form once, explicitly, said on its probe
         use continuum_cli_lifecycle::deploy_hold_file::{migrate, Migrated};
         match migrate(&self.state_dir) {
             Ok(Migrated::Nothing) => {}
-            Ok(Migrated::Rewritten(hold)) => continuum_base::probe!(class = "deploy.hold.migrated", reason = %hold.reason, created_ms = hold.created_ms,
-                "an older deploy hold was rewritten in the typed form as an operator's"),
-            Ok(Migrated::Refused(why)) => continuum_base::probe!(class = "deploy.hold.migration_refused", why = %why,
-                "the deploy hold file is neither typed nor an older form: left as it is, it holds"),
-            Ok(Migrated::RefusedRereading { first, again }) => continuum_base::probe!(class = "deploy.hold.migration_refused",
-                why = %first, again = ?again, "the deploy hold file could not be read again to migrate: left as it is, it holds"),
+            Ok(Migrated::Rewritten(hold)) => {
+                continuum_base::probe!(class = "deploy.hold.migrated", reason = %hold.reason, created_ms = hold.created_ms,
+                "an older deploy hold was rewritten in the typed form as an operator's")
+            }
+            Ok(Migrated::Refused(why)) => {
+                continuum_base::probe!(class = "deploy.hold.migration_refused", why = %why,
+                "the deploy hold file is neither typed nor an older form: left as it is, it holds")
+            }
+            Ok(Migrated::RefusedRereading { first, again }) => {
+                continuum_base::probe!(class = "deploy.hold.migration_refused",
+                why = %first, again = ?again, "the deploy hold file could not be read again to migrate: left as it is, it holds")
+            }
             // The tracker still starts: a hold file it cannot migrate reads as unreadable, and an
             // unreadable hold holds (deploy_hold_file::HoldRead::honored).
-            Err(why) => continuum_base::probe!(class = "deploy.hold.migration_failed", state_dir = %self.state_dir.display(),
-                error = %why, "the deploy hold could not be migrated: an unreadable hold holds, so the tracker waits on it"),
+            Err(why) => {
+                continuum_base::probe!(class = "deploy.hold.migration_failed", state_dir = %self.state_dir.display(),
+                error = %why, "the deploy hold could not be migrated: an unreadable hold holds, so the tracker waits on it")
+            }
         }
         Ok(())
     }
@@ -531,8 +628,12 @@ impl ServiceModule for DeployTrackerModule {
         let build_in_flight = deploy_gate.excludes_deploy();
         let custody_reason = match &deploy_gate {
             continuum_cli_lifecycle::deploy_claim::DeployGate::Waiting { kind, .. } => match kind {
-                Some(continuum_cli_lifecycle::deploy_claim::WaitKind::Publication) => "waiting_publication",
-                Some(continuum_cli_lifecycle::deploy_claim::WaitKind::Admission) => "blocked_admission",
+                Some(continuum_cli_lifecycle::deploy_claim::WaitKind::Publication) => {
+                    "waiting_publication"
+                }
+                Some(continuum_cli_lifecycle::deploy_claim::WaitKind::Admission) => {
+                    "blocked_admission"
+                }
                 None => "waiting_reason_unknown",
             },
             _ => "build_in_flight",
@@ -566,7 +667,9 @@ impl ServiceModule for DeployTrackerModule {
         let request = read_deploy_request(state_dir);
         // The request's own key: the same as this tick's when it asks for this tip.
         let request_build_key = match &request {
-            Some(req) if inputs.tip_sha.as_deref() == Some(req.tip_sha.as_str()) => inputs.tip_build_key.clone(),
+            Some(req) if inputs.tip_sha.as_deref() == Some(req.tip_sha.as_str()) => {
+                inputs.tip_build_key.clone()
+            }
             Some(req) => self.source.build_key(&req.tip_sha).await,
             None => None,
         };
@@ -589,7 +692,10 @@ impl ServiceModule for DeployTrackerModule {
                     "the requested deploy is now the running build — request retired"
                 );
             }
-            RequestOutcome::Stranded { tip_sha, elapsed_ms } => {
+            RequestOutcome::Stranded {
+                tip_sha,
+                elapsed_ms,
+            } => {
                 stranded = true;
                 // Once per stranded tip, not every tick: the condition is durable and the
                 // request file on disk is the standing evidence. A per-tick repeat is the
@@ -640,9 +746,9 @@ impl ServiceModule for DeployTrackerModule {
                 // The actuator acts on the request that STANDS for this tip, freshly written
                 // or owed since an earlier tick — it bounds its own attempts, so a standing
                 // request is exactly what a retry must be judged against.
-                let req = persisted
-                    .or(standing)
-                    .unwrap_or_else(|| continuum_cli_lifecycle::deploy_tracker::DeployRequest::new(tip_sha, now)); // unwrap_or_else: no request stands for this tip, so this tick's new one is the request
+                let req = persisted.or(standing).unwrap_or_else(|| {
+                    continuum_cli_lifecycle::deploy_tracker::DeployRequest::new(tip_sha, now)
+                }); // unwrap_or_else: no request stands for this tip, so this tick's new one is the request
                 self.actuate(req, tip_sha, stranded, now).await?;
             }
             DeployVerdict::UpToDate => {}
@@ -652,7 +758,11 @@ impl ServiceModule for DeployTrackerModule {
                 // request on disk is how it learns that. Recorded, never actuated here.
                 if let Some(tip_sha) = deployable_tip {
                     let standing = read_deploy_request(state_dir);
-                    if let Some(req) = continuum_cli_lifecycle::deploy_tracker::request_to_persist(standing.as_ref(), tip_sha, now) {
+                    if let Some(req) = continuum_cli_lifecycle::deploy_tracker::request_to_persist(
+                        standing.as_ref(),
+                        tip_sha,
+                        now,
+                    ) {
                         write_deploy_request(&req);
                         continuum_base::probe!(
                             class = "deploy.track.request_moved_in_flight",
@@ -717,10 +827,12 @@ mod tests {
     // is recorded; the first action after the release launches attempt one.
     #[tokio::test]
     async fn a_held_engine_launches_nothing_and_its_release_launches_attempt_one() {
+        use super::super::deploy_actuator::{DeploySpawner, RecordingSpawner, SpawnPlan, Spawned};
         use crate::inference::llama_server::serving_hold::{HeldWork, HoldCause, ServingHold};
         use crate::inference::llama_server::ServingSnapshot;
-        use super::super::deploy_actuator::{DeploySpawner, RecordingSpawner, SpawnPlan, Spawned};
-        let Ok(dir) = tempfile::tempdir() else { panic!("a temp dir") };
+        let Ok(dir) = tempfile::tempdir() else {
+            panic!("a temp dir")
+        };
         let user_home = dir.path().join("home");
         let root = user_home.join(".continuum");
         assert!(std::fs::create_dir_all(&root).is_ok());
@@ -731,7 +843,12 @@ mod tests {
                 self.0.spawn(plan)
             }
         }
-        let actuator = Arc::new(DeployActuator::with_spawner(user_home, root.clone(), None, Box::new(Shared(spawner.clone()))));
+        let actuator = Arc::new(DeployActuator::with_spawner(
+            user_home,
+            root.clone(),
+            None,
+            Box::new(Shared(spawner.clone())),
+        ));
         let training = ServingHold {
             since_ms: 1,
             by: HoldCause::Resident {
@@ -745,7 +862,10 @@ mod tests {
                 }],
             },
         };
-        let (serving_tx, serving) = tokio::sync::watch::channel(ServingSnapshot { held_for: Some(training), ..ServingSnapshot::empty() });
+        let (serving_tx, serving) = tokio::sync::watch::channel(ServingSnapshot {
+            held_for: Some(training),
+            ..ServingSnapshot::empty()
+        });
         let tracker = DeployTrackerModule {
             source: Box::new(GitGhDeploySource::from_env()),
             state_dir: root.join("state"),
@@ -757,14 +877,34 @@ mod tests {
         let tip = "aef1f6b362201e84000702fd9f74e9eab31defc8";
         let now = 1_794_000_000_000;
         for tick in 0..3 {
-            assert!(tracker.actuate(DeployRequest::new(tip, now), tip, true, now + tick * 3_600_000).await.is_ok());
+            assert!(tracker
+                .actuate(
+                    DeployRequest::new(tip, now),
+                    tip,
+                    true,
+                    now + tick * 3_600_000
+                )
+                .await
+                .is_ok());
         }
         assert!(spawner.plans.lock().is_empty(), "held: nothing launched");
         assert!(actuator.receipt().is_none(), "held: no attempt recorded");
         serving_tx.send_modify(|snapshot| snapshot.held_for = None);
-        assert!(tracker.actuate(DeployRequest::new(tip, now), tip, false, now + 4 * 3_600_000).await.is_ok());
+        assert!(tracker
+            .actuate(
+                DeployRequest::new(tip, now),
+                tip,
+                false,
+                now + 4 * 3_600_000
+            )
+            .await
+            .is_ok());
         assert_eq!(spawner.plans.lock().len(), 1, "released: launched");
-        assert_eq!(actuator.receipt().map(|receipt| receipt.attempt), Some(1), "the first launch is attempt one");
+        assert_eq!(
+            actuator.receipt().map(|receipt| receipt.attempt),
+            Some(1),
+            "the first launch is attempt one"
+        );
     }
 
     fn verdict(check_runs: &str, workflow_runs: Option<&str>) -> Checks {
@@ -777,11 +917,39 @@ mod tests {
     // workflow-runs read the rule is the all-checks rule it always was.
     #[test]
     fn check_runs_map_to_the_same_verdict_as_the_shell_owner() {
-        assert_eq!(verdict(r#"{"check_runs":[{"status":"completed","conclusion":"success"}]}"#, None), Checks::Green);
-        assert_eq!(verdict(r#"{"check_runs":[{"status":"completed","conclusion":"success"},{"status":"in_progress"}]}"#, None), Checks::Pending);
-        assert_eq!(verdict(r#"{"check_runs":[{"status":"completed","conclusion":"failure"}]}"#, None), Checks::Red);
-        assert_eq!(verdict(r#"{"check_runs":[{"status":"completed","conclusion":"cancelled"}]}"#, None), Checks::Red);
-        assert_eq!(verdict(r#"{"check_runs":[]}"#, None), Checks::Unknown, "no CI yet = wait, never green");
+        assert_eq!(
+            verdict(
+                r#"{"check_runs":[{"status":"completed","conclusion":"success"}]}"#,
+                None
+            ),
+            Checks::Green
+        );
+        assert_eq!(
+            verdict(
+                r#"{"check_runs":[{"status":"completed","conclusion":"success"},{"status":"in_progress"}]}"#,
+                None
+            ),
+            Checks::Pending
+        );
+        assert_eq!(
+            verdict(
+                r#"{"check_runs":[{"status":"completed","conclusion":"failure"}]}"#,
+                None
+            ),
+            Checks::Red
+        );
+        assert_eq!(
+            verdict(
+                r#"{"check_runs":[{"status":"completed","conclusion":"cancelled"}]}"#,
+                None
+            ),
+            Checks::Red
+        );
+        assert_eq!(
+            verdict(r#"{"check_runs":[]}"#, None),
+            Checks::Unknown,
+            "no CI yet = wait, never green"
+        );
         assert_eq!(verdict("not json", None), Checks::Unknown);
     }
 
@@ -808,14 +976,58 @@ mod tests {
             {"id":35477208029,"event":"push","check_suite_id":96068500514}
         ]}"#;
         let read = parse_tip_checks(checks, Some(runs));
-        assert_eq!(read, TipChecks { checks: Checks::Green, total: 4, excluded: 1, filtered: true }, "the schedule's failure is excluded: green");
-        assert_eq!(parse_tip_checks(checks, None), TipChecks { checks: Checks::Red, total: 4, excluded: 0, filtered: false }, "no runs read = every check counts, as before");
-        assert_eq!(parse_tip_checks(checks, Some("not json")), TipChecks { checks: Checks::Red, total: 4, excluded: 0, filtered: false }, "an unparseable runs read = degraded, not green");
-        assert_eq!(verdict(checks, Some(r#"{"workflow_runs":[{"id":1,"event":"schedule","check_suite_id":96070172760}]}"#)), Checks::Unknown, "only a schedule suite = no own suite yet = wait, never green by absence");
+        assert_eq!(
+            read,
+            TipChecks {
+                checks: Checks::Green,
+                total: 4,
+                excluded: 1,
+                filtered: true
+            },
+            "the schedule's failure is excluded: green"
+        );
+        assert_eq!(
+            parse_tip_checks(checks, None),
+            TipChecks {
+                checks: Checks::Red,
+                total: 4,
+                excluded: 0,
+                filtered: false
+            },
+            "no runs read = every check counts, as before"
+        );
+        assert_eq!(
+            parse_tip_checks(checks, Some("not json")),
+            TipChecks {
+                checks: Checks::Red,
+                total: 4,
+                excluded: 0,
+                filtered: false
+            },
+            "an unparseable runs read = degraded, not green"
+        );
+        assert_eq!(
+            verdict(
+                checks,
+                Some(
+                    r#"{"workflow_runs":[{"id":1,"event":"schedule","check_suite_id":96070172760}]}"#
+                )
+            ),
+            Checks::Unknown,
+            "only a schedule suite = no own suite yet = wait, never green by absence"
+        );
         let own_failure = r#"{"check_runs":[{"status":"completed","conclusion":"failure","check_suite":{"id":96068500514}}]}"#;
-        assert_eq!(verdict(own_failure, Some(runs)), Checks::Red, "a failure in the tip's own suite is the tip's verdict");
+        assert_eq!(
+            verdict(own_failure, Some(runs)),
+            Checks::Red,
+            "a failure in the tip's own suite is the tip's verdict"
+        );
         let pending = r#"{"check_runs":[{"status":"in_progress","check_suite":{"id":96068500514}},{"status":"completed","conclusion":"failure","check_suite":{"id":96070172760}}]}"#;
-        assert_eq!(verdict(pending, Some(runs)), Checks::Pending, "the schedule's failure does not pre-empt the push's pending suite");
+        assert_eq!(
+            verdict(pending, Some(runs)),
+            Checks::Pending,
+            "the schedule's failure does not pre-empt the push's pending suite"
+        );
     }
 
     // what this catches (card 7c0990b0): the promote-main workflow runs on the default
@@ -833,16 +1045,37 @@ mod tests {
             {"id":1,"event":"workflow_dispatch","path":".github/workflows/promote-main.yml","check_suite_id":11},
             {"id":2,"event":"push","path":".github/workflows/continuum-rust-tests.yml","check_suite_id":22}
         ]}"#;
-        assert_eq!(parse_tip_checks(checks, Some(runs)), TipChecks { checks: Checks::Green, total: 2, excluded: 1, filtered: true }, "a dispatched promote-main failure is excluded by path: green");
+        assert_eq!(
+            parse_tip_checks(checks, Some(runs)),
+            TipChecks {
+                checks: Checks::Green,
+                total: 2,
+                excluded: 1,
+                filtered: true
+            },
+            "a dispatched promote-main failure is excluded by path: green"
+        );
         let in_flight = r#"{"check_runs":[
             {"name":"promote-main","status":"in_progress","check_suite":{"id":11}},
             {"name":"cargo test","status":"completed","conclusion":"success","check_suite":{"id":22}}
         ]}"#;
-        assert_eq!(verdict(in_flight, Some(runs)), Checks::Green, "a promote-main run in flight is not a pending tip");
+        assert_eq!(
+            verdict(in_flight, Some(runs)),
+            Checks::Green,
+            "a promote-main run in flight is not a pending tip"
+        );
         let only_promote = r#"{"workflow_runs":[{"id":1,"event":"push","path":".github/workflows/promote-main.yml","check_suite_id":11}]}"#;
-        assert_eq!(verdict(checks, Some(only_promote)), Checks::Unknown, "promote-main as the only suite = no own suite = wait, never green by absence");
+        assert_eq!(
+            verdict(checks, Some(only_promote)),
+            Checks::Unknown,
+            "promote-main as the only suite = no own suite = wait, never green by absence"
+        );
         let own_failure = r#"{"check_runs":[{"name":"cargo test","status":"completed","conclusion":"failure","check_suite":{"id":22}}]}"#;
-        assert_eq!(verdict(own_failure, Some(runs)), Checks::Red, "the push's own failure is still the tip's verdict");
+        assert_eq!(
+            verdict(own_failure, Some(runs)),
+            Checks::Red,
+            "the push's own failure is still the tip's verdict"
+        );
     }
 
     // what this catches (M5 2026-10-04, 01:36Z-04:00Z): the core-binaries workflow (#4691)
@@ -864,16 +1097,29 @@ mod tests {
         ]}"#;
         assert_eq!(
             parse_tip_checks(in_flight, Some(runs)),
-            TipChecks { checks: Checks::Green, total: 3, excluded: 2, filtered: true },
+            TipChecks {
+                checks: Checks::Green,
+                total: 3,
+                excluded: 2,
+                filtered: true
+            },
             "core-binaries in flight is not a pending tip"
         );
         let cancelled = r#"{"check_runs":[
             {"name":"core binaries (macos-arm64)","status":"completed","conclusion":"cancelled","check_suite":{"id":31}},
             {"name":"cargo test","status":"completed","conclusion":"success","check_suite":{"id":22}}
         ]}"#;
-        assert_eq!(verdict(cancelled, Some(runs)), Checks::Green, "a cancelled core-binaries run (the next push superseded it) is not a red tip");
+        assert_eq!(
+            verdict(cancelled, Some(runs)),
+            Checks::Green,
+            "a cancelled core-binaries run (the next push superseded it) is not a red tip"
+        );
         let only_binaries = r#"{"workflow_runs":[{"id":1,"event":"push","path":".github/workflows/core-binaries.yml","check_suite_id":31}]}"#;
-        assert_eq!(verdict(in_flight, Some(only_binaries)), Checks::Unknown, "core-binaries as the only suite = no own suite = wait, never green by absence");
+        assert_eq!(
+            verdict(in_flight, Some(only_binaries)),
+            Checks::Unknown,
+            "core-binaries as the only suite = no own suite = wait, never green by absence"
+        );
     }
 
     // what this catches (card 28463ba7, enrico 2026-10-27): the cache warm-up cancelled when a
@@ -892,22 +1138,39 @@ mod tests {
         ]}"#;
         assert_eq!(
             parse_tip_checks(cancelled, Some(runs)),
-            TipChecks { checks: Checks::Green, total: 2, excluded: 1, filtered: true },
+            TipChecks {
+                checks: Checks::Green,
+                total: 2,
+                excluded: 1,
+                filtered: true
+            },
             "a superseded cache warm-up is not a red commit"
         );
         let queued = r#"{"check_runs":[
             {"name":"Warm the shared Rust build cache","status":"queued","check_suite":{"id":41}},
             {"name":"cargo test -p continuum-core --lib","status":"completed","conclusion":"success","check_suite":{"id":22}}
         ]}"#;
-        assert_eq!(verdict(queued, Some(runs)), Checks::Green, "a queued cache warm-up is not a pending commit");
+        assert_eq!(
+            verdict(queued, Some(runs)),
+            Checks::Green,
+            "a queued cache warm-up is not a pending commit"
+        );
         // The exclusion is the warm-up's own suite only: a REAL test cancelled still reads red.
         let real_cancelled = r#"{"check_runs":[
             {"name":"Warm the shared Rust build cache","status":"completed","conclusion":"success","check_suite":{"id":41}},
             {"name":"cargo test -p continuum-core --lib","status":"completed","conclusion":"cancelled","check_suite":{"id":22}}
         ]}"#;
-        assert_eq!(verdict(real_cancelled, Some(runs)), Checks::Red, "a cancelled real test is still a red commit");
+        assert_eq!(
+            verdict(real_cancelled, Some(runs)),
+            Checks::Red,
+            "a cancelled real test is still a red commit"
+        );
         // Nothing gating left once the warm-up is excluded: wait, never green by absence.
         let warm_only = r#"{"workflow_runs":[{"id":1,"event":"push","path":".github/workflows/rust-warm-cache.yml","check_suite_id":41}]}"#;
-        assert_eq!(verdict(cancelled, Some(warm_only)), Checks::Unknown, "the warm-up as the only suite = unknown");
+        assert_eq!(
+            verdict(cancelled, Some(warm_only)),
+            Checks::Unknown,
+            "the warm-up as the only suite = unknown"
+        );
     }
 }

@@ -22,21 +22,41 @@ async fn a_held_out_check_grades_without_ever_being_shown() {
         ..Default::default()
     };
     let body = crate::commands::benchmark::dispatch_card_body("coursework-0123456789ab", &t);
-    assert!(!body.contains("SECRET-RULE-MARKER"), "the card never shows the held-out check:\n{body}");
+    assert!(
+        !body.contains("SECRET-RULE-MARKER"),
+        "the card never shows the held-out check:\n{body}"
+    );
 
     // the file exists (a missing one would read as an infra fault, not a red result)
     std::fs::write(dir.path().join("rule.txt"), "").expect("write");
     let red = run_workspace_grade(Some(dir.path()), &t, "true").await;
-    assert!(matches!(red, DodVerdict::Fail(_)), "a missed held-out requirement fails a green DoD: {red:?}");
-    assert!(!red.message().contains("SECRET-RULE-MARKER"), "nor does a verdict: {}", red.message());
+    assert!(
+        matches!(red, DodVerdict::Fail(_)),
+        "a missed held-out requirement fails a green DoD: {red:?}"
+    );
+    assert!(
+        !red.message().contains("SECRET-RULE-MARKER"),
+        "nor does a verdict: {}",
+        red.message()
+    );
 
     std::fs::write(dir.path().join("rule.txt"), "SECRET-RULE-MARKER").expect("write");
     let green = run_workspace_grade(Some(dir.path()), &t, "true").await;
     assert!(green.passed(), "both checks green: {green:?}");
-    assert!(!green.message().contains("SECRET-RULE-MARKER"), "{}", green.message());
+    assert!(
+        !green.message().contains("SECRET-RULE-MARKER"),
+        "{}",
+        green.message()
+    );
 
-    let t_marks = EvalTask { held_out_shell: Some("touch held-out-ran".into()), ..t };
+    let t_marks = EvalTask {
+        held_out_shell: Some("touch held-out-ran".into()),
+        ..t
+    };
     let visible_red = run_workspace_grade(Some(dir.path()), &t_marks, "false").await;
     assert!(matches!(visible_red, DodVerdict::Fail(_)));
-    assert!(!dir.path().join("held-out-ran").exists(), "a red DoD is the verdict; the held-out check does not run");
+    assert!(
+        !dir.path().join("held-out-ran").exists(),
+        "a red DoD is the verdict; the held-out check does not run"
+    );
 }

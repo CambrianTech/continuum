@@ -44,7 +44,10 @@ pub enum Staging {
     /// The card's work is ready in her workspace at `path` (workspace-relative
     /// coordinates are what the card body already speaks). `arrival` is what arriving there
     /// changed that she must be told ([`ArrivalOutcome::notice`]); `None` when nothing did.
-    Ready { path: PathBuf, arrival: Option<crate::persona::workspace_transfer::ArrivalOutcome> },
+    Ready {
+        path: PathBuf,
+        arrival: Option<crate::persona::workspace_transfer::ArrivalOutcome>,
+    },
     /// A recipe card whose staging failed at `stage` — the claim stands, the failure
     /// is reported, and no scored solve fires on an unstaged workspace.
     Failed { stage: &'static str, error: String },
@@ -63,8 +66,17 @@ enum Step {
 
 /// The hands of `claimer`'s claim on `card`, the admission an arrival runs its git under; `None`
 /// for a card with no claim.
-fn claim_hands(claimer: Uuid, card: &airc_lib::WorkCard) -> Option<crate::identity::hands_context::HandsContext> {
-    card.claim_id.map(|claim| crate::identity::hands_context::HandsContext::for_claim(claimer, card.card_id.as_uuid(), claim.as_uuid()))
+fn claim_hands(
+    claimer: Uuid,
+    card: &airc_lib::WorkCard,
+) -> Option<crate::identity::hands_context::HandsContext> {
+    card.claim_id.map(|claim| {
+        crate::identity::hands_context::HandsContext::for_claim(
+            claimer,
+            card.card_id.as_uuid(),
+            claim.as_uuid(),
+        )
+    })
 }
 
 /// Stage `title`'s work into the workspace of `claimer` under `home`.
@@ -97,8 +109,18 @@ pub async fn stage_for_card(home: &Path, claimer: Uuid, card: &airc_lib::WorkCar
             // or DIVERGED from it. The transfer owner fetches and preserves same-branch unpublished
             // successors/edits when origin adds no commits; genuine divergence is saved under a ref
             // before transferring.
-            let arrived = crate::persona::workspace_transfer::arrive_for(existing.clone(), branch, card.card_id.as_uuid(), claim_hands(claimer, card), &crate::persona::git_actor::of_persona(claimer)).await;
-            return Staging::Ready { path: existing, arrival: arrived.notable() };
+            let arrived = crate::persona::workspace_transfer::arrive_for(
+                existing.clone(),
+                branch,
+                card.card_id.as_uuid(),
+                claim_hands(claimer, card),
+                &crate::persona::git_actor::of_persona(claimer),
+            )
+            .await;
+            return Staging::Ready {
+                path: existing,
+                arrival: arrived.notable(),
+            };
         }
     }
     let started = std::time::Instant::now();
@@ -120,7 +142,10 @@ pub async fn stage_for_card(home: &Path, claimer: Uuid, card: &airc_lib::WorkCar
                     ms = started.elapsed().as_millis() as u64,
                     "repo card claimed, this node had no checkout, and the managed clone failed"
                 );
-                return Staging::Failed { stage: "clone", error };
+                return Staging::Failed {
+                    stage: "clone",
+                    error,
+                };
             }
         },
     };
@@ -171,10 +196,23 @@ pub async fn stage_for_card(home: &Path, claimer: Uuid, card: &airc_lib::WorkCar
             // A branch cut here from the clone's HEAD: if another node already
             // pushed this card's branch, her work is there — fetch it and stand
             // at its tip before her first turn (card 73eefbbb).
-            let arrived = crate::persona::workspace_transfer::arrive_for(path.clone(), branch.clone(), card.card_id.as_uuid(), claim_hands(claimer, card), &crate::persona::git_actor::of_persona(claimer)).await;
-            Staging::Ready { path, arrival: arrived.notable() }
+            let arrived = crate::persona::workspace_transfer::arrive_for(
+                path.clone(),
+                branch.clone(),
+                card.card_id.as_uuid(),
+                claim_hands(claimer, card),
+                &crate::persona::git_actor::of_persona(claimer),
+            )
+            .await;
+            Staging::Ready {
+                path,
+                arrival: arrived.notable(),
+            }
         }
-        Err(error) => Staging::Failed { stage: "worktree", error },
+        Err(error) => Staging::Failed {
+            stage: "worktree",
+            error,
+        },
     };
     continuum_base::probe!(
         class = "work.claim.staged",
@@ -210,13 +248,25 @@ impl TryFrom<&str> for CloneableRepo {
     type Error = CloneError;
 
     fn try_from(repo: &str) -> Result<Self, Self::Error> {
-        let refused = |reason: String| CloneError::NotOwnerSlashName { repo: repo.to_string(), reason };
-        let id = continuum_base::repo_id::RepoId::parse(repo).map_err(|e| refused(e.to_string()))?;
-        let (owner, name) = id.as_str().split_once('/').ok_or_else(|| refused("no '/'".into()))?;
+        let refused = |reason: String| CloneError::NotOwnerSlashName {
+            repo: repo.to_string(),
+            reason,
+        };
+        let id =
+            continuum_base::repo_id::RepoId::parse(repo).map_err(|e| refused(e.to_string()))?;
+        let (owner, name) = id
+            .as_str()
+            .split_once('/')
+            .ok_or_else(|| refused("no '/'".into()))?;
         if owner.starts_with('-') || name.starts_with('-') {
-            return Err(refused("a segment starts with '-' and would read as a gh flag".into()));
+            return Err(refused(
+                "a segment starts with '-' and would read as a gh flag".into(),
+            ));
         }
-        Ok(Self { owner: owner.to_string(), name: name.to_string() })
+        Ok(Self {
+            owner: owner.to_string(),
+            name: name.to_string(),
+        })
     }
 }
 
@@ -234,7 +284,11 @@ impl CloneableRepo {
 
     /// The sibling a clone lands in before it is renamed into place.
     fn partial_path(&self, home: &Path) -> PathBuf {
-        home.join("repos").join(&self.owner).join(format!(".{}.partial-{}", self.name, Uuid::new_v4()))
+        home.join("repos").join(&self.owner).join(format!(
+            ".{}.partial-{}",
+            self.name,
+            Uuid::new_v4()
+        ))
     }
 }
 
@@ -291,13 +345,30 @@ async fn ensure_managed_clone(home: &Path, repo: &str) -> Result<PathBuf, CloneE
     }
     if !target.join(".git").is_dir() {
         let partial = repo.partial_path(home);
-        let parent = partial.parent().map(Path::to_path_buf).unwrap_or_else(|| home.to_path_buf()); // unwrap_or_else: partial_path always has the owner dir as parent
-        std::fs::create_dir_all(&parent).map_err(|e| CloneError::Io { path: parent.clone(), error: e.to_string() })?;
-        let args = vec!["repo".to_string(), "clone".to_string(), key.clone(), partial.to_string_lossy().into_owned()];
-        let cloned = continuum_hands::commands::code::github::run_gh_within(&parent, &args, CLONE_BOUND)
-            .await
-            .map_err(CloneError::from)
-            .and_then(|_| std::fs::rename(&partial, &target).map_err(|e| CloneError::Io { path: target.clone(), error: e.to_string() }));
+        let parent = partial
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| home.to_path_buf()); // unwrap_or_else: partial_path always has the owner dir as parent
+        std::fs::create_dir_all(&parent).map_err(|e| CloneError::Io {
+            path: parent.clone(),
+            error: e.to_string(),
+        })?;
+        let args = vec![
+            "repo".to_string(),
+            "clone".to_string(),
+            key.clone(),
+            partial.to_string_lossy().into_owned(),
+        ];
+        let cloned =
+            continuum_hands::commands::code::github::run_gh_within(&parent, &args, CLONE_BOUND)
+                .await
+                .map_err(CloneError::from)
+                .and_then(|_| {
+                    std::fs::rename(&partial, &target).map_err(|e| CloneError::Io {
+                        path: target.clone(),
+                        error: e.to_string(),
+                    })
+                });
         if let Err(e) = &cloned {
             if !e.leaves_a_partial_that_may_still_be_written() {
                 let _ = std::fs::remove_dir_all(&partial);
@@ -327,8 +398,14 @@ pub async fn stage_for_claimer(home: &Path, claimer: Uuid, title: &str) -> Stagi
     let started = std::time::Instant::now();
     let outcome = match step {
         Step::Nothing => match std::fs::create_dir_all(&workspace) {
-            Ok(()) => Staging::Ready { path: workspace, arrival: None },
-            Err(error) => Staging::Failed { stage: "workspace", error: error.to_string() },
+            Ok(()) => Staging::Ready {
+                path: workspace,
+                arrival: None,
+            },
+            Err(error) => Staging::Failed {
+                stage: "workspace",
+                error: error.to_string(),
+            },
         },
         Step::Shell(shell) => stage_shell(&workspace, &shell).await,
         Step::Swe(instance) => stage_swe(&workspace, &instance).await,
@@ -363,11 +440,15 @@ async fn resolve_step(bench: &str, task: &str) -> Result<Step, String> {
         return Ok(Step::Nothing);
     };
     let (origin, text) = crate::cognition::gym::resolve_gym(reference)?;
-    for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+    for (n, line) in text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+    {
         let t: crate::cognition::eval::EvalTask = serde_json::from_str(line.trim())
             .map_err(|e| format!("{origin} line {}: malformed EvalTask: {e}", n + 1))?;
         if t.id == task {
-            return Ok(t.setup_shell.map(Step::Shell).unwrap_or(Step::Nothing));  // unwrap_or: a task without setup_shell stages nothing
+            return Ok(t.setup_shell.map(Step::Shell).unwrap_or(Step::Nothing)); // unwrap_or: a task without setup_shell stages nothing
         }
     }
     Err(format!("task '{task}' not in gym '{reference}'"))
@@ -375,7 +456,10 @@ async fn resolve_step(bench: &str, task: &str) -> Result<Step, String> {
 
 async fn stage_shell(workspace: &Path, shell: &str) -> Staging {
     if let Err(e) = std::fs::create_dir_all(workspace) {
-        return Staging::Failed { stage: "workspace", error: e.to_string() };
+        return Staging::Failed {
+            stage: "workspace",
+            error: e.to_string(),
+        };
     }
     match tokio::process::Command::new("sh")
         .arg("-c")
@@ -384,12 +468,18 @@ async fn stage_shell(workspace: &Path, shell: &str) -> Staging {
         .output()
         .await
     {
-        Ok(out) if out.status.success() => Staging::Ready { path: workspace.to_path_buf(), arrival: None },
+        Ok(out) if out.status.success() => Staging::Ready {
+            path: workspace.to_path_buf(),
+            arrival: None,
+        },
         Ok(out) => Staging::Failed {
             stage: "setup_shell",
             error: String::from_utf8_lossy(&out.stderr).trim().to_string(),
         },
-        Err(e) => Staging::Failed { stage: "setup_shell", error: e.to_string() },
+        Err(e) => Staging::Failed {
+            stage: "setup_shell",
+            error: e.to_string(),
+        },
     }
 }
 
@@ -409,7 +499,10 @@ fn restages_pristine(verdict: Option<(u64, bool)>, work_ms: Option<u64>) -> bool
     }
 }
 
-async fn stage_swe(workspace: &Path, instance: &crate::cognition::swe_bench::SweInstance) -> Staging {
+async fn stage_swe(
+    workspace: &Path,
+    instance: &crate::cognition::swe_bench::SweInstance,
+) -> Staging {
     use crate::cognition::swe_bench;
     let dir = workspace.join("swe").join(&instance.instance_id);
     if dir.join(".git").exists() {
@@ -438,14 +531,20 @@ async fn stage_swe(workspace: &Path, instance: &crate::cognition::swe_bench::Swe
                  work from a finished round; restaging pristine for this claim"
             );
             if let Err(error) = swe_bench::clone_at(instance, &dir).await {
-                return Staging::Failed { stage: "checkout", error };
+                return Staging::Failed {
+                    stage: "checkout",
+                    error,
+                };
             }
         } else {
             // Self-heal pre-shield checkouts so substrate artifacts never enter her patch.
             swe_bench::shield_workspace_excludes(&dir);
         }
     } else if let Err(error) = swe_bench::clone_at(instance, &dir).await {
-        return Staging::Failed { stage: "checkout", error };
+        return Staging::Failed {
+            stage: "checkout",
+            error,
+        };
     }
     // The env (pytest + the repo, per-instance uv venv) builds BEHIND the claim: cached
     // after the first build, minutes the first time — never on the claim's critical
@@ -469,7 +568,10 @@ async fn stage_swe(workspace: &Path, instance: &crate::cognition::swe_bench::Swe
             }
         }
     });
-    Staging::Ready { path: workspace.join("swe").join(&instance.instance_id), arrival: None }
+    Staging::Ready {
+        path: workspace.join("swe").join(&instance.instance_id),
+        arrival: None,
+    }
 }
 
 fn failed(claimer: Uuid, title: &str, stage: &'static str, error: String) -> Staging {
@@ -495,15 +597,25 @@ mod tests {
     // impossible. Uses a gym-shaped shell step so no dataset or mirror is needed.
     #[tokio::test]
     async fn a_claimer_who_was_never_the_assignee_is_staged_in_her_own_workspace() {
-        let home = tempfile::tempdir().unwrap();  // test: temp dir creation
+        let home = tempfile::tempdir().unwrap(); // test: temp dir creation
         let claimer = Uuid::new_v4();
         let workspace = crate::identity::citizen_peer_dir(
             home.path(),
             crate::identity::PeerId::from_uuid(claimer),
         )
         .join("workspace");
-        let staged = stage_shell(&workspace, "mkdir -p staged/marker && touch staged/marker/ok").await;
-        assert_eq!(staged, Staging::Ready { path: workspace.clone(), arrival: None });
+        let staged = stage_shell(
+            &workspace,
+            "mkdir -p staged/marker && touch staged/marker/ok",
+        )
+        .await;
+        assert_eq!(
+            staged,
+            Staging::Ready {
+                path: workspace.clone(),
+                arrival: None
+            }
+        );
         assert!(
             workspace.join("staged/marker/ok").exists(),
             "the setup ran in the CLAIMER's workspace, not an assignee's"
@@ -515,7 +627,7 @@ mod tests {
     // card by a loose title parse.
     #[tokio::test]
     async fn a_plain_work_card_stages_as_ordinary() {
-        let home = tempfile::tempdir().unwrap();  // test: temp dir creation
+        let home = tempfile::tempdir().unwrap(); // test: temp dir creation
         let staged = stage_for_claimer(home.path(), Uuid::new_v4(), "Fix the login redirect").await;
         assert_eq!(staged, Staging::Ordinary);
     }
@@ -525,11 +637,14 @@ mod tests {
     // unstaged workspace) and never Ordinary (which would hide a recipe defect).
     #[tokio::test]
     async fn a_failing_setup_shell_reports_failed_not_ready() {
-        let home = tempfile::tempdir().unwrap();  // test: temp dir creation
+        let home = tempfile::tempdir().unwrap(); // test: temp dir creation
         let staged = stage_shell(&home.path().join("ws"), "echo boom >&2; exit 3").await;
         assert_eq!(
             staged,
-            Staging::Failed { stage: "setup_shell", error: "boom".to_string() }
+            Staging::Failed {
+                stage: "setup_shell",
+                error: "boom".to_string()
+            }
         );
     }
 
@@ -540,12 +655,27 @@ mod tests {
     // when the conversion simply refuses everything.
     #[test]
     fn only_a_plain_owner_slash_name_is_cloneable() {
-        let repo = CloneableRepo::try_from("CambrianTech/career-wrangler").expect("a plain owner/name is cloneable");
+        let repo = CloneableRepo::try_from("CambrianTech/career-wrangler")
+            .expect("a plain owner/name is cloneable");
         assert_eq!(repo.to_string(), "CambrianTech/career-wrangler");
-        assert_eq!(repo.managed_path(Path::new("/h/.continuum")), Path::new("/h/.continuum/repos/CambrianTech/career-wrangler"));
-        for hostile in ["../etc", "CambrianTech/..", "a/b/c", "-o/x", "owner/--upload-pack=x", "owner", "own er/x"] {
+        assert_eq!(
+            repo.managed_path(Path::new("/h/.continuum")),
+            Path::new("/h/.continuum/repos/CambrianTech/career-wrangler")
+        );
+        for hostile in [
+            "../etc",
+            "CambrianTech/..",
+            "a/b/c",
+            "-o/x",
+            "owner/--upload-pack=x",
+            "owner",
+            "own er/x",
+        ] {
             assert!(
-                matches!(CloneableRepo::try_from(hostile), Err(CloneError::NotOwnerSlashName { .. })),
+                matches!(
+                    CloneableRepo::try_from(hostile),
+                    Err(CloneError::NotOwnerSlashName { .. })
+                ),
                 "{hostile:?} must not be cloneable"
             );
         }
@@ -557,16 +687,28 @@ mod tests {
     #[test]
     fn only_a_timed_out_clone_keeps_its_partial() {
         use continuum_hands::commands::code::github::GhRunError;
-        let timed_out = CloneError::Gh(GhRunError::TimedOut { args: "repo clone o/r".into(), secs: 900, unconfirmed: Vec::new() });
-        assert!(timed_out.leaves_a_partial_that_may_still_be_written(), "even with nothing named unconfirmed: a descendant that left the tree is never found");
-        let refused = CloneError::Gh(GhRunError::Failed { args: "repo clone o/r".into(), code: Some(1), stderr: "not found".into() });
+        let timed_out = CloneError::Gh(GhRunError::TimedOut {
+            args: "repo clone o/r".into(),
+            secs: 900,
+            unconfirmed: Vec::new(),
+        });
+        assert!(
+            timed_out.leaves_a_partial_that_may_still_be_written(),
+            "even with nothing named unconfirmed: a descendant that left the tree is never found"
+        );
+        let refused = CloneError::Gh(GhRunError::Failed {
+            args: "repo clone o/r".into(),
+            code: Some(1),
+            stderr: "not found".into(),
+        });
         assert!(!refused.leaves_a_partial_that_may_still_be_written());
     }
 
     fn generic_card(title: &str) -> airc_lib::WorkCard {
         airc_lib::WorkCard {
             card_id: airc_work::WorkCardId::new(),
-            repo: airc_work::RepoId::new("CambrianTech/continuum").expect("valid repo id in fixture"),
+            repo: airc_work::RepoId::new("CambrianTech/continuum")
+                .expect("valid repo id in fixture"),
             title: title.to_string(),
             body: None,
             priority: airc_work::Priority::P2,
@@ -605,7 +747,7 @@ mod tests {
     #[test]
     fn a_generic_repo_card_is_never_answered_with_a_bench_checkout_that_its_title_names() {
         let home = tempfile::tempdir().unwrap(); // test: temp dir creation
-        // Under the one crate-wide home lock (#4082); restored by the guard's drop.
+                                                 // Under the one crate-wide home lock (#4082); restored by the guard's drop.
         let _home = crate::paths::test_home::HomeGuard::set_blocking(home.path());
         std::env::set_var("CONTINUUM_HOME", home.path());
 
@@ -640,8 +782,10 @@ mod tests {
         );
 
         let unknown = generic_card(&format!("[bench unknown-recipe] {instance}: refuse"));
-        assert!(checkout_path_for(&peer, &unknown).is_none(), "an unknown recipe cannot borrow a SWE checkout");
-
+        assert!(
+            checkout_path_for(&peer, &unknown).is_none(),
+            "an unknown recipe cannot borrow a SWE checkout"
+        );
     }
 
     // what this catches (card 73eefbbb): the branch name is a pure function of the card,
@@ -651,9 +795,19 @@ mod tests {
     fn a_cards_branch_is_the_same_on_every_node() {
         let card = generic_card("Fix: the Login  redirect (again) — v2, for real this time");
         let short = airc_lib::work_worktree::short_id(card.card_id);
-        assert_eq!(card_branch(&card), format!("{short}/fix-the-login-redirect-again-v2"));
-        let same = airc_lib::WorkCard { title: "FIX THE LOGIN REDIRECT AGAIN V2".into(), ..card.clone() };
-        assert_eq!(card_branch(&same), card_branch(&card), "case and punctuation do not re-address the work");
+        assert_eq!(
+            card_branch(&card),
+            format!("{short}/fix-the-login-redirect-again-v2")
+        );
+        let same = airc_lib::WorkCard {
+            title: "FIX THE LOGIN REDIRECT AGAIN V2".into(),
+            ..card.clone()
+        };
+        assert_eq!(
+            card_branch(&same),
+            card_branch(&card),
+            "case and punctuation do not re-address the work"
+        );
     }
 
     // what this catches (card 8fecb762): the shared sync failing to recognise a card branch,
@@ -661,8 +815,17 @@ mod tests {
     // closed). Pinned against card_branch's real output, so the two cannot drift apart.
     #[test]
     fn a_card_branch_is_recognised_and_a_working_branch_is_not() {
-        assert!(is_card_branch(&card_branch(&generic_card("Fix the login redirect"))));
-        for other in ["main", "canary", "persona/kimi-work", "feature/63855189", "6385518/short-id", "6385518g/not-hex"] {
+        assert!(is_card_branch(&card_branch(&generic_card(
+            "Fix the login redirect"
+        ))));
+        for other in [
+            "main",
+            "canary",
+            "persona/kimi-work",
+            "feature/63855189",
+            "6385518/short-id",
+            "6385518g/not-hex",
+        ] {
             assert!(!is_card_branch(other), "{other} is not a card branch");
         }
     }
@@ -677,14 +840,37 @@ mod tests {
     fn a_settled_checkout_restages_pristine_but_in_progress_work_is_kept() {
         let resolved = |ms| Some((ms, true));
         let failed = |ms| Some((ms, false));
-        assert!(!restages_pristine(None, None), "no verdict: a fresh clean tree is reused");
-        assert!(!restages_pristine(None, Some(10)), "no verdict: her work in progress stays");
-        assert!(restages_pristine(resolved(20), None), "settled and clean: pristine costs nothing");
-        assert!(restages_pristine(resolved(20), Some(10)), "work older than the verdict was graded");
-        assert!(restages_pristine(resolved(20), Some(20)), "work at the verdict instant was graded");
-        assert!(!restages_pristine(resolved(20), Some(30)), "work after a grade is a new attempt");
-        assert!(!restages_pristine(failed(20), Some(10)), "a failed grade keeps the graded tree");
-        assert!(!restages_pristine(failed(20), None), "a failed grade on a clean tree keeps it too");
+        assert!(
+            !restages_pristine(None, None),
+            "no verdict: a fresh clean tree is reused"
+        );
+        assert!(
+            !restages_pristine(None, Some(10)),
+            "no verdict: her work in progress stays"
+        );
+        assert!(
+            restages_pristine(resolved(20), None),
+            "settled and clean: pristine costs nothing"
+        );
+        assert!(
+            restages_pristine(resolved(20), Some(10)),
+            "work older than the verdict was graded"
+        );
+        assert!(
+            restages_pristine(resolved(20), Some(20)),
+            "work at the verdict instant was graded"
+        );
+        assert!(
+            !restages_pristine(resolved(20), Some(30)),
+            "work after a grade is a new attempt"
+        );
+        assert!(
+            !restages_pristine(failed(20), Some(10)),
+            "a failed grade keeps the graded tree"
+        );
+        assert!(
+            !restages_pristine(failed(20), None),
+            "a failed grade on a clean tree keeps it too"
+        );
     }
-
 }

@@ -56,8 +56,8 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::ipc::positron_source::{AircPresenceUpdate, PRESENCE_UPDATED};
 use crate::cognition::room_directory::{load_directory, persist_directory};
+use crate::ipc::positron_source::{AircPresenceUpdate, PRESENCE_UPDATED};
 use crate::persona::room_roster_source::AircRosterReader;
 use crate::persona::room_roster_source::{PRESENCE_WINDOW, ROSTER_SCAN};
 use crate::runtime::MessageBus;
@@ -224,7 +224,9 @@ pub(crate) fn scan_avatar_store_for_directory() -> HashMap<Uuid, String> {
 }
 
 pub(crate) fn avatar_store_dir() -> Option<PathBuf> {
-    crate::paths::continuum_home().ok().map(|h| h.join("avatars"))
+    crate::paths::continuum_home()
+        .ok()
+        .map(|h| h.join("avatars"))
 }
 
 /// Scan the avatar store once: every `<uuid>.png` becomes `peer id →
@@ -447,7 +449,10 @@ async fn emit_once(
     directory: &mut HashMap<Uuid, RosterSlotView>,
     force: bool,
 ) -> bool {
-    let members = match reader.room_roster_cards(PRESENCE_WINDOW, ROSTER_SCAN, Some(room_id)).await {
+    let members = match reader
+        .room_roster_cards(PRESENCE_WINDOW, ROSTER_SCAN, Some(room_id))
+        .await
+    {
         Ok(m) => m,
         Err(err) => {
             tracing::warn!(

@@ -61,7 +61,9 @@ pub fn kind_slug(kind: IdentityKind) -> &'static str {
 /// agent without one cannot be written: per [[no-fallbacks-ever]] there is no
 /// `unknown/` segment, and no runtime check for a call site that forgot it.
 pub fn citizen_home_path(continuum_root: &Path, kind: CitizenKind<'_>, label: &str) -> PathBuf {
-    let path = continuum_root.join("citizens").join(kind_slug(kind.identity_kind()));
+    let path = continuum_root
+        .join("citizens")
+        .join(kind_slug(kind.identity_kind()));
     let path = match kind {
         CitizenKind::Agent { provider } => path.join(provider),
         CitizenKind::Persona | CitizenKind::Human | CitizenKind::Jtag | CitizenKind::Web => path,
@@ -170,7 +172,8 @@ mod tests {
             PathBuf::from("/r/citizens/agents/claude/default/airc")
         );
 
-        let codex_path = citizen_home_path(&root, CitizenKind::Agent { provider: "codex" }, "default");
+        let codex_path =
+            citizen_home_path(&root, CitizenKind::Agent { provider: "codex" }, "default");
         assert_eq!(
             codex_path,
             PathBuf::from("/r/citizens/agents/codex/default/airc")
@@ -178,7 +181,8 @@ mod tests {
 
         // Same provider + same label across kinds: provider is the
         // discriminator. Different providers DON'T collide.
-        let gemini_path = citizen_home_path(&root, CitizenKind::Agent { provider: "gemini" }, "default");
+        let gemini_path =
+            citizen_home_path(&root, CitizenKind::Agent { provider: "gemini" }, "default");
         assert_ne!(path, gemini_path);
     }
 

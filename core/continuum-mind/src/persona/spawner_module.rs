@@ -36,12 +36,12 @@
 //! commit reviewable and testable without an airc fixture.
 
 use crate::cognition::model_resolver::types::HwCapabilityTier;
-use crate::persona::instance_manager::{PersonaInstanceInfo, PersonaInstanceManagerModule};
+use crate::experience::role::RoleId;
 use crate::persona::hw_tier_descriptor::HwTierCategory;
 use crate::persona::identity_provider::PersonaIdentityIntent;
 use crate::persona::inference_profile::{InferenceProfileError, PersonaInferenceProfile};
+use crate::persona::instance_manager::{PersonaInstanceInfo, PersonaInstanceManagerModule};
 use crate::persona::profile_builder::ServingParams;
-use crate::experience::role::RoleId;
 use crate::persona::spawner::{derive_spawn_plan, RosterEntry};
 use crate::runtime::service_module::{
     CommandResult, CommandSchema, ModuleConfig, ModulePriority, ServiceModule,
@@ -181,7 +181,9 @@ impl OperatorRoster {
     }
 
     fn is_resting(&self, agent_name: &str) -> bool {
-        self.resting.iter().any(|s| s.agent_name.eq_ignore_ascii_case(agent_name))
+        self.resting
+            .iter()
+            .any(|s| s.agent_name.eq_ignore_ascii_case(agent_name))
     }
 
     fn is_dormant(&self, agent_name: &str) -> bool {
@@ -286,7 +288,10 @@ impl PersonaSpawnerModule {
 
     /// The grid allocation's roster for this node, as the reconciler last read it
     /// (see the `grid_roster` field). `None` = nothing published: the warm-slot prior.
-    pub(crate) fn set_grid_roster(&mut self, roster: Option<crate::cognition::grid_allocation::GridRoster>) {
+    pub(crate) fn set_grid_roster(
+        &mut self,
+        roster: Option<crate::cognition::grid_allocation::GridRoster>,
+    ) {
         self.grid_roster = roster;
     }
 
@@ -335,10 +340,20 @@ impl PersonaSpawnerModule {
     }
 
     /// Bind the roster to the geometry verified by the serving owner.
-    pub fn set_serving(&mut self, snapshot: Option<&crate::inference::llama_server::ServingSnapshot>) -> bool {
-        let applied = snapshot.filter(|s| s.is_live() && s.held_for.is_none() && s.loading_model.is_none()
-            && s.lanes > 0 && s.served_context_window > 0);
-        if let Some((serving, model)) = applied.and_then(|s| s.active_model.as_ref().map(|model| (s, model))) {
+    pub fn set_serving(
+        &mut self,
+        snapshot: Option<&crate::inference::llama_server::ServingSnapshot>,
+    ) -> bool {
+        let applied = snapshot.filter(|s| {
+            s.is_live()
+                && s.held_for.is_none()
+                && s.loading_model.is_none()
+                && s.lanes > 0
+                && s.served_context_window > 0
+        });
+        if let Some((serving, model)) =
+            applied.and_then(|s| s.active_model.as_ref().map(|model| (s, model)))
+        {
             self.serving_base_model = Some(model.clone());
             self.serving_lanes = serving.lanes;
             self.serving_context_window = serving.served_context_window;
@@ -354,8 +369,7 @@ impl PersonaSpawnerModule {
     /// Currently-planned desired roster. Pure over the module's configured
     /// tier + the serving overrides; no async, no lock — safe anywhere.
     pub fn plan(&self) -> Vec<DesiredRole> {
-        let mut template =
-            plan_for_roles(&self.citizens, self.hw_capability, self.tier_category);
+        let mut template = plan_for_roles(&self.citizens, self.hw_capability, self.tier_category);
         for role in &mut template {
             if let Some(ref base) = self.serving_base_model {
                 role.model_id = base.clone();
@@ -402,13 +416,18 @@ impl PersonaSpawnerModule {
         // A dormant home is not part of the population that may sit: out BEFORE the hold
         // bounds it (a four-name hold over twelve dormant homes still seats four).
         let awake = self.population.saturating_sub(operator.dormant.len());
-        let unbounded = seats_under(awake, operator.hold.as_ref()).saturating_sub(operator.resting.len());
+        let unbounded =
+            seats_under(awake, operator.hold.as_ref()).saturating_sub(operator.resting.len());
         let lanes = self.warm_lanes();
         // The allocation's seat count for this node owns the lane-side bound once
         // published (card 10bba591); the warm-slot bound is the prior before it.
         let seats = match self.grid_roster {
             Some(r) => unbounded.min(r.seats() as usize),
-            None => bounded_by_warm_slots(unbounded, lanes, continuum_base::population::persona_floor()),
+            None => bounded_by_warm_slots(
+                unbounded,
+                lanes,
+                continuum_base::population::persona_floor(),
+            ),
         };
         // One row when the bound CHANGES what is drawn, not one per reconcile pass.
         static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
@@ -592,14 +611,13 @@ pub(crate) async fn draw_intents(
     while intents.len() < required {
         let slot_index = intents.len();
         let desired = &plan[slot_index];
-        let next = provider
-            .next_persona()
-            .await
-            .map_err(|source| BootstrapPlannedError::IdentityProvider {
+        let next = provider.next_persona().await.map_err(|source| {
+            BootstrapPlannedError::IdentityProvider {
                 slot_index,
                 role: desired.role,
                 source,
-            })?;
+            }
+        })?;
         let Some(intent) = next else {
             // A SHORTFALL IS A PARTIAL ROSTER, NEVER A DRAIN (2026-09-13): with the
             // roster no longer capped at lanes, a plan can ask for more seats than the
@@ -652,7 +670,8 @@ pub(crate) async fn draw_intents(
         // FAIL CLOSED: with the ledger unavailable nobody knows who sleeps, so no home is
         // resumed from disk (a fresh mint is still a birth, never a dormant mind).
         if operator.dormant == crate::persona::dormancy::DormantSet::Unavailable
-            && intent.source == crate::persona::identity_provider::PersonaIdentitySource::ResumedFromDisk
+            && intent.source
+                == crate::persona::identity_provider::PersonaIdentitySource::ResumedFromDisk
         {
             continuum_base::probe!(
                 class = "persona.dormancy.ledger_unavailable",
@@ -691,7 +710,8 @@ pub(crate) async fn draw_intents(
     // A DERIVED hold (a working round's team) seats its names FIRST and everyone else
     // after — never fewer minds. Stable: the provider's order is kept within each half.
     if let Some(h) = hold.filter(|h| !h.exclusive) {
-        let (team, rest): (Vec<_>, Vec<_>) = intents.into_iter().partition(|i| h.allows(&i.agent_name));
+        let (team, rest): (Vec<_>, Vec<_>) =
+            intents.into_iter().partition(|i| h.allows(&i.agent_name));
         intents = team.into_iter().chain(rest).collect();
     }
     Ok(intents)
@@ -710,7 +730,10 @@ pub(crate) async fn draw_intents(
 /// the 7 "missing" every second, the exhausted provider yielded none, the Err path
 /// drained the five as partially registered, and the node sat at ZERO residents
 /// until the operator moved the hold file aside. Pure.
-pub fn seats_under(population: usize, hold: Option<&crate::persona::roster_hold::RosterHold>) -> usize {
+pub fn seats_under(
+    population: usize,
+    hold: Option<&crate::persona::roster_hold::RosterHold>,
+) -> usize {
     // ZERO IS DELIBERATE (2026-09-15, the one-roster rule): the population is what the
     // identity provider WILL yield, and an empty node that hears a team seated elsewhere
     // on the grid yields none — it offers lanes. A ≥1 clamp here would draw a seat the
@@ -736,7 +759,9 @@ pub fn seats_under(population: usize, hold: Option<&crate::persona::roster_hold:
 pub fn bounded_by_warm_slots(seats: usize, lanes: Option<u32>, floor: usize) -> usize {
     match lanes {
         Some(l) if l > 0 => {
-            let edge = (l as usize).saturating_mul(crate::cognition::health_ledger::MINDS_PER_LANE_STARVED_ABOVE as usize);
+            let edge = (l as usize).saturating_mul(
+                crate::cognition::health_ledger::MINDS_PER_LANE_STARVED_ABOVE as usize,
+            );
             seats.min(edge.max(floor))
         }
         _ => seats,

@@ -19,8 +19,8 @@ use airc_lib::{Airc, AircError};
 use async_trait::async_trait;
 use uuid::Uuid;
 
-use crate::persona::airc_citizen::AircCitizen;
 use crate::cognition::conversation::transcript_reader::AircTranscriptReader;
+use crate::persona::airc_citizen::AircCitizen;
 
 /// Wraps an `Arc<airc_lib::Airc>` so it can be handed to substrate
 /// surfaces expecting `Arc<dyn AircCitizen>`. Stateless; delegates
@@ -40,7 +40,11 @@ impl AircTranscriptReader for AircHandleAdapter {
     async fn page_recent(&self, limit: usize) -> Result<Vec<airc_lib::TranscriptEvent>, AircError> {
         // Route through the ONE kinds-filtered impl on `airc_lib::Airc`
         // (persona/airc_source.rs, #297) — never the raw inherent page.
-        crate::cognition::conversation::transcript_reader::AircTranscriptReader::page_recent(&*self.inner, limit).await
+        crate::cognition::conversation::transcript_reader::AircTranscriptReader::page_recent(
+            &*self.inner,
+            limit,
+        )
+        .await
     }
 
     async fn page_recent_in(
@@ -50,8 +54,12 @@ impl AircTranscriptReader for AircHandleAdapter {
     ) -> Result<Vec<airc_lib::TranscriptEvent>, AircError> {
         // Explicit forward (#367) — the #262 lesson lives in this file:
         // a silently-inherited trait default is how regressions ship.
-        crate::cognition::conversation::transcript_reader::AircTranscriptReader::page_recent_in(&*self.inner, room, limit)
-            .await
+        crate::cognition::conversation::transcript_reader::AircTranscriptReader::page_recent_in(
+            &*self.inner,
+            room,
+            limit,
+        )
+        .await
     }
 }
 
@@ -130,8 +138,15 @@ impl crate::persona::wall_source::WallReader for AircHandleAdapter {
     }
 
     /// The same board read the `Airc` impl answers (UFCS, for the reason above).
-    async fn card_labels(&self, room: Option<uuid::Uuid>) -> Option<crate::persona::wall_source::CardLabels> {
-        <airc_lib::Airc as crate::persona::wall_source::WallReader>::card_labels(self.inner.as_ref(), room).await
+    async fn card_labels(
+        &self,
+        room: Option<uuid::Uuid>,
+    ) -> Option<crate::persona::wall_source::CardLabels> {
+        <airc_lib::Airc as crate::persona::wall_source::WallReader>::card_labels(
+            self.inner.as_ref(),
+            room,
+        )
+        .await
     }
 }
 
@@ -201,10 +216,12 @@ impl AircCitizen for AircHandleAdapter {
     }
 
     async fn held_cards(&self) -> Result<Vec<(Uuid, airc_lib::WorkCard)>, AircError> {
-        Ok(crate::persona::work_board::board_index::scoped_board_held_by(&self.inner)
-            .await?
-            .into_iter()
-            .map(|(room, card)| (room.channel.as_uuid(), card))
-            .collect())
+        Ok(
+            crate::persona::work_board::board_index::scoped_board_held_by(&self.inner)
+                .await?
+                .into_iter()
+                .map(|(room, card)| (room.channel.as_uuid(), card))
+                .collect(),
+        )
     }
 }

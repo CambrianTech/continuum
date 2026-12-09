@@ -55,5 +55,10 @@ pub trait Tier {
     /// Begin moving `mind`'s `blocks` in `direction` (into the execution stream, layer order behind
     /// compute; or out of it into her blocks). The fence it returns is tagged with her mind and the
     /// direction, so [`crate::pipeline::Roles`] accepts it only for that unit.
-    fn begin(&mut self, mind: MindId, blocks: &mut Self::Blocks, direction: Direction) -> Result<Self::Fence, TierRefusal>;
+    fn begin(
+        &mut self,
+        mind: MindId,
+        blocks: &mut Self::Blocks,
+        direction: Direction,
+    ) -> Result<Self::Fence, TierRefusal>;
 }

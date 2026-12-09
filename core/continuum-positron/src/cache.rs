@@ -40,8 +40,8 @@
 //! every subscribing renderer sees the same Arc-shared envelope. The
 //! cache is the cell that holds the latest decoded value.
 
-use std::collections::HashMap;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use positron_core::wire::StateEnvelope;

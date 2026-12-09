@@ -46,9 +46,20 @@ impl ServingDaemonModule {
     /// and never a cold boot's first-tick fallback plan, which planning no longer publishes. That
     /// demand is then fitted to the host's own reading (`host_fit`): the pool is what the host holds
     /// beside `host_cache_bytes` of prompt cache, never more than the demand.
-    pub(super) fn engine_pool(&self, model: &crate::model_registry::types::Model, served_ctx: u32, lanes: u32, host_cache_bytes: u64) -> EnginePool {
+    pub(super) fn engine_pool(
+        &self,
+        model: &crate::model_registry::types::Model,
+        served_ctx: u32,
+        lanes: u32,
+        host_cache_bytes: u64,
+    ) -> EnginePool {
         let leased_in = LAST_LEASED_IN_PEAK.load(Ordering::Relaxed);
-        let roster = self.seated().saturating_add(1).saturating_add(leased_in).max(lanes).max(1);
+        let roster = self
+            .seated()
+            .saturating_add(1)
+            .saturating_add(leased_in)
+            .max(lanes)
+            .max(1);
         let layout = self.server.stream_layout();
         let sequences = layout.sequences(roster);
         // Each lock is taken and released in its own statement: a guard made inside a call's
@@ -61,21 +72,47 @@ impl ServingDaemonModule {
         let footprint = footprint_for(model);
         // The size is the seated minds' need with the grants' growth margin; the plan's pool only
         // when no mind is remembered (`host_fit::need_with_growth`).
-        let demand = match host_fit::need_with_growth(&self.seated_claims(model), roster, model.context_window) {
+        let demand = match host_fit::need_with_growth(
+            &self.seated_claims(model),
+            roster,
+            model.context_window,
+        ) {
             Some(need) => need,
-            None => launch_pool(footprint.as_ref(), usable, served_ctx, lanes, sequences, model.context_window, seated),
+            None => launch_pool(
+                footprint.as_ref(),
+                usable,
+                served_ctx,
+                lanes,
+                sequences,
+                model.context_window,
+                seated,
+            ),
         };
         let released = planned.map_or(0, |b| b.credit.own_bytes()); // map_or: no plan yet credits no running engine
         let device = match planned.map(|b| b.credit) {
             Some(OwnCredit::Included { .. }) => governed_vram_ceiling(&self.resource_daemon),
             Some(OwnCredit::ToApply) | None => boot_device_room(&self.resource_daemon),
         };
-        let rooms = host_fit::Rooms { host: self.host_room(released), device };
-        let fit = host_fit::pool_fit(demand, footprint.as_ref(), rooms, host_cache_bytes, sequences, model.context_window);
+        let rooms = host_fit::Rooms {
+            host: self.host_room(released),
+            device,
+        };
+        let fit = host_fit::pool_fit(
+            demand,
+            footprint.as_ref(),
+            rooms,
+            host_cache_bytes,
+            sequences,
+            model.context_window,
+        );
         let pool = fit.pool(sequences, layout.minimum_window(MIN_SERVE_CTX));
         // `-c` is the CLI's `slots x per-slot`: the pool carried in that shape, not anyone's window.
         let per_sequence = layout.window(pool, roster, model.context_window);
-        EnginePool { per_sequence, sequences, fit }
+        EnginePool {
+            per_sequence,
+            sequences,
+            fit,
+        }
     }
 
     /// The host's room from the last reading `observe_host_settle` folded in, beside the swap the
@@ -88,9 +125,22 @@ impl ServingDaemonModule {
 
     /// The host prompt cache a launch of `model` grants now: the one derivation the launch's
     /// `--cache-ram` and the pool's host fit both read.
-    pub(super) fn launch_prompt_cache(&self, model: &crate::model_registry::types::Model, served_ctx: u32, lanes: u32) -> PromptCacheGrant {
+    pub(super) fn launch_prompt_cache(
+        &self,
+        model: &crate::model_registry::types::Model,
+        served_ctx: u32,
+        lanes: u32,
+    ) -> PromptCacheGrant {
         let memory = self.system.memory();
-        derived_prompt_cache_mib(&model.id, footprint_for(model).as_ref(), served_ctx, lanes, memory.total_bytes, memory.available_bytes, self.system.gpu_memory_mode())
+        derived_prompt_cache_mib(
+            &model.id,
+            footprint_for(model).as_ref(),
+            served_ctx,
+            lanes,
+            memory.total_bytes,
+            memory.available_bytes,
+            self.system.gpu_memory_mode(),
+        )
     }
 
     pub(super) fn launch_reconciled_plan(&self, launch: ReconcileLaunch) -> Option<JoinHandle<()>> {
@@ -187,8 +237,17 @@ impl ServingDaemonModule {
         // separates "a bit small" from "structurally cannot cache anything".
         let one_conversation_mib = prompt_cache.one_conversation_mib;
         let host_prompt_cache_mib = prompt_cache.mib;
-        let engine_pool = self.engine_pool(&model, served_ctx, lanes, u64::from(host_prompt_cache_mib) << 20);
-        let EnginePool { per_sequence, sequences, fit } = engine_pool;
+        let engine_pool = self.engine_pool(
+            &model,
+            served_ctx,
+            lanes,
+            u64::from(host_prompt_cache_mib) << 20,
+        );
+        let EnginePool {
+            per_sequence,
+            sequences,
+            fit,
+        } = engine_pool;
         if let host_fit::PoolFit::Bounded { by, .. } = fit {
             let (demand, fitted) = fit.demand_and_fit();
             continuum_base::probe!(
@@ -210,7 +269,12 @@ impl ServingDaemonModule {
             let pool = engine_pool.tokens();
             let need: u64 = self.seated_needs(&model).iter().sum();
             let host = *self.host_settle.lock(); // its own statement: the guard is released before the gate and its probe
-            if let settle::LaunchGate::AwaitSettle { pool, need, settle: host } = settle::launch_gate(host, pool, need) {
+            if let settle::LaunchGate::AwaitSettle {
+                pool,
+                need,
+                settle: host,
+            } = settle::launch_gate(host, pool, need)
+            {
                 continuum_base::probe!(
                     target: "continuum_core::modules::serving_daemon", class = "serving.launch.await_settle",
                     model = desired.as_str(),
@@ -341,7 +405,10 @@ impl ServingDaemonModule {
                 server.as_ref(),
                 &target,
                 force_probe.pending,
-                crate::inference::llama_server::Reconciling { current: &admit, operation: &operation },
+                crate::inference::llama_server::Reconciling {
+                    current: &admit,
+                    operation: &operation,
+                },
             )
             .await;
             if matches!(outcome, EnsureOutcome::Superseded)
@@ -423,20 +490,30 @@ impl ServingDaemonModule {
                     .served_geometry()
                     .await
                     .map_err(|e| e.to_string())
-                    .and_then(|g| g.pool_tokens().zip(g.sequence_tokens()).map(|(pool, sequence)| (pool, sequence, g.holding)).ok_or_else(|| "geometry past the grants' token width".to_string())),
+                    .and_then(|g| {
+                        g.pool_tokens()
+                            .zip(g.sequence_tokens())
+                            .map(|(pool, sequence)| (pool, sequence, g.holding))
+                            .ok_or_else(|| "geometry past the grants' token width".to_string())
+                    }),
             };
             let (served_window, served_lanes) = match geometry {
                 Ok((pool, sequence, holding)) => {
                     served_pool.store(pool, Ordering::Relaxed);
                     served_sequence.store(sequence, Ordering::Relaxed);
-                    served_per_mind.store(holding == crate::inference::weight_residency::KvHolding::PerMind, Ordering::Relaxed);
+                    served_per_mind.store(
+                        holding == crate::inference::weight_residency::KvHolding::PerMind,
+                        Ordering::Relaxed,
+                    );
                     crate::inference::proven_pool::observe(
                         &target.model.id,
                         u64::from(pool),
                         crate::inference::proven_pool::PoolContract::running(),
                     );
                     match server.pool_launch().map(|launch| launch.kv_shared()) {
-                        Some(true) => sequence_share(pool, served_lanes, target.model.context_window),
+                        Some(true) => {
+                            sequence_share(pool, served_lanes, target.model.context_window)
+                        }
                         _ => (served_window, served_lanes),
                     }
                 }
@@ -461,38 +538,38 @@ impl ServingDaemonModule {
                 .launched_prompt_cache_mib()
                 .or_else(adopted_prompt_cache_mib)
                 .unwrap_or(0); // unwrap_or: neither the launch nor the adopted argv names it; the measurement withholds
-            // THE GRANT THE ENGINE HOLDS vs THE ONE TODAY'S DECISION WANTS (2026-09-21).
-            // `--cache-ram` is passed ONCE at spawn and is immutable for the engine's life,
-            // while the derived target is re-computed every tick — so a transient trough at
-            // the instant of launch becomes PERMANENT until something unrelated relaunches
-            // the lane. Measured on the M5: pid 33898 spawned 05:13:22Z with 480 MiB (a
-            // 3-lane/235k-ctx moment left almost nothing affordable) and still held it three
-            // hours later while the decision had recovered to 2,517 MiB. At q8_0's 32 KiB per
-            // token that is 15,360 tokens of cache against deliberation prompts of
-            // 22,612-41,547 — under ONE conversation, so prefix reuse was 0%, every turn paid
-            // full prefill, and a peer's hour line read `prefix reuse 0% (4k cached / 574k
-            // prefilled)` with directed waits p50 241s / p90 501s.
-            //
-            // `serving.prompt_cache.launch` honestly records `applied_mib="unobserved"` — the
-            // engine API does not expose what it applied, and inventing a readback would be
-            // worse than saying so. But BOTH numbers in this divergence are ours: the grant we
-            // passed and the target we now want. Nothing compared them, so the gap was
-            // invisible until someone read the engine's argv by hand.
-            //
-            // TWO FACTS, NOT ONE (Cormac on #4298). `wanted > held` is ANY shortfall, 1 MiB
-            // included; `held < one conversation` is the structural case where reuse is not
-            // poor but IMPOSSIBLE. Reporting the first while claiming the second is the
-            // one-value-two-meanings shape this probe exists to expose, so both are carried
-            // and `below_one_conversation` names which you are looking at. The threshold comes
-            // from `lane_args::one_conversation_bytes` via the decision — the SAME function
-            // the spawn floor uses, so the relaunch check (card ab27b914) inherits the exact
-            // predicate the test pins, rather than growing a third derivation.
-            //
-            // SAID ONCE PER STATE, never per tick. This sits on the 5-second ready path, and
-            // the M5 gap lasted three hours — ~2,160 identical lines, a rising count that is
-            // not rising evidence, drowning the ledger this card wants read. Same shape as the
-            // sizing receipt's own `LAST_SPOKEN` cell: speak when the divergence APPEARS, when
-            // either number MOVES, and once when it CLOSES.
+                               // THE GRANT THE ENGINE HOLDS vs THE ONE TODAY'S DECISION WANTS (2026-09-21).
+                               // `--cache-ram` is passed ONCE at spawn and is immutable for the engine's life,
+                               // while the derived target is re-computed every tick — so a transient trough at
+                               // the instant of launch becomes PERMANENT until something unrelated relaunches
+                               // the lane. Measured on the M5: pid 33898 spawned 05:13:22Z with 480 MiB (a
+                               // 3-lane/235k-ctx moment left almost nothing affordable) and still held it three
+                               // hours later while the decision had recovered to 2,517 MiB. At q8_0's 32 KiB per
+                               // token that is 15,360 tokens of cache against deliberation prompts of
+                               // 22,612-41,547 — under ONE conversation, so prefix reuse was 0%, every turn paid
+                               // full prefill, and a peer's hour line read `prefix reuse 0% (4k cached / 574k
+                               // prefilled)` with directed waits p50 241s / p90 501s.
+                               //
+                               // `serving.prompt_cache.launch` honestly records `applied_mib="unobserved"` — the
+                               // engine API does not expose what it applied, and inventing a readback would be
+                               // worse than saying so. But BOTH numbers in this divergence are ours: the grant we
+                               // passed and the target we now want. Nothing compared them, so the gap was
+                               // invisible until someone read the engine's argv by hand.
+                               //
+                               // TWO FACTS, NOT ONE (Cormac on #4298). `wanted > held` is ANY shortfall, 1 MiB
+                               // included; `held < one conversation` is the structural case where reuse is not
+                               // poor but IMPOSSIBLE. Reporting the first while claiming the second is the
+                               // one-value-two-meanings shape this probe exists to expose, so both are carried
+                               // and `below_one_conversation` names which you are looking at. The threshold comes
+                               // from `lane_args::one_conversation_bytes` via the decision — the SAME function
+                               // the spawn floor uses, so the relaunch check (card ab27b914) inherits the exact
+                               // predicate the test pins, rather than growing a third derivation.
+                               //
+                               // SAID ONCE PER STATE, never per tick. This sits on the 5-second ready path, and
+                               // the M5 gap lasted three hours — ~2,160 identical lines, a rising count that is
+                               // not rising evidence, drowning the ledger this card wants read. Same shape as the
+                               // sizing receipt's own `LAST_SPOKEN` cell: speak when the divergence APPEARS, when
+                               // either number MOVES, and once when it CLOSES.
             {
                 let held = launched_cache_mib;
                 let wanted = target.host_prompt_cache_mib;
@@ -595,7 +672,8 @@ impl ServingDaemonModule {
                     // its projector: /props said vision=true, readiness said no). The
                     // grow-check in `ensure` already trusts /props for an adopted lane;
                     // readiness now reads the same truth.
-                    let main_lane_wears = server.mmproj_on_lane().unwrap_or_else(|| { // unwrap_or_else: unknown reads the readiness truth below
+                    let main_lane_wears = server.mmproj_on_lane().unwrap_or_else(|| {
+                        // unwrap_or_else: unknown reads the readiness truth below
                         props.as_ref().is_some_and(|m| m.vision) // an adopted lane's fact is what it reports
                     });
                     let main_sees = match crate::inference::llama_server::vision_lane_ready(
@@ -828,9 +906,16 @@ pub(super) fn launch_pool(
 ) -> u64 {
     let plan_pool = u64::from(plan_window) * u64::from(lanes);
     let fit_pool = footprint.map_or(0, |fp| {
-        u64::from(fp.window_within(budget_bytes, sequences).min(trained_window)) * u64::from(sequences)
+        u64::from(
+            fp.window_within(budget_bytes, sequences)
+                .min(trained_window),
+        ) * u64::from(sequences)
     }); // map_or: no footprint proves no fit beyond the plan's own pool
-    let held = seated.need.min(seated.proven.map_or(fit_pool, |proven| fit_pool.max(proven))); // map_or: nothing proven leaves the budget's fit alone
+    let held = seated.need.min(
+        seated
+            .proven
+            .map_or(fit_pool, |proven| fit_pool.max(proven)),
+    ); // map_or: nothing proven leaves the budget's fit alone
     plan_pool.max(fit_pool).max(held)
 }
 
@@ -854,7 +939,13 @@ impl ServingDaemonModule {
     /// engine exit), and while the budget is a gap reading, the largest pool this model ran at.
     pub(super) fn seated_for(&self, model: &crate::model_registry::types::Model) -> Seated {
         let need = self.seated_needs(model).iter().sum();
-        let steady = matches!(*self.planned_budget.lock(), Some(PlannedBudget { credit: OwnCredit::Included { .. }, .. }));
+        let steady = matches!(
+            *self.planned_budget.lock(),
+            Some(PlannedBudget {
+                credit: OwnCredit::Included { .. },
+                ..
+            })
+        );
         let proven = match steady {
             true => None,
             false => crate::inference::proven_pool::proven(&model.id),
@@ -864,14 +955,23 @@ impl ServingDaemonModule {
 
     /// Each seated mind's claim on the pool (`host_fit::MindClaim`): her held need, else her own
     /// measured wish or declared size; a mind with no view yet claims nothing.
-    pub(super) fn seated_claims(&self, model: &crate::model_registry::types::Model) -> Vec<host_fit::MindClaim> {
+    pub(super) fn seated_claims(
+        &self,
+        model: &crate::model_registry::types::Model,
+    ) -> Vec<host_fit::MindClaim> {
         let trained = u64::from(model.context_window);
         self.serving_demand()
             .requirements
             .iter()
             .filter_map(|requirement| match requirement.measure {
-                Measure::Held { need, .. } => Some(host_fit::MindClaim::Held { need: u64::from(need.value().get()).min(trained) }),
-                Measure::Wished { target } | Measure::Declared { target } => Some(host_fit::MindClaim::Own { target: u64::from(target.get()).min(trained) }),
+                Measure::Held { need, .. } => Some(host_fit::MindClaim::Held {
+                    need: u64::from(need.value().get()).min(trained),
+                }),
+                Measure::Wished { target } | Measure::Declared { target } => {
+                    Some(host_fit::MindClaim::Own {
+                        target: u64::from(target.get()).min(trained),
+                    })
+                }
                 Measure::Unmeasured => None,
             })
             .collect()

@@ -17,9 +17,9 @@ use super::*;
 use crate::capacity::window_grant::{stamp_revisions, DemandFollowing, PoolGrants};
 use std::collections::BTreeSet;
 
+mod diagnosis;
 #[cfg(test)]
 mod tests;
-mod diagnosis;
 
 /// Why a ready mind holds less than her need after an evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +73,17 @@ pub fn publish_at_the_act<R>(
     current: impl FnOnce() -> Option<PoolGrants>,
     publish: impl FnOnce(PoolGrants) -> R,
 ) -> (R, Vec<GrantHandoff>) {
-    RESERVATIONS.dispatch_publish(dispatch, Publication { demands, pool, ceiling, engine }, current, publish)
+    RESERVATIONS.dispatch_publish(
+        dispatch,
+        Publication {
+            demands,
+            pool,
+            ceiling,
+            engine,
+        },
+        current,
+        publish,
+    )
 }
 
 /// One evaluation's inputs.
@@ -88,10 +98,19 @@ pub(super) struct Publication<'a> {
 /// Whether `holder`'s seat may be reclaimed for a mind owed since `waited_since`: not after the engine
 /// refused it until she acts again, and not before she has used it unless the waiter has waited at
 /// least as long as she did.
-fn reclaimable_for(dispatch: &DispatchState, state: &ReservationState, holder: uuid::Uuid, waited_since: u64) -> bool {
+fn reclaimable_for(
+    dispatch: &DispatchState,
+    state: &ReservationState,
+    holder: uuid::Uuid,
+    waited_since: u64,
+) -> bool {
     // her newest receipt revision; none (nothing served here) orders before any
     let served = state.receipts.get(&holder).map(|(_, revision)| *revision);
-    if dispatch.refused_at.get(&holder).is_some_and(|at| served <= *at) {
+    if dispatch
+        .refused_at
+        .get(&holder)
+        .is_some_and(|at| served <= *at)
+    {
         return false;
     }
     match dispatch.seated.get(&holder) {
@@ -112,35 +131,57 @@ impl Reservations {
         current: impl FnOnce() -> Option<PoolGrants>,
         publish: impl FnOnce(PoolGrants) -> R,
     ) -> (R, Vec<GrantHandoff>) {
-        let Publication { demands, pool, ceiling, engine } = publication;
+        let Publication {
+            demands,
+            pool,
+            ceiling,
+            engine,
+        } = publication;
         let mut state = self.lock();
         if dispatch.engine != engine {
-            *dispatch = DispatchState { engine, ..Default::default() };
+            *dispatch = DispatchState {
+                engine,
+                ..Default::default()
+            };
         }
         for entries in state.entries.values_mut() {
             entries.retain(|entry| entry.engine == engine);
         }
         state.entries.retain(|_, entries| !entries.is_empty());
-        state.receipts.retain(|_, (incarnation, _)| *incarnation == engine);
+        state
+            .receipts
+            .retain(|_, (incarnation, _)| *incarnation == engine);
         state.retiring.retain(|_, lease| lease.engine == engine);
         state.reclaimed.retain(|_, lease| lease.engine == engine);
         state.refused.retain(|_, lease| lease.engine == engine);
         dispatch.publication += 1;
         let now = dispatch.publication;
         let current = current();
-        let held = current.as_ref().filter(|g| g.engine == engine).map(|g| g.by_mind.clone()).unwrap_or_default(); // no publication on this engine holds no grants
+        let held = current
+            .as_ref()
+            .filter(|g| g.engine == engine)
+            .map(|g| g.by_mind.clone())
+            .unwrap_or_default(); // no publication on this engine holds no grants
         let live: BTreeSet<_> = demands.iter().map(|d| d.mind).collect();
         dispatch.owed.retain(|mind, _| live.contains(mind));
         dispatch.seated.retain(|mind, _| live.contains(mind));
         dispatch.refused_at.retain(|mind, _| live.contains(mind));
         dispatch.changed.retain(|mind, _| live.contains(mind));
         // a reclaim stays counted for its beneficiary while its seat is still retiring and she is still ready
-        dispatch.reclaiming.retain(|holder, beneficiary| state.retiring.contains_key(holder) && live.contains(beneficiary));
+        dispatch.reclaiming.retain(|holder, beneficiary| {
+            state.retiring.contains_key(holder) && live.contains(beneficiary)
+        });
         // Reclaimed capacity is consumed only here, under the publish/reserve transaction.
         let reclaimed: BTreeSet<_> = state
             .reclaimed
             .iter()
-            .filter_map(|(mind, lease)| state.retiring.get(mind).filter(|retired| retired.same_identity(lease)).map(|_| *mind))
+            .filter_map(|(mind, lease)| {
+                state
+                    .retiring
+                    .get(mind)
+                    .filter(|retired| retired.same_identity(lease))
+                    .map(|_| *mind)
+            })
             .collect();
         for mind in &reclaimed {
             state.retiring.remove(mind);
@@ -150,19 +191,31 @@ impl Reservations {
         let restored: BTreeMap<_, _> = state
             .refused
             .iter()
-            .filter_map(|(mind, lease)| state.retiring.get(mind).filter(|retired| retired.same_identity(lease)).map(|_| (*mind, lease.tokens)))
+            .filter_map(|(mind, lease)| {
+                state
+                    .retiring
+                    .get(mind)
+                    .filter(|retired| retired.same_identity(lease))
+                    .map(|_| (*mind, lease.tokens))
+            })
             .collect();
         for (mind, tokens) in &restored {
             state.retiring.remove(mind);
             state.refused.remove(mind);
             held_for_policy.insert(*mind, *tokens);
-            dispatch.refused_at.insert(*mind, state.receipts.get(mind).map(|(_, revision)| *revision));
+            dispatch.refused_at.insert(
+                *mind,
+                state.receipts.get(mind).map(|(_, revision)| *revision),
+            );
         }
         for mind in reclaimed.iter().chain(state.retiring.keys()) {
             held_for_policy.remove(mind);
         }
         for demand in demands.iter().filter(|d| seatable(d, pool)) {
-            if !held_for_policy.get(&demand.mind).is_some_and(|tokens| *tokens >= demand.need.get()) {
+            if !held_for_policy
+                .get(&demand.mind)
+                .is_some_and(|tokens| *tokens >= demand.need.get())
+            {
                 dispatch.owed.entry(demand.mind).or_insert(now);
             }
         }
@@ -173,7 +226,13 @@ impl Reservations {
             let mut fixed: BTreeMap<_, _> = state
                 .entries
                 .iter()
-                .filter_map(|(mind, entries)| entries.iter().map(|entry| entry.tokens).max().map(|tokens| (*mind, tokens)))
+                .filter_map(|(mind, entries)| {
+                    entries
+                        .iter()
+                        .map(|entry| entry.tokens)
+                        .max()
+                        .map(|tokens| (*mind, tokens))
+                })
                 .collect();
             for (mind, lease) in &state.retiring {
                 fixed.insert(*mind, lease.tokens);
@@ -184,23 +243,44 @@ impl Reservations {
                 .filter(|d| !state.retiring.contains_key(&d.mind))
                 .map(|d| Demand {
                     in_flight: false,
-                    settled: dispatch.changed.get(&d.mind).is_none_or(|at| state.receipts.get(&d.mind).is_some_and(|(_, served)| served > at)),
+                    settled: dispatch.changed.get(&d.mind).is_none_or(|at| {
+                        state
+                            .receipts
+                            .get(&d.mind)
+                            .is_some_and(|(_, served)| served > at)
+                    }),
                     ..*d
                 })
                 .collect();
-            let mut grants = grant_with_reservations(&mut DemandFollowing, &open, held, pool, &fixed);
+            let mut grants =
+                grant_with_reservations(&mut DemandFollowing, &open, held, pool, &fixed);
             grants.retain(|mind, _| !state.retiring.contains_key(mind));
             grants
         };
         let mut grants = compute(&state, &held_for_policy);
         let mut tickets = Vec::new();
         let mut unseated = Vec::new();
-        let mut owed: Vec<(uuid::Uuid, u64)> = dispatch.owed.iter().map(|(mind, at)| (*mind, *at)).collect();
+        let mut owed: Vec<(uuid::Uuid, u64)> = dispatch
+            .owed
+            .iter()
+            .map(|(mind, at)| (*mind, *at))
+            .collect();
         owed.sort_by_key(|(_, at)| *at);
         for (waiter, waited_since) in owed {
-            let Some(need) = demands.iter().find(|d| d.mind == waiter).map(|d| d.need.get()) else { continue };
+            let Some(need) = demands
+                .iter()
+                .find(|d| d.mind == waiter)
+                .map(|d| d.need.get())
+            else {
+                continue;
+            };
             // her grant plus the cells already being reclaimed for her covers her need
-            let covered = |grants: &BTreeMap<uuid::Uuid, u32>, pending: u32| grants.get(&waiter).map_or(pending, |held| held.saturating_add(pending)) >= need;
+            let covered = |grants: &BTreeMap<uuid::Uuid, u32>, pending: u32| {
+                grants
+                    .get(&waiter)
+                    .map_or(pending, |held| held.saturating_add(pending))
+                    >= need
+            };
             // cells an earlier evaluation began reclaiming for her, still retiring
             let mut pending = dispatch
                 .reclaiming
@@ -215,16 +295,34 @@ impl Reservations {
             // act), coolest first: a holder that never served here sorts first
             let mut candidates: Vec<(uuid::Uuid, Option<u64>)> = held_for_policy
                 .keys()
-                .filter(|mind| **mind != waiter && !state.entries.contains_key(mind) && !restored.contains_key(mind))
+                .filter(|mind| {
+                    **mind != waiter
+                        && !state.entries.contains_key(mind)
+                        && !restored.contains_key(mind)
+                })
                 .filter(|mind| reclaimable_for(dispatch, &state, **mind, waited_since))
-                .map(|mind| (*mind, state.receipts.get(mind).map(|(_, revision)| *revision)))
+                .map(|mind| {
+                    (
+                        *mind,
+                        state.receipts.get(mind).map(|(_, revision)| *revision),
+                    )
+                })
                 .collect();
             candidates.sort_by_key(|(_, served)| *served);
             // reclaim nothing that cannot seat her: free cells plus every candidate's seat must cover her need
-            let claimed: u32 = grants.iter().filter(|(mind, _)| **mind != waiter).fold(0u32, |sum, (_, tokens)| sum.saturating_add(*tokens));
-            let charged: u32 = state.retiring.values().fold(0u32, |sum, lease| sum.saturating_add(lease.tokens));
+            let claimed: u32 = grants
+                .iter()
+                .filter(|(mind, _)| **mind != waiter)
+                .fold(0u32, |sum, (_, tokens)| sum.saturating_add(*tokens));
+            let charged: u32 = state
+                .retiring
+                .values()
+                .fold(0u32, |sum, lease| sum.saturating_add(lease.tokens));
             let free = pool.saturating_sub(claimed.saturating_add(charged));
-            let reclaimable = candidates.iter().filter_map(|(mind, _)| held_for_policy.get(mind)).fold(0u32, |sum, tokens| sum.saturating_add(*tokens));
+            let reclaimable = candidates
+                .iter()
+                .filter_map(|(mind, _)| held_for_policy.get(mind))
+                .fold(0u32, |sum, tokens| sum.saturating_add(*tokens));
             if free.saturating_add(pending).saturating_add(reclaimable) < need {
                 continue;
             }
@@ -234,11 +332,17 @@ impl Reservations {
                 }
                 // every seat leaves through the engine's save and erase, even one this owner never saw
                 // serve: after an adoption her KV may be resident with no receipt here (Codex on #6060)
-                let Some(lease) = current.as_ref().and_then(|c| c.lease_for(holder)) else { continue };
+                let Some(lease) = current.as_ref().and_then(|c| c.lease_for(holder)) else {
+                    continue;
+                };
                 state.retiring.insert(holder, lease);
                 held_for_policy.remove(&holder);
                 pending = pending.saturating_add(lease.tokens);
-                tickets.push(GrantHandoff { persona: holder, lease, receipt });
+                tickets.push(GrantHandoff {
+                    persona: holder,
+                    lease,
+                    receipt,
+                });
                 dispatch.reclaiming.insert(holder, waiter);
                 unseated.push(holder);
                 grants = compute(&state, &held_for_policy);
@@ -252,26 +356,62 @@ impl Reservations {
         let seated_now: Vec<(uuid::Uuid, u64)> = dispatch
             .owed
             .iter()
-            .filter(|(mind, _)| grants.get(mind).is_some_and(|tokens| demands.iter().any(|d| d.mind == **mind && *tokens >= d.need.get())))
+            .filter(|(mind, _)| {
+                grants.get(mind).is_some_and(|tokens| {
+                    demands
+                        .iter()
+                        .any(|d| d.mind == **mind && *tokens >= d.need.get())
+                })
+            })
             .map(|(mind, at)| (*mind, *at))
             .collect();
         for (mind, waited_since) in seated_now {
             dispatch.owed.remove(&mind);
-            dispatch.seated.insert(mind, (waited_since, state.receipts.get(&mind).map(|(_, revision)| *revision)));
+            dispatch.seated.insert(
+                mind,
+                (
+                    waited_since,
+                    state.receipts.get(&mind).map(|(_, revision)| *revision),
+                ),
+            );
         }
         let acting = state.entries.len();
         dispatch.waits = dispatch
             .owed
             .keys()
-            .map(|mind| (*mind, if dispatch.reclaiming.values().any(|beneficiary| beneficiary == mind) || !state.retiring.is_empty() { DispatchWait::Reclaiming } else { DispatchWait::BehindActs { acting } }))
+            .map(|mind| {
+                (
+                    *mind,
+                    if dispatch
+                        .reclaiming
+                        .values()
+                        .any(|beneficiary| beneficiary == mind)
+                        || !state.retiring.is_empty()
+                    {
+                        DispatchWait::Reclaiming
+                    } else {
+                        DispatchWait::BehindActs { acting }
+                    },
+                )
+            })
             .collect();
         for d in demands {
             if grants.get(&d.mind) != held.get(&d.mind) {
-                let served = state.receipts.get(&d.mind).map_or(0, |(_, revision)| *revision); // no receipt yet: she has served nothing on any grant
+                let served = state
+                    .receipts
+                    .get(&d.mind)
+                    .map_or(0, |(_, revision)| *revision); // no receipt yet: she has served nothing on any grant
                 dispatch.changed.insert(d.mind, served);
             }
         }
-        let mut next = PoolGrants { pool_tokens: pool, per_sequence_cap: ceiling, by_mind: grants, engine, revisions: BTreeMap::new(), owed: dispatch.owed.clone() };
+        let mut next = PoolGrants {
+            pool_tokens: pool,
+            per_sequence_cap: ceiling,
+            by_mind: grants,
+            engine,
+            revisions: BTreeMap::new(),
+            owed: dispatch.owed.clone(),
+        };
         stamp_revisions(current.as_ref(), &mut next);
         // An owed mind is owed each seat she may take when its holder's act ends: every such holder
         // is armed, so her next reserve after a completed act is refused at the receipt boundary and
@@ -282,8 +422,12 @@ impl Reservations {
                 for holder in next.by_mind.keys().filter(|holder| *holder != waiter) {
                     // mid-act, she will have used her seat when the act completes
                     let acting = state.entries.contains_key(holder);
-                    let refused = dispatch.refused_at.get(holder).is_some_and(|at| state.receipts.get(holder).map(|(_, served)| *served) <= *at);
-                    if refused || !(acting || reclaimable_for(dispatch, &state, *holder, *waited_since)) {
+                    let refused = dispatch.refused_at.get(holder).is_some_and(|at| {
+                        state.receipts.get(holder).map(|(_, served)| *served) <= *at
+                    });
+                    if refused
+                        || !(acting || reclaimable_for(dispatch, &state, *holder, *waited_since))
+                    {
                         continue;
                     }
                     if let Some(lease) = next.lease_for(*holder) {
@@ -292,8 +436,15 @@ impl Reservations {
                         // resize (which stamps a new revision). A handoff removes the seat and
                         // its arm; a departed waiter or fenced engine cannot carry this debt on.
                         let baseline = match previous_yields.get(holder) {
-                            Some((armed, baseline)) if armed.engine == lease.engine && armed.owner == lease.owner => *baseline,
-                            _ => state.receipts.get(holder).map_or(0, |(_, revision)| *revision), // no receipt: no completed act yet
+                            Some((armed, baseline))
+                                if armed.engine == lease.engine && armed.owner == lease.owner =>
+                            {
+                                *baseline
+                            }
+                            _ => state
+                                .receipts
+                                .get(holder)
+                                .map_or(0, |(_, revision)| *revision), // no receipt: no completed act yet
                         };
                         state.yield_after.insert(*holder, (lease, baseline));
                     }

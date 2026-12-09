@@ -42,7 +42,11 @@ fn fresh_token() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos()); // map_or: a clock before 1970 still has the pid and the count to stay unique
-    format!("{}-{nanos}-{}", std::process::id(), BINDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    format!(
+        "{}-{nanos}-{}",
+        std::process::id(),
+        BINDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
 }
 
 /// The token in the custody sidecar, read under custody.
@@ -69,14 +73,25 @@ fn set_token(custody: &mut std::fs::File, token: &str) -> io::Result<()> {
 fn custody(path: &Path) -> io::Result<std::fs::File> {
     let mut name = path.as_os_str().to_owned();
     name.push(".lock");
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(PathBuf::from(name))?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(PathBuf::from(name))?;
     let deadline = std::time::Instant::now() + CUSTODY_WAIT;
     loop {
         match lock.try_lock() {
             Ok(()) => return Ok(lock),
             Err(std::fs::TryLockError::Error(error)) => return Err(error),
             Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() >= deadline => {
-                return Err(io::Error::new(io::ErrorKind::AddrInUse, format!("another binder held custody of {} past {CUSTODY_WAIT:?}", path.display())));
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!(
+                        "another binder held custody of {} past {CUSTODY_WAIT:?}",
+                        path.display()
+                    ),
+                ));
             }
             Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(CUSTODY_POLL),
         }
@@ -90,10 +105,12 @@ const CUSTODY_POLL: std::time::Duration = std::time::Duration::from_millis(2);
 
 impl Owned {
     pub(super) fn remove(self) {
-        let Ok(mut custody) = custody(&self.path) else { return }; // without custody nothing is removed
-        // Still ours only while the path is the socket this bind created AND the sidecar holds this
-        // bind's token: the identity spares any replacement, the token a successor whose socket
-        // reused the inode number.
+        let Ok(mut custody) = custody(&self.path) else {
+            return;
+        }; // without custody nothing is removed
+           // Still ours only while the path is the socket this bind created AND the sidecar holds this
+           // bind's token: the identity spares any replacement, the token a successor whose socket
+           // reused the inode number.
         let same_socket = std::fs::symlink_metadata(&self.path)
             .is_ok_and(|m| m.file_type().is_socket() && (m.dev(), m.ino()) == self.identity);
         if same_socket && held_token(&mut custody).is_ok_and(|held| held == self.token) {
@@ -111,11 +128,17 @@ fn bind_in_custody(path: &Path) -> io::Result<(std::os::unix::net::UnixListener,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
         Ok(found) if !found.file_type().is_socket() => {
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} exists and is not a socket", path.display())));
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} exists and is not a socket", path.display()),
+            ));
         }
         Ok(_) => match std::os::unix::net::UnixStream::connect(path) {
             Ok(_) => {
-                return Err(io::Error::new(io::ErrorKind::AddrInUse, format!("{} is served by a live owner", path.display())));
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!("{} is served by a live owner", path.display()),
+                ));
             }
             Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => std::fs::remove_file(path)?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -129,7 +152,14 @@ fn bind_in_custody(path: &Path) -> io::Result<(std::os::unix::net::UnixListener,
     let meta = std::fs::symlink_metadata(path)?;
     let token = fresh_token();
     set_token(&mut custody, &token)?;
-    Ok((listener, Owned { path: path.to_path_buf(), identity: (meta.dev(), meta.ino()), token }))
+    Ok((
+        listener,
+        Owned {
+            path: path.to_path_buf(),
+            identity: (meta.dev(), meta.ino()),
+            token,
+        },
+    ))
 }
 
 pub(super) async fn bind(path: &Path) -> io::Result<(Listener, Owned)> {

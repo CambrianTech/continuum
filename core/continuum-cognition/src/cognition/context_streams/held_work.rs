@@ -16,13 +16,25 @@ use continuum_context::source::{Item, Source};
 use super::{element, priority, ContextMessage, Producer};
 use crate::cognition::card_facts::state_str;
 use crate::cognition::work_preconditions::{CardRole, Held, NextMove, WorkVerb};
-use crate::cognition::workspace::{AwaitingResubmission, ChangedFile, ChangesUnread, EndedClaim, FileChange, HeldWork, Revision, SubmissionChanges};
+use crate::cognition::workspace::{
+    AwaitingResubmission, ChangedFile, ChangesUnread, EndedClaim, FileChange, HeldWork, Revision,
+    SubmissionChanges,
+};
 
 /// The occurrence of a held card's rendering: its card, the state entry it belongs to, and the
 /// rendered projection itself (`whole`).
 pub(crate) fn held_card_element(persona: uuid::Uuid, held: &Held, whole: &str) -> ElementId {
     let card = held.card.card_id.as_uuid();
-    element(persona, Producer::Work, &[card.as_bytes().as_slice(), &held.entered_ms.to_be_bytes(), whole.as_bytes()].concat())
+    element(
+        persona,
+        Producer::Work,
+        &[
+            card.as_bytes().as_slice(),
+            &held.entered_ms.to_be_bytes(),
+            whole.as_bytes(),
+        ]
+        .concat(),
+    )
 }
 
 #[derive(Default)]
@@ -37,7 +49,9 @@ impl HeldWorkStream {
         let id = shown_form(card.card_id.as_uuid());
         let role = match held.role {
             CardRole::Code => "your work".to_owned(),
-            CardRole::Review { parent } => format!("you review card {}", shown_form(parent.as_uuid())),
+            CardRole::Review { parent } => {
+                format!("you review card {}", shown_form(parent.as_uuid()))
+            }
         };
         // With several held, which one her work turns are bound to (`HeldWork::selected`).
         let stance = if self.work.holds.len() < 2 {
@@ -50,16 +64,31 @@ impl HeldWorkStream {
         let state = state_str(&card.state);
         // The verbs whose preconditions hold on this card, with what they grant (`in_hand`).
         let can = held.in_hand.join(", ");
-        let head = format!("[my work] card {id} \"{}\": {role}, {state}{stance}", card.title);
+        let head = format!(
+            "[my work] card {id} \"{}\": {role}, {state}{stance}",
+            card.title
+        );
         let mut lines = vec![head];
         lines.extend(submission_fact(held));
         lines.extend(held.next.as_ref().map(|next| next_move_line(next, &id)));
         lines.push(format!("you can: {can}"));
         let whole = lines.join("\n");
-        let next = held.next.as_ref().map(|next| format!("; next: {}", next.verb().offered())).unwrap_or_default(); // unwrap_or_default: no next move = nothing to add
-        let pointer = format!("[my work] card {id} \"{}\" {state}: you can {can}{next}", card.title);
-        Item::whole(held_card_element(self.persona, held, &whole), Cause::Root(Origin::ActivityStart), card.card_id.as_uuid().to_string(), ContextMessage::user(whole))
-            .with_pointer(ContextMessage::user(pointer))
+        let next = held
+            .next
+            .as_ref()
+            .map(|next| format!("; next: {}", next.verb().offered()))
+            .unwrap_or_default(); // unwrap_or_default: no next move = nothing to add
+        let pointer = format!(
+            "[my work] card {id} \"{}\" {state}: you can {can}{next}",
+            card.title
+        );
+        Item::whole(
+            held_card_element(self.persona, held, &whole),
+            Cause::Root(Origin::ActivityStart),
+            card.card_id.as_uuid().to_string(),
+            ContextMessage::user(whole),
+        )
+        .with_pointer(ContextMessage::user(pointer))
     }
 
     /// Her latest submission on one of her cards: the files it changes against its base and the
@@ -96,9 +125,14 @@ impl HeldWorkStream {
                     airc_work::WorkReviewOutcome::Passed => "PASSED",
                     airc_work::WorkReviewOutcome::Failed => "FAILED",
                     // a newer reviewer's outcome this build cannot name: said as such, never guessed
-                    airc_work::WorkReviewOutcome::Unknown => "of an outcome this build does not know",
+                    airc_work::WorkReviewOutcome::Unknown => {
+                        "of an outcome this build does not know"
+                    }
                 };
-                lines.push(format!("verdict: {outcome} by {}", shown_form(verdict.reviewer.as_uuid())));
+                lines.push(format!(
+                    "verdict: {outcome} by {}",
+                    shown_form(verdict.reviewer.as_uuid())
+                ));
                 if let Some(evidence) = &verdict.evidence {
                     lines.push(format!("in the reviewer's words:\n{evidence}"));
                 }
@@ -119,14 +153,25 @@ impl HeldWorkStream {
             Revision::Submitted | Revision::Unread => "",
         };
         let whole = lines.join("\n");
-        let pointer = format!("[my work] submission {submission} on card {id}: {summary}{verdict}{revised}");
+        let pointer =
+            format!("[my work] submission {submission} on card {id}: {summary}{verdict}{revised}");
         let occurrence = element(
             self.persona,
             Producer::Work,
-            &[b"submission".as_slice(), changes.submission.as_uuid().as_bytes(), whole.as_bytes()].concat(),
+            &[
+                b"submission".as_slice(),
+                changes.submission.as_uuid().as_bytes(),
+                whole.as_bytes(),
+            ]
+            .concat(),
         );
-        Item::whole(occurrence, Cause::Root(Origin::External), format!("submission:{}", changes.submission.as_uuid()), ContextMessage::user(whole))
-            .with_pointer(ContextMessage::user(pointer))
+        Item::whole(
+            occurrence,
+            Cause::Root(Origin::External),
+            format!("submission:{}", changes.submission.as_uuid()),
+            ContextMessage::user(whole),
+        )
+        .with_pointer(ContextMessage::user(pointer))
     }
 
     fn ended(&self, ended: &EndedClaim) -> Item<ContextMessage> {
@@ -136,9 +181,20 @@ impl HeldWorkStream {
              Do not continue work on it as yours: check the board before touching it again.",
             ended.title
         );
-        let occurrence = element(self.persona, Producer::Work, &[b"ended".as_slice(), ended.card.as_uuid().as_bytes()].concat());
-        Item::whole(occurrence, Cause::Root(Origin::External), format!("ended:{}", ended.card.as_uuid()), ContextMessage::user(whole))
-            .with_pointer(ContextMessage::user(format!("[my work] claim on card {id} ended: work/list")))
+        let occurrence = element(
+            self.persona,
+            Producer::Work,
+            &[b"ended".as_slice(), ended.card.as_uuid().as_bytes()].concat(),
+        );
+        Item::whole(
+            occurrence,
+            Cause::Root(Origin::External),
+            format!("ended:{}", ended.card.as_uuid()),
+            ContextMessage::user(whole),
+        )
+        .with_pointer(ContextMessage::user(format!(
+            "[my work] claim on card {id} ended: work/list"
+        )))
     }
 
     /// A card she sent back (card 7f8c248e): nothing to do on it until its author resubmits, and,
@@ -170,20 +226,45 @@ impl HeldWorkStream {
                 )
             }
         };
-        let resubmitted = item.resubmitted.map(|review| review.as_uuid()).unwrap_or_default(); // unwrap_or_default: still waiting = the nil review card in the occurrence key
+        let resubmitted = item
+            .resubmitted
+            .map(|review| review.as_uuid())
+            .unwrap_or_default(); // unwrap_or_default: still waiting = the nil review card in the occurrence key
         let occurrence = element(
             self.persona,
             Producer::Work,
-            &[b"awaiting".as_slice(), item.card.as_uuid().as_bytes(), item.reviewed.as_uuid().as_bytes(), resubmitted.as_bytes()].concat(),
+            &[
+                b"awaiting".as_slice(),
+                item.card.as_uuid().as_bytes(),
+                item.reviewed.as_uuid().as_bytes(),
+                resubmitted.as_bytes(),
+            ]
+            .concat(),
         );
-        Item::whole(occurrence, Cause::Root(Origin::External), format!("awaiting:{}", item.card.as_uuid()), ContextMessage::user(whole))
-            .with_pointer(ContextMessage::user(pointer))
+        Item::whole(
+            occurrence,
+            Cause::Root(Origin::External),
+            format!("awaiting:{}", item.card.as_uuid()),
+            ContextMessage::user(whole),
+        )
+        .with_pointer(ContextMessage::user(pointer))
     }
 
     fn rejected(&self, line: &str) -> Item<ContextMessage> {
-        let occurrence = element(self.persona, Producer::Work, &[b"rejected".as_slice(), line.as_bytes()].concat());
-        Item::whole(occurrence, Cause::Root(Origin::External), format!("rejected:{:032x}", occurrence.as_u128()), ContextMessage::user(line.to_owned()))
-            .with_pointer(ContextMessage::user("[my work] a claim was rejected: work/list".to_owned()))
+        let occurrence = element(
+            self.persona,
+            Producer::Work,
+            &[b"rejected".as_slice(), line.as_bytes()].concat(),
+        );
+        Item::whole(
+            occurrence,
+            Cause::Root(Origin::External),
+            format!("rejected:{:032x}", occurrence.as_u128()),
+            ContextMessage::user(line.to_owned()),
+        )
+        .with_pointer(ContextMessage::user(
+            "[my work] a claim was rejected: work/list".to_owned(),
+        ))
     }
 }
 
@@ -220,15 +301,25 @@ fn changed_file_line(file: &ChangedFile) -> String {
 fn submission_fact(held: &Held) -> Option<String> {
     let card = &held.card;
     if let CardRole::Review { parent } = held.role {
-        return Some(format!("its submission is on card {}: read it with work/submission", shown_form(parent.as_uuid())));
+        return Some(format!(
+            "its submission is on card {}: read it with work/submission",
+            shown_form(parent.as_uuid())
+        ));
     }
     if let Some(refused) = &card.last_submission_rejection {
-        return Some(format!("your last submission {} was refused: {}", shown_form(refused.submission_id.as_uuid()), refused.reason));
+        return Some(format!(
+            "your last submission {} was refused: {}",
+            shown_form(refused.submission_id.as_uuid()),
+            refused.reason
+        ));
     }
     // Newest accepted first (airc-work `WorkCard::submissions`).
-    card.submissions
-        .first()
-        .map(|latest| format!("your latest submission: {}", shown_form(latest.submission_id.as_uuid())))
+    card.submissions.first().map(|latest| {
+        format!(
+            "your latest submission: {}",
+            shown_form(latest.submission_id.as_uuid())
+        )
+    })
 }
 
 /// Her card's next move, rendered from its type: the verb under the name her tool list offers it
@@ -264,7 +355,12 @@ impl Source<ContextMessage> for HeldWorkStream {
         items.extend(work.rejections.iter().map(|line| self.rejected(line)));
         for held in &work.holds {
             items.push(self.card(held));
-            items.extend(work.submissions.iter().filter(|changes| changes.card == held.card.card_id).map(|changes| self.submission(changes)));
+            items.extend(
+                work.submissions
+                    .iter()
+                    .filter(|changes| changes.card == held.card.card_id)
+                    .map(|changes| self.submission(changes)),
+            );
         }
         items.extend(work.awaiting.iter().map(|item| self.awaiting(item)));
         items
@@ -280,11 +376,11 @@ impl Source<ContextMessage> for HeldWorkStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cognition::work_preconditions::{fixture_card, FIXTURE_NOW_MS};
+    use crate::cognition::workspace::SubmissionVerdict;
     use airc_work::{CardState, WorkCardId};
     use continuum_context::epoch::Block;
     use continuum_context::view::{Advance, Claim, GrantMismatch, View};
-    use crate::cognition::work_preconditions::{fixture_card, FIXTURE_NOW_MS};
-    use crate::cognition::workspace::SubmissionVerdict;
 
     fn her() -> airc_core::PeerId {
         airc_core::PeerId::from_uuid(uuid::Uuid::from_u128(1))
@@ -294,12 +390,20 @@ mod tests {
     fn held(id: u128, state: CardState, reviews: Option<WorkCardId>, entered: u64) -> Held {
         let mut card = fixture_card(state, Some(her()), reviews, "fix the thing");
         card.card_id = WorkCardId::from_u128(id);
-        Held::of(card, her(), FIXTURE_NOW_MS, entered).expect("she owns the fixture") // expect: the fixture names her owner
+        Held::of(card, her(), FIXTURE_NOW_MS, entered).expect("she owns the fixture")
+        // expect: the fixture names her owner
     }
 
     fn stream(holds: Vec<Held>, selected: Option<u128>) -> HeldWorkStream {
-        let work = HeldWork { holds, selected: selected.map(WorkCardId::from_u128), ..Default::default() };
-        HeldWorkStream { persona: uuid::Uuid::from_u128(7), work: std::sync::Arc::new(work) }
+        let work = HeldWork {
+            holds,
+            selected: selected.map(WorkCardId::from_u128),
+            ..Default::default()
+        };
+        HeldWorkStream {
+            persona: uuid::Uuid::from_u128(7),
+            work: std::sync::Arc::new(work),
+        }
     }
 
     fn whole(claims: &[Claim]) -> Vec<usize> {
@@ -317,13 +421,35 @@ mod tests {
     // its pointer it still says what she can do.
     #[test]
     fn a_held_card_says_what_she_has_in_hand() {
-        let items = stream(vec![held(1, CardState::Claimed, Some(WorkCardId::from_u128(0xabcd)), 10)], None).items();
+        let items = stream(
+            vec![held(
+                1,
+                CardState::Claimed,
+                Some(WorkCardId::from_u128(0xabcd)),
+                10,
+            )],
+            None,
+        )
+        .items();
         let text = items[0].full().text();
-        for wanted in ["you review card", "work/review", "work/submission", "code/**"] {
+        for wanted in [
+            "you review card",
+            "work/review",
+            "work/submission",
+            "code/**",
+        ] {
             assert!(text.contains(wanted), "{wanted}: {text}");
         }
-        assert!(!text.contains("work/submit,") && !text.ends_with("work/submit"), "a reviewer never submits: {text}");
-        assert!(items[0].pointer().is_some_and(|p| p.text().contains("work/review")), "collapsed, she still sees her moves");
+        assert!(
+            !text.contains("work/submit,") && !text.ends_with("work/submit"),
+            "a reviewer never submits: {text}"
+        );
+        assert!(
+            items[0]
+                .pointer()
+                .is_some_and(|p| p.text().contains("work/review")),
+            "collapsed, she still sees her moves"
+        );
     }
 
     // what this catches: Benchy's #5791 on the M5, 2026-11-07, a PR linked to her held card with no
@@ -337,9 +463,21 @@ mod tests {
         let held = Held::of(card, her(), FIXTURE_NOW_MS, 10).expect("she owns the fixture"); // expect: the fixture names her owner
         let items = stream(vec![held], None).items();
         let text = items[0].full().text();
-        assert!(text.contains("pull request #5791") && text.contains("call work_submit with card_id"), "{text}");
-        assert_eq!(text.matches("work_submit").count(), 1, "rendered once: {text}");
-        assert!(items[0].pointer().is_some_and(|p| p.text().contains("next: work_submit")), "collapsed, the move stays");
+        assert!(
+            text.contains("pull request #5791") && text.contains("call work_submit with card_id"),
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("work_submit").count(),
+            1,
+            "rendered once: {text}"
+        );
+        assert!(
+            items[0]
+                .pointer()
+                .is_some_and(|p| p.text().contains("next: work_submit")),
+            "collapsed, the move stays"
+        );
     }
 
     // what this catches (Codex on the occurrence contract): an occurrence keyed by card and state
@@ -349,15 +487,29 @@ mod tests {
     // an unchanged card or a heartbeat appends nothing; each change appends once; a re-entry is a
     // fresh occurrence.
     #[test]
-    fn through_her_view_a_card_appends_once_per_change_and_a_reentry_is_a_new_occurrence() -> Result<(), GrantMismatch> {
+    fn through_her_view_a_card_appends_once_per_change_and_a_reentry_is_a_new_occurrence(
+    ) -> Result<(), GrantMismatch> {
         let first = stream(vec![held(1, CardState::InProgress, None, 10)], None);
-        let (mut view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &[&first], whole)?;
+        let (mut view, _) = View::start(
+            &continuum_context::cost::Chars,
+            Vec::new(),
+            &[&first],
+            whole,
+        )?;
         let shown = newest(&view);
-        assert_eq!(view.advance(&[&first]), Advance::default(), "unchanged: nothing appended");
+        assert_eq!(
+            view.advance(&[&first]),
+            Advance::default(),
+            "unchanged: nothing appended"
+        );
         let mut beat = held(1, CardState::InProgress, None, 10);
         beat.card.last_heartbeat_at_ms = Some(FIXTURE_NOW_MS);
         beat.card.updated_at_ms = FIXTURE_NOW_MS;
-        assert_eq!(view.advance(&[&stream(vec![beat], None)]), Advance::default(), "a heartbeat changes nothing she reads");
+        assert_eq!(
+            view.advance(&[&stream(vec![beat], None)]),
+            Advance::default(),
+            "a heartbeat changes nothing she reads"
+        );
         let mut refused = held(1, CardState::InProgress, None, 10);
         refused.card.last_submission_rejection = Some(airc_work::RejectedSubmission {
             submission_id: airc_work::SubmissionId::from_u128(3),
@@ -367,21 +519,55 @@ mod tests {
             reason: airc_work::SubmissionRejectionReason::WrongClaim,
         });
         let refused = stream(vec![refused], None);
-        assert_eq!(view.advance(&[&refused]).items, 1, "a refusal in the same state appends once");
+        assert_eq!(
+            view.advance(&[&refused]).items,
+            1,
+            "a refusal in the same state appends once"
+        );
         assert_ne!(newest(&view), shown, "as a new occurrence");
-        assert_eq!(view.advance(&[&refused]), Advance::default(), "and once only");
+        assert_eq!(
+            view.advance(&[&refused]),
+            Advance::default(),
+            "and once only"
+        );
 
-        let two = |selected| stream(vec![held(1, CardState::InProgress, None, 10), held(2, CardState::Claimed, None, 11)], Some(selected));
-        let (mut view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &[&two(1)], whole)?;
-        assert_eq!(view.advance(&[&two(2)]).items, 2, "a selection switch re-renders both cards' stance, once each");
+        let two = |selected| {
+            stream(
+                vec![
+                    held(1, CardState::InProgress, None, 10),
+                    held(2, CardState::Claimed, None, 11),
+                ],
+                Some(selected),
+            )
+        };
+        let (mut view, _) = View::start(
+            &continuum_context::cost::Chars,
+            Vec::new(),
+            &[&two(1)],
+            whole,
+        )?;
+        assert_eq!(
+            view.advance(&[&two(2)]).items,
+            2,
+            "a selection switch re-renders both cards' stance, once each"
+        );
         assert_eq!(view.advance(&[&two(2)]), Advance::default());
 
         let at = |state, entered| stream(vec![held(1, state, None, entered)], None);
-        let (mut view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &[&at(CardState::Review, 20)], whole)?;
+        let (mut view, _) = View::start(
+            &continuum_context::cost::Chars,
+            Vec::new(),
+            &[&at(CardState::Review, 20)],
+            whole,
+        )?;
         let review = newest(&view);
         view.advance(&[&at(CardState::InProgress, 30)]);
         view.advance(&[&at(CardState::Review, 40)]);
-        assert_ne!(newest(&view), review, "Review entered again is a fresh occurrence, never the old one");
+        assert_ne!(
+            newest(&view),
+            review,
+            "Review entered again is a fresh occurrence, never the old one"
+        );
         Ok(())
     }
 
@@ -401,8 +587,18 @@ mod tests {
             base: "abc123".into(),
             head: "def456".into(),
             files: Ok(vec![
-                ChangedFile { path: "_verify_unified_bracket.rs".into(), change: FileChange::Added, added: Some(40), deleted: Some(0) },
-                ChangedFile { path: "core/continuum-prompt/src/lib.rs".into(), change: FileChange::Modified, added: Some(3), deleted: Some(1) },
+                ChangedFile {
+                    path: "_verify_unified_bracket.rs".into(),
+                    change: FileChange::Added,
+                    added: Some(40),
+                    deleted: Some(0),
+                },
+                ChangedFile {
+                    path: "core/continuum-prompt/src/lib.rs".into(),
+                    change: FileChange::Modified,
+                    added: Some(3),
+                    deleted: Some(1),
+                },
             ]),
             verdict: Some(SubmissionVerdict {
                 reviewer: airc_core::PeerId::from_uuid(uuid::Uuid::from_u128(2)),
@@ -411,15 +607,40 @@ mod tests {
             }),
             revision: Revision::Submitted,
         };
-        let work = HeldWork { holds: vec![card], submissions: vec![changes], ..Default::default() };
-        let items = HeldWorkStream { persona: uuid::Uuid::from_u128(7), work: std::sync::Arc::new(work) }.items();
+        let work = HeldWork {
+            holds: vec![card],
+            submissions: vec![changes],
+            ..Default::default()
+        };
+        let items = HeldWorkStream {
+            persona: uuid::Uuid::from_u128(7),
+            work: std::sync::Arc::new(work),
+        }
+        .items();
         assert_eq!(items.len(), 2, "her card, then its submission");
         let text = items[1].full().text();
-        assert!(text.contains("  added _verify_unified_bracket.rs (+40 -0)"), "the root file the review names is listed by its path: {text}");
-        assert!(text.contains("  modified core/continuum-prompt/src/lib.rs (+3 -1)"), "{text}");
-        assert!(text.contains("verdict: FAILED") && text.contains(evidence), "the reviewer's words, verbatim: {text}");
-        assert!(items[1].pointer().is_some_and(|p| p.text().contains("2 file(s) changed") && p.text().contains("FAILED")), "collapsed, the count and the verdict stay");
-        assert!(!text.contains("not submitted"), "a checkout at its submission owes no submit: {text}");
+        assert!(
+            text.contains("  added _verify_unified_bracket.rs (+40 -0)"),
+            "the root file the review names is listed by its path: {text}"
+        );
+        assert!(
+            text.contains("  modified core/continuum-prompt/src/lib.rs (+3 -1)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("verdict: FAILED") && text.contains(evidence),
+            "the reviewer's words, verbatim: {text}"
+        );
+        assert!(
+            items[1].pointer().is_some_and(
+                |p| p.text().contains("2 file(s) changed") && p.text().contains("FAILED")
+            ),
+            "collapsed, the count and the verdict stay"
+        );
+        assert!(
+            !text.contains("not submitted"),
+            "a checkout at its submission owes no submit: {text}"
+        );
     }
 
     // what this catches: Benchy on the M5, 2026-11-16 12:49Z. After a FAILED verdict he pushed a fix
@@ -431,21 +652,45 @@ mod tests {
         let card = held(1, CardState::InProgress, None, 10);
         let id = shown_form(card.card.card_id.as_uuid());
         let changes = SubmissionChanges {
-            card: card.card.card_id, title: card.card.title.clone(), submission: airc_work::SubmissionId::from_u128(9),
-            base: "abc123".into(), head: "def456".into(), files: Ok(Vec::new()),
+            card: card.card.card_id,
+            title: card.card.title.clone(),
+            submission: airc_work::SubmissionId::from_u128(9),
+            base: "abc123".into(),
+            head: "def456".into(),
+            files: Ok(Vec::new()),
             verdict: Some(SubmissionVerdict {
                 reviewer: airc_core::PeerId::from_uuid(uuid::Uuid::from_u128(2)),
                 outcome: airc_work::WorkReviewOutcome::Failed,
                 evidence: None,
             }),
-            revision: Revision::Unsubmitted { head: "c0f3513d1aa".into() },
+            revision: Revision::Unsubmitted {
+                head: "c0f3513d1aa".into(),
+            },
         };
-        let work = HeldWork { holds: vec![card], submissions: vec![changes], ..Default::default() };
-        let items = HeldWorkStream { persona: uuid::Uuid::from_u128(7), work: std::sync::Arc::new(work) }.items();
+        let work = HeldWork {
+            holds: vec![card],
+            submissions: vec![changes],
+            ..Default::default()
+        };
+        let items = HeldWorkStream {
+            persona: uuid::Uuid::from_u128(7),
+            work: std::sync::Arc::new(work),
+        }
+        .items();
         let text = items[1].full().text();
         let submit = WorkVerb::Submit.offered();
-        assert!(text.contains("c0f3513d1aa") && text.contains("not submitted") && text.contains(&format!("call {submit} with card_id {id}")), "{text}");
-        assert!(items[1].pointer().is_some_and(|p| p.text().contains("revision not submitted")), "collapsed, the owed submit stays");
+        assert!(
+            text.contains("c0f3513d1aa")
+                && text.contains("not submitted")
+                && text.contains(&format!("call {submit} with card_id {id}")),
+            "{text}"
+        );
+        assert!(
+            items[1]
+                .pointer()
+                .is_some_and(|p| p.text().contains("revision not submitted")),
+            "collapsed, the owed submit stays"
+        );
     }
 
     // what this catches: a submission whose commits are not in her checkout rendering nothing, so
@@ -454,13 +699,29 @@ mod tests {
     fn unreadable_files_are_said_never_shown_as_none() {
         let card = held(1, CardState::InProgress, None, 10);
         let changes = SubmissionChanges {
-            card: card.card.card_id, title: card.card.title.clone(), submission: airc_work::SubmissionId::from_u128(9),
-            base: "abc123".into(), head: "def456".into(), files: Err(ChangesUnread::NoCheckout), verdict: None,
+            card: card.card.card_id,
+            title: card.card.title.clone(),
+            submission: airc_work::SubmissionId::from_u128(9),
+            base: "abc123".into(),
+            head: "def456".into(),
+            files: Err(ChangesUnread::NoCheckout),
+            verdict: None,
             revision: Revision::Unread,
         };
-        let work = HeldWork { holds: vec![card], submissions: vec![changes], ..Default::default() };
-        let items = HeldWorkStream { persona: uuid::Uuid::from_u128(7), work: std::sync::Arc::new(work) }.items();
+        let work = HeldWork {
+            holds: vec![card],
+            submissions: vec![changes],
+            ..Default::default()
+        };
+        let items = HeldWorkStream {
+            persona: uuid::Uuid::from_u128(7),
+            work: std::sync::Arc::new(work),
+        }
+        .items();
         let text = items[1].full().text();
-        assert!(text.contains("could not be read: her card's checkout is not on this node"), "{text}");
+        assert!(
+            text.contains("could not be read: her card's checkout is not on this node"),
+            "{text}"
+        );
     }
 }
