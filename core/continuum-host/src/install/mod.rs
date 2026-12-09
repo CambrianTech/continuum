@@ -27,3 +27,17 @@ pub fn is_elevated() -> bool {
     #[cfg(not(any(target_os = "macos", windows)))]
     return unix_generic::is_elevated();
 }
+
+// ---------------------------------------------------------------------------
+// Path finder (re-exported from sub-module)
+// ---------------------------------------------------------------------------
+
+pub mod path_finder;
+pub use path_finder::find_on_path;
+
+// ---------------------------------------------------------------------------
+// Registrar (re-exported from sub-module)
+// ---------------------------------------------------------------------------
+
+pub mod registrar;
+pub use registrar::{RegistrarMode, run_registrar};

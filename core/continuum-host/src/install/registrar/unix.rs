@@ -5,7 +5,7 @@ use std::process::Command;
 
 use super::{RegistrarMode};
 
-pub fn run(source_dir: &Path, airc_path: &Path, mode: RegistrarMode) -> Result<(), String> {
+pub fn run_registrar(source_dir: &Path, airc_path: &Path, mode: RegistrarMode) -> Result<(), String> {
     let registrar = source_dir.join("unix").join("register-autostart.sh");
     if !registrar.is_file() {
         return Err(format!(
