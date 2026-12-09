@@ -194,7 +194,10 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         let mut served_background = Duration::ZERO;
         if let Some(Open { id, at, left, background, cost, sized }) = self.open.take() {
             let worst = self.situation.ready.iter().filter_map(|mind| mind.deadline.map(|bound| (mind.waited, bound))).max_by_key(|&(waited, _)| waited);
-            let (worst_wait, worst_deadline) = worst.unwrap_or((Duration::ZERO, Duration::MAX)); // unwrap_or: no bounded mind waiting is no wait against any bound
+            let waited = match worst {
+                Some((wait, bound)) => lane::Waited::Bounded { wait, bound },
+                None => lane::Waited::Nobody,
+            };
             let moved = std::mem::take(&mut self.moved);
             let engine = now.saturating_sub(at);
             if background {
@@ -209,7 +212,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
                     continuum_base::probe!(class = "persona.lane.chunk_unclosed", decision = sizing.0, "a chunk-sizing decision closed nothing");
                 }
             }
-            let outcome = lane::Outcome { tokens: Measured::Value(moved), engine, worst_wait, worst_deadline, switching, served: match left { Some(left) => lane::served(moved, left), None => Measured::Unmeasured } };
+            let outcome = lane::Outcome { tokens: Measured::Value(moved), engine, waited, switching, served: match left { Some(left) => lane::served(moved, left), None => Measured::Unmeasured } };
             if self.decider.outcome(id, outcome).is_none() {
                 continuum_base::probe!(class = "persona.lane.outcome_unclosed", decision = id.0, "a lane decision closed nothing");
             }

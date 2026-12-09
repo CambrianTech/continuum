@@ -189,7 +189,7 @@ fn the_lane_forces_an_overdue_mind_and_offers_batches_only_as_wide_as_the_core()
     // the record ring, on one stream (where continuing is offered): what it keeps is the point, not the batch
     let steady = lane::Situation { batch_width: 1, ..open.clone() };
     let mut decider: Decider<Lane<u8>> = Decider::new(Box::new(Baseline), capacity(4));
-    let step = lane::Outcome { tokens: Measured::Value(1), engine: Duration::from_millis(26), worst_wait: Duration::from_millis(20), worst_deadline: Duration::from_secs(1), switching: Duration::ZERO, served: Measured::Unmeasured };
+    let step = lane::Outcome { tokens: Measured::Value(1), engine: Duration::from_millis(26), waited: lane::Waited::Bounded { wait: Duration::from_millis(20), bound: Duration::from_secs(1) }, switching: Duration::ZERO, served: Measured::Unmeasured };
     for _ in 0..16 {
         let Decided::Act(id, lane::Action::Continue) = decider.decide(&steady, &read(1)) else { panic!("test: the baseline continues") };
         assert!(decider.outcome(id, step).is_some(), "each step's outcome closes its record");
@@ -473,7 +473,7 @@ fn the_cost_models_margin_is_a_control_loop_both_ways_and_survives_a_restart() {
     let contended = lane::Situation { running: Some(mind(1, 0)), ready: vec![mind(2, 100)], batch_width: 1, background_owed: false };
     let read = |decider: &mut Decider<Lane<u8>>, situation: &lane::Situation<u8>, waited_ms: u64| {
         let Decided::Act(id, _) = decider.decide(situation, &[]) else { panic!("test: the lane acts") };
-        let outcome = lane::Outcome { tokens: Measured::Unmeasured, engine: Duration::from_millis(26), worst_wait: Duration::from_millis(waited_ms), worst_deadline: Duration::from_secs(1), switching: Duration::ZERO, served: Measured::Unmeasured };
+        let outcome = lane::Outcome { tokens: Measured::Unmeasured, engine: Duration::from_millis(26), waited: lane::Waited::Bounded { wait: Duration::from_millis(waited_ms), bound: Duration::from_secs(1) }, switching: Duration::ZERO, served: Measured::Unmeasured };
         decider.outcome(id, outcome);
     };
     let start = margin(&decider);
@@ -597,7 +597,7 @@ fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Optio
         };
         let Some(who) = stepped else {
             let wake = minds.iter().filter_map(|state| if let State::Thinking(until) = state { Some(*until) } else { None }).min().unwrap_or(now + decode); // unwrap_or: the simulation's own clock
-            decider.outcome(id, lane::Outcome { tokens: Measured::Unmeasured, engine: Duration::ZERO, worst_wait: Duration::ZERO, worst_deadline: bound, switching: Duration::ZERO, served: Measured::Unmeasured });
+            decider.outcome(id, lane::Outcome { tokens: Measured::Unmeasured, engine: Duration::ZERO, waited: lane::Waited::Bounded { wait: Duration::ZERO, bound: bound }, switching: Duration::ZERO, served: Measured::Unmeasured });
             now = wake.max(now + Duration::from_micros(1));
             continue;
         };
@@ -627,7 +627,7 @@ fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Optio
         let waits = minds.iter().enumerate().filter(|(other, _)| Some(*other) != running).filter_map(|(_, state)| if let State::Ready { since, .. } = state { Some(now - *since) } else { None });
         let longest = waits.max().unwrap_or(Duration::ZERO); // unwrap_or: nobody waiting
         worst = worst.max(longest.as_secs_f64() / bound.as_secs_f64());
-        decider.outcome(id, lane::Outcome { tokens: Measured::Value(moved), engine, worst_wait: longest, worst_deadline: bound, switching, served: lane::served(moved, hers(left_before)) });
+        decider.outcome(id, lane::Outcome { tokens: Measured::Value(moved), engine, waited: lane::Waited::Bounded { wait: longest, bound: bound }, switching, served: lane::served(moved, hers(left_before)) });
     }
     latencies.sort();
     let median = latencies.get(latencies.len() / 2).map(Duration::as_millis); // none when no turn finished

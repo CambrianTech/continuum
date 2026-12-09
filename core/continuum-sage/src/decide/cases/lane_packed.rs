@@ -5,8 +5,7 @@
 //!
 //! A mind: its key (16 bytes), urgency, phase, a flag byte saying which of her four facts that may be absent are present,
 //! a pad byte, a basis word (two bits for each of the six costs her history answered: hers, this Core's, or the
-//! initial), two pad bytes, then thirteen 8-byte fields. A deadline of `Duration::MAX` in an outcome (no bounded mind
-//! waiting) is its own flag: the value it means, kept exactly.
+//! initial), two pad bytes, then thirteen 8-byte fields. An outcome with no bounded mind waiting is its own flag.
 
 use std::fmt::Debug;
 use std::time::Duration;
@@ -15,7 +14,7 @@ use crate::component::Urgency;
 
 use super::super::measured::{Basis, Known, Measured};
 use super::super::packed::{put_duration, put_f64, put_u64, Bytes, Packed, Unpackable};
-use super::lane::{Action, Lane, Mind, Outcome, Phase, Situation, SLOTS};
+use super::lane::{self, Action, Lane, Mind, Outcome, Phase, Situation, SLOTS};
 
 /// The bytes one mind takes.
 const MIND: usize = 24 + 13 * 8;
@@ -187,13 +186,16 @@ where
     }
 
     fn pack_outcome(o: &Outcome, out: &mut Vec<u8>) -> Result<(), Unpackable> {
-        let unbounded = o.worst_deadline == Duration::MAX;
+        let (unbounded, wait, bound) = match o.waited {
+            lane::Waited::Nobody => (true, Duration::ZERO, Duration::ZERO),
+            lane::Waited::Bounded { wait, bound } => (false, wait, bound),
+        };
         let flags = u64::from(matches!(o.tokens, Measured::Value(_))) | u64::from(matches!(o.served, Measured::Value(_))) << 1 | u64::from(unbounded) << 2;
         put_u64(out, flags);
         put_u64(out, fact(o.tokens, 0));
         put_duration(out, o.engine)?;
-        put_duration(out, o.worst_wait)?;
-        put_duration(out, if unbounded { Duration::ZERO } else { o.worst_deadline })?;
+        put_duration(out, wait)?;
+        put_duration(out, bound)?;
         put_duration(out, o.switching)?;
         put_f64(out, fact(o.served, 0.0));
         Ok(())
@@ -220,13 +222,12 @@ where
     fn unpack_outcome(b: &mut Bytes<'_>) -> Result<Outcome, Unpackable> {
         let flags = b.u64()?;
         let tokens = b.u64()?;
-        let (engine, worst_wait, worst_deadline, switching) = (b.duration()?, b.duration()?, b.duration()?, b.duration()?);
+        let (engine, wait, bound, switching) = (b.duration()?, b.duration()?, b.duration()?, b.duration()?);
         let served = b.f64()?;
         Ok(Outcome {
             tokens: read_measured(flags & 1 != 0, tokens),
             engine,
-            worst_wait,
-            worst_deadline: if flags & 4 != 0 { Duration::MAX } else { worst_deadline },
+            waited: if flags & 4 != 0 { lane::Waited::Nobody } else { lane::Waited::Bounded { wait, bound } },
             switching,
             served: read_measured(flags & 2 != 0, served),
         })
@@ -299,9 +300,9 @@ mod tests {
         let back = unpack_issue::<Lane<Key>>(&bytes).expect("test: it reads back"); // expect: packed above
         assert_eq!((back.id, &back.situation, back.verdict, back.policy), (id, &situation, record.verdict, record.policy));
 
-        let outcome = Outcome { tokens: Measured::Value(1_995), engine: Duration::from_millis(1_108), worst_wait: Duration::from_millis(1_108), worst_deadline: Duration::MAX, switching: Duration::ZERO, served: Measured::Unmeasured };
+        let outcome = Outcome { tokens: Measured::Value(1_995), engine: Duration::from_millis(1_108), waited: lane::Waited::Nobody, switching: Duration::ZERO, served: Measured::Unmeasured };
         assert_eq!(pack_terminal::<Lane<Key>>(Run(1), id, &outcome, &mut bytes), Ok(()));
-        assert_eq!(unpack_terminal::<Lane<Key>>(&bytes), Ok((Run(1), id, outcome)), "an unbounded deadline reads back as the value it means");
+        assert_eq!(unpack_terminal::<Lane<Key>>(&bytes), Ok((Run(1), id, outcome)), "no bounded waiter reads back as no bounded waiter");
         for (tag, action) in [(0, Action::Continue), (1, Action::Switch(5)), (2, Action::Batch(0b1011)), (3, Action::Idle)] {
             let (packed_tag, payload) = <Lane<Key> as Packed>::pack_action(action);
             assert_eq!(packed_tag, tag);

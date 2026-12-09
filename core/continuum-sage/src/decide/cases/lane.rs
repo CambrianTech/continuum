@@ -140,14 +140,38 @@ pub fn tenure<K>(running: &Mind<K>, waiter: &Mind<K>) -> Duration {
     }
 }
 
+/// The longest wait of a ready mind under a bound in a decision's window, or that no such mind waited.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Waited {
+    Nobody,
+    Bounded { wait: Duration, bound: Duration },
+}
+
+impl Waited {
+    /// The wait past its bound, when it was carried past.
+    pub fn overrun(self) -> Option<(Duration, Duration)> {
+        match self {
+            Self::Bounded { wait, bound } if wait > bound => Some((wait, bound)),
+            Self::Bounded { .. } | Self::Nobody => None,
+        }
+    }
+
+    /// The wait as a share of its bound; nothing waited is none of it.
+    pub fn share(self) -> f64 {
+        match self {
+            Self::Bounded { wait, bound } => wait.as_secs_f64() / bound.as_secs_f64(),
+            Self::Nobody => 0.0,
+        }
+    }
+}
+
 /// What a decision window measured.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Outcome {
     pub tokens: Measured<u64>,
     pub engine: Duration,
-    /// The longest any ready mind waited in the window, against her deadline.
-    pub worst_wait: Duration,
-    pub worst_deadline: Duration,
+    /// The longest any ready mind under a bound waited in the window, against her bound.
+    pub waited: Waited,
     /// Of `engine`, the time spent bringing a mind in (zero when no one was): the Core's transition
     /// time, which serves no mind.
     pub switching: Duration,
@@ -397,11 +421,7 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
     }
 
     fn constraint(outcome: &Outcome) -> Option<Violation> {
-        (outcome.worst_wait > outcome.worst_deadline).then_some(Violation {
-            constraint: "a ready mind's wait bound (s)",
-            measured: outcome.worst_wait.as_secs_f64(),
-            limit: outcome.worst_deadline.as_secs_f64(),
-        })
+        outcome.waited.overrun().map(|(wait, bound)| Violation { constraint: "a ready mind's wait bound (s)", measured: wait.as_secs_f64(), limit: bound.as_secs_f64() })
     }
 
     fn retain(slot: &mut Situation<K>, from: &Situation<K>) {

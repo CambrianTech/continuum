@@ -132,7 +132,10 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for CostModel
     /// with a margin to move. A wait past its bound reads down; every waiter inside hers reads up.
     fn learn(&mut self, record: &Record<Lane<K>>) {
         let (Some(learned), Some(_), false, Some(outcome)) = (&mut self.learned, &record.situation.running, record.situation.ready.is_empty(), &record.outcome) else { return };
-        learned.adjust(if outcome.worst_wait > outcome.worst_deadline { Direction::Down } else { Direction::Up });
+        learned.adjust(match outcome.waited.overrun() {
+            Some(_) => Direction::Down,
+            None => Direction::Up,
+        });
         self.revision += 1;
     }
 
