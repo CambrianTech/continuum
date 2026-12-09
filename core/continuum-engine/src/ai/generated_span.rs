@@ -1,21 +1,63 @@
-//! Her generated span as an in-process handle (CONTINUUM-ENGINE.md §6, "An item carries its form"): the block holding
-//! the ids the engine decoded for her, carried from her answer to the turn her context keeps and back to the engine
-//! when that turn is sent again. It never crosses a wire: serialized, a message carries its text parts and no span.
+//! Her generated span (CONTINUUM-ENGINE.md §6, "An item carries its form"): the ids the engine decoded for her, carried
+//! from her answer to the turn her view keeps and back to the engine whenever that turn is sent again, so her own
+//! generation is never rendered from text and encoded again.
+//!
+//! It lives in one of two places, like a page: held, a block in this node's library; or saved, its ids in her saved
+//! view across a restart, under the vocabulary they were decoded in. A saved span is held again on its next send
+//! (`HeldViews::spliced`), by content, so it is the block her stream was built from. Its ids under another vocabulary
+//! mean nothing: such a span is no span there, and her turn renders from its text (`spliced`).
+//!
+//! Before it was saved, a restart dropped it and her next prompt rendered her turn from text without its reasoning,
+//! diverging from the engine's saved page there (the M5, 2026-12-09 15:19Z: four residents rewrote 790 to 31,099
+//! tokens each).
 
 use std::sync::Arc;
 
-use continuum_context::block::MemoryBlock;
+use continuum_context::block::{MemoryBlock, Revision};
 
 #[derive(Clone)]
-pub struct GeneratedSpan(Arc<MemoryBlock>);
+pub struct GeneratedSpan(Arc<Span>);
+
+struct Span {
+    /// The act it was generated in (its request id): the block's identity on any node's library.
+    generation: String,
+    /// The vocabulary its ids were decoded in.
+    vocabulary: Revision,
+    resident: Resident,
+}
+
+/// Where her span lies.
+pub enum Resident {
+    /// A block in this node's library.
+    Held(Arc<MemoryBlock>),
+    /// Her ids as her saved view kept them, held again on the next send.
+    Saved(Arc<[i32]>),
+}
+
+/// Her span as her saved view keeps it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    generation: String,
+    vocabulary: u64,
+    ids: Vec<i32>,
+}
 
 impl GeneratedSpan {
-    pub fn new(block: Arc<MemoryBlock>) -> Self {
-        Self(block)
+    /// Her span held as `block`, decoded in act `generation` under `vocabulary`.
+    pub fn held(generation: &str, vocabulary: Revision, block: Arc<MemoryBlock>) -> Self {
+        Self(Arc::new(Span { generation: generation.to_owned(), vocabulary, resident: Resident::Held(block) }))
     }
 
-    pub fn block(&self) -> &Arc<MemoryBlock> {
-        &self.0
+    pub fn generation(&self) -> &str {
+        &self.0.generation
+    }
+
+    pub fn vocabulary(&self) -> Revision {
+        self.0.vocabulary
+    }
+
+    pub fn resident(&self) -> &Resident {
+        &self.0.resident
     }
 }
 
@@ -28,6 +70,30 @@ impl PartialEq for GeneratedSpan {
 
 impl std::fmt::Debug for GeneratedSpan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("GeneratedSpan").field(&self.0).finish()
+        let resident = match &self.0.resident {
+            Resident::Held(block) => format!("held {:?}", block.id()),
+            Resident::Saved(ids) => format!("saved {} ids", ids.len()),
+        };
+        f.debug_struct("GeneratedSpan").field("generation", &self.0.generation).field("resident", &resident).finish()
+    }
+}
+
+/// Saved as its ids: a held block's born ids, read as a keeping (`MemoryBlock::born_tokens`).
+impl serde::Serialize for GeneratedSpan {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let ids = match &self.0.resident {
+            Resident::Held(block) => block
+                .born_tokens(|_, ids| ids.to_vec())
+                .ok_or_else(|| serde::ser::Error::custom("her generated span's block was born as bytes, not her ids"))?,
+            Resident::Saved(ids) => ids.to_vec(),
+        };
+        Saved { generation: self.0.generation.clone(), vocabulary: self.0.vocabulary.0, ids }.serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for GeneratedSpan {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let saved = Saved::deserialize(deserializer)?;
+        Ok(Self(Arc::new(Span { generation: saved.generation, vocabulary: Revision(saved.vocabulary), resident: Resident::Saved(saved.ids.into()) })))
     }
 }

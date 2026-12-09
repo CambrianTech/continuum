@@ -652,6 +652,11 @@ impl LlamaCppBackend {
     }
 
     /// The runtime her generated spans are held in under this model, made once.
+    /// The vocabulary her spans are decoded in under the loaded model.
+    pub fn vocabulary(&self) -> Result<continuum_context::block::Revision, super::TurnBlockRefused> {
+        self.turn_blocks().map(|blocks| blocks.revision())
+    }
+
     fn turn_blocks(&self) -> Result<Arc<super::TurnBlocks>, super::TurnBlockRefused> {
         self.turn_blocks.get_or_init(|| super::TurnBlocks::of(Arc::clone(&self.model)).map(Arc::new)).clone()
     }
@@ -672,8 +677,9 @@ impl Keeping {
     fn answered(&self, ids: &[i32], held: usize, frame: u64) -> Option<crate::ai::generated_span::GeneratedSpan> {
         self.views.answered(self.act, ids, held);
         let decoded = &ids[..held.saturating_sub(self.act.prompt_tokens).min(ids.len())];
-        let refused = match self.blocks.as_ref().map(|blocks| blocks.generated(&self.request, decoded, frame)) {
-            Ok(Ok(block)) => return Some(crate::ai::generated_span::GeneratedSpan::new(block)),
+        let held = |blocks: &super::TurnBlocks| blocks.generated(&self.request, decoded, frame).map(|block| crate::ai::generated_span::GeneratedSpan::held(&self.request, blocks.revision(), block));
+        let refused = match self.blocks.as_ref().map(|blocks| held(blocks)) {
+            Ok(Ok(span)) => return Some(span),
             Ok(Err(refused)) => refused,
             Err(refused) => refused.clone(),
         };

@@ -27,7 +27,7 @@ mod log;
 mod repeat;
 mod settled;
 mod tail;
-pub use generated::Placed;
+pub use generated::HerTurn;
 pub use tail::Judged;
 
 use allot::{allot, rank};
@@ -219,6 +219,9 @@ pub struct View<T: Block> {
     /// 0 in a view saved before it: the head alone until its next start.
     #[serde(default)]
     settled: usize,
+    /// Where her newest generated turn stands (`view/generated.rs`): saved with the view, so a restart follows it.
+    #[serde(default)]
+    generated: Option<generated::Placed>,
 }
 
 /// One source's share of an append.
@@ -428,6 +431,7 @@ impl<T: Block> View<T> {
             sent_events: 0,
             last_by_source: Vec::new(),
             settled: 0,
+            generated: None,
         };
         for entry in &log {
             match entry.level {

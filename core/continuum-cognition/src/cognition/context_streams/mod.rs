@@ -126,8 +126,8 @@ pub struct ContextMessage {
     pub native: Option<Vec<native::NativePart>>,
     /// Her own generated span when this is a turn she wrote on this node's engine: sent again as her ids, never
     /// rendered from `text`. A form of the message, not its identity (equality and hash read role, text and native),
-    /// and in-process only: a saved view holds the text, and a restored turn renders from it.
-    #[serde(skip)]
+    /// saved with her view as its ids, so a restored turn is sent as her stream holds it (`GeneratedSpan`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated: Option<GeneratedSpan>,
 }
 

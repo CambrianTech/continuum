@@ -65,6 +65,11 @@ impl TurnBlocks {
         Ok(Self { library: Library::default(), encoders: Encoders { encode: Arc::new(encode), embed: Arc::new(NoEmbedder) }, regions, cache: Arc::new(Told), arrivals: std::sync::atomic::AtomicU64::new(0) })
     }
 
+    /// The loaded model's vocabulary: the revision her spans' ids are decoded in.
+    pub fn revision(&self) -> Revision {
+        self.encoders.encode.revision()
+    }
+
     /// Her generated `ids` for the act `generation`, at engine frame `frame`: the block alive for those ids under this
     /// tokenizer, else a new one in token form.
     pub fn generated(&self, generation: &str, ids: &[i32], frame: u64) -> Result<Arc<MemoryBlock>, TurnBlockRefused> {

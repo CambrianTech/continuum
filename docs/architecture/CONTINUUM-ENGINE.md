@@ -1223,6 +1223,28 @@ Every item carries its **form**, a property the codec reads, never inferred from
   only, never a second tokenize.
 - **Text**: nothing has encoded it yet; it is tokenized once, at the edge, and becomes Tokens.
 
+**Her Generated item has one owner, her view, and survives a restart like a page** (2026-12-09). Her turn joins her
+view as the item she generated (`View::generated`), carrying its span (`GeneratedSpan`), and her view alone says
+where her newest turn stands (`View::her_turn`): the follow (`DispatchTerms::after`) and the covers of what her
+sources make of it read it from there. The span lives in one of two places: *held*, a block in the node's library;
+or *saved*, its ids in her saved view under the vocabulary they were decoded in, held again by content on its next
+send (`HeldViews::spliced`). Ids of another vocabulary are no span there, and her turn renders from its text. This
+replaced a faculty side table that held her turn per activity, in memory only: at every restart her next prompt
+re-rendered her turn without its reasoning (the template keeps reasoning only after her last query), and the engine
+rewrote her stream from there (the M5, 2026-12-09 15:19Z, build 1e4275c277: four residents, 790 to 31,099 tokens
+each; 145k of 371k fresh tokens in 15:18-16:02Z were her own turns re-encoded at turn boundaries).
+
+Still open, the same shape (one item, many renders, each a copy):
+- *Her spoken turn.* A turn that speaks returns from the room as her line under the room event's id, so her view
+  never holds it as Generated and her next prompt renders it from text. The room's echo of her line should be the
+  same item, carrying her span.
+- *Her thought and her call* still arrive from her thoughts source and her act's tail and are covered per epoch
+  (`View::cover`, `without_generated_call`). They are renders of the one item; the item should be the only thing
+  that arrives.
+- *Two owners of her stream's tokens:* the adapter's `HeldViews` (in memory, lost at a restart) and the driver's
+  `History` (what her blocks hold, restored with her checkpoint). The marks (generation to token range) belong on
+  `History`, so a follow survives a restart without a whole send.
+
 **Spans, like genes with start and stop codons** (Joel: "Exactly like dna with start and stop codons"). Her
 context is one encoded strand; each item is a span on it, opened and closed by markers, the chat template's own
 control tokens where they exist (`<|im_start|>`...`<|im_end|>`, `<think>`...`</think>`) and an item's recorded

@@ -286,6 +286,16 @@ impl MemoryBlock {
         Ok(made.read(read))
     }
 
+    /// Its ids as born and the tokenizer revision they were born under, for a store that keeps the block across a
+    /// restart (her saved view): a keeping, not a use, so no frame and no read recorded. `None` for a block born as
+    /// bytes, whose token form is remade from them.
+    pub fn born_tokens<R>(&self, keep: impl FnOnce(Revision, &[i32]) -> R) -> Option<R> {
+        match &self.born {
+            Born::Tokens(made) => Some(made.read(|ids| keep(made.revision, ids))),
+            Born::Bytes(_) => None,
+        }
+    }
+
     /// Read its bytes where they lie, in `frame`, for something that needs them (a person, a text tool, the embedder):
     /// born ones as they are, else decoded once.
     pub fn bytes<R>(&self, frame: u64, read: impl FnOnce(&[u8]) -> R) -> Result<R, FormRefused> {

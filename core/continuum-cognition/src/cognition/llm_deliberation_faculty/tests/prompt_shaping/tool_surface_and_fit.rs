@@ -674,3 +674,55 @@ fn the_request_and_its_clone_carry_her_head_without_copying_it() {
     let (shared_wire, owned_wire) = (serde_json::to_string(sent).expect("schemas"), serde_json::to_string(&owned).expect("schemas"));
     assert_eq!(shared_wire, owned_wire, "the wire bytes are the schemas', whoever holds them");
 }
+
+// what this catches (the M5, 2026-12-09 15:19Z, `delib.act.whole why=no_turn_kept`): which turn of hers her view held
+// lived beside the view, in memory only, and her saved view dropped its span, so after a restart her next act sent her
+// whole prompt with that turn rendered from text without its reasoning, and the engine rewrote her stream from there
+// (four residents, 790 to 31,099 tokens each). Her view owns her turn and saves it with its span: restored, her next
+// act follows it, and a whole send still carries her ids.
+#[test]
+fn a_restart_follows_her_generated_turn_with_its_span() {
+    use crate::ai::generated_span::GeneratedSpan;
+    use crate::ai::types::{ContentPart, DispatchTerms, TextGenerationRequest, TextGenerationResponse};
+    use crate::cognition::working_memory::WorkingMemory;
+    use crate::inference::llama_server::GenerationKey;
+
+    let memory = Arc::new(WorkingMemory::new(8));
+    let first = asha_with_hands().with_working_memory(memory.clone());
+    let ws = Workspace::new("what changed on the board?");
+    let mut view = first.prompt_view_within(&ws, 200_000);
+    first.view_served(view.activity, &mut view);
+    let request_of = |view: &DeliberationPromptView| TextGenerationRequest { messages: view.messages.clone(), system_prompt: Some(view.system.clone()), ..Default::default() };
+    let written = super::super::super::generated_turn::surface(&request_of(&view));
+    let span: GeneratedSpan = serde_json::from_value(serde_json::json!({ "generation": "act-1", "vocabulary": 7, "ids": [11, 12, 13] })).expect("a saved span"); // JUSTIFIED: test fixture
+    let call = ContentPart::ToolUse { id: "toolu_1".into(), name: "work/list".into(), input: serde_json::json!({}) };
+    let response = TextGenerationResponse {
+        text: String::new(),
+        finish_reason: crate::ai::FinishReason::ToolUse,
+        model: "her-model".into(),
+        provider: "local".into(),
+        usage: crate::ai::UsageMetrics::default(),
+        response_time_ms: 0,
+        request_id: "act-1".into(),
+        content: Some(vec![call]),
+        tool_calls: Some(vec![crate::ai::ToolCall { id: "toolu_1".into(), name: "work/list".into(), input: serde_json::json!({}) }]),
+        reasoning: None,
+        routing: None,
+        error: None,
+        timing: None,
+        generated: Some(span),
+    };
+    first.turn_generated(view.activity, written, &response);
+
+    let restored = Arc::new(WorkingMemory::new(8));
+    restored.restore(serde_json::from_slice(&serde_json::to_vec(&memory.snapshot()).expect("encode checkpoint")).expect("decode checkpoint")); // JUSTIFIED: test fixture
+    let resumed = asha_with_hands().with_working_memory(restored);
+    let next = resumed.prompt_view_within(&ws, 200_000);
+    let mut request = request_of(&next);
+    let sent = request.messages.len();
+    let at = request.messages.iter().position(|message| message.generated.as_ref().is_some_and(|span| span.generation() == "act-1"));
+    assert!(at.is_some(), "restored, her turn is sent as her ids");
+    let terms = resumed.follow_generated(next.activity, true, &mut request, DispatchTerms::thinking(crate::ai::types::Think::ModelDefault));
+    assert_eq!(terms.after, Some(GenerationKey::of("act-1")), "restored, her next act follows her turn");
+    assert_eq!(request.messages.len(), sent - at.map_or(0, |at| at + 1), "only what came after her turn is sent");
+}

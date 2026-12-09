@@ -16,10 +16,12 @@ pub(super) struct Spliced {
     pub render: llama::ChatRender,
 }
 
-/// Her prompt spliced around her spans; `None` when no message of hers carries one.
+/// Her prompt spliced around her spans decoded in `vocabulary` (the loaded model's); `None` when no message of hers
+/// carries one. A span decoded in another vocabulary means nothing here: its turn renders from its text.
 pub(super) fn spliced(
     request: &TextGenerationRequest,
     thinking: bool,
+    vocabulary: continuum_context::block::Revision,
     render: impl Fn(&Value) -> Result<llama::ChatRender, ChatTurnError>,
 ) -> Result<Option<Spliced>, ChatTurnError> {
     let messages = &request.messages;
@@ -27,7 +29,7 @@ pub(super) fn spliced(
         .iter()
         .enumerate()
         .filter(|(_, message)| message.role == "assistant")
-        .filter_map(|(at, message)| message.generated.clone().map(|span| (at, span)))
+        .filter_map(|(at, message)| message.generated.clone().filter(|span| span.vocabulary() == vocabulary).map(|span| (at, span)))
         .collect();
     let Some(&(first, _)) = spans.first() else { return Ok(None) };
     let part_of = |range: std::ops::Range<usize>| TextGenerationRequest { messages: messages[range].to_vec(), ..request.clone() };
@@ -95,16 +97,22 @@ mod tests {
         };
         let Ok(blocks) = TurnBlocks::with(Arc::clone(&model), Arc::new(Heap)) else { panic!("her spans have a runtime") };
         let Ok(span) = blocks.generated("act-1", &written, 1) else { panic!("her span is held") };
+        // a restart: her view saved her span as its ids, and restored it in their vocabulary
+        let held_span = GeneratedSpan::held("act-1", blocks.revision(), span);
+        let Ok(saved) = serde_json::to_vec(&held_span) else { panic!("her span saves") };
+        let Ok(restored) = serde_json::from_slice::<GeneratedSpan>(&saved) else { panic!("her span restores") };
         let mut parts: Vec<ContentPart> = (!text.is_empty()).then_some(ContentPart::Text { text }).into_iter().collect();
         parts.extend(calls.into_iter().map(|call| ContentPart::ToolUse { id: call.id, name: call.name, input: call.input }));
         let mut next = recorded.request.clone();
-        next.messages.push(ChatMessage { role: "assistant".into(), content: MessageContent::Parts(parts), name: None, generated: Some(GeneratedSpan::new(span)) });
+        next.messages.push(ChatMessage { role: "assistant".into(), content: MessageContent::Parts(parts), name: None, generated: Some(restored) });
         next.messages.push(ChatMessage::text("user", "[result] the edit applied"));
 
-        let Ok(Some(spliced)) = spliced(&next, true, render) else { panic!("her next prompt splices around her span") };
+        let other = continuum_context::block::Revision(blocks.revision().0 ^ 1);
+        assert!(matches!(spliced(&next, true, other, render), Ok(None)), "her ids mean nothing in another vocabulary");
+        let Ok(Some(spliced)) = spliced(&next, true, blocks.revision(), render) else { panic!("her next prompt splices around her span") };
         let stream = uuid::Uuid::from_u128(7);
         let Ok((prompt, seam)) = HeldViews::default().spliced(&model, &blocks, Some(stream), &spliced.parts, 2) else { panic!("her spliced prompt tokenizes") };
-        assert_eq!(prompt.get(..held.len()), Some(held.as_slice()), "her next prompt holds her prompt and her turn as her stream does");
+        assert_eq!(prompt.get(..held.len()), Some(held.as_slice()), "restored, her next prompt holds her prompt and her turn as her stream does");
         assert_eq!(seam, Some(held.len()), "her next act holds her through her turn");
         assert!(prompt.len() > held.len() && model.is_eog_token(prompt[held.len()]), "what follows opens with her turn's end");
 

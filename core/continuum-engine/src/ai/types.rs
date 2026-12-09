@@ -25,7 +25,8 @@ pub struct ChatMessage {
     #[ts(optional)]
     pub name: Option<String>,
     /// Her own generated span, when this is a turn she wrote on this node's engine: the engine sends its ids again
-    /// in place of rendering her turn from text. In-process only; a serialized message carries its parts alone.
+    /// in place of rendering her turn from text. Never on a wire: a serialized message carries its parts alone (her
+    /// saved view keeps the span with her turn, `ContextMessage`).
     #[serde(skip)]
     #[ts(skip)]
     #[schemars(skip)]

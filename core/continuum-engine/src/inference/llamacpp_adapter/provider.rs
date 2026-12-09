@@ -287,7 +287,9 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // A whole send that holds turns she wrote on this engine sends them as her ids (`spliced`); a splice the
         // template refuses is said, and her turn renders whole from text.
         let spliced = match dispatched.terms().after.is_none() && !super::chat_turn::carries_media(&request) {
-            true => match continuum_base::time_sync!("inference.render_spliced", { super::spliced::spliced(&request, thinking, &render_body) }) {
+            true => match backend.vocabulary().map_err(|refused| refused.to_string()).and_then(|vocabulary| {
+                continuum_base::time_sync!("inference.render_spliced", super::spliced::spliced(&request, thinking, vocabulary, &render_body)).map_err(|refused| refused.to_string())
+            }) {
                 Ok(spliced) => spliced,
                 Err(refused) => {
                     continuum_base::probe!(class = "inference.splice.refused", request = ?request.request_id, refused = %refused, "her turns could not be spliced as her ids: her prompt renders whole");

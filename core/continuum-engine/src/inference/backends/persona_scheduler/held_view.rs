@@ -136,12 +136,18 @@ impl HeldViews {
                     pieces.push(piece);
                 }
                 PromptPart::Span(span) => {
-                    let read = span.block().tokens(frame, |ids| {
+                    // a saved span is held again by content: the block her stream was built from
+                    let block = match span.resident() {
+                        crate::ai::generated_span::Resident::Held(block) => std::sync::Arc::clone(block),
+                        crate::ai::generated_span::Resident::Saved(ids) => blocks.generated(span.generation(), ids, frame).map_err(|refused| refused.to_string())?,
+                    };
+                    let read = block.tokens(frame, |ids| {
                         tokens.extend_from_slice(ids);
                         ids.len()
                     });
                     spanned += read.map_err(|refused| format!("her generated span has no tokens: {refused:?}"))?;
                     seam = Some(tokens.len());
+                    pieces.push(block);
                 }
             }
         }

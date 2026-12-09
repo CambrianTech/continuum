@@ -978,9 +978,10 @@ fn her_generated_turn_joins_where_she_wrote_it_and_covers_what_her_sources_make_
     let mut board = Fake::new("board", 3);
     let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&thoughts, &board], all_full)?;
     let turn = SourceId::new("generated", "act-1");
-    let placed = view.generated(turn, ElementId::of(&[b"act-1"]), "<think>so</think> I'll read it".into(), crate::perceived::Visibility::default());
+    view.generated(turn, ElementId::of(&[b"act-1"]), "<think>so</think> I'll read it".into(), crate::perceived::Visibility::default(), 7);
     let before = rendered(&view);
-    assert_eq!(view.message_at(&placed), 1 + view.epoch.events().len() - 1, "after the head, the newest block");
+    let at = view.her_turn().map(|turn| (turn.message_at, turn.generation.to_owned(), turn.written_under));
+    assert_eq!(at, Some((1 + view.epoch.events().len() - 1, "act-1".to_owned(), 7)), "after the head, the newest block, the generation it is");
     view.cover(SourceId::new("thoughts", "1"));
     thoughts.push("1", "so");
     board.push("card", "card 1b232595 moved");
@@ -988,6 +989,10 @@ fn her_generated_turn_joins_where_she_wrote_it_and_covers_what_her_sources_make_
     let after = rendered(&view);
     assert!(after.starts_with(&before), "the next act appends after her turn");
     assert!(after.contains("card 1b232595 moved") && !after[before.len()..].contains("so"), "what arrived appends; her thought, covered by her turn, does not");
-    assert!(view.stands(&placed), "her turn stands while her view only appends");
+    assert!(view.her_turn().is_some(), "her turn stands while her view only appends");
+    let saved: View<String> = serde_json::from_slice(&serde_json::to_vec(&view).expect("encode view")).expect("decode view"); // JUSTIFIED: test assertion
+    assert_eq!(saved.her_turn().map(|turn| turn.message_at), view.her_turn().map(|turn| turn.message_at), "a restart resumes where her turn stands");
+    view.no_turn();
+    assert!(view.her_turn().is_none(), "a newest generation her view does not hold leaves no turn to follow");
     Ok(())
 }
