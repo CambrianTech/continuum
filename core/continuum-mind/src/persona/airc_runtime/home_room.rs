@@ -198,25 +198,13 @@ pub(super) fn persona_identity_card(
     if let Some(vrm) = card.avatar_vrm.as_deref() {
         integrations.insert("avatar_vrm".to_string(), vrm.to_string());
     }
-    // Her self-authored profile facets win (her card is hers to edit); else her role's template; else an honest
-    // generic line, never an empty bio.
-    let bio = card.profile.get("bio").cloned().unwrap_or_else(|| match card.role { // unwrap_or_else: an unauthored bio is her role's
-        Some(role) => role_bio_template(role).replace("{name}", &card.agent_name),
-        None => format!(
-            "I'm {}, a continuum persona living on this grid. My role card hasn't been threaded yet — talk to me and \
-             find out what I do.",
-            card.agent_name
-        ),
-    });
     airc_core::identity::Identity {
         name: card.agent_name.clone(),
-        pronouns: card.profile.get("pronouns").cloned().unwrap_or_else(|| card.pronouns().short()), // unwrap_or_else: unauthored = her card's
+        pronouns: card.pronouns().short(),
         // airc's identity carries role and bio as labels, absent meaning none. `RoleId` serializes snake_case ("helper").
-        role: airc_core::identity::Label::new(match card.role {
-            Some(role) => format!("continuum-persona-{}", role.as_str()),
-            None => "continuum-persona".to_string(),
-        }),
-        bio: airc_core::identity::Label::new(bio),
+        role: card.role.and_then(|role| airc_core::identity::Label::new(format!("continuum-persona-{}", role.as_str()))),
+        // her bio is hers: absent stays absent, never one we make up
+        bio: card.profile.get("bio").and_then(|bio| airc_core::identity::Label::new(bio.as_str())),
         integrations,
         // `status` (away) and `fingerprint` (pubkey-derived, computed by airc
         // tooling) are not authored here — Default leaves them empty.
@@ -224,26 +212,6 @@ pub(super) fn persona_identity_card(
     }
 }
 
-fn role_bio_template(role: crate::experience::role::RoleId) -> String {
-    use crate::experience::role::RoleId;
-    use crate::persona::role_template::{coder_template, designer_template, helper_template};
-    match role {
-        RoleId::Helper => helper_template().identity.bio_template,
-        RoleId::Coder => coder_template().identity.bio_template,
-        RoleId::Designer => designer_template().identity.bio_template,
-        // No authored template yet (higher-tier role, no template fn in tree)
-        // — an honest one-liner rather than a fabricated voice.
-        RoleId::Sentinel => {
-            "I'm {name}. I watch the substrate — training coverage, gaps, drift — and raise \
-             what needs attention."
-                .to_string()
-        }
-        RoleId::Custom => {
-            "I'm {name}, a continuum persona. My role is user-defined — ask me what I do."
-                .to_string()
-        }
-    }
-}
 
 /// What bringing a citizen's airc runtime up needs: who she is, where she is homed and attached, how her identity
 /// came to be, and the executor her command pump dispatches through.
