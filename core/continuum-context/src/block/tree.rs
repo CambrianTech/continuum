@@ -61,7 +61,7 @@ pub(crate) struct Tree {
     children: RwLock<Vec<Arc<MemoryBlock>>>,
     touched: AtomicU64,
     last_touched: AtomicU64,
-    predicted: [Prediction; 3],
+    predicted: [Prediction; FormKind::ALL.len()],
 }
 
 impl MemoryBlock {
