@@ -137,7 +137,10 @@ impl LiveReadCommand {
         let now_ms = continuum_base::time::EpochMs::now().millis();
         let since_ms = match &params.since {
             None => 0u64,
-            Some(s) => parse_since(s)?,
+            Some(s) => match parse_since(s) {
+                Ok(Some(val)) => val,
+                _ => 0u64,
+            },
         };
 
         let domains = params.domains.unwrap_or_default();
