@@ -315,6 +315,20 @@ of those same blocks:
   A block moves between the two (a mind's private tail becomes shared when a second mind reaches it) by the block
   layer alone; the fork, the driver and the mind never branch on which it is. Phase 1 builds the handle with the
   *Extent* adapter; *Shared* is the second adapter, proving the interface (the outlier-B rule).
+- **Why several bound minds copy today, and what Extent changes in the graph** (fork, 2026-12-09). Every stream's
+  K/V lives in one tensor per layer, and attention reads the step's streams as one 4D view at a fixed stride
+  (`llama_kv_cache::get_k`/`get_v`, stride `nb[2]`); the recurrent state is laid out the same way. A stream can
+  therefore hold her rows by pointer only when it is the cache's one stream (`persona_by_pointer`: `n_stream == 1`,
+  recurrent `size == 1`); with more, binding copies her rows into the stream's slot. That is why 369d4fed58 reverted
+  four streams (the M5 and the 5090, 2026-11-29/30: every restore refused, 52.8% of a replay spent copying). The
+  *Extent* adapter makes each bound stream's K/V and recurrent tensors her own region, and attention takes one view
+  per stream instead of one strided view, so binding stays a pointer at any stream count, on unified and dedicated
+  memory alike. Its cost is one attention launch per bound stream per attention layer; it is measured on the 35B-A3B
+  against the batched-decode gain before it lands (M5 18:3xZ: a second stream's decode row adds ~4 ms a step and
+  1.6 GB; two streams decode 1.6x, four 2.25x, `llama-batched-bench`). Validator: at two streams a swap moves zero
+  K/V and zero recurrent bytes, and a restart resumes both minds warm with tokens equal to the control (Cormac).
+  Only then does the Core bind more than one stream (the placer's fit at the measured cost per stream) and the step
+  carry the lead's prefill chunk with every other bound mind's decode row (ONE-FRAME step 3).
 - **What it deletes:** the whole-window `.kv` file and its length check, `llama_persona_storage_bytes` sizing, the
   `.tok` side file (her tokens are already the blocks' `Tokens` form), and the driver `History` checkpoint format,
   whose kept points become blocks whose `Kv` form is kept.
