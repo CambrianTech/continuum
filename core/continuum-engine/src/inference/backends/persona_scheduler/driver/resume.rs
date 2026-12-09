@@ -13,7 +13,7 @@ impl Driver<'_, '_> {
         let reuse::Decision { shared, action: decided } = reuse_for(her, &turn.prompt, &basis);
         // an act following a generation of hers appends after it or is refused: her stream moved between her acts
         // (a rewind, a restore, a genes change), and prefilling what she wrote again is what it exists to end
-        if let Some(seam) = turn.req.continues {
+        if let Some(seam) = turn.seam {
             if !matches!(decided, reuse::Reuse::Append { from } if from >= seam) {
                 return Err(TurnError::ContinuationLost(super::super::ContinuationLost::StreamMoved { shared, seam }));
             }

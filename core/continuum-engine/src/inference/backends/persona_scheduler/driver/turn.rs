@@ -10,6 +10,8 @@ pub(super) struct Turn {
     pub(super) id: PersonaId,
     pub(super) one_off: bool,
     pub(super) prompt: std::sync::Arc<[i32]>,
+    /// Where her blocks ended when this act followed a generation of hers: she must still hold through it when bound.
+    pub(super) seam: Option<usize>,
     pub(super) basis: Basis,
     pub(super) genes: Genes,
     pub(super) phase: Phase,

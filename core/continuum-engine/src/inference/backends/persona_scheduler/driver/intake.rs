@@ -130,8 +130,27 @@ impl Driver<'_, '_> {
         // her shadow's pair is durable before her entry names it, and her entry is committed with every other mind's in the
         // stop's one publish, which removes the pair it replaced (Codex, 2026-12-07)
         let shadow = self.keep_in_work(id, parts.learning, store.dir(), generation);
-        let leaving = preserve::Leaving { checkpoints: parts.tokens.leaving_checkpoints(&parts.genome), persona: id.0, epoch, basis: parts.genome.genes, genes: &parts.genome.sources, blocks: parts.blocks, held: parts.tokens.tokens(), shadow };
+        let leaving = preserve::Leaving { checkpoints: parts.tokens.leaving_checkpoints(&parts.genome), persona: id.0, epoch, basis: parts.genome.genes, genes: &parts.genome.sources, blocks: parts.blocks, held: parts.tokens.tokens(), shadow, answered: parts.tokens.ends_with() };
         Ok(store.hand_over(leaving, generation)?)
+    }
+
+    /// Her prompt for an act following `generation`, and the seam between them: her blocks' tokens through that
+    /// generation, then `tail`. Refused when her blocks no longer end with it, or when the seam would hold her turn's end
+    /// twice or never (the tail opens with it; her decoded generation never holds it).
+    fn strand(&self, id: PersonaId, generation: crate::inference::llama_server::GenerationKey, tail: Vec<i32>) -> Result<(Vec<i32>, Option<usize>), super::super::ContinuationLost> {
+        let history = self.engine.units().chain(self.parked.values()).find(|her| her.id() == id).map(|her| &her.parts().tokens);
+        let history = history.ok_or(super::super::ContinuationLost::NothingHeld)?;
+        let seam = history.follows(generation)?;
+        let held = history.tokens();
+        let opens = tail.first().is_some_and(|&first| self.model.is_eog_token(first));
+        let closed = held.last().is_some_and(|&last| self.model.is_eog_token(last));
+        if !opens || closed {
+            return Err(super::super::ContinuationLost::SeamUnmarked);
+        }
+        let mut prompt = Vec::with_capacity(seam + tail.len());
+        prompt.extend_from_slice(held);
+        prompt.extend(tail);
+        Ok((prompt, Some(seam)))
     }
 
     /// Take a submission into the frame loop: its token ids and its sampler, both built on her own
@@ -146,15 +165,28 @@ impl Driver<'_, '_> {
         };
         // A turn this Core's stream cannot hold, prompt and asked-for reply, is refused at the door
         // with the numbers, before any prefill is spent on it; her caller refits to the stream.
-        if let Err(infeasible) = self.capacity.admit(req.prompt.len()) {
+        // an act following a generation of hers is its tail: her prompt is her blocks through that generation and the tail
+        let tail = std::mem::take(&mut req.prompt);
+        let (prompt, seam) = match req.continues {
+            None => (tail, None),
+            Some(generation) => match self.strand(id, generation, tail) {
+                Ok(followed) => followed,
+                Err(lost) => {
+                    continuum_base::probe!(class = "persona.engine.follow_refused", persona = %id.0, request = ?req.request, why = %lost, "an act following a generation of hers was refused at the door: her caller sends her whole prompt");
+                    tell(&req.response_tx, TokenEvent::ContinuationLost(lost));
+                    return;
+                }
+            },
+        };
+        if let Err(infeasible) = self.capacity.admit(prompt.len()) {
             let at = transition::At::Infeasible { prompt_tokens: infeasible.prompt_tokens, capacity: infeasible.capacity };
             self.record.send(record::Fact::Transition(transition::Transition { request: req.request.clone(), persona: id.0, one_off, at }));
             tell(&req.response_tx, TokenEvent::Exceeded(super::super::Exceeded { prompt_tokens: infeasible.prompt_tokens, capacity: infeasible.capacity }));
             return;
         }
-        let prompt = std::mem::take(&mut req.prompt);
         let (basis, genes) = Basis::of(&req.active_loras);
-        let boundary = req.view_end;
+        // a follow's view ends where it appends: her checkpoint there is what her next act resumes from
+        let boundary = seam.or(req.view_end);
         self.answers += 1;
         let answer = emit::AnswerSeq(self.answers);
         let halt = Arc::new(emit::Halt::default());
@@ -178,7 +210,7 @@ impl Driver<'_, '_> {
             at: transition::At::Admitted { queue_depth: turns.len() + 1, urgency: req.urgency, prompt_tokens: prompt.len(), since_submit_ms: record::whole_ms(req.submitted.elapsed()) },
         };
         if let Some(r) = &req.request { crate::inference::llama_server::engine_begin(crate::inference::llama_server::GenerationKey::of(r.as_str())); }
-        turns.push(Turn { req, id, one_off, prompt: prompt.into(), basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: boundary, learned: None }, answer, halt });
+        turns.push(Turn { req, id, one_off, prompt: prompt.into(), seam, basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: boundary, learned: None }, answer, halt });
         self.record.send(record::Fact::Transition(admitted));
     }
 }

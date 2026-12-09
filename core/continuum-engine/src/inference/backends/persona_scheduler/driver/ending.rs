@@ -55,6 +55,7 @@ impl Driver<'_, '_> {
         if let Some(r) = &turn.req.request { crate::inference::llama_server::engine_ended(crate::inference::llama_server::GenerationKey::of(r.as_str())); }
         let event = match ending {
             Ending::Answered { tokens_generated, end, held } => {
+                self.mark_answered(&turn);
                 self.record.send(record::Fact::Turn(Self::row(&turn, tokens_generated)));
                 TokenEvent::Done(Self::facts(&turn, tokens_generated, end, held))
             }
@@ -71,6 +72,20 @@ impl Driver<'_, '_> {
         self.finish_one_off(&turn);
         self.hosted.ended(turn.id, turn.answer, std::time::Instant::now());
         self.emit.send(emit::Out::End { answer: turn.answer, event });
+    }
+
+    /// A resident's answered `turn`: her blocks end with its generation now, so an act that follows it appends after it
+    /// (`History::follows`), across a swap and a restart alike.
+    fn mark_answered(&mut self, turn: &Turn) {
+        let Some(request) = turn.req.request.as_ref().filter(|_| !turn.one_off) else { return };
+        match self.engine.active_mut().filter(|her| her.id() == turn.id) {
+            Some(her) => her.parts_mut().tokens.answered(request.as_str()),
+            None => {
+                if let Some(her) = self.parked.get_mut(&turn.id) {
+                    her.parts_mut().tokens.answered(request.as_str());
+                }
+            }
+        }
     }
 
     /// An unanswered resident `turn` takes back the view end it checkpointed (`History::withdraw_view`), wherever she is:

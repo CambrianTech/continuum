@@ -1,4 +1,6 @@
+use super::super::ContinuationLost;
 use super::{preserve, reuse, Basis, Footprint, Held};
+use crate::inference::llama_server::GenerationKey;
 
 mod rungs;
 
@@ -23,6 +25,16 @@ pub(super) struct History {
     /// Her checkpoints below those, thinned to a ladder (`rungs`): a view end that ages out of `kept` joins it, as
     /// does a rung taken during a long prefill.
     rungs: rungs::Rungs,
+    /// Her last answered generation, while her blocks still end exactly where it ended: the one mark an act that
+    /// follows it appends after, here beside her tokens and preserved with them, so a restart follows like a swap.
+    answered: Option<Answered>,
+}
+
+/// The generation she was last answered with (its request id), and her revision when it ended: any change to what she
+/// holds since advances her revision, and the mark no longer stands.
+struct Answered {
+    request: String,
+    revision: Revision,
 }
 
 /// The place each of her kept checkpoints is handed over as, in `kept`'s order.
@@ -102,6 +114,31 @@ impl History {
             }
         }
         self.rungs.cut(len);
+    }
+
+    /// Her turn for `request` was answered: her blocks end with it now.
+    pub(super) fn answered(&mut self, request: &str) {
+        self.answered = Some(Answered { request: request.to_owned(), revision: self.revision });
+    }
+
+    /// The generation her blocks end with, while they still do.
+    pub(super) fn ends_with(&self) -> Option<&str> {
+        self.answered.as_ref().filter(|mark| mark.revision == self.revision).map(|mark| mark.request.as_str())
+    }
+
+    /// Her history back from a restart ending with the generation `request` her stop handed over with it.
+    pub(super) fn ending_with(mut self, request: Option<String>) -> Self {
+        self.answered = request.map(|request| Answered { request, revision: self.revision });
+        self
+    }
+
+    /// Where an act following `generation` appends: her end, while her blocks end with it.
+    pub(super) fn follows(&self, generation: GenerationKey) -> Result<usize, ContinuationLost> {
+        match self.ends_with().map(GenerationKey::of) {
+            Some(held) if held == generation => Ok(self.held.len()),
+            Some(held) => Err(ContinuationLost::OtherGeneration { held: Some(held), asked: generation }),
+            None => Err(ContinuationLost::NothingHeld),
+        }
     }
 
     /// Where `prompt` under `basis` would start for her, whose blocks were computed under `under`
@@ -348,6 +385,31 @@ mod tests {
         let unchanged = history.revision();
         history.append(&[]);
         assert_eq!(history.revision(), unchanged, "appending nothing is not a change");
+    }
+
+    // what this catches (the M5, 2026-12-09 21:47Z and 22:21Z restarts: every mind's first act `follow_lost`, "no act of
+    // hers is held on this stream"): the generation her blocks end with kept beside them in another owner, lost at a
+    // restart, so her next act was sent whole. Kept here and handed over by her stop, it is followed after a restart as
+    // after a swap; and an act appending after it is refused once anything changed what she holds, never handed tokens
+    // she does not hold.
+    #[test]
+    fn the_generation_her_blocks_end_with_is_followed_across_a_stop_and_only_while_they_do() {
+        let (first, second) = (GenerationKey::of("act-1"), GenerationKey::of("act-2"));
+        let mut history = History::from(vec![1, 2, 3]);
+        assert_eq!(history.follows(first), Err(ContinuationLost::NothingHeld), "nothing answered: nothing to follow");
+        history.answered("act-1");
+        assert_eq!(history.follows(first), Ok(3), "her act after it appends at her end");
+        assert_eq!(history.follows(second), Err(ContinuationLost::OtherGeneration { held: Some(first), asked: second }));
+
+        let handed = history.ends_with().map(str::to_owned);
+        let restored = History::from(history.tokens().to_vec()).ending_with(handed);
+        assert_eq!(restored.follows(first), Ok(3), "after a restart, followed as before it");
+
+        history.append(&[4]);
+        assert_eq!(history.ends_with(), None, "her blocks no longer end with it");
+        assert_eq!(history.follows(first), Err(ContinuationLost::NothingHeld));
+        history.cut(3);
+        assert_eq!(history.follows(first), Err(ContinuationLost::NothingHeld), "the same length again is another history");
     }
 
     // what this catches (the M5, 2026-11-30 03:15:35Z): a rewrite just before her newest view end rewinding her past

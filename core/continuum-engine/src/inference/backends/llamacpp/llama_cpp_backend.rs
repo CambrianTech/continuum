@@ -591,10 +591,11 @@ impl LlamaCppBackend {
         // Tokenized here, on this act's own thread, so the engine thread never tokenizes.
         let ((prompt, view_end), continues) = match turn.text {
             PromptText::Whole { text, stable_prefix } => (self.held_views.prepare(&self.model, stream, text, stable_prefix)?, None),
+            // only the tail is tokenized: the engine appends it to her blocks while they end with `generation`
+            // (`History::follows`), so her own tokens are never copied out of the engine and sent back
             PromptText::After { generation, tail } => {
-                let stream = stream.ok_or_else(|| InferenceError::Protocol("a continuation names no stream to continue".into()))?;
-                let (tokens, seam) = self.held_views.after(&self.model, stream, generation, tail)?.map_err(InferenceError::ContinuationLost)?;
-                ((tokens, Some(seam)), Some(seam))
+                stream.ok_or_else(|| InferenceError::Protocol("a continuation names no stream to continue".into()))?;
+                ((self.model.tokenize(tail, false, true)?, None), Some(generation))
             }
             PromptText::Spliced { parts } => {
                 let frame = self.scheduler(allocation)?.snapshot().borrow().frame;
@@ -603,11 +604,8 @@ impl LlamaCppBackend {
             }
         };
         let prompt_tokens = prompt.len();
-        // her strand is recorded once her act is answered, for an act that follows it
-        let strand = stream.zip(turn.request).map(|(stream, request)| {
-            let act = super::super::persona_scheduler::Strand { stream, generation: crate::inference::llama_server::GenerationKey::of(request), prompt_tokens };
-            Keeping { views: Arc::clone(&self.held_views), act, request: request.to_owned(), blocks: self.turn_blocks() }
-        });
+        // her generated span is held once her act is answered, for the turn her view keeps
+        let strand = stream.zip(turn.request).map(|(_, request)| Keeping { request: request.to_owned(), blocks: self.turn_blocks() });
         let req = GenerationRequest {
             prompt,
             view_end,
@@ -662,21 +660,19 @@ impl LlamaCppBackend {
     }
 }
 
-/// Where her answered act is kept: her stream's held view, and her generated span as a block.
+/// Where her answered act's generation is kept: her generated span, as a block.
 struct Keeping {
-    views: Arc<super::super::persona_scheduler::HeldViews>,
-    act: super::super::persona_scheduler::Strand,
     /// The act's request id: the generation her span is born under.
     request: String,
     blocks: Result<Arc<super::TurnBlocks>, super::TurnBlockRefused>,
 }
 
 impl Keeping {
-    /// Her strand recorded, and the ids the engine decoded for her (`held` in all, as `HeldViews::answered` cuts them)
-    /// held as one block in token form. A span with no place is said, and her answer still lands without it.
-    fn answered(&self, ids: &[i32], held: usize, frame: u64) -> Option<crate::ai::generated_span::GeneratedSpan> {
-        self.views.answered(self.act, ids, held);
-        let decoded = &ids[..held.saturating_sub(self.act.prompt_tokens).min(ids.len())];
+    /// The ids the engine decoded for her (`held` in all, her prompt `prompt_tokens` of them: a sampled end-of-generation
+    /// is never decoded, a token cut at her cap is emitted and never decoded) held as one block in token form, or her ids
+    /// saved when the board has no room for it.
+    fn answered(&self, ids: &[i32], held: usize, prompt_tokens: usize, frame: u64) -> Option<crate::ai::generated_span::GeneratedSpan> {
+        let decoded = &ids[..held.saturating_sub(prompt_tokens).min(ids.len())];
         let blocks = match self.blocks.as_ref() {
             Ok(blocks) => blocks,
             Err(refused) => {
@@ -770,7 +766,7 @@ impl TurnAnswer {
                         facts.elapsed.as_millis(),
                         self.prompt_chars
                     ));
-                    let generated = self.strand.as_ref().and_then(|(keeping, frames)| keeping.answered(&ids, facts.held, frames.borrow().frame));
+                    let generated = self.strand.as_ref().and_then(|(keeping, frames)| keeping.answered(&ids, facts.held, facts.prompt_tokens, frames.borrow().frame));
                     let text = answer_text(&ids, &self.decode, &self.stops).map_err(|refused| InferenceError::Protocol(refused.to_string()))?;
                     return Ok(Answer { text, ids, facts, generated });
                 }
