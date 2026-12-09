@@ -521,7 +521,7 @@ pub(super) fn airc_registrar(airc: &Path, mode: RegistrarMode) -> Result<(), Str
     let marker = home.join(".airc").join("install-source");
     let source = std::fs::read_to_string(&marker)
         .map_err(|e| format!("cannot read {} to find airc's checkout: {e}; run `airc update`", marker.display()))?;
-    continuum_host::install::registrar::run_registrar(PathBuf::from(source.trim()), airc, mode).map_err(|e| {
+    continuum_host::install::registrar::run_registrar(&PathBuf::from(source.trim()), airc, mode).map_err(|e| {
         // Print the stdout from repair mode (the old code did this before checking status).
         if mode == RegistrarMode::Repair {
             eprintln!("  airc: {e}");
