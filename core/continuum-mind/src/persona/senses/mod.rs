@@ -14,7 +14,6 @@
 //! [`PerceptionRegion`]: super::perception_region::PerceptionRegion
 
 mod digest;
-mod own_time;
 mod worker;
 
 pub use worker::Sensed;
@@ -236,8 +235,6 @@ pub fn start(
         served_due: None,
         speakers: std::collections::HashMap::new(),
         slack: continuum_sage::component::Slack::default(),
-        own: own_time::OwnTime::new(),
-        news_asked: false,
     };
     let mut parts = Mind::new(Arc::clone(&bus), OwnerId(persona), now)?;
     // Her senses first, so they are listening before her thread hands anything on.

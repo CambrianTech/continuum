@@ -13,4 +13,3 @@ pub mod placement;
 pub mod prefetch;
 pub mod residency;
 pub mod volume;
-pub mod wake;
