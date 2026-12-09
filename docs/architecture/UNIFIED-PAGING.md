@@ -323,10 +323,15 @@ of those same blocks:
   four streams (the M5 and the 5090, 2026-11-29/30: every restore refused, 52.8% of a replay spent copying). The
   *Extent* adapter makes each bound stream's K/V and recurrent tensors her own region, and attention takes one view
   per stream instead of one strided view, so binding stays a pointer at any stream count, on unified and dedicated
-  memory alike. Its cost is one attention launch per bound stream per attention layer; it is measured on the 35B-A3B
-  against the batched-decode gain before it lands (M5 18:3xZ: a second stream's decode row adds ~4 ms a step and
-  1.6 GB; two streams decode 1.6x, four 2.25x, `llama-batched-bench`). Validator: at two streams a swap moves zero
-  K/V and zero recurrent bytes, and a restart resumes both minds warm with tokens equal to the control (Cormac).
+  memory alike. Correction the same hour, from the code: the tier already keeps a bound mind in her own stream slot
+  (`UnifiedTier.streams`, `unified_tier.rs:245`), so a switch between bound minds moves nothing whatever the layout;
+  what failed on 11-30 is the fork's gate. At more than one stream `persona_storage_bytes` is 0 (no file to restore
+  into) and the copied-home mode, which moves only her changed row ranges (`persona_kept`), is gated off with the
+  pointer mode. So the first slice needs no graph change: at more than one stream her storage is one stream slot's
+  size, binding her into a slot copies in only her changed ranges and parking copies them out, and the pointer mode
+  stays for one stream. Per-stream views (above) are kept as the later step that makes even a page-in a pointer.
+  Validator: at two streams a switch between bound minds moves zero K/V and recurrent bytes, a restore is never
+  refused, and a restart resumes both minds warm with tokens equal to the control (Cormac).
   Only then does the Core bind more than one stream (the placer's fit at the measured cost per stream) and the step
   carry the lead's prefill chunk with every other bound mind's decode row (ONE-FRAME step 3).
 - **What it deletes:** the whole-window `.kv` file and its length check, `llama_persona_storage_bytes` sizing, the
