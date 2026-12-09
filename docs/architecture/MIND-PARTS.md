@@ -747,6 +747,16 @@ Nothing in that set is a controller, so nothing runs her.
 - **Her activities are hers.** She starts, joins, leaves and switches them by her own acts (`focus/*`, a claim, a
   room she opens). No part assigns her one, frames her turn as a task, or asks her each turn what to do next; a turn
   that must first decide where she is would be slow and is a cage.
+- **Organic: her own parts make the predictive choices** (Joel, 2026-12-09: "ideally internal brain parts are making
+  these predictive choices, like why literally i wrote the amygdala, for attention, rapid response, and so on. but it
+  is many other brain parts in an organic system. Keep that word in mind for everything, organic"). What she attends
+  to, how fast she responds, when she glances, what she recalls, what she follows up and when she drifts into a dream
+  are not decided by one part, a rule, or a policy the substrate runs over her. They emerge from many of her own parts,
+  each predicting from her own history and publishing what it expects: the Amygdala (salience, rapid response),
+  Hippocampus (what this resembles), Curiosity (what is worth following), Surprise (what broke her expectation), her
+  threads (what she meant to do next), and any part added later. Each learns from what came of its own predictions, as
+  a brain region does; none is told the answer and none overrides the rest. The withdrawn Wake case was a policy over
+  her; a part of her that learns is her.
 - **Attention moves subconsciously.** The Attention keeper holds which activity is in front of her and moves it the
   way a head turns: from the salience her Amygdala and detectors publish (her name, a reply she waited for, a build
   that broke, a surprise), automatically, below her deliberation, and she can always move it back or elsewhere by her
