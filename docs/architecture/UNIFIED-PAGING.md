@@ -284,25 +284,29 @@ refusal drops its cause (`unified_tier.rs` `restore`, `map_err(|_| …)`). At 17
 on the M5 were refused so and started cold; Benchy's 201,625-token re-prefill, shared with six others, was still
 unfinished 2,307 s later when the next stop came (144,147 tokens held). One file is also slow and gigantic for
 everything else that touches it: every flush, rename, copy, backup, eviction or grid transfer is a whole-window
-object, so nothing can move, share or drop part of her. The structure:
-- **A block** is a fixed run of her token positions: their K/V rows in the cache's native layout, and on a hybrid
-  model the recurrent state at its end. It is a `continuum-blocks` block like any other, on any tier.
-- **Its key says exactly what it encodes:** `hash(parent block's key, its token ids, layout fingerprint)` (the model,
-  K/V types, layer geometry), the prefix-hash chain vLLM and SGLang key their blocks by. A block is valid for any mind
-  whose prefix reaches it, so shared prefixes (a system prompt, a tool surface) are one block held once (S5).
-- **A mind's KV is her page table:** the ordered keys of her chain. That list, not a file, is her durable state; her
-  window bounds only how long it may grow, and no storage is sized from it.
-- **Restore walks the chain from the head** and keeps every block whose stamp and checksum verify, stopping at the first
-  that does not; she re-prefills only from that position. The worst case loses a section, never her mind; a changed
-  layout invalidates only blocks stamped under the old one, each refusal typed with its cause.
-- **The same structure carries the rest:** the pager moves blocks, not windows, between tiers (residency by row,
-  below, becomes residency by block); a changed tail invalidates only the blocks after the change (the FIFO law, as
-  data); a generation of her history ("One durable-block lifecycle") is a list of block keys, so the driver's
-  `History` checkpoints and their rungs fold into it.
-- **The fork** saves and restores the rows of one block at a caller-given address
-  (`llama_persona_rows_save/restore(ctx, seq, at, len)`, below), and never owns a whole-window allocation.
+object, so nothing can move, share or drop part of her.
+
+**Built by extending the block objects that exist, no new structure.** Her prompt is already a sequence of shared
+`MemoryBlock`s (`continuum-context` `block.rs`: one block per content in the node's `Library`, children in a tree,
+each form made once under a `Revision` and refused `Stale` when its encoder changes, homed in a `continuum-blocks`
+`Slab` region, paged by worth through `Paged`, its life told through `life::Change`). Her K/V rows are one more form
+of those same blocks:
+- **`FormKind::Kv` beside `Bytes`, `Tokens` and `Embedding`.** Its encoder is the engine (prefill makes it from the
+  block's tokens); its `Revision` is the layout fingerprint (model, K/V types, layer geometry) plus the hash of the
+  prefix before the block, since a block's rows depend on what precedes it. A layout change or a different prefix
+  makes the form `Stale`, exactly as a vocabulary change does for `Tokens` today; nothing is checked by length.
+- **Her KV is her held sequence.** The blocks `HeldViews` already holds for her, in order, are her page table; there
+  is no second list and no file sized from her window. Restore reads each block's `Kv` form from the head: current
+  ones are bound, the first `Stale` or missing one is where her prefill starts, and only blocks from there are remade.
+  The worst case loses a section.
+- **Everything else is inherited.** Sharing across minds is the `Library` (a common prefix's rows are one form held
+  once); tiers and movement are the block's home region under the pager and `Paged` worth; the durable copy is that
+  region mapped on flash under the durable-block lifecycle below; a changed tail retires only the blocks after it.
+- **The fork** writes and reads one block's rows at the address its form's region gives
+  (`llama_persona_rows_save/restore(ctx, seq, at, len)`, below) and never allocates a window.
 - **What it deletes:** the whole-window `.kv` file and its length check, `llama_persona_storage_bytes` sizing, the
-  `.tok` side file (the chain carries her ids), and the separate checkpoint format.
+  `.tok` side file (her tokens are already the blocks' `Tokens` form), and the driver `History` checkpoint format,
+  whose kept points become blocks whose `Kv` form is kept.
 - **Validator:** a mind saved at 200k under layout A and restored where the last N blocks are corrupted or stamped
   under layout B keeps exactly the verified prefix, re-prefills only the rest, and her next tokens equal the
   uninterrupted control's; on the M5 and the 5090.
