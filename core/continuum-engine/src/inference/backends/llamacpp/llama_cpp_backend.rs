@@ -677,14 +677,22 @@ impl Keeping {
     fn answered(&self, ids: &[i32], held: usize, frame: u64) -> Option<crate::ai::generated_span::GeneratedSpan> {
         self.views.answered(self.act, ids, held);
         let decoded = &ids[..held.saturating_sub(self.act.prompt_tokens).min(ids.len())];
-        let held = |blocks: &super::TurnBlocks| blocks.generated(&self.request, decoded, frame).map(|block| crate::ai::generated_span::GeneratedSpan::held(&self.request, blocks.revision(), block));
-        let refused = match self.blocks.as_ref().map(|blocks| held(blocks)) {
-            Ok(Ok(span)) => return Some(span),
-            Ok(Err(refused)) => refused,
-            Err(refused) => refused.clone(),
+        let blocks = match self.blocks.as_ref() {
+            Ok(blocks) => blocks,
+            Err(refused) => {
+                continuum_base::probe!(class = "blocks.generated.refused", request = %self.request, tokens = decoded.len() as u64, refused = %refused, "no runtime holds her spans here: her next whole send renders her turn from text");
+                return None;
+            }
         };
-        continuum_base::probe!(class = "blocks.generated.refused", request = %self.request, tokens = decoded.len() as u64, refused = %refused, "her generated span was not held as a block: her next whole send renders it from text");
-        None
+        let span = match blocks.generated(&self.request, decoded, frame) {
+            Ok(block) => crate::ai::generated_span::GeneratedSpan::held(&self.request, blocks.revision(), block),
+            Err(refused) => {
+                // the board had no room for its block: her span stays her ids, saved, and is sent as them
+                continuum_base::probe!(class = "blocks.generated.saved", request = %self.request, tokens = decoded.len() as u64, refused = %refused, "her span's block was refused: her span is kept as her ids");
+                crate::ai::generated_span::GeneratedSpan::saved(&self.request, blocks.revision(), decoded.into())
+            }
+        };
+        Some(span)
     }
 }
 

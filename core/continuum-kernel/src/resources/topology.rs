@@ -108,15 +108,15 @@ impl Topology {
 impl Regions for Topology {
     fn region(&self, bytes: usize) -> Result<Region, RegionRefusal> {
         let wanted = bytes as u64;
-        let refused = |_why| RegionRefusal::OutOfMemory { bytes };
-        // the board can change between reading it and leasing: a refusal here is the same refusal, read again later
+        // the board can change between reading it and leasing: a lease refused here is the same refusal, its room gone
+        let no_room = |tier: TierKind| move |_: super::lease::LeaseError| RegionRefusal::NoRoom { bytes, tier };
         if !self.room(ResourceKind::Disk, wanted) {
-            return Err(RegionRefusal::OutOfMemory { bytes });
+            return Err(RegionRefusal::NoRoom { bytes, tier: TierKind::Flash });
         }
-        let backing = self.daemon.acquire_guarded(&lease(ResourceKind::Disk, wanted)).map_err(refused)?;
+        let backing = self.daemon.acquire_guarded(&lease(ResourceKind::Disk, wanted)).map_err(no_room(TierKind::Flash))?;
         let memory_kind = memory_kind(self.memory);
         let memory = match self.room(memory_kind, wanted) {
-            true => Some(self.daemon.acquire_guarded(&lease(memory_kind, wanted)).map_err(refused)?),
+            true => Some(self.daemon.acquire_guarded(&lease(memory_kind, wanted)).map_err(no_room(self.memory))?),
             false => None,
         };
         let tier = if memory.is_some() { self.memory } else { TierKind::Flash };

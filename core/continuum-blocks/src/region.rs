@@ -19,6 +19,9 @@ pub enum RegionRefusal {
     Layout { bytes: usize, align: usize },
     #[error("the allocator refused {bytes} bytes")]
     OutOfMemory { bytes: usize },
+    /// The node's one grant owner has no room for `bytes` on `tier` now: a claim it refused, never an allocator's.
+    #[error("the board has no room for {bytes} bytes on {tier:?}")]
+    NoRoom { bytes: usize, tier: TierKind },
     #[error("the mapping was refused: {0}")]
     Mapping(#[from] std::io::Error),
 }

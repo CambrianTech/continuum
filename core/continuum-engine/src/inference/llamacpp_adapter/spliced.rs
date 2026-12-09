@@ -116,6 +116,16 @@ mod tests {
         assert_eq!(seam, Some(held.len()), "her next act holds her through her turn");
         assert!(prompt.len() > held.len() && model.is_eog_token(prompt[held.len()]), "what follows opens with her turn's end");
 
+        // what this catches: a span whose block the board refused, lost, so her turn rendered from text and her stream
+        // diverged there at every whole send after (the M5, 2026-12-09 22:01Z: Aris re-prefilled 99,120 tokens).
+        // Born saved, it is sent as the same ids.
+        let mut refused = next.clone();
+        let turn = refused.messages.len() - 2;
+        refused.messages[turn].generated = Some(GeneratedSpan::saved("act-1", blocks.revision(), written.as_slice().into()));
+        let Ok(Some(born_saved)) = super::spliced(&refused, true, blocks.revision(), render) else { panic!("a saved span splices") };
+        let Ok((again, _)) = HeldViews::default().spliced(&model, &blocks, Some(stream), &born_saved.parts, 3) else { panic!("it tokenizes") };
+        assert_eq!(again, prompt, "a span the board refused is sent as the ids a held one is");
+
         let Ok(whole) = thinking_request(&next, true).and_then(|body| render(&body)) else { panic!("her next prompt renders whole") };
         let Ok(rendered) = model.tokenize(whole.prompt(), true, true) else { panic!("it tokenizes") };
         let agreed = rendered.iter().zip(&held).take_while(|(a, b)| a == b).count();

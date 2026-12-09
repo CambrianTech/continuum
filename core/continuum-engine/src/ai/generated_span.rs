@@ -3,8 +3,8 @@
 //! generation is never rendered from text and encoded again.
 //!
 //! It lives in one of two places, like a page: held, a block in this node's library; or saved, its ids in her saved
-//! view across a restart, under the vocabulary they were decoded in. A saved span is held again on its next send
-//! (`HeldViews::spliced`), by content, so it is the block her stream was built from. Its ids under another vocabulary
+//! view across a restart (or when the board had no room for its block), under the vocabulary they were decoded in. A
+//! send reads a saved span's ids as they are (`HeldViews::spliced`): they are the ids her stream was built from. Its ids under another vocabulary
 //! mean nothing: such a span is no span there, and her turn renders from its text (`spliced`).
 //!
 //! Before it was saved, a restart dropped it and her next prompt rendered her turn from text without its reasoning,
@@ -46,6 +46,14 @@ impl GeneratedSpan {
     /// Her span held as `block`, decoded in act `generation` under `vocabulary`.
     pub fn held(generation: &str, vocabulary: Revision, block: Arc<MemoryBlock>) -> Self {
         Self(Arc::new(Span { generation: generation.to_owned(), vocabulary, resident: Resident::Held(block) }))
+    }
+
+    /// Her span as her ids alone, decoded in act `generation` under `vocabulary`: its saved residency, which a send
+    /// reads as they are. A span the board had no room to hold as a block is this, never lost: a lost span renders
+    /// her turn from text, and her stream diverges there at every whole send after (the M5, 2026-12-09 22:01Z: Aris
+    /// re-prefilled 99,120 tokens from a turn whose block the board refused).
+    pub fn saved(generation: &str, vocabulary: Revision, ids: Arc<[i32]>) -> Self {
+        Self(Arc::new(Span { generation: generation.to_owned(), vocabulary, resident: Resident::Saved(ids) }))
     }
 
     pub fn generation(&self) -> &str {
