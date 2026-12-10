@@ -53,6 +53,15 @@ impl ServingDaemonModule {
         let leased_in = LAST_LEASED_IN_PEAK.load(Ordering::Relaxed);
         let roster = self.seated().saturating_add(1).saturating_add(leased_in).max(lanes).max(1);
         let layout = self.server.stream_layout();
+        // The Core's pool holds every resident as a sequence, and a sequence takes no cells: count every mind the
+        // demand knows (the residents a boot remembers), never only those live when the engine starts. The M5,
+        // 2026-12-10 18:36Z: 4 of 6 residents were live at launch, the pool got 5 sequences, and the sixth mind
+        // copied the active one out on every switch (312 `persona.engine.beside_full` in four minutes).
+        let known = u32::try_from(self.serving_demand().requirements.len()).map_or(u32::MAX, |known| known);
+        let roster = match layout {
+            StreamLayout::PersonaScheduler => roster.max(known.saturating_add(1).saturating_add(leased_in)),
+            StreamLayout::Roster => roster,
+        };
         // Each lock is taken and released in its own statement: a guard made inside a call's
         // argument list lives to the end of the statement, so reading the budget there while
         // `seated_for` locks it again deadlocked the reconcile and wedged the core's boot (the M5,
