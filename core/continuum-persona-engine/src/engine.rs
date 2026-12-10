@@ -192,8 +192,11 @@ where
         if !self.decode_landed() {
             return Err(DecodeError::InFlight { active: mind.persona });
         }
+        // her step's time starts before the tier is asked: a tier whose submit runs part of the step itself (the graph
+        // built and encoded on the CPU) is serving her while it does
+        let began = std::time::Instant::now();
         self.decoding = Some(self.tier.submit(mind, work)?);
-        self.submitted = Some(std::time::Instant::now());
+        self.submitted = Some(began);
         Ok(())
     }
 
@@ -387,8 +390,13 @@ where
         if let Err(refused) = self.tier.settle() {
             return Err((refused.into(), admission));
         }
+        self.served();
         self.decoding = None;
-        self.tier.learn(shadow, reply, admission, go_on).map_err(|(refused, admission)| (refused.into(), admission))
+        // a reply learned on the Core is her service as a decode is: without it a learning mind never paid her tenure
+        let began = std::time::Instant::now();
+        let learned = self.tier.learn(shadow, reply, admission, go_on);
+        self.roles.serve(began.elapsed());
+        learned.map_err(|(refused, admission)| (refused.into(), admission))
     }
 }
 

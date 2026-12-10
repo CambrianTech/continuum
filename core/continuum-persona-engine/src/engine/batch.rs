@@ -87,8 +87,9 @@ where
             let mind = self.roles.bound_mut(persona).map(|unit| unit.mind()).ok_or(DecodeError::NotBound { persona })?;
             steps.push((mind, step));
         }
+        let began = std::time::Instant::now(); // as `submit`: the tier's own part of the step is service
         self.decoding = Some(self.tier.submit_batch(&steps)?);
-        self.submitted = Some(std::time::Instant::now());
+        self.submitted = Some(began);
         Ok(())
     }
 }

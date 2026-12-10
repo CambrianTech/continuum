@@ -231,6 +231,9 @@ impl Driver<'_, '_> {
         }
         let at = i32::try_from(len - 1).map_err(|_| TurnError::TooLong)?;
         let token = self.engine.tier().sample(&mut turn.req.sampler, at)?;
+        // reading her logits waited for the chunk; settling here credits it as her service (it returns at once).
+        // Without it the chunk that ends her prompt, the largest step she takes, counted for none of her tenure.
+        self.engine.settle()?;
         self.in_work_stepped(turn.id, u32::try_from(len).map_err(|_| TurnError::TooLong)?, labelled, stepping.elapsed());
         self.record(|her| her.tokens.append(&turn.prompt[pos..end]))?;
         self.report_footprint(turn.id, turn.one_off);

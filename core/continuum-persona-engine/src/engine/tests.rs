@@ -63,6 +63,9 @@ struct Recording {
     refuse: Rc<Cell<Option<Direction>>>,
     /// Copy-ins land as they begin (the unified tier's pointer bind) while set.
     land_at_once: Rc<Cell<bool>>,
+    /// How long the tier's own submit runs before it returns (a backend that builds and encodes the step's graph in
+    /// the call).
+    submit_takes: Cell<std::time::Duration>,
 }
 impl Tier for Recording {
     type Fence = Pending;
@@ -87,6 +90,7 @@ impl Execute for Recording {
     type Work = ();
     type Done = Pending;
     fn submit(&mut self, mind: MindId, (): ()) -> Result<Pending, TierRefusal> {
+        std::thread::sleep(self.submit_takes.get());
         let tag = FenceTag { mind, direction: Direction::In };
         let landed = Rc::new(Cell::new(false));
         self.decodes.borrow_mut().push((tag, Rc::clone(&landed)));
@@ -405,6 +409,14 @@ fn every_bind_names_who_holds_the_core_and_her_steps_are_her_service() {
     assert_eq!(h.engine.submit(()), Ok(()));
     assert_eq!(h.engine.settle(), Ok(()));
     assert!(h.engine.holding().is_some_and(|(holder, served)| holder == id(1) && served > zero), "her settled step is her service");
+    // what this catches: a step's clock started after the tier's submit returned, so the part of her step the tier
+    // runs inside the call counted for none of her tenure (9ebc6074e6)
+    let inside = std::time::Duration::from_millis(5);
+    h.engine.tier().submit_takes.set(inside);
+    assert_eq!(h.engine.submit(()), Ok(()));
+    assert_eq!(h.engine.settle(), Ok(()));
+    h.engine.tier().submit_takes.set(zero);
+    assert!(h.engine.holding().is_some_and(|(_, served)| served >= inside), "the tier's own part of her step is her service");
 
     assert!(h.engine.stage(mind(2)).is_ok());
     land_last(&h.moves);
