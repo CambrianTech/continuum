@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
 use continuum_persona_engine::residency::{Direction, Execute, Tier};
 use continuum_persona_llama::{base_genes, Blocks, Genes, KvHome, Step, Tokens, UnifiedTier};
-use llama::{ContextParams, FlashAttn, Model, ModelParams, Pos};
+use llama::{ContextParams, FlashAttn, KvLayout, Model, ModelParams, Pos};
 
 fn argmax(logits: &[f32]) -> i32 {
     let mut best = (0usize, f32::MIN);
@@ -41,12 +41,12 @@ struct Arm {
     took: Duration,
 }
 
-fn arm(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], batched: bool) -> Result<Arm, String> {
+fn arm(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], batched: bool, kv_layout: KvLayout) -> Result<Arm, String> {
     let minds = prompts.len();
     let window = prompts.iter().map(Vec::len).max().unwrap_or(0) + forced.len() + 64; // unwrap_or: no minds, no window
     let streams = u32::try_from(minds).map_err(|e| e.to_string())?;
     let n_ctx = u32::try_from(window).map_err(|e| e.to_string())?.checked_mul(streams).ok_or("the windows exceed a context")?;
-    let params = ContextParams { n_ctx, n_batch: 2048, n_ubatch: 2048, n_seq_max: streams, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };
+    let params = ContextParams { n_ctx, n_batch: 2048, n_ubatch: 2048, n_seq_max: streams, kv_layout, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };
     let mut ctx = model.new_context(params)?;
     let kv_dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let (kv_home, _) = continuum_blocks::Instance::join(kv_dir.path(), "persona-batch").map_err(|e| e.to_string())?;
@@ -122,8 +122,12 @@ fn run() -> Result<(), String> {
         .map(|i| if adapters.is_empty() { base_genes() } else { Arc::from(vec![(Arc::clone(&adapters[i % adapters.len()]), 1.0f32)]) })
         .collect();
 
-    let shared = arm(&model, &prompts, &forced, &wears, false)?;
-    let batched = arm(&model, &prompts, &forced, &wears, true)?;
+    let shared = arm(&model, &prompts, &forced, &wears, false, KvLayout::StreamPerSequence)?;
+    let batched = arm(&model, &prompts, &forced, &wears, true, KvLayout::StreamPerSequence)?;
+    // the same two arms with every mind a sequence of one pool (card f3f7b030): the same cells in all, each mind
+    // attending to her own
+    let pool_shared = arm(&model, &prompts, &forced, &wears, false, KvLayout::Pool)?;
+    let pool_batched = arm(&model, &prompts, &forced, &wears, true, KvLayout::Pool)?;
     let tps = |arm: &Arm| (forced.len() * minds) as f64 / arm.took.as_secs_f64();
     let mut worst = 0usize;
     for mind in 0..minds {
@@ -142,6 +146,24 @@ fn run() -> Result<(), String> {
     );
     if worst * 10 > forced.len() {
         return Err(format!("a batched mind's tokens disagree with her time-shared ones on {worst} of {} steps: a batch decoded the wrong state", forced.len()));
+    }
+    // the pool against a stream per mind: time-shared it is the same arithmetic on the same rows in the same order,
+    // so every step's argmax is the same; batched may shift a near-tie as a stream batch does
+    let differ = |arm: &Arm| (0..minds).map(|mind| (0..forced.len()).filter(|&step| shared.picks[step][mind] != arm.picks[step][mind]).count()).max();
+    let (pool_worst, pool_batched_worst) = (differ(&pool_shared), differ(&pool_batched));
+    println!(
+        "persona_batch: pool: time-shared {:.1} tok/s aggregate ({:.2}x a stream each) | batched {:.1} tok/s aggregate ({:.2}x) | worst mind's argmax disagreements with a stream each: time-shared {pool_worst:?}, batched {pool_batched_worst:?} of {}",
+        tps(&pool_shared),
+        tps(&pool_shared) / tps(&shared),
+        tps(&pool_batched),
+        tps(&pool_batched) / tps(&batched),
+        forced.len()
+    );
+    if pool_worst.is_some_and(|worst| worst > 0) {
+        return Err(format!("a mind in the pool picks another token than on her own stream on {pool_worst:?} steps: she read cells that are not hers"));
+    }
+    if pool_batched_worst.is_some_and(|worst| worst * 10 > forced.len()) {
+        return Err(format!("a batched mind in the pool disagrees with her own stream on {pool_batched_worst:?} of {} steps", forced.len()));
     }
     Ok(())
 }
