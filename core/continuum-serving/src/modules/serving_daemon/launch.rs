@@ -53,15 +53,6 @@ impl ServingDaemonModule {
         let leased_in = LAST_LEASED_IN_PEAK.load(Ordering::Relaxed);
         let roster = self.seated().saturating_add(1).saturating_add(leased_in).max(lanes).max(1);
         let layout = self.server.stream_layout();
-        // The Core's pool holds every resident as a sequence, and a sequence takes no cells: count every mind the
-        // demand knows (the residents a boot remembers), never only those live when the engine starts. The M5,
-        // 2026-12-10 18:36Z: 4 of 6 residents were live at launch, the pool got 5 sequences, and the sixth mind
-        // copied the active one out on every switch (312 `persona.engine.beside_full` in four minutes).
-        let known = u32::try_from(self.serving_demand().requirements.len()).map_or(u32::MAX, |known| known);
-        let roster = match layout {
-            StreamLayout::PersonaScheduler => roster.max(known.saturating_add(1).saturating_add(leased_in)),
-            StreamLayout::Roster => roster,
-        };
         // Each lock is taken and released in its own statement: a guard made inside a call's
         // argument list lives to the end of the statement, so reading the budget there while
         // `seated_for` locks it again deadlocked the reconcile and wedged the core's boot (the M5,
@@ -251,7 +242,14 @@ impl ServingDaemonModule {
             lanes: sequences,
             // a llama-server lane seats a mind per slot; the Core's pool holds the whole roster as sequences
             resident_minds: match self.server.stream_layout() {
-                StreamLayout::PersonaScheduler => roster.max(sequences),
+                // The Core's pool holds every mind as a sequence, and a sequence takes no cells, so its sequences are a
+                // capacity and never a head count read at launch. Two head counts failed on the M5, 2026-12-10: the live
+                // roster (4 of 6 residents up at 18:36Z) and the demand's requirements (still 4 at 18:55Z) each built 5
+                // sequences, and the sixth mind copied the active one out on every switch (312 `persona.engine.beside_full`
+                // in four minutes). TRIAL (fable/pool-trial only, card 854f9202 owns the rule): four sequences a whole
+                // window the roster asks for, until the planner prices a sequence (19.3 MiB each measured on qwen35-0.8b,
+                // 8,192 x 4 Q4_0 Metal; compute flat from 5 to 64) and sizes the capacity from the fit.
+                StreamLayout::PersonaScheduler => roster.max(sequences).saturating_mul(4),
                 StreamLayout::Roster => sequences,
             },
             adapters: desired_adapters,
