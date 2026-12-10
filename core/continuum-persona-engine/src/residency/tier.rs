@@ -50,6 +50,9 @@ pub enum Native {
     /// The backend refused, by its status and the name it gives that status, and, for a file the OS refused, the
     /// step and the OS's error (a stop that could not write her record says which call failed and why).
     Refused { status: i32, name: String, os: Option<OsFailure> },
+    /// The backend has no room for her blocks now (a pool without the free cells for her rows): nothing changed, and
+    /// she comes in once another mind's blocks are out. Who gives room is the residency owner's decision.
+    NoRoom,
     /// The backend refused with a message and no status.
     Reported(String),
     /// The device failed a compute: its backend refuses every later step, so nothing more runs on this engine
@@ -63,6 +66,7 @@ impl std::fmt::Display for Native {
             Self::NotAsked => Ok(()),
             Self::Refused { status, name, os: None } => write!(f, " (backend status {status}: {name})"),
             Self::Refused { status, name, os: Some(os) } => write!(f, " (backend status {status}: {name} at {:?}, OS error {})", os.step, os.os_error),
+            Self::NoRoom => write!(f, " (the backend has no room for her blocks now)"),
             Self::Reported(message) => write!(f, " (backend: {message})"),
             Self::DeviceFailed(message) => write!(f, " (the device failed: {message})"),
         }

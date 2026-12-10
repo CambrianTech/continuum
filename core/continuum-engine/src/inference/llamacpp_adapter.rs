@@ -96,9 +96,9 @@ use payload::{decode_audio_bytes, decode_image_bytes, sampling_config_from_reque
 #[derive(Clone, Copy)]
 enum GenerationSupport {
     EmbeddingOnly,
-    /// `context` is each mind's window; `streams` how many minds the Core binds at once, each in a stream of her
-    /// own at that whole window (THE-LANE-ON-SAGE, open question 1).
-    Enabled { context: u32, streams: std::num::NonZeroU32 },
+    /// `context` is each mind's window; `streams` how many whole windows of cells the Core's pool holds; `minds` how
+    /// many minds are resident in it at once, each a sequence taking the cells she uses (card f3f7b030).
+    Enabled { context: u32, streams: std::num::NonZeroU32, minds: std::num::NonZeroU32 },
 }
 
 /// Typed failure for [`LlamaCppAdapter::try_new`] when the model

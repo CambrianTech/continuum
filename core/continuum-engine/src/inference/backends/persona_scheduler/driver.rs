@@ -166,9 +166,9 @@ fn resident(her: &Mind) -> bool {
 struct Driver<'c, 'm> {
     model: &'m Model,
     batch: NonZeroUsize,
-    /// How many minds bind at once, each in her own stream (the context's `n_seq_max`, the launch's measured choice).
-    streams: usize,
-    /// The most the Core's one sequence holds (the applied `n_ctx_seq`): a prompt it cannot fit is refused at the door.
+    /// How many minds are resident at once, each a sequence of the pool (the context's `n_seq_max`, the launch's roster).
+    minds: usize,
+    /// The most one mind holds, her window (the applied `n_ctx_seq`): a prompt it cannot fit is refused at the door.
     capacity: admission::Capacity,
     engine: PersonaEngine<Mind, UnifiedTier<'c, 'm>>,
     parked: HashMap<PersonaId, Mind>,
@@ -340,7 +340,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let mut driver = Driver {
         model,
         batch,
-        streams: config.streams.get() as usize, // u32 to usize: lossless on every target this runs on
+        minds: config.minds.get() as usize, // u32 to usize: lossless on every target this runs on
         capacity,
         engine: PersonaEngine::new(tier),
         parked,
@@ -434,7 +434,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             }
         }
         let Some(index) = driver.pick(&turns) else { continue };
-        if driver.streams > 1 {
+        if driver.minds > 1 {
             // every bound mind mid-generation decodes in one step; a prefilling active mind's chunk leads it
             let outcomes = match turns[index].phase {
                 Phase::Decoding { .. } => {
@@ -503,8 +503,10 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     }
 }
 
-/// The Core's one context: a stream per bound mind, each the whole window (per-stream K/V, so the engine gives each
-/// stream `n_ctx / n_seq_max`, llama-context.cpp: the context is the window times the streams, never a share of it).
+/// The Core's one context: one pool of `window * streams` cells, and every resident mind a sequence of it attending
+/// to her own cells through her row list (card f3f7b030). A mind takes only the cells she uses, so `minds` of them
+/// are resident in the cells `streams` whole windows hold, and taking turns moves nothing. The fork refuses the
+/// context on a backend whose row-list attention probe fails, never a mask over every mind's cells.
 fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Context<'m>, StartError> {
     let streams = config.streams.get();
     let n_ctx = config.n_ctx.checked_mul(streams).ok_or(StartError::WindowTimesStreams { window: config.n_ctx, streams })?;
@@ -513,8 +515,8 @@ fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Cont
             n_ctx,
             n_batch: config.n_batch,
             n_ubatch: config.n_ubatch,
-            n_seq_max: streams,
-            kv: llama::KvLayout::Streams,
+            n_seq_max: config.minds.get(),
+            kv: llama::KvLayout::Pool,
             // Required by the copy-out every switch runs: the fork refuses to move a mind out of a
             // transposed V cache (live on the M5: "backend status 3: transposed_v", 191 refused
             // deliberations, build 4aefe5131a, 2026-11-18 22:26Z). Flash attention keeps V

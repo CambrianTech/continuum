@@ -26,6 +26,14 @@ pub struct PersonaRefusal {
     pub io: Option<IoFailure>,
 }
 
+impl PersonaRefusal {
+    /// A load into a unified pool found fewer free cells than her rows (or no free recurrent cell): nothing changed,
+    /// and she loads once there is room (`LLAMA_PERSONA_STATUS_NO_FREE_CELL`, the fork's value, never its name).
+    pub fn no_free_cell(&self) -> bool {
+        i64::from(self.status) == i64::from(sys::llama_persona_status_LLAMA_PERSONA_STATUS_NO_FREE_CELL)
+    }
+}
+
 /// The step of a persona file write or read the OS refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IoStep {

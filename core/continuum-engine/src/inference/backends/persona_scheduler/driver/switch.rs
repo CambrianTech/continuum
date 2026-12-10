@@ -22,7 +22,7 @@ impl Driver<'_, '_> {
             self.engine.swap_active(id)?;
             return Ok(());
         }
-        let mind = match self.parked.remove(&id) {
+        let mut mind = match self.parked.remove(&id) {
             Some(parked) => parked,
             None => {
                 let first = MindId { persona: id, epoch: Epoch(1) };
@@ -31,14 +31,22 @@ impl Driver<'_, '_> {
                 Mind::new(id, first.epoch, Parts { blocks, tokens: History::default(), genome: Basis::default(), learning: super::in_work::InWork::default(), decode: tenure })
             }
         };
-        // a stream free: she binds beside the active mind in her own, and nobody moves out
-        if self.engine.active().is_some() && self.bound() < self.streams {
-            if let Err(refused) = self.engine.bind_beside(mind) {
-                self.parked.insert(refused.returned.id(), refused.returned);
-                return Err(refused.reason.into());
+        // a sequence free: she binds beside the active mind into the pool's free cells, and nobody moves out. A pool
+        // without the cells for her rows refuses the bind (the fork's no_free_cell, nothing changed); until the block
+        // layer owns that (slice b2, card "The block layer owns who is in the KV pool"), she then comes in by the
+        // handoff below, exactly as when every stream was taken: the active mind out, her in.
+        if self.engine.active().is_some() && self.bound() < self.minds {
+            match self.engine.bind_beside(mind) {
+                Ok(()) => {
+                    self.engine.swap_active(id)?;
+                    return Ok(());
+                }
+                Err(refused) if refused.reason.no_room() => mind = refused.returned,
+                Err(refused) => {
+                    self.parked.insert(refused.returned.id(), refused.returned);
+                    return Err(refused.reason.into());
+                }
             }
-            self.engine.swap_active(id)?;
-            return Ok(());
         }
         if self.engine.active().is_some() {
             // her unit is out of the parked minds now: every refusal below parks her again, so a switch that cannot
@@ -67,7 +75,7 @@ impl Driver<'_, '_> {
         self.retire_previous()
     }
 
-    /// How many minds are bound now: the active one and those beside her, each in her own stream.
+    /// How many minds are bound now: the active one and those beside her, each a sequence of the pool.
     pub(super) fn bound(&self) -> usize {
         usize::from(self.engine.active().is_some()) + self.engine.beside().count()
     }
