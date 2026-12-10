@@ -53,3 +53,12 @@ mod benchmark_fetch;
 
 #[cfg(test)]
 mod tests;
+
+mod resolve_roster;
+pub(crate) use resolve_roster::*;
+
+mod settle_artifact;
+pub(crate) use settle_artifact::*;
+
+mod settle_all;
+pub(crate) use settle_all::*;

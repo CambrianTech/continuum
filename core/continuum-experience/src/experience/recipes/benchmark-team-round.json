@@ -1,0 +1,165 @@
+{
+  "$schema": "../../../../../../protocol/schema/experience-recipe.schema.json",
+  "id": "a7e9f3d2-8b4c-4e5f-a1d6-9c2e3b4f5a6d",
+  "version": 1,
+  "purpose": "benchmark/team-round",
+  "base": "academy/benchmarks",
+  "regions": [
+    {
+      "name": "scoreboard",
+      "kind": "benchmark",
+      "scope": "activity",
+      "role": "primary",
+      "slot": "context",
+      "live": true
+    },
+    {
+      "name": "central",
+      "kind": "benchmark",
+      "scope": "activity",
+      "role": "primary",
+      "slot": "content",
+      "live": true
+    },
+    {
+      "name": "feed",
+      "kind": "benchmark",
+      "scope": "activity",
+      "role": "peripheral",
+      "slot": "content",
+      "live": true
+    }
+  ],
+  "affordances": [
+    {"verb": "list", "command": "commands/list"},
+    {"verb": "help", "command": "commands/help"},
+    {"verb": "search", "command": "code/search"},
+    {"verb": "tree", "command": "code/tree"},
+    {"verb": "read", "command": "code/read"},
+    {"verb": "write", "command": "code/write"},
+    {"verb": "run", "command": "code/run"},
+    {"verb": "shell", "command": "code/shell"},
+    {"verb": "git-status", "command": "code/git/status"},
+    {"verb": "git-diff", "command": "code/git/diff"},
+    {"verb": "git-commit", "command": "code/git/commit"},
+    {"verb": "claim", "command": "work/claim"},
+    {"verb": "create", "command": "work/create"},
+    {"verb": "state", "command": "work/state"},
+    {"verb": "release", "command": "work/release"},
+    {"verb": "get", "command": "work/get"},
+    {"verb": "list-work", "command": "work/list"},
+    {"verb": "heartbeat", "command": "work/heartbeat"},
+    {"verb": "submit", "command": "work/submit"},
+    {"verb": "review", "command": "work/review"},
+    {"verb": "submission", "command": "work/submission"},
+    {"verb": "note", "command": "work/note"},
+    {"verb": "settle", "command": "benchmark/settle"},
+    {"verb": "resolve-roster", "command": "benchmark/resolve-roster"}
+  ],
+  "params": {
+    "suite": {
+      "default": "swe-bench-verified",
+      "doc": "which suite to import (benchmark/list names them)"
+    },
+    "instances": {
+      "default": [],
+      "doc": "explicit instance ids; empty = seeded sample"
+    },
+    "sample": {
+      "default": 0,
+      "doc": "seeded random sample size; 0 = no sampling"
+    },
+    "seed": {
+      "default": 42,
+      "doc": "the sample's seed — same seed across nodes ensures identical card sets"
+    },
+    "team": {
+      "default": [],
+      "doc": "citizen names to seat; empty = resolve all live citizens via benchmark/resolve-roster"
+    },
+    "nodes": {
+      "default": [],
+      "doc": "explicit node list (M5 Metal, IntelMac CPU, BigMama CUDA); empty = auto-resolve from roster"
+    },
+    "budget": {
+      "default": "4h",
+      "doc": "wall-clock ceiling per attempt"
+    },
+    "doctrine": {
+      "default": "",
+      "doc": "the round's standing rules; empty = none (control arm)"
+    }
+  },
+  "pipeline": [
+    {
+      "command": "benchmark/resolve-roster",
+      "params": {},
+      "outputTo": "roster"
+    },
+    {
+      "command": "benchmark/import",
+      "params": {
+        "suite": "$args.suite",
+        "instances": "$args.instances",
+        "sample": "$args.sample",
+        "seed": "$args.seed",
+        "skipAlreadyResolved": true,
+        "limit": 0
+      },
+      "outputTo": "imported"
+    },
+    {
+      "command": "work/create",
+      "each": "$imported.cards",
+      "params": {
+        "repo": "$item.repo",
+        "room": "$room.id",
+        "title": "$item.title",
+        "body": "$item.body"
+      },
+      "outputTo": "cards"
+    },
+    {
+      "command": "activity/invite",
+      "params": {
+        "room": "$room.name",
+        "members": "$args.team"
+      },
+      "condition": "$args.team != []"
+    },
+    {
+      "command": "benchmark/settle-all",
+      "outputTo": "settled"
+    },
+    {
+      "command": "chat/send",
+      "params": {
+        "roomId": "$room.id",
+        "text": "$args.doctrine"
+      },
+      "condition": "$args.doctrine != \"\""
+    }
+  ],
+  "layout": {
+    "container": "row",
+    "children": [
+      {
+        "node": {
+          "container": "col",
+          "children": [
+            {"node": {"container": "region", "name": "central"}},
+            {"node": {"container": "region", "name": "feed"}}
+          ]
+        },
+        "weight": 3.0
+      },
+      {
+        "node": {
+          "container": "region",
+          "name": "scoreboard"
+        }
+      }
+    ]
+  }
+}
+echo "team-round recipe created"
