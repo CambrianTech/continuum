@@ -9,6 +9,11 @@
 //! Never a copy loop, a staging copy or an encoding: those are not links. One move at a time, the most pressed mind
 //! first; a block's source stays where it is, valid, until its move lands. Her readiness, and when she will be ready
 //! at the measured rate of the bytes it moves, is the parent's table.
+//!
+//! A full tier is never an answer (Joel, 2026-12-10: "An os doesn't give up it pages in and out what's needed. That's
+//! why I said keep handles to all consumers. You don't have to reject. You don't wait."). The pager holds every
+//! mind's subtree, so when her consumer's tier has no room it puts out the region there worth the least, through that
+//! pair's link, as a unit of her own move, then brings hers in.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Debug;
@@ -49,6 +54,14 @@ pub struct Ranked<K> {
     pub worth: f64,
 }
 
+/// Who leaves a tier first: the regions on `at`, least worth first. The one ordering the pager (making room for a
+/// mind) and relief (given less memory) both take from, so the same region is the next to go whoever asks.
+pub fn leaving<K>(ranked: impl IntoIterator<Item = Ranked<K>>, at: Placement) -> Vec<Ranked<K>> {
+    let mut on: Vec<Ranked<K>> = ranked.into_iter().filter(|region| region.slab.placement() == at).collect();
+    on.sort_by(|a, b| a.worth.total_cmp(&b.worth));
+    on
+}
+
 /// What only the pager is handed.
 pub enum PagerAct<K> {
     /// A mind's subtree to hold (seated, parked or resident). One held again for a key replaces the older; a region
@@ -56,9 +69,9 @@ pub enum PagerAct<K> {
     Hold(Arc<dyn Subtree<K>>),
     /// A move's fence fired: its device's completion says so, never a poll on the engine thread.
     Landed(K),
-    /// The residency owner gave room at the consumer's tier (relief moved a region off it). Nothing of the pager's
-    /// changes; as after every act, each mind refused for want of room is asked again, so she comes in at once, never
-    /// only at the lane's next horizon.
+    /// A region left the consumer's tier by other hands (relief, a mind retired). Nothing of the pager's changes; as
+    /// after every act, each outranked mind is asked again, so she comes in at once, never only at the lane's next
+    /// horizon.
     Room,
 }
 
@@ -75,7 +88,8 @@ pub enum PageRefusal {
     AlreadyThere(Placement),
     /// The OS refused the move.
     Io(std::io::ErrorKind),
-    /// The grant owner had no room at the destination; it stays where it was.
+    /// No room at the destination and nothing there worth less than hers to put out: she is outranked, and comes in
+    /// when worth changes or a region leaves.
     Unclaimed(Placement),
     /// Its device said it finished, then its transfer said it had not landed: it stays where it was.
     Unlanded,
@@ -125,14 +139,16 @@ pub struct Pager<K, L> {
     links: L,
     /// Where a mind's regions must be for her consumer to use them (the device's own tier on this node).
     use_at: Placement,
+    /// Where a region put out of `use_at` goes (the pool's rows: her mapped file).
+    rest_at: Placement,
     /// Every mind's subtree, by key: the newest held for its key.
     held: HashMap<K, Arc<dyn Subtree<K>>>,
     plans: HashMap<K, Plan<K>>,
 }
 
 impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Pager<K, L> {
-    pub fn new(links: L, use_at: Placement) -> Self {
-        Self { moving: None, links, use_at, held: HashMap::new(), plans: HashMap::new() }
+    pub fn new(links: L, use_at: Placement, rest_at: Placement) -> Self {
+        Self { moving: None, links, use_at, rest_at, held: HashMap::new(), plans: HashMap::new() }
     }
 
     /// Her plan, ranked again only if a placement changed since it was made (relief, another link) or she was held
@@ -170,6 +186,34 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Pager<K, 
                 plan.at = now;
             }
         }
+    }
+
+    /// Her consumer's tier had no room for `hers`: put out the region there worth the least, of another mind and worth
+    /// strictly less than hers (on a tie the one inside stays, so two minds never trade places for nothing). The move
+    /// out is a unit of her work: in flight it lands on her key, and her own region is tried again after it.
+    fn make_room(&mut self, mind: K, hers: &Arc<Slab<K>>, work: Move) -> Advanced<Move, PageRefusal> {
+        let (use_at, rest_at) = (self.use_at, self.rest_at);
+        let worth_of = |subtree: &Arc<dyn Subtree<K>>| subtree.ranked().into_iter().find(|ranked| Arc::ptr_eq(&ranked.slab, hers)).map(|ranked| ranked.worth);
+        let Some(worth) = self.held.get(&mind).and_then(worth_of) else { return Advanced::Done }; // let go meanwhile
+        let others = self.held.iter().filter(|(key, _)| **key != mind).flat_map(|(_, subtree)| subtree.ranked());
+        let inside = leaving(others, use_at).into_iter().take_while(|ranked| ranked.worth < worth);
+        let Some(link) = self.links.between(use_at, rest_at) else { return Advanced::Refused(PageRefusal::NoLink { from: use_at, to: rest_at }) };
+        for Ranked { slab, worth: least } in inside {
+            match slab.start(link, rest_at) {
+                Ok(Started::Landed(moved)) => {
+                    continuum_base::probe!(class = "blocks.page.made_room", key = ?mind, out = ?slab.key(), link = link.name(), bytes = moved.bytes, worth = least, "the region worth least left her consumer's tier as it started");
+                    return Advanced::More(work);
+                }
+                Ok(Started::Flying(transfer)) => {
+                    continuum_base::probe!(class = "blocks.page.making_room", key = ?mind, out = ?slab.key(), link = link.name(), bytes = transfer.bytes, worth = least, "the region worth least began leaving her consumer's tier");
+                    self.moving = Some(InFlight { transfer, key: mind, slab });
+                    return Advanced::Started;
+                }
+                Err(LinkRefusal::Pinned) => continue, // device work reads it: the next least goes
+                Err(refusal) => return Advanced::Refused(refusal.into()),
+            }
+        }
+        Advanced::Refused(PageRefusal::Unclaimed(use_at))
     }
 
     /// Land the region in flight if its fence fired: its slab takes the destination (waiting for its readers), and
@@ -238,6 +282,7 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Readies f
                 self.moving = Some(InFlight { transfer, key: mind, slab });
                 Advanced::Started
             }
+            Err(LinkRefusal::Unclaimed(at)) if at == use_at => self.make_room(mind, &slab, work),
             Err(refusal) => Advanced::Refused(refusal.into()),
         }
     }
