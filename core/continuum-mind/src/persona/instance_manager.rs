@@ -229,6 +229,7 @@ impl PersonaBirth {
                 agent_name: intent.agent_name.clone(),
             })?
             .clone();
+        let executor_spawn = executor.clone();
         let runtime = PersonaAircRuntime::bootstrap(
             intent.persona_id,
             intent.agent_name.clone(),
@@ -395,6 +396,43 @@ impl PersonaBirth {
                 }
             }
             _ => {} // already pinned, or seed unreadable (ensure_seed above already warned)
+        }
+
+        // SPAWN THIS PERSONA'S HOME ROOM — Sims-style habitat driven by real state.
+        // Best-effort: a persona is fully online without a home; log and continue.
+        // `spawn_activity_room` uses resume-or-create semantics (line 83-96 of that module):
+        // if the same room was already spawned for this persona, it resumes cleanly
+        // rather than duplicating — safe on every birth including resumed personas.
+        let home_name = format!("{}/home", intent.agent_name);
+        match crate::activity::spawn_activity_room(
+            runtime.airc(),
+            &home_name,
+            "home",
+            None::<airc_core::RoomId>, // no explicit parent — path resolves via recipe's base or root
+            &std::collections::BTreeMap::new(),
+            Some(executor_spawn.clone()),
+            None::<crate::routing::CallerIdentity>, // substrate-internal birth, no pipeline to run
+        )
+        .await
+        {
+            Ok(result) => {
+                continuum_base::probe!(
+                    class = "persona.home_room.spawned",
+                    persona_id = %runtime.persona_id(),
+                    agent_name = %intent.agent_name,
+                    room_id = %result.room_id.as_uuid(),
+                    "spawned persona HOME activity room"
+                );
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    persona_id = %runtime.persona_id(),
+                    agent_name = %intent.agent_name,
+                    home_room = %home_name,
+                    "failed to spawn HOME room — persona is online without a habitat"
+                );
+            }
         }
 
         let info = PersonaInstanceInfo::from_runtime(&runtime);
