@@ -292,7 +292,9 @@ impl ActionCommand for ProbeQuery {
             // safe: if no events matched, the caller's own since_ms is the correct cursor;
             // if they passed none (None), 0 disarms pagination — both are identity operations.
             .unwrap_or_else(|| p.since_ms.unwrap_or(0)); // safe: if no events matched, caller's since_ms is the correct cursor; None means no watermark set — both are identity operations
-        let window = (scan.oldest_captured, scan.newest_captured).map(|(o, n)| ScanWindow { o, n });
+        let window = scan.oldest_captured.and_then(|o| {
+            scan.newest_captured.map(|n| ScanWindow { oldest: o, newest: n })
+        });
         Ok(ProbeQueryResult {
             summary: summarize(&scan, limit, p.since_ms),
             events: scan.events,
@@ -318,10 +320,10 @@ pub struct Scan {
     pub newest_captured: Option<u64>,
 }
 
-/// Walk every ledger generation newest-first (tail of each file), keeping the
-/// newest `limit` matches. Scanning from the tail ensures that when a caller asks
-/// for rows since some watermark, we find the recent ones first without burning
-/// through tens of thousands of old lines to fill a small limit.
+/// Walk every ledger generation head-to-tail (oldest → newest), keeping the
+/// newest `limit` matches. The sink rotates live → `.1` → `.2`, so higher suffix = older.
+/// When a watermark is set, seek-based optimization skips files whose newest row
+/// predates it — avoiding tens of thousands of old lines when only recent data matters.
 ///
 /// Split out so the filtering rules are unit-testable against a temp dir without an
 /// async runtime, a live core, or an env var.
@@ -374,7 +376,7 @@ pub fn scan_ledger(
         })?;
         sources.push(path.display().to_string());
 
-        // Read all lines, then iterate backwards so we see the newest rows first.
+        // Read all lines into memory so we can process them in order.
         let reader = BufReader::new(file);
         let mut lines: Vec<String> = Vec::with_capacity(1 << 14); // 16k reserve per file
         for line in reader.lines() {
@@ -384,9 +386,8 @@ pub fn scan_ledger(
             }
             lines.push(line);
         }
-
-        // Scan from the tail (newest rows) toward the head.
-        for line in lines.into_iter().rev() {
+        // Scan head-to-tail within each file (oldest → newest).
+        for line in lines.into_iter() {
             scanned += 1;
             let Ok(row_val) = serde_json::from_str::<Value>(&line) else {
                 continue;
@@ -402,12 +403,9 @@ pub fn scan_ledger(
             };
             matched += 1;
             if kept.len() == limit as usize {
-                // Buffer full. Since we're scanning tail-first (newest → oldest),
-                // any row at or before the watermark means everything remaining
-                // is older — stop early.
-                if since_ms.is_some_and(|w| row.captured_at_ms < w) {
-                    break;
-                }
+                // Buffer full. Since we're scanning head-to-tail (oldest → newest),
+                // the front holds the oldest entries — pop FRONT to evict oldest,
+                // keeping only the most recent `limit` rows.
                 kept.pop_front();
             }
             kept.push_back(row);
@@ -614,7 +612,7 @@ mod tests {
         let s = scan(&dir, &["nothing.matches"], 50);
         assert_eq!(s.matched, 0);
         assert_eq!(s.scanned, 1, "the line was READ, just not matched");
-        let text = summarize(&s, 50);
+        let text = summarize(&s, 50, None);
         assert!(text.contains("glass box IS recording"), "{text}");
         assert!(text.contains("honest zero"), "{text}");
     }
@@ -653,7 +651,7 @@ mod tests {
         assert_eq!(s.events.len(), 2);
         assert_eq!(s.events[0].captured_at_ms, 2, "newest kept, chronological");
         assert_eq!(s.events[1].captured_at_ms, 3);
-        let text = summarize(&s, 2);
+        let text = summarize(&s, 2, None);
         assert!(text.contains("is a PAGE, not the whole set"), "{text}");
     }
 
