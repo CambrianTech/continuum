@@ -200,15 +200,21 @@ impl Lanes {
     }
 }
 
-/// What the lane is told of one turn's mind now: her turn's own facts. The lane's history answers her costs.
-fn seen(turn: &Turn) -> Seen<PersonaId> {
+/// What the lane is told of one turn's mind now: her turn's own facts, and how long she has held the Core as the
+/// engine that bound her records it (`holding`: one owner of who holds the Core, whatever bound her). The lane's
+/// history answers her costs.
+fn seen(turn: &Turn, holding: Option<(PersonaId, Duration)>) -> Seen<PersonaId> {
     let phase = match turn.phase {
         Phase::Prefilling { pos } => lane::Phase::Prefill { remaining: turn.prompt.len().saturating_sub(pos) as u64, at: pos as u64 },
         // before she resumes, her reuse is unknown: her chunk is sized as if it started at the deepest she can be
         Phase::Waiting => lane::Phase::Prefill { remaining: turn.prompt.len() as u64, at: turn.prompt.len() as u64 },
         Phase::Decoding { .. } => lane::Phase::Decode,
     };
-    Seen { mind: turn.id, urgency: turn.req.urgency, waited: turn.ready_since.elapsed(), deadline: turn.req.urgency.wait_bound(), phase }
+    let held = match holding {
+        Some((holder, held)) if holder == turn.id => held,
+        Some(_) | None => Duration::ZERO, // another holds the Core, or nobody: she has held it for none of it
+    };
+    Seen { mind: turn.id, urgency: turn.req.urgency, waited: turn.ready_since.elapsed(), deadline: turn.req.urgency.wait_bound(), phase, held }
 }
 
 /// The turn that holds the Core: the oldest turn of the mind on it, once that turn has begun (prefilling
@@ -239,6 +245,7 @@ impl Driver<'_, '_> {
         // The mind on the Core mid-generation is offered as running: continuing her is a choice the lane makes and records.
         let running = self.generating(turns);
         let learning_waiting = self.learning.waiting_jobs();
+        let holding = self.engine.holding();
         let lanes = &mut self.lane;
         lanes.tokens = self.batch.get();
         lanes.core.begin();
@@ -249,10 +256,10 @@ impl Driver<'_, '_> {
                 continue;
             }
             if running == Some(index) {
-                let _seated = lanes.core.offer(seen(turn), true); // the running seat is always taken
+                let _seated = lanes.core.offer(seen(turn, holding), true); // the running seat is always taken
                 continue;
             }
-            if lanes.core.offer(seen(turn), false) {
+            if lanes.core.offer(seen(turn, holding), false) {
                 lanes.slots.push(index);
             }
         }

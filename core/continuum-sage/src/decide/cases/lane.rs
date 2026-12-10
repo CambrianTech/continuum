@@ -45,6 +45,8 @@ pub struct Seen<K> {
     /// Her wait bound at this urgency (`Urgency::wait_bound`); `None` for background work.
     pub deadline: Option<Duration>,
     pub phase: Phase,
+    /// How long she has held the Core, as the engine that binds her records it: zero unless she holds it now.
+    pub held: Duration,
 }
 
 /// One mind as a lane policy sees her: her facts and the costs her history answered, each a value with its basis

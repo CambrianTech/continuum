@@ -24,6 +24,7 @@ impl Driver<'_, '_> {
             self.switch_to(turn.id, turn.one_off)?;
             let took = switching.elapsed();
             self.record.send(record::Fact::Busy { started: switching, ended: switching + took, work: Work::Switch });
+            self.lane.observe(Observation::SwitchedIn { mind: turn.id, took }); // her switch's price; who holds the Core is the engine's
             turn.spent.switch += took;
             turn.spent.switches += 1;
         }

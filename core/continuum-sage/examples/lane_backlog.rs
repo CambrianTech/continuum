@@ -68,13 +68,14 @@ impl Load {
     }
 
     /// Her facts now, as the driver sees them: mind `i`.
-    fn seen(&self, i: usize, at: Duration) -> Seen<usize> {
+    fn seen(&self, i: usize, at: Duration, held: Duration) -> Seen<usize> {
         Seen {
             mind: i,
             urgency: if self.foreground { Urgency::Want } else { Urgency::Content },
             waited: at.saturating_sub(self.last),
             deadline: self.foreground.then(Urgency::act_bound),
             phase: if self.prefill > 0 { Phase::Prefill { remaining: self.prefill, at: 0 } } else { Phase::Decode },
+            held,
         }
     }
 
@@ -111,18 +112,20 @@ fn run(arm: &Arm, mut loads: Vec<Load>, horizon: Duration, ago: Duration) -> Vec
     }
     // The time before: the same backlog standing, nothing served, nothing new arriving (one decision a step at her
     // 55 ms, the M5's 550,608 over 65 min), so the class's rates are what a standing queue leaves them.
-    let standing = backlog_of(&situation_of(arm, &loads, Some(0), Duration::ZERO, &history));
+    let standing = backlog_of(&situation_of(arm, &loads, Some(0), Duration::ZERO, Duration::ZERO, &history));
     for _ in 0..(ago.as_millis() / 55) {
         history.background(standing, Duration::ZERO);
     }
     let mut running: Option<usize> = Some(0);
     let mut at = Duration::ZERO;
+    // when the running mind was bound: her tenure is the time since, as the engine records it
+    let mut since = Duration::ZERO;
     let mut standing_since = Some(Duration::ZERO);
     let mut served_background = Duration::ZERO;
     while at < horizon && loads.iter().any(|l| l.done.is_none()) {
         // the situation in slot order: `ready[slot]` is `order[slot]`
         let order: Vec<usize> = (0..loads.len()).filter(|&i| loads[i].done.is_none() && Some(i) != running).collect();
-        let mut situation = situation_of(arm, &loads, running, at, &history);
+        let mut situation = situation_of(arm, &loads, running, at, since, &history);
         let backlog = backlog_of(&situation);
         let live_owed = history.background(backlog, std::mem::take(&mut served_background));
         // the class's age: how long its backlog has stood without emptying (the 65 min before count: it stood then)
@@ -154,6 +157,7 @@ fn run(arm: &Arm, mut loads: Vec<Load>, horizon: Duration, ago: Duration) -> Vec
                 let next = order[slot as usize];
                 let switch = loads[next].switch_in;
                 running = Some(next);
+                since = at;
                 (vec![next], switch)
             }
             Action::Batch(mask) => (running.into_iter().chain(order.iter().enumerate().filter(|(slot, _)| mask & (1 << slot) != 0).map(|(_, &i)| i)).collect(), Duration::ZERO),
@@ -165,7 +169,8 @@ fn run(arm: &Arm, mut loads: Vec<Load>, horizon: Duration, ago: Duration) -> Vec
         };
         // her prefill chunk this step, sized by the lane from what her history answers: (tokens, time)
         let chunk = prefilled.map(|one| {
-            let mind = history.mind(loads[one].seen(one, at), Fraction::HALF);
+            let held = if running == Some(one) { at.saturating_sub(since) } else { Duration::ZERO };
+            let mind = history.mind(loads[one].seen(one, at, held), Fraction::HALF);
             let tokens = lane::step_tokens(&situation, &mind, std::num::NonZeroU64::MIN.saturating_add(4_095), Margin::None).min(loads[one].prefill);
             loads[one].prefill -= tokens;
             (tokens, loads[one].fixed + loads[one].per_token.mul_f64(tokens as f64))
@@ -204,8 +209,8 @@ fn run(arm: &Arm, mut loads: Vec<Load>, horizon: Duration, ago: Duration) -> Vec
 }
 
 /// What the lane sees now, in slot order: `ready[slot]` is the `slot`-th unfinished mind that is not running.
-fn situation_of(arm: &Arm, loads: &[Load], running: Option<usize>, at: Duration, history: &LaneHistory<usize>) -> Situation<usize> {
-    let seen = |i: usize| history.mind(loads[i].seen(i, at), Fraction::HALF);
+fn situation_of(arm: &Arm, loads: &[Load], running: Option<usize>, at: Duration, since: Duration, history: &LaneHistory<usize>) -> Situation<usize> {
+    let seen = |i: usize| history.mind(loads[i].seen(i, at, if running == Some(i) { at.saturating_sub(since) } else { Duration::ZERO }), Fraction::HALF);
     Situation {
         running: running.map(seen),
         ready: (0..loads.len()).filter(|&i| loads[i].done.is_none() && Some(i) != running).map(seen).collect(),

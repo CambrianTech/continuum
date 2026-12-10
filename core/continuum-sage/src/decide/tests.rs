@@ -134,7 +134,7 @@ fn initial<T: Copy>(value: T) -> Known<T> {
 
 /// What the executor knows of mind `id`: a decoding mind with a bound, not waiting.
 fn seen(id: u8) -> lane::Seen<u8> {
-    lane::Seen { mind: id, urgency: Urgency::Want, waited: Duration::ZERO, deadline: Some(Duration::from_secs(1)), phase: Phase::Decode }
+    lane::Seen { mind: id, urgency: Urgency::Want, waited: Duration::ZERO, deadline: Some(Duration::from_secs(1)), phase: Phase::Decode, held: Duration::ZERO }
 }
 
 /// A decoding mind that has waited `waited_ms`, 60 MB deep and warm.
@@ -387,15 +387,10 @@ fn the_lane_history_fills_what_the_executor_observed_and_nothing_else() {
     assert_eq!(history.mind(seen(2), median).remaining, hers(50), "her one longer turn (300) less the 250 she decoded");
     history.observe(Observation::Stepped { mind: 2, took: Duration::from_millis(100), tokens: 100, at: 250, prefill: false, switched: false });
     assert_eq!(history.mind(seen(2), median).remaining, hers(350), "past every turn she has had: as long again as the 350 she decoded");
-    // her tenure: her steps' time since her switch-in, none while another holds the Core, the initial once she leaves
-    let tenure = |history: &LaneHistory<u8>, id| history.mind(seen(id), median).on_core;
-    history.observe(Observation::SwitchedIn { mind: 3, took: Duration::from_millis(800) });
-    history.observe(Observation::Stepped { mind: 3, took: Duration::from_millis(30), tokens: 1, at: 0, prefill: false, switched: true });
-    history.observe(Observation::Stepped { mind: 4, took: Duration::from_millis(30), tokens: 1, at: 0, prefill: false, switched: false });
-    history.observe(Observation::Stepped { mind: 3, took: Duration::from_millis(30), tokens: 1, at: 1, prefill: false, switched: false });
-    assert_eq!((tenure(&history, 3), tenure(&history, 4)), (hers(Duration::from_millis(60)), hers(Duration::ZERO)), "her two steps, never the bind or a batched mind's step");
-    history.observe(Observation::Left { mind: 3 });
-    assert_eq!(tenure(&history, 3), initial(Duration::ZERO), "she left: no one is known to hold the Core");
+    // her tenure is what the engine that binds her says she was served (one owner, `PersonaEngine::holding`), in whole
+    // milliseconds; the history keeps no holder of its own to disagree with it
+    let held = lane::Seen { held: Duration::from_micros(60_400), ..seen(3) };
+    assert_eq!((history.mind(held, median).on_core, history.mind(seen(4), median).on_core), (hers(Duration::from_millis(60)), hers(Duration::ZERO)), "hers as the engine served her; none for a mind not holding the Core");
 }
 
 // what this catches: a cost model that switches on a fixed count instead of costs: a running mind whose

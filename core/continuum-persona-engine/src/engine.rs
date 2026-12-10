@@ -104,6 +104,8 @@ pub struct PersonaEngine<U, T: Execute> {
     tier: T,
     /// The active mind's last submitted step, until a handoff after it landed.
     decoding: Option<T::Done>,
+    /// When the step on the device was submitted: settled, its time is the active mind's service.
+    submitted: Option<std::time::Instant>,
     /// Every transfer since its owner last took them (`Self::take_swaps`).
     moves: moves::Moves,
 }
@@ -114,7 +116,7 @@ where
     T: Execute,
 {
     pub fn new(tier: T) -> Self {
-        Self { roles: Roles::default(), tier, decoding: None, moves: moves::Moves::default() }
+        Self { roles: Roles::default(), tier, decoding: None, submitted: None, moves: moves::Moves::default() }
     }
 
     /// The transfers since the last call, oldest first: each move's direction, how it moved and how long it took.
@@ -126,6 +128,7 @@ where
     pub fn active(&self) -> Option<PersonaId> {
         self.roles.active().map(Identified::persona)
     }
+
 
     /// The units held across the active, staged and retiring roles.
     pub fn units(&self) -> impl Iterator<Item = &U> {
@@ -165,7 +168,21 @@ where
     /// Wait until the active mind's submitted steps have finished on the device (the tier's own
     /// attestation, never an assumption that a returned submit has landed).
     pub fn settle(&mut self) -> Result<(), TierRefusal> {
-        self.tier.settle()
+        self.tier.settle()?;
+        self.served();
+        Ok(())
+    }
+
+    /// The submitted step has finished: its time is the active mind's service (`Roles::holding`).
+    fn served(&mut self) {
+        if let Some(at) = self.submitted.take() {
+            self.roles.serve(at.elapsed());
+        }
+    }
+
+    /// Who holds the Core and her service on it since her bind: the one record every bind writes.
+    pub fn holding(&self) -> Option<(PersonaId, std::time::Duration)> {
+        self.roles.holding()
     }
 
     /// Submit one step of the active mind's decode. Refused while her previous step is still on the
@@ -176,6 +193,7 @@ where
             return Err(DecodeError::InFlight { active: mind.persona });
         }
         self.decoding = Some(self.tier.submit(mind, work)?);
+        self.submitted = Some(std::time::Instant::now());
         Ok(())
     }
 
@@ -184,6 +202,7 @@ where
     pub fn checkpoint_active(&mut self, into: &mut T::Checkpoint) -> Result<u32, DecodeError> {
         let mind = self.active_mind()?;
         self.tier.settle()?;
+        self.served();
         self.decoding = None;
         Ok(self.tier.checkpoint(mind, into)?)
     }
@@ -193,6 +212,7 @@ where
     pub fn rewind_active(&mut self, from: &T::Checkpoint) -> Result<(), DecodeError> {
         let mind = self.active_mind()?;
         self.tier.settle()?;
+        self.served();
         self.decoding = None;
         Ok(self.tier.rewind(mind, from)?)
     }
@@ -202,6 +222,7 @@ where
     pub fn clear_active(&mut self) -> Result<(), DecodeError> {
         let mind = self.active_mind()?;
         self.tier.settle()?;
+        self.served();
         self.decoding = None;
         Ok(self.tier.clear(mind)?)
     }

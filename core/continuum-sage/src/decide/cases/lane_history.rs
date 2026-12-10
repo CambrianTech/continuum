@@ -143,10 +143,6 @@ pub struct LaneHistory<K> {
     switch_fit: Ridge<2, 1>,
     /// Bytes a move out copies on this Core: the running mind's leaving, which any switch pays beside her coming in.
     leaving: Ewma,
-    /// Who holds the Core and her engine time on it since she was brought in: her tenure, which a switch away from
-    /// her is weighed against (`lane::tenure`). `None` until the first switch-in is seen. Not saved: a restart
-    /// brings every mind in again.
-    holder: Option<(K, Duration)>,
 }
 
 /// The name the history's saved state is refused under.
@@ -198,7 +194,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
 
     pub fn new(views: Views) -> Self {
         let rate = || Ewma::new(views.rates);
-        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], background: Background { backlog: Duration::ZERO, arrived: rate(), served: rate() }, turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), curve: ChunkCurve::new(Fraction::reciprocal(super::lane::DECISIONS)), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing), holder: None } // cold: built once, with the lane
+        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], background: Background { backlog: Duration::ZERO, arrived: rate(), served: rate() }, turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), curve: ChunkCurve::new(Fraction::reciprocal(super::lane::DECISIONS)), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing) } // cold: built once, with the lane
     }
 
     /// Her prefill chunk when the waiters beside her have `room` (`ChunkCurve::choose`): by her own curve once it
@@ -239,11 +235,6 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
     pub fn observe(&mut self, observation: Observation<K>) {
         match observation {
             Observation::Stepped { mind, took, tokens, at, prefill, switched } => {
-                if let Some((holder, held)) = &mut self.holder {
-                    if *holder == mind {
-                        *held += took;
-                    }
-                }
                 let phase = usize::from(!prefill);
                 let copied = std::mem::take(&mut self.moved);
                 if tokens > 0 {
@@ -282,7 +273,6 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                 }
             }
             Observation::SwitchedIn { mind, took } => {
-                self.holder = Some((mind, Duration::ZERO));
                 self.track(mind).switch_in.observe(took.as_secs_f64());
             }
             Observation::Moved { mind, out, kv, rs } => {
@@ -314,9 +304,6 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                 track.cold_bytes = cold_bytes;
             }
             Observation::Left { mind } => {
-                if self.holder.is_some_and(|(holder, _)| holder == mind) {
-                    self.holder = None;
-                }
                 if let Some(at) = self.tracks.iter().position(|track| track.mind == mind) {
                     self.tracks.swap_remove(at);
                 }
@@ -346,7 +333,9 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             remaining: self.remaining(track, seen.phase, typical),
             step,
             switch_in: self.switch_in(track),
-            on_core: self.tenure(seen.mind),
+            // her tenure in whole milliseconds, the resolution a switch's cost is said in (`SWITCH_UNIT`), so a
+            // decision record keeps it exactly
+            on_core: Known::new(seen.held.saturating_sub(Duration::from_nanos(u64::from(seen.held.subsec_nanos() % 1_000_000))), Basis::Hers),
             overhead,
             depth,
             prefix_hit,
@@ -409,17 +398,6 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                 Measured::Unmeasured if turns.is_empty() => Known::new(decoded.max(1), Basis::Initial),
                 Measured::Unmeasured => Known::new(decoded.max(1), basis),
             },
-        }
-    }
-
-    /// Her tenure: her time on the Core since she came in, in whole milliseconds (the resolution a switch's cost is said
-    /// in, `SWITCH_UNIT`, so a decision record keeps it exactly); none while another holds it; the initial before this
-    /// Core has seen any switch-in.
-    fn tenure(&self, mind: K) -> Known<Duration> {
-        match self.holder {
-            Some((holder, held)) if holder == mind => Known::new(held.saturating_sub(Duration::from_nanos(u64::from(held.subsec_nanos() % 1_000_000))), Basis::Hers),
-            Some(_) => Known::new(Duration::ZERO, Basis::Hers),
-            None => Known::new(Duration::ZERO, Basis::Initial),
         }
     }
 

@@ -388,3 +388,34 @@ fn the_active_mind_and_one_beside_her_trade_places_without_a_transfer() {
     let again = h.engine.bind_beside(mind(1));
     assert!(matches!(again, Err(Refused { reason: StageError::Beside(BesideRefusal::AlreadyPresent { .. }), .. })), "a mind bound once is not bound again");
 }
+
+// what this catches: two pictures of who holds the Core. The lane kept its own holder, fed only by a turn's switch,
+// so a learning job's bind left it naming the previous mind; the mind on the Core read no tenure and every waiter's
+// switch stayed unpaid (the M5, 2026-12-10 10:14:23Z: Atlas alone 14 s, 846 decisions past the 1 s bound). The engine's
+// holding is the one record: every bind names her (a handoff, one whose copy-out was refused, a swap with a mind
+// beside) and starts her service at zero; a refused handoff changes nothing; her settled steps are her service.
+#[test]
+fn every_bind_names_who_holds_the_core_and_her_steps_are_her_service() {
+    let zero = std::time::Duration::ZERO;
+    let mut h = with_one_active();
+    assert_eq!(h.engine.holding(), Some((id(1), zero)), "bound, not yet served");
+    assert_eq!(h.engine.submit(()), Ok(()));
+    assert_eq!(h.engine.settle(), Ok(()));
+    assert!(h.engine.holding().is_some_and(|(holder, served)| holder == id(1) && served > zero), "her settled step is her service");
+
+    assert!(h.engine.stage(mind(2)).is_ok());
+    land_last(&h.moves);
+    h.refuse.set(Some(Direction::Out));
+    assert!(matches!(h.engine.handoff(), Err(HandoffError::CopyOut { .. })), "the bind happens, the copy-out is refused");
+    assert_eq!(h.engine.holding(), Some((id(2), zero)), "a bind whose copy-out was refused names her, unserved");
+    assert!(h.engine.handoff().is_err(), "a retirement in flight: refused");
+    assert_eq!(h.engine.holding(), Some((id(2), zero)), "a refused handoff changes nothing");
+    h.refuse.set(None);
+    assert_eq!(h.engine.retry_retire(), Ok(()));
+    land_last(&h.moves);
+    assert_eq!(h.engine.release_retired().map(|unit| unit.id()), Ok(id(1)));
+
+    bind_beside_now(&mut h, 3);
+    assert_eq!(h.engine.swap_active(id(3)), Ok(()));
+    assert_eq!(h.engine.holding(), Some((id(3), zero)), "a swap with a mind beside names her, unserved");
+}

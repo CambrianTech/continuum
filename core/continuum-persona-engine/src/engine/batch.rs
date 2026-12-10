@@ -88,6 +88,7 @@ where
             steps.push((mind, step));
         }
         self.decoding = Some(self.tier.submit_batch(&steps)?);
+        self.submitted = Some(std::time::Instant::now());
         Ok(())
     }
 }
