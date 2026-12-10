@@ -581,8 +581,8 @@ pub async fn apply_act(
                     crate::cognition::extensions::publish_as_event(
                         body.persona_id,
                         receipt_room,
-                        act_text,
-                        Some(NODE_TELEMETRY_BODY_HINT.to_owned()),
+                        &act_text,
+                        Some(NODE_TELEMETRY_BODY_HINT),
                     ).await
                 {
                     match published {
