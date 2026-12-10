@@ -519,6 +519,14 @@ impl Execute for UnifiedTier<'_, '_> {
         from.rewind(&mut *self.ctx, stream.seq(), owner_of(mind)).map_err(|refusal| native(mind, "the fork refused her rewind", refusal))
     }
 
+    fn share(&mut self, donor: MindId, her: MindId, head: &PersonaCheckpoint) -> Result<u32, TierRefusal> {
+        let from = self.stream_of(donor).ok_or_else(|| refused(donor, "the donor is not bound"))?;
+        let into = self.stream_of(her).ok_or_else(|| refused(her, "not bound"))?;
+        // the fork waits for both sequences' last work before her sequence joins the donor's cells (llama_device_fences)
+        head.share(&mut *self.ctx, from.seq(), into.seq()).map_err(|refusal| native(her, "the fork refused her the donor's prefix", refusal))?;
+        head.pos().ok_or_else(|| refused(her, "the shared checkpoint holds no position"))
+    }
+
     fn clear(&mut self, mind: MindId) -> Result<(), TierRefusal> {
         let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
         self.settle()?;

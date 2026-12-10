@@ -1158,12 +1158,19 @@ holds, a sequence may use any of them, and how many minds are resident is how ma
   Qwen3.5-0.8B Q8_0, four minds at 2,000 tokens, 64 steps, beside the serving core, 2026-12-10 14:01Z): time-shared
   29.0 tok/s aggregate, a batch over a stream each 83.2, the same batch over one pool 84.4 (2.91x time-shared), every
   mind's argmax equal to her time-shared one on all 64 steps.
-- *`Share`, a verb of the tier*: `share(donor, her, upto)` attaches the donor's first `upto` positions to her
-  sequence. Unified and discrete memory differ only below it.
+- *`share`, a verb of the tier* (`Execute::share(donor, her, head)`): her empty sequence takes the donor's state as
+  it stood at `head`, a checkpoint the donor took as she passed the boundary and whose cells she still holds uncut:
+  the attention cells by reference, the checkpoint's recurrent rows in a cell of her own (the fork's
+  `llama_persona_share`, sage 60eb71d96). The donor may be any distance past the head. Unified and discrete memory
+  differ only below it. Measured through the tier (`persona_share`, the M5, Qwen3.5-0.8B Q8_0, a 6,700-token head and
+  a 400-token tail, the donor 432 tokens past the head, beside the serving core, 2026-12-10 14:14Z, two runs): she
+  paid 226 and 70 ms shared against 3,161 and 5,247 ms prefilling the head herself, her logits byte-identical on all
+  33 reads.
 - *`SharedBlocks`* (the index, `MindMemory`'s): `attach` answers the longest resident prefix and the donor holding it.
 - *A recurrent checkpoint is a block.* Taken at a block boundary where chains branch (a shared head's end, a lesson's
   boundary), keyed by that boundary's `BlockKey`, priced in the one budget. A match counts to the deepest boundary
-  with one; the first sharer of a head takes it from the donor standing there, later ones from the checkpoint.
+  with one, so a mind's prefill ends a chunk at each such boundary and takes the checkpoint there (the 5090,
+  2026-12-10 14:01Z: 140,272 tokens in common and no checkpoint at them, so a 5.6 s copy-in and a restart).
 - *The lane's batch width* is the count of resident minds mid-generation, told by the engine that binds them; the
   window-sized stream count (`WholeWindows`, `LaneContract.streams`) is deleted.
 
@@ -1174,8 +1181,9 @@ tool surface parts minds at ~6.7k tokens on 2026-12-10; the view lays the common
 
 **Build order, each with its gate.**
 1. Fork: the shared-head test (done, 863d7a335).
-2. `llama` wrapper: `KvLayout::Pool` and `Context::share_prefix` (done; `persona_batch`'s third arm is its gate).
-3. `share` on the tier + `SharedBlocks` donor (done in the index): a second mind's prefill starts after the head.
+2. `llama` wrapper: `KvLayout::Pool` (done; `persona_batch`'s third arm is its gate).
+3. `share` on the tier (done; `persona_share` is its gate) + `SharedBlocks` donor (done in the index). Open: the
+   engine takes the boundary checkpoint as a mind's prefill passes it, and asks `share` before a cold prefill.
 4. Launch and lane: pool cells from the block layer's grant, sequences by roster, batch width from the engine;
    `WholeWindows` deleted. Gate: `lane_decisions --world` with batches, then a 15-minute M5 window against
    12:00-12:15Z (median 55.0 s, p90 150.7 s, longest gap 14.2 s), and the 5090's against its own.

@@ -594,7 +594,6 @@ impl Model {
         ffi.n_ubatch = params.n_ubatch;
         ffi.n_seq_max = params.n_seq_max;
         ffi.kv_unified = matches!(params.kv, KvLayout::Pool);
-        let params_kv = params.kv;
         ffi.flash_attn_type = match params.flash_attn {
             FlashAttn::Auto => sys::llama_flash_attn_type_LLAMA_FLASH_ATTN_TYPE_AUTO,
             FlashAttn::Enabled => sys::llama_flash_attn_type_LLAMA_FLASH_ATTN_TYPE_ENABLED,
@@ -633,7 +632,6 @@ impl Model {
             model: self.ptr,
             _observer: observer_bridge,
             learn_callbacks: None,
-            kv: params_kv,
         })
     }
 

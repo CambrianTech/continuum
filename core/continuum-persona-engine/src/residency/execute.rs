@@ -46,6 +46,14 @@ pub trait Execute: Tier {
     /// left as she was) when she is not bound here at `epoch` or the checkpoint is ahead of her.
     fn rewind(&mut self, mind: MindId, from: &Self::Checkpoint) -> Result<(), TierRefusal>;
 
+    /// `her`, bound here and holding nothing, takes `donor`'s state as it stood at `head`, a checkpoint the donor took
+    /// and still holds: the prefix is held once and she prefills only what follows it (CONTINUUM-ENGINE section 6,
+    /// "The pool is the page table"). Her last position it leaves her holding. That the two minds' contexts agree
+    /// through `head` is the caller's proof (`SharedBlocks`), never checked here. Refused, changing nothing, when
+    /// either is not bound here, she holds anything, the donor has cut at or below the checkpoint, or the tier's
+    /// sequences do not share one pool.
+    fn share(&mut self, donor: MindId, her: MindId, head: &Self::Checkpoint) -> Result<u32, TierRefusal>;
+
     /// Empty her sequence: she holds nothing, attention or recurrent, and her next step starts at 0.
     /// Confirmed against the engine's own memory, never assumed.
     fn clear(&mut self, mind: MindId) -> Result<(), TierRefusal>;

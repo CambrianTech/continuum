@@ -334,6 +334,16 @@ impl PersonaCheckpoint {
         status(unsafe { sys::llama_persona_checkpoint_rewind(ctx.as_ptr(), seq, owner.persona, owner.epoch, self.ptr.as_ptr()) })
     }
 
+    /// Sequence `her`, holding nothing, takes sequence `donor`'s state as it stood at this checkpoint, which the donor
+    /// took and whose cells she still holds uncut: the attention cells up to it by reference (no byte is copied) and
+    /// its recurrent rows in a cell of her own, so she stands at [`Self::pos`] however far past it the donor is. One
+    /// pool only ([`KvLayout::Pool`](super::KvLayout)). The checkpoint's owner is not checked: whose prefix she may
+    /// read is the caller's decision. A refusal changes nothing.
+    pub fn share(&self, ctx: &mut Context<'_>, donor: i32, her: i32) -> Result<(), PersonaRefusal> {
+        // SAFETY: both pointers are live; the fork checks everything before writing and refuses whole.
+        status(unsafe { sys::llama_persona_share(ctx.as_ptr(), donor, her, self.ptr.as_ptr()) })
+    }
+
     /// Her last position the checkpoint holds through; `None` when nothing is taken.
     pub fn pos(&self) -> Option<u32> {
         // SAFETY: `self.ptr` is live for this handle.

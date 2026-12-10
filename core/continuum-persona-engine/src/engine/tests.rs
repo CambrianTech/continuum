@@ -112,6 +112,9 @@ impl Execute for Recording {
     fn rewind(&mut self, mind: MindId, from: &Option<u32>) -> Result<(), TierRefusal> {
         from.map(|_| ()).ok_or(TierRefusal { tier: "recording", mind, reason: "nothing taken", native: Native::NotAsked })
     }
+    fn share(&mut self, _donor: MindId, her: MindId, head: &Option<u32>) -> Result<u32, TierRefusal> {
+        head.ok_or(TierRefusal { tier: "recording", mind: her, reason: "nothing taken", native: Native::NotAsked })
+    }
     fn clear(&mut self, _mind: MindId) -> Result<(), TierRefusal> {
         Ok(())
     }
