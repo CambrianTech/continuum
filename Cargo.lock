@@ -3399,6 +3399,7 @@ dependencies = [
  "same-file",
  "tempfile",
  "tokio",
+ "windows 0.58.0",
  "windows-sys 0.60.2",
 ]
 
