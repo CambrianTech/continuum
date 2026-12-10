@@ -204,6 +204,14 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
 
     /// Her prefill chunk when the waiters beside her have `room` (`ChunkCurve::choose`): by her own curve once it
     /// prices one, else this Core's; `None` while neither does.
+    /// Frames since `mind` last stepped; unmeasured when she has not stepped in this incarnation.
+    pub fn unserved(&self, mind: &K) -> Measured<u64> {
+        match self.tracks.iter().find(|track| track.mind == *mind).map(|track| track.stepped_at) {
+            Some(Measured::Value(at)) => Measured::Value(self.frame.saturating_sub(at)),
+            Some(Measured::Unmeasured) | None => Measured::Unmeasured,
+        }
+    }
+
     /// Steps this Core has taken in this incarnation: the frame a mind's wait is counted on.
     pub fn frame(&self) -> u64 {
         self.frame
@@ -352,10 +360,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             overhead,
             depth,
             prefix_hit,
-            unserved: match track.map(|track| track.stepped_at) {
-                Some(Measured::Value(at)) => Measured::Value(self.frame.saturating_sub(at)),
-                Some(Measured::Unmeasured) | None => Measured::Unmeasured,
-            },
+            unserved: self.unserved(&seen.mind),
         }
     }
 

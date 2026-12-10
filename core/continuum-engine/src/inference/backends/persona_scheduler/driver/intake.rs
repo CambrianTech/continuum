@@ -43,7 +43,7 @@ impl Driver<'_, '_> {
                 None
             }
             Submission::NeedsChanged => {
-                for (answer, need) in self.hosted.fold(Instant::now()) {
+                for (answer, need) in self.hosted.fold(Instant::now(), &self.lane) {
                     if let Some(turn) = turns.iter_mut().find(|turn| turn.answer == answer) {
                         turn.req.urgency = need;
                     }

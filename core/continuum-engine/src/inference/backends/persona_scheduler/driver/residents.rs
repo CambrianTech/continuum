@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::component::{node, Bus, Key, Source, Urgency};
-use continuum_sage::readiness::{Horizon, Slack, Upcoming, HORIZON};
+use continuum_sage::readiness::{Horizon, Served, Slack, Upcoming, HORIZON};
 use parking_lot::Mutex;
 
 use super::emit::AnswerSeq;
@@ -57,21 +57,21 @@ pub(super) struct Hosted {
 
 impl Hosted {
     /// Register this incarnation's `wake` and take every resident's latest need, atomically.
-    pub(super) fn register(registry: &'static Registry, horizon: &'static HorizonSayer, wake: Wake, now: Instant) -> Self {
+    pub(super) fn register(registry: &'static Registry, horizon: &'static HorizonSayer, wake: Wake, now: Instant, served: &impl Served<PersonaId>) -> Self {
         let (registration, snapshot) = registry.register(wake);
         let mut hosted = Self { entries: HashMap::new(), registry, horizon, _registration: registration };
-        hosted.fold_changes(snapshot, now);
+        hosted.fold_changes(snapshot, now, served);
         hosted
     }
 
     /// The intake's wake: what changed since the last drain, folded. Returns each executable turn whose need changed,
     /// with its new need (an urgency change never voids work: her turn keeps its place and progress).
-    pub(super) fn fold(&mut self, now: Instant) -> Vec<(AnswerSeq, Urgency)> {
+    pub(super) fn fold(&mut self, now: Instant, served: &impl Served<PersonaId>) -> Vec<(AnswerSeq, Urgency)> {
         let changes = self.registry.drain();
-        self.fold_changes(changes, now)
+        self.fold_changes(changes, now, served)
     }
 
-    fn fold_changes(&mut self, changes: Vec<Changed>, now: Instant) -> Vec<(AnswerSeq, Urgency)> {
+    fn fold_changes(&mut self, changes: Vec<Changed>, now: Instant, served: &impl Served<PersonaId>) -> Vec<(AnswerSeq, Urgency)> {
         let mut retuned = Vec::new();
         for Changed { persona, hosting, revision, epoch } in changes {
             let id = PersonaId(persona);
@@ -95,7 +95,7 @@ impl Hosted {
                 }
             }
         }
-        self.say(now);
+        self.say(now, served);
         retuned
     }
 
@@ -119,7 +119,7 @@ impl Hosted {
 
     /// Her turn `answer` left the engine, however it ended (answered, refused, cancelled, stopped): it is no longer
     /// hers. With none left she is preparing again, eligible from now. A turn of an earlier hosting changes nothing.
-    pub(super) fn ended(&mut self, id: PersonaId, answer: AnswerSeq, now: Instant) {
+    pub(super) fn ended(&mut self, id: PersonaId, answer: AnswerSeq, now: Instant, served: &impl Served<PersonaId>) {
         let Some(entry) = self.entries.get_mut(&id) else { return };
         let Stage::Executable(answers) = &mut entry.stage else { return };
         let Some(at) = answers.iter().position(|held| *held == answer) else { return };
@@ -127,23 +127,25 @@ impl Hosted {
         if answers.is_empty() {
             entry.stage = Stage::Preparing;
             entry.eligible_since = now;
-            self.say(now);
+            self.say(now, served);
         }
     }
 
-    /// Every hosted resident with her slack, most pressed first.
-    fn horizon(&self, now: Instant) -> Horizon<PersonaId> {
+    /// Every hosted resident with her slack and her frames unserved on `served`'s clock, most pressed first.
+    fn horizon(&self, now: Instant, served: &impl Served<PersonaId>) -> Horizon<PersonaId> {
         let mut minds: Vec<Upcoming<PersonaId>> = self
             .entries
             .iter()
-            .map(|(id, entry)| Upcoming { mind: *id, slack: slack(entry.need, now.saturating_duration_since(entry.eligible_since)) })
+            .map(|(id, entry)| Upcoming { mind: *id, slack: slack(entry.need, now.saturating_duration_since(entry.eligible_since)), unserved: served.unserved(id) })
             .collect();
         minds.sort_by_key(|upcoming| upcoming.slack);
-        Horizon { minds }
+        Horizon { now: served.now(), minds }
     }
 
-    fn say(&self, now: Instant) {
-        self.horizon.say(self.horizon(now));
+    /// Say the horizon: when a need, a hosting or a turn's end changes it, and when the Core changes mind (who has
+    /// gone unserved changes only as a mind starts or stops stepping, so between those the order by `unserved` holds).
+    pub(super) fn say(&self, now: Instant, served: &impl Served<PersonaId>) {
+        self.horizon.say(self.horizon(now, served));
     }
 }
 
@@ -200,6 +202,19 @@ mod tests {
     const AIKO: PersonaId = PersonaId(Uuid::from_u128(1));
     const BENCHY: PersonaId = PersonaId(Uuid::from_u128(2));
 
+    /// A Core that has stepped nobody: frame zero, every mind unmeasured.
+    struct Unstepped;
+
+    impl Served<PersonaId> for Unstepped {
+        fn now(&self) -> continuum_sage::readiness::Frame {
+            continuum_sage::readiness::Frame(0)
+        }
+
+        fn unserved(&self, _: &PersonaId) -> continuum_sage::decide::Measured<u64> {
+            continuum_sage::decide::Measured::Unmeasured
+        }
+    }
+
     fn leaked<T>(value: T) -> &'static T {
         Box::leak(Box::new(value))
     }
@@ -219,14 +234,14 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Submission>();
         let weak = tx.downgrade();
         let wake: Wake = Box::new(move || weak.upgrade().is_some_and(|tx| tx.send(Submission::NeedsChanged).is_ok()));
-        let mut hosted = Hosted::register(registry, leaked(HorizonSayer::on(bus)), wake, Instant::now());
+        let mut hosted = Hosted::register(registry, leaked(HorizonSayer::on(bus)), wake, Instant::now(), &Unstepped);
 
         registry.say(AIKO.0, Hosting::Hosted { need: Urgency::Want });
         registry.say(BENCHY.0, Hosting::Hosted { need: Urgency::Content });
         assert!(!rx.is_empty(), "parked or between learning chunks, the engine's queue is not empty");
         assert!(matches!(rx.try_recv(), Ok(Submission::NeedsChanged)));
         assert!(rx.try_recv().is_err(), "two changes before a drain: one wake");
-        hosted.fold(Instant::now());
+        hosted.fold(Instant::now(), &Unstepped);
         let horizon = said(bus);
         assert_eq!(horizon.first(), Some(&AIKO), "a bounded need is more pressed than content: {horizon:?}");
         assert_eq!(horizon.len(), 2, "a resident with nothing queued is on the horizon");
@@ -238,12 +253,41 @@ mod tests {
     fn host(registry: &'static Registry, need: Urgency) -> (Hosted, Instant) {
         let at = Instant::now();
         registry.say(AIKO.0, Hosting::Hosted { need });
-        (Hosted::register(registry, leaked(HorizonSayer::on(leaked(Bus::new()))), Box::new(|| true), at), at)
+        (Hosted::register(registry, leaked(HorizonSayer::on(leaked(Bus::new()))), Box::new(|| true), at, &Unstepped), at)
     }
 
     // what this catches: a resident whose age restarts at her turn's submission (composing time hidden from the lane),
     // an executable turn whose need change is lost, or an unhost and rehost between two drains folded as a need change
     // of the old hosting, so the old turn keeps the new entry and its end resets her new eligibility (Codex, d050a6b2a8).
+    // what this catches: a horizon said without the lane's clock, so a readiness part (the pager) would age minds on
+    // a count of its own. The frame and each mind's frames unserved are the served clock's, and a mind it never
+    // stepped is unmeasured, never zero.
+    #[test]
+    fn the_horizon_carries_the_lanes_frame_and_each_minds_frames_unserved() {
+        use continuum_sage::decide::Measured;
+        use continuum_sage::readiness::Frame;
+        struct AikoStepped;
+        impl Served<PersonaId> for AikoStepped {
+            fn now(&self) -> Frame {
+                Frame(40)
+            }
+            fn unserved(&self, mind: &PersonaId) -> Measured<u64> {
+                if *mind == AIKO { Measured::Value(7) } else { Measured::Unmeasured }
+            }
+        }
+        let registry = leaked(Registry::default());
+        let bus = leaked(Bus::new());
+        let mut hosted = Hosted::register(registry, leaked(HorizonSayer::on(bus)), Box::new(|| true), Instant::now(), &Unstepped);
+        registry.say(AIKO.0, Hosting::Hosted { need: Urgency::Want });
+        registry.say(BENCHY.0, Hosting::Hosted { need: Urgency::Want });
+        hosted.fold(Instant::now(), &AikoStepped);
+        let Some(latest) = bus.reader::<Horizon<PersonaId>>(HORIZON, Key::ONE).latest() else { panic!("test: the horizon was said") };
+        assert_eq!(latest.value.now, Frame(40));
+        let unserved = |id: PersonaId| latest.value.minds.iter().find(|upcoming| upcoming.mind == id).map(|upcoming| upcoming.unserved);
+        assert_eq!(unserved(AIKO), Some(Measured::Value(7)));
+        assert_eq!(unserved(BENCHY), Some(Measured::Unmeasured));
+    }
+
     #[test]
     fn her_turn_inherits_her_eligibility_and_a_rehost_before_one_drain_starts_her_afresh() {
         let registry = leaked(Registry::default());
@@ -251,18 +295,18 @@ mod tests {
         let a = AnswerSeq(1);
         assert_eq!(hosted.admitted(AIKO, a, hosted_at), Some(Eligible { since: hosted_at, need: Urgency::Content }));
         registry.say(AIKO.0, Hosting::Hosted { need: Urgency::Urgent });
-        assert_eq!(hosted.fold(hosted_at), vec![(a, Urgency::Urgent)], "her running turn takes her new need");
+        assert_eq!(hosted.fold(hosted_at, &Unstepped), vec![(a, Urgency::Urgent)], "her running turn takes her new need");
 
         registry.say(AIKO.0, Hosting::Unhosted);
         registry.say(AIKO.0, Hosting::Hosted { need: Urgency::Want });
         let rehosted_at = hosted_at + Duration::from_millis(5);
-        assert_eq!(hosted.fold(rehosted_at), Vec::new(), "a rehost is a new hosting, never a need change of A");
-        hosted.ended(AIKO, a, rehosted_at + Duration::from_millis(5));
+        assert_eq!(hosted.fold(rehosted_at, &Unstepped), Vec::new(), "a rehost is a new hosting, never a need change of A");
+        hosted.ended(AIKO, a, rehosted_at + Duration::from_millis(5), &Unstepped);
         let b = AnswerSeq(2);
         assert_eq!(hosted.admitted(AIKO, b, rehosted_at), Some(Eligible { since: rehosted_at, need: Urgency::Want }), "A's end is not the new hosting's");
 
         let ended_at = rehosted_at + Duration::from_millis(9);
-        hosted.ended(AIKO, b, ended_at);
+        hosted.ended(AIKO, b, ended_at, &Unstepped);
         assert_eq!(hosted.admitted(AIKO, AnswerSeq(3), ended_at).map(|eligible| eligible.since), Some(ended_at), "eligible again from her turn's end");
     }
 
@@ -278,15 +322,15 @@ mod tests {
         assert_eq!(hosted.admitted(AIKO, b, b_at), Some(Eligible { since: b_at, need: Urgency::Content }), "B waits in her queue from its submission");
         hosted.admitted(AIKO, c, b_at);
         registry.say(AIKO.0, Hosting::Hosted { need: Urgency::Want });
-        assert_eq!(hosted.fold(b_at), vec![(a, Urgency::Want), (b, Urgency::Want), (c, Urgency::Want)], "a need change reaches every turn of hers");
+        assert_eq!(hosted.fold(b_at, &Unstepped), vec![(a, Urgency::Want), (b, Urgency::Want), (c, Urgency::Want)], "a need change reaches every turn of hers");
 
-        hosted.ended(AIKO, b, b_at); // cancelled while A runs
-        hosted.ended(AIKO, a, b_at);
+        hosted.ended(AIKO, b, b_at, &Unstepped); // cancelled while A runs
+        hosted.ended(AIKO, a, b_at, &Unstepped);
         let d = AnswerSeq(4);
         assert_eq!(hosted.admitted(AIKO, d, b_at), Some(Eligible { since: b_at, need: Urgency::Want }), "C is still hers: D queues behind it");
-        hosted.ended(AIKO, c, b_at);
+        hosted.ended(AIKO, c, b_at, &Unstepped);
         let preparing_at = b_at + Duration::from_millis(1);
-        hosted.ended(AIKO, d, preparing_at);
+        hosted.ended(AIKO, d, preparing_at, &Unstepped);
         assert_eq!(hosted.admitted(AIKO, AnswerSeq(5), preparing_at).map(|eligible| eligible.since), Some(preparing_at), "with none left, eligible from the last end");
     }
 }

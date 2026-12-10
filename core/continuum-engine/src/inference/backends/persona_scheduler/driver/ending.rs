@@ -70,7 +70,7 @@ impl Driver<'_, '_> {
             }
         };
         self.finish_one_off(&turn);
-        self.hosted.ended(turn.id, turn.answer, std::time::Instant::now());
+        self.hosted.ended(turn.id, turn.answer, std::time::Instant::now(), &self.lane);
         self.emit.send(emit::Out::End { answer: turn.answer, event });
     }
 

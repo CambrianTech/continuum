@@ -135,6 +135,11 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         self.history.frame()
     }
 
+    /// Frames since `mind` last stepped (`LaneHistory::unserved`).
+    pub fn unserved(&self, mind: &K) -> Measured<u64> {
+        self.history.unserved(mind)
+    }
+
     pub fn situation(&self) -> &Situation<K> {
         &self.situation
     }

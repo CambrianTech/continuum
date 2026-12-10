@@ -71,7 +71,7 @@ fn by() -> Provenance {
 }
 
 fn horizon(minds: &[(u8, u64)]) -> Horizon<u8> {
-    Horizon { minds: minds.iter().map(|&(mind, slack_ms)| Upcoming { mind, slack: Slack::Within(Duration::from_millis(slack_ms)) }).collect() }
+    Horizon { now: super::Frame::default(), minds: minds.iter().map(|&(mind, slack_ms)| Upcoming { mind, slack: Slack::Within(Duration::from_millis(slack_ms)), unserved: crate::decide::Measured::Unmeasured }).collect() }
 }
 
 async fn until(table: &mut continuum_flow::dataflow::Reader<Table<u8, &'static str>>, done: impl Fn(&Table<u8, &'static str>) -> bool) -> Table<u8, &'static str> {

@@ -27,6 +27,7 @@ impl Driver<'_, '_> {
             self.lane.observe(Observation::SwitchedIn { mind: turn.id, took }); // her switch's price; who holds the Core is the engine's
             turn.spent.switch += took;
             turn.spent.switches += 1;
+            self.hosted.say(switching + took, &self.lane); // the Core changed mind: who has gone unserved changed
         }
         if matches!(turn.phase, Phase::Waiting) {
             let resuming = Instant::now();
