@@ -394,6 +394,8 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
     let mut next_turn: HashMap<PersonaId, usize> = minds.iter().map(|m| (*m, 0)).collect();
     let mut state: HashMap<PersonaId, State> = minds.iter().map(|m| (*m, State::Thinking { until: recorded.turns[m][0].ready_at })).collect();
     let mut active: Option<PersonaId> = None;
+    // the active mind's service since her bind, as the engine records it (`PersonaEngine::holding`): her tenure
+    let mut served = Duration::ZERO;
     let mut out = Result::default();
     let mut transfers: HashMap<PersonaId, usize> = HashMap::new();
     let mut decoded: HashMap<PersonaId, usize> = HashMap::new();
@@ -458,6 +460,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                 waited: now.saturating_sub(ready_since),
                 deadline: turn.urgency.wait_bound(),
                 phase: if prompt_left > 0 { Phase::Prefill { remaining: prompt_left, at } } else { Phase::Decode },
+                held: if active == Some(*mind) { served } else { Duration::ZERO },
             };
             if active == Some(*mind) {
                 core.offer(m, true);
@@ -518,6 +521,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                 out.transfer += transfer;
                 core.observe(Observation::SwitchedIn { mind: *mind, took: transfer });
                 active = Some(*mind);
+                served = Duration::ZERO;
             }
             if !started {
                 core.observe(Observation::Reused { mind: *mind, reused: turn.at, prompt: turn.at + turn.prompt });
@@ -553,6 +557,9 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                 out.decode_steps += 1;
                 (1, (false, at), took)
             };
+            if active == Some(*mind) {
+                served += took; // her step's time; the bind before it is not her service
+            }
             let took = took + transfer;
             took_total = took_total.max(took);
             core.observe(Observation::Stepped { mind: *mind, took, tokens, at: prefill.1, prefill: prefill.0, switched });
