@@ -69,7 +69,7 @@ impl std::error::Error for InRoomError {}
 
 /// Publish `text` into `room` as an Event frame with an optional body-hint header.
 /// Used for act receipts that must not wake agents the way Message does.
-pub type RoomEvent = fn(persona: Uuid, room: Uuid, text: &str, hint: Option<&str>) -> SlotFuture<Option<Result<(), InRoomError>>>;
+pub type RoomEvent = fn(persona: Uuid, room: Uuid, text: String, hint: Option<String>) -> SlotFuture<Option<Result<(), InRoomError>>>;
 
 static ROOM_EVENT: RwLock<Option<RoomEvent>> = RwLock::new(None);
 
@@ -83,7 +83,7 @@ pub async fn publish_as_event(persona: Uuid, room: Uuid, text: &str, hint: Optio
         missing("room_event");
         return None;
     };
-    event(persona, room, text, hint).await
+    event(persona, room, text.to_string(), hint.map(|h| h.to_string())).await
 }
 
 // ─── The card carry ──────────────────────────────────────────────────────────────────────
