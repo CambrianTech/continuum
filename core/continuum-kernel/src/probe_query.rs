@@ -326,7 +326,6 @@ pub fn scan_ledger(
         .filter(|p| p.is_file())
         .collect();
     let live = dir.join(LEDGER_BASENAME);
-    let live = dir.join(LEDGER_BASENAME);
     if live.is_file() {
         paths.push(live);
     }
@@ -657,7 +656,7 @@ mod tests {
         for gen in 1..=DEFAULT_MAX_LOG_FILES {
             let path = dir.path().join(format!("{LEDGER_BASENAME}.{gen}"));
             let mut f = File::create(&path).unwrap();
-            writeln!(f, "{}", row("persona.act.observed", (gen as u64) * 100, &format!("gen_{gen}"), ("v", gen))).unwrap();
+            writeln!(f, "{{\"captured_at_ms\":{},\"class\":\"persona.act.observed\",\"uri_chain\":[],\"message\":\"gen_{gen}\",\"fields\":{{\"v\":\"{}\"}}}}", (gen as u64) * 100, gen).unwrap();
         }
         // Live file gets the newest timestamp.
         let live = dir.path().join(LEDGER_BASENAME);
