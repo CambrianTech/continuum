@@ -7,8 +7,8 @@ import { transcriptStyles } from './transcript';
 import { personaHomeStyles } from './personaHome';
 import { settingsCanvasStyles } from './settingsCanvas';
 import { liveCallStyles } from './liveCall';
+import { mobileCallStyles } from './mobileCall';
 import { universeStyles } from './universe';
-
 export const chatWidgetStyles = [
   shellStyles,
   consoleStyles,
@@ -17,5 +17,6 @@ export const chatWidgetStyles = [
   personaHomeStyles,
   settingsCanvasStyles,
   liveCallStyles,
+  mobileCallStyles,
   universeStyles,
 ];
