@@ -55,6 +55,15 @@ impl Links<char> for Card {
     }
 }
 
+/// A tier nothing fills.
+struct Open;
+
+impl Room for Open {
+    fn free(&self, _at: Placement) -> u64 {
+        u64::MAX
+    }
+}
+
 type Paged = Table<char, PageRefusal>;
 
 /// A pager on a card with one DMA link, its table, the lane's horizon, and every fence it started.
@@ -69,7 +78,7 @@ struct Rig {
 fn card(bus: &'static Bus) -> Rig {
     let fences: Fences = Arc::new(Mutex::new(Vec::new()));
     let (said, starts) = tokio::sync::mpsc::unbounded_channel();
-    let Ok(part) = Readiness::new(Pager::new(Card(Dma { starts: said, fences: Arc::clone(&fences) }), VRAM, PINNED), bus) else { panic!("test: the topic is free") };
+    let Ok(part) = Readiness::new(Pager::new(Card(Dma { starts: said, fences: Arc::clone(&fences) }), VRAM, PINNED, Arc::new(Open)), bus) else { panic!("test: the topic is free") };
     let pager = start(part, bus, OwnerId(uuid::Uuid::from_u128(9)), 1);
     let table = bus.reader::<Paged>(PAGED, Key::ONE);
     let Ok(lane) = bus.publisher::<Horizon<char>>(HORIZON, Key::ONE) else { panic!("test: the horizon is free") };
@@ -202,7 +211,7 @@ impl Subtree<char> for Counted {
 #[test]
 fn the_pager_ranks_a_mind_once_per_placement_change_never_per_ask() {
     let (starts, _) = tokio::sync::mpsc::unbounded_channel();
-    let mut pager = Pager::new(Card(Dma { starts, fences: Fences::default() }), VRAM, PINNED);
+    let mut pager = Pager::new(Card(Dma { starts, fences: Fences::default() }), VRAM, PINNED, Arc::new(Open));
     let Ok(mut region) = Region::host(TierKind::Pinned, 4096, 64) else { panic!("test: a parked block") };
     region.as_mut_slice().fill(1);
     let slab = Slab::new('a', region);
@@ -227,8 +236,8 @@ mod pool {
     use super::*;
     use std::sync::atomic::AtomicU64;
 
-    /// The pool's link in: the fork's page-in. It reserves her rows' cells or, when the pool has too few free, says so
-    /// and changes nothing (the fork's `no_free_cell`).
+    /// The pool's link in: the fork's page-in, taking her rows' cells. The fork answers a full pool with
+    /// `no_free_cell`; here that is a failed test, since the pager reads the pool's room first.
     struct In {
         dma: Dma,
         cells: u64,
@@ -241,10 +250,7 @@ mod pool {
         }
         fn start(&self, block: &Block<char>, to: Placement) -> Result<Transfer, LinkRefusal> {
             let rows = block.region().len() as u64;
-            if self.used.load(Ordering::Acquire) + rows > self.cells {
-                return Err(LinkRefusal::Unclaimed(to));
-            }
-            self.used.fetch_add(rows, Ordering::AcqRel);
+            assert!(self.used.fetch_add(rows, Ordering::AcqRel) + rows <= self.cells, "a move in is never issued into a full pool");
             self.dma.start(block, to)
         }
     }
@@ -268,6 +274,18 @@ mod pool {
             fences.push((block.key().to_ascii_uppercase(), Arc::clone(&fence)));
             assert!(self.starts.send(block.key().to_ascii_uppercase()).is_ok(), "the test hears every move");
             Ok(Transfer::into_region(Instant::now(), to, Box::new(Fence(fence)), into))
+        }
+    }
+
+    /// The pool's own count of its free cells.
+    struct Cells {
+        cells: u64,
+        used: Arc<AtomicU64>,
+    }
+
+    impl Room for Cells {
+        fn free(&self, _at: Placement) -> u64 {
+            self.cells.saturating_sub(self.used.load(Ordering::Acquire))
         }
     }
 
@@ -317,7 +335,7 @@ mod pool {
         let used = Arc::new(AtomicU64::new(0));
         let into = In { dma: Dma { starts: said.clone(), fences: Arc::clone(&fences) }, cells, used: Arc::clone(&used) };
         let out = Out { starts: said, fences: Arc::clone(&fences), used: Arc::clone(&used) };
-        let Ok(part) = Readiness::new(Pager::new(Tight(into, out), VRAM, PINNED), bus) else { panic!("test: the topic is free") };
+        let Ok(part) = Readiness::new(Pager::new(Tight(into, out), VRAM, PINNED, Arc::new(Cells { cells, used: Arc::clone(&used) })), bus) else { panic!("test: the topic is free") };
         let pager = start(part, bus, OwnerId(uuid::Uuid::from_u128(9)), 1);
         let table = bus.reader::<Paged>(PAGED, Key::ONE);
         let Ok(lane) = bus.publisher::<Horizon<char>>(HORIZON, Key::ONE) else { panic!("test: the horizon is free") };
