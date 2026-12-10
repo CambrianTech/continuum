@@ -105,7 +105,7 @@ pub fn record(durable: &Path) -> Result<(), String> {
 /// moved by deploys. Every deploy builds from this worktree; the main checkout stays clean.
 /// Returns `None` when continuum home cannot be resolved (fresh binary outside any checkout).
 pub fn deploy_worktree_path() -> Option<PathBuf> {
-    continuum_base::paths::continuum_home().ok().map(|home| home.join("cache/deploy-checkout"))
+    continuum_base::home::continuum_home().ok().map(|home| home.join("cache/deploy-checkout"))
 }
 
 #[cfg(test)]

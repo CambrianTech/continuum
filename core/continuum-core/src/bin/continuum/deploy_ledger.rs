@@ -463,20 +463,43 @@ pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, 
             .to_string()),
     }
 
-    // Freshly created worktrees have empty submodule directories. Initialize them first
-    // (writes config only; `align` below runs update to clone + checkout).
+    // Freshly created detached worktrees have empty submodule directories (no .git files).
+    // `submodule update --init` alone only initializes already-registered submodules whose
+    // .git file exists; it does not clone. We need sync to register all URLs from .gitmodules
+    // into .git/config, then init+update to clone every submodule (including ones that were
+    // present but never registered — the enrico case documented in card a1e1af51).
     let _ = continuum_core::system_resources::bounded_command::capture(
         "git",
         &[
             "-C", worktree.to_string_lossy().as_ref(),
-            "-c", "submodule.recurse=false",
-            "submodule", "update", "--init"
+            "submodule", "sync",
         ]
             .iter()
             .copied()
             .collect::<Vec<_>>(),
         std::time::Duration::from_secs(60),
     );
+
+    // Clone + checkout every registered submodule (quiet, recursive). This handles both:
+    // - Fresh directories that need cloning (the enrico unregistered case)
+    // - Directories whose .git file exists but point at the wrong commit
+    let result = continuum_core::system_resources::bounded_command::capture(
+        "git",
+        &[
+            "-C", worktree.to_string_lossy().as_ref(),
+            "submodule", "update", "--quiet", "--recursive", "--init"
+        ]
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        std::time::Duration::from_secs(120),
+    );
+    if let continuum_core::system_resources::bounded_command::Captured::Exited { code, .. } = &result {
+        if *code != Some(0) {
+            return Err("deploy-consume: cannot init submodules in the new worktree at {}; check git logs"
+                .to_string());
+        }
+    }
 
     // Align submodules in the new worktree (they share `.git/modules` with the main repo,
     // but the working trees need to be initialized).
