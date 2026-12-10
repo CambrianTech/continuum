@@ -267,6 +267,14 @@ impl PersonaBlocks {
         }
     }
 
+    /// The cells of a unified pool no sequence holds now; 0 where each sequence has a stream of its own. What the
+    /// pool's owner reads before it brings a mind's rows in, so it puts another mind's out first when hers need
+    /// more and a load is never answered `no_free_cell` (UNIFIED-PAGING.md, the pager makes room).
+    pub fn pool_free_cells(ctx: &mut Context<'_>) -> u32 {
+        // SAFETY: `ctx` is a live context; the fork only counts its cells.
+        unsafe { sys::llama_persona_pool_free_cells(ctx.as_ptr()) }
+    }
+
     /// Build her KV storage over `memory..memory+len`, once, before her first bind: from then on binding
     /// her points the stream at it and saving her points it away, and no byte of KV is copied.
     /// `unsupported` where a KV device cannot wrap host memory; `layout_mismatch` when `len` is short.
