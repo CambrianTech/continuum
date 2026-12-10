@@ -1,6 +1,7 @@
 //! Install/uninstall of the supervisor, CLI, core and airc arms.
 
 use super::*;
+use continuum_host::install::registrar::RegistrarMode;
 
 // =============================================================================
 // install — converge this machine to the contract, from the binary (Joel 2026-09-18:
@@ -507,85 +508,27 @@ pub(super) async fn install_airc(check: bool) -> Result<supervisor_install::ArmR
 /// The `airc` a login shell would run, if it runs at all (`--version` answers).
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) fn airc_on_path() -> Option<PathBuf> {
-    use supervisor_install::quiet_command;
-    let finder = if cfg!(windows) { "where" } else { "which" };
-    let out = quiet_command(finder).arg("airc").output().ok()?;
-    let found = String::from_utf8_lossy(&out.stdout).lines().next().map(|l| PathBuf::from(l.trim()))?;
-    let runs = out.status.success()
-        && quiet_command(&found)
-            .arg("--version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-    runs.then_some(found)
+    continuum_host::install::path_finder::find_on_path("airc")
 }
 
-#[cfg(any(windows, target_os = "macos"))]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum RegistrarMode {
-    /// Read only: `--check` / `-Check`. Never elevates.
-    Check,
-    /// Register or repair; on Windows the registrar asks for elevation only if the
-    /// existing task needs it, through its own consent path.
-    Repair,
-}
+// RegistrarMode is imported from continuum_host::install::registrar.
 
 /// Run airc's own supervisor registrar from the checkout airc was installed from.
 /// `Err` carries the registrar's own words (the drift, or why it could not run).
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) fn airc_registrar(airc: &Path, mode: RegistrarMode) -> Result<(), String> {
-    use supervisor_install::quiet_command;
     let home = PathBuf::from(home_dir()?);
     let marker = home.join(".airc").join("install-source");
     let source = std::fs::read_to_string(&marker)
         .map_err(|e| format!("cannot read {} to find airc's checkout: {e}; run `airc update`", marker.display()))?;
     let source = PathBuf::from(source.trim());
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let registrar = source.join("unix").join("register-autostart.sh");
-        if !registrar.is_file() {
-            return Err(format!("this airc predates its supervisor registrar ({} is missing); run `airc update`", registrar.display()));
+    let (result, stdout) = continuum_host::install::registrar::run_registrar(&source, airc, mode);
+    if result.is_ok() && mode == RegistrarMode::Repair {
+        if let Some(out) = stdout {
+            print!("  airc: {}", out);
         }
-        let mut command = quiet_command("bash");
-        command.arg(&registrar).arg(airc);
-        if mode == RegistrarMode::Check {
-            command.arg("--check");
-        }
-        command
-    };
-    #[cfg(windows)]
-    let mut command = {
-        let registrar = source.join("windows").join("register-autostart.ps1");
-        if !registrar.is_file() {
-            return Err(format!("this airc predates its supervisor registrar ({} is missing); run `airc update`", registrar.display()));
-        }
-        let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is unset")?;
-        let shell = PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-        let mut command = quiet_command(shell);
-        command
-            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File"])
-            .arg(&registrar)
-            .arg("-AircPath")
-            .arg(airc)
-            // Native module discovery across pwsh callers, as the scheduler seam does.
-            .env_remove("PSModulePath");
-        if mode == RegistrarMode::Check {
-            command.arg("-Check");
-        }
-        command
-    };
-    let out = command
-        .current_dir(&home)
-        .output()
-        .map_err(|e| format!("cannot run airc's supervisor registrar: {e}"))?;
-    if out.status.success() {
-        if mode == RegistrarMode::Repair {
-            print!("  airc: {}", String::from_utf8_lossy(&out.stdout));
-        }
-        return Ok(());
     }
-    let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    Err(if said.is_empty() { format!("airc's registrar exited {}", out.status) } else { said })
+    result
 }
 
 /// The macOS supervisor arm of `continuum install` (card a1bd8b58): READ the registered

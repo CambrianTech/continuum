@@ -19,8 +19,9 @@ pub enum RegistrarMode {
 }
 
 /// Run airc's supervisor registrar from the checkout identified by `source_dir` (the directory
-/// containing `.airc/install-source`). Returns `Ok(())` on success; `Err` carries the registrar's
-/// stderr or exit status on failure.
-pub fn run_registrar(source_dir: &std::path::Path, airc_path: &std::path::Path, mode: RegistrarMode) -> Result<(), String> {
+/// containing `.airc/install-source`). Returns `(result, captured_stdout)` — on success stdout
+/// is captured so install.rs can print it for Repair mode; on failure stderr and exit status are
+/// returned as an error string.
+pub fn run_registrar(source_dir: &std::path::Path, airc_path: &std::path::Path, mode: RegistrarMode) -> (Result<(), String>, Option<String>) {
     os::run_registrar(source_dir, airc_path, mode)
 }
