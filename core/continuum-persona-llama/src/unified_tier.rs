@@ -562,6 +562,9 @@ fn native(mind: MindId, reason: &'static str, refusal: PersonaRefusal) -> TierRe
         },
         os_error: io.os_error,
     });
+    if refusal.no_free_cell() {
+        return TierRefusal { tier: TIER, mind, reason, native: Native::NoRoom };
+    }
     TierRefusal { tier: TIER, mind, reason, native: Native::Refused { status: refusal.status, name: refusal.name, os } }
 }
 

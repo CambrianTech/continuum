@@ -57,6 +57,13 @@ pub enum StageError {
     Tier(#[from] TierRefusal),
 }
 
+impl StageError {
+    /// The tier had no room for her blocks: nothing changed and she is returned.
+    pub fn no_room(&self) -> bool {
+        matches!(self, Self::Tier(TierRefusal { native: crate::residency::Native::NoRoom, .. }))
+    }
+}
+
 /// Why a decode step was not submitted. Nothing was submitted.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DecodeError {
