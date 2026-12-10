@@ -67,6 +67,8 @@ pub struct ContextParams {
     /// prompts >1k tokens fail `llama_decode` with rc=1 ("no KV slot").
     /// Single-persona chat only uses sequence 0, so default to 1.
     pub n_seq_max: u32,
+    /// How the sequences hold their K/V: a stream each, or one pool they all draw cells from.
+    pub kv: KvLayout,
     /// Flash attention setting. Default `Auto` — runtime picks per-backend.
     pub flash_attn: FlashAttn,
     /// KV cache element type for K. Default `F16` (lossless).
@@ -119,6 +121,18 @@ impl ContextParams {
     }
 }
 
+/// How a context's sequences hold their K/V (`llama_context_params.kv_unified`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KvLayout {
+    /// A stream per sequence, each `n_ctx / n_seq_max` cells: a sequence's window is reserved whether she uses it or
+    /// not.
+    Streams,
+    /// One pool of `n_ctx` cells every sequence draws from, each attending to her own cells through her row list (the
+    /// fork's `llama-kv-cache-pool.cpp`): a sequence holds the cells her context touches, and sequences in it share
+    /// cells by reference (`Context::share_prefix`).
+    Pool,
+}
+
 impl Default for ContextParams {
     fn default() -> Self {
         Self {
@@ -126,6 +140,7 @@ impl Default for ContextParams {
             n_batch: 512,
             n_ubatch: 512,
             n_seq_max: 1,
+            kv: KvLayout::Streams,
             flash_attn: FlashAttn::Auto,
             type_k: KvCacheType::F16,
             type_v: KvCacheType::F16,
@@ -151,6 +166,21 @@ pub struct Context<'m> {
     /// it past a reply, so it lives exactly as long as the context. Declared after `ptr` for the
     /// same reason as `_observer`. `None` until the context first learns.
     pub(super) learn_callbacks: Option<Box<super::learn::CallbackHolder>>,
+    /// How its sequences hold their K/V, as it was created.
+    pub(super) kv: KvLayout,
+}
+
+/// Why a prefix was not shared between two sequences: nothing changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ShareRefusal {
+    #[error("the context holds a stream per sequence: cells are shared only inside one pool")]
+    NotAPool,
+    #[error("the donor holds {held:?} as her last position, short of the {upto} positions asked for")]
+    DonorShort { held: Option<super::Pos>, upto: super::Pos },
+    #[error("the sequence already holds positions to {held}: a prefix is shared into an empty one")]
+    NotEmpty { held: super::Pos },
+    #[error("no position was asked for")]
+    Nothing,
 }
 
 impl<'m> Context<'m> {
@@ -391,6 +421,39 @@ impl<'m> Context<'m> {
             sys::llama_memory_seq_pos_max(mem, seq_id)
         };
         super::Pos::from_native(native)
+    }
+
+    /// How its sequences hold their K/V.
+    pub fn kv_layout(&self) -> KvLayout {
+        self.kv
+    }
+
+    /// `her` sequence takes `donor`'s first `upto` positions by reference: her sequence joins the donor's cells in
+    /// the pool and no byte is copied (`llama_memory_seq_cp` inside one stream). Her recurrent state becomes the
+    /// donor's as it stands, so the donor must stand exactly at `upto` for a model with recurrent layers to give
+    /// her the prefix's state (the caller's contract: CONTINUUM-ENGINE section 6, "Recurrent state shares only at a
+    /// checkpoint"). Refused, changing nothing, outside a pool, past what the donor holds, or into a sequence that
+    /// already holds positions.
+    pub fn share_prefix(&mut self, donor: i32, her: i32, upto: super::Pos) -> Result<(), ShareRefusal> {
+        if self.kv != KvLayout::Pool {
+            return Err(ShareRefusal::NotAPool);
+        }
+        if upto == super::Pos::ZERO {
+            return Err(ShareRefusal::Nothing);
+        }
+        let held = self.memory_seq_pos_max(donor);
+        if !held.is_some_and(|last| last.get() + 1 >= upto.get()) {
+            return Err(ShareRefusal::DonorShort { held, upto });
+        }
+        if let Some(held) = self.memory_seq_pos_max(her) {
+            return Err(ShareRefusal::NotEmpty { held });
+        }
+        // SAFETY: a live context; both sequences are within its n_seq_max (the positions above were read through them).
+        unsafe {
+            let mem = sys::llama_get_memory(self.ptr.as_ptr());
+            sys::llama_memory_seq_cp(mem, donor, her, 0, upto.native());
+        }
+        Ok(())
     }
 }
 

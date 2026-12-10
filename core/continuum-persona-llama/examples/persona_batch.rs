@@ -10,6 +10,8 @@
 //!
 //!   - genes: each mind may wear her own (the adapters after the counts, mind i the (i mod n)-th): one step serves
 //!     minds under different genes, each on her own rows (fork #172), and the arms must still agree.
+//!   - a pool whose batch is slower than a stream each, or decodes another mind's cells: the same batch is run a
+//!     third time with every mind a sequence of one pool (`KvLayout::Pool`).
 //!
 //! cargo run --release --features metal,test-fixtures --example persona_batch -- <model.gguf> <minds> <prompt_tokens> <decode_tokens> [adapter.gguf ...]
 
@@ -19,7 +21,7 @@ use std::time::{Duration, Instant};
 use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
 use continuum_persona_engine::residency::{Direction, Execute, Tier};
 use continuum_persona_llama::{base_genes, Blocks, Genes, KvHome, Step, Tokens, UnifiedTier};
-use llama::{ContextParams, FlashAttn, Model, ModelParams, Pos};
+use llama::{ContextParams, FlashAttn, KvLayout, Model, ModelParams, Pos};
 
 fn argmax(logits: &[f32]) -> i32 {
     let mut best = (0usize, f32::MIN);
@@ -41,12 +43,12 @@ struct Arm {
     took: Duration,
 }
 
-fn arm(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], batched: bool) -> Result<Arm, String> {
+fn arm(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], batched: bool, kv: KvLayout) -> Result<Arm, String> {
     let minds = prompts.len();
     let window = prompts.iter().map(Vec::len).max().unwrap_or(0) + forced.len() + 64; // unwrap_or: no minds, no window
     let streams = u32::try_from(minds).map_err(|e| e.to_string())?;
     let n_ctx = u32::try_from(window).map_err(|e| e.to_string())?.checked_mul(streams).ok_or("the windows exceed a context")?;
-    let params = ContextParams { n_ctx, n_batch: 2048, n_ubatch: 2048, n_seq_max: streams, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };
+    let params = ContextParams { n_ctx, n_batch: 2048, n_ubatch: 2048, n_seq_max: streams, kv, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };
     let mut ctx = model.new_context(params)?;
     let kv_dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let (kv_home, _) = continuum_blocks::Instance::join(kv_dir.path(), "persona-batch").map_err(|e| e.to_string())?;
@@ -122,13 +124,17 @@ fn run() -> Result<(), String> {
         .map(|i| if adapters.is_empty() { base_genes() } else { Arc::from(vec![(Arc::clone(&adapters[i % adapters.len()]), 1.0f32)]) })
         .collect();
 
-    let shared = arm(&model, &prompts, &forced, &wears, false)?;
-    let batched = arm(&model, &prompts, &forced, &wears, true)?;
+    let shared = arm(&model, &prompts, &forced, &wears, false, KvLayout::Streams)?;
+    let batched = arm(&model, &prompts, &forced, &wears, true, KvLayout::Streams)?;
+    // the same batch with every mind a sequence of one pool (CONTINUUM-ENGINE section 6, "The pool is the page table")
+    let pooled = arm(&model, &prompts, &forced, &wears, true, KvLayout::Pool)?;
     let tps = |arm: &Arm| (forced.len() * minds) as f64 / arm.took.as_secs_f64();
     let mut worst = 0usize;
+    let mut worst_pooled = 0usize;
     for mind in 0..minds {
-        let differ = (0..forced.len()).filter(|&step| shared.picks[step][mind] != batched.picks[step][mind]).count();
-        worst = worst.max(differ);
+        let differ = |arm: &Arm| (0..forced.len()).filter(|&step| shared.picks[step][mind] != arm.picks[step][mind]).count();
+        worst = worst.max(differ(&batched));
+        worst_pooled = worst_pooled.max(differ(&pooled));
     }
     println!(
         "persona_batch: minds={minds} prompt={prompt_tokens} decode={} | time-shared {:.1} tok/s aggregate | batched {:.1} tok/s aggregate ({:.2}x) | per mind {:.1} vs {:.1} tok/s | worst mind's argmax disagreements {worst} of {}",
@@ -140,6 +146,14 @@ fn run() -> Result<(), String> {
         tps(&batched) / minds as f64,
         forced.len()
     );
+    println!(
+        "persona_batch: pooled batch {:.1} tok/s aggregate ({:.2}x time-shared, {:.2}x the stream batch) | worst mind's argmax disagreements {worst_pooled} of {}",
+        tps(&pooled),
+        tps(&pooled) / tps(&shared),
+        tps(&pooled) / tps(&batched),
+        forced.len()
+    );
+    let worst = worst.max(worst_pooled);
     if worst * 10 > forced.len() {
         return Err(format!("a batched mind's tokens disagree with her time-shared ones on {worst} of {} steps: a batch decoded the wrong state", forced.len()));
     }

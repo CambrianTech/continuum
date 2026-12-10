@@ -1132,16 +1132,54 @@ chains hold it. A mind's turn walks her chain against the index; the longest res
 sequence, and prefill starts at her first unmatched block. Students in one lesson share its whole head. A teacher
 studying her own work shares everything up to where the lesson diverges.
 
-**Shared at block level inside per-stream KV, not by a unified pool.** A unified pool (`kv_unified`) would share
-cells by tag (`seq_cp` adds a sequence to cells already in its stream, `llama-kv-cache.cpp:528-553`), but every
-mind's step then attends over the whole pool. Measured on the M5 (stock llama-batched-bench, Qwen3.6-35B-A3B
-Q4_K_M, 16k tokens a mind, nothing shared, 2026-12-06): decode 67.8 tok/s for one mind and 136.9 for four batched per
-stream, against 59.8 and 121.7 unified, 11-12% slower, and the masked attention grows with the pool. The fork's
-per-stream move is already a pointer on unified memory (a mind owns her storage and the stream views it,
-`llama-kv-cache-persona.cpp`), and it refuses a unified pool. So a stream's K/V becomes a table of pages: a
-shared block is one page that several streams' tables point at, and each stream attends over its own pages only.
-That is a paged K/V layout in the fork (its own files, one-line hooks), built after the replay below shows the
-shared tokens are worth it.
+**The pool is the page table** (2026-12-10; supersedes the 12-06 choice of per-stream pages). The 12-06 objection to a
+unified pool was stock `kv_unified`: every mind's step attended over the whole pool (59.8 against 67.8 tok/s for one
+mind on the M5). The fork's pool (`llama-kv-cache-pool.cpp`, card f3f7b030) removed it: every resident mind is a
+sequence of ONE stream and attends only to her own cells through her row list, so taking turns moves nothing, and a
+mind's cells move only when the pool needs them (pressure) or she parks. In that pool a shared block is what upstream
+already has: `seq_cp` inside one stream adds her sequence to the donor's cells and copies no byte
+(`llama-kv-cache.cpp:528-553`), and the pool keeps a cell while any sequence holds it. Proven by
+`tests/test-persona-pool-shared.cpp` (sage 863d7a335, the M5, 2026-12-10): a second mind takes a 96-token head by
+reference and prefills her tail only; her tail, both minds' next 40 steps, her steps with the donor paged out and the
+donor's after her page-in are byte-identical to never having shared, on the generated hybrid (CPU and Metal) and
+Qwen3.5-0.8B (Metal).
+
+**The same pool is what lets a step decode several minds.** Until 2026-12-10 the Core's context was a stream per bound
+mind, each a whole window reserved up front (`host_fit::WholeWindows`), so one stream fit on the M5 and on the 5090,
+the lane's batch width was 1 and no step ever decoded two minds (every recorded window: batch widths empty; the M5 at
+six minds, 12:00-12:15Z: median turn 55 s, gaps to 14 s, the Core busy the whole window, 72-81% of it decoding one
+mind a step). A window is a mind's address space, never a reservation: the pool is sized in cells by what memory
+holds, a sequence may use any of them, and how many minds are resident is how many cells their contexts touch.
+
+**Objects, one owner each.**
+- *The pool context* (`llama::KvLayout::Pool`): one context, its cells sized by the block layer's grant, a sequence
+  per resident mind. The engine's tier (`UnifiedTier`) serves it unchanged: the fork's save and bind dispatch to the
+  pool's page-out and page-in, so no second tier exists. Measured through the tier (`persona_batch`, the M5,
+  Qwen3.5-0.8B Q8_0, four minds at 2,000 tokens, 64 steps, beside the serving core, 2026-12-10 14:01Z): time-shared
+  29.0 tok/s aggregate, a batch over a stream each 83.2, the same batch over one pool 84.4 (2.91x time-shared), every
+  mind's argmax equal to her time-shared one on all 64 steps.
+- *`Share`, a verb of the tier*: `share(donor, her, upto)` attaches the donor's first `upto` positions to her
+  sequence. Unified and discrete memory differ only below it.
+- *`SharedBlocks`* (the index, `MindMemory`'s): `attach` answers the longest resident prefix and the donor holding it.
+- *A recurrent checkpoint is a block.* Taken at a block boundary where chains branch (a shared head's end, a lesson's
+  boundary), keyed by that boundary's `BlockKey`, priced in the one budget. A match counts to the deepest boundary
+  with one; the first sharer of a head takes it from the donor standing there, later ones from the checkpoint.
+- *The lane's batch width* is the count of resident minds mid-generation, told by the engine that binds them; the
+  window-sized stream count (`WholeWindows`, `LaneContract.streams`) is deleted.
+
+**Concurrency is SAGE components, never the lane's work.** `PrefixMatch` hears a mind's view appended and says her
+`Attached` (chain hashed and matched off the Core, ready before she reaches it). `Branches` watches where resident
+chains part and says which boundaries earn a checkpoint and which layout order would lengthen the common prefix (the
+tool surface parts minds at ~6.7k tokens on 2026-12-10; the view lays the common subtrees first).
+
+**Build order, each with its gate.**
+1. Fork: the shared-head test (done, 863d7a335).
+2. `llama` wrapper: `KvLayout::Pool` and `Context::share_prefix` (done; `persona_batch`'s third arm is its gate).
+3. `share` on the tier + `SharedBlocks` donor (done in the index): a second mind's prefill starts after the head.
+4. Launch and lane: pool cells from the block layer's grant, sequences by roster, batch width from the engine;
+   `WholeWindows` deleted. Gate: `lane_decisions --world` with batches, then a 15-minute M5 window against
+   12:00-12:15Z (median 55.0 s, p90 150.7 s, longest gap 14.2 s), and the 5090's against its own.
+5. `PrefixMatch` and `Branches` as components; the canonical tool order in the view.
 
 **Nothing shared is ever written.** A context is a FIFO (§6): cells before her tail never change, so a shared block
 needs no copy-on-write. She appends past the shared blocks into cells of her own, and a changed tail touches only

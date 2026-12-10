@@ -90,6 +90,9 @@ pub struct Attached {
     pub matched: usize,
     /// The part of `matched` her own previous chain held: what she reuses without sharing.
     pub own: usize,
+    /// Whose cells give her the blocks past `own`: the resident mind holding the most of her chain. `None` when no
+    /// other mind holds a block past her own.
+    pub donor: Option<MindId>,
 }
 
 impl Attached {
@@ -115,13 +118,23 @@ impl SharedBlocks {
             Some(previous) => previous.common(&chain),
             None => 0, // her first chain: she held no blocks of her own
         };
+        // the other mind whose chain runs furthest along hers: a held chain holds every ancestor, so she holds all
+        // of `matched` past `own`. Equal runs go to the lower id, so the choice never depends on map order.
+        let donor = self
+            .chains
+            .iter()
+            .filter(|(other, _)| **other != mind)
+            .map(|(other, held)| (held.common(&chain), std::cmp::Reverse((other.persona.0, other.epoch.0)), *other))
+            .filter(|(common, ..)| *common > own)
+            .max_by_key(|(common, order, _)| (*common, *order))
+            .map(|(.., other)| other);
         for key in &chain.keys {
             self.holders.entry(*key).and_modify(|count| *count = count.saturating_add(1)).or_insert(NonZeroU32::MIN);
         }
         if let Some(previous) = self.chains.insert(mind, chain) {
             self.release_keys(&previous.keys);
         }
-        Attached { matched, own }
+        Attached { matched, own, donor }
     }
 
     /// `mind` retires: each block only she held is released.
@@ -184,9 +197,9 @@ mod tests {
         let head: Vec<i32> = (0..8).collect();
         let first = [head.clone(), vec![100, 101, 102, 103]].concat();
         let second = [head, vec![200, 201, 202, 203]].concat();
-        assert_eq!(blocks.attach(mind(1), Chain::of(basis(), &first, BLOCK)), Attached { matched: 0, own: 0 });
+        assert_eq!(blocks.attach(mind(1), Chain::of(basis(), &first, BLOCK)), Attached { matched: 0, own: 0, donor: None });
         let attached = blocks.attach(mind(2), Chain::of(basis(), &second, BLOCK));
-        assert_eq!(attached, Attached { matched: 2, own: 0 });
+        assert_eq!(attached, Attached { matched: 2, own: 0, donor: Some(mind(1)) });
         assert_eq!(attached.shared(), 2);
         assert_eq!((blocks.held(), blocks.named()), (4, 6));
     }
@@ -200,7 +213,7 @@ mod tests {
         blocks.attach(mind(1), Chain::of(basis(), &shared, BLOCK));
         blocks.attach(mind(2), Chain::of(basis(), &[shared.clone(), vec![9, 9, 9, 9]].concat(), BLOCK));
         let next = blocks.attach(mind(2), Chain::of(basis(), &[shared, vec![7, 7, 7, 7]].concat(), BLOCK));
-        assert_eq!(next, Attached { matched: 2, own: 2 });
+        assert_eq!(next, Attached { matched: 2, own: 2, donor: None }, "her own blocks need no donor");
         assert_eq!(blocks.held(), 3);
         blocks.retire(mind(1));
         assert_eq!(blocks.held(), 3, "mind 2 still holds the head");
@@ -219,5 +232,19 @@ mod tests {
         let chain = Chain::of(other, &tokens, BLOCK);
         assert_eq!((chain.blocks(), chain.tokens()), (2, 8));
         assert_eq!(blocks.attach(mind(2), chain).matched, 0);
+    }
+
+    // what this catches: a donor that holds less of her chain than another resident mind (she would share a
+    // shorter prefix than the index matched), or a choice that changes with map order.
+    #[test]
+    fn the_donor_is_the_mind_holding_the_most_of_her_chain() {
+        let mut blocks = SharedBlocks::default();
+        let head: Vec<i32> = (0..4).collect();
+        let longer = [head.clone(), vec![5, 5, 5, 5]].concat();
+        blocks.attach(mind(3), Chain::of(basis(), &head, BLOCK));
+        blocks.attach(mind(2), Chain::of(basis(), &longer, BLOCK));
+        blocks.attach(mind(1), Chain::of(basis(), &longer, BLOCK));
+        let hers = [longer, vec![6, 6, 6, 6]].concat();
+        assert_eq!(blocks.attach(mind(4), Chain::of(basis(), &hers, BLOCK)), Attached { matched: 2, own: 0, donor: Some(mind(1)) });
     }
 }
