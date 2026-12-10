@@ -106,12 +106,16 @@ impl Subtree<char> for One {
     }
 }
 
-fn parked(key: char, byte: u8) -> Arc<dyn Subtree<char>> {
+fn parked_slab(key: char, byte: u8) -> Arc<Slab<char>> {
     let Ok(mut region) = Region::host(TierKind::Pinned, 4096, 64) else { panic!("test: a parked block") };
     region.as_mut_slice().fill(byte);
     let slab = Slab::new(key, region);
     slab.block_mut(|block| block.set_placement(PINNED));
-    Arc::new(One(slab))
+    slab
+}
+
+fn parked(key: char, byte: u8) -> Arc<dyn Subtree<char>> {
+    Arc::new(One(parked_slab(key, byte)))
 }
 
 fn ready(table: &Paged, mind: char) -> bool {
@@ -216,4 +220,83 @@ fn the_pager_ranks_a_mind_once_per_placement_change_never_per_ask() {
     let at = counted.1.load(Ordering::Acquire);
     assert!(matches!(pager.needs('a'), Needs::Work(_)), "her slab is away again, so there is a move to rank");
     assert_eq!(counted.1.load(Ordering::Acquire), at + 1, "a placement change ranks her again at the next ask");
+}
+
+/// Minds as regions of one KV pool (card f3f7b030, slice b2): the device tier holds fewer cells than every mind's rows.
+mod pool {
+    use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    /// The pool's link: the fork's page-in. It reserves her rows' cells or, when the pool has too few free, refuses
+    /// and changes nothing (the fork's `no_free_cell`).
+    struct Pool {
+        dma: Dma,
+        cells: u64,
+        used: Arc<AtomicU64>,
+    }
+
+    impl Link<char> for Pool {
+        fn name(&self) -> &'static str {
+            "pool"
+        }
+        fn start(&self, block: &Block<char>, to: Placement) -> Result<Transfer, LinkRefusal> {
+            let rows = block.region().len() as u64;
+            if self.used.load(Ordering::Acquire) + rows > self.cells {
+                return Err(LinkRefusal::Unclaimed(to));
+            }
+            self.used.fetch_add(rows, Ordering::AcqRel);
+            self.dma.start(block, to)
+        }
+    }
+
+    struct Tight(Pool);
+
+    impl Links<char> for Tight {
+        fn between(&self, from: Placement, to: Placement) -> Option<&dyn Link<char>> {
+            (from == PINNED && to == VRAM).then_some(&self.0 as &dyn Link<char>)
+        }
+    }
+
+    // what this catches (Joel 12-07 "consumers never manage memory"; Fable's objection to slice b1): a full pool
+    // answered by the consumer, a mind bound by a synchronous handoff, or a step that waits on a move while another
+    // mind is ready. With three minds over a pool of two minds' rows: the third is Refused(Unclaimed) and the two
+    // resident stay Ready, so the lane always has a mind to step; the pager starts no move out, it never chooses who
+    // leaves; once the residency owner gives room and the horizon changes, her move starts and she is Ready, and
+    // the mind that left is refused in her turn, never moved back over a more pressed one.
+    #[tokio::test]
+    async fn a_full_pool_refuses_the_next_mind_and_the_ready_minds_stay_ready() {
+        let bus: &'static Bus = Box::leak(Box::new(Bus::new()));
+        let fences: Fences = Arc::new(Mutex::new(Vec::new()));
+        let (said, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        let used = Arc::new(AtomicU64::new(0));
+        let pool = Pool { dma: Dma { starts: said, fences: Arc::clone(&fences) }, cells: 2 * 4096, used: Arc::clone(&used) };
+        let Ok(part) = Readiness::new(Pager::new(Tight(pool), VRAM), bus) else { panic!("test: the topic is free") };
+        let pager = start(part, bus, OwnerId(uuid::Uuid::from_u128(9)), 1);
+        let mut table = bus.reader::<Paged>(PAGED, Key::ONE);
+        let Ok(mut lane) = bus.publisher::<Horizon<char>>(HORIZON, Key::ONE) else { panic!("test: the horizon is free") };
+        let a = parked_slab('a', 0xa);
+        assert!(pager.tell(ReadinessIn::Act(PagerAct::Hold(Arc::new(One(Arc::clone(&a)))))).await);
+        assert!(pager.tell(ReadinessIn::Act(PagerAct::Hold(parked('b', 0xb)))).await);
+        assert!(pager.tell(ReadinessIn::Act(PagerAct::Hold(parked('c', 0xc)))).await);
+        lane.publish(horizon(&[('a', 100), ('b', 200), ('c', 900)]), by());
+        for (at, mind) in ['a', 'b'].into_iter().enumerate() {
+            assert_eq!(starts.recv().await, Some(mind), "the more pressed mind comes in first");
+            fire(&fences, at);
+            assert!(pager.tell(ReadinessIn::Act(PagerAct::Landed(mind))).await);
+        }
+        let full = until(&mut table, |t| ready(t, 'a') && ready(t, 'b') && matches!(t.of(&'c'), Some(Ready::Refused(_)))).await;
+        assert_eq!(full.of(&'c'), Some(&Ready::Refused(PageRefusal::Unclaimed(VRAM))), "the pool had no room: she stays where she was");
+        assert_eq!(started(&fences), ['a', 'b'], "no move started for her, and none to put a resident mind out");
+        // the residency owner gives room: the mind stepping latest leaves the pool (relief's move, never the pager's)
+        a.block_mut(|block| block.set_placement(PINNED));
+        used.fetch_sub(4096, Ordering::AcqRel);
+        lane.publish(horizon(&[('c', 100), ('b', 200), ('a', 900)]), by());
+        assert_eq!(starts.recv().await, Some('c'), "room given and the horizon changed: her move starts");
+        fire(&fences, 2);
+        assert!(pager.tell(ReadinessIn::Act(PagerAct::Landed('c'))).await);
+        let after = until(&mut table, |t| ready(t, 'c') && matches!(t.of(&'a'), Some(Ready::Refused(_)))).await;
+        assert!(ready(&after, 'b'), "a mind that never left stays ready throughout");
+        assert_eq!(after.of(&'a'), Some(&Ready::Refused(PageRefusal::Unclaimed(VRAM))), "the mind that left waits for room in her turn");
+        assert_eq!(started(&fences), ['a', 'b', 'c'], "three moves in, none out, none repeated");
+    }
 }
