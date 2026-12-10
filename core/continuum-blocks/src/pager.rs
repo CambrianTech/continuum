@@ -14,6 +14,14 @@
 //! why I said keep handles to all consumers. You don't have to reject. You don't wait."). The pager holds every
 //! mind's subtree, so when her consumer's tier has no room it puts out the region there worth the least, through that
 //! pair's link, as a unit of her own move, then brings hers in.
+//!
+//! Nobody waits outside for ever (Joel, 2026-12-10: "RTOS uses priority x wait time to fit all. It doesn't just not
+//! run a process"). Who leaves is decided by [`Standing`]: what her region is worth, raised smoothly by the engine
+//! frames she has gone unserved (the lane's own count, on its horizon), and between equals the one unserved longer
+//! comes first. A mind outside rises every frame she is not stepped; a mind stepped falls back to her plain worth.
+//! Worth times age alone starves a mind worth nothing (zero aged is zero) and nearly starves one beside a mind worth
+//! far more (Astra, 2026-12-10), so one rule stands above it: a mind unserved for more frames than the horizon has
+//! minds has missed a whole round, and outranks every mind that has not, the longest unserved first.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Debug;
@@ -22,7 +30,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use continuum_flow::dataflow::TopicName;
-use continuum_sage::readiness::{Advanced, Needs, Readies};
+use continuum_sage::decide::Measured;
+use continuum_sage::readiness::{Advanced, Horizon, Needs, Readies};
 use continuum_flow::Qos;
 
 use crate::link::{Link, LinkRefusal, Transfer};
@@ -67,6 +76,49 @@ pub fn leaving<K>(ranked: impl IntoIterator<Item = Ranked<K>>, at: Placement) ->
     let mut on: Vec<Ranked<K>> = ranked.into_iter().filter(|region| region.slab.placement() == at).collect();
     on.sort_by(|a, b| a.worth.total_cmp(&b.worth));
     on
+}
+
+/// Where a mind stands when room is short. Ordered least first: the least standing leaves, and only a strictly
+/// greater one displaces it.
+/// - A mind who has missed a round (unserved for more frames than the horizon has minds) stands above every mind who
+///   has not, and among those the longest unserved stands highest (unserved alike, the worthier). This is what bounds every mind's wait, whatever
+///   anyone's worth; its measure is the horizon's own size, no number of ours.
+/// - Inside a round: her region's worth aged smoothly by her frames unserved (a logarithm, so no count is a wall and
+///   worth still decides between minds served alike), then the frames themselves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Standing {
+    pub overdue: bool,
+    pub aged: f64,
+    pub unserved: u64,
+}
+
+impl Standing {
+    /// `unserved` unmeasured is a mind not stepped in this incarnation: she has waited longest. `round` is the minds
+    /// on the horizon: the frames in which each could have stepped once.
+    pub fn of(worth: f64, unserved: Measured<u64>, round: u64) -> Self {
+        let frames = match unserved {
+            Measured::Value(frames) => frames,
+            Measured::Unmeasured => u64::MAX,
+        };
+        Self { overdue: frames > round, aged: worth * (1.0 + (1.0 + frames as f64).ln()), unserved: frames }
+    }
+}
+
+impl PartialOrd for Standing {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        match (self.overdue, other.overdue) {
+            // unserved alike (at a start nobody has stepped): worth decides, as it does inside a round
+            (true, true) => match self.unserved.cmp(&other.unserved) {
+                std::cmp::Ordering::Equal => self.aged.partial_cmp(&other.aged),
+                order => Some(order),
+            },
+            (false, false) => match self.aged.partial_cmp(&other.aged) {
+                Some(std::cmp::Ordering::Equal) => Some(self.unserved.cmp(&other.unserved)),
+                order => order,
+            },
+            (mine, theirs) => Some(mine.cmp(&theirs)),
+        }
+    }
 }
 
 /// What only the pager is handed.
@@ -152,11 +204,15 @@ pub struct Pager<K, L> {
     /// Every mind's subtree, by key: the newest held for its key.
     held: HashMap<K, Arc<dyn Subtree<K>>>,
     plans: HashMap<K, Plan<K>>,
+    /// Frames each mind of the newest horizon has gone unserved, as the lane counted them.
+    unserved: HashMap<K, Measured<u64>>,
+    /// The minds on that horizon: the frames of one round.
+    round: u64,
 }
 
 impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Pager<K, L> {
     pub fn new(links: L, use_at: Placement, rest_at: Placement, room: Arc<dyn Room>) -> Self {
-        Self { moving: None, links, use_at, rest_at, room, held: HashMap::new(), plans: HashMap::new() }
+        Self { moving: None, links, use_at, rest_at, room, held: HashMap::new(), plans: HashMap::new(), unserved: HashMap::new(), round: 0 }
     }
 
     /// Her plan, ranked again only if a placement changed since it was made (relief, another link) or she was held
@@ -196,17 +252,32 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Pager<K, 
         }
     }
 
-    /// Her consumer's tier had no room for `hers`: put out the region there worth the least, of another mind and worth
-    /// strictly less than hers (on a tie the one inside stays, so two minds never trade places for nothing). The move
-    /// out is a unit of her work: in flight it lands on her key, and her own region is tried again after it.
+    /// How long `mind` has gone unserved: a mind the horizon does not name is not about to step, so she has not waited.
+    fn waited(&self, mind: &K) -> Measured<u64> {
+        self.unserved.get(mind).copied().unwrap_or(Measured::Value(0)) // unwrap_or: off the horizon is no wait, a fact
+    }
+
+    /// Her consumer's tier had no room for `hers`: put out the region there of least standing, of another mind and
+    /// standing strictly below hers (equals stay, so two minds never trade places for nothing). The move out is a
+    /// unit of her work: in flight it lands on her key, and her own region is tried again after it.
     fn make_room(&mut self, mind: K, hers: &Arc<Slab<K>>, work: Move) -> Advanced<Move, PageRefusal> {
         let (use_at, rest_at) = (self.use_at, self.rest_at);
         let worth_of = |subtree: &Arc<dyn Subtree<K>>| subtree.ranked().into_iter().find(|ranked| Arc::ptr_eq(&ranked.slab, hers)).map(|ranked| ranked.worth);
         let Some(worth) = self.held.get(&mind).and_then(worth_of) else { return Advanced::Done }; // let go meanwhile
-        let others = self.held.iter().filter(|(key, _)| **key != mind).flat_map(|(_, subtree)| subtree.ranked());
-        let inside = leaving(others, use_at).into_iter().take_while(|ranked| ranked.worth < worth);
+        let hers_stands = Standing::of(worth, self.waited(&mind), self.round);
+        let mut inside: Vec<(Standing, Ranked<K>)> = self
+            .held
+            .iter()
+            .filter(|(key, _)| **key != mind)
+            .flat_map(|(key, subtree)| {
+                let (waited, round) = (self.waited(key), self.round);
+                leaving(subtree.ranked(), use_at).into_iter().map(move |ranked| (Standing::of(ranked.worth, waited, round), ranked))
+            })
+            .filter(|(stands, _)| *stands < hers_stands)
+            .collect();
+        inside.sort_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)); // unwrap_or: a NaN worth orders with its equals
         let Some(link) = self.links.between(use_at, rest_at) else { return Advanced::Refused(PageRefusal::NoLink { from: use_at, to: rest_at }) };
-        for Ranked { slab, worth: least } in inside {
+        for (_, Ranked { slab, worth: least }) in inside {
             match slab.start(link, rest_at) {
                 Ok(Started::Landed(moved)) => {
                     continuum_base::probe!(class = "blocks.page.made_room", key = ?mind, out = ?slab.key(), link = link.name(), bytes = moved.bytes, worth = least, "the region worth least left her consumer's tier as it started");
@@ -222,6 +293,22 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Pager<K, 
             }
         }
         Advanced::Out // everything there is needed at least as soon as hers: she is not brought, and nothing is pending
+    }
+
+    /// Whether the room `hers` would take is owed to another mind of the horizon: one with a region still away who
+    /// stands strictly higher, where the room does not hold both. Room made for a mind (or left by one) goes to the
+    /// highest standing, never to whoever asks first: without this the mind just put out takes her place back and
+    /// the two trade places for ever.
+    fn owed_to_another(&self, mind: K, hers: &Arc<Slab<K>>, free: u64) -> bool {
+        let use_at = self.use_at;
+        let stands = |key: &K, worth: f64| Standing::of(worth, self.waited(key), self.round);
+        let Some(mine) = self.held.get(&mind).and_then(|subtree| subtree.ranked().into_iter().find(|ranked| Arc::ptr_eq(&ranked.slab, hers))) else { return false };
+        let mine = stands(&mind, mine.worth);
+        self.held.iter().filter(|(key, _)| **key != mind && self.unserved.contains_key(*key)).any(|(key, subtree)| {
+            subtree.ranked().into_iter().any(|ranked| {
+                ranked.slab.placement() != use_at && stands(key, ranked.worth) > mine && free < hers.capacity() as u64 + ranked.slab.capacity() as u64
+            })
+        })
     }
 
     /// Land the region in flight if its fence fired: its slab takes the destination (waiting for its readers), and
@@ -274,8 +361,12 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Readies f
         let use_at = self.use_at;
         let Some(slab) = self.plan(mind).and_then(|plan| plan.away.front().cloned()) else { return Advanced::Done }; // let go or landed meanwhile
         let from = slab.placement();
-        if self.room.free(use_at) < slab.capacity() as u64 {
-            return self.make_room(mind, &slab, work); // known before anything moves: the least worth leaves first
+        let free = self.room.free(use_at);
+        if free < slab.capacity() as u64 {
+            return self.make_room(mind, &slab, work); // known before anything moves: the least standing leaves first
+        }
+        if self.owed_to_another(mind, &slab, free) {
+            return Advanced::Out; // the room is hers who stands higher: taking it would put her out again next frame
         }
         let Some(link) = self.links.between(from, use_at) else { return Advanced::Refused(PageRefusal::NoLink { from, to: use_at }) };
         let before = crate::block::placements();
@@ -301,6 +392,11 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Readies f
             }
             Err(refusal) => Advanced::Refused(refusal.into()),
         }
+    }
+
+    fn heard(&mut self, horizon: &Horizon<K>) {
+        self.unserved = horizon.minds.iter().map(|upcoming| (upcoming.mind, upcoming.unserved)).collect();
+        self.round = horizon.minds.len() as u64;
     }
 
     fn act(&mut self, act: PagerAct<K>) -> Option<(K, Advanced<Move, PageRefusal>)> {

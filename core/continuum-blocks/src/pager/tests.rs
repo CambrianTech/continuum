@@ -99,6 +99,12 @@ fn by() -> Provenance {
     Provenance { by: RunId { incarnation: StageIncarnation { stage: StageId::named("lane"), owner: OwnerId(uuid::Uuid::from_u128(9)), epoch: 1 }, seq: 1 }, from: Vec::new() }
 }
 
+/// A horizon with each mind's frames unserved said: (mind, frames since her last step).
+fn served(minds: &[(char, u64)]) -> Horizon<char> {
+    use continuum_sage::{decide::Measured, readiness::{Frame, Slack}};
+    Horizon { now: Frame::default(), minds: minds.iter().map(|&(mind, unserved)| Upcoming { mind, slack: Slack::Within(Duration::from_millis(100)), unserved: Measured::Value(unserved) }).collect() }
+}
+
 fn horizon(minds: &[(char, u64)]) -> Horizon<char> {
     Horizon { now: continuum_sage::readiness::Frame::default(), minds: minds.iter().map(|&(mind, slack_ms)| Upcoming { mind, slack: continuum_sage::readiness::Slack::Within(Duration::from_millis(slack_ms)), unserved: continuum_sage::decide::Measured::Unmeasured }).collect() }
 }
@@ -234,6 +240,7 @@ fn the_pager_ranks_a_mind_once_per_placement_change_never_per_ask() {
 /// Minds as regions of one KV pool (card f3f7b030, slice b2): the device tier holds fewer cells than every mind's rows.
 mod pool {
     use super::*;
+    use crate::pager::Standing;
     use std::sync::atomic::AtomicU64;
 
     /// The pool's link in: the fork's page-in, taking her rows' cells. The fork answers a full pool with
@@ -403,7 +410,7 @@ mod pool {
         fire(&fences, 0);
         assert!(pager.tell(ReadinessIn::Act(PagerAct::Landed('z'))).await);
         until(&mut table, |t| ready(t, 'z')).await;
-        lane.publish(horizon(&[('c', 100)]), by());
+        lane.publish(horizon(&[('c', 100), ('z', 200)]), by());
         until(&mut table, |t| t.of(&'c') == Some(&Ready::Out)).await;
         assert_eq!(started(&fences), ['z'], "worth the same: the one inside stays");
         earlier.block_mut(|block| block.set_placement(PINNED));
@@ -414,5 +421,54 @@ mod pool {
         assert!(pager.tell(ReadinessIn::Act(PagerAct::Landed('c'))).await);
         until(&mut table, |t| ready(t, 'c')).await;
         assert_eq!(started(&fences), ['z', 'c']);
+    }
+
+    // what this catches: worth times age starving a mind. One region fits; 'p' (worth 1,000,000) holds it and is
+    // stepped every frame, 'w' (worth 0) waits. While 'w' has not missed a round she stays out and nothing moves; the
+    // frame she has (unserved past the horizon's two minds) 'p' is put out and she is brought in, whatever the worths
+    // (Astra's counterexample, 2026-12-10: zero times any age is zero, and the tie-break never met a positive worth).
+    #[tokio::test]
+    async fn a_mind_worth_nothing_is_brought_in_once_she_has_missed_a_round() {
+        let bus: &'static Bus = Box::leak(Box::new(Bus::new()));
+        let Tightly { pager, mut table, mut lane, mut starts, fences, used: _ } = tight(bus, 4096);
+        let (p, _, _) = worth('p', 0xe, 1_000_000);
+        let (w, _, _) = worth('w', 0xc, 0);
+        assert!(pager.tell(ReadinessIn::Act(PagerAct::Hold(p))).await);
+        assert!(pager.tell(ReadinessIn::Act(PagerAct::Hold(w))).await);
+        lane.publish(served(&[('p', 0)]), by());
+        assert_eq!(starts.recv().await, Some('p'));
+        fire(&fences, 0);
+        assert!(pager.tell(ReadinessIn::Act(PagerAct::Landed('p'))).await);
+        until(&mut table, |t| ready(t, 'p')).await;
+        for waited in 0..=2 {
+            lane.publish(served(&[('p', 0), ('w', waited)]), by());
+            until(&mut table, |t| t.of(&'w') == Some(&Ready::Out)).await;
+        }
+        assert_eq!(started(&fences), ['p'], "inside her round she waits: nothing moved");
+        lane.publish(served(&[('p', 0), ('w', 3)]), by());
+        assert_eq!(starts.recv().await, Some('P'), "she missed a round: the mind worth a million is put out for her");
+        fire(&fences, 1);
+        assert!(pager.tell(ReadinessIn::Act(PagerAct::Landed('w'))).await);
+        assert_eq!(starts.recv().await, Some('w'));
+        fire(&fences, 2);
+        assert!(pager.tell(ReadinessIn::Act(PagerAct::Landed('w'))).await);
+        until(&mut table, |t| ready(t, 'w')).await;
+    }
+
+    // what this catches: the order itself, on the cases that break a single product: mixed zero and positive worth,
+    // highly skewed positive worths, and minds served alike.
+    #[test]
+    fn standing_orders_overdue_first_then_worth_aged_then_frames() {
+        use continuum_sage::decide::Measured::{Unmeasured, Value};
+        let round = 4;
+        let of = |worth: f64, unserved| Standing::of(worth, unserved, round);
+        assert!(of(0.0, Value(5)) > of(1e12, Value(4)), "missed a round beats any worth that has not");
+        assert!(of(1.0, Value(9)) > of(1e12, Value(5)), "among the overdue the longest unserved, not the worthiest");
+        assert!(of(0.0, Unmeasured) > of(1e12, Value(1_000_000)), "never stepped has waited longest");
+        assert!(of(2.0, Unmeasured) > of(1.0, Unmeasured), "at a start nobody has stepped: worth decides");
+        assert!(of(2.0, Value(1)) > of(1.0, Value(1)), "inside a round, served alike: worth decides");
+        assert!(of(1.0, Value(4)) > of(1.0, Value(0)), "inside a round, worth alike: the longer unserved");
+        assert!(of(0.0, Value(3)) > of(0.0, Value(1)), "worth nothing on both sides: frames alone");
+        assert!(of(1.0, Value(2)).partial_cmp(&of(1.0, Value(2))) == Some(std::cmp::Ordering::Equal), "equals stay");
     }
 }

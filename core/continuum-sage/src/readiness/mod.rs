@@ -157,6 +157,10 @@ pub trait Readies: Send + 'static {
     /// asks again what each mind not being prepared needs, so whatever the act changed is prepared next.
     fn act(&mut self, act: Self::Act) -> Option<(Self::Mind, Advanced<Self::Work, Self::Refusal>)>;
 
+    /// The lane's newest horizon, before any mind of it is asked: a leaf whose choices age with the engine's frame
+    /// (who has gone unserved longest) reads it here. Most leaves need nothing of it.
+    fn heard(&mut self, _horizon: &Horizon<Self::Mind>) {}
+
     /// Give back what it holds for her: she left the horizon, or its owner rests. A leaf that keeps custody of what
     /// it prepared (the pager keeps her block) only stops putting her first.
     fn release(&mut self, mind: Self::Mind);

@@ -74,6 +74,7 @@ impl<R: Readies> Readiness<R> {
     /// Track the new horizon: let go of whoever left it, ask everyone else what she needs now. Work under way is
     /// kept as it is; a mind made ready or refused before is asked again, since what it prepared may have changed.
     fn follow(&mut self, horizon: &Horizon<R::Mind>) {
+        self.leaf.heard(horizon);
         let mut kept = Vec::with_capacity(horizon.minds.len());
         for upcoming in &horizon.minds {
             let held = self.minds.iter().position(|entry| entry.mind == upcoming.mind).map(|at| self.minds.swap_remove(at));
