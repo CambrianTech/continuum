@@ -48,15 +48,13 @@ fn room_voice(persona: Uuid, room: Uuid, text: String) -> SlotFuture<Option<Resu
 }
 
 /// Her room event: telemetry / receipt plane via Event frame with body hint.
-pub fn room_event(persona: Uuid, room: Uuid, text: String, hint: Option<String>) -> SlotFuture<Option<Result<(), String>>> {
+pub fn room_event(persona: Uuid, room: Uuid, text: &str, hint: Option<&str>) -> SlotFuture<Option<Result<(), InRoomError>>> {
     Box::pin(async move {
         let runtime = PersonaAircRuntimeRegistry::try_global()?.get(persona)?;
-        Some(
-            crate::persona::airc_citizen::publish_event_in_room(runtime.airc(), room, &text, hint.as_deref())
-                .await
-                .map(|_| ())
-                .map_err(|e| e.to_string()),
-        )
+        match crate::persona::airc_citizen::publish_event_in_room(runtime.airc(), room, text, hint).await {
+            Ok(_) => Some(Ok(())),
+            Err(_) => None,
+        }
     })
 }
 
