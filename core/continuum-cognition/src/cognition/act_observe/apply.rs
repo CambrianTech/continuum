@@ -514,14 +514,14 @@ pub async fn apply_act(
         // 6; Joel: "Why would thinking be broadcast?"). Her reasoning reaches her own next
         // turn through working memory and the human through the act receipt above. A batch
         // she said nothing about leads with its acts.
-        let mut lines: Vec<String> = Vec::with_capacity(acts.len() + 1);
+        let mut said_lines: Vec<String> = Vec::new();
         // Her words without any call she wrote in them: the call is its own act line below, and in
         // her words it would reach every roommate as a call to copy (the IntelMac, 2026-11-22).
         let said = body.working_memory.action_statement(room_id).map(|said| crate::ai::json_in_prompt_tools::without_calls(&said));
         if let Some(said) = said.filter(|said| !said.is_empty()) {
-            lines.push(crate::cognition::presence_glyph::said_line(&said));
+            said_lines.push(crate::cognition::presence_glyph::said_line(&said));
         }
-        lines.extend(acts.iter().map(|obs| {
+        let act_lines: Vec<String> = acts.iter().map(|obs| {
                 let object = act_object(obs);
                 crate::cognition::presence_glyph::act_line(
                     &obs.call.name,
@@ -538,7 +538,7 @@ pub async fn apply_act(
                         obs.output.verdict
                     },
                 )
-            }));
+            }).collect();
         // The vitals ACT PULSE: executed acts are the thinking-right-now
         // signal during a held-work turn (the cycle-delta is blind inside one).
         crate::cognition::vitals_pulse::record_acts(body.persona_id, acts.len() as u64);
@@ -548,25 +548,60 @@ pub async fn apply_act(
         let receipt_room = room_id;
         if private {
             crate::cognition::mind_room::note_withheld(body.persona_id, "thought_line");
-        } else if !lines.is_empty() {
-            if let Some(published) =
-                crate::cognition::extensions::publish_in_room(body.persona_id, receipt_room, lines.join("\n")).await
-            {
-                match published {
-                    Ok(()) => continuum_base::probe!(
-                        class = "room.work_receipt.published",
-                        room = %receipt_room,
-                        actor = %body.persona_id,
-                        acts = lines.len() as u64,
-                        "act receipts radiated into the activity transcript — roommates see the work"
-                    ),
-                    Err(e) => continuum_base::probe!(
-                        class = "room.work_receipt.failed",
-                        room = %room_id,
-                        actor = %body.persona_id,
-                        error = %e,
-                        "act receipts did not reach the room transcript — console feed unaffected"
-                    ),
+        } else if !said_lines.is_empty() || !act_lines.is_empty() {
+            // Said lines lead the receipt as conversation (Message plane).
+            for said_text in &said_lines {
+                if let Some(published) =
+                    crate::cognition::extensions::publish_in_room(body.persona_id, receipt_room, said_text.clone()).await
+                {
+                    match published {
+                        Ok(()) => continuum_base::probe!(
+                            class = "room.work_receipt.published",
+                            room = %receipt_room,
+                            actor = %body.persona_id,
+                            kind = "said",
+                            "act receipt said line radiated into the activity transcript"
+                        ),
+                        Err(e) => continuum_base::probe!(
+                            class = "room.work_receipt.failed",
+                            room = %receipt_room,
+                            actor = %body.persona_id,
+                            error = %e,
+                            kind = "said",
+                            "act receipt said line did not reach the room transcript"
+                        ),
+                    }
+                }
+            }
+            // Act lines are telemetry on the Event plane: they must not wake agents.
+            if !act_lines.is_empty() {
+                let act_text = act_lines.join("\n");
+                if let Some(published) =
+                    crate::cognition::extensions::publish_as_event(
+                        body.persona_id,
+                        receipt_room,
+                        act_text,
+                        Some(airc_protocol::NODE_TELEMETRY_BODY_HINT),
+                    ).await
+                {
+                    match published {
+                        Ok(()) => continuum_base::probe!(
+                            class = "room.work_receipt.published",
+                            room = %receipt_room,
+                            actor = %body.persona_id,
+                            acts = act_lines.len() as u64,
+                            kind = "act",
+                            "act receipt lines radiated as telemetry — agents are not woken"
+                        ),
+                        Err(e) => continuum_base::probe!(
+                            class = "room.work_receipt.failed",
+                            room = %receipt_room,
+                            actor = %body.persona_id,
+                            error = %e,
+                            kind = "act",
+                            "act receipt lines did not reach the room transcript"
+                        ),
+                    }
                 }
             }
         }

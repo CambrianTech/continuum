@@ -50,6 +50,27 @@ pub async fn publish_in_room(persona: Uuid, room: Uuid, text: String) -> Option<
     voice(persona, room, text).await
 }
 
+// ─── Her room event (telemetry / receipt plane) ─────────────────────────────
+
+/// Publish `text` into `room` as an Event frame with an optional body-hint header.
+/// Used for act receipts that must not wake agents the way Message does.
+pub type RoomEvent = fn(persona: Uuid, room: Uuid, text: String, hint: Option<String>) -> SlotFuture<Option<Result<(), String>>>;
+
+static ROOM_EVENT: RwLock<Option<RoomEvent>> = RwLock::new(None);
+
+pub fn install_room_event(event: RoomEvent) {
+    *ROOM_EVENT.write() = Some(event);
+}
+
+/// Publish into a room as an Event. Empty slot: probed, and nothing is published (`None`).
+pub async fn publish_as_event(persona: Uuid, room: Uuid, text: String, hint: Option<String>) -> Option<Result<(), String>> {
+    let Some(event) = *ROOM_EVENT.read() else {
+        missing("room_event");
+        return None;
+    };
+    event(persona, room, text, hint).await
+}
+
 // ─── The card carry ──────────────────────────────────────────────────────────────────────
 
 /// Wake the one carry owner, which commits and pushes every resident's card work.

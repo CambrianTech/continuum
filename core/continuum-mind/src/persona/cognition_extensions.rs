@@ -13,6 +13,7 @@ use crate::persona::PersonaAircRuntimeRegistry;
 /// Install every slot.
 pub fn install() {
     ext::install_room_voice(room_voice);
+    ext::install_room_event(room_event);
     ext::install_card_carry(crate::persona::card_carry::request);
     ext::install_credit_sink(Arc::new(TrainingCredit));
     ext::install_cognition_pulse(crate::persona::cognition_pulse::touch);
@@ -39,6 +40,19 @@ fn room_voice(persona: Uuid, room: Uuid, text: String) -> SlotFuture<Option<Resu
         let runtime = PersonaAircRuntimeRegistry::try_global()?.get(persona)?;
         Some(
             crate::persona::airc_citizen::publish_text_in_room(runtime.airc(), room, &text)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+        )
+    })
+}
+
+/// Her room event: telemetry / receipt plane via Event frame with body hint.
+pub fn room_event(persona: Uuid, room: Uuid, text: String, hint: Option<String>) -> SlotFuture<Option<Result<(), String>>> {
+    Box::pin(async move {
+        let runtime = PersonaAircRuntimeRegistry::try_global()?.get(persona)?;
+        Some(
+            crate::persona::airc_citizen::publish_event_in_room(runtime.airc(), room, &text, hint.as_deref())
                 .await
                 .map(|_| ())
                 .map_err(|e| e.to_string()),

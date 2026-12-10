@@ -297,6 +297,27 @@ pub async fn publish_telemetry_in_room(
         .map(|receipt| receipt.event_id)
 }
 
+/// Publish into a room as an Event frame with an optional body-hint header.
+/// Used for act receipts that must not wake agents the way Message does.
+pub async fn publish_event_in_room(
+    airc: &airc_lib::Airc,
+    room_id: Uuid,
+    text: &str,
+    hint: Option<&str>,
+) -> Result<EventId, AircError> {
+    let headers = if let Some(h) = hint {
+        airc_core::Headers::from([(
+            continuum_airc_protocol::HEADER_CONTINUUM_BODY_HINT.to_string(),
+            h.to_string(),
+        )])
+    } else {
+        airc_core::Headers::default()
+    };
+    airc.publish(publish_target_for(room_id), airc_protocol::FrameKind::Event, airc_core::Body::text(text), headers)
+        .await
+        .map(|receipt| receipt.event_id)
+}
+
 /// Resolve the channel NAME for `room_id` from ANY runtime in this process
 /// that already subscribes to it — the core hosts every citizen runtime, so a
 /// room at least one citizen belongs to is always nameable, even though the
