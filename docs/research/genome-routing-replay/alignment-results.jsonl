@@ -1,0 +1,3 @@
+{"dims":8,"n":42,"aligned":{"paired":22,"nearestOtherSameCrate":5},"shuffled":{"paired":1,"nearestOtherSameCrate":3},"targetNativeProjected":{"paired":42,"nearestOtherSameCrate":7}}
+{"dims":16,"n":42,"aligned":{"paired":33,"nearestOtherSameCrate":3},"shuffled":{"paired":0,"nearestOtherSameCrate":5},"targetNativeProjected":{"paired":42,"nearestOtherSameCrate":10}}
+{"dims":32,"n":42,"aligned":{"paired":38,"nearestOtherSameCrate":4},"shuffled":{"paired":0,"nearestOtherSameCrate":4},"targetNativeProjected":{"paired":42,"nearestOtherSameCrate":8}}
