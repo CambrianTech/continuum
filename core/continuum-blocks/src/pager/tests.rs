@@ -242,6 +242,7 @@ mod pool {
     use super::*;
     use crate::pager::Standing;
     use std::sync::atomic::AtomicU64;
+    use std::collections::HashMap;
 
     /// The pool's link in: the fork's page-in, taking her rows' cells. The fork answers a full pool with
     /// `no_free_cell`; here that is a failed test, since the pager reads the pool's room first.
@@ -453,6 +454,183 @@ mod pool {
         fire(&fences, 2);
         assert!(pager.tell(ReadinessIn::Act(PagerAct::Landed('w'))).await);
         until(&mut table, |t| ready(t, 'w')).await;
+    }
+
+    /// A link that keeps the fork's tile contract and counts what it moves: a mind's rows leave oldest first and
+    /// return newest-out first (`llama_persona_pool_save_below` / `load_from`), so a move of any other tile is a
+    /// failed test. A tile is known by its length, which no other tile of its mind has.
+    struct Ordered<L> {
+        inner: L,
+        coming_in: bool,
+        tiles: Arc<Mutex<HashMap<char, Vec<(usize, bool)>>>>,
+        moved: Arc<AtomicU64>,
+    }
+
+    impl<L: Link<char>> Link<char> for Ordered<L> {
+        fn name(&self) -> &'static str {
+            self.inner.name()
+        }
+        fn start(&self, block: &Block<char>, to: Placement) -> Result<Transfer, LinkRefusal> {
+            let len = block.region().len();
+            {
+                let Ok(mut tiles) = self.tiles.lock() else { panic!("test: the tiles") };
+                let Some(hers) = tiles.get_mut(block.key()) else { panic!("test: a mind with tiles") };
+                let next = if self.coming_in { hers.iter().rposition(|(_, inside)| !inside) } else { hers.iter().position(|(_, inside)| *inside) };
+                let Some(next) = next else { panic!("test: a tile to move") };
+                assert_eq!(hers[next].0, len, "{}: her rows leave oldest first and return newest-out first", block.key());
+                hers[next].1 = self.coming_in;
+            }
+            self.moved.fetch_add(len as u64, Ordering::AcqRel);
+            self.inner.start(block, to)
+        }
+    }
+
+    struct Checked(Ordered<In>, Ordered<Out>);
+
+    impl Links<char> for Checked {
+        fn between(&self, from: Placement, to: Placement) -> Option<&dyn Link<char>> {
+            match (from, to) {
+                (PINNED, VRAM) => Some(&self.0 as &dyn Link<char>),
+                (VRAM, PINNED) => Some(&self.1 as &dyn Link<char>),
+                _ => None,
+            }
+        }
+    }
+
+    /// A mind's pool KV in tiles, oldest first: a newer tile is worth more, so her oldest leaves first.
+    struct Tiled(char, Vec<Arc<Slab<char>>>);
+
+    impl Subtree<char> for Tiled {
+        fn key(&self) -> char {
+            self.0
+        }
+        fn ranked(&self) -> Vec<Ranked<char>> {
+            let n = self.1.len() as f64;
+            self.1.iter().enumerate().rev().map(|(at, slab)| Ranked { slab: Arc::clone(slab), worth: 10.0 * (at + 1) as f64 / n }).collect()
+        }
+    }
+
+    const ROWS: usize = 4096;
+    /// Six minds of unequal size, in tiles of rows: fifteen tiles in all.
+    const MINDS: [(char, usize); 6] = [('a', 1), ('b', 2), ('c', 3), ('d', 4), ('e', 2), ('f', 3)];
+
+    struct Ran {
+        moves: usize,
+        bytes: u64,
+        longest: u64,
+        steps: Vec<char>,
+    }
+
+    /// The lane's part, with no engine: every frame it says its horizon (longest unserved first, with each mind's
+    /// frames unserved), lets the pager settle, and steps the first mind of it who is ready. `tiled`: each mind in
+    /// tiles; else each mind as one region (a mind leaves whole or not at all, the live trial of 2026-12-10).
+    async fn round_robin(tiled: bool, pool: usize, frames: u64) -> Ran {
+        use continuum_sage::readiness::{Frame, Slack};
+        let bus: &'static Bus = Box::leak(Box::new(Bus::new()));
+        let fences: Fences = Arc::new(Mutex::new(Vec::new()));
+        let (said, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        let (used, moved) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let tile = |at: usize| ROWS + 64 * at;
+        let cells = (pool * (ROWS + 64 * 3)) as u64; // `pool` tiles of any size a mind has
+        let mut tiles = HashMap::new();
+        let mut held: Vec<Arc<dyn Subtree<char>>> = Vec::new();
+        for (mind, n) in MINDS {
+            let lens: Vec<usize> = if tiled { (0..n).map(tile).collect() } else { vec![(0..n).map(tile).sum()] };
+            let slabs = lens.iter().map(|&len| {
+                let Ok(region) = Region::host(TierKind::Pinned, len, 64) else { panic!("test: a parked tile") };
+                let slab = Slab::new(mind, region);
+                slab.block_mut(|block| block.set_placement(PINNED));
+                slab
+            });
+            held.push(Arc::new(Tiled(mind, slabs.collect())));
+            tiles.insert(mind, lens.into_iter().map(|len| (len, false)).collect());
+        }
+        let tiles = Arc::new(Mutex::new(tiles));
+        let into = In { dma: Dma { starts: said.clone(), fences: Arc::clone(&fences) }, cells, used: Arc::clone(&used) };
+        let out = Out { starts: said, fences: Arc::clone(&fences), used: Arc::clone(&used) };
+        let links = Checked(
+            Ordered { inner: into, coming_in: true, tiles: Arc::clone(&tiles), moved: Arc::clone(&moved) },
+            Ordered { inner: out, coming_in: false, tiles, moved: Arc::clone(&moved) },
+        );
+        let Ok(part) = Readiness::new(Pager::new(links, VRAM, PINNED, Arc::new(Cells { cells, used })), bus) else { panic!("test: the topic is free") };
+        let pager = start(part, bus, OwnerId(uuid::Uuid::from_u128(9)), 1);
+        let mut table = bus.reader::<Paged>(PAGED, Key::ONE);
+        let Ok(mut lane) = bus.publisher::<Horizon<char>>(HORIZON, Key::ONE) else { panic!("test: the horizon is free") };
+        for subtree in held {
+            assert!(pager.tell(ReadinessIn::Act(PagerAct::Hold(subtree))).await);
+        }
+        // nobody has stepped and nothing is in the pool: every mind faults at the start (Codex, 2026-12-10)
+        let mut unserved: Vec<(char, Measured<u64>)> = MINDS.iter().map(|&(mind, _)| (mind, Measured::Unmeasured)).collect();
+        let mut ran = Ran { moves: 0, bytes: 0, longest: 0, steps: Vec::new() };
+        for frame in 0..frames {
+            let frames_of = |waited: &Measured<u64>| match waited {
+                Measured::Value(frames) => *frames,
+                Measured::Unmeasured => u64::MAX,
+            };
+            unserved.sort_by_key(|(_, waited)| std::cmp::Reverse(frames_of(waited))); // stable: ties keep their order
+            let order: Vec<char> = unserved.iter().map(|(mind, _)| *mind).collect();
+            let minds = unserved.iter().enumerate().map(|(at, &(mind, unserved))| Upcoming { mind, slack: Slack::Within(Duration::from_millis(100 * (at as u64 + 1))), unserved });
+            lane.publish(Horizon { now: Frame(frame), minds: minds.collect() }, by());
+            let settled = loop {
+                let said = |t: &Paged| t.minds.iter().map(|(mind, _)| *mind).eq(order.iter().copied()) && !t.minds.iter().any(|(_, ready)| matches!(ready, Ready::Preparing { .. }));
+                tokio::select! {
+                    biased;
+                    moving = starts.recv() => {
+                        assert!(moving.is_some(), "the links live as long as the pager");
+                        fire(&fences, started(&fences).len() - 1);
+                        for (mind, _) in MINDS {
+                            assert!(pager.tell(ReadinessIn::Act(PagerAct::Landed(mind))).await);
+                        }
+                    }
+                    table = until(&mut table, said) => break table,
+                }
+            };
+            assert!(!settled.minds.iter().any(|(_, ready)| matches!(ready, Ready::Refused(_))), "frame {frame}: no mind is ever refused for want of room");
+            let Some(stepped) = order.iter().copied().find(|mind| ready(&settled, *mind)) else { panic!("frame {frame}: the Core idles with every mind out: {settled:?}") };
+            for (mind, waited) in &mut unserved {
+                if *mind == stepped {
+                    if let Measured::Value(frames) = waited {
+                        ran.longest = ran.longest.max(*frames);
+                    }
+                    *waited = Measured::Value(0);
+                } else if let Measured::Value(frames) = waited {
+                    *frames += 1;
+                }
+            }
+            ran.steps.push(stepped);
+        }
+        ran.moves = started(&fences).len();
+        ran.bytes = moved.load(Ordering::Acquire);
+        ran
+    }
+
+    // what this catches (card f3f7b030, tiles; the M5's live trial, 2026-12-10 18:26Z: 334 whole copies of minds in
+    // ten minutes): a pool that seats fewer rows than its minds hold answering with a refusal, an idle Core, a mind
+    // left waiting without bound, minds each partly in and none ready, or tiles costing more than whole minds. Six
+    // minds of 15 tiles, nobody in at the start, 240 frames, over a pool of 6 tiles (the largest mind and little
+    // else) and of 12 (short by one mind). In tiles and whole: no refusal, a mind steps every frame, each mind steps
+    // within two rounds, and the links only ever see her oldest rows leave and her newest-out return. Tiles never
+    // move more bytes than whole minds, and fewer where a mind put out keeps rows nobody needed.
+    #[tokio::test]
+    async fn minds_larger_than_the_pool_all_step_and_tiles_never_move_more_than_whole_minds() {
+        const FRAMES: u64 = 240;
+        let round = MINDS.len() as u64;
+        for (pool, fewer) in [(6, false), (12, true)] {
+            let Ok((tiles, whole)) = tokio::time::timeout(Duration::from_secs(120), async { (round_robin(true, pool, FRAMES).await, round_robin(false, pool, FRAMES).await) }).await else {
+                panic!("pool of {pool}: the pager did not settle: minds trading places, or a move nobody landed")
+            };
+            for (name, ran) in [("tiles", &tiles), ("whole", &whole)] {
+                let stepped = |mind: char| ran.steps.iter().filter(|stepped| **stepped == mind).count();
+                println!(
+                    "pool of {pool} tiles, 6 minds of 15, {FRAMES} frames, {name}: {} moves, {} bytes ({} a frame), longest unserved {} frames (a round is {round}), steps a..f {:?}",
+                    ran.moves, ran.bytes, ran.bytes / FRAMES, ran.longest, MINDS.map(|(mind, _)| stepped(mind)),
+                );
+                assert!(ran.longest <= 2 * round, "pool of {pool}, {name}: a mind went {} frames unserved, past two rounds", ran.longest);
+                assert!(MINDS.iter().all(|&(mind, _)| stepped(mind) > 0), "pool of {pool}, {name}: every mind steps");
+            }
+            assert!(tiles.bytes <= whole.bytes, "pool of {pool}: tiles moved {} bytes, whole minds {}", tiles.bytes, whole.bytes);
+            assert!(!fewer || tiles.bytes < whole.bytes, "pool of {pool}: tiles moved {} bytes, whole minds {}", tiles.bytes, whole.bytes);
+        }
     }
 
     // what this catches: the order itself, on the cases that break a single product: mixed zero and positive worth,

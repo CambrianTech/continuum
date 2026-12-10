@@ -257,25 +257,36 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Pager<K, 
         self.unserved.get(mind).copied().unwrap_or(Measured::Value(0)) // unwrap_or: off the horizon is no wait, a fact
     }
 
-    /// Her consumer's tier had no room for `hers`: put out the region there of least standing, of another mind and
-    /// standing strictly below hers (equals stay, so two minds never trade places for nothing). The move out is a
+    /// Where a mind stands: by her most-worth region and her frames unserved. A mind is ready only with every region
+    /// of hers in, so her last region in is worth what her first is; a region's own worth orders only which of HER
+    /// regions leaves first. (Standing each region on its own worth had every mind's newest rows displace every
+    /// mind's oldest: six minds each partly in and none ready, the tiles validator's first run, 2026-12-10.)
+    fn stands(&self, mind: &K) -> Option<Standing> {
+        let most = self.held.get(mind)?.ranked().into_iter().map(|ranked| ranked.worth).max_by(f64::total_cmp)?;
+        Some(Standing::of(most, self.waited(mind), self.round))
+    }
+
+    /// Her consumer's tier had no room for `hers`: put out a region there of another mind standing strictly below
+    /// her (equals stay, so two minds never trade places for nothing): the least standing mind's first, and of hers
+    /// the region worth least (her oldest rows). Only if what stands below her, with what is free, holds ALL of
+    /// hers still away: a mind brought partly in steps no sooner and keeps out a mind who would. The move out is a
     /// unit of her work: in flight it lands on her key, and her own region is tried again after it.
-    fn make_room(&mut self, mind: K, hers: &Arc<Slab<K>>, work: Move) -> Advanced<Move, PageRefusal> {
+    fn make_room(&mut self, mind: K, work: Move) -> Advanced<Move, PageRefusal> {
         let (use_at, rest_at) = (self.use_at, self.rest_at);
-        let worth_of = |subtree: &Arc<dyn Subtree<K>>| subtree.ranked().into_iter().find(|ranked| Arc::ptr_eq(&ranked.slab, hers)).map(|ranked| ranked.worth);
-        let Some(worth) = self.held.get(&mind).and_then(worth_of) else { return Advanced::Done }; // let go meanwhile
-        let hers_stands = Standing::of(worth, self.waited(&mind), self.round);
+        let Some(hers_stands) = self.stands(&mind) else { return Advanced::Done }; // let go meanwhile
         let mut inside: Vec<(Standing, Ranked<K>)> = self
             .held
             .iter()
             .filter(|(key, _)| **key != mind)
-            .flat_map(|(key, subtree)| {
-                let (waited, round) = (self.waited(key), self.round);
-                leaving(subtree.ranked(), use_at).into_iter().map(move |ranked| (Standing::of(ranked.worth, waited, round), ranked))
-            })
-            .filter(|(stands, _)| *stands < hers_stands)
+            .filter_map(|(key, subtree)| self.stands(key).filter(|stands| *stands < hers_stands).map(|stands| (stands, subtree)))
+            .flat_map(|(stands, subtree)| leaving(subtree.ranked(), use_at).into_iter().map(move |ranked| (stands, ranked)))
             .collect();
-        inside.sort_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)); // unwrap_or: a NaN worth orders with its equals
+        // unwrap_or: a NaN worth orders with its equals
+        inside.sort_by(|(a, x), (b, y)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal).then(x.worth.total_cmp(&y.worth)));
+        let below: u64 = inside.iter().map(|(_, ranked)| ranked.slab.capacity() as u64).sum();
+        if self.room.free(use_at).saturating_add(below) < work.bytes {
+            return Advanced::Out; // not all of her fits yet: nothing moves for a part of her
+        }
         let Some(link) = self.links.between(use_at, rest_at) else { return Advanced::Refused(PageRefusal::NoLink { from: use_at, to: rest_at }) };
         for (_, Ranked { slab, worth: least }) in inside {
             match slab.start(link, rest_at) {
@@ -301,13 +312,10 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Pager<K, 
     /// the two trade places for ever.
     fn owed_to_another(&self, mind: K, hers: &Arc<Slab<K>>, free: u64) -> bool {
         let use_at = self.use_at;
-        let stands = |key: &K, worth: f64| Standing::of(worth, self.waited(key), self.round);
-        let Some(mine) = self.held.get(&mind).and_then(|subtree| subtree.ranked().into_iter().find(|ranked| Arc::ptr_eq(&ranked.slab, hers))) else { return false };
-        let mine = stands(&mind, mine.worth);
+        let Some(mine) = self.stands(&mind) else { return false };
         self.held.iter().filter(|(key, _)| **key != mind && self.unserved.contains_key(*key)).any(|(key, subtree)| {
-            subtree.ranked().into_iter().any(|ranked| {
-                ranked.slab.placement() != use_at && stands(key, ranked.worth) > mine && free < hers.capacity() as u64 + ranked.slab.capacity() as u64
-            })
+            self.stands(key).is_some_and(|theirs| theirs > mine)
+                && subtree.ranked().into_iter().any(|ranked| ranked.slab.placement() != use_at && free < hers.capacity() as u64 + ranked.slab.capacity() as u64)
         })
     }
 
@@ -363,7 +371,7 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Readies f
         let from = slab.placement();
         let free = self.room.free(use_at);
         if free < slab.capacity() as u64 {
-            return self.make_room(mind, &slab, work); // known before anything moves: the least standing leaves first
+            return self.make_room(mind, work); // known before anything moves: the least standing leaves first
         }
         if self.owed_to_another(mind, &slab, free) {
             return Advanced::Out; // the room is hers who stands higher: taking it would put her out again next frame
@@ -388,7 +396,7 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Readies f
                 // the tier's owner said free, its link said full: a defect in the occupancy picture, said loudly; she
                 // is still accommodated
                 continuum_base::probe!(class = "blocks.page.occupancy_defect", key = ?mind, link = link.name(), bytes = slab.capacity(), free = self.room.free(use_at), "a move in was issued into a full tier");
-                self.make_room(mind, &slab, work)
+                self.make_room(mind, work)
             }
             Err(refusal) => Advanced::Refused(refusal.into()),
         }
