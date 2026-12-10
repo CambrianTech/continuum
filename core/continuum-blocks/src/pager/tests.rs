@@ -365,8 +365,8 @@ mod pool {
             fire(&fences, at);
             assert!(pager.tell(ReadinessIn::Act(PagerAct::Landed(mind))).await);
         }
-        let full = until(&mut table, |t| ready(t, 'a') && ready(t, 'b') && matches!(t.of(&'c'), Some(Ready::Refused(_)))).await;
-        assert_eq!(full.of(&'c'), Some(&Ready::Refused(PageRefusal::Unclaimed(VRAM))), "outranked: nothing inside is worth less than hers");
+        let full = until(&mut table, |t| ready(t, 'a') && ready(t, 'b') && t.of(&'c') == Some(&Ready::Out)).await;
+        assert!(!full.minds.iter().any(|(_, state)| matches!(state, Ready::Refused(_))), "no mind is ever told a refusal for want of room");
         assert_eq!(started(&fences), ['a', 'b'], "no resident mind is put out for a mind worth less");
         // her step nears and a's recedes: the horizon says so, and their worth with it
         c_worth.store(30, Ordering::Release);
@@ -378,7 +378,7 @@ mod pool {
         assert_eq!(starts.recv().await, Some('c'), "then her own rows come in: one motion, hers");
         fire(&fences, 3);
         assert!(pager.tell(ReadinessIn::Act(PagerAct::Landed('c'))).await);
-        let after = until(&mut table, |t| ready(t, 'c') && matches!(t.of(&'a'), Some(Ready::Refused(_)))).await;
+        let after = until(&mut table, |t| ready(t, 'c') && t.of(&'a') == Some(&Ready::Out)).await;
         assert!(ready(&after, 'b'), "a mind that never left stays ready throughout");
         assert_eq!((a_slab.placement(), c_slab.placement()), (PINNED, VRAM));
         assert_eq!(used.load(Ordering::Acquire), 2 * 4096, "the pool is exactly full, never over");
@@ -404,7 +404,7 @@ mod pool {
         assert!(pager.tell(ReadinessIn::Act(PagerAct::Landed('z'))).await);
         until(&mut table, |t| ready(t, 'z')).await;
         lane.publish(horizon(&[('c', 100)]), by());
-        until(&mut table, |t| t.of(&'c') == Some(&Ready::Refused(PageRefusal::Unclaimed(VRAM)))).await;
+        until(&mut table, |t| t.of(&'c') == Some(&Ready::Out)).await;
         assert_eq!(started(&fences), ['z'], "worth the same: the one inside stays");
         earlier.block_mut(|block| block.set_placement(PINNED));
         used.fetch_sub(4096, Ordering::AcqRel);

@@ -97,6 +97,10 @@ pub enum Advanced<W, Why> {
     Started,
     /// It cannot make her ready; asked again when the horizon next changes.
     Refused(Why),
+    /// Left where it is: what the part prepares for her is somewhere slower and nothing is pending, because what is
+    /// in its place is needed at least as soon. No refusal and nothing waits on it; she is asked again at the next
+    /// horizon or act, and the lane choosing her is what brings it.
+    Out,
 }
 
 /// A mind's readiness as one part publishes it.
@@ -107,6 +111,8 @@ pub enum Ready<Why> {
     /// part's measured cost a unit), `Unmeasured` before its first unit.
     Preparing { eta: Measured<Duration> },
     Refused(Why),
+    /// Not brought, with nothing pending (see [`Advanced::Out`]).
+    Out,
 }
 
 /// What one part publishes on its topic: each mind of the horizon, and how ready she is.

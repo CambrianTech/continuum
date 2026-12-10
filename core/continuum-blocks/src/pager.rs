@@ -77,7 +77,7 @@ pub enum PagerAct<K> {
     /// A move's fence fired: its device's completion says so, never a poll on the engine thread.
     Landed(K),
     /// A region left the consumer's tier by other hands (relief, a mind retired). Nothing of the pager's changes; as
-    /// after every act, each outranked mind is asked again, so she comes in at once, never only at the lane's next
+    /// after every act, each mind left out is asked again, so she comes in at once, never only at the lane's next
     /// horizon.
     Room,
 }
@@ -95,8 +95,8 @@ pub enum PageRefusal {
     AlreadyThere(Placement),
     /// The OS refused the move.
     Io(std::io::ErrorKind),
-    /// No room at the destination and nothing there worth less than hers to put out: she is outranked, and comes in
-    /// when worth changes or a region leaves.
+    /// The grant owner had no room where a region was being put (relief's move, or a region put out of the
+    /// consumer's tier); it stays where it was. Never said of the consumer's tier: there the pager makes room.
     Unclaimed(Placement),
     /// Its device said it finished, then its transfer said it had not landed: it stays where it was.
     Unlanded,
@@ -221,7 +221,7 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Pager<K, 
                 Err(refusal) => return Advanced::Refused(refusal.into()),
             }
         }
-        Advanced::Refused(PageRefusal::Unclaimed(use_at))
+        Advanced::Out // everything there is needed at least as soon as hers: she is not brought, and nothing is pending
     }
 
     /// Land the region in flight if its fence fired: its slab takes the destination (waiting for its readers), and

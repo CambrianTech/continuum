@@ -37,6 +37,7 @@ enum State<R: Readies> {
     /// leaf holds what is moving.
     InFlight { left: u64, since: Instant },
     Refused(R::Refusal),
+    Out,
 }
 
 struct Entry<R: Readies> {
@@ -90,7 +91,7 @@ impl<R: Readies> Readiness<R> {
     /// After an act: every mind not being prepared is asked again (a block held for her, a newer one superseding).
     fn reask(&mut self) {
         for at in 0..self.minds.len() {
-            if matches!(self.minds[at].state, State::Ready | State::Refused(_)) {
+            if matches!(self.minds[at].state, State::Ready | State::Refused(_) | State::Out) {
                 self.minds[at].state = self.asked(self.minds[at].mind);
             }
         }
@@ -124,6 +125,7 @@ impl<R: Readies> Readiness<R> {
             }
             Advanced::Started => return State::InFlight { left: before, since },
             Advanced::Refused(why) => (State::Refused(why), before),
+            Advanced::Out => (State::Out, before),
         };
         let moved = before.saturating_sub(after);
         if moved > 0 {
@@ -153,7 +155,7 @@ impl<R: Readies> Readiness<R> {
             .filter_map(|entry| match &entry.state {
                 State::Preparing(work) => Some((entry.slack, R::left(work), entry.mind)),
                 State::InFlight { left, .. } => Some((entry.slack, *left, entry.mind)),
-                State::Ready | State::Refused(_) => None,
+                State::Ready | State::Refused(_) | State::Out => None,
             })
             .collect();
         preparing.sort_by_key(|&(slack, _, _)| slack);
@@ -170,6 +172,7 @@ impl<R: Readies> Readiness<R> {
                 let ready = match &entry.state {
                     State::Ready => Ready::Ready,
                     State::Refused(why) => Ready::Refused(why.clone()),
+                    State::Out => Ready::Out,
                     State::Preparing(_) | State::InFlight { .. } => {
                         let at = eta.iter().find(|(mind, _)| *mind == entry.mind).and_then(|(_, eta)| *eta);
                         Ready::Preparing { eta: at.map_or(Measured::Unmeasured, Measured::Value) } // map_or: no unit measured yet is no estimate
