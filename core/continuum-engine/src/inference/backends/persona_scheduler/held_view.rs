@@ -38,8 +38,9 @@ enum Held {
     Rendered { text: String, tokens: Vec<i32>, view_len: usize },
     /// Her last prompt was spliced: the rendered pieces it was built from, tokenized once and held here so her next
     /// splice finds them alive on the library and never tokenizes the same head again. Its tokens were never one
-    /// rendering, so no whole render is matched against them.
-    Spliced { pieces: Vec<Arc<MemoryBlock>> },
+    /// rendering, so no whole render is matched against them. Held for its lifetime, never read: owning the pieces is
+    /// what keeps them alive.
+    Spliced { _alive: Vec<Arc<MemoryBlock>> },
 }
 
 /// Why an act asked to follow a generation of hers cannot: it is refused, never prefilled whole in its place;
@@ -148,7 +149,7 @@ impl HeldViews {
         }
         if let Some(stream) = stream {
             drop(self.take(stream));
-            self.put(stream, Held::Spliced { pieces });
+            self.put(stream, Held::Spliced { _alive: pieces });
         }
         say_tokenized(tokens.len(), spanned, started);
         let view_end = seam.filter(|&at| at < tokens.len());

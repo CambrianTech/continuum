@@ -20,7 +20,7 @@ use continuum_sage::decide::cases::chunk;
 use continuum_sage::decide::cases::lane::{self, Seen, SLOTS};
 use continuum_sage::decide::cases::lane_core::{Closed, LaneCore};
 use continuum_sage::decide::cases::lane_history::Observation;
-use continuum_sage::decide::{Decider, Measured, Unknown};
+use continuum_sage::decide::{Decider, Unknown};
 use continuum_saved_state::{positional, Contract, Encoded, OwnedFile, Rebuildable, Retention, SavedState, Store, Undecodable, Unencodable};
 
 use super::{Driver, Phase, Turn};

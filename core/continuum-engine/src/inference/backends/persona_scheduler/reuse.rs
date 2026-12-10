@@ -19,6 +19,17 @@ pub(super) enum Reuse {
     Restart(Miss),
 }
 
+impl Reuse {
+    /// Whether her prefill starts at or past `seam`, so everything she wrote through it is kept: an append after it, or
+    /// a rewind to her checkpoint at or past it (the turn that followed it before her and went unanswered left its tail
+    /// past the seam). A restart, or a rewind below the seam, prefills what she wrote again.
+    pub(super) fn keeps(self, seam: usize) -> bool {
+        match self {
+            Self::Append { from } | Self::Rewind { from } => from >= seam,
+            Self::Restart(_) => false,
+        }
+    }
+}
 
 /// Why nothing she holds could be reused: the engine's public cause, said on `engine/turn`.
 pub(super) use crate::inference::engine_turn::Miss;
@@ -125,5 +136,24 @@ mod tests {
 
         let mixed = [Kept { end: 80, basis: &"tuned" }, Kept { end: 20, basis: &genes }];
         assert_eq!(choose(h(&held, &genes), mixed, h(&trailer, &genes)).action, Reuse::Rewind { from: 20 }, "only her checkpoints under these genes count");
+    }
+
+    // what this catches (the M5, 2026-12-09 23:36Z, 2aee58fb18): after a restart three minds held an unanswered turn's
+    // tail past the generation their next act followed (77, 89 and 446 tokens), reuse rewound to the checkpoint at that
+    // seam, and resume refused anything but an append, so 116k to 211k tokens were sent whole. A rewind at the seam
+    // keeps her work; one below it, or a restart, does not.
+    #[test]
+    fn a_follow_keeps_her_work_by_an_append_or_a_rewind_at_its_seam() {
+        let genes = "base";
+        let held: Vec<i32> = (0..103).collect(); // through her answered generation (100), then an unanswered turn's tail
+        let mut next: Vec<i32> = (0..100).collect();
+        next.extend([900, 901]); // her next act follows the same generation with its own tail
+        let at_seam = [Kept { end: 100, basis: &genes }];
+        let decided = choose(h(&held, &genes), at_seam, h(&next, &genes)).action;
+        assert_eq!(decided, Reuse::Rewind { from: 100 });
+        assert!(decided.keeps(100), "a rewind to the checkpoint at her seam keeps what she wrote");
+        assert!(Reuse::Append { from: 103 }.keeps(100));
+        assert!(!Reuse::Rewind { from: 80 }.keeps(100), "below the seam she would prefill what she wrote");
+        assert!(!Reuse::Restart(Miss::Diverged).keeps(100));
     }
 }
