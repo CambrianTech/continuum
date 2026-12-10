@@ -48,6 +48,12 @@ impl PersonaRefusal {
     pub fn no_free_cell(&self) -> bool {
         i64::from(self.status) == i64::from(sys::llama_persona_status_LLAMA_PERSONA_STATUS_NO_FREE_CELL)
     }
+
+    /// A page fault: rows of hers this needed are out of the pool. Nothing changed; her owner reads the range
+    /// ([`PersonaBlocks::pool_fault`]), brings it in and asks again (`LLAMA_PERSONA_STATUS_ROWS_OUT`, by value).
+    pub fn rows_out(&self) -> bool {
+        i64::from(self.status) == i64::from(sys::llama_persona_status_LLAMA_PERSONA_STATUS_ROWS_OUT)
+    }
 }
 
 /// The step of a persona file write or read the OS refused.
@@ -285,6 +291,29 @@ impl PersonaBlocks {
         } else {
             Err(PoolMindsRefused { minds })
         }
+    }
+
+    /// Her oldest rows out of a unified pool while her newer rows stay: her cells at positions below `pos` that she
+    /// alone holds move into her attached storage and are freed (a cell another mind shares stays, and frees
+    /// nothing). A memory with an indexer rounds `pos` down to a whole pool. Tiles, UNIFIED-PAGING.md.
+    pub fn pool_save_below(&mut self, ctx: &mut Context<'_>, seq: i32, pos: i32) -> Result<(), PersonaRefusal> {
+        // SAFETY: both pointers are live; the fork validates before it moves a row.
+        status(unsafe { sys::llama_persona_pool_save_below(ctx.as_ptr(), seq, pos, self.ptr.as_ptr()) })
+    }
+
+    /// Her rows out at positions `pos` and later back into the pool: the newest of those out first. `no_free_cell`
+    /// when the pool lacks the cells; its owner reads [`Self::pool_free_cells`] and makes room before it asks.
+    pub fn pool_load_from(&mut self, ctx: &mut Context<'_>, seq: i32, pos: i32) -> Result<(), PersonaRefusal> {
+        // SAFETY: both pointers are live; the fork validates before it writes a row.
+        status(unsafe { sys::llama_persona_pool_load_from(ctx.as_ptr(), seq, pos, self.ptr.as_ptr()) })
+    }
+
+    /// The positions a step of sequence `seq` needs in the pool that are out of it now; `None` when all of her is
+    /// in. A decode, a whole save or a rewind that met them answered `rows_out` and changed nothing.
+    pub fn pool_fault(ctx: &mut Context<'_>, seq: i32) -> Option<std::ops::Range<i32>> {
+        let (mut from, mut to) = (0, 0);
+        // SAFETY: `ctx` is live and both out-pointers are valid for the call; the fork only reads its cells.
+        unsafe { sys::llama_persona_pool_fault(ctx.as_ptr(), seq, &mut from, &mut to) }.then_some(from..to)
     }
 
     /// The cells of a unified pool no sequence holds now; 0 where each sequence has a stream of its own. What the
