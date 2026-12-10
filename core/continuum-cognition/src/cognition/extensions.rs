@@ -50,6 +50,42 @@ pub async fn publish_in_room(persona: Uuid, room: Uuid, text: String) -> Option<
     voice(persona, room, text).await
 }
 
+// ─── Her room event (telemetry / receipt plane) ─────────────────────────────
+
+/// Errors from publishing into a room.
+#[derive(Debug)]
+pub enum InRoomError {
+    /// No room-event slot installed.
+    SlotMissing,
+}
+
+impl std::fmt::Display for InRoomError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self { InRoomError::SlotMissing => write!(f, "room-event slot missing") }
+    }
+}
+
+impl std::error::Error for InRoomError {}
+
+/// Publish `text` into `room` as an Event frame with an optional body-hint header.
+/// Used for act receipts that must not wake agents the way Message does.
+pub type RoomEvent = fn(persona: Uuid, room: Uuid, text: &str, hint: Option<&str>) -> SlotFuture<Option<Result<(), InRoomError>>>;
+
+static ROOM_EVENT: RwLock<Option<RoomEvent>> = RwLock::new(None);
+
+pub fn install_room_event(event: RoomEvent) {
+    *ROOM_EVENT.write() = Some(event);
+}
+
+/// Publish into a room as an Event. Empty slot: probed, and nothing is published (`None`).
+pub async fn publish_as_event(persona: Uuid, room: Uuid, text: &str, hint: Option<&str>) -> Option<Result<(), InRoomError>> {
+    let Some(event) = *ROOM_EVENT.read() else {
+        missing("room_event");
+        return None;
+    };
+    event(persona, room, text, hint).await
+}
+
 // ─── The card carry ──────────────────────────────────────────────────────────────────────
 
 /// Wake the one carry owner, which commits and pushes every resident's card work.
@@ -306,3 +342,4 @@ pub fn lived_turn_settled(root: &Path, peer: crate::identity::PeerId, settled: &
         None => missing("lived_turn_settled"),
     }
 }
+
