@@ -185,7 +185,7 @@ impl Driver<'_, '_> {
         let kind = self.learning.waiting.front().map(Job::kind);
         self.work_next(go_on, turns_wait);
         let took = started.elapsed();
-        self.record.send(super::super::record::Fact::Busy { started, ended: started + took, work: crate::inference::engine_time::Work::Learn });
+        self.record.send(super::super::record::Fact::Busy { started, ended: started + took, work: crate::inference::engine_time::Work::Learn, frame: self.lane.frame() });
         self.lane.learned(took);
         // each job's engine-thread time, by kind: how much of a slow turn was learning (Cormac, the 5090's
         // 4c3e window: a cold 162,435-token prefill unfinished at 854 s beside 13 Loads)

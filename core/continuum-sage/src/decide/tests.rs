@@ -154,6 +154,7 @@ fn mind(id: u8, waited_ms: u64) -> Mind<u8> {
         overhead: initial(Duration::ZERO),
         depth: initial(0.0),
         prefix_hit: Measured::Unmeasured,
+        unserved: Measured::Unmeasured,
     }
 }
 
@@ -292,6 +293,26 @@ fn lane_algorithms_are_created_by_name_with_typed_params_and_saved_state() {
     restored.load(&saved).expect("test: its own state loads"); // expect: the test's own precondition
     assert_eq!(restored.param("margin"), Some(Param::Real(0.25)), "a restart resumes what it was set to");
     assert!(saved.split_last().is_some_and(|(_, truncated)| restored.load(truncated).is_err()), "a truncated state is refused");
+}
+
+// what this catches: a mind's wait counted in decisions or seconds instead of the engine's own steps, so the lane and
+// the pager would age her on different clocks. Three steps by others after hers: she is three frames unserved; a mind
+// who never stepped in this incarnation is unmeasured, never zero.
+#[test]
+fn a_mind_is_unserved_by_the_frames_stepped_since_her_last() {
+    use super::cases::lane::{Phase, Seen};
+    use super::cases::lane_history::{LaneHistory, Observation, Views};
+    let step = |mind: u8| Observation::Stepped { mind, took: Duration::from_millis(10), tokens: 1, at: 0, prefill: false, switched: false };
+    let seen = |mind: u8| Seen { mind, urgency: Urgency::Want, waited: Duration::ZERO, deadline: None, phase: Phase::Decode, held: Duration::ZERO };
+    let mut history = LaneHistory::new(Views::default());
+    history.observe(step(1));
+    for _ in 0..3 {
+        history.observe(step(2));
+    }
+    assert_eq!(history.frame(), 4);
+    assert_eq!(history.mind(seen(1), Fraction::HALF).unserved, Measured::Value(3));
+    assert_eq!(history.mind(seen(2), Fraction::HALF).unserved, Measured::Value(0));
+    assert_eq!(history.mind(seen(3), Fraction::HALF).unserved, Measured::Unmeasured);
 }
 
 // what this catches: features left unmeasured when the executor reported them, a track kept after its
@@ -561,6 +582,7 @@ fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Optio
             overhead: if prompt > 0 { hers(chunk_fixed) } else { initial(Duration::ZERO) },
             depth: initial(0.0),
             prefix_hit: Measured::Unmeasured,
+            unserved: Measured::Unmeasured,
         }),
         State::Thinking(_) => None,
     };

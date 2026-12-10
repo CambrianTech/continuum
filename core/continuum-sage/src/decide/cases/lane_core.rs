@@ -130,6 +130,11 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         &mut self.decider
     }
 
+    /// Steps this Core has taken in this incarnation (`LaneHistory::frame`): the engine's frame, counted once, here.
+    pub fn frame(&self) -> u64 {
+        self.history.frame()
+    }
+
     pub fn situation(&self) -> &Situation<K> {
         &self.situation
     }
