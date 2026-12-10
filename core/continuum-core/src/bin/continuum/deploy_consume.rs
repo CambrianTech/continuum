@@ -13,7 +13,7 @@ pub(super) static DEPLOY_LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock
 /// fine with it. Only a CHILD needs `open_log_for_child` (Fable, #4233).
 pub(super) fn deploy_log_file() -> Option<std::fs::File> {
     let path = DEPLOY_LOG.get()?;
-    continuum_host::file_ops::open_append(path)
+    std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
 }
 
 /// A log handle a CHILD can be handed as its stdout/stderr. NOT `.append(true)`:
@@ -24,7 +24,10 @@ pub(super) fn deploy_log_file() -> Option<std::fs::File> {
 /// Full write access, positioned at the end: the same append, in a handle every
 /// child accepts.
 pub(super) fn open_log_for_child(path: &Path) -> std::io::Result<std::fs::File> {
-    continuum_host::file_ops::open_write_seek_end(path)
+    use std::io::Seek;
+    let mut file = std::fs::OpenOptions::new().create(true).write(true).open(path)?;
+    file.seek(std::io::SeekFrom::End(0))?;
+    Ok(file)
 }
 
 /// Say it on stdout AND in the log, stamped.
@@ -82,6 +85,43 @@ pub(super) async fn verify_consumer_protocol(cli: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
+pub(super) fn retry_task_matches(report: &supervisor_install::TaskReport, envelope: &continuum_cli_lifecycle::installed_release::Envelope, mode: &str, sid: &str) -> bool {
+    report.present && report.enabled && report.actions == 1
+        && report.command.eq_ignore_ascii_case(&envelope.bootstrap)
+        && report.arguments == envelope.arguments(mode) && report.user_sid == sid
+}
+
+#[cfg(windows)]
+pub(super) async fn verify_registered_consumer(root: &Path) -> Result<continuum_cli_lifecycle::installed_release::ValidatedRelease, String> {
+    use continuum_cli_lifecycle::installed_release;
+    let sid = supervisor_install::caller_sid().await?;
+    let program_files = PathBuf::from(std::env::var_os("ProgramFiles").ok_or("ProgramFiles is unset")?);
+    let mut selected = None;
+    let mut selected_text = None;
+    for (task, mode) in [(supervisor_install::CORE_TASK, "core"), (supervisor_install::DEPLOY_TASK, "deploy")] {
+        let report = supervisor_install::task_report(task).await?;
+        let envelope = installed_release::envelope(&report.description)?
+            .ok_or_else(|| format!("{task} has a legacy/unreadable launcher; complete supervisor rollout before retry"))?;
+        envelope.validate(root, &program_files, &sid)?;
+        if !retry_task_matches(&report, &envelope, mode, &sid) {
+            return Err(format!("{task} does not match its registered supervisor authority; preserve resource conditions"));
+        }
+        let text = installed_release::read_receipt(Path::new(&envelope.active_release))?;
+        if selected_text.as_ref().is_some_and(|previous| previous != &text) {
+            return Err("registered release changed while verifying consumer rollout".into());
+        }
+        if selected.is_none() {
+            let payload = continuum_core::paths::payload_root(root)?;
+            let release = installed_release::validate_receipt(&text, root, &payload, &sid)?;
+            verify_consumer_protocol(Path::new(&release.release.cli)).await?;
+            selected = Some(release); // retain sealed payload pins through compare-and-clear
+            selected_text = Some(text);
+        }
+    }
+    selected.ok_or_else(|| "registered consumer release is absent".into())
+}
+
 /// The consumer follows the REQUEST, not a tip it once read: while it waits on CI for one
 /// tip the tracker keeps writing newer requests beside it, and on canary GitHub keeps the
 /// running build and only the newest QUEUED push (older queued pushes are dropped and show
@@ -125,18 +165,21 @@ pub(super) async fn deploy_consume(options: DeployConsumeOptions) -> Result<(), 
     // The parent's launch permit ends at spawn. Reacquire in the consumer and
     // retain custody for its whole pass so a delayed Scheduler/detached child
     // cannot begin work inside a maintenance window.
-    let _ = continuum_cli_lifecycle::supervisor_ops::acquire_maintenance_permit(&continuum_root()?);
+    #[cfg(windows)]
+    let _maintenance_permit = supervisor_install::maintenance::StartupPermit::acquire_deploy(&continuum_root())?;
     let attempts_path = consume_attempts_path()?;
     let _consumer_lease = ConsumeLedger::take_lease(&attempts_path)?;
     if let Some((build, digest)) = options.retry_resource {
         let root = continuum_root()?;
-        let _ = continuum_cli_lifecycle::supervisor_ops::take_install_lease(&root);
+        #[cfg(windows)]
+        let _install_lease = take_install_lease(&root)?;
         // Supported launchers must have completed the cooperating-protocol rollout.
         // Previously launched old consumers must be quiesced by their lifecycle owner;
         // this lease cannot exclude arbitrary manually launched noncooperating binaries.
         let cli = retry_launcher(&running_core_provenance("deploy/consumer-capability", "resource retry rollout").await?)?;
         verify_consumer_protocol(&cli).await?;
-        continuum_cli_lifecycle::supervisor_ops::verify_registered_consumer(&root).await?;
+        #[cfg(windows)]
+        let _registered_release = verify_registered_consumer(&root).await?;
         let claim_path = continuum_cli_lifecycle::deploy_claim::claim_path(&root);
         if claim_path.exists() && continuum_cli_lifecycle::deploy_claim::read(&root).is_none() {
             return Err("deploy claim is unreadable; preserve it and resolve ownership before resource retry".into());

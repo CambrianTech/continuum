@@ -334,9 +334,12 @@ pub(super) fn build_key_in(repo: &Path, tip: &str) -> Option<String> {
 /// ([`continuum_git::submodules::NO_RECURSION`]: `align` alone moves them).
 pub(super) fn git_in(repo: &Path, args: &[&str]) -> Result<String, String> {
     let repo_str = repo.to_string_lossy();
-    let mut all = vec!["-C", repo_str.as_ref()];
+    // NO_RECURSION must come AFTER -C <repo> but BEFORE the subcommand.
+    // `git fetch --quiet origin -c submodule.recurse=false` fails (unknown switch 'c').
+    let mut all: Vec<&str> = vec!["-C", repo_str.as_ref(), "-c",
+        continuum_git::submodules::NO_RECURSION[0],
+        continuum_git::submodules::NO_RECURSION[1]];
     all.extend_from_slice(args);
-    all.extend_from_slice(continuum_git::submodules::NO_RECURSION.as_slice());
     let out = continuum_core::system_resources::bounded_command::capture(
         "git",
         &all,
@@ -402,19 +405,11 @@ pub(super) async fn running_build_sha() -> Option<String> {
     reply.get("buildSha").and_then(|v| v.as_str()).map(str::to_string)
 }
 
-/// The deploy worktree path: `<continuum>/cache/deploy-checkout`. This is where the consumer
-/// checks out code for deployment — a detached worktree created by `git worktree add --detach`,
-/// never the tracked main tree. The main checkout stays clean so agents' edits are preserved.
-pub(super) fn deploy_worktree_path() -> Option<PathBuf> {
-        continuum_core::paths::continuum_home().ok()
-        .map(|home| home.join("cache/deploy-checkout"))
-}
-
-/// Ensure a detached worktree exists at [`deploy_worktree_path`] for the given `tip`.
+/// Ensure a detached worktree exists at [`super::tracked_checkout::deploy_worktree_path`] for the given `tip`.
 /// Creates it via `git worktree add --detach` from `repo`, or refreshes an existing one
-/// if the tip changed. Returns the worktree path (which is always [`deploy_worktree_path`]).
+/// if the tip changed. Returns the worktree path (which is always [`super::tracked_checkout::deploy_worktree_path`]).
 pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, String> {
-    let worktree = deploy_worktree_path()
+    let worktree = super::tracked_checkout::deploy_worktree_path()
         .ok_or_else(|| "deploy-consume: no continuum home to create the deploy worktree".to_string())?;
 
     // Check if a valid worktree already exists for this tip.
@@ -467,6 +462,21 @@ pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, 
         _ => return Err("deploy-consume: cannot create the deploy worktree at {}; check git logs"
             .to_string()),
     }
+
+    // Freshly created worktrees have empty submodule directories. Initialize them first
+    // (writes config only; `align` below runs update to clone + checkout).
+    let _ = continuum_core::system_resources::bounded_command::capture(
+        "git",
+        &[
+            "-C", worktree.to_string_lossy().as_ref(),
+            "-c", "submodule.recurse=false",
+            "submodule", "update", "--init"
+        ]
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        std::time::Duration::from_secs(60),
+    );
 
     // Align submodules in the new worktree (they share `.git/modules` with the main repo,
     // but the working trees need to be initialized).

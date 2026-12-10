@@ -100,6 +100,14 @@ pub fn record(durable: &Path) -> Result<(), String> {
     continuum_base::config_env::upsert(TRACK_REPO_DIR_KEY, &durable.to_string_lossy())
 }
 
+/// The deploy worktree path: `<continuum>/cache/deploy-checkout`. A detached worktree the
+/// substrate creates via `git worktree add --detach`, so the main tracked tree is never
+/// moved by deploys. Every deploy builds from this worktree; the main checkout stays clean.
+/// Returns `None` when continuum home cannot be resolved (fresh binary outside any checkout).
+pub fn deploy_worktree_path() -> Option<PathBuf> {
+    continuum_base::paths::continuum_home().ok().map(|home| home.join("cache/deploy-checkout"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
