@@ -15,6 +15,8 @@ pub use native_log::{set_native_log_sink, NativeLog, NativeLogSink};
 pub use backend_init::*;
 mod expert_eval_cb;
 pub use expert_eval_cb::*;
+mod kv_layout;
+pub use kv_layout::KvLayout;
 mod chat;
 pub use chat::{ChatCall, ChatMessage, ChatRefusal, ChatRender, ChatTemplates, ReasoningFormat, Said, SamplingKnobs, TurnSampler};
 mod held;

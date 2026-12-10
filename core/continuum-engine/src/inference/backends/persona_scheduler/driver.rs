@@ -518,6 +518,7 @@ fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Cont
             n_batch: config.n_batch,
             n_ubatch: config.n_ubatch,
             n_seq_max: streams,
+            kv_layout: llama::KvLayout::StreamPerSequence,
             // Required by the copy-out every switch runs: the fork refuses to move a mind out of a
             // transposed V cache (live on the M5: "backend status 3: transposed_v", 191 refused
             // deliberations, build 4aefe5131a, 2026-11-18 22:26Z). Flash attention keeps V
