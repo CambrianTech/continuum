@@ -37,8 +37,8 @@ pub struct Key {
 pub trait DecisionSink<U: UseCase>: Send + Sync {
     /// A new decider attaches: its run, unique in this sink.
     fn begin(&self) -> Run;
-    /// `record` was issued, now.
-    fn issued(&self, run: Run, record: &Record<U>);
+    /// `record` was issued, now, in `situation` (borrowed from its owner: the sink writes what it keeps of it, once).
+    fn issued(&self, run: Run, record: &Record<U>, situation: &U::Situation);
     /// Decision `id` of `run` closed with `outcome`, now.
     fn terminal(&self, run: Run, id: DecisionId, outcome: &U::Outcome);
 }
@@ -158,15 +158,14 @@ pub mod retained {
 
     impl<U: UseCase> DecisionSink<U> for Retained<U>
     where
+        U::Situation: Clone,
         Event<U>: Send,
     {
         fn begin(&self) -> Run {
             Run(self.runs.fetch_add(1, Ordering::Relaxed))
         }
-        fn issued(&self, run: Run, record: &Record<U>) {
-            let mut situation = U::empty();
-            U::retain(&mut situation, &record.situation);
-            self.ring.record(Instant::now(), Event::Issued(Issue { key: Key { run, id: record.id }, situation, verdict: record.verdict }));
+        fn issued(&self, run: Run, record: &Record<U>, situation: &U::Situation) {
+            self.ring.record(Instant::now(), Event::Issued(Issue { key: Key { run, id: record.id }, situation: situation.clone(), verdict: record.verdict }));
         }
         fn terminal(&self, run: Run, id: DecisionId, outcome: &U::Outcome) {
             self.ring.record(Instant::now(), Event::Terminal { key: Key { run, id }, outcome: *outcome });

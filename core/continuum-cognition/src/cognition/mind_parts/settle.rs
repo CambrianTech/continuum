@@ -32,7 +32,7 @@ use crate::cognition::act_observe::{ActReport, RunEffect};
 pub const MIND_SETTLE_ACT: TopicName = TopicName("mind/settle/act");
 
 /// What Settle sees when she has just acted: her runs, as her detectors count them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SettleSituation {
     /// Her acts in a row that said and did nothing.
     pub empty_acts: u32,
@@ -77,14 +77,6 @@ impl UseCase for Settle {
             true => admissible.extend([SettleAction::Rest, SettleAction::Act, SettleAction::SayStuck]),
         }
         Gate::Choose
-    }
-
-    fn retain(slot: &mut SettleSituation, from: &SettleSituation) {
-        *slot = *from;
-    }
-
-    fn empty() -> SettleSituation {
-        SettleSituation::default()
     }
 }
 
@@ -306,7 +298,7 @@ mod tests {
     #[test]
     fn baseline_is_todays_loop_and_her_next_act_is_the_outcome() {
         let mut decider = Decider::<Settle>::new(Box::new(Baseline), NonZeroUsize::MIN.saturating_add(7));
-        for situation in [SettleSituation::default(), SettleSituation { empty_acts: 18, repeats: 5, quiet: false }] {
+        for situation in [SettleSituation { empty_acts: 0, repeats: 0, quiet: false }, SettleSituation { empty_acts: 18, repeats: 5, quiet: false }] {
             assert!(matches!(decider.decide(&situation, &[]), Decided::Act(_, SettleAction::Act)), "{situation:?}: today's loop acts again");
         }
         let quiet = SettleSituation { empty_acts: 0, repeats: 0, quiet: true };

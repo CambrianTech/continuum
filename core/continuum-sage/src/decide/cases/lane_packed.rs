@@ -295,7 +295,7 @@ mod tests {
         let Decided::Act(id, _) = decider.decide(&situation, &[]) else { panic!("the lane acts") };
         let record = decider.records().last().expect("test: recorded"); // expect: decided above
         let mut bytes = Vec::new();
-        assert_eq!(pack_issue(Run(1), record, &mut bytes), Ok(()));
+        assert_eq!(pack_issue(Run(1), record, &situation, &mut bytes), Ok(()));
         assert_eq!(bytes.len(), super::super::super::packed::issue_bytes::<Lane<Key>>() - <Lane<Key> as Packed>::SITUATION + 8 + 4 * MIND, "four minds: the head and four mind records");
         let back = unpack_issue::<Lane<Key>>(&bytes).expect("test: it reads back"); // expect: packed above
         assert_eq!((back.id, &back.situation, back.verdict, back.policy), (id, &situation, record.verdict, record.policy));

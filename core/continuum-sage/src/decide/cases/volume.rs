@@ -65,14 +65,4 @@ impl UseCase for Placement {
         }
         Gate::Choose
     }
-
-    fn retain(slot: &mut Situation, from: &Situation) {
-        slot.bytes = from.bytes;
-        slot.hot = from.hot;
-        slot.volumes.clone_from(&from.volumes);
-    }
-
-    fn empty() -> Situation {
-        Situation { bytes: 0, hot: false, volumes: Vec::new() }
-    }
 }

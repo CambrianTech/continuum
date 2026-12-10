@@ -22,18 +22,28 @@
 use std::fmt::Debug;
 use std::time::Duration;
 
+use super::super::open::Open;
 use super::super::policy::{Choice, Param, Policy, PolicyId, Refused};
 use super::super::record::Record;
 use super::lane::{Action, Lane, Situation, Slot, SLOTS};
 
 /// The cost model: unseeded until its first contended decision with a measured step, or its saved
 /// state, gives it a margin.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug)]
 pub struct CostModel {
     /// Advanced by every change to what it has learned (seeded, a reading, set, loaded): what a record
     /// names as the parameters that made its choice.
     revision: u64,
     learned: Option<Learned>,
+    /// The open decisions that were the margin's to make (a mind running, another waiting), marked at issue.
+    contended: Open<()>,
+}
+
+impl CostModel {
+    /// Unseeded: its first contended decision with a measured step, or its saved state, seeds it.
+    pub fn unseeded() -> Self {
+        Self { revision: 0, learned: None, contended: Open::new() }
+    }
 }
 
 /// What the model has learned.
@@ -130,8 +140,17 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for CostModel
 
     /// A reading only when the decision was the margin's to make: a mind running and another waiting,
     /// with a margin to move. A wait past its bound reads down; every waiter inside hers reads up.
+    fn issued(&mut self, record: &Record<Lane<K>>, situation: &Situation<K>) {
+        if situation.running.is_some() && !situation.ready.is_empty() {
+            self.contended.hold(record.id, ());
+        }
+    }
+
     fn learn(&mut self, record: &Record<Lane<K>>) {
-        let (Some(learned), Some(_), false, Some(outcome)) = (&mut self.learned, &record.situation.running, record.situation.ready.is_empty(), &record.outcome) else { return };
+        if self.contended.take(record.id).is_none() {
+            return;
+        }
+        let (Some(learned), Some(outcome)) = (&mut self.learned, &record.outcome) else { return };
         learned.adjust(match outcome.waited.overrun() {
             Some(_) => Direction::Down,
             None => Direction::Up,

@@ -31,14 +31,6 @@ impl UseCase for Thermostat {
     fn constraint(degrees: &f64) -> Option<Violation> {
         (*degrees > 100.0).then_some(Violation { constraint: "boiling", measured: *degrees, limit: 100.0 })
     }
-
-    fn retain(slot: &mut f64, from: &f64) {
-        *slot = *from;
-    }
-
-    fn empty() -> f64 {
-        0.0
-    }
 }
 
 /// A second policy for it, also written only here: it warms, and remembers every outcome it learned,
@@ -115,14 +107,17 @@ fn replay_hands_a_learning_policy_the_live_order_of_choices_and_outcomes() {
     let Decided::Act(c, _) = live.decide(&95.0, &read(3)) else { panic!("test: c acts") };
 
     let mut again = Warmer::default();
-    let replayed = replay(live.records(), &mut again);
+    // each record with the situation it was decided in, as a capture keeps it
+    let situations = [70.0, 71.0, 95.0];
+    let recorded = || situations.iter().zip(live.records());
+    let replayed = replay(recorded(), &mut again);
     assert_eq!(again.learned, vec![b.0, a.0], "learned in the order the outcomes arrived");
     let by_id = |id| replayed.iter().find(|r| r.id == id).expect("test: replayed"); // expect: the test's own precondition
     assert_eq!((by_id(a).chosen, by_id(a).outcome), (Some(1), Some(70.5)));
     assert_eq!((by_id(c).chosen, by_id(c).outcome), (Some(-1), None), "c is still open: no outcome");
 
     let mut baseline = Baseline;
-    let other = replay(live.records(), &mut baseline);
+    let other = replay(recorded(), &mut baseline);
     let a_other = other.iter().find(|r| r.id == a).expect("test: replayed"); // expect: the test's own precondition
     assert_eq!((a_other.recorded, a_other.chosen, a_other.outcome), (Some(1), Some(0), None), "a different action has no observed outcome");
 }
@@ -786,8 +781,6 @@ fn the_exploring_learner_chooses_the_same_under_a_rescaled_value_unit() {
             admissible.extend([0, 1]);
             Gate::Choose
         }
-        fn retain(_: &mut (), _: &()) {}
-        fn empty() {}
     }
     impl<const C: u32> Featured<3, 2> for Arms<C> {
         fn features(_: &(), arm: u8) -> [f64; 3] {

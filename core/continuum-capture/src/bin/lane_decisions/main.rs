@@ -13,7 +13,7 @@ use continuum_capture::decision_frames::{RecordedIssue, RecordedVerdict, Recorde
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::decide::capture::{at_cutoff, Standing};
 use continuum_sage::decide::cases::lane::{Action, Mind, Outcome, Situation};
-use continuum_sage::decide::Measured;
+use continuum_sage::decide::{Basis, Known, Measured};
 
 type Window = RecordedWindow<Situation<PersonaId>, Action, Outcome>;
 
@@ -21,18 +21,18 @@ fn ms(d: Duration) -> String {
     format!("{:.0}", d.as_secs_f64() * 1_000.0)
 }
 
-fn micros(m: Measured<Duration>) -> String {
-    match m {
-        Measured::Value(d) => format!("{:.0}", d.as_secs_f64() * 1_000_000.0),
-        Measured::Unmeasured => "?".to_owned(),
-    }
+/// A cost with whose it is: hers bare, else the Core's or the initial named.
+fn known<T: Copy>(k: Known<T>, show: fn(T) -> String) -> String {
+    let whose = match k.basis() {
+        Basis::Hers => "",
+        Basis::Core => " (core)",
+        Basis::Initial => " (initial)",
+    };
+    format!("{}{whose}", show(k.value()))
 }
 
-fn measured(m: Measured<Duration>) -> String {
-    match m {
-        Measured::Value(d) => ms(d),
-        Measured::Unmeasured => "?".to_owned(),
-    }
+fn micros(d: Duration) -> String {
+    format!("{:.0}", d.as_secs_f64() * 1_000_000.0)
 }
 
 fn mind(role: &str, m: &Mind<PersonaId>) -> String {
@@ -42,11 +42,8 @@ fn mind(role: &str, m: &Mind<PersonaId>) -> String {
         continuum_sage::decide::cases::lane::Phase::Decode => "decode".to_owned(),
     };
     let id = m.mind.0.to_string();
-    let remaining = match m.remaining {
-        Measured::Value(left) => left.to_string(),
-        Measured::Unmeasured => "?".to_owned(),
-    };
-    format!("    {role} {} waited {} of {} ms, step {} us/token + {} ms fixed, switch-in {} ms, {phase}, {remaining} left", id, ms(m.waited), deadline, micros(m.step), measured(m.overhead), measured(m.switch_in))
+    let remaining = known(m.remaining, |left| left.to_string());
+    format!("    {role} {} waited {} of {} ms, step {} us/token + {} ms fixed, switch-in {} ms, {phase}, {remaining} left", id, ms(m.waited), deadline, known(m.step, micros), known(m.overhead, ms), known(m.switch_in, ms))
 }
 
 fn verdict(v: &RecordedVerdict<Action>) -> String {
@@ -61,7 +58,7 @@ fn verdict(v: &RecordedVerdict<Action>) -> String {
 
 fn describe(issue: &RecordedIssue<Situation<PersonaId>, Action>, outcome: &Outcome) -> String {
     let mut lines = vec![format!(
-        "  decision {}/{} by {}: {} -> {} tokens, worst wait {} of {} ms, engine {} ms, switching {} ms, background {}",
+        "  decision {}/{} by {}: {} -> {} tokens, {}, engine {} ms, switching {} ms, background {}",
         issue.run,
         issue.decision,
         issue.policy.name,
@@ -70,8 +67,10 @@ fn describe(issue: &RecordedIssue<Situation<PersonaId>, Action>, outcome: &Outco
             Measured::Value(tokens) => tokens.to_string(),
             Measured::Unmeasured => "?".to_owned(),
         },
-        ms(outcome.worst_wait),
-        ms(outcome.worst_deadline),
+        match outcome.waited {
+            continuum_sage::decide::cases::lane::Waited::Nobody => "no bounded mind waited".to_owned(),
+            continuum_sage::decide::cases::lane::Waited::Bounded { wait, bound } => format!("worst wait {} of {} ms", ms(wait), ms(bound)),
+        },
         ms(outcome.engine),
         ms(outcome.switching),
         if issue.situation.background_owed { "owed" } else { "not owed" }
@@ -93,7 +92,7 @@ fn summarize(window: &Window, all: bool) {
                 }
                 minds.extend(issue.situation.running.iter().chain(issue.situation.ready.iter()).map(|m| m.mind));
                 closed += 1;
-                if all || outcome.worst_wait > outcome.worst_deadline {
+                if all || outcome.waited.overrun().is_some() {
                     broke.push(describe(issue, outcome));
                 }
             }
@@ -101,7 +100,7 @@ fn summarize(window: &Window, all: bool) {
             Standing::CarriedIn(_) => carried += 1,
         }
     }
-    let violations = standings.iter().filter(|(_, s)| matches!(s, Standing::Terminal(_, o) if o.worst_wait > o.worst_deadline)).count();
+    let violations = standings.iter().filter(|(_, s)| matches!(s, Standing::Terminal(_, o) if o.waited.overrun().is_some())).count();
     println!(
         "window {} [{}s, {}s) replayable={} dropped={}: {} closed, {} pending at cutoff, {} carried in, {} broke the wait bound; workload {} tokens moved, {} minds",
         window.head.index,
@@ -212,7 +211,7 @@ pub fn model(windows: &[&Window]) {
         for (_, standing) in at_cutoff(window.events.iter().map(|(at, event)| (*at, event)), window.cutoff()) {
             let Standing::Terminal(issue, outcome) = standing else { continue };
             let Some(mind) = stepped(issue) else { continue };
-            let (continuum_sage::decide::cases::lane::Phase::Prefill { .. }, Measured::Value(per_token), Measured::Value(tokens)) = (mind.phase, mind.step, outcome.tokens) else {
+            let (continuum_sage::decide::cases::lane::Phase::Prefill { .. }, Some(per_token), Measured::Value(tokens)) = (mind.phase, mind.step.measured(), outcome.tokens) else {
                 skipped[usize::from(!matches!(mind.phase, continuum_sage::decide::cases::lane::Phase::Prefill { .. }))] += 1;
                 continue;
             };
@@ -223,7 +222,7 @@ pub fn model(windows: &[&Window]) {
                     None
                 }
             };
-            let Measured::Value(fixed) = mind.overhead else {
+            let Some(fixed) = mind.overhead.measured() else {
                 skipped[3] += 1;
                 continue;
             };

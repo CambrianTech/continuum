@@ -113,8 +113,8 @@ fn index_of(names: &'static [&'static str], name: &'static str, missing: Unpacka
     names.iter().position(|known| *known == name).and_then(|at| u8::try_from(at).ok()).ok_or(missing)
 }
 
-/// Pack `record`'s issue, decided by `run`, into `out` (cleared first; `issue_bytes::<U>()` long after).
-pub fn pack_issue<U: Packed>(run: Run, record: &Record<U>, out: &mut Vec<u8>) -> Result<(), Unpackable> {
+/// Pack `record`'s issue in `situation`, decided by `run`, into `out` (cleared first; `issue_bytes::<U>()` long after).
+pub fn pack_issue<U: Packed>(run: Run, record: &Record<U>, situation: &U::Situation, out: &mut Vec<u8>) -> Result<(), Unpackable> {
     out.clear();
     put_u64(out, run.0);
     put_u64(out, record.id.0);
@@ -133,7 +133,7 @@ pub fn pack_issue<U: Packed>(run: Run, record: &Record<U>, out: &mut Vec<u8>) ->
     put_f64(out, number);
     put_u64(out, index);
     put_u64(out, payload);
-    U::pack_situation(&record.situation, out)
+    U::pack_situation(situation, out)
 }
 
 /// Pack decision `id`'s outcome, decided by `run`, into `out` (cleared first).

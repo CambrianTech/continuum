@@ -5,6 +5,10 @@
 //! the six of that window's decision log, at their recorded step times; each dream's decode remainder (900 tokens) is
 //! the distillation size the same node logged (`dream.distill.room max_tokens=907`), an assumption the output names.
 //!
+//! Every mind is answered by the lane's own `LaneHistory`, taught her recorded steps, switch and turn length, as the
+//! driver teaches it; nothing here writes a cost. (The M5 log's `0 left` remainders are not replayed: the history now
+//! predicts a ready mind's remainder as never zero, the fix that window led to.)
+//!
 //! Arms: the live rule at batch width 1 and 4, and two candidates wrapped around its gate, never edits of it:
 //! `aged`, the class owed once its backlog has stood (never emptied) as long as that backlog's predicted Core time, until it empties (a
 //! response ratio of two: no constant tuned, the point where waiting costs her as much as the work itself), and `ride`,
@@ -15,9 +19,9 @@
 use std::time::Duration;
 
 use continuum_sage::component::Urgency;
-use continuum_sage::decide::cases::lane::{self, Action, Lane, Mind, NeedFirst, Phase, Situation};
-use continuum_sage::decide::cases::lane_history::{LaneHistory, Views};
-use continuum_sage::decide::{Gate, Margin, Measured, Policy, UseCase};
+use continuum_sage::decide::cases::lane::{self, Action, Lane, NeedFirst, Phase, Seen, Situation};
+use continuum_sage::decide::cases::lane_history::{LaneHistory, Observation, Views};
+use continuum_sage::decide::{Fraction, Gate, Margin, Policy, UseCase};
 use continuum_sage::frame::device::{Composed, Device, Unified};
 
 fn ms(n: u64) -> Duration {
@@ -63,28 +67,26 @@ impl Load {
         Self { prefill, fixed, per_token, ..Self::dream(name, us(22_000), switch_in) }
     }
 
-    fn mind(&self, at: Duration) -> Mind<usize> {
-        let (phase, step, overhead, remaining) = if self.prefill > 0 {
-            (Phase::Prefill { remaining: self.prefill, at: 0 }, self.per_token, Measured::Value(self.fixed), self.prefill)
-        } else {
-            (Phase::Decode, self.step, Measured::Unmeasured, self.decode)
-        };
-        Mind {
-            mind: 0,
+    /// Her facts now, as the driver sees them: mind `i`.
+    fn seen(&self, i: usize, at: Duration) -> Seen<usize> {
+        Seen {
+            mind: i,
             urgency: if self.foreground { Urgency::Want } else { Urgency::Content },
             waited: at.saturating_sub(self.last),
             deadline: self.foreground.then(Urgency::act_bound),
-            phase,
-            kv_bytes: Measured::Unmeasured,
-            cold_bytes: Measured::Unmeasured,
-            remaining: Measured::Value(remaining),
-            step: Measured::Value(step),
-            switch_in: Measured::Value(self.switch_in),
-            on_core: Measured::Unmeasured,
-            overhead,
-            depth: Measured::Unmeasured,
-            prefix_hit: Measured::Unmeasured,
+            phase: if self.prefill > 0 { Phase::Prefill { remaining: self.prefill, at: 0 } } else { Phase::Decode },
         }
+    }
+
+    /// Teach the lane's history what the M5 recorded for her: her switch in, a step in her phase, and her turn length.
+    fn teach(&self, i: usize, history: &mut LaneHistory<usize>) {
+        history.observe(Observation::SwitchedIn { mind: i, took: self.switch_in });
+        history.observe(Observation::Stepped { mind: i, took: self.step, tokens: 1, at: 0, prefill: false, switched: false });
+        if self.prefill > 0 {
+            history.observe(Observation::Stepped { mind: i, took: self.fixed + self.per_token.mul_f64(self.prefill as f64), tokens: self.prefill, at: 0, prefill: true, switched: false });
+        }
+        // her turn length, which also starts her turn at nothing decoded
+        history.observe(Observation::TurnEnded { mind: i, decoded: self.decode });
     }
 }
 
@@ -96,9 +98,6 @@ enum Rule {
 
 struct Arm {
     label: &'static str,
-    /// The dreams' remainder as the M5 recorded it (`0 left`: the median-less-decoded prediction once past it), or as
-    /// the lane's history now predicts it (her longer turns, or as long again).
-    recorded: bool,
     rule: Rule,
     ride: bool,
     width: u32,
@@ -107,9 +106,12 @@ struct Arm {
 fn run(arm: &Arm, mut loads: Vec<Load>, horizon: Duration, ago: Duration) -> Vec<Load> {
     let device = Unified::M5_AT_64K;
     let mut history: LaneHistory<usize> = LaneHistory::new(Views::default());
+    for (i, load) in loads.iter().enumerate() {
+        load.teach(i, &mut history);
+    }
     // The time before: the same backlog standing, nothing served, nothing new arriving (one decision a step at her
     // 55 ms, the M5's 550,608 over 65 min), so the class's rates are what a standing queue leaves them.
-    let standing = backlog_of(&situation_of(arm, &loads, Some(0), Duration::ZERO));
+    let standing = backlog_of(&situation_of(arm, &loads, Some(0), Duration::ZERO, &history));
     for _ in 0..(ago.as_millis() / 55) {
         history.background(standing, Duration::ZERO);
     }
@@ -120,7 +122,7 @@ fn run(arm: &Arm, mut loads: Vec<Load>, horizon: Duration, ago: Duration) -> Vec
     while at < horizon && loads.iter().any(|l| l.done.is_none()) {
         // the situation in slot order: `ready[slot]` is `order[slot]`
         let order: Vec<usize> = (0..loads.len()).filter(|&i| loads[i].done.is_none() && Some(i) != running).collect();
-        let mut situation = situation_of(arm, &loads, running, at);
+        let mut situation = situation_of(arm, &loads, running, at, &history);
         let backlog = backlog_of(&situation);
         let live_owed = history.background(backlog, std::mem::take(&mut served_background));
         // the class's age: how long its backlog has stood without emptying (the 65 min before count: it stood then)
@@ -161,19 +163,26 @@ fn run(arm: &Arm, mut loads: Vec<Load>, horizon: Duration, ago: Duration) -> Vec
             [one] if loads[*one].prefill > 0 => Some(*one),
             _ => None,
         };
+        // her prefill chunk this step, sized by the lane from what her history answers: (tokens, time)
+        let chunk = prefilled.map(|one| {
+            let mind = history.mind(loads[one].seen(one, at), Fraction::HALF);
+            let tokens = lane::step_tokens(&situation, &mind, std::num::NonZeroU64::MIN.saturating_add(4_095), Margin::None).min(loads[one].prefill);
+            loads[one].prefill -= tokens;
+            (tokens, loads[one].fixed + loads[one].per_token.mul_f64(tokens as f64))
+        });
         let took = took
-            + match stepped.as_slice() {
-                [one] if prefilled == Some(*one) => {
-                    let mind = Mind { mind: *one, ..loads[*one].mind(at) };
-                    let tokens = lane::step_tokens(&situation, &mind, std::num::NonZeroU64::MIN.saturating_add(4_095), Margin::None).min(loads[*one].prefill);
-                    loads[*one].prefill -= tokens;
-                    loads[*one].fixed + loads[*one].per_token.mul_f64(tokens as f64)
-                }
-                rows => device.decode(Composed::of(rows.iter().map(|&i| loads[i].step))),
+            + match chunk {
+                Some((_, chunk)) => chunk,
+                None => device.decode(Composed::of(stepped.iter().map(|&i| loads[i].step))),
             };
         at += took;
         for &i in &stepped {
             let load = &mut loads[i];
+            // the history learns her step as the driver teaches it: her prefill chunk, or her decoded token at her step
+            match chunk.filter(|_| prefilled == Some(i)) {
+                Some((tokens, chunk)) => history.observe(Observation::Stepped { mind: i, took: chunk, tokens, at: 0, prefill: true, switched: false }),
+                None => history.observe(Observation::Stepped { mind: i, took: load.step, tokens: 1, at: 0, prefill: false, switched: false }),
+            }
             if prefilled != Some(i) {
                 load.decode = load.decode.saturating_sub(1);
                 load.decoded += 1;
@@ -195,14 +204,8 @@ fn run(arm: &Arm, mut loads: Vec<Load>, horizon: Duration, ago: Duration) -> Vec
 }
 
 /// What the lane sees now, in slot order: `ready[slot]` is the `slot`-th unfinished mind that is not running.
-fn situation_of(arm: &Arm, loads: &[Load], running: Option<usize>, at: Duration) -> Situation<usize> {
-    let seen = |i: usize| {
-        let mut mind = Mind { mind: i, ..loads[i].mind(at) };
-        if arm.recorded && !loads[i].foreground && loads[i].prefill == 0 {
-            mind.remaining = Measured::Value(0);
-        }
-        mind
-    };
+fn situation_of(arm: &Arm, loads: &[Load], running: Option<usize>, at: Duration, history: &LaneHistory<usize>) -> Situation<usize> {
+    let seen = |i: usize| history.mind(loads[i].seen(i, at), Fraction::HALF);
     Situation {
         running: running.map(seen),
         ready: (0..loads.len()).filter(|&i| loads[i].done.is_none() && Some(i) != running).map(seen).collect(),
@@ -213,7 +216,7 @@ fn situation_of(arm: &Arm, loads: &[Load], running: Option<usize>, at: Duration)
 
 /// The background class's backlog as the driver sums it: each unbounded mind's predicted remainder at her step.
 fn backlog_of(situation: &Situation<usize>) -> Duration {
-    situation.running.iter().chain(situation.ready.iter()).filter(|m| m.deadline.is_none()).filter_map(|m| m.remaining.value().zip(m.step.value()).map(|(left, step)| step.mul_f64(left as f64))).sum()
+    situation.running.iter().chain(situation.ready.iter()).filter(|m| m.deadline.is_none()).map(|m| m.step.value().mul_f64(m.remaining.value() as f64)).sum()
 }
 
 fn minds(act: u64) -> Vec<Load> {
@@ -229,14 +232,11 @@ fn minds(act: u64) -> Vec<Load> {
 
 fn main() {
     let arms = [
-        Arm { label: "M5 recorded w1", recorded: true, rule: Rule::Live, ride: false, width: 1 },
-        Arm { label: "M5 recorded w4", recorded: true, rule: Rule::Live, ride: false, width: 4 },
-        Arm { label: "remainder w1", recorded: false, rule: Rule::Live, ride: false, width: 1 },
-        Arm { label: "remainder w4", recorded: false, rule: Rule::Live, ride: false, width: 4 },
-        Arm { label: "aged w1", recorded: true, rule: Rule::Aged, ride: false, width: 1 },
-        Arm { label: "rem+aged w1", recorded: false, rule: Rule::Aged, ride: false, width: 1 },
-        Arm { label: "rem+aged w4", recorded: false, rule: Rule::Aged, ride: false, width: 4 },
-        Arm { label: "rem+ride w4", recorded: false, rule: Rule::Live, ride: true, width: 4 },
+        Arm { label: "live w1", rule: Rule::Live, ride: false, width: 1 },
+        Arm { label: "live w4", rule: Rule::Live, ride: false, width: 4 },
+        Arm { label: "aged w1", rule: Rule::Aged, ride: false, width: 1 },
+        Arm { label: "aged w4", rule: Rule::Aged, ride: false, width: 4 },
+        Arm { label: "ride w4", rule: Rule::Live, ride: true, width: 4 },
     ];
     let horizon = Duration::from_secs(20 * 60);
     let cases = [

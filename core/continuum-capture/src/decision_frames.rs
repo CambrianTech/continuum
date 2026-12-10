@@ -284,9 +284,9 @@ where
         self.next_run()
     }
 
-    fn issued(&self, run: Run, record: &Record<U>) {
+    fn issued(&self, run: Run, record: &Record<U>, situation: &U::Situation) {
         self.write(FrameKind::DecisionIssued, |stamp| {
-            let issue = IssueOut { run: run.0, decision: record.id.0, situation: &record.situation, verdict: &record.verdict, policy: &record.policy, read: &record.read };
+            let issue = IssueOut { run: run.0, decision: record.id.0, situation, verdict: &record.verdict, policy: &record.policy, read: &record.read };
             Ok((rmp_serde::to_vec(&stamp)?, rmp_serde::to_vec(&issue)?))
         });
     }
@@ -326,11 +326,11 @@ impl<U: continuum_sage::decide::packed::Packed> DecisionSink<U> for PackedFrames
         self.0.next_run()
     }
 
-    fn issued(&self, run: Run, record: &Record<U>) {
+    fn issued(&self, run: Run, record: &Record<U>, situation: &U::Situation) {
         use continuum_sage::decide::packed::{issue_bytes, pack_issue};
         self.0.write(FrameKind::PackedIssued, |stamp| {
             let mut body = Vec::with_capacity(issue_bytes::<U>());
-            pack_issue(run, record, &mut body)?;
+            pack_issue(run, record, situation, &mut body)?;
             Ok((packed_header(U::VERSION, stamp)?, body))
         });
     }

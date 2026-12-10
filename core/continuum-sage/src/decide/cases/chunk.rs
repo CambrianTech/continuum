@@ -119,14 +119,6 @@ impl UseCase for Chunk {
     fn constraint(outcome: &Outcome) -> Option<Violation> {
         (outcome.took > outcome.room).then(|| Violation { constraint: "a chunk's step within the room it was sized for (s)", measured: outcome.took.as_secs_f64(), limit: outcome.room.as_secs_f64() })
     }
-
-    fn retain(slot: &mut Situation, from: &Situation) {
-        *slot = *from;
-    }
-
-    fn empty() -> Situation {
-        Situation { room: Duration::ZERO, fixed: Duration::ZERO, per_token: Duration::ZERO, depth: 0.0, most: NonZeroU64::MIN, calibrated: None }
-    }
 }
 
 /// One feature (the margin the action sizes at) and two targets: tokens moved a second of engine time (value), and its
@@ -330,7 +322,7 @@ mod tests {
         let Decided::Act(id, action) = decider.decide(&warm, &[]) else { panic!("a warm chunk decides") };
         let record = decider.records().last().expect("test: the decision is recorded"); // expect: decided above
         let mut bytes = Vec::with_capacity(issue_bytes::<Chunk>());
-        assert_eq!(pack_issue(Run(3), record, &mut bytes), Ok(()));
+        assert_eq!(pack_issue(Run(3), record, &warm, &mut bytes), Ok(()));
         assert_eq!(bytes.len(), issue_bytes::<Chunk>(), "exactly the declared layout");
         let back = unpack_issue::<Chunk>(&bytes).expect("test: it reads back"); // expect: packed above
         assert_eq!((back.run, back.id, back.situation, back.verdict, back.policy), (Run(3), id, warm, record.verdict, record.policy));
@@ -351,7 +343,7 @@ mod tests {
         let mut strangers = Decider::new(Box::new(Stranger), DECISIONS);
         let Decided::Act(..) = strangers.decide(&warm, &[]) else { panic!("a warm chunk decides") };
         let stranger = strangers.records().last().expect("test: recorded"); // expect: decided above
-        assert_eq!(pack_issue(Run(3), stranger, &mut bytes), Err(Unpackable::Policy("a policy no one declared")));
+        assert_eq!(pack_issue(Run(3), stranger, &warm, &mut bytes), Err(Unpackable::Policy("a policy no one declared")));
         assert_eq!(unpack_issue::<Chunk>(&bytes[..8]).map(|_| ()), Err(Unpackable::Malformed), "short bytes are refused, never misread");
     }
 

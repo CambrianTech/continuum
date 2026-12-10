@@ -273,7 +273,12 @@ impl<U: Featured<D, M>, const D: usize, const M: usize> Policy<U> for Selection<
         choice
     }
 
-    fn issued(&mut self, record: &Record<U>) {
+    /// Both contestants keep what they learn from, whichever chose: each learns from every closed record.
+    fn issued(&mut self, record: &Record<U>, situation: &U::Situation) {
+        self.serving.issued(record, situation);
+        if let Some(challenger) = &mut self.challenger {
+            challenger.issued(record, situation);
+        }
         self.open_trial(record);
     }
 

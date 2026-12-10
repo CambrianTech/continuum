@@ -423,17 +423,6 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
     fn constraint(outcome: &Outcome) -> Option<Violation> {
         outcome.waited.overrun().map(|(wait, bound)| Violation { constraint: "a ready mind's wait bound (s)", measured: wait.as_secs_f64(), limit: bound.as_secs_f64() })
     }
-
-    fn retain(slot: &mut Situation<K>, from: &Situation<K>) {
-        slot.running = from.running;
-        slot.ready.clone_from(&from.ready);
-        slot.batch_width = from.batch_width;
-        slot.background_owed = from.background_owed;
-    }
-
-    fn empty() -> Situation<K> {
-        Situation { running: None, ready: Vec::new(), batch_width: 1, background_owed: false } // cold: an empty slot is built once, at the decider's construction
-    }
 }
 
 /// Need first: the most urgent ready mind is switched in when she needs the Core more than the running
@@ -479,6 +468,6 @@ pub fn algorithms<K: Copy + Debug + PartialEq + Send + 'static>() -> Result<supe
     super::super::Algorithms::default()
         .register("baseline", || Box::new(super::super::Baseline))? // cold: the registry is built once, when the lane is
         .register("need-first", || Box::new(NeedFirst))? // cold: the registry is built once, when the lane is
-        .register("cost-model", || Box::new(super::lane_cost::CostModel::default()))? // cold: the registry is built once, when the lane is
+        .register("cost-model", || Box::new(super::lane_cost::CostModel::unseeded()))? // cold: the registry is built once, when the lane is
         .register(super::super::linear_ucb::NAME, || Box::new(super::super::LinearUcb::<Lane<K>, FEATURES, TARGETS>::new(DECISIONS))) // cold: the registry is built once, when the lane is
 }

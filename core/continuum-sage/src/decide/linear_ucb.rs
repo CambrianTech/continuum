@@ -19,6 +19,7 @@ use std::marker::PhantomData;
 use std::num::NonZeroUsize;
 
 use super::measured::Measured;
+use super::open::Open;
 use super::policy::{Choice, Param, Policy, PolicyId, Refused};
 use super::record::Record;
 use super::ridge::Ridge;
@@ -39,6 +40,8 @@ pub struct LinearUcb<U, const D: usize, const M: usize> {
     model: Ridge<D, M>,
     revision: u64,
     exploration: Exploration<M>,
+    /// The taken action's feature row per open decision, taken from the situation at issue.
+    open: Open<[f64; D]>,
     use_case: PhantomData<fn() -> U>,
 }
 
@@ -76,13 +79,13 @@ pub struct Estimate<const M: usize> {
 impl<U, const D: usize, const M: usize> LinearUcb<U, D, M> {
     /// The incumbent. It remembers about `memory` outcomes (each older one weighs `1/e` less per `memory`).
     pub fn new(memory: NonZeroUsize) -> Self {
-        Self { model: Ridge::new(memory), revision: 0, exploration: Exploration::Residual, use_case: PhantomData }
+        Self { model: Ridge::new(memory), revision: 0, exploration: Exploration::Residual, open: Open::new(), use_case: PhantomData }
     }
 
     /// The candidate: as [`Self::new`], its value's optimism at least `unit` (the value target's declared unit), and
     /// forgetting at the rate its own surprise measures, `memory` its ceiling ([`Ridge::adapting`]).
     pub fn exploring(memory: NonZeroUsize, units: [f64; M]) -> Self {
-        Self { model: Ridge::adapting(memory, units), revision: 0, exploration: Exploration::Units(units), use_case: PhantomData }
+        Self { model: Ridge::adapting(memory, units), revision: 0, exploration: Exploration::Units(units), open: Open::new(), use_case: PhantomData }
     }
 
     fn name(&self) -> &'static str {
@@ -162,10 +165,16 @@ impl<U: Featured<D, M>, const D: usize, const M: usize> Policy<U> for LinearUcb<
         }
     }
 
+    fn issued(&mut self, record: &Record<U>, situation: &U::Situation) {
+        if let Some(action) = record.action() {
+            self.open.hold(record.id, U::features(situation, action));
+        }
+    }
+
     fn learn(&mut self, record: &Record<U>) {
-        let (Some(action), Some(outcome)) = (record.action(), &record.outcome) else { return };
-        let Some(measured) = U::measured(outcome) else { return };
-        match self.model.observe(&U::features(&record.situation, action), &measured) {
+        let Some(features) = self.open.take(record.id) else { return };
+        let Some(measured) = record.outcome.as_ref().and_then(U::measured) else { return };
+        match self.model.observe(&features, &measured) {
             Ok(()) => self.revision += 1,
             Err(refused) => continuum_base::probe!(class = "sage.decide.unlearned", use_case = U::NAME, refused = ?refused, "an outcome the linear learner could not take"),
         }

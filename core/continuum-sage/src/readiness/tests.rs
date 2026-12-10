@@ -34,7 +34,8 @@ impl Readies for Stager {
     type Act = ();
 
     fn needs(&mut self, mind: u8) -> Needs<u64> {
-        match self.owed.lock()[mind as usize] {
+        let owed = self.owed.lock()[mind as usize]; // the guard drops here, before the match
+        match owed {
             0 => Needs::Nothing,
             units => Needs::Work(units),
         }

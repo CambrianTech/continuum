@@ -28,9 +28,9 @@ pub enum Decided<A> {
     Full { open: DecisionId },
 }
 
-/// What was decided, from what, by which policy, and what followed. It names the owner-published
-/// revisions the decision read and keeps the compact situation the policy saw (the use case's
-/// features), never the owners' payloads (KV, histories, files).
+/// What was decided, by which policy, and what followed. It names the owner-published revisions the decision read;
+/// the situation is borrowed from its owner at issue and never copied here (a policy or a sink that needs part of it
+/// takes that part at `issued`).
 #[derive(Debug)]
 pub struct Record<U: UseCase> {
     pub id: DecisionId,
@@ -38,7 +38,6 @@ pub struct Record<U: UseCase> {
     pub issued: u64,
     pub closed: Option<u64>,
     pub read: Vec<InputRevision>,
-    pub situation: U::Situation,
     pub policy: PolicyId,
     pub verdict: Verdict<U::Action>,
     pub outcome: Option<U::Outcome>,
@@ -72,7 +71,7 @@ impl<A: Copy> Verdict<A> {
 
 impl<U: UseCase> Record<U> {
     fn vacant() -> Self {
-        Self { id: DecisionId(0), issued: 0, closed: None, read: Vec::new(), situation: U::empty(), policy: PolicyId { name: "", parameters: 0 }, verdict: Verdict::Vacant, outcome: None, violation: None } // cold: a ring slot is built once, at the decider's construction
+        Self { id: DecisionId(0), issued: 0, closed: None, read: Vec::new(), policy: PolicyId { name: "", parameters: 0 }, verdict: Verdict::Vacant, outcome: None, violation: None } // cold: a ring slot is built once, at the decider's construction
     }
 
     /// The action taken, when one was.
@@ -179,14 +178,13 @@ impl<U: UseCase> Decider<U> {
         slot.closed = None;
         slot.read.clear();
         slot.read.extend_from_slice(read);
-        U::retain(&mut slot.situation, situation);
         slot.policy = policy;
         slot.verdict = verdict;
         slot.outcome = None;
         slot.violation = None;
-        self.policy.issued(slot);
+        self.policy.issued(slot, situation);
         if let Some((sink, run)) = &self.capture {
-            sink.issued(*run, slot);
+            sink.issued(*run, slot, situation);
         }
         match verdict {
             Verdict::Deferred(why) => Decided::Defer(id, why),

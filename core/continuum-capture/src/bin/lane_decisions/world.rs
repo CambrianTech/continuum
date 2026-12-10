@@ -18,7 +18,7 @@ use continuum_capture::decision_frames::RecordedVerdict;
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::component::Urgency;
 use continuum_sage::decide::capture::{Boundary, Side};
-use continuum_sage::decide::cases::lane::{self, Action, Mind, Phase};
+use continuum_sage::decide::cases::lane::{self, Action, Mind, Phase, Seen};
 use continuum_sage::decide::cases::lane_core::{Closed, LaneCore};
 use continuum_sage::decide::cases::lane_history::Observation;
 use continuum_sage::decide::cases::chunk;
@@ -451,21 +451,13 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
         for mind in &minds {
             let Some(State::Ready { turn, prompt_left, at, ready_since, .. }) = state.get(mind).copied() else { continue };
             let _ = turn;
-            let m = Mind {
+            // her facts; the core's history answers every cost, as the driver's lane does
+            let m = Seen {
                 mind: *mind,
                 urgency: turn.urgency,
                 waited: now.saturating_sub(ready_since),
                 deadline: turn.urgency.wait_bound(),
                 phase: if prompt_left > 0 { Phase::Prefill { remaining: prompt_left, at } } else { Phase::Decode },
-                kv_bytes: Measured::Unmeasured,
-                cold_bytes: Measured::Unmeasured,
-                remaining: Measured::Unmeasured,
-                step: Measured::Unmeasured,
-                switch_in: Measured::Unmeasured,
-                on_core: Measured::Unmeasured,
-                overhead: Measured::Unmeasured,
-                depth: Measured::Unmeasured,
-                prefix_hit: Measured::Unmeasured,
             };
             if active == Some(*mind) {
                 core.offer(m, true);

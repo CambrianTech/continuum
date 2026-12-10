@@ -64,11 +64,12 @@ pub trait Policy<U: UseCase>: Send {
     /// takes the first and names the refusal.
     fn choose(&mut self, situation: &U::Situation, admissible: &[U::Action]) -> Choice;
 
-    /// A decision was just issued (its record holds the situation, the verdict and who chose; no outcome yet). A policy
-    /// that tracks its open decisions (selection's trials) registers it here, so an outcome that is late or never comes is
-    /// a gap, never a decision that did not happen (Codex on 272b20102a). A policy that does not track ignores it.
-    fn issued(&mut self, record: &Record<U>) {
-        let _ = record;
+    /// A decision was just issued (its record holds the verdict and who chose; no outcome yet), in `situation`, borrowed
+    /// from its owner. A policy that learns from part of the situation keeps that part here (a feature row), since the
+    /// record never copies it; one that tracks its open decisions (selection's trials) registers it, so an outcome that is
+    /// late or never comes is a gap, never a decision that did not happen (Codex on 272b20102a).
+    fn issued(&mut self, record: &Record<U>, situation: &U::Situation) {
+        let _ = (record, situation);
     }
 
     /// Learn from a closed record, at the moment its outcome became known. A policy that does not

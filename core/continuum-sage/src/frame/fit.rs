@@ -121,21 +121,6 @@ impl UseCase for Fit {
         admissible.push(Action::Book(if bytes_now { Wake::Time } else { Wake::Bytes }));
         Gate::Choose
     }
-
-    fn retain(slot: &mut Situation, from: &Situation) {
-        slot.offers.clone_from(&from.offers);
-        slot.time = from.time;
-        slot.room = from.room;
-        slot.freeable = from.freeable;
-        slot.moves = from.moves;
-        slot.ours = from.ours;
-        slot.bound = from.bound;
-        slot.revision = from.revision;
-    }
-
-    fn empty() -> Situation {
-        Situation { offers: Vec::new(), time: Duration::ZERO, room: Bytes(0), freeable: Bytes(0), moves: Measured::Unmeasured, ours: NonZeroU64::MIN, bound: Duration::ZERO, revision: 0 } // cold: an empty slot is built once, at the decider's construction
-    }
 }
 
 /// The learner's features of a candidate action (a booking's are the finest offer's, what it waits to run): bias; which kind it is (run, after moves, booked on time, booked on

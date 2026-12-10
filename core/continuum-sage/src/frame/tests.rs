@@ -259,8 +259,8 @@ mod fit {
             let world = if matches!(action, Action::AfterMoves(_)) { outcome(0.8, 2, bound) } else { outcome(0.1, 0, bound) };
             assert!(decider.outcome(id, world).is_some(), "each decision closes");
         }
-        assert_eq!(crate::decide::replay(decider.records(), &mut trained).len(), 50, "every record replayed");
-        assert_eq!(crate::decide::replay(decider.records(), &mut incumbent).len(), 50, "every record replayed");
+        assert_eq!(crate::decide::replay(decider.records().map(|record| (&s, record)), &mut trained).len(), 50, "every record replayed");
+        assert_eq!(crate::decide::replay(decider.records().map(|record| (&s, record)), &mut incumbent).len(), 50, "every record replayed");
         let (mut candidate_bytes, mut incumbent_bytes) = (Vec::new(), Vec::new());
         trained.save(&mut candidate_bytes);
         incumbent.save(&mut incumbent_bytes);
