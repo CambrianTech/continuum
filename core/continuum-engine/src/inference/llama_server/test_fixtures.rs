@@ -43,6 +43,7 @@ pub(super) fn target(id: &str) -> ServingTarget {
         },
         context_window: 32768,
         lanes: 1,
+        resident_minds: 1,
         adapters: Vec::new(),
         placement: LanePlacement::Gpu,
         expert_placement: None,

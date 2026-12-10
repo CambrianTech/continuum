@@ -24,6 +24,8 @@ pub(super) struct ReconcileLaunch {
 pub(super) struct EnginePool {
     pub(super) per_sequence: u32,
     pub(super) sequences: u32,
+    /// The minds the launch sized for (seated, one arriving, the leased-in peak): each is a sequence of the Core's pool.
+    pub(super) roster: u32,
     pub(super) fit: host_fit::PoolFit,
 }
 
@@ -85,7 +87,7 @@ impl ServingDaemonModule {
         let pool = fit.pool(sequences, layout.minimum_window(MIN_SERVE_CTX));
         // `-c` is the CLI's `slots x per-slot`: the pool carried in that shape, not anyone's window.
         let per_sequence = layout.window(pool, sequences, whole.window);
-        EnginePool { per_sequence, sequences, fit }
+        EnginePool { per_sequence, sequences, roster, fit }
     }
 
     /// The host's room from the last reading `observe_host_settle` folded in, beside the swap the
@@ -198,7 +200,7 @@ impl ServingDaemonModule {
         let one_conversation_mib = prompt_cache.one_conversation_mib;
         let host_prompt_cache_mib = prompt_cache.mib;
         let engine_pool = self.engine_pool(&model, served_ctx, lanes, u64::from(host_prompt_cache_mib) << 20);
-        let EnginePool { per_sequence, sequences, fit } = engine_pool;
+        let EnginePool { per_sequence, sequences, roster, fit } = engine_pool;
         if let host_fit::PoolFit::Bounded { by, .. } = fit {
             let (demand, fitted) = fit.demand_and_fit();
             continuum_base::probe!(
@@ -238,6 +240,11 @@ impl ServingDaemonModule {
             model,
             context_window: per_sequence,
             lanes: sequences,
+            // a llama-server lane seats a mind per slot; the Core's pool holds the whole roster as sequences
+            resident_minds: match self.server.stream_layout() {
+                StreamLayout::PersonaScheduler => roster.max(sequences),
+                StreamLayout::Roster => sequences,
+            },
             adapters: desired_adapters,
             // The living persona lane: GPU-resident for throughput (every
             // offloadable layer). [[LanePlacement]].

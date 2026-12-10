@@ -128,6 +128,8 @@ impl UnifiedTier<'_, '_> {
             );
             let native = match message {
                 llama::DecodeRefusal::ComputeFailed => Native::DeviceFailed(message.to_string()),
+                // a full pool, typed: who gives room is the block layer's residency owner (card f3f7b030, slice b2)
+                llama::DecodeRefusal::NoRoom => Native::NoRoom,
                 other => Native::Reported(other.into()),
             };
             TierRefusal { tier: TIER, mind: first, reason: "the engine refused her decode", native }

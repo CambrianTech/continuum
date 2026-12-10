@@ -38,7 +38,7 @@ pub struct Requested {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineGeometry {
     pub incarnation: Incarnation,
-    /// The window the context holds: its one sequence's.
+    /// The cells the context's pool holds, every resident mind's together.
     pub n_ctx: u32,
     /// The window the mind on the Core may use, all of it: what serving publishes as her usable context.
     pub n_ctx_seq: u32,
@@ -63,7 +63,8 @@ impl EngineGeometry {
         Self {
             incarnation,
             n_ctx: ctx.n_ctx(),
-            n_ctx_seq: ctx.n_ctx_seq(),
+            // her window: in a pool the context reports the whole pool as one sequence's, and no mind is offered that
+            n_ctx_seq: ctx.n_ctx_seq().min(llama::ContextParams::allocated_n_ctx(config.n_ctx)),
             n_seq_max: ctx.n_seq_max(),
             n_batch: ctx.n_batch(),
             n_ubatch: ctx.n_ubatch(),
