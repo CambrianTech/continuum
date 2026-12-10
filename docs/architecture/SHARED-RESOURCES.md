@@ -161,6 +161,24 @@ release, how to tell a holder is dead) in an adapter; nothing above knows how a 
 | Network endpoints | ports, bandwidth, an external API's quota |
 | Seats | an account, or an app session one holder drives at a time |
 
+**Files and directories: in use is published by change, never re-walked** (Joel, 2026-12-06: "Half those can just run
+their own state/lifecycle/cache"). Measured on the M5 at 010958b1bc, 19:20Z: `disk_reporters::walk_tree` held 31.6k
+of 42.4k on-CPU samples in one minute; the scanner's `walk_ms` probes sum to 226 s of one thread an hour, in bursts
+of about half a core every five minutes. One walk of `airc-worktrees` visited 6,232,260 entries in 131.7 s, to learn
+that almost nothing had changed.
+
+- A class's size is a tree of measured nodes (`disk_reporters::size_tree`): each node holds the bytes below it
+  except its child nodes. A subdirectory becomes its own node when its last walk held more than 1/256 of the class's
+  entries (ballpark: at most a few hundred nodes per class; the split is by share, never a byte constant).
+- The OS change feed (FSEvents, inotify, ReadDirectoryChangesW, through `notify`) marks the deepest node holding a
+  changed path dirty. A pass re-walks only dirty nodes; an unchanged class costs nothing. The feed's overflow or a
+  failed watch marks the whole class dirty: the fallback to measuring is a walk, never a guessed number.
+- A pool that writes and evicts its own class (spill, captures, cargo targets) also publishes the bytes it freed at
+  once (`record_freed`), so its number is right between passes.
+- Derived classes (cargo targets, citizen builds, repo clones, caches, probes, logs) are excluded from backup and
+  indexing at install (`continuum install`, a `continuum-host` adapter per OS); her durable data (`personas/`,
+  `state/`, uncommitted work) never is.
+
 A domain base holds once what a kind of work shares (Code: a worktree, declared caches, a build as a background
 process; Web: a dev server, its port, a browser session; Documents; Media; CAD; Calls), and each tool adapter holds
 only its difference from its base.
