@@ -279,6 +279,16 @@ pub fn note_lane_starved() {
     note_lane_sample(continuum_engine::inference::resource_admission::served_lane_count() as u64);
 }
 
+/// The hour's lane distribution as an array of per-bucket max counts.
+pub fn lane_buckets() -> [u64; LANE_BUCKETS] {
+    use std::sync::atomic::Ordering;
+    let mut out = [0u64; LANE_BUCKETS];
+    for (i, bucket) in LEDGER.lane_bucket_max.iter().enumerate() {
+        out[i] = bucket.load(Ordering::Relaxed);
+    }
+    out
+}
+
 /// A generation reached its end, one way or the other (the
 /// `crate::cognition::generation_drop::InFlight` seam). `dropped` = the awaiting side went
 /// away while the model was still producing; anything else — a response, a typed adapter
@@ -434,6 +444,11 @@ pub fn note_submission_staged() {
 /// A review boundary's dream consolidation finished (a fresh receipt, never a replay).
 pub fn note_boundary_processed() {
     LEDGER.learning.note_boundary_processed();
+}
+
+/// Read all per-mind health data this hour (non-destructive; the map is not cleared).
+pub fn all_minds() -> Vec<(uuid::Uuid, MindHour)> {
+    MINDS.iter().map(|e| (*e.key(), e.value().clone())).collect()
 }
 
 pub fn snapshot_minds_and_reset() -> Vec<(uuid::Uuid, MindHour)> {
