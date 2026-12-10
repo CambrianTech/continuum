@@ -375,14 +375,15 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         learning: learning::Learning::default(),
         in_work: config.in_work.clone().map(Arc::new),
         on_board: on_board::CoreHeld::new(),
-        lane,
         // registered once Ready: its snapshot is every resident's latest need, and a change after it wakes the queue
         hosted: residents::Hosted::register(
             crate::inference::resident_need::Residents::node(),
             residents::HorizonSayer::node(),
             Box::new(move || wake.upgrade().is_some_and(|requests| requests.send(Submission::NeedsChanged).is_ok())),
             Instant::now(),
+            &lane,
         ),
+        lane,
     };
     driver.on_board.read(driver.engine.tier());
     // The frame loop (CONTINUUM-ENGINE 4.15): submissions are drained without blocking, and each

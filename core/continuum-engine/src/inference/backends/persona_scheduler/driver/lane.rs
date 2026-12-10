@@ -214,6 +214,17 @@ impl Lanes {
     }
 }
 
+/// The lane answers the horizon's clock: its history's frame and each mind's frames unserved.
+impl continuum_sage::readiness::Served<PersonaId> for Lanes {
+    fn now(&self) -> continuum_sage::readiness::Frame {
+        continuum_sage::readiness::Frame(self.core.frame())
+    }
+
+    fn unserved(&self, mind: &PersonaId) -> continuum_sage::decide::Measured<u64> {
+        self.core.unserved(mind)
+    }
+}
+
 /// What the lane is told of one turn's mind now: her turn's own facts, and how long she has held the Core as the
 /// engine that bound her records it (`holding`: one owner of who holds the Core, whatever bound her). The lane's
 /// history answers her costs.

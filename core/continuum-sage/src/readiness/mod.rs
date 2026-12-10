@@ -30,7 +30,22 @@ pub const HORIZON: TopicName = TopicName("core/horizon");
 /// publishes it at its decisions; a mind absent from it is let go by every readiness part.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Horizon<M> {
+    /// The engine's frame when this horizon was said.
+    pub now: Frame,
     pub minds: Vec<Upcoming<M>>,
+}
+
+/// The engine's frame: mind-steps the Core has taken in this incarnation (a step carrying several minds counts each).
+/// The clock a mind's wait is aged on, by the lane and by every readiness part alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub struct Frame(pub u64);
+
+/// Who answers the engine's frame and how long each mind has gone unserved on it: the lane's history, the one count.
+pub trait Served<M> {
+    fn now(&self) -> Frame;
+    /// Frames since `mind` last stepped; unmeasured when she has not stepped in this incarnation (she has waited
+    /// longest, never zero).
+    fn unserved(&self, mind: &M) -> Measured<u64>;
 }
 
 /// One mind the lane may step soon.
@@ -38,6 +53,8 @@ pub struct Horizon<M> {
 pub struct Upcoming<M> {
     pub mind: M,
     pub slack: Slack,
+    /// Frames since she last stepped, as of the horizon's `now` ([`Served::unserved`]).
+    pub unserved: Measured<u64>,
 }
 
 /// What a mind needs from a part now.
