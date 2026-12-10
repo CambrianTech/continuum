@@ -412,7 +412,7 @@ We already wrote the test infrastructure. The recurring slop pattern is the mode
 | You want to… | Use the existing primitive | Where it lives |
 |---|---|---|
 | Stand-in inference adapter (canned responses) | `HeuristicInferenceAdapter` | `ai/heuristic_adapter.rs`, gated `#[cfg(any(test, feature = "test-fixtures"))]` |
-| Capture a live persona turn (input + output + cognition trace) | `persona::recorder` writer + `vdd::turn_replay` reader | `persona/recorder.rs`, `vdd/turn_replay.rs` |
+| Capture a live persona turn (input + output + cognition trace) | `persona::recorder` | `persona/recorder.rs` |
 | Capture / replay a RAG context | `RagCaptureSink` trait + `JsonlRagCaptureSink` + `RecordingRagSource` + `ReplayRagSource` | `rag/sources/recording.rs`, `rag/sources/replay.rs`, PRs #10, #11, #12 |
 | Multi-thread concurrency stress test | New test goes into the **existing `#[cfg(feature = "stress-tests")] mod stress {…}` block** in that file. **Don't add a new test mod.** | `modules/{chat,data,generator}/`, `airc/realtime_store.rs` |
 | Two-airc-peer integration test fixture | `TwoAircLoopback` (in flight, task #187) | when landed: cross-grid integration tests in `tests/` |

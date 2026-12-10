@@ -227,7 +227,7 @@ mod tests {
             model: None,
             thread: Some(thread.clone()),
         };
-        let request = TextGenerationRequest::default();
+        let request = TextGenerationRequest::mint(Vec::new());
         let record = Submission { head: head.clone(), request: &request, replay: None }.record(Uuid::nil(), 1).expect("test: record");
         let CallFrame::Submitted { head: read, .. } = decoded(record) else { panic!("test: a submission") };
         assert_eq!(read.thread, Some(thread), "the thread revision and every event it rendered, in order");
@@ -256,7 +256,7 @@ mod tests {
             temperature: None,
             stop_sequences: Some(vec!["</s>".into()]),
             turn_bound: Some(std::time::Duration::from_millis(1500)),
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         let head = SubmittedHead {
             key: key.clone(),

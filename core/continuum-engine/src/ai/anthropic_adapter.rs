@@ -219,7 +219,7 @@ struct AnthropicResponse {
     content: Vec<AnthropicContentBlock>,
     model: String,
     stop_reason: Option<String>,
-    usage: Option<AnthropicUsage>,
+    usage: AnthropicUsage,
 }
 
 #[derive(Debug, Deserialize)]
@@ -312,11 +312,12 @@ impl AIProviderAdapter for AnthropicAdapter {
             .ok_or_else(|| "Anthropic not initialized".to_string())?;
 
         let start = Instant::now();
-        let request_id = request
-            .request_id
-            .clone()
-            .unwrap_or_else(|| format!("req-{}", continuum_base::time::EpochMs::now().millis()));
-        let model = request.model.as_deref().unwrap_or(&self.default_model);
+        let request_id = request.request_id.to_string();
+        // a request that names no model is served by the provider's own, as the catalog resolved it
+        let model = match request.model.as_deref() {
+            Some(named) => named,
+            None => self.default_model.as_str(),
+        };
 
         // Build messages and extract system prompt
         let (messages, msg_system) = self.format_messages(&request.messages);
@@ -346,9 +347,12 @@ impl AIProviderAdapter for AnthropicAdapter {
         let mut body = json!({
             "model": model,
             "messages": messages,
-            "max_tokens": max_tokens,
-            "temperature": request.temperature.unwrap_or(0.7)
+            "max_tokens": max_tokens
         });
+        // her temperature when she states one; otherwise the provider's own, never one invented here
+        if let Some(temperature) = request.temperature {
+            body["temperature"] = json!(temperature);
+        }
 
         // Add system prompt if present
         if let Some(sys) = system_prompt {
@@ -412,8 +416,10 @@ impl AIProviderAdapter for AnthropicAdapter {
 
         if !response.status().is_success() {
             let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return Err(format!("Anthropic returned {}: {}", status, body));
+            return Err(match response.text().await {
+                Ok(body) => format!("Anthropic returned {status}: {body}"),
+                Err(error) => format!("Anthropic returned {status}, and its body did not read: {error}"),
+            });
         }
 
         let response_json: AnthropicResponse = response
@@ -455,15 +461,12 @@ impl AIProviderAdapter for AnthropicAdapter {
             .map(|r| self.map_finish_reason(r))
             .unwrap_or(FinishReason::Unreported); // no stop_reason arrived: say so, never claim a stop
 
-        let usage = response_json
-            .usage
-            .map(|u| UsageMetrics {
-                input_tokens: u.input_tokens,
-                output_tokens: u.output_tokens,
-                total_tokens: u.input_tokens + u.output_tokens,
-                estimated_cost: Some(self.calculate_cost(u.input_tokens, u.output_tokens, model)),
-            })
-            .unwrap_or_default();
+        let usage = UsageMetrics {
+            input_tokens: response_json.usage.input_tokens,
+            output_tokens: response_json.usage.output_tokens,
+            total_tokens: response_json.usage.input_tokens + response_json.usage.output_tokens,
+            estimated_cost: Some(self.calculate_cost(response_json.usage.input_tokens, response_json.usage.output_tokens, model)),
+        };
 
         Ok(TextGenerationResponse {
             text,
@@ -495,7 +498,7 @@ impl AIProviderAdapter for AnthropicAdapter {
     }
 
     async fn health_check(&self) -> HealthStatus {
-        if self.api_key.is_none() {
+        let Some(api_key) = self.api_key.as_deref() else {
             return HealthStatus {
                 status: HealthState::Unhealthy,
                 api_available: false,
@@ -504,7 +507,7 @@ impl AIProviderAdapter for AnthropicAdapter {
                 last_checked: continuum_base::time::EpochMs::now().millis(),
                 message: Some("Anthropic API key not configured".to_string()),
             };
-        }
+        };
 
         let start = Instant::now();
 
@@ -512,7 +515,7 @@ impl AIProviderAdapter for AnthropicAdapter {
         let result = self
             .client
             .post("https://api.anthropic.com/v1/messages")
-            .header("x-api-key", self.api_key.as_deref().unwrap_or_default())
+            .header("x-api-key", api_key)
             .header("anthropic-version", "2023-06-01")
             .header("Content-Type", "application/json")
             .json(&json!({

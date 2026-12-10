@@ -14,7 +14,7 @@ async fn lesson_pair() -> (TextGenerationResponse, TextGenerationResponse) {
             TextGenerationRequest {
                 messages: vec![ChatMessage::text("user", "a reusable observation")],
                 response_format: Some(super::super::lesson::DistilledLesson::format(0).expect("test: the lesson schema serializes")),
-                ..Default::default()
+                ..TextGenerationRequest::mint(Vec::new())
             },
             crate::ai::adapter::Dispatched::fixture(),
         )

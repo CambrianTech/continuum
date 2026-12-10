@@ -337,7 +337,7 @@ pub(super) mod tests {
             system_prompt: Some("be brief".into()),
             tools: Some(vec![spec("code_read")].into()),
             tool_choice: Some(ToolChoice::Mode("auto".into())),
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         let body = chat_request(&request);
         let expected_messages = json!(wire_messages(&request.messages, Some("be brief"), false, false, LLAMACPP_PROVIDER_ID));
@@ -345,7 +345,7 @@ pub(super) mod tests {
         assert!(matches!(&body, Ok(body) if body["tools"] == json!(openai_tools(&[spec("code_read")]))), "{body:?}");
         assert!(matches!(&body, Ok(body) if body["tool_choice"] == json!("auto")), "{body:?}");
 
-        let bare = chat_request(&TextGenerationRequest::default());
+        let bare = chat_request(&TextGenerationRequest::mint(Vec::new()));
         assert!(matches!(&bare, Ok(body) if Offered::of(body) == Offered::default()), "{bare:?}");
     }
 
@@ -359,10 +359,10 @@ pub(super) mod tests {
             response_format: Some(crate::ai::types::ResponseFormat::JsonSchema {
                 json_schema: crate::ai::types::JsonSchemaFormat { name: "lesson".into(), schema: schema.clone() },
             }),
-            ..TextGenerationRequest::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         assert!(matches!(chat_request(&request), Ok(body) if body["json_schema"] == schema));
-        assert!(matches!(chat_request(&TextGenerationRequest::default()), Ok(body) if Offered::of(&body).json_schema.is_none()));
+        assert!(matches!(chat_request(&TextGenerationRequest::mint(Vec::new())), Ok(body) if Offered::of(&body).json_schema.is_none()));
     }
 
     // what this catches: a named tool choice silently widened to any tool (the model's own parser
@@ -372,7 +372,7 @@ pub(super) mod tests {
         let request = TextGenerationRequest {
             tools: Some(vec![spec("code_read")].into()),
             tool_choice: Some(ToolChoice::Specific { name: "code_read".into() }),
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         assert!(matches!(
             chat_request(&request),
@@ -398,7 +398,7 @@ pub(super) mod tests {
         use crate::ai::types::{ChatMessage, ContentPart};
         let turn = |content: MessageContent| TextGenerationRequest {
             messages: vec![ChatMessage { role: "user".into(), content, name: None, generated: None  }],
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         assert!(!carries_media(&turn(MessageContent::Text("hello".into()))));
         assert!(!carries_media(&turn(MessageContent::Parts(vec![ContentPart::Text { text: "hello".into() }]))));

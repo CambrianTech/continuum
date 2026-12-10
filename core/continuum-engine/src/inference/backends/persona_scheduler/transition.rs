@@ -82,7 +82,7 @@ impl Milestones {
 
 /// One transition of one turn.
 pub(super) struct Transition {
-    pub request: Option<RequestId>,
+    pub request: RequestId,
     pub persona: uuid::Uuid,
     pub one_off: bool,
     pub at: At,
@@ -94,18 +94,18 @@ impl Transition {
         // a turn's admission and its end without an answer are typed facts too, so the run's account sees a turn while it
         // runs and closes one that never answered (Codex's review: a stalled turn showed no work until it finished)
         use crate::inference::engine_turn::{say_began, say_unanswered, EngineBegan};
-        let began = EngineBegan { request: self.request.clone(), persona: self.persona, one_off: self.one_off };
+        let began = EngineBegan { request: self.request, persona: self.persona, one_off: self.one_off };
         match &self.at {
             At::Admitted { .. } => say_began(began),
             At::Refused { .. } => say_unanswered(began),
             At::FrameStarted { .. } | At::Infeasible { .. } | At::FirstProgress { .. } => {}
         }
         // The same shape the adapter logs (`Some("…")`), so the two ends join exactly.
-        let request = self.request.as_ref().map(RequestId::as_str);
+        let request = self.request;
         match self.at {
             At::Admitted { queue_depth, urgency, prompt_tokens, since_submit_ms } => continuum_base::probe!(
                 class = "persona.engine.admitted",
-                request = ?request,
+                request = %request,
                 incarnation = incarnation,
                 persona = %self.persona,
                 one_off = self.one_off,
@@ -117,7 +117,7 @@ impl Transition {
             ),
             At::FrameStarted { since_admit_ms, reused_tokens, prompt_tokens, switched } => continuum_base::probe!(
                 class = "persona.engine.frame_started",
-                request = ?request,
+                request = %request,
                 incarnation = incarnation,
                 persona = %self.persona,
                 one_off = self.one_off,
@@ -129,7 +129,7 @@ impl Transition {
             ),
             At::Infeasible { prompt_tokens, capacity } => continuum_base::probe!(
                 class = "persona.engine.infeasible",
-                request = ?request,
+                request = %request,
                 incarnation = incarnation,
                 persona = %self.persona,
                 one_off = self.one_off,
@@ -139,7 +139,7 @@ impl Transition {
             ),
             At::Refused { since_admit_ms, reason } => continuum_base::probe!(
                 class = "persona.engine.refused",
-                request = ?request,
+                request = %request,
                 incarnation = incarnation,
                 persona = %self.persona,
                 one_off = self.one_off,
@@ -149,7 +149,7 @@ impl Transition {
             ),
             At::FirstProgress { since_admit_ms, step_ms, prefill } => continuum_base::probe!(
                 class = "persona.engine.first_progress",
-                request = ?request,
+                request = %request,
                 incarnation = incarnation,
                 persona = %self.persona,
                 one_off = self.one_off,

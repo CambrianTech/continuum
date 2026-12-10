@@ -216,8 +216,64 @@ fn default_adapter_scale() -> f64 {
     1.0
 }
 
+/// One generation's identity: minted where its request is built (`RequestId::mint`), carried by the request into the
+/// engine, echoed by every event the generation emits, and the key her next act follows. Every request has one; there
+/// is no request without it to guess one for.
+/// A uuid v7, so ids sort by when they were minted. A binary record holds its 16 bytes; JSON and the wire hold its
+/// hyphenated text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[serde(transparent)]
+#[ts(export, export_to = "../../../protocol/typescript/ai/RequestId.ts", type = "string")]
+pub struct RequestId(uuid::Uuid);
+
+impl RequestId {
+    /// A new generation's id, where its request is built: v7, ordered by its mint time.
+    pub fn mint() -> Self {
+        Self(uuid::Uuid::now_v7())
+    }
+
+    /// The id a caller already holds for this generation (its act, its wire request).
+    pub fn of(uuid: uuid::Uuid) -> Self {
+        Self(uuid)
+    }
+
+    pub fn as_uuid(&self) -> uuid::Uuid {
+        self.0
+    }
+
+    /// The id a stored record names by its text (a capture written before every request carried one): its uuid, or
+    /// for text that is not one (an external driver's `chatcmpl_…`) the uuid derived from it, the same on every read.
+    pub fn named(text: &str) -> Self {
+        match text.parse() {
+            Ok(uuid) => Self(uuid),
+            Err(_) => Self(uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, text.as_bytes())),
+        }
+    }
+
+    /// Its hyphenated text written into `buf`, no allocation: the bytes a block's identity is hashed from, the same
+    /// bytes the id had as a string, so blocks kept before the id was typed are found again.
+    pub fn encode<'b>(&self, buf: &'b mut [u8; uuid::fmt::Hyphenated::LENGTH]) -> &'b str {
+        self.0.hyphenated().encode_lower(buf)
+    }
+}
+
+/// A request id read back from its text (a view's source key, a captured call): its text is a uuid, or it is not one.
+impl std::str::FromStr for RequestId {
+    type Err = uuid::Error;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse().map(Self)
+    }
+}
+
+impl std::fmt::Display for RequestId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// Text generation request
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[ts(
     export,
     export_to = "../../../protocol/typescript/ai/TextGenerationRequest.ts"
@@ -319,9 +375,7 @@ pub struct TextGenerationRequest {
     pub active_adapters: Option<Vec<ActiveAdapterRequest>>,
 
     // Request metadata
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub request_id: Option<String>,
+    pub request_id: RequestId,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub user_id: Option<String>,
@@ -359,6 +413,43 @@ pub struct TextGenerationRequest {
 }
 
 impl TextGenerationRequest {
+    /// A request for `messages` under `request_id`, every option stated absent: a caller sets what it means with struct
+    /// update (`..TextGenerationRequest::new(id, messages)`), never a default it did not choose.
+    pub fn new(request_id: RequestId, messages: Vec<ChatMessage>) -> Self {
+        Self {
+            messages,
+            system_prompt: None,
+            model: None,
+            provider: None,
+            temperature: None,
+            max_tokens: None,
+            top_p: None,
+            top_k: None,
+            repeat_penalty: None,
+            frequency_penalty: None,
+            repeat_last_n: None,
+            stop_sequences: None,
+            tools: None,
+            tail_tools: None,
+            view_messages: None,
+            settled_messages: None,
+            tool_choice: None,
+            response_format: None,
+            active_adapters: None,
+            request_id,
+            user_id: None,
+            room_id: None,
+            purpose: None,
+            persona_id: None,
+            turn_bound: None,
+        }
+    }
+
+    /// A new generation's request: its id minted here, where it is built.
+    pub fn mint(messages: Vec<ChatMessage>) -> Self {
+        Self::new(RequestId::mint(), messages)
+    }
+
     /// Every tool she was offered: the head's surface, then the verbs she loaded into the tail.
     pub fn offered_tools(&self) -> impl Iterator<Item = &NativeToolSpec> {
         self.tools.as_deref().into_iter().flatten().chain(self.tail_tools.as_deref().into_iter().flatten())

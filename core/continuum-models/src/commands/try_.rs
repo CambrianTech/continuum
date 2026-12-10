@@ -140,12 +140,12 @@ async fn run_text_probe(registry: &AdapterRegistry, model_id: &str) -> (bool, Op
         tool_choice: None,
         response_format: None,
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: None,
         purpose: Some("models/try:text".to_string()),
         persona_id: None,
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     };
 
     let adapter = match registry.select(None, Some(model_id), InferenceDevice::default()) {
@@ -220,12 +220,12 @@ async fn run_vision_probe(registry: &AdapterRegistry, model_id: &str) -> (bool, 
         tool_choice: None,
         response_format: None,
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: None,
         purpose: Some("models/try:vision".to_string()),
         persona_id: None,
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     };
 
     let adapter = match registry.select(None, Some(model_id), InferenceDevice::default()) {

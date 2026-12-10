@@ -58,8 +58,7 @@ async fn teacher_rows_preserve_actual_receipts_and_refuse_faulted_output() {
     .expect("served response");
     let submitted = requests.lock().unwrap()[0]
         .request_id
-        .clone()
-        .expect("assigned at dispatch");
+        .to_string();
     assert_eq!(generated.receipt.submitted_request_id, submitted);
     assert_eq!(
         generated.receipt.outcome,

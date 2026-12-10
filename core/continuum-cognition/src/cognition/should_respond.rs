@@ -221,12 +221,12 @@ pub async fn evaluate_gating(
         tool_choice: None,
         response_format: Some(ResponseFormat::JsonObject),
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: Some(request.context.room_id.clone()),
         purpose: Some("cognition/should-respond".to_string()),
         persona_id: Some(request.context.persona_id.clone()),
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     };
 
     let registry_arc = global_registry();

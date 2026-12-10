@@ -70,8 +70,30 @@ pub(super) struct PreservedMind {
 /// The generation her blocks hold through `end` (its request id), as her stop handed it over.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct PreservedAnswer {
-    pub request: String,
+    pub request: crate::ai::RequestId,
     pub end: u64,
+}
+
+/// A format-8 entry, by position as format 8 wrote it: her mark's request id as its text.
+#[derive(serde::Deserialize)]
+struct PreservedMindV8 {
+    persona: uuid::Uuid,
+    epoch: u64,
+    basis: String,
+    genes: Vec<super::Gene>,
+    generation: u64,
+    record: String,
+    kv: Option<String>,
+    tokens: Tokens,
+    checkpoints: Vec<PreservedCheckpoint>,
+    shadow: Option<PreservedShadow>,
+    answered: Option<PreservedAnswerV8>,
+}
+
+#[derive(serde::Deserialize)]
+struct PreservedAnswerV8 {
+    request: String,
+    end: u64,
 }
 
 /// A format-7 entry, by position as format 7 wrote it: the generation her blocks end with, without its end.
@@ -233,7 +255,7 @@ pub(super) struct PreservedMinds;
 
 impl SavedState for PreservedMinds {
     const KIND: &'static str = "preserved-minds";
-    const FORMAT: u32 = 8;
+    const FORMAT: u32 = 9;
     const RETENTION: Retention = Retention::PerKey { bound: "one per node: the last complete generation, replaced only once a stop's every write landed" };
     type Key = Singleton;
     type Contract = ServedModel;
@@ -279,13 +301,29 @@ impl SavedState for PreservedMinds {
     /// added her shadow and her ladder. Formats 4 to 6 kept no mark of the generation her blocks end with: her first act
     /// after such a restart is sent whole, once.
     fn upgrade_body(found: u32, body: &[u8]) -> Option<Self::Value> {
+        // formats 7 and 8 wrote her mark's request id as its text; every one was a uuid the inference module minted, so
+        // one that does not parse is not her mark and the body is refused
+        if found == 8 {
+            let eight: Vec<PreservedMindV8> = continuum_saved_state::positional::decode(body).ok()?; // disk boundary: a format-8 body, by its own field order
+            return eight.into_iter().map(|m| {
+                let answered = match m.answered {
+                    Some(mark) => Some(PreservedAnswer { request: mark.request.parse().ok()?, end: mark.end }), // disk boundary: format 8's text id
+                    None => None,
+                };
+                Some(PreservedMind { persona: m.persona, epoch: m.epoch, basis: m.basis, genes: m.genes, generation: m.generation, record: m.record, kv: m.kv, tokens: m.tokens, checkpoints: m.checkpoints, shadow: m.shadow, answered })
+            }).collect::<Option<Vec<_>>>().map(Positional);
+        }
         // format 7 kept her mark only while her blocks ended exactly with it, so its end is her saved count
         if found == 7 {
             let seven: Vec<PreservedMindV7> = continuum_saved_state::positional::decode(body).ok()?; // disk boundary: a format-7 body, by its own field order
-            return Some(Positional(seven.into_iter().map(|m| {
+            return seven.into_iter().map(|m| {
                 let end = m.tokens.count();
-                PreservedMind { persona: m.persona, epoch: m.epoch, basis: m.basis, genes: m.genes, generation: m.generation, record: m.record, kv: m.kv, tokens: m.tokens, checkpoints: m.checkpoints, shadow: m.shadow, answered: m.answered.map(|request| PreservedAnswer { request, end }) }
-            }).collect()));
+                let answered = match m.answered {
+                    Some(text) => Some(PreservedAnswer { request: text.parse().ok()?, end }), // disk boundary: format 7's text id
+                    None => None,
+                };
+                Some(PreservedMind { persona: m.persona, epoch: m.epoch, basis: m.basis, genes: m.genes, generation: m.generation, record: m.record, kv: m.kv, tokens: m.tokens, checkpoints: m.checkpoints, shadow: m.shadow, answered })
+            }).collect::<Option<Vec<_>>>().map(Positional);
         }
         if found == 6 {
             let six: Vec<PreservedMindV6> = continuum_saved_state::positional::decode(body).ok()?; // disk boundary: a format-6 body, by its own field order
@@ -637,11 +675,45 @@ mod tests {
         assert_eq!(PreservedMinds::upgrade_body(6, &body), Some(Positional(warm.clone())));
         // format 7 (her mark without its end; what the M5 held at 762234515e): saved only while her blocks ended exactly
         // with it, so its end is her saved count
-        let seven = PreservedMindV7Body { persona: id, epoch: 3, basis: String::new(), genes: Vec::new(), generation: 0, record: format!("{id}.abc.cpb"), kv: None, tokens: Tokens::Migrating(vec![1, 2]), checkpoints: warm[0].checkpoints.clone(), shadow: warm[0].shadow.clone(), answered: Some("act-1".into()) };
+        let answered = crate::ai::RequestId::mint();
+        let seven = PreservedMindV7Body { persona: id, epoch: 3, basis: String::new(), genes: Vec::new(), generation: 0, record: format!("{id}.abc.cpb"), kv: None, tokens: Tokens::Migrating(vec![1, 2]), checkpoints: warm[0].checkpoints.clone(), shadow: warm[0].shadow.clone(), answered: Some(answered.to_string()) };
         let mut body = Vec::new();
         continuum_saved_state::positional::encode(&vec![seven], &mut body).expect("test: a format-7 body"); // expect: the test's own precondition
-        let marked = vec![PreservedMind { answered: Some(PreservedAnswer { request: "act-1".into(), end: 2 }), ..warm[0].clone() }];
-        assert_eq!(PreservedMinds::upgrade_body(7, &body), Some(Positional(marked)));
+        let marked = vec![PreservedMind { answered: Some(PreservedAnswer { request: answered, end: 2 }), ..warm[0].clone() }];
+        assert_eq!(PreservedMinds::upgrade_body(7, &body), Some(Positional(marked.clone())));
+        // format 8 (her mark with its end, its request id as text; what the M5 held at 00df570fa2): read as she was,
+        // the id parsed to the uuid it named
+        let eight = |request: String| PreservedMindV8Body { persona: id, epoch: 3, basis: String::new(), genes: Vec::new(), generation: 0, record: format!("{id}.abc.cpb"), kv: None, tokens: Tokens::Migrating(vec![1, 2]), checkpoints: warm[0].checkpoints.clone(), shadow: warm[0].shadow.clone(), answered: Some(PreservedAnswerV8Body { request, end: 2 }) };
+        let mut body = Vec::new();
+        continuum_saved_state::positional::encode(&vec![eight(answered.to_string())], &mut body).expect("test: a format-8 body"); // expect: the test's own precondition
+        assert_eq!(PreservedMinds::upgrade_body(8, &body), Some(Positional(marked)));
+        // what this catches: a stored mark that names no uuid is not one the inference module minted; the body is
+        // refused rather than given a mark it never had
+        let mut body = Vec::new();
+        continuum_saved_state::positional::encode(&vec![eight("act-1".into())], &mut body).expect("test: a format-8 body"); // expect: the test's own precondition
+        assert_eq!(PreservedMinds::upgrade_body(8, &body), None);
+    }
+
+    // the format-8 entry as format 8 wrote it, field for field
+    #[derive(serde::Serialize)]
+    struct PreservedMindV8Body {
+        persona: uuid::Uuid,
+        epoch: u64,
+        basis: String,
+        genes: Vec<super::super::Gene>,
+        generation: u64,
+        record: String,
+        kv: Option<String>,
+        tokens: Tokens,
+        checkpoints: Vec<PreservedCheckpoint>,
+        shadow: Option<PreservedShadow>,
+        answered: Option<PreservedAnswerV8Body>,
+    }
+
+    #[derive(serde::Serialize)]
+    struct PreservedAnswerV8Body {
+        request: String,
+        end: u64,
     }
 
     // the format-7 entry as format 7 wrote it, field for field

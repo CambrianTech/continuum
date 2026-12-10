@@ -61,7 +61,7 @@ pub(in crate::inference::backends::persona_scheduler) struct Leaving<'a> {
     /// Her shadow's pair, already durable: written this stop, or the one she kept before.
     pub shadow: Option<super::PreservedShadow>,
     /// The generation her blocks end with, while they do (`History::ends_with`).
-    pub answered: Option<(&'a str, usize)>,
+    pub answered: Option<(crate::ai::RequestId, usize)>,
 }
 
 /// Her checkpoint as a stop hands it over: its rows, the tokens it holds through (exclusive end), and its place.
@@ -206,7 +206,7 @@ impl Preserved {
             tokens: Tokens::File { name: tokens, count: held.len() as u64 },
             checkpoints,
             shadow,
-            answered: answered.map(|(request, end)| super::PreservedAnswer { request: request.to_owned(), end: end as u64 }),
+            answered: answered.map(|(request, end)| super::PreservedAnswer { request, end: end as u64 }),
         })
     }
 }

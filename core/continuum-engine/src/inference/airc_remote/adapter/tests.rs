@@ -38,14 +38,14 @@ fn req(text: &str) -> TextGenerationRequest {
         tool_choice: None,
         response_format: None,
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: None,
         purpose: None,
         persona_id: None,
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     }
-}
+    }
 
 // ── basic adapter surface ──────────────────────────────────
 

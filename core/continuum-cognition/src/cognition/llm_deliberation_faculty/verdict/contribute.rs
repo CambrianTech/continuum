@@ -245,7 +245,7 @@ impl LlmDeliberationFaculty {
             // Introspection seam: emit EXACTLY what the model sees this tick. The RAG
             // is the load-bearing input — never opaque. Enable the `cognition` log
             // category for the persona to capture this per-turn (the existing
-            // record/replay harness — recorder + RagCaptureSink + vdd::turn_replay —
+            // record/replay harness — recorder + RagCaptureSink —
             // is the durable path; this debug emit is the live tap).
             tracing::debug!(
                 target: "cognition::deliberation",
@@ -325,6 +325,9 @@ impl LlmDeliberationFaculty {
                     request_template.insert(template).clone()
                 }
             };
+            // Each attempt is its own generation: the template's id is not reused by a refit, whose capture, mark and
+            // receipt are its own.
+            request.request_id = crate::ai::RequestId::mint();
             request.messages = view.messages.clone();
             // Where her next act stops matching THIS prompt: the engine checkpoints there and her
             // page keeps it, so the next act resumes past everything she already read.

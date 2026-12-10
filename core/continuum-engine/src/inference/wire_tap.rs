@@ -46,19 +46,19 @@ struct Watch {
     closed: bool,
 }
 
-static TAPS: LazyLock<Mutex<HashMap<String, Watch>>> = LazyLock::new(Default::default);
+static TAPS: LazyLock<Mutex<HashMap<crate::ai::RequestId, Watch>>> = LazyLock::new(Default::default);
 
 /// Watch `request_id`'s stream: the capture owner calls this before dispatch.
-pub fn arm(request_id: &str) {
-    TAPS.lock().entry(request_id.to_owned()).or_default();
+pub fn arm(request_id: crate::ai::RequestId) {
+    TAPS.lock().entry(request_id).or_default();
 }
 
 /// What `request_id` streamed, ending the watch. `None` when it was never armed. The capture
 /// owner calls this when it records the call's end, on every path, so no watch outlives its
 /// call: an attempt still open is reported as `open_at_end` and cleans up when it closes.
-pub fn take(request_id: &str) -> Option<Wire> {
+pub fn take(request_id: crate::ai::RequestId) -> Option<Wire> {
     let mut taps = TAPS.lock();
-    let watch = taps.get_mut(request_id)?;
+    let watch = taps.get_mut(&request_id)?;
     let wire = Wire {
         attempts: std::mem::take(&mut watch.attempts),
         open_at_end: watch.open > 0,
@@ -66,7 +66,7 @@ pub fn take(request_id: &str) -> Option<Wire> {
     if watch.open > 0 {
         watch.closed = true;
     } else {
-        taps.remove(request_id);
+        taps.remove(&request_id);
     }
     Some(wire)
 }
@@ -75,18 +75,19 @@ pub fn take(request_id: &str) -> Option<Wire> {
 /// them as one attempt when it ends, including on an error return, so a failed attempt is
 /// recorded too.
 pub struct WireTap {
-    request_id: Option<String>,
+    request_id: Option<crate::ai::RequestId>,
     events: Vec<String>,
 }
 
 impl WireTap {
-    pub fn open(request_id: Option<&str>) -> Self {
-        let request_id = request_id.and_then(|id| {
-            let mut taps = TAPS.lock();
-            let watch = taps.get_mut(id).filter(|watch| !watch.closed)?;
+    /// Watch `request_id`'s raw stream when a capture armed it; otherwise the tap records nothing.
+    pub fn open(request_id: crate::ai::RequestId) -> Self {
+        let mut taps = TAPS.lock();
+        let request_id = taps.get_mut(&request_id).filter(|watch| !watch.closed).map(|watch| {
             watch.open += 1;
-            Some(id.to_owned())
+            request_id
         });
+        drop(taps);
         Self {
             request_id,
             events: Vec::new(),
@@ -131,36 +132,35 @@ mod tests {
     // closes.
     #[test]
     fn an_armed_request_keeps_each_attempt_and_says_when_one_was_still_open() {
-        let id = format!("wire-test-{}", uuid::Uuid::new_v4());
-        let mut unwatched = WireTap::open(Some(&id));
+        let id = crate::ai::RequestId::mint();
+        let mut unwatched = WireTap::open(id);
         unwatched.push("data: {}");
         drop(unwatched);
-        assert_eq!(take(&id), None, "nothing is kept for a request no capture armed");
+        assert_eq!(take(id), None, "nothing is kept for a request no capture armed");
 
-        arm(&id);
-        let mut interrupted = WireTap::open(Some(&id));
+        arm(id);
+        let mut interrupted = WireTap::open(id);
         interrupted.push("data: {\"partial\":1}");
         drop(interrupted);
-        let mut retry = WireTap::open(Some(&id));
+        let mut retry = WireTap::open(id);
         retry.push("data: {\"whole\":1}");
         retry.push("data: [DONE]");
         drop(retry);
-        let wire = take(&id).expect("the armed stream was kept");
+        let wire = take(id).expect("the armed stream was kept");
         assert_eq!(wire.attempts.len(), 2, "one entry per attempt, never merged");
         assert_eq!(wire.attempts[1], vec!["data: {\"whole\":1}", "data: [DONE]"]);
         assert!(!wire.open_at_end);
-        assert_eq!(take(&id), None, "taken once");
+        assert_eq!(take(id), None, "taken once");
 
         // The call ends while an attempt is still streaming (a cancelled turn).
-        let id = format!("wire-test-{}", uuid::Uuid::new_v4());
-        arm(&id);
-        let mut streaming = WireTap::open(Some(&id));
+        let id = crate::ai::RequestId::mint();
+        arm(id);
+        let mut streaming = WireTap::open(id);
         streaming.push("data: {\"mid\":1}");
-        let wire = take(&id).expect("armed");
+        let wire = take(id).expect("armed");
         assert!(wire.open_at_end && wire.attempts.is_empty(), "the open attempt is said, not hidden");
-        assert!(WireTap::open(Some(&id)).request_id.is_none(), "a closed watch takes no new attempt");
+        assert!(WireTap::open(id).request_id.is_none(), "a closed watch takes no new attempt");
         drop(streaming);
         assert!(!TAPS.lock().contains_key(&id), "the entry goes when its last attempt closes");
-        assert_eq!(WireTap::open(None).request_id, None);
     }
 }

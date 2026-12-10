@@ -453,9 +453,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 for (at, outcome) in outcomes {
                     match outcome {
                         Ok(Advanced::Continues) => {
-                            if let Some(r) = &turns[at].req.request {
-                                crate::inference::llama_server::engine_step(crate::inference::llama_server::GenerationKey::of(r.as_str()));
-                            }
+                            crate::inference::llama_server::engine_step(turns[at].req.request);
                         }
                         Ok(Advanced::Done { tokens_generated, end, held }) => ended.push((at, Ending::Answered { tokens_generated, end, held })),
                         Err(refused) if refused.device_failed() => failed = Some(refused.to_string()),
@@ -481,9 +479,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         }
         let ending = match driver.step(&mut turns[index]) {
             Ok(Advanced::Continues) => {
-                if let Some(r) = &turns[index].req.request {
-                    crate::inference::llama_server::engine_step(crate::inference::llama_server::GenerationKey::of(r.as_str())); // completed progress the act deadline reads
-                }
+                crate::inference::llama_server::engine_step(turns[index].req.request); // completed progress the act deadline reads
                 continue;
             }
             Ok(Advanced::Done { tokens_generated, end, held }) => Ending::Answered { tokens_generated, end, held },

@@ -2,6 +2,7 @@
 import type { ActiveAdapterRequest } from "./ActiveAdapterRequest";
 import type { ChatMessage } from "./ChatMessage";
 import type { NativeToolSpec } from "./NativeToolSpec";
+import type { RequestId } from "./RequestId";
 import type { ResponseFormat } from "./ResponseFormat";
 import type { ToolChoice } from "./ToolChoice";
 
@@ -56,7 +57,7 @@ settledMessages?: number, toolChoice?: ToolChoice,
  * mode at the source instead of papering over it with a parser
  * fallback (banned by the 'no fallbacks' directive).
  */
-responseFormat?: ResponseFormat, activeAdapters?: Array<ActiveAdapterRequest>, requestId?: string, userId?: string, roomId?: string, purpose?: string, 
+responseFormat?: ResponseFormat, activeAdapters?: Array<ActiveAdapterRequest>, requestId: RequestId, userId?: string, roomId?: string, purpose?: string, 
 /**
  * Persona generating this request — the inference's "owner" for
  * per-persona resource attribution (KV cache bytes, GPU pressure,

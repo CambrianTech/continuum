@@ -98,7 +98,7 @@ pub(crate) fn partial_from_chunks(
 pub(crate) struct InFlight {
     persona: String,
     /// The adapter request this generation was submitted as: the id the engine's transitions carry.
-    request: Option<String>,
+    request: crate::ai::RequestId,
     /// The bound this turn STATED for itself on the wire — her measured expectation with
     /// headroom ([`crate::inference::turn_bound::from_expectation`]). A generation dropped
     /// while still inside it was healthy work, and the bound that reaped it (an outer act
@@ -116,7 +116,7 @@ impl InFlight {
     /// adapter, when this caller owns it.
     pub fn arm(
         persona: &str,
-        request: Option<&str>,
+        request: crate::ai::RequestId,
         turn_bound: Option<Duration>,
         chunks: Option<UnboundedReceiver<GenerationChunk>>,
     ) -> Self {
@@ -125,7 +125,7 @@ impl InFlight {
         crate::cognition::admission_clock::note_dispatched(request);
         Self {
             persona: persona.to_string(),
-            request: request.map(str::to_owned),
+            request,
             turn_bound,
             started: Instant::now(),
             chunks,
@@ -171,7 +171,7 @@ impl Drop for InFlight {
         let act = crate::cognition::admission_clock::current_act();
         continuum_base::probe!(
             class = "persona.generation.dropped",
-            request = ?self.request,
+            request = %self.request,
             persona = %self.persona,
             turn = ?act.map(|a| a.turn),
             step = ?act.map(|a| a.step),

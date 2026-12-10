@@ -378,7 +378,7 @@ async fn abandon_a_held_generation(
                 name: None,
                 generated: None,
             }],
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         },
     );
     transport.send_request(request).await

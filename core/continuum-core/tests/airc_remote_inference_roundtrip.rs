@@ -204,7 +204,7 @@ async fn round_trip() {
         model: Some("qwen3.5-4b-code-forged".to_string()),
         temperature: Some(0.7),
         max_tokens: Some(64),
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     };
 
     let started = std::time::Instant::now();

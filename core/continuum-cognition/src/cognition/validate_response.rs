@@ -242,14 +242,14 @@ fn build_validate_generation_request(
         tool_choice: None,
         response_format: Some(ResponseFormat::Text),
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: None,
         purpose: Some("cognition/validate-response-decision".to_string()),
         persona_id: None,
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     }
-}
+    }
 
 #[cfg(test)]
 mod tests {

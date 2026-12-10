@@ -18,6 +18,7 @@ export type { ImageInput } from './ImageInput';
 export type { MessageContent } from './MessageContent';
 export type { ModelInfo } from './ModelInfo';
 export type { NativeToolSpec } from './NativeToolSpec';
+export type { RequestId } from './RequestId';
 export type { ResponseFormat } from './ResponseFormat';
 export type { RoutingInfo } from './RoutingInfo';
 export type { TextGenerationRequest } from './TextGenerationRequest';

@@ -410,7 +410,6 @@ impl SemanticDistiller {
             tool_choice: None,
             response_format: Some(format.to_owned()),
             active_adapters: None,
-            request_id: None,
             user_id: None,
             room_id: None,
             purpose: Some(lens.purpose.to_string()),
@@ -421,7 +420,8 @@ impl SemanticDistiller {
             // 40-76 s prefills). Her id still sizes the dream (`LessonRoom::for_mind`).
             persona_id: None,
             turn_bound: None,
-        };
+        ..TextGenerationRequest::mint(Vec::new())
+    };
 
         // A DREAM YIELDS TO RESIDENTS, and engine admission owns how (`SlotClass::Dream`,
         // `turn_admission::admit`, card 920c43bc). Unguarded, a dream once took any decode

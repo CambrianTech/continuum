@@ -25,7 +25,7 @@ use crate::ai::types::{DispatchTerms, TextGenerationRequest, TextGenerationRespo
 
 use crate::cognition::context_streams::native::NativePart;
 use crate::cognition::context_streams::{element, thoughts, ContextMessage, Producer};
-use crate::inference::llama_server::GenerationKey;
+use crate::ai::RequestId;
 
 /// The tool-use ids her turn's block carries: the calls it made.
 fn calls(turn: &ContextMessage) -> impl Iterator<Item = &String> {
@@ -128,13 +128,14 @@ impl LlmDeliberationFaculty {
         let written = surface(request);
         let turn = self.views.with(activity, |view| {
             let turn = view?.her_turn()?;
-            Some((turn.message_at, GenerationKey::of(turn.generation), turn.written_under == written, request.messages.get(turn.message_at).is_some_and(|sent| turn.block.sent_as(sent))))
+            Some((turn.message_at, turn.generation.parse::<RequestId>(), turn.written_under == written, request.messages.get(turn.message_at).is_some_and(|sent| turn.block.sent_as(sent))))
         });
         let (at, generation) = match turn {
             None => return unfollowed("no_turn_stands"),
+            Some((_, Err(_), _, _)) => return unfollowed("turn_key_is_not_a_request"),
             Some((_, _, false, _)) => return unfollowed("surface_changed"),
             Some((_, _, true, false)) => return unfollowed("message_at_place_differs"),
-            Some((at, generation, true, true)) => (at, generation),
+            Some((at, Ok(generation), true, true)) => (at, generation),
         };
         let followed = at + 1;
         continuum_base::probe!(class = "delib.act.follows_generated", persona = %self.persona_name, messages = request.messages.len() as u64, appended = (request.messages.len() - followed) as u64,

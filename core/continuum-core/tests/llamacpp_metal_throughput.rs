@@ -131,7 +131,7 @@ async fn qwen35_4b_metal_throughput_via_bundled_llamacpp() {
             GenerationAllocation::new(std::num::NonZeroU32::new(32768).expect("explicit test allocation"), std::num::NonZeroU32::MIN),
             None,
             None,
-            TurnPrompt { text: PromptText::Whole { text: "Reply OK.", stable_prefix: None }, urgency: Default::default(), request: None }, 10, backend.turn_sampler(None, &SamplingConfig::chat(), None).expect("plain sampler"), &[], &[])
+            TurnPrompt { text: PromptText::Whole { text: "Reply OK.", stable_prefix: None }, urgency: Default::default(), request: continuum_engine::ai::RequestId::mint() }, 10, backend.turn_sampler(None, &SamplingConfig::chat(), None).expect("plain sampler"), &[], &[])
         .expect("submit test turn")
         .collect()
         .await
@@ -152,7 +152,7 @@ async fn qwen35_4b_metal_throughput_via_bundled_llamacpp() {
             GenerationAllocation::new(std::num::NonZeroU32::new(32768).expect("explicit test allocation"), std::num::NonZeroU32::MIN),
             None,
             None,
-            TurnPrompt { text: PromptText::Whole { text: "Count from 1 to 50, separated by commas.", stable_prefix: None }, urgency: Default::default(), request: None },
+            TurnPrompt { text: PromptText::Whole { text: "Count from 1 to 50, separated by commas.", stable_prefix: None }, urgency: Default::default(), request: continuum_engine::ai::RequestId::mint() },
             100,
             backend.turn_sampler(None, &SamplingConfig::chat(), None).expect("plain sampler"),
             &[],

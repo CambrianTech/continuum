@@ -109,7 +109,7 @@ pub mod test_support {
             capture: receipt.capture.clone().unwrap_or_default(), // unwrap_or_default: a cursorless receipt reads back as no call
             request: TextGenerationRequest {
                 messages: vec![ChatMessage::text("user", "card: verify the regression")],
-                ..Default::default()
+                ..TextGenerationRequest::mint(Vec::new())
             },
             response: TextGenerationResponse {
                 text: format!("read the source before answering ({})", receipt.submitted_request_id),

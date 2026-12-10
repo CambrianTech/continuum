@@ -38,7 +38,7 @@ impl Wire for Chat {
             tools: decode::tools(&body, tool)?,
             tool_choice: tool_choice(&body)?,
             purpose: Some(continuum_engine::inference::slots::DRIVER_PURPOSE.into()),
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         decode::sampling(&body, &mut request)?;
         Ok(Call { request, stream: decode::streamed(&body)? })

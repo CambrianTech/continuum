@@ -19,7 +19,7 @@ use super::*;
                 ChatMessage::text("user", "room: the build is red on lib"),
                 ChatMessage::text("user", "card: fix the failing test"),
             ],
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         let response = TextGenerationResponse {
             text: "reading the failing test first".into(),
@@ -44,7 +44,7 @@ use super::*;
         let sink = FramePromptCaptureSink::at(dir.path(), persona);
         let class = fixture_class(dir.path());
         let call = PromptCall {
-            request_id: "req-lived".into(),
+            request_id: crate::ai::RequestId::mint(),
             persona_id: persona,
             room_id: Uuid::new_v4(),
             cycle_id: Some(1),

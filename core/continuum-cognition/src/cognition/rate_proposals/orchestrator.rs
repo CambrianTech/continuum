@@ -111,12 +111,12 @@ pub async fn rate_proposals_with_ai(
         tool_choice: None,
         response_format: None,
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: None,
         purpose: Some("cognition-rate-proposals".to_string()),
         persona_id: None,
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     };
 
     let registry = global_registry();

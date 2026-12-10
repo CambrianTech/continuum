@@ -23,7 +23,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::{self, BufRead};
 use std::path::PathBuf;
 
-use continuum_engine::ai::types::{ChatMessage, TextGenerationRequest, TextGenerationResponse};
+use continuum_engine::ai::types::{ChatMessage, RequestId, TextGenerationRequest, TextGenerationResponse};
 use continuum_engine::inference::wire_tap::Wire;
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 use serde::Deserialize;
@@ -53,7 +53,20 @@ struct SubmittedRow {
     cause: String,
     cause_root: Option<Uuid>,
     replay_of: Option<ReplaySource>,
-    request: TextGenerationRequest,
+    /// The request as the row wrote it, from before a request carried its id: read with the row's id stated.
+    request: serde_json::Map<String, serde_json::Value>,
+}
+
+impl SubmittedRow {
+    /// Its request, under the id the row names: the request's own when it wrote one, else the row's.
+    fn request(&mut self) -> Result<TextGenerationRequest, serde_json::Error> {
+        let named = match self.request.get("requestId") {
+            Some(serde_json::Value::String(own)) => RequestId::named(own),
+            _ => RequestId::named(&self.request_id),
+        };
+        self.request.insert("requestId".into(), serde_json::Value::String(named.to_string()));
+        serde_json::from_value(serde_json::Value::Object(std::mem::take(&mut self.request))) // disk boundary: a legacy JSONL capture row's request, read once to migrate
+    }
 }
 
 #[derive(Deserialize)]
@@ -114,7 +127,8 @@ fn records(owner: Uuid, line: &str, previous_at: u64) -> Result<(Vec<CaptureReco
     let kind: Kind = serde_json::from_str(line)?;
     match (kind.schema_version, kind.event.as_deref()) {
         (4, Some("submitted")) => {
-            let row: SubmittedRow = serde_json::from_str(line)?;
+            let mut row: SubmittedRow = serde_json::from_str(line)?;
+            let request = row.request()?;
             let key = CallKey { session_id: row.session_id, request_id: row.request_id };
             let head = SubmittedHead {
                 key: key.clone(),
@@ -124,10 +138,10 @@ fn records(owner: Uuid, line: &str, previous_at: u64) -> Result<(Vec<CaptureReco
                 context_window: row.context_window,
                 cause: row.cause,
                 cause_root: row.cause_root,
-                model: row.request.model.clone(),
+                model: request.model.clone(),
                 thread: None, // a JSONL row predates threads: none was recorded
             };
-            let record = Submission { head, request: &row.request, replay: row.replay_of.as_ref() }.record(owner, row.captured_at_ms)?;
+            let record = Submission { head, request: &request, replay: row.replay_of.as_ref() }.record(owner, row.captured_at_ms)?;
             Ok((vec![record], key, row.captured_at_ms))
         }
         (4, Some("capture_incomplete")) => {
@@ -146,7 +160,7 @@ fn records(owner: Uuid, line: &str, previous_at: u64) -> Result<(Vec<CaptureReco
         (3, None) => {
             let row: LegacyRow = serde_json::from_str(line)?;
             let key = CallKey { session_id: Uuid::nil(), request_id: row.response.request_id.clone() };
-            let request = TextGenerationRequest { system_prompt: Some(row.system), messages: row.messages, ..Default::default() };
+            let request = TextGenerationRequest { system_prompt: Some(row.system), messages: row.messages, ..TextGenerationRequest::new(RequestId::named(&row.response.request_id), Vec::new()) };
             let head = SubmittedHead {
                 key: key.clone(),
                 build_sha: String::new(), // a pre-lifecycle row named no build

@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
-use continuum_engine::inference::engine_turn::{EngineDiverged, EngineTurn};
+use continuum_engine::inference::engine_turn::{EngineDiverged, Served};
 use uuid::Uuid;
 
 mod log;
@@ -33,7 +33,7 @@ pub enum Record<K> {
     /// A turn of `persona` was admitted: her demand begins.
     Began { at: Ms, turn: K, persona: Uuid },
     /// The turn finished, with what the engine measured of it.
-    Finished { at: Ms, turn: K, measured: EngineTurn },
+    Finished { at: Ms, turn: K, measured: Served },
     /// The turn ended without an answer: refused, failed, or her caller hung up.
     Unanswered { at: Ms, turn: K, persona: Uuid },
     /// A mind's blocks moved, taking `took`.
@@ -53,11 +53,11 @@ pub enum Record<K> {
     Lost { since: Ms, at: Ms, loss: Loss },
 }
 
-/// What joins a turn's admission to its end: the request it served when the engine names one, else the order its finish
-/// was heard in (such a turn's interval is its measured length back from its end).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// What joins a turn's admission to its end: the request it served, or for a record logged before every turn carried one,
+/// the order it was read back in (such a turn's interval is its measured length back from its end).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TurnKey {
-    Request(std::sync::Arc<str>),
+    Request(continuum_engine::ai::RequestId),
     Arrival(u64),
 }
 
@@ -516,9 +516,8 @@ mod tests {
     }
     use continuum_engine::inference::engine_turn::{Miss, Start};
 
-    fn turn(persona: Uuid, total_ms: u64) -> EngineTurn {
-        EngineTurn {
-            request: None,
+    fn turn(persona: Uuid, total_ms: u64) -> Served {
+        Served {
             persona,
             one_off: false,
             prompt_tokens: 1_000,

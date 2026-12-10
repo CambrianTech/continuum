@@ -467,12 +467,12 @@ async fn run_inference_probe(
         // this in `inference/llamacpp_adapter.rs`).
         response_format: Some(ResponseFormat::JsonObject),
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: None,
         purpose: Some("persona_decide_and_respond".to_string()),
         persona_id: None,
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     };
 
     let items_count = items.len();

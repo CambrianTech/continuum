@@ -297,7 +297,9 @@ fn spawn_publish_inference_complete(hook: &BusHook, complete: InferenceComplete)
         let bus = hook.bus.clone();
         let registry = hook.registry.clone();
         handle.spawn(async move {
-            publish_inference_complete(&bus, &registry, &complete).await;
+            if let Err(error) = publish_inference_complete(&bus, &registry, &complete).await {
+                continuum_base::probe!(class = "inference.bus.complete_unpublished", %error, "an inference event did not serialize: its subscribers never heard it");
+            }
         });
     }
 }
@@ -309,7 +311,9 @@ fn spawn_publish_first_token_emitted(hook: &BusHook, event: FirstTokenEmitted) {
         let bus = hook.bus.clone();
         let registry = hook.registry.clone();
         handle.spawn(async move {
-            publish_first_token_emitted(&bus, &registry, &event).await;
+            if let Err(error) = publish_first_token_emitted(&bus, &registry, &event).await {
+                continuum_base::probe!(class = "inference.bus.first_token_unpublished", %error, "an inference event did not serialize: its subscribers never heard it");
+            }
         });
     }
 }
@@ -405,7 +409,7 @@ pub(super) async fn run_adapter_inference(
         tool_choice: None,
         response_format: None,
         active_adapters: None,
-        request_id: Some(request.request_id.as_uuid().to_string()),
+        request_id: request.request_id,
         user_id: None,
         room_id: None,
         purpose: Some("inference-llm".to_string()),
@@ -495,14 +499,15 @@ mod tests {
     use super::*;
     use crate::inference::page_ref::ArtifactId;
     use crate::identity::PeerId;
+    use crate::ai::RequestId;
     use crate::inference::llm_module::{
-        CompositionPlan, GenerationBudget, InferenceRequestId, SamplingParams,
+        CompositionPlan, GenerationBudget, SamplingParams,
     };
     use uuid::Uuid;
 
     fn sample_request() -> InferenceRequest {
         InferenceRequest {
-            request_id: InferenceRequestId::new(Uuid::from_u128(42)),
+            request_id: RequestId::of(Uuid::from_u128(42)),
             persona: PeerId::from_uuid(Uuid::from_u128(1)),
             composition: CompositionPlan(ArtifactId::new(Uuid::from_u128(100))),
             prompt_tokens: vec![10, 11, 12],

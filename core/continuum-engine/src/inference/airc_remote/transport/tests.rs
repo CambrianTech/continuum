@@ -33,7 +33,7 @@ async fn a_transport_without_a_wire_emits_the_whole_answer_as_one_trailing_chunk
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let req = RemoteInferenceRequest::new(crate::ai::types::TextGenerationRequest {
         messages: Vec::new(),
-        ..Default::default()
+        ..crate::ai::types::TextGenerationRequest::mint(Vec::new())
     });
     let out = stub
         .send_request_streaming(req, tx)
@@ -107,12 +107,12 @@ fn req(text: &str) -> RemoteInferenceRequest {
         tool_choice: None,
         response_format: None,
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: None,
         purpose: None,
         persona_id: None,
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     })
 }
 

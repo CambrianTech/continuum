@@ -89,7 +89,7 @@ impl Driver<'_, '_> {
 
     /// Report that `turn` reached `at`; its record stage writes it.
     pub(super) fn transition(&mut self, turn: &Turn, at: transition::At) {
-        self.record.send(record::Fact::Transition(transition::Transition { request: turn.req.request.clone(), persona: turn.id.0, one_off: turn.one_off, at }));
+        self.record.send(record::Fact::Transition(transition::Transition { request: turn.req.request, persona: turn.id.0, one_off: turn.one_off, at }));
     }
 
     pub(super) fn finish_one_off(&mut self, turn: &Turn) {

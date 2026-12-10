@@ -1,6 +1,6 @@
 use super::super::ContinuationLost;
 use super::{preserve, reuse, Basis, Footprint, Held};
-use crate::inference::llama_server::GenerationKey;
+use crate::ai::RequestId;
 
 mod rungs;
 
@@ -34,7 +34,7 @@ pub(super) struct History {
 /// append and cut, so the mark stands until a cut below its end; an unanswered turn's prompt appended past it and cut
 /// back leaves it standing.
 struct Answered {
-    request: String,
+    request: RequestId,
     end: usize,
 }
 
@@ -121,18 +121,18 @@ impl History {
     }
 
     /// Her turn for `request` was answered: her blocks end with it now.
-    pub(super) fn answered(&mut self, request: &str) {
-        self.answered = Some(Answered { request: request.to_owned(), end: self.held.len() });
+    pub(super) fn answered(&mut self, request: RequestId) {
+        self.answered = Some(Answered { request, end: self.held.len() });
     }
 
     /// Her last answered generation and where it ends, while it stands.
-    pub(super) fn mark(&self) -> Option<(&str, usize)> {
-        self.answered.as_ref().map(|mark| (mark.request.as_str(), mark.end))
+    pub(super) fn mark(&self) -> Option<(RequestId, usize)> {
+        self.answered.as_ref().map(|mark| (mark.request, mark.end))
     }
 
     /// Her history back from a restart with the mark her stop handed over. A mark past the tokens she came back with
     /// names tokens she does not hold: refused, so her next act is sent whole.
-    pub(super) fn ending_with(&mut self, mark: Option<(String, u64)>) -> Result<(), MarkPastHeld> {
+    pub(super) fn ending_with(&mut self, mark: Option<(RequestId, u64)>) -> Result<(), MarkPastHeld> {
         self.answered = match mark {
             None => None,
             // bounded by what she holds, her end is a position in her tokens
@@ -145,8 +145,8 @@ impl History {
     }
 
     /// Where an act following `generation` appends: her mark's end, while it stands.
-    pub(super) fn follows(&self, generation: GenerationKey) -> Result<usize, ContinuationLost> {
-        match self.answered.as_ref().map(|mark| (GenerationKey::of(&mark.request), mark.end)) {
+    pub(super) fn follows(&self, generation: RequestId) -> Result<usize, ContinuationLost> {
+        match self.answered.as_ref().map(|mark| (mark.request, mark.end)) {
             Some((held, end)) if held == generation => Ok(end),
             Some((held, _)) => Err(ContinuationLost::OtherGeneration { held, asked: generation }),
             None => Err(ContinuationLost::NothingHeld),
@@ -415,10 +415,10 @@ mod tests {
     // appends at that end.
     #[test]
     fn her_answered_generation_is_followed_until_a_cut_below_its_end() {
-        let (first, second) = (GenerationKey::of("act-1"), GenerationKey::of("act-2"));
+        let (first, second) = (RequestId::mint(), RequestId::mint());
         let mut history = History::from(vec![1, 2, 3]);
         assert_eq!(history.follows(first), Err(ContinuationLost::NothingHeld), "nothing answered: nothing to follow");
-        history.answered("act-1");
+        history.answered(first);
         assert_eq!(history.follows(first), Ok(3), "her act after it appends at its end");
         assert_eq!(history.follows(second), Err(ContinuationLost::OtherGeneration { held: first, asked: second }));
 

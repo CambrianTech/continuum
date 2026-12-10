@@ -176,7 +176,7 @@ mod tests {
     use crate::ai::types::{RequestAdmission, ThinkBudget};
 
     fn request() -> TextGenerationRequest {
-        TextGenerationRequest { model: Some("m".into()), ..Default::default() }
+        TextGenerationRequest { model: Some("m".into()), ..TextGenerationRequest::mint(Vec::new()) }
     }
 
     // what this catches: the generic contract once. An adapter that never thinks keeps any think

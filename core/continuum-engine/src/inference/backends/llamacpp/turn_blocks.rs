@@ -72,10 +72,12 @@ impl TurnBlocks {
 
     /// Her generated `ids` for the act `generation`, at engine frame `frame`: the block alive for those ids under this
     /// tokenizer, else a new one in token form.
-    pub fn generated(&self, generation: &str, ids: &[i32], frame: u64) -> Result<Arc<MemoryBlock>, TurnBlockRefused> {
+    pub fn generated(&self, generation: crate::ai::RequestId, ids: &[i32], frame: u64) -> Result<Arc<MemoryBlock>, TurnBlockRefused> {
+        let mut text = [0u8; uuid::fmt::Hyphenated::LENGTH];
+        let text = generation.encode(&mut text);
         let birth = Birth {
-            id: ElementId::of(&[b"generated", generation.as_bytes()]),
-            origin: Origin { kind: Kind::Generated, from: ElementId::of(&[b"act", generation.as_bytes()]) },
+            id: ElementId::of(&[b"generated", text.as_bytes()]),
+            origin: Origin { kind: Kind::Generated, from: ElementId::of(&[b"act", text.as_bytes()]) },
             under: None,
             encoders: self.encoders.clone(),
             regions: Arc::clone(&self.regions),
@@ -84,7 +86,7 @@ impl TurnBlocks {
             keep: KEEP,
         };
         let (block, found) = self.library.tokens(birth, ids).map_err(|refused| TurnBlockRefused::Place(format!("{refused:?}")))?;
-        continuum_base::probe!(class = "blocks.generated.held", generation = generation, tokens = ids.len() as u64, shared = ?found, "her generated span held as a block in token form");
+        continuum_base::probe!(class = "blocks.generated.held", generation = %generation, tokens = ids.len() as u64, shared = ?found, "her generated span held as a block in token form");
         Ok(block)
     }
 }

@@ -62,14 +62,14 @@ fn text_request(response_format: Option<ResponseFormat>) -> TextGenerationReques
         tool_choice: None,
         response_format,
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: None,
         purpose: None,
         persona_id: None,
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     }
-}
+    }
 
 fn synthetic_llamacpp_local_model(id: &str, gguf_path: Option<PathBuf>) -> Model {
     Model {
@@ -296,12 +296,12 @@ async fn owned_gene_page_in_changes_output() {
         tool_choice: None,
         response_format: Some(ResponseFormat::Text),
         active_adapters: adapters,
-        request_id: None,
         user_id: None,
         room_id: None,
         purpose: None,
         persona_id: Some(uuid::Uuid::nil().to_string()),
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     };
 
     // context_length MUST be set explicitly — the scheduler refuses the
@@ -341,7 +341,7 @@ async fn owned_gene_page_in_changes_output() {
 async fn embedding_only_adapter_refuses_generation_before_model_loading() {
     let adapter = LlamaCppAdapter::with_model_id(
         PathBuf::from("/nonexistent/embedding-only.gguf"), "embedding-only".into());
-    let result = adapter.generate_text(TextGenerationRequest::default(), crate::ai::adapter::Dispatched::fixture()).await;
+    let result = adapter.generate_text(TextGenerationRequest::mint(Vec::new()), crate::ai::adapter::Dispatched::fixture()).await;
     assert_eq!(result.expect_err("unsupported operation"),
         "embedding-only adapter does not support text generation");
     assert!(adapter.backend.read().is_none());

@@ -100,7 +100,7 @@ async fn execute_generate_mode(
         max_tokens: params.max_tokens,
         temperature: params.temperature,
         active_adapters,
-        ..Default::default()
+        ..continuum_engine::ai::TextGenerationRequest::mint(Vec::new())
     };
     let ai_params = serde_json::to_value(&request).map_err(|e| format!("[{}] request does not encode: {e}", pipeline_ctx.handle_id))?;
 

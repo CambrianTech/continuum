@@ -129,7 +129,7 @@
         state.wait_for(|state| state.ready().is_some()).await.expect("test: the engine becomes ready"); // expect: the test's own precondition
         let turn = |text: &'static str, tokens: usize| {
             let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler"); // expect: the test's own precondition
-            let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: None };
+            let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
             { let her = uuid::Uuid::new_v4(); backend.submit_for_persona(allocation, Some(her), Some(her), prompt, tokens, sampler, &[], &[]).expect("test: the turn submits") } // expect: the test's own precondition
         };
         let mut long = turn("<|im_start|>user\nWrite a long story about a lighthouse keeper, in detail.<|im_end|>\n<|im_start|>assistant\n", 256);
@@ -228,7 +228,7 @@
             let her = uuid::Uuid::new_v4();
             let turn = |text: &'static str| {
                 let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler");
-                backend.submit_for_persona(allocation, Some(her), Some(her), TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: None }, 8, sampler, &[], &[])
+                backend.submit_for_persona(allocation, Some(her), Some(her), TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() }, 8, sampler, &[], &[])
             };
             let prompt = "<|im_start|>system\nYou are Benchy.<|im_end|>\n<|im_start|>user\nWhat is the capital of Kansas?<|im_end|>\n<|im_start|>assistant\n";
             turn(prompt).expect("test: her turn submits").collect().await.expect("test: her first turn answers");
@@ -355,7 +355,7 @@
                 // greedy, under the gene, her view kept as a checkpoint at its end
                 let turn = |who: uuid::Uuid, text: &str| {
                     let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler");
-                    let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: Some(view) }, urgency: continuum_sage::component::Urgency::Want, request: None };
+                    let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: Some(view) }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
                     backend.submit_for_persona(allocation, Some(who), Some(who), prompt, 16, sampler, &[], &served).expect("test: the turn submits")
                 };
                 let (her, never) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
@@ -560,7 +560,7 @@
             let ids: Vec<uuid::Uuid> = (0..minds).map(|_| uuid::Uuid::new_v4()).collect();
             let submit = |who: uuid::Uuid, text: &str, stable: Option<&str>, max: usize| {
                 let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler");
-                let turn = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: stable }, urgency: continuum_sage::component::Urgency::Want, request: None };
+                let turn = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: stable }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
                 backend.submit_for_persona(allocation, Some(who), Some(who), turn, max, sampler, &[], &[]).expect("test: the turn submits")
             };
             // BENCH_COLD=1: the last mind skips the warm-up, so her measured turn prefills her whole depth while the others

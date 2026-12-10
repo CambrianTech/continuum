@@ -19,10 +19,7 @@ impl OpenAICompatibleAdapter {
 
         let start = Instant::now();
         let endpoints = self.endpoints();
-        let request_id = request
-            .request_id
-            .clone()
-            .unwrap_or_else(|| format!("req-{}", continuum_base::time::EpochMs::now().millis())); // an un-ided request is minted its id here: an identity, never a quantity
+        let request_id = request.request_id.to_string();
         let raw_model = request
             .model
             .as_deref()

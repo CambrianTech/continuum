@@ -117,7 +117,7 @@ pub async fn teacher_generate(
     messages: Vec<ChatMessage>,
     temperature: f32,
 ) -> Result<TeacherGeneration, CommandError> {
-    let request_id = uuid::Uuid::new_v4().to_string();
+    let request_id = continuum_engine::ai::RequestId::mint();
     let request = TextGenerationRequest {
         messages,
         system_prompt: None,
@@ -139,7 +139,7 @@ pub async fn teacher_generate(
         tool_choice: None,
         response_format: None,
         active_adapters: None,
-        request_id: Some(request_id.clone()),
+        request_id,
         user_id: None,
         room_id: None,
         purpose: Some("genome/teach".to_string()),
@@ -154,7 +154,7 @@ pub async fn teacher_generate(
         .generate_under(request, terms)
         .await
         .map_err(|e| CommandError::Internal(e.to_string()))?;
-    let receipt = GenerationReceipt::from_response(request_id, &response);
+    let receipt = GenerationReceipt::from_response(request_id.to_string(), &response);
     if let GenerationOutcome::Faulted { detail, .. } = &receipt.outcome {
         // An Ok transport response can still report failed generation. Its partial
         // text must not reach grading or become an apparently valid example.

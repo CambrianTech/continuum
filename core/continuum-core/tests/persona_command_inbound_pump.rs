@@ -110,7 +110,7 @@ fn request(prompt: &str) -> TextGenerationRequest {
             name: None,
             generated: None,
         }],
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     }
 }
 

@@ -8,7 +8,7 @@ pub struct TurnPrompt<'a> {
     /// How much her mind needs this turn: the Core ranks waiting turns by it.
     pub urgency: continuum_sage::component::Urgency,
     /// The submitted request's id, carried into the engine's transitions.
-    pub request: Option<&'a str>,
+    pub request: crate::ai::RequestId,
 }
 
 /// What an act sends the engine as her prompt.
@@ -19,7 +19,7 @@ pub enum PromptText<'a> {
     Whole { text: &'a str, stable_prefix: Option<&'a str> },
     /// Only what follows `generation` (one of hers her stream ends with): `tail`, rendered by the model's own
     /// template from her turn's end. Her stream's tokens through that generation are never re-encoded.
-    After { generation: crate::inference::llama_server::GenerationKey, tail: &'a str },
+    After { generation: crate::ai::RequestId, tail: &'a str },
     /// Her whole prompt with her own generated turns sent as her ids between its rendered text: what her stream held
     /// when each turn was answered, never her turns re-rendered from text.
     Spliced { parts: &'a [super::super::persona_scheduler::PromptPart] },
@@ -608,7 +608,7 @@ impl LlamaCppBackend {
             }
         };
         // her generated span is held once her act is answered, for the turn her view keeps
-        let strand = stream.zip(turn.request).map(|(_, request)| Keeping { request: request.to_owned(), blocks: self.turn_blocks() });
+        let strand = stream.map(|_| Keeping { request: turn.request, blocks: self.turn_blocks() });
         let prompt_tokens = prompt.sent();
         let req = GenerationRequest {
             prompt,
@@ -621,7 +621,7 @@ impl LlamaCppBackend {
             persona_id,
             stream,
             urgency: turn.urgency,
-            request: turn.request.map(super::super::persona_scheduler::RequestId::new),
+            request: turn.request,
             submitted: Instant::now(),
             },
         };
@@ -667,7 +667,7 @@ impl LlamaCppBackend {
 /// Where her answered act's generation is kept: her generated span, as a block.
 struct Keeping {
     /// The act's request id: the generation her span is born under.
-    request: String,
+    request: crate::ai::RequestId,
     blocks: Result<Arc<super::TurnBlocks>, super::TurnBlockRefused>,
 }
 
@@ -689,12 +689,12 @@ impl Keeping {
                 return None;
             }
         };
-        let span = match blocks.generated(&self.request, decoded, frame) {
-            Ok(block) => crate::ai::generated_span::GeneratedSpan::held(&self.request, blocks.revision(), block),
+        let span = match blocks.generated(self.request, decoded, frame) {
+            Ok(block) => crate::ai::generated_span::GeneratedSpan::held(self.request, blocks.revision(), block),
             Err(refused) => {
                 // the board had no room for its block: her span stays her ids, saved, and is sent as them
                 continuum_base::probe!(class = "blocks.generated.saved", request = %self.request, tokens = decoded.len() as u64, refused = %refused, "her span's block was refused: her span is kept as her ids");
-                crate::ai::generated_span::GeneratedSpan::saved(&self.request, blocks.revision(), decoded.into())
+                crate::ai::generated_span::GeneratedSpan::saved(self.request, blocks.revision(), decoded.into())
             }
         };
         Some(span)

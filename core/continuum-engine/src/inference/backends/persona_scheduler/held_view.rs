@@ -29,7 +29,7 @@ use continuum_context::block::MemoryBlock;
 use std::sync::Arc;
 
 use crate::inference::backends::llamacpp::TurnBlocks;
-use crate::inference::llama_server::GenerationKey;
+use crate::ai::RequestId;
 
 /// What her stream held after her last act, kept to encode only what follows it.
 #[derive(Debug)]
@@ -50,7 +50,7 @@ pub enum ContinuationLost {
     #[error("no act of hers is held on this stream")]
     NothingHeld,
     #[error("her stream's last answered generation is {held:?}, not {asked:?}")]
-    OtherGeneration { held: GenerationKey, asked: GenerationKey },
+    OtherGeneration { held: RequestId, asked: RequestId },
     /// No mind of hers is on this engine, bound or parked.
     #[error("no mind of hers is on this engine")]
     NotResident,

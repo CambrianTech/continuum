@@ -8,7 +8,7 @@ use std::sync::Arc;
 use continuum_capture::capture_log::{self, CaptureRecord};
 use continuum_capture::capture_writer::Delivery;
 use continuum_capture::frame::FrameKind;
-use continuum_engine::inference::engine_turn::{EncodeCounts, EngineDiverged, EngineTurn, Miss, Start};
+use continuum_engine::inference::engine_turn::{EncodeCounts, EngineDiverged, Miss, Served, Start};
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 use uuid::Uuid;
 
@@ -40,10 +40,14 @@ const CORE_TIME: u8 = 11;
 /// buffers freed, frees). A `FINISHED` record is one whose device kept no such counts, or written before it did.
 const FINISHED_ENCODED: u8 = 12;
 
-/// A turn key in the log: a request's id as its text, or an arrival (a turn the engine named no request for), whose
-/// number is the process's own and is given afresh when read back.
-const KEY_REQUEST: u8 = 1;
+/// A turn key in the log: a request's id, or an arrival (a turn logged before every turn carried one), whose number is
+/// the process's own and is given afresh when read back.
+/// A request id's text, as logs before it was typed wrote it; read as `RequestId::named`, so the same text keys the same
+/// turn.
+const KEY_REQUEST_TEXT: u8 = 1;
 const KEY_ARRIVAL: u8 = 2;
+/// A request id's 16 bytes.
+const KEY_REQUEST: u8 = 3;
 
 struct Out(Vec<u8>);
 
@@ -73,8 +77,7 @@ impl Out {
         match key {
             TurnKey::Request(id) => {
                 self.u8(KEY_REQUEST);
-                self.u64(id.len() as u64);
-                self.0.extend_from_slice(id.as_bytes());
+                self.uuid(id.as_uuid());
             }
             TurnKey::Arrival(_) => self.u8(KEY_ARRIVAL),
         }
@@ -137,7 +140,8 @@ impl In<'_> {
     /// A turn key: a request's id as written, or `arrival` (the reading process's own number) for one with none.
     fn turn(&mut self, arrival: TurnKey) -> Result<TurnKey, Malformed> {
         match self.u8()? {
-            KEY_REQUEST => Ok(TurnKey::Request(std::sync::Arc::from(self.text()?))),
+            KEY_REQUEST => Ok(TurnKey::Request(continuum_engine::ai::RequestId::of(self.uuid()?))),
+            KEY_REQUEST_TEXT => Ok(TurnKey::Request(continuum_engine::ai::RequestId::named(&self.text()?))),
             KEY_ARRIVAL => Ok(arrival),
             _ => Err(Malformed),
         }
@@ -309,8 +313,7 @@ pub(super) fn decode(bytes: &[u8], key: TurnKey) -> Result<Record<TurnKey>, Malf
                 }),
                 _ => None,
             };
-            let measured = EngineTurn {
-                request: None,
+            let measured = Served {
                 persona,
                 one_off,
                 prompt_tokens,
@@ -428,14 +431,15 @@ fn at_of(bytes: &[u8]) -> Option<Ms> {
 mod tests {
     use std::time::Duration;
 
+    use continuum_engine::ai::RequestId;
+
     use continuum_capture::capture::fixture_class;
 
     use super::*;
     use crate::account::{Store, Window};
 
-    fn turn(persona: Uuid) -> EngineTurn {
-        EngineTurn {
-            request: None,
+    fn turn(persona: Uuid) -> Served {
+        Served {
             persona,
             one_off: false,
             prompt_tokens: 127_505,
@@ -467,6 +471,7 @@ mod tests {
     #[test]
     fn every_record_reads_back_as_it_was_written() {
         let her = Uuid::from_u128(0x8044);
+        let (first, second) = (RequestId::mint(), RequestId::mint());
         let records: Vec<Record<TurnKey>> = vec![
             Record::Finished { at: 1, turn: TurnKey::Arrival(0), measured: turn(her) },
             Record::Swapped { at: 2, persona: her, took: Duration::new(3, 24_000), copied: None },
@@ -478,9 +483,9 @@ mod tests {
             Record::Segment { at: 4, segment: crate::account::Segment { build: "eda68d6943".into(), pid: 52_885 } },
             Record::Memory { at: 5, free: 44_530_230_886, ours: Some(22_533 * 1_048_576) },
             Record::Memory { at: 6, free: 1, ours: None },
-            Record::Began { at: 7, turn: TurnKey::Request(Arc::from("req-1")), persona: her },
-            Record::Unanswered { at: 8, turn: TurnKey::Request(Arc::from("req-1")), persona: her },
-            Record::Finished { at: 9, turn: TurnKey::Request(Arc::from("req-2")), measured: turn(her) },
+            Record::Began { at: 7, turn: TurnKey::Request(first), persona: her },
+            Record::Unanswered { at: 8, turn: TurnKey::Request(first), persona: her },
+            Record::Finished { at: 9, turn: TurnKey::Request(second), measured: turn(her) },
             Record::Lost { since: 10, at: 10, loss: crate::account::Loss::Unrecorded },
             Record::Lost { since: 0, at: 11, loss: crate::account::Loss::Unread(2) },
             Record::Lost { since: 6, at: 12, loss: crate::account::Loss::Dropped(3) },
@@ -490,6 +495,14 @@ mod tests {
             assert_eq!(decode(&bytes, TurnKey::Arrival(0)).as_ref(), Ok(record), "{record:?}");
             assert_eq!(decode(&bytes[..bytes.len() - 1], TurnKey::Arrival(0)), Err(Malformed), "a truncated record is refused");
         }
+        // what this catches: a log written before the id was typed keyed a turn by its id's text; it reads as the id that
+        // text names, so a turn begun and ended under the old writer still joins
+        let mut old = encode(&Record::Began { at: 7, turn: TurnKey::Arrival(0), persona: her });
+        let text = first.to_string();
+        let key = 1 + 8; // after the record's tag and its time
+        assert_eq!(old[key], KEY_ARRIVAL);
+        old.splice(key..=key, [vec![KEY_REQUEST_TEXT], (text.len() as u64).to_le_bytes().to_vec(), text.into_bytes()].concat());
+        assert_eq!(decode(&old, TurnKey::Arrival(0)), Ok(Record::Began { at: 7, turn: TurnKey::Request(first), persona: her }));
     }
 
     // what this catches (the M5's before/after windows straddle a deploy): a store that starts empty in every process, so
@@ -505,7 +518,7 @@ mod tests {
             Record::Segment { at: 1_000, segment: crate::account::Segment { build: "d28726b1c3".into(), pid: 1 } },
             Record::Finished { at: 61_000, turn: TurnKey::Arrival(0), measured: turn(her) },
             // her next turn stalls through the restart, and the account had missed facts before it: both outlive the process
-            Record::Began { at: 90_000, turn: TurnKey::Request(Arc::from("stalled")), persona: her },
+            Record::Began { at: 90_000, turn: TurnKey::Request(RequestId::mint()), persona: her },
             Record::Lost { since: 61_000, at: 100_000, loss: crate::account::Loss::Dropped(2) },
         ];
         for record in &said {

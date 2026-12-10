@@ -365,7 +365,7 @@ use super::*;
         use crate::ai::types::{TextGenerationRequest, TextGenerationResponse};
         let call = |tool: Option<(&str, serde_json::Value)>| crate::genome::fine_tuning::LivedCall {
             capture: uuid::Uuid::new_v4().to_string(),
-            request: TextGenerationRequest::default(),
+            request: TextGenerationRequest::mint(Vec::new()),
             response: TextGenerationResponse {
                 text: "thinking it over".into(),
                 finish_reason: crate::ai::FinishReason::Stop,
@@ -425,7 +425,7 @@ use super::*;
         use crate::ai::types::{TextGenerationRequest, TextGenerationResponse};
         let call = |text: &str, tool: Option<(&str, serde_json::Value)>| crate::genome::fine_tuning::LivedCall {
             capture: uuid::Uuid::new_v4().to_string(),
-            request: TextGenerationRequest::default(),
+            request: TextGenerationRequest::mint(Vec::new()),
             response: TextGenerationResponse {
                 text: text.into(),
                 finish_reason: crate::ai::FinishReason::Stop,

@@ -113,7 +113,7 @@ fn sampling_knobs_carry_the_antiloop_pair_onto_the_wire_body() {
         repeat_penalty: Some(1.1),
         repeat_last_n: Some(320),
         frequency_penalty: Some(0.3),
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     };
     apply_llamacpp_sampling_knobs(&mut obj, &req);
     // f32→JSON→f64 widening is not bit-exact (1.1f32 ≈ 1.10000002), so compare
@@ -139,7 +139,7 @@ fn sampling_knobs_carry_the_antiloop_pair_onto_the_wire_body() {
 #[test]
 fn sampling_knobs_omit_antiloop_when_request_does_not_carry_them() {
     let mut obj = serde_json::Map::new();
-    apply_llamacpp_sampling_knobs(&mut obj, &TextGenerationRequest::default());
+    apply_llamacpp_sampling_knobs(&mut obj, &TextGenerationRequest::mint(Vec::new()));
     assert!(
         (obj.get("repeat_penalty").and_then(|v| v.as_f64()).unwrap() - 1.1).abs() < 1e-4,
         "repeat_penalty always set — a local gateway at 1.0 runs away (pre-#181 DMR fix)"

@@ -65,6 +65,6 @@ pub use openai_adapter::OpenAICompatibleAdapter;
 pub use types::{
     ActiveAdapterRequest, ChatMessage, ContentPart, EmbeddingInput, EmbeddingRequest,
     EmbeddingResponse, FinishReason, HealthState, HealthStatus, MessageContent, ModelInfo,
-    NativeToolSpec, RoutingInfo, TextGenerationRequest, TextGenerationResponse, ToolCall,
+    NativeToolSpec, RequestId, RoutingInfo, TextGenerationRequest, TextGenerationResponse, ToolCall,
     ToolChoice, ToolInputSchema, ToolResult, UsageMetrics,
 };

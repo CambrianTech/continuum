@@ -37,22 +37,7 @@ pub(crate) use driver::{LearningJob, LearningLesson, LearningMeasuring};
 
 pub use geometry::{EngineGeometry, EngineState, Incarnation, Requested};
 
-/// A submitted generation request's identity (the adapter request's `request_id`), the one id that
-/// crosses from her deliberation into the engine.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RequestId(Arc<str>);
-
-impl RequestId {
-    #[must_use]
-    pub fn new(id: &str) -> Self {
-        Self(Arc::from(id))
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
+pub use crate::ai::RequestId;
 
 
 use std::sync::Arc;
@@ -236,7 +221,7 @@ pub enum Prompt {
     Whole { tokens: Vec<i32>, view_end: Option<usize> },
     /// Only the tail after a generation of hers: the engine appends it to her blocks while they end with that
     /// generation (`History::follows`), or refuses her turn (`TokenEvent::ContinuationLost`), never prefilling it whole.
-    After { generation: crate::inference::llama_server::GenerationKey, tail: Vec<i32> },
+    After { generation: crate::ai::RequestId, tail: Vec<i32> },
 }
 
 impl Prompt {
@@ -272,8 +257,8 @@ pub struct TurnRequest {
     /// between them by pointer. `persona_id` stays who she is, for learning.
     pub stream: Option<Uuid>,
     /// The submitted request's identity, carried through every transition this turn reports, so a
-    /// stall says how far it got. `None` when the caller sent none.
-    pub request: Option<RequestId>,
+    /// stall says how far it got, and what her answered turn is marked by.
+    pub request: RequestId,
     /// When the turn was handed to the scheduler, so the driver's admission reports how long it waited.
     pub submitted: std::time::Instant,
 }

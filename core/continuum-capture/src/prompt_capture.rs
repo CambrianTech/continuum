@@ -18,7 +18,8 @@ pub use crate::call_playback::{decode, CallHeader, CapturedCall, CapturedEnd, Ca
 
 #[derive(Debug, Serialize)]
 pub struct PromptCall {
-    pub request_id: String,
+    /// The generation this call records: the engine's tap is armed and taken by it.
+    pub request_id: continuum_engine::ai::RequestId,
     pub persona_id: Uuid,
     pub room_id: Uuid,
     pub cycle_id: Option<u64>,
@@ -38,6 +39,7 @@ pub struct PromptCall {
 /// its terminal record (spent by its end, or by the Cancelled a dropped lease writes).
 pub struct CaptureToken {
     key: CallKey,
+    request: continuum_engine::ai::RequestId,
     cursor: String,
     terminal: crate::capture_room::Slot,
 }
@@ -84,7 +86,7 @@ impl CaptureLease {
         // A recorded call keeps its raw stream too, so the terminal entry can show the tokens
         // the parse turned into this response (card fb6d7912).
         if token.is_some() {
-            continuum_engine::inference::wire_tap::arm(&call.request_id);
+            continuum_engine::inference::wire_tap::arm(call.request_id);
         }
         Self {
             sink,
@@ -127,7 +129,7 @@ impl CaptureLease {
         error: Option<&str>,
     ) -> Option<String> {
         let token = self.token.take()?;
-        let request_id = token.key.request_id.clone();
+        let request = token.request;
         let cursor = self.sink.terminal(
             token,
             status,
@@ -135,7 +137,7 @@ impl CaptureLease {
             error,
             self.started.elapsed().as_millis() as u64,
         );
-        continuum_engine::inference::wire_tap::take(&request_id);
+        continuum_engine::inference::wire_tap::take(request);
         cursor
     }
 }
@@ -188,7 +190,7 @@ impl FramePromptCaptureSink {
 
 impl PromptCaptureSink for FramePromptCaptureSink {
     fn submitted(&self, call: &PromptCall, request: &TextGenerationRequest) -> Option<CaptureToken> {
-        let key = CallKey { session_id: self.session_id, request_id: call.request_id.clone() };
+        let key = CallKey { session_id: self.session_id, request_id: call.request_id.to_string() };
         let head = SubmittedHead {
             key: key.clone(),
             build_sha: env!("CONTINUUM_BUILD_GIT_SHA").to_owned(),
@@ -216,7 +218,7 @@ impl PromptCaptureSink for FramePromptCaptureSink {
                 return None; // the terminal's place frees itself with `terminal`
             }
         }
-        Some(CaptureToken { cursor: crate::call_playback::cursor_of(&key), key, terminal })
+        Some(CaptureToken { cursor: crate::call_playback::cursor_of(&key), key, request: call.request_id, terminal })
     }
 
     fn terminal(
@@ -227,8 +229,8 @@ impl PromptCaptureSink for FramePromptCaptureSink {
         error: Option<&str>,
         elapsed_ms: u64,
     ) -> Option<String> {
-        let CaptureToken { key, cursor, terminal } = token;
-        let wire = continuum_engine::inference::wire_tap::take(&key.request_id);
+        let CaptureToken { key, cursor, terminal, request } = token;
+        let wire = continuum_engine::inference::wire_tap::take(request);
         let head = TerminalHead { key: key.clone(), status, elapsed_ms, error: error.map(str::to_owned) };
         match (Ending { head, response, wire: wire.as_ref() }).record(self.persona_id, EpochMs::now().millis()) {
             Ok(record) => {
@@ -249,8 +251,8 @@ mod tests {
     use continuum_engine::ai::types::ChatMessage;
     use std::num::NonZeroUsize;
 
-    fn call(persona: Uuid, room: Uuid, id: &str) -> PromptCall {
-        PromptCall { request_id: id.into(), persona_id: persona, room_id: room, cycle_id: Some(1), context_window: Some(8192), cause: "synthetic", cause_root: None, replay_of: None, thread: None }
+    fn call(persona: Uuid, room: Uuid, id: continuum_engine::ai::RequestId) -> PromptCall {
+        PromptCall { request_id: id, persona_id: persona, room_id: room, cycle_id: Some(1), context_window: Some(8192), cause: "synthetic", cause_root: None, replay_of: None, thread: None }
     }
 
     /// Every byte under `dir`, by path (`fs::metadata`, never a listing's size: on Windows a listing
@@ -267,13 +269,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("capture fixture directory");
         let persona = Uuid::new_v4();
         let sink: Arc<dyn PromptCaptureSink> = Arc::new(FramePromptCaptureSink::at(dir.path(), persona));
-        let request = TextGenerationRequest { messages: vec![ChatMessage::text("user", "a private thought")], ..Default::default() };
+        let request = TextGenerationRequest { messages: vec![ChatMessage::text("user", "a private thought")], ..TextGenerationRequest::mint(Vec::new()) };
         let mind = continuum_rooms::mind_room::mind_room_id(persona);
-        let mut finished = CaptureLease::start(Arc::clone(&sink), &call(persona, mind, "r"), &request);
+        let mut finished = CaptureLease::start(Arc::clone(&sink), &call(persona, mind, continuum_engine::ai::RequestId::mint()), &request);
         assert_eq!(finished.finish(None, Some("done")), None, "an inert lease names no entry");
-        drop(CaptureLease::start(Arc::clone(&sink), &call(persona, mind, "r"), &request));
+        drop(CaptureLease::start(Arc::clone(&sink), &call(persona, mind, continuum_engine::ai::RequestId::mint()), &request));
         assert_eq!(bytes(dir.path()), 0, "her mind room: nothing captured, even by Drop");
-        drop(CaptureLease::start(Arc::clone(&sink), &call(persona, Uuid::new_v4(), "r"), &request));
+        drop(CaptureLease::start(Arc::clone(&sink), &call(persona, Uuid::new_v4(), continuum_engine::ai::RequestId::mint()), &request));
         assert!(bytes(dir.path()) > 0, "an ordinary room still captures");
     }
 
@@ -286,10 +288,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("capture fixture directory");
         let persona = Uuid::new_v4();
         let sink: Arc<dyn PromptCaptureSink> = Arc::new(FramePromptCaptureSink::at(dir.path(), persona));
-        let request_id = format!("wire-{}", Uuid::new_v4());
-        let request = TextGenerationRequest { messages: vec![ChatMessage::text("user", "close the stray cards")], ..Default::default() };
-        let mut lease = CaptureLease::start(Arc::clone(&sink), &call(persona, Uuid::new_v4(), &request_id), &request);
-        let mut stream = continuum_engine::inference::wire_tap::WireTap::open(Some(&request_id));
+        let request_id = continuum_engine::ai::RequestId::mint();
+        let request = TextGenerationRequest { messages: vec![ChatMessage::text("user", "close the stray cards")], ..TextGenerationRequest::mint(Vec::new()) };
+        let mut lease = CaptureLease::start(Arc::clone(&sink), &call(persona, Uuid::new_v4(), request_id), &request);
+        let mut stream = continuum_engine::inference::wire_tap::WireTap::open(request_id);
         stream.push(r#"{"choices":[{"delta":{"reasoning_content":"close the stray cards"}}]}"#);
         stream.push(r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"work/create","arguments":"{\"title\":\"x\"}"}}]}}]}"#);
         drop(stream);
@@ -301,15 +303,15 @@ mod tests {
         assert!(wire.attempts[0][1].contains("work/create"), "as received, in order");
         assert!(!wire.open_at_end);
         assert_eq!(end.head.error.as_deref(), Some("parse refused"));
-        assert_eq!(continuum_engine::inference::wire_tap::take(&request_id), None, "released when the call ended");
+        assert_eq!(continuum_engine::inference::wire_tap::take(request_id), None, "released when the call ended");
 
-        let private_id = format!("wire-{}", Uuid::new_v4());
+        let private_id = continuum_engine::ai::RequestId::mint();
         let mind = continuum_rooms::mind_room::mind_room_id(persona);
-        drop(CaptureLease::start(Arc::clone(&sink), &call(persona, mind, &private_id), &request));
-        let mut thought = continuum_engine::inference::wire_tap::WireTap::open(Some(&private_id));
+        drop(CaptureLease::start(Arc::clone(&sink), &call(persona, mind, private_id), &request));
+        let mut thought = continuum_engine::inference::wire_tap::WireTap::open(private_id);
         thought.push("a private token");
         drop(thought);
-        assert_eq!(continuum_engine::inference::wire_tap::take(&private_id), None, "her mind room arms nothing");
+        assert_eq!(continuum_engine::inference::wire_tap::take(private_id), None, "her mind room arms nothing");
     }
 
     // what this catches: two sinks of one persona (an eval fork assembled while the first call
@@ -325,23 +327,25 @@ mod tests {
             system_prompt: Some("actual identity".into()),
             messages: vec![ChatMessage::text("user", "original task")],
             temperature: Some(0.3),
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
-        let first_token = first.submitted(&call(persona, Uuid::nil(), "first"), &request).expect("submitted first");
+        let ids = [continuum_engine::ai::RequestId::mint(), continuum_engine::ai::RequestId::mint(), continuum_engine::ai::RequestId::mint()];
+        let first_token = first.submitted(&call(persona, Uuid::nil(), ids[0]), &request).expect("submitted first");
         let second = FramePromptCaptureSink::at(dir.path(), persona);
         assert_ne!(first.session_id, second.session_id, "construction sessions disambiguate restarted cycle counters");
-        let second_token = second.submitted(&call(persona, Uuid::nil(), "second"), &request).expect("submitted second");
+        let second_token = second.submitted(&call(persona, Uuid::nil(), ids[1]), &request).expect("submitted second");
         second.terminal(second_token, CallStatus::Failed, None, Some("fixture failure"), 2);
         first.terminal(first_token, CallStatus::Cancelled, None, Some("fixture cancellation"), 4);
         drop((first, second));
         let reopened = FramePromptCaptureSink::at(dir.path(), persona);
-        let third = reopened.submitted(&call(persona, Uuid::nil(), "third"), &request).expect("submitted after the restart");
+        let third = reopened.submitted(&call(persona, Uuid::nil(), ids[2]), &request).expect("submitted after the restart");
 
         let playback = Playback::at(dir.path(), persona);
         let page = playback.page(None, false, NonZeroUsize::new(10).expect("ten")).expect("interleaved lifecycle");
         assert!(page.issues.is_empty(), "{:?}", page.issues);
         let listed: Vec<(&str, CallStatus)> = page.entries.iter().map(|e| (e.request_id.as_str(), e.status)).collect();
-        assert_eq!(listed, [("first", CallStatus::Cancelled), ("second", CallStatus::Failed), ("third", CallStatus::Submitted)], "one entry per call, history kept across the restart");
+        let [first_id, second_id, third_id] = ids.map(|id| id.to_string());
+        assert_eq!(listed, [(first_id.as_str(), CallStatus::Cancelled), (second_id.as_str(), CallStatus::Failed), (third_id.as_str(), CallStatus::Submitted)], "one entry per call, history kept across the restart");
         for entry in &page.entries {
             let detail = playback.detail(&entry.cursor).expect("matching request");
             let submitted = detail.submitted.expect("its request");

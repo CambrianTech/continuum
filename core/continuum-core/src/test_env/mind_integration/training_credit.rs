@@ -192,7 +192,7 @@ pub(super) async fn captured(
         Arc::new(FramePromptCaptureSink::new(persona, continuum_capture::capture_writer::Delivery::inline(class)));
     let call = lived_call(&receipt);
     let prompt = PromptCall {
-        request_id: receipt.submitted_request_id.clone(),
+        request_id: receipt.submitted_request_id.parse().expect("a receipt names its request"),
         persona_id: persona,
         room_id: Uuid::new_v4(),
         cycle_id: Some(1),

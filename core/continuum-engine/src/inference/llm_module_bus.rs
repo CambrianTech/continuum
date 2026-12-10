@@ -77,63 +77,32 @@ pub const RESIDENCY_FAULT_KEY: &str = "inference/llm.residency_fault";
 
 // ─── Publishing helpers ─────────────────────────────────────────
 
-/// Publish an `InferenceRequest` to the trace bus under the
-/// canonical key. Async — uses `MessageBus::publish` (the path
-/// that walks the artifact-subscription list I shipped in #1343).
-///
-/// Producers (persona-cognition) call this when they want the
-/// inference engine to start generating. The InferenceLlmModule's
-/// future bus subscription consumes; today (PR-2) the module is
-/// command-driven and this publishing path is observer-only.
-///
-/// Serialization failures fall back to `Value::Null` rather than
-/// panicking — the InferenceRequest shape is serde-derived and
-/// known to serialize cleanly, so a failure here would indicate
-/// substrate corruption. The trace bus still fires (with empty
-/// payload) so subscribers see something happened.
-pub async fn publish_inference_request(
-    bus: &MessageBus,
-    registry: &ModuleRegistry,
-    request: &InferenceRequest,
-) {
-    let payload = serde_json::to_value(request).unwrap_or(serde_json::Value::Null);
-    bus.publish(INFERENCE_REQUEST_KEY, payload, registry).await;
+/// Publish one typed event on the trace bus under its key. Its serialization is its own: an event that does not
+/// serialize is the caller's error to raise, never a `Null` published in its place.
+async fn publish<T: serde::Serialize>(bus: &MessageBus, registry: &ModuleRegistry, key: &str, event: &T) -> Result<(), serde_json::Error> {
+    let payload = serde_json::to_value(event)?; // bus boundary: the bus carries JSON values
+    bus.publish(key, payload, registry).await;
+    Ok(())
 }
 
-/// Publish an `InferenceComplete` to the trace bus. Same async
-/// + serde semantics as `publish_inference_request`.
-pub async fn publish_inference_complete(
-    bus: &MessageBus,
-    registry: &ModuleRegistry,
-    complete: &InferenceComplete,
-) {
-    let payload = serde_json::to_value(complete).unwrap_or(serde_json::Value::Null);
-    bus.publish(INFERENCE_COMPLETE_KEY, payload, registry).await;
+/// Publish an `InferenceRequest` to the trace bus (observer-only: the module is command-driven).
+pub async fn publish_inference_request(bus: &MessageBus, registry: &ModuleRegistry, request: &InferenceRequest) -> Result<(), serde_json::Error> {
+    publish(bus, registry, INFERENCE_REQUEST_KEY, request).await
 }
 
-/// Publish a `FirstTokenEmitted` event. The TTFT observability
-/// signal — VDD harness binds to this for the time-to-first-token
-/// latency budget.
-pub async fn publish_first_token_emitted(
-    bus: &MessageBus,
-    registry: &ModuleRegistry,
-    event: &FirstTokenEmitted,
-) {
-    let payload = serde_json::to_value(event).unwrap_or(serde_json::Value::Null);
-    bus.publish(FIRST_TOKEN_EMITTED_KEY, payload, registry)
-        .await;
+/// Publish an `InferenceComplete` to the trace bus.
+pub async fn publish_inference_complete(bus: &MessageBus, registry: &ModuleRegistry, complete: &InferenceComplete) -> Result<(), serde_json::Error> {
+    publish(bus, registry, INFERENCE_COMPLETE_KEY, complete).await
 }
 
-/// Publish a `ResidencyFault` event. Sentinel-observer subscribes
-/// to learn which pages to upgrade in tier policy; audit-recorder
-/// subscribes for the GovernorOverride audit trail.
-pub async fn publish_residency_fault(
-    bus: &MessageBus,
-    registry: &ModuleRegistry,
-    fault: &ResidencyFault,
-) {
-    let payload = serde_json::to_value(fault).unwrap_or(serde_json::Value::Null);
-    bus.publish(RESIDENCY_FAULT_KEY, payload, registry).await;
+/// Publish a `FirstTokenEmitted` event: the time-to-first-token signal the VDD harness binds to.
+pub async fn publish_first_token_emitted(bus: &MessageBus, registry: &ModuleRegistry, event: &FirstTokenEmitted) -> Result<(), serde_json::Error> {
+    publish(bus, registry, FIRST_TOKEN_EMITTED_KEY, event).await
+}
+
+/// Publish a `ResidencyFault` event: sentinel-observer learns which pages to upgrade; audit-recorder keeps the trail.
+pub async fn publish_residency_fault(bus: &MessageBus, registry: &ModuleRegistry, fault: &ResidencyFault) -> Result<(), serde_json::Error> {
+    publish(bus, registry, RESIDENCY_FAULT_KEY, fault).await
 }
 
 // ─── Subscriber convenience ─────────────────────────────────────
@@ -171,8 +140,9 @@ mod tests {
     use super::*;
     use crate::inference::page_ref::{ArtifactId, PageKind, PageOffset, PageRef};
     use crate::identity::PeerId;
+    use crate::ai::RequestId;
     use crate::inference::llm_module::{
-        CompositionPlan, FinishReason, GenerationBudget, InferenceRequestId, SamplingParams,
+        CompositionPlan, FinishReason, GenerationBudget, SamplingParams,
     };
     use crate::runtime::runtime::Runtime;
     use crate::runtime::service_module::{
@@ -255,8 +225,8 @@ mod tests {
     fn sample_persona() -> PeerId {
         PeerId::from_uuid(Uuid::from_u128(1))
     }
-    fn sample_request_id() -> InferenceRequestId {
-        InferenceRequestId::new(Uuid::from_u128(42))
+    fn sample_request_id() -> RequestId {
+        RequestId::of(Uuid::from_u128(42))
     }
     fn sample_request() -> InferenceRequest {
         InferenceRequest {
@@ -367,7 +337,7 @@ mod tests {
         runtime.register(module);
 
         let c = sample_complete();
-        publish_inference_complete(runtime.bus(), runtime.registry(), &c).await;
+        publish_inference_complete(runtime.bus(), runtime.registry(), &c).await.expect("test: a sample event serializes");
 
         let events = captured.lock().clone();
         let matched: Vec<_> = events
@@ -387,9 +357,9 @@ mod tests {
         let (module, captured) = RecordingModule::new("recorder-each", false);
         runtime.register(module);
 
-        publish_inference_complete(runtime.bus(), runtime.registry(), &sample_complete()).await;
-        publish_first_token_emitted(runtime.bus(), runtime.registry(), &sample_first_token()).await;
-        publish_residency_fault(runtime.bus(), runtime.registry(), &sample_fault()).await;
+        publish_inference_complete(runtime.bus(), runtime.registry(), &sample_complete()).await.expect("test: a sample event serializes");
+        publish_first_token_emitted(runtime.bus(), runtime.registry(), &sample_first_token()).await.expect("test: a sample event serializes");
+        publish_residency_fault(runtime.bus(), runtime.registry(), &sample_fault()).await.expect("test: a sample event serializes");
 
         let events = captured.lock().clone();
         let keys: Vec<String> = events.iter().map(|(k, _)| k.clone()).collect();
@@ -408,8 +378,8 @@ mod tests {
         let (module, captured) = RecordingModule::new("recorder-resp-only", false);
         runtime.register(module);
 
-        publish_inference_request(runtime.bus(), runtime.registry(), &sample_request()).await;
-        publish_inference_complete(runtime.bus(), runtime.registry(), &sample_complete()).await;
+        publish_inference_request(runtime.bus(), runtime.registry(), &sample_request()).await.expect("test: a sample event serializes");
+        publish_inference_complete(runtime.bus(), runtime.registry(), &sample_complete()).await.expect("test: a sample event serializes");
 
         let events = captured.lock().clone();
         // Only Complete delivered.
@@ -427,8 +397,8 @@ mod tests {
         let (module, captured) = RecordingModule::new("recorder-firehose", true);
         runtime.register(module);
 
-        publish_inference_request(runtime.bus(), runtime.registry(), &sample_request()).await;
-        publish_inference_complete(runtime.bus(), runtime.registry(), &sample_complete()).await;
+        publish_inference_request(runtime.bus(), runtime.registry(), &sample_request()).await.expect("test: a sample event serializes");
+        publish_inference_complete(runtime.bus(), runtime.registry(), &sample_complete()).await.expect("test: a sample event serializes");
 
         let events = captured.lock().clone();
         let keys: Vec<String> = events.iter().map(|(k, _)| k.clone()).collect();

@@ -387,8 +387,8 @@ async fn playback_captures_actual_dispatch_before_completion_and_cancellation() 
         let actual = calls.lock().expect("fixture request recorder");
         assert_eq!(actual.len(), 1, "playback reads never invoke inference");
         assert_eq!(
-            actual[0].request_id.as_deref(),
-            Some(first.request_id.as_str())
+            actual[0].request_id.to_string(),
+            first.request_id
         );
         assert_eq!(
             serde_json::to_value(&actual[0]).expect("the request sent"),
@@ -460,7 +460,7 @@ async fn playback_excludes_typed_error_responses_from_completed_training_rows() 
     let mut response = HeuristicInferenceAdapter::new()
         .generate_text(TextGenerationRequest {
             messages: vec![ChatMessage::text("user", "fixture input")],
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         }, crate::ai::adapter::Dispatched::fixture())
         .await
         .expect("shared fixture response");

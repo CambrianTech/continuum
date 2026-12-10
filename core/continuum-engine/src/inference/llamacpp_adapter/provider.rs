@@ -112,7 +112,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             tool_choice: None,
             response_format: None,
             active_adapters: None,
-            request_id: Some("warmup".to_string()),
+            request_id: crate::ai::RequestId::mint(),
             user_id: None,
             room_id: None,
             purpose: Some("warmup".to_string()),
@@ -267,7 +267,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
                 class = "inference.generate.enter",
                 model = request.model.as_deref().unwrap_or("?"), // unwrap_or: the probe names an unnamed model "?"
                 persona_id = request.persona_id.as_deref().unwrap_or(""), // unwrap_or: a request for no persona probes an empty id
-                request = ?request.request_id.as_deref(),
+                request = %request.request_id,
                 msg_count = request.messages.len(),
                 max_tokens = ?request.max_tokens,
                 has_system_prompt = request.system_prompt.is_some(),
@@ -292,7 +292,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             }) {
                 Ok(spliced) => spliced,
                 Err(refused) => {
-                    continuum_base::probe!(class = "inference.splice.refused", request = ?request.request_id, refused = %refused, "her turns could not be spliced as her ids: her prompt renders whole");
+                    continuum_base::probe!(class = "inference.splice.refused", request = %request.request_id, refused = %refused, "her turns could not be spliced as her ids: her prompt renders whole");
                     None
                 }
             },
@@ -403,7 +403,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         };
         // Where an act's submit time goes before her turn reaches the Core (the M5, 2026-11-26: submit to
         // queue 0.6 to 9.5 s at 70k to 226k tokens): her prompt's render, and her view's second render.
-        continuum_base::probe!(class = "inference.submit.render", request = ?request.request_id, prompt_chars = prompt.len() as u64,
+        continuum_base::probe!(class = "inference.submit.render", request = %request.request_id, prompt_chars = prompt.len() as u64,
             view_chars = ?stable_prefix.as_ref().map(super::chat_turn::View::chars), render_ms = render_started.elapsed().saturating_sub(rendered_at.elapsed()).as_millis() as u64,
             view_render_ms = rendered_at.elapsed().as_millis() as u64, "an act's prompt rendered, and her view rendered again");
         // Stop sequences = caller-supplied + model's registry-declared
@@ -434,7 +434,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let after_for_blocking = dispatched.terms().after;
         let spliced_for_blocking = spliced_parts;
         let stop_for_closure = stop_owned.clone();
-        let request_for_blocking = request.request_id.clone();
+        let request_for_blocking = request.request_id;
         // Her need rides this call's scope; read here, before the blocking hop leaves it.
         let urgency = crate::inference::need::current();
         // Parse the wire-format persona_id (Option<String> on the public
@@ -518,7 +518,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
                                 Some(parts) => crate::inference::backends::llamacpp::PromptText::Spliced { parts },
                                 None => crate::inference::backends::llamacpp::PromptText::Whole { text: &prompt_for_blocking, stable_prefix: stable_for_blocking.as_ref().and_then(|view| view.of(&prompt_for_blocking)) },
                             },
-                        }, urgency, request: request_for_blocking.as_deref() },
+                        }, urgency, request: request_for_blocking },
                         max_tokens,
                         sampler,
                         &stop_refs,
@@ -664,10 +664,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             usage: facts.usage(),
             response_time_ms: elapsed.as_millis() as u64,
             // the request it answers: the engine kept her stream under it, and her next act follows it by it
-            request_id: match &request.request_id {
-                Some(id) => id.clone(),
-                None => format!("llamacpp-{}", continuum_base::time::EpochMs::now().millis()),
-            },
+            request_id: request.request_id.to_string(),
             content,
             tool_calls,
             // Split by the model's own reasoning format (the render's parser), never a tag regex.

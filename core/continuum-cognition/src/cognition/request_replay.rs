@@ -301,7 +301,7 @@ fn prepare(
     }
     let replay = Uuid::new_v4();
     let room = Uuid::new_v4();
-    let request_id = Uuid::new_v4().to_string();
+    let request_id = crate::ai::RequestId::mint();
     // The capture is always owned by the fresh replay identity, so a replay never enters her
     // history or learning. The engine serves it as a stranger (cold) or as her own mind (warm).
     let served_as = match p.identity {
@@ -310,7 +310,7 @@ fn prepare(
     };
     request.persona_id = Some(served_as.to_string());
     request.room_id = Some(room.to_string());
-    request.request_id = Some(request_id.clone());
+    request.request_id = request_id;
     request.provider = Some(p.provider.clone());
     request.purpose = Some("cognition/replay-request".into());
     let provenance = Provenance { input_comparison, model_from_response, persona, cursor: p.selected.clone(), identity: p.identity };
@@ -439,12 +439,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("capture directory");
         let persona = Uuid::new_v4();
         let room = Uuid::new_v4();
+        let original = crate::ai::RequestId::mint();
         let request = TextGenerationRequest {
             model: Some("captured-model".into()),
             provider: Some("original-provider".into()),
             persona_id: Some(persona.to_string()),
             room_id: Some(room.to_string()),
-            request_id: Some("original-request".into()),
+            request_id: original,
             system_prompt: Some("Original identity and instructions".into()),
             messages: vec![ChatMessage::text(
                 "user",
@@ -464,10 +465,10 @@ mod tests {
                     "required":["mode"], "definitions":{"Mode":{"type":"string","enum":["append"]}}
                 })).unwrap(),
             }].into()),
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         let call = PromptCall {
-            request_id: "original-request".into(),
+            request_id: original,
             persona_id: persona,
             room_id: room,
             cycle_id: Some(37),

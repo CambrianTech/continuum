@@ -391,14 +391,14 @@ pub fn build_response_generation_request(
         // Local Qwen takes plain text; no JSON-mode constraint here.
         response_format: Some(ResponseFormat::Text),
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: Some(request.context.room_id.clone()),
         purpose: Some("cognition/generate-response".to_string()),
         persona_id: Some(request.context.persona_id.clone()),
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     }
-}
+    }
 
 /// Pure: compose the IPC response from the provider's text + timing.
 /// Trims the response text at the Rust boundary.

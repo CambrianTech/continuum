@@ -78,7 +78,7 @@ mod tests {
     // text; the call must still be read (and only when the engine read none of its own).
     #[test]
     fn a_call_written_as_text_is_read_when_the_engine_read_none() {
-        let request = TextGenerationRequest::default();
+        let request = TextGenerationRequest::mint(Vec::new());
         let text = "Let me check.\n```json\n{\"function\": \"code/list\", \"path\": \".\"}\n```";
         let Some(calls) = settle(None, text, &request) else { panic!("her written call was not read") };
         assert!(matches!(calls.as_slice(), [call] if call.name == "code/list" && call.input == serde_json::json!({ "path": "." })), "{calls:?}");

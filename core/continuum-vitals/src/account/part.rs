@@ -95,13 +95,6 @@ impl Store {
         TurnKey::Arrival(self.finished - 1)
     }
 
-    /// The key of the turn that served `request`, or the next arrival when it has none.
-    fn turn_of(&mut self, request: Option<&continuum_engine::inference::backends::persona_scheduler::RequestId>) -> TurnKey {
-        match request {
-            Some(request) => TurnKey::Request(std::sync::Arc::from(request.as_str())),
-            None => self.next_turn(),
-        }
-    }
 
     /// Read back the log's records over the horizon before `now`: what earlier processes on this node said. Returns
     /// how many records did not read.
@@ -398,23 +391,16 @@ impl Component for Account {
             store.said(Record::Lost { since, at: produced, loss: Loss::Dropped(skipped) });
         }
         match heard {
-            // a turn the engine names no request for cannot join its admission: its interval is measured back from its end
             Heard::Began(event) => {
-                if let Some(request) = &event.value.fact.request {
-                    let turn = store.turn_of(Some(request));
-                    store.said(Record::Began { at: event.value.said_ms, turn, persona: event.value.fact.persona });
-                }
+                store.said(Record::Began { at: event.value.said_ms, turn: TurnKey::Request(event.value.fact.request), persona: event.value.fact.persona });
             }
             Heard::Unanswered(event) => {
                 let EngineUnanswered(ended) = &event.value.fact;
-                if let Some(request) = &ended.request {
-                    let turn = store.turn_of(Some(request));
-                    store.said(Record::Unanswered { at: event.value.said_ms, turn, persona: ended.persona });
-                }
+                store.said(Record::Unanswered { at: event.value.said_ms, turn: TurnKey::Request(ended.request), persona: ended.persona });
             }
             Heard::Turn(event) => {
-                let turn = store.turn_of(event.value.fact.request.as_ref());
-                store.said(Record::Finished { at: event.value.said_ms, turn, measured: event.value.fact.clone() });
+                let turn = TurnKey::Request(event.value.fact.request);
+                store.said(Record::Finished { at: event.value.said_ms, turn, measured: event.value.fact.served.clone() });
             }
             Heard::Diverged(event) => store.said(Record::Diverged { at: event.value.said_ms, diverged: event.value.fact }),
             Heard::Swap(event) => {
@@ -447,6 +433,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use continuum_engine::inference::engine_turn::Served;
 
     /// The account's handled count once it reaches `at_least`, read from its telemetry as it changes.
     async fn handled(bus: &Bus, at_least: u64) -> u64 {
@@ -470,29 +457,31 @@ mod tests {
         let from = EpochMs::now().millis();
         let her = Uuid::new_v4();
         say_turn(EngineTurn {
-            request: None,
-            persona: her,
-            one_off: false,
-            prompt_tokens: 27_364,
-            reused_tokens: 26_432,
-            shared_prefix_tokens: 26_432,
-            start: Some(Start::Append),
-            boundary: None,
-            learned_boundary: None,
-            checkpoint_ms: 0,
-            wait_ms: Some(0),
-            longest_service_gap_ms: 0,
-            switches: 1,
-            switch_ms: 2,
-            prefill_ms: 2_536,
-            decode_ms: 2_991,
-            forward_ms: 0,
-            graphs_reused: 0,
-            encodes: None,
-            gpu_ms: 0,
-            sample_ms: 0,
-            generated: 321,
-            total_ms: 5_600,
+            request: continuum_engine::ai::RequestId::mint(),
+            served: Served {
+                persona: her,
+                one_off: false,
+                prompt_tokens: 27_364,
+                reused_tokens: 26_432,
+                shared_prefix_tokens: 26_432,
+                start: Some(Start::Append),
+                boundary: None,
+                learned_boundary: None,
+                checkpoint_ms: 0,
+                wait_ms: Some(0),
+                longest_service_gap_ms: 0,
+                switches: 1,
+                switch_ms: 2,
+                prefill_ms: 2_536,
+                decode_ms: 2_991,
+                forward_ms: 0,
+                graphs_reused: 0,
+                encodes: None,
+                gpu_ms: 0,
+                sample_ms: 0,
+                generated: 321,
+                total_ms: 5_600,
+                    },
         });
         assert_eq!(handled(&bus, 1).await, 1, "the turn reached the account");
         let now = EpochMs::now().millis();
@@ -555,7 +544,7 @@ mod tests {
     #[test]
     fn a_turn_open_past_the_horizon_still_shows_its_work() {
         let mut store = Store::new_for_test();
-        let sahar = TurnKey::Request(std::sync::Arc::from("sahar-turn"));
+        let sahar = TurnKey::Request(continuum_engine::ai::RequestId::mint());
         store.keep(Record::Began { at: 0, turn: sahar, persona: uuid::Uuid::from_u128(0x5a4a) });
         store.keep(Record::Memory { at: 3 * HOUR, free: 1, ours: None });
         assert!(!store.records.iter().any(|record| matches!(record, Record::Began { .. })), "her admission is past the horizon");

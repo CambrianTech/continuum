@@ -190,7 +190,7 @@ use super::*;
         let hers = conn_as(executor.clone(), persona);
         let lived = crate::genome::fine_tuning::LivedCall {
             capture: Uuid::new_v4().to_string(),
-            request: TextGenerationRequest::default(),
+            request: TextGenerationRequest::mint(Vec::new()),
             response: TextGenerationResponse {
                 text: "read it before guessing".into(),
                 finish_reason: crate::ai::FinishReason::Stop,

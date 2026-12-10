@@ -76,7 +76,7 @@ mod tests {
     fn a_capture_keeps_every_shared_message_and_withholds_each_private_one() {
         let request = TextGenerationRequest {
             messages: vec![text("user", "- read the card"), text("user", "- worried the review missed the base"), text("user", "merge #6342")],
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         let projected = project(&request, &[text("user", "- worried the review missed the base")]);
         let shown: Vec<String> = projected.messages.iter().map(|m| match &m.content { MessageContent::Text(t) => t.clone(), MessageContent::Parts(_) => String::new() }).collect();

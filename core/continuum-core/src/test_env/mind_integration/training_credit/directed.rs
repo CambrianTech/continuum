@@ -136,7 +136,7 @@ async fn directed_credit_survives_partial_cancellation_and_atomic_retry() {
         .unwrap()
         .iter()
         .take(4)
-        .map(|r| r.request_id.clone().unwrap())
+        .map(|r| r.request_id.to_string())
         .collect();
     assert_eq!(
         partial

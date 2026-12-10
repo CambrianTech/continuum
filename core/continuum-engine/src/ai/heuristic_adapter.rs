@@ -479,10 +479,7 @@ impl AIProviderAdapter for HeuristicInferenceAdapter {
         let input_tokens = estimate_prompt_tokens(&input_text);
         let output_tokens = estimate_prompt_tokens(&text);
 
-        let request_id = match &request.request_id {
-            Some(id) => id.clone(),
-            None => format!("heuristic-{}", Self::determinism_prefix(&request)),
-        };
+        let request_id = request.request_id.to_string();
 
         Ok(TextGenerationResponse {
             text,
@@ -616,12 +613,12 @@ mod tests {
             tool_choice: None,
             response_format: None,
             active_adapters: None,
-            request_id: None,
             user_id: None,
             room_id: None,
             purpose: None,
             persona_id: None,
             turn_bound: None,
+            ..TextGenerationRequest::mint(Vec::new())
         }
     }
 
@@ -786,8 +783,9 @@ mod tests {
     async fn routes_through_inference_llm_request_command_surface() {
         use crate::inference::page_ref::ArtifactId;
         use crate::identity::PeerId;
+        use crate::ai::RequestId;
         use crate::inference::llm_module::{
-            CompositionPlan, GenerationBudget, InferenceRequest, InferenceRequestId, SamplingParams,
+            CompositionPlan, GenerationBudget, InferenceRequest, SamplingParams,
         };
         use crate::inference::llm_module_service::{InferenceLlmModule, COMMAND_REQUEST};
         use crate::runtime::service_module::{CommandResult, ServiceModule};
@@ -798,7 +796,7 @@ mod tests {
         let module = InferenceLlmModule::with_adapter(adapter);
 
         let request = InferenceRequest {
-            request_id: InferenceRequestId::new(Uuid::from_u128(7)),
+            request_id: RequestId::of(Uuid::from_u128(7)),
             persona: PeerId::from_uuid(Uuid::from_u128(8)),
             composition: CompositionPlan(ArtifactId::new(Uuid::from_u128(9))),
             prompt_tokens: vec![],

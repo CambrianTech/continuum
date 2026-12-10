@@ -178,7 +178,7 @@ mod tests {
     fn calls_captured_in_one_millisecond_keep_their_write_order() {
         let dir = tempfile::tempdir().expect("test: dir");
         let writer = || TrackedDir::new("call-index-tie-test", dir.path().to_path_buf()).writer().owned_by(Uuid::nil());
-        let request = TextGenerationRequest { messages: vec![ChatMessage::text("user", "tie")], ..Default::default() };
+        let request = TextGenerationRequest { messages: vec![ChatMessage::text("user", "tie")], ..TextGenerationRequest::mint(Vec::new()) };
         // keyed so the keys sort opposite to the write order
         let (written_first, written_second) = (CallKey { session_id: Uuid::max(), request_id: "a".into() }, CallKey { session_id: Uuid::nil(), request_id: "a".into() });
         let mut log = CaptureLog::open(writer()).expect("test: open");
@@ -198,7 +198,7 @@ mod tests {
     fn a_call_is_found_by_its_key_across_generations_and_refreshes() {
         let dir = tempfile::tempdir().expect("test: dir");
         let writer = || TrackedDir::new("call-index-test", dir.path().to_path_buf()).writer().owned_by(Uuid::nil());
-        let request = TextGenerationRequest { messages: vec![ChatMessage::text("user", "close the stray cards")], ..Default::default() };
+        let request = TextGenerationRequest { messages: vec![ChatMessage::text("user", "close the stray cards")], ..TextGenerationRequest::mint(Vec::new()) };
         let (a, b) = (CallKey { session_id: Uuid::nil(), request_id: "z".into() }, CallKey { session_id: Uuid::nil(), request_id: "b".into() });
 
         let mut first = CaptureLog::open(writer()).expect("test: open");

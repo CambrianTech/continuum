@@ -1194,7 +1194,7 @@ A seconds-scale validator in CI and on any machine, built from the REAL policy c
 the admission decision, the grant policy, the page custodian's contract, the view codec) driven by
 recorded inputs (the day's memory readings at each boot, per-act prompt items, the measured
 prefill/decode curves above). Existing pieces it builds on: `capacity/window_sim.rs`,
-`vdd::turn_replay`, the serving_daemon fixtures, the Epoch.
+the serving_daemon fixtures, the Epoch.
 
 It must first REPRODUCE each 2026-11-04 failure (red), then show the design removes it (green):
 

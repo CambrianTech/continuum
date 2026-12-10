@@ -246,7 +246,7 @@ fn user_msg(text: &str) -> ChatMessage {
 fn request(prompt: &str) -> TextGenerationRequest {
     TextGenerationRequest {
         messages: vec![user_msg(prompt)],
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     }
 }
 

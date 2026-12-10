@@ -165,7 +165,7 @@ fn build_text_request() -> TextGenerationRequest {
         model: Some("nonexistent-but-routable".to_string()),
         temperature: Some(0.7),
         max_tokens: Some(16),
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     }
 }
 

@@ -39,7 +39,7 @@ pub struct DispatchTerms {
     /// kept it). An
     /// adapter that holds no stream of hers refuses it (`InferenceError::ContinuationLost`); so does the engine
     /// when her stream no longer ends with it. `None`: the request is her whole prompt.
-    pub after: Option<crate::inference::llama_server::GenerationKey>,
+    pub after: Option<crate::ai::RequestId>,
 }
 
 impl DispatchTerms {

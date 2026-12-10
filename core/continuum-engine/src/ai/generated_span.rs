@@ -20,7 +20,7 @@ pub struct GeneratedSpan(Arc<Span>);
 
 struct Span {
     /// The act it was generated in (its request id): the block's identity on any node's library.
-    generation: String,
+    generation: super::RequestId,
     /// The vocabulary its ids were decoded in.
     vocabulary: Revision,
     resident: Resident,
@@ -37,27 +37,27 @@ pub enum Resident {
 /// Her span as her saved view keeps it.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Saved {
-    generation: String,
+    generation: super::RequestId,
     vocabulary: u64,
     ids: Vec<i32>,
 }
 
 impl GeneratedSpan {
     /// Her span held as `block`, decoded in act `generation` under `vocabulary`.
-    pub fn held(generation: &str, vocabulary: Revision, block: Arc<MemoryBlock>) -> Self {
-        Self(Arc::new(Span { generation: generation.to_owned(), vocabulary, resident: Resident::Held(block) }))
+    pub fn held(generation: super::RequestId, vocabulary: Revision, block: Arc<MemoryBlock>) -> Self {
+        Self(Arc::new(Span { generation, vocabulary, resident: Resident::Held(block) }))
     }
 
     /// Her span as her ids alone, decoded in act `generation` under `vocabulary`: its saved residency, which a send
     /// reads as they are. A span the board had no room to hold as a block is this, never lost: a lost span renders
     /// her turn from text, and her stream diverges there at every whole send after (the M5, 2026-12-09 22:01Z: Aris
     /// re-prefilled 99,120 tokens from a turn whose block the board refused).
-    pub fn saved(generation: &str, vocabulary: Revision, ids: Arc<[i32]>) -> Self {
-        Self(Arc::new(Span { generation: generation.to_owned(), vocabulary, resident: Resident::Saved(ids) }))
+    pub fn saved(generation: super::RequestId, vocabulary: Revision, ids: Arc<[i32]>) -> Self {
+        Self(Arc::new(Span { generation, vocabulary, resident: Resident::Saved(ids) }))
     }
 
-    pub fn generation(&self) -> &str {
-        &self.0.generation
+    pub fn generation(&self) -> super::RequestId {
+        self.0.generation
     }
 
     pub fn vocabulary(&self) -> Revision {
@@ -95,7 +95,7 @@ impl serde::Serialize for GeneratedSpan {
                 .ok_or_else(|| serde::ser::Error::custom("her generated span's block was born as bytes, not her ids"))?,
             Resident::Saved(ids) => ids.to_vec(),
         };
-        Saved { generation: self.0.generation.clone(), vocabulary: self.0.vocabulary.0, ids }.serialize(serializer)
+        Saved { generation: self.0.generation, vocabulary: self.0.vocabulary.0, ids }.serialize(serializer)
     }
 }
 

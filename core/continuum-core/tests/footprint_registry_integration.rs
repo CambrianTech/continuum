@@ -179,7 +179,7 @@ async fn scheduler_reports_per_seq_kv_bytes_for_persona() {
         max_tokens: Some(8),
         purpose: Some("kv-reporting-integration-test".to_string()),
         persona_id: Some(persona_id.to_string()),
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     };
 
     eprintln!("[ftp-int] dispatching generate_text with persona_id={persona_id}");

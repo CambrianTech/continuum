@@ -145,7 +145,7 @@ impl LlmDeliberationFaculty {
         ws: &Workspace,
         binding: &ModelBinding,
         context_window: u32,
-        mut request: TextGenerationRequest,
+        request: TextGenerationRequest,
         // What the adapter enforces at dispatch (`DispatchTerms`): her think budget and admission.
         terms: crate::ai::types::DispatchTerms,
         // The allocation her prompt was fitted under: the receipt carries it with the capture.
@@ -154,14 +154,11 @@ impl LlmDeliberationFaculty {
     ) -> Option<Result<TextGenerationResponse, crate::ai::inference_error::InferenceError>> {
         // Identity belongs to the submitted adapter request. Provider response IDs
         // remain separate, and one workspace can issue several calls.
-        let request_id = request
-            .request_id
-            .get_or_insert_with(|| Uuid::new_v4().to_string())
-            .clone();
+        let request_id = request.request_id;
         // How much of this prompt her previous request already held (card 5b09111e).
         crate::cognition::prompt_prefix::observe(self.persona_id, &request);
         // Stage the request for the reuse split (card 9e4d61e8); settled below on its result.
-        crate::cognition::prompt_prefix::stage_reuse(self.persona_id, &request_id, &request);
+        crate::cognition::prompt_prefix::stage_reuse(self.persona_id, request_id, &request);
         // The genome this turn runs on, read before the request moves: the receipt names it,
         // so the room's outcome for the turn can be credited to the genes that produced it.
         let genes = crate::ai::provenance::genes_of(request.active_adapters.as_deref());
@@ -169,7 +166,7 @@ impl LlmDeliberationFaculty {
             super::super::prompt_capture::CaptureLease::start(
                 Arc::clone(sink),
                 &super::super::prompt_capture::PromptCall {
-                    request_id: request_id.clone(),
+                    request_id,
                     persona_id: self.persona_id,
                     room_id: ws.room_id,
                     context_window: Some(context_window),
@@ -252,7 +249,7 @@ impl LlmDeliberationFaculty {
                 // the chunks and reports `observed = false` rather than a false zero.
                 let mut witness = crate::cognition::generation_drop::InFlight::arm(
                     &self.persona_name,
-                    Some(&request_id),
+                    request_id,
                     turn_bound,
                     None,
                 );
@@ -268,7 +265,7 @@ impl LlmDeliberationFaculty {
                 // healthy path — the accumulate still comes from the returned response.
                 let mut witness = crate::cognition::generation_drop::InFlight::arm(
                     &self.persona_name,
-                    Some(&request_id),
+                    request_id,
                     turn_bound,
                     Some(receiver),
                 );
@@ -290,7 +287,7 @@ impl LlmDeliberationFaculty {
         });
         crate::cognition::prompt_prefix::settle_reuse(
             self.persona_id,
-            &request_id,
+            request_id,
             gen_result
                 .as_ref()
                 .ok()
@@ -299,10 +296,10 @@ impl LlmDeliberationFaculty {
         );
         let receipt = match &gen_result {
             Ok(response) => {
-                crate::ai::provenance::GenerationReceipt::from_response(request_id, response)
+                crate::ai::provenance::GenerationReceipt::from_response(request_id.to_string(), response)
             }
             Err(error) => {
-                crate::ai::provenance::GenerationReceipt::faulted(request_id, error.to_string())
+                crate::ai::provenance::GenerationReceipt::faulted(request_id.to_string(), error.to_string())
             }
         };
         // Counted where the served receipt is made, the one producer of the facts her service
@@ -417,7 +414,6 @@ impl LlmDeliberationFaculty {
                 let genome = self.genome.applied();
                 (!genome.is_empty()).then(|| genome.as_ref().clone())
             },
-            request_id: None,
             user_id: None,
             room_id: room_id.map(|r| r.to_string()),
             // An ACT turn (the hands surface is offered) announces itself: the body
@@ -430,6 +426,7 @@ impl LlmDeliberationFaculty {
             // The turn's bound on the wire: her measured expectation with headroom
             // (card ba82d0a0). Every waiting seam takes max(its floor, this).
             turn_bound: self.turn_bound(),
+            ..TextGenerationRequest::mint(Vec::new())
         }
     }
 }

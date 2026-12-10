@@ -96,9 +96,10 @@ mod tests {
             panic!("her recorded turn reads as a call")
         };
         let Ok(blocks) = TurnBlocks::with(Arc::clone(&model), Arc::new(Heap)) else { panic!("her spans have a runtime") };
-        let Ok(span) = blocks.generated("act-1", &written, 1) else { panic!("her span is held") };
+        let act = crate::ai::RequestId::mint();
+        let Ok(span) = blocks.generated(act, &written, 1) else { panic!("her span is held") };
         // a restart: her view saved her span as its ids, and restored it in their vocabulary
-        let held_span = GeneratedSpan::held("act-1", blocks.revision(), span);
+        let held_span = GeneratedSpan::held(act, blocks.revision(), span);
         let Ok(saved) = serde_json::to_vec(&held_span) else { panic!("her span saves") };
         let Ok(restored) = serde_json::from_slice::<GeneratedSpan>(&saved) else { panic!("her span restores") };
         let mut parts: Vec<ContentPart> = (!text.is_empty()).then_some(ContentPart::Text { text }).into_iter().collect();
@@ -121,7 +122,7 @@ mod tests {
         // Born saved, it is sent as the same ids.
         let mut refused = next.clone();
         let turn = refused.messages.len() - 2;
-        refused.messages[turn].generated = Some(GeneratedSpan::saved("act-1", blocks.revision(), written.as_slice().into()));
+        refused.messages[turn].generated = Some(GeneratedSpan::saved(act, blocks.revision(), written.as_slice().into()));
         let Ok(Some(born_saved)) = super::spliced(&refused, true, blocks.revision(), render) else { panic!("a saved span splices") };
         let Ok((again, _)) = HeldViews::default().spliced(&model, &blocks, Some(stream), &born_saved.parts, 3) else { panic!("it tokenizes") };
         assert_eq!(again, prompt, "a span the board refused is sent as the ids a held one is");

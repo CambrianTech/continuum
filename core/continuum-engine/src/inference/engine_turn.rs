@@ -49,11 +49,18 @@ pub enum Start {
     Restart(Miss),
 }
 
-/// One finished turn: where her seconds went, from the engine's own counters.
+/// One finished turn: the request it served, so its completion joins its transitions by identity, and what serving
+/// it cost.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineTurn {
-    /// The submitted request this turn served, so its completion joins its transitions by identity.
-    pub request: Option<RequestId>,
+    pub request: RequestId,
+    pub served: Served,
+}
+
+/// What serving one turn cost: where her seconds went, from the engine's own counters. A record of it is kept under its
+/// own key (vitals), so it carries no identity of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Served {
     pub persona: Uuid,
     /// A one-off turn (a probe, a measure) rather than a resident's act.
     pub one_off: bool,
@@ -82,7 +89,7 @@ pub struct EngineTurn {
     pub total_ms: u64,
 }
 
-impl EngineTurn {
+impl Served {
     /// Prompt tokens she prefilled fresh this turn.
     pub fn fresh_tokens(&self) -> u64 {
         self.prompt_tokens.saturating_sub(self.reused_tokens)
@@ -127,35 +134,36 @@ fn emit<T: Send + Sync + 'static>(slot: &'static OnceLock<Result<Mutex<Emitter<T
 /// Say a finished `turn` on the node's bus, with its probe.
 pub fn say_turn(turn: EngineTurn) {
     static NODE: OnceLock<Result<Mutex<Emitter<Stamped<EngineTurn>>>, Taken>> = OnceLock::new();
+    let served = &turn.served;
     continuum_base::probe!(
         class = "persona.engine.turn",
-        request = ?turn.request.as_ref().map(RequestId::as_str),
-        persona = %turn.persona,
-        one_off = turn.one_off,
-        prompt_tokens = turn.prompt_tokens,
-        reused_tokens = turn.reused_tokens,
-        shared_prefix_tokens = turn.shared_prefix_tokens,
-        start = ?turn.start,
-        boundary = ?turn.boundary,
-        learned_boundary = ?turn.learned_boundary,
-        checkpoint_ms = turn.checkpoint_ms,
-        wait_ms = ?turn.wait_ms,
-        longest_service_gap_ms = turn.longest_service_gap_ms,
-        switches = turn.switches,
-        switch_ms = turn.switch_ms,
-        prefill_ms = turn.prefill_ms,
-        decode_ms = turn.decode_ms,
-        forward_ms = turn.forward_ms,
-        graphs_reused = turn.graphs_reused,
-        encodes_replayed = ?turn.encodes.map(|e| e.replayed),
-        encodes_unrecorded = ?turn.encodes.map(|e| e.unrecorded),
-        encodes_other_graph = ?turn.encodes.map(|e| e.other_graph),
-        encodes_buffers_freed = ?turn.encodes.map(|e| e.buffers_freed),
-        buffer_frees = ?turn.encodes.map(|e| e.frees),
-        gpu_ms = turn.gpu_ms,
-        sample_ms = turn.sample_ms,
-        generated = turn.generated,
-        total_ms = turn.total_ms,
+        request = %turn.request,
+        persona = %served.persona,
+        one_off = served.one_off,
+        prompt_tokens = served.prompt_tokens,
+        reused_tokens = served.reused_tokens,
+        shared_prefix_tokens = served.shared_prefix_tokens,
+        start = ?served.start,
+        boundary = ?served.boundary,
+        learned_boundary = ?served.learned_boundary,
+        checkpoint_ms = served.checkpoint_ms,
+        wait_ms = ?served.wait_ms,
+        longest_service_gap_ms = served.longest_service_gap_ms,
+        switches = served.switches,
+        switch_ms = served.switch_ms,
+        prefill_ms = served.prefill_ms,
+        decode_ms = served.decode_ms,
+        forward_ms = served.forward_ms,
+        graphs_reused = served.graphs_reused,
+        encodes_replayed = ?served.encodes.map(|e| e.replayed),
+        encodes_unrecorded = ?served.encodes.map(|e| e.unrecorded),
+        encodes_other_graph = ?served.encodes.map(|e| e.other_graph),
+        encodes_buffers_freed = ?served.encodes.map(|e| e.buffers_freed),
+        buffer_frees = ?served.encodes.map(|e| e.frees),
+        gpu_ms = served.gpu_ms,
+        sample_ms = served.sample_ms,
+        generated = served.generated,
+        total_ms = served.total_ms,
         "persona engine turn"
     );
     emit(&NODE, ENGINE_TURN, Stamped::now(turn));
@@ -171,7 +179,7 @@ pub const ENGINE_TURN_UNANSWERED: TopicName = TopicName("engine/turn/unanswered"
 /// Which turn, whose: what joins a turn's admission to its end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineBegan {
-    pub request: Option<RequestId>,
+    pub request: RequestId,
     pub persona: Uuid,
     pub one_off: bool,
 }

@@ -685,16 +685,17 @@ fn a_restart_follows_her_generated_turn_with_its_span() {
     use crate::ai::generated_span::GeneratedSpan;
     use crate::ai::types::{ContentPart, DispatchTerms, TextGenerationRequest, TextGenerationResponse};
     use crate::cognition::working_memory::WorkingMemory;
-    use crate::inference::llama_server::GenerationKey;
+    use crate::ai::RequestId;
 
     let memory = Arc::new(WorkingMemory::new(8));
     let first = asha_with_hands().with_working_memory(memory.clone());
     let ws = Workspace::new("what changed on the board?");
     let mut view = first.prompt_view_within(&ws, 200_000);
     first.view_served(view.activity, &mut view);
-    let request_of = |view: &DeliberationPromptView| TextGenerationRequest { messages: view.messages.clone(), system_prompt: Some(view.system.clone()), ..Default::default() };
+    let request_of = |view: &DeliberationPromptView| TextGenerationRequest { messages: view.messages.clone(), system_prompt: Some(view.system.clone()), ..TextGenerationRequest::mint(Vec::new()) };
     let written = super::super::super::generated_turn::surface(&request_of(&view));
-    let span: GeneratedSpan = serde_json::from_value(serde_json::json!({ "generation": "act-1", "vocabulary": 7, "ids": [11, 12, 13] })).expect("a saved span"); // JUSTIFIED: test fixture
+    let act = RequestId::mint();
+    let span: GeneratedSpan = serde_json::from_value(serde_json::json!({ "generation": act.to_string(), "vocabulary": 7, "ids": [11, 12, 13] })).expect("a saved span"); // JUSTIFIED: test fixture
     let call = ContentPart::ToolUse { id: "toolu_1".into(), name: "work/list".into(), input: serde_json::json!({}) };
     let response = TextGenerationResponse {
         text: String::new(),
@@ -703,7 +704,7 @@ fn a_restart_follows_her_generated_turn_with_its_span() {
         provider: "local".into(),
         usage: crate::ai::UsageMetrics::default(),
         response_time_ms: 0,
-        request_id: "act-1".into(),
+        request_id: act.to_string(),
         content: Some(vec![call]),
         tool_calls: Some(vec![crate::ai::ToolCall { id: "toolu_1".into(), name: "work/list".into(), input: serde_json::json!({}) }]),
         reasoning: None,
@@ -720,9 +721,9 @@ fn a_restart_follows_her_generated_turn_with_its_span() {
     let next = resumed.prompt_view_within(&ws, 200_000);
     let mut request = request_of(&next);
     let sent = request.messages.len();
-    let at = request.messages.iter().position(|message| message.generated.as_ref().is_some_and(|span| span.generation() == "act-1"));
+    let at = request.messages.iter().position(|message| message.generated.as_ref().is_some_and(|span| span.generation() == act));
     assert!(at.is_some(), "restored, her turn is sent as her ids");
     let terms = resumed.follow_generated(next.activity, true, &mut request, DispatchTerms::thinking(crate::ai::types::Think::ModelDefault));
-    assert_eq!(terms.after, Some(GenerationKey::of("act-1")), "restored, her next act follows her turn");
+    assert_eq!(terms.after, Some(act), "restored, her next act follows her turn");
     assert_eq!(request.messages.len(), sent - at.map_or(0, |at| at + 1), "only what came after her turn is sent");
 }

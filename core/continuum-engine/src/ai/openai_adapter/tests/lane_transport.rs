@@ -167,7 +167,7 @@ async fn slot_discovery_failure_refuses_generation_before_http_dispatch() {
         let request = TextGenerationRequest {
             messages: vec![ChatMessage::text("user", "act")],
             purpose: Some("turn".into()),
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         let (sink, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let error = tokio::time::timeout(
@@ -238,7 +238,7 @@ async fn a_server_error_frame_fails_the_act_never_an_empty_completion() {
     adapter.config.base_url = format!("http://{address}");
     let request = TextGenerationRequest {
         messages: vec![ChatMessage::text("user", "act")],
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     };
     let (sink, receiver) = tokio::sync::mpsc::unbounded_channel();
     drop(receiver);
@@ -312,7 +312,7 @@ async fn structured_overflow_survives_adapter_and_prepared_transport_retry() {
             "user",
             "Inspect the selected artifact — λ",
         )],
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     };
     let (sink, receiver) = tokio::sync::mpsc::unbounded_channel();
     drop(receiver);
@@ -577,12 +577,12 @@ async fn single_slot_background_use_preserves_only_successfully_saved_activity_p
         persona_id: Some(activity.persona().to_string()),
         room_id: Some(uuid::Uuid::new_v4().to_string()),
         purpose: Some("cognition/deliberation".into()),
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     };
     let background = TextGenerationRequest {
         messages: vec![ChatMessage::text("user", "background")],
         purpose: Some("dream-belief-review".into()),
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     };
     for (request, fails) in [
         (turn.clone(), false),
@@ -749,7 +749,7 @@ async fn single_slot_background_use_preserves_only_successfully_saved_activity_p
         ["save", "generate", "restore", "generate", "generate"]
     );
     generation_mode.store(5, Ordering::SeqCst);
-    tokio::time::timeout(std::time::Duration::from_secs(5), adapter.generate_text(TextGenerationRequest::default(), crate::ai::adapter::Dispatched::fixture()))
+    tokio::time::timeout(std::time::Duration::from_secs(5), adapter.generate_text(TextGenerationRequest::mint(Vec::new()), crate::ai::adapter::Dispatched::fixture()))
         .await.expect("bounded foreign alias response").expect("response compatibility");
     assert!(!crate::inference::resource_admission::leased_in_sent_samples().iter()
         .any(|sample| sample.served(&root, Some("foreign-alias")).is_some()),

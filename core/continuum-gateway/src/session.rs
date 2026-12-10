@@ -56,7 +56,7 @@ impl std::fmt::Display for CaptureUnavailable {
 
 /// Start recording one call of `session` through the node's capture writer. A call that
 /// cannot be recorded is refused, said in a probe and to the agent.
-pub(crate) fn record(session: Uuid, request_id: &str, wire: &'static str, request: &TextGenerationRequest) -> Result<CaptureLease, CaptureUnavailable> {
+pub(crate) fn record(session: Uuid, wire: &'static str, request: &TextGenerationRequest) -> Result<CaptureLease, CaptureUnavailable> {
     let refuse = |why: Unrecordable| {
         continuum_base::probe!(class = "gateway.capture_unavailable", session = %session, why = ?why, "this agent call is refused: it cannot be recorded");
         CaptureUnavailable { session, why }
@@ -66,7 +66,7 @@ pub(crate) fn record(session: Uuid, request_id: &str, wire: &'static str, reques
     }
     let sink: Arc<dyn PromptCaptureSink> = Arc::new(FramePromptCaptureSink::new(session, Delivery::Node));
     let call = PromptCall {
-        request_id: request_id.to_owned(),
+        request_id: request.request_id,
         persona_id: session,
         room_id: Uuid::nil(),
         cycle_id: None,
@@ -104,7 +104,7 @@ mod tests {
                 .iter()
                 .map(|(role, text)| ChatMessage { role: (*role).into(), content: MessageContent::Text((*text).into()), name: None, generated: None  })
                 .collect(),
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         }
     }
 
@@ -125,7 +125,7 @@ mod tests {
     #[test]
     fn a_call_no_writer_can_record_is_refused() {
         let call = request("You are a coder.", &[("user", "fix median")]);
-        let Err(unavailable) = record(session_of(&call), "chatcmpl_1", "openai_chat", &call) else {
+        let Err(unavailable) = record(session_of(&call), "openai_chat", &call) else {
             panic!("test: a call with no capture writer must be refused");
         };
         let refused = crate::server::capture_refused::<crate::wire::chat::Chat>(&unavailable);

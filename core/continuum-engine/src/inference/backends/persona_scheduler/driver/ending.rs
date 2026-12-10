@@ -52,7 +52,7 @@ impl Driver<'_, '_> {
     /// terminal record (its turn row when answered, else `persona.engine.refused`), its one-off
     /// mind released, and its caller told.
     pub(super) fn end(&mut self, turn: Turn, ending: Ending) {
-        if let Some(r) = &turn.req.request { crate::inference::llama_server::engine_ended(crate::inference::llama_server::GenerationKey::of(r.as_str())); }
+        crate::inference::llama_server::engine_ended(turn.req.request);
         let event = match ending {
             Ending::Answered { tokens_generated, end, held } => {
                 self.mark_answered(&turn);
@@ -80,14 +80,11 @@ impl Driver<'_, '_> {
         if turn.one_off {
             return; // a one-off's blocks are released with its turn: nothing follows it
         }
-        let Some(request) = turn.req.request.as_ref() else {
-            continuum_base::probe!(class = "persona.engine.answered_unmarked", persona = %turn.id.0, why = "her turn carried no request id", "a resident's answered turn has no id to follow: her next act is sent whole");
-            return;
-        };
+        let request = turn.req.request;
         let active = self.engine.active_mut().filter(|her| her.id() == turn.id);
         match active.or_else(|| self.parked.get_mut(&turn.id)) {
-            Some(her) => her.parts_mut().tokens.answered(request.as_str()),
-            None => continuum_base::probe!(class = "persona.engine.answered_unmarked", persona = %turn.id.0, request = %request.as_str(), why = "her mind is neither on the Core nor parked", "a resident's answered turn found no mind to mark: her next act is sent whole"),
+            Some(her) => her.parts_mut().tokens.answered(request),
+            None => continuum_base::probe!(class = "persona.engine.answered_unmarked", persona = %turn.id.0, request = %request, why = "her mind is neither on the Core nor parked", "a resident's answered turn found no mind to mark: her next act is sent whole"),
         }
     }
 

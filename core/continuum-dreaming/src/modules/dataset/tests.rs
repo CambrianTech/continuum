@@ -70,7 +70,7 @@
         let turn = |user: &str| TextGenerationRequest {
             system_prompt: Some("You are Asha.".into()),
             messages: if user.is_empty() { Vec::new() } else { vec![ChatMessage::text("user", user)] },
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         let good = capture_reply("It's in core/continuum-core/src/commands/help.rs.");
         let ex = capture_to_example(&turn("[room x]\npeer: where is render_ai_help?"), &good, true).expect("clean turn → example");
@@ -133,13 +133,13 @@
         let captures_dir = tmp.path().join("captures");
         let persona = uuid::Uuid::new_v4();
         let sink: std::sync::Arc<dyn crate::cognition::prompt_capture::PromptCaptureSink> = std::sync::Arc::new(FramePromptCaptureSink::at(&captures_dir, persona));
-        let lived = |room: uuid::Uuid, id: &str, user: &str, reply: &str| {
-            let call = PromptCall { request_id: id.into(), persona_id: persona, room_id: room, cycle_id: Some(1), context_window: None, cause: "stimulus", cause_root: None, replay_of: None, thread: None };
-            let request = TextGenerationRequest { system_prompt: Some("You are Asha.".into()), messages: vec![ChatMessage::text("user", user)], ..Default::default() };
+        let lived = |room: uuid::Uuid, user: &str, reply: &str| {
+            let call = PromptCall { request_id: crate::ai::RequestId::mint(), persona_id: persona, room_id: room, cycle_id: Some(1), context_window: None, cause: "stimulus", cause_root: None, replay_of: None, thread: None };
+            let request = TextGenerationRequest { system_prompt: Some("You are Asha.".into()), messages: vec![ChatMessage::text("user", user)], ..TextGenerationRequest::mint(Vec::new()) };
             CaptureLease::start(std::sync::Arc::clone(&sink), &call, &request).finish(Some(&capture_reply(reply)), None);
         };
-        lived(uuid::Uuid::new_v4(), "live", "peer: how do rooms work?", "A room is an activity with a lifetime.");
-        lived(uuid::Uuid::nil(), "fork", "[measurement] solve the task", "Working the benchmark instance now.");
+        lived(uuid::Uuid::new_v4(), "peer: how do rooms work?", "A room is an activity with a lifetime.");
+        lived(uuid::Uuid::nil(), "[measurement] solve the task", "Working the benchmark instance now.");
         let class = fixture_class(&captures_dir);
 
         let params = |name: &str, include_forks: bool| FromCapturesParams {
