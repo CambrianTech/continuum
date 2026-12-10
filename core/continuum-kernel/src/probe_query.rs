@@ -248,7 +248,7 @@ impl ActionCommand for ProbeQuery {
         }
 
         let limit = p.limit.unwrap_or(50).clamp(1, 2_000); // safe: 50 is a sensible default for diagnostic queries; clamped to [1, 2000] prevents abuse
-        let filter: HashSet<String> = p.class.clone().unwrap_or_default(); // safe: empty set means no class filter — return all events
+        let filter: HashSet<String> = p.class.clone().unwrap_or_default().into_iter().collect(); // safe: empty vec means no class filter — return all events
         let needle = p.contains.as_ref().map(|s| s.to_lowercase());
         let project: Option<HashSet<String>> = p.fields.clone().map(|f| f.into_iter().collect());
 
@@ -277,7 +277,7 @@ impl ActionCommand for ProbeQuery {
             .map(|row| row.captured_at_ms + 1)
             // safe: if no events matched, the caller's own since_ms is the correct cursor;
             // if they passed none (None), 0 disarms pagination — both are identity operations.
-            .unwrap_or_else(|| p.since_ms.unwrap_or(0));
+            .unwrap_or_else(|| p.since_ms.unwrap_or(0)); // safe: if no events matched, caller's since_ms is the correct cursor; None means no watermark set — both are identity operations
         Ok(ProbeQueryResult {
             summary: summarize(&scan, limit),
             events: scan.events,
