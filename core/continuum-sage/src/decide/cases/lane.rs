@@ -130,6 +130,11 @@ pub enum Action {
 /// bound (her KV copied in over PCIe), forcing the switch at every step only moved KV: the 5090 on
 /// 78c8cdc26a, 2026-12-08 00:17-00:32Z, 1000 of 1000 decisions a forced `Switch` of one token each,
 /// switch-ins of 241 and 820 ms against a 1 s bound, 845 s of 900 switching, no turn finished.
+/// The service that pays for her switch is whatever the Core gave while she waited, whoever received it: her own wait
+/// counts as much as the running mind's hold. The hold alone restarts at every bind, so two resident minds trading the
+/// Core by pointer each kept a hold of milliseconds and a mind priced in seconds (cold after a restart) was never
+/// paid for: the M5 on 27e7375b71, 2026-12-10 14:44:45-14:45:42Z, two minds alternated for 57 s while two waited to
+/// 86.7 s against a 1 s bound.
 /// Zero when either rests on the initial: nothing to weigh, the bound decides.
 /// Only a mind with a bound of her own holds a tenure: a dream yields to an act at once, whatever it cost.
 pub fn tenure<K>(running: &Mind<K>, waiter: &Mind<K>) -> Duration {
@@ -137,7 +142,7 @@ pub fn tenure<K>(running: &Mind<K>, waiter: &Mind<K>) -> Duration {
         return Duration::ZERO;
     }
     match (running.on_core.measured(), waiter.switch_in.measured()) {
-        (Some(held), Some(price)) => price.saturating_sub(held),
+        (Some(held), Some(price)) => price.saturating_sub(held.max(waiter.waited)),
         (None, _) | (_, None) => Duration::ZERO,
     }
 }
