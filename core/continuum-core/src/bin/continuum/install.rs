@@ -10,18 +10,20 @@ use super::*;
 // =============================================================================
 
 pub(super) async fn install(options: supervisor_install::InstallOptions) -> Result<(), String> {
-    let os = std::env::consts::OS;
-    if !matches!(os, "windows" | "macos") {
+    #[cfg(any(windows, target_os = "macos"))]
+    use supervisor_install::{Arm, ArmReport};
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = options;
         return Err(format!(
             "continuum install: this platform's arms are not in the binary yet — \
              the Linux arm (`systemd --user` + linger) is owed; Windows and macOS are here. \
-             Until it lands: tools/scripts/install-service.sh ({os} arm).",
+             Until it lands: tools/scripts/install-service.sh ({} arm).",
+            std::env::consts::OS
         ));
     }
-    use supervisor_install::{Arm, ArmReport};
-    // Platform dispatch (replaces #[cfg] — ratchet rule: OS branching in adapters)
-    let os = std::env::consts::OS;
-    if matches!(os, "macos") {
+    #[cfg(target_os = "macos")]
+    {
         if let (true, Some(plan), Some(sha)) = (options.elevated, options.plan.as_deref(), options.plan_sha.as_deref()) {
             for line in launchd::live::register_elevated(plan, sha)? {
                 println!("{line}");
@@ -56,7 +58,9 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
             println!("  cli: the macOS arm is owed — skipped, not counted");
         }
         return finish_install(check, &reports, &failed);
-    } else if matches!(os, "windows") {
+    }
+    #[cfg(windows)]
+    {
         if let (true, Some(plan), Some(sha)) = (options.elevated, options.plan.as_deref(), options.plan_sha.as_deref()) {
             return supervisor_install::install_supervisor_elevated(plan, sha);
         }
@@ -97,14 +101,12 @@ pub(super) async fn install(options: supervisor_install::InstallOptions) -> Resu
             take(Arm::Airc, install_airc(check).await);
         }
         finish_install(check, &reports, &failed)
-    } else {
-        // Should never reach here (checked above), but silences the compiler.
-        unreachable!("OS was validated at function entry");
     }
 }
 
 /// The orchestrator's verdict, one for every platform: drift summed across the arms
 /// that ran, exit non-zero only on what remains; twice = "nothing changed".
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) fn finish_install(
     check: bool,
     reports: &[(supervisor_install::Arm, supervisor_install::ArmReport)],
@@ -140,10 +142,8 @@ pub(super) fn finish_install(
 
 /// The installed CLI, read out of the ContinuumCore task's description (the release
 /// descriptor) — the slot's single source.
+#[cfg(windows)]
 pub(super) fn installed_cli_from_descriptor(description: &str) -> Result<String, String> {
-    if std::env::consts::OS != "windows" {
-        return Err("installed_cli_from_descriptor is Windows-only".to_string());
-    }
     let d: CoreServiceDescription = serde_json::from_str(description).map_err(|e| {
         format!("ContinuumCore is not prepared by the current installer (its description is not a release descriptor): {e}; rerun the installer")
     })?;
@@ -155,6 +155,7 @@ pub(super) fn installed_cli_from_descriptor(description: &str) -> Result<String,
 /// this binary was built from) — never the current directory: a user types
 /// `uu install` from wherever they are (Joel, from his home dir, 2026-09-19:
 /// "no checkout HEAD to converge to — run from the repository" was the wrong answer).
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmReport, String> {
     use supervisor_install::ArmReport;
     let repo = tracked_repo_dir().map_err(|e| format!("{e} — `uu install` converges the tracked checkout, from any directory"))?;
@@ -174,12 +175,16 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
     // checkout from the working directory, as the consumer does before it.
     std::env::set_current_dir(&repo).map_err(|e| format!("install: cannot enter {}: {e}", repo.display()))?;
     let running = running_build_sha().await;
+    #[cfg(windows)]
     let engine_drift = PreparedCoreService::engine_drift(&repo).await?;
+    #[cfg(not(windows))]
     let engine_drift = String::new();
     if !engine_drift.is_empty() {
         println!("  engine: {engine_drift}");
     }
+    #[cfg(windows)]
     let browser_drift = PreparedCoreService::browser_release(&repo, true).await?;
+    #[cfg(not(windows))]
     let browser_drift = String::new();
     if !browser_drift.is_empty() {
         println!("  browser release: {browser_drift}");
@@ -206,9 +211,13 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
     // teardown privilege when this caller has none over the running core — the whole
     // reason the node in front of us cannot be replaced. Same command every time; the
     // escalation is inside it, never a second verb the user has to discover.
+    #[cfg(windows)]
     let prepared = prepared_install_core(&repo, &head).await?;
+    #[cfg(windows)]
     let stage_prebuilt = prepared.is_some();
+    #[cfg(not(windows))]
     let stage_prebuilt = false;
+    #[cfg(windows)]
     let prebuilt = if prepared.is_some() {
         prepared
     } else if running
@@ -237,6 +246,7 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
     } else {
         None
     };
+    #[cfg(not(windows))]
     let prebuilt = None;
     let options = RebootOptions {
         service: cfg!(windows),
@@ -245,11 +255,13 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
         prebuilt,
         ..Default::default()
     };
+    #[cfg(windows)]
     let options = RebootOptions {
         require_engine_receipt: true,
         ..options
     };
     reboot(options).await.map_err(|error| error.to_string())?;
+    #[cfg(windows)]
     {
         let drift = PreparedCoreService::engine_drift(&repo).await?;
         if !drift.is_empty() {
@@ -271,6 +283,7 @@ pub(super) async fn install_core(check: bool) -> Result<supervisor_install::ArmR
 
 /// An install retry can reuse the verified pair in the configured Cargo release directory. Never
 /// discover an arbitrary installed binary or silently replace uncommitted work.
+#[cfg(windows)]
 pub(super) async fn prepared_install_core(repo: &Path, head: &str) -> Result<Option<PathBuf>, String> {
     if !git_in(repo, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
         return Ok(None);
@@ -296,6 +309,7 @@ pub(super) async fn prepared_install_core(repo: &Path, head: &str) -> Result<Opt
 
 /// The CLI arm: `~/.local/bin/{continuum,uu}.exe` are the slot's CLI, and the dir is
 /// on the user's PATH.
+#[cfg(windows)]
 pub(super) async fn install_cli(check: bool) -> Result<supervisor_install::ArmReport, String> {
     use install_cli::CliDrift;
     use supervisor_install::ArmReport;
@@ -373,10 +387,12 @@ pub(super) async fn install_cli(check: bool) -> Result<supervisor_install::ArmRe
 /// refusing success unless the core that answers is the job's own pid. It is refused when
 /// no job is registered — killing an unsupervised core is not a test, it is an outage.
 pub(super) async fn supervisor_status(crash_test: bool) -> Result<(), String> {
+    #[cfg(not(target_os = "macos"))]
     {
         let _ = crash_test;
         Err("supervisor-status reads launchd; on Windows the ContinuumCore task is the supervisor (card 7b56a84b)".to_string())
     }
+    #[cfg(target_os = "macos")]
     {
         use launchd::{live, supervision_verdict};
         let socket = socket_path();
@@ -448,6 +464,7 @@ pub(super) async fn supervisor_status(crash_test: bool) -> Result<(), String> {
 /// and its login supervisor judged and repaired by its own registrar
 /// (`unix/register-autostart.sh --check`, `windows/register-autostart.ps1 -Check`).
 /// This arm only invokes them; it never reads airc's task or plist itself.
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) async fn install_airc(check: bool) -> Result<supervisor_install::ArmReport, String> {
     use supervisor_install::{airc_drift, AircDrift, ArmReport};
     let read = || {
@@ -488,27 +505,87 @@ pub(super) async fn install_airc(check: bool) -> Result<supervisor_install::ArmR
 }
 
 /// The `airc` a login shell would run, if it runs at all (`--version` answers).
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) fn airc_on_path() -> Option<PathBuf> {
-    continuum_host::install::path_finder::find_on_path("airc")
+    use supervisor_install::quiet_command;
+    let finder = if cfg!(windows) { "where" } else { "which" };
+    let out = quiet_command(finder).arg("airc").output().ok()?;
+    let found = String::from_utf8_lossy(&out.stdout).lines().next().map(|l| PathBuf::from(l.trim()))?;
+    let runs = out.status.success()
+        && quiet_command(&found)
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+    runs.then_some(found)
 }
 
-// Re-export from continuum-host so install.rs never branches on OS for registrar logic.
-pub(super) use continuum_host::install::registrar::RegistrarMode;
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RegistrarMode {
+    /// Read only: `--check` / `-Check`. Never elevates.
+    Check,
+    /// Register or repair; on Windows the registrar asks for elevation only if the
+    /// existing task needs it, through its own consent path.
+    Repair,
+}
 
 /// Run airc's own supervisor registrar from the checkout airc was installed from.
 /// `Err` carries the registrar's own words (the drift, or why it could not run).
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) fn airc_registrar(airc: &Path, mode: RegistrarMode) -> Result<(), String> {
+    use supervisor_install::quiet_command;
     let home = PathBuf::from(home_dir()?);
     let marker = home.join(".airc").join("install-source");
     let source = std::fs::read_to_string(&marker)
         .map_err(|e| format!("cannot read {} to find airc's checkout: {e}; run `airc update`", marker.display()))?;
-    continuum_host::install::registrar::run_registrar(&PathBuf::from(source.trim()), airc, mode).map_err(|e| {
-        // Print the stdout from repair mode (the old code did this before checking status).
-        if mode == RegistrarMode::Repair {
-            eprintln!("  airc: {e}");
+    let source = PathBuf::from(source.trim());
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let registrar = source.join("unix").join("register-autostart.sh");
+        if !registrar.is_file() {
+            return Err(format!("this airc predates its supervisor registrar ({} is missing); run `airc update`", registrar.display()));
         }
-        e
-    })
+        let mut command = quiet_command("bash");
+        command.arg(&registrar).arg(airc);
+        if mode == RegistrarMode::Check {
+            command.arg("--check");
+        }
+        command
+    };
+    #[cfg(windows)]
+    let mut command = {
+        let registrar = source.join("windows").join("register-autostart.ps1");
+        if !registrar.is_file() {
+            return Err(format!("this airc predates its supervisor registrar ({} is missing); run `airc update`", registrar.display()));
+        }
+        let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is unset")?;
+        let shell = PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let mut command = quiet_command(shell);
+        command
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File"])
+            .arg(&registrar)
+            .arg("-AircPath")
+            .arg(airc)
+            // Native module discovery across pwsh callers, as the scheduler seam does.
+            .env_remove("PSModulePath");
+        if mode == RegistrarMode::Check {
+            command.arg("-Check");
+        }
+        command
+    };
+    let out = command
+        .current_dir(&home)
+        .output()
+        .map_err(|e| format!("cannot run airc's supervisor registrar: {e}"))?;
+    if out.status.success() {
+        if mode == RegistrarMode::Repair {
+            print!("  airc: {}", String::from_utf8_lossy(&out.stdout));
+        }
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    Err(if said.is_empty() { format!("airc's registrar exited {}", out.status) } else { said })
 }
 
 /// The macOS supervisor arm of `continuum install` (card a1bd8b58): READ the registered
@@ -517,6 +594,7 @@ pub(super) fn airc_registrar(airc: &Path, mode: RegistrarMode) -> Result<(), Str
 /// the binary as the command (the system LaunchDaemon by default, one sudo, the draft
 /// bound to the consent by its digest; `--user` = the agent), hand it the launch, and
 /// refuse a core launchd does not own. Then read again: the report is what remains.
+#[cfg(target_os = "macos")]
 pub(super) async fn install_supervisor_macos(check: bool, user: bool) -> Result<supervisor_install::ArmReport, String> {
     use launchd::{live, mac_drift, Domain, MacDrift};
     use supervisor_install::ArmReport;
@@ -635,9 +713,11 @@ pub(super) async fn install_supervisor_macos(check: bool, user: bool) -> Result<
 /// `continuum uninstall`: unregister the job from launchd (both domains). The staged
 /// binary and `~/.continuum` stay; a running core is stopped by the bootout.
 pub(super) async fn uninstall() -> Result<(), String> {
+    #[cfg(not(target_os = "macos"))]
     {
         Err("continuum uninstall: the macOS arm is here; Windows unregisters through register-core-service.ps1 until its arm lands in this verb".to_string())
     }
+    #[cfg(target_os = "macos")]
     {
         let removed = launchd::live::uninstall()?;
         if removed.is_empty() {
