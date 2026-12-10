@@ -394,9 +394,9 @@ impl Faculty for RecallFaculty {
                 // a starved-FIFO blocker that grew with the over-fetch multiplier.
                 // `join` races the query against the candidate batch as one organic
                 // unit; the cache still collapses repeats to a sync hit.
-                let query_fut = embedder.embed(focused_query(&ws.world_state));
+                let query_fut = embedder.embed_shared(focused_query(&ws.world_state));
                 let cand_futs =
-                    join_all(candidates.iter().map(|(e, _)| embedder.embed(&e.content)));
+                    join_all(candidates.iter().map(|(e, _)| embedder.embed_shared(&e.content)));
                 let (query, cand_embeds) = join(query_fut, cand_futs).await;
                 // Rank + gate through the adapter (content never crosses the seam —
                 // embeddings and usage signals only, so no ranker CAN regress to
@@ -407,7 +407,7 @@ impl Faculty for RecallFaculty {
                         .zip(candidates.iter())
                         .map(|(emb, (_, salience))| {
                             crate::cognition::recall_ranker::RecallCandidate {
-                                embedding: emb.as_slice(),
+                                embedding: emb.as_ref(),
                                 salience: *salience,
                             }
                         })
