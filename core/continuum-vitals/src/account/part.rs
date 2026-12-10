@@ -19,31 +19,31 @@ use continuum_flow::Qos;
 use continuum_sage::component::{node, Component, Ctx, Wiring};
 use parking_lot::RwLock;
 
-use super::{log, of, Loss, Ms, Record, Segment, TurnKey, Window, WindowAccount};
+use continuum_engine::ai::RequestId;
+
+use super::{log, of, Loss, Ms, Record, Segment, Window, WindowAccount};
 
 /// How far back the store keeps records: two health hours, so a window and the baseline it is compared with are both
 /// held (the health line closes one hour; a comparison reads the hour before it).
 pub const HORIZON_MS: Ms = 2 * 3_600_000;
 
-/// The node's records over the horizon, oldest first. A finished turn is keyed by its order of arrival: no turn's begin
-/// is said yet, so each finish starts its own interval at its measured length back from its end.
+/// The node's records over the horizon, oldest first, each turn's keyed by the request it served.
 pub struct Store {
-    records: VecDeque<Record<TurnKey>>,
-    finished: u64,
+    records: VecDeque<Record<RequestId>>,
     /// Records of this process's boot (its segment, a loss found reading the log), said to the log with the first record heard: at boot the node's
     /// capture writer is not started yet, and a record said then has no room.
-    unsaid: Vec<Record<TurnKey>>,
+    unsaid: Vec<Record<RequestId>>,
     /// This process's segment, kept apart from the records so pruning by age never loses who is serving (Codex: a
     /// window two hours on read Whole with no segment named).
     current: Option<(Ms, Segment)>,
     /// Admissions pruned past the horizon whose turn had not ended: her demand stays in every window until her end is
     /// pruned in turn (Codex: Sahar had been running past the two-hour horizon).
-    open: Vec<Record<TurnKey>>,
+    open: Vec<Record<RequestId>>,
 }
 
 impl Store {
     const fn new() -> Self {
-        Self { records: VecDeque::new(), finished: 0, unsaid: Vec::new(), current: None, open: Vec::new() }
+        Self { records: VecDeque::new(), unsaid: Vec::new(), current: None, open: Vec::new() }
     }
 
     /// An empty store, for a test that loads one.
@@ -53,7 +53,7 @@ impl Store {
     }
 
     /// Keep `record`, and let go of every record older than the horizon before it.
-    fn keep(&mut self, record: Record<TurnKey>) {
+    fn keep(&mut self, record: Record<RequestId>) {
         let horizon = record.at().saturating_sub(HORIZON_MS);
         while self.records.front().is_some_and(|oldest| oldest.at() < horizon) {
             let Some(oldest) = self.records.pop_front() else { break };
@@ -69,12 +69,12 @@ impl Store {
     }
 
     /// Every record the account holds: the open admissions pruned past the horizon, then the records.
-    fn all(&self) -> Vec<Record<TurnKey>> {
+    fn all(&self) -> Vec<Record<RequestId>> {
         self.open.iter().chain(self.records.iter()).cloned().collect()
     }
 
     /// A record as it happened: kept, and said to the account's log so a later process reads it back.
-    fn said(&mut self, record: Record<TurnKey>) {
+    fn said(&mut self, record: Record<RequestId>) {
         for held in std::mem::take(&mut self.unsaid) {
             if let Err(log::Unrecorded) = log::say(&held) {
                 self.keep(Record::Lost { since: held.at(), at: held.at(), loss: Loss::Unrecorded });
@@ -89,11 +89,6 @@ impl Store {
         }
     }
 
-    /// A key for a turn the engine named no request for: the order it was heard in.
-    fn next_turn(&mut self) -> TurnKey {
-        self.finished += 1;
-        TurnKey::Arrival(self.finished - 1)
-    }
 
 
     /// Read back the log's records over the horizon before `now`: what earlier processes on this node said. Returns
@@ -103,8 +98,7 @@ impl Store {
         let mut read = Vec::new();
         let unread = log::load(class, now.saturating_sub(HORIZON_MS), |bytes| read.push(bytes.to_vec()))?;
         for bytes in read {
-            let key = self.next_turn();
-            match log::decode(&bytes, key) {
+            match log::decode(&bytes) {
                 Ok(record) => self.keep(record),
                 Err(log::Malformed) => malformed += 1,
             }
@@ -114,7 +108,7 @@ impl Store {
 
     /// A record of this process's boot, kept now and said with the first record heard (the capture writer starts after
     /// the account).
-    fn held_until_heard(&mut self, record: impl Fn() -> Record<TurnKey>) {
+    fn held_until_heard(&mut self, record: impl Fn() -> Record<RequestId>) {
         self.keep(record());
         self.unsaid.push(record());
     }
@@ -227,7 +221,7 @@ pub struct SegmentRead {
 }
 
 /// Whether `record` is `turn`'s end, with an answer or without one.
-fn ends(record: &Record<TurnKey>, turn: &TurnKey) -> bool {
+fn ends(record: &Record<RequestId>, turn: &RequestId) -> bool {
     matches!(record, Record::Finished { turn: ended, .. } | Record::Unanswered { turn: ended, .. } if ended == turn)
 }
 
@@ -392,14 +386,14 @@ impl Component for Account {
         }
         match heard {
             Heard::Began(event) => {
-                store.said(Record::Began { at: event.value.said_ms, turn: TurnKey::Request(event.value.fact.request), persona: event.value.fact.persona });
+                store.said(Record::Began { at: event.value.said_ms, turn: event.value.fact.request, persona: event.value.fact.persona });
             }
             Heard::Unanswered(event) => {
                 let EngineUnanswered(ended) = &event.value.fact;
-                store.said(Record::Unanswered { at: event.value.said_ms, turn: TurnKey::Request(ended.request), persona: ended.persona });
+                store.said(Record::Unanswered { at: event.value.said_ms, turn: ended.request, persona: ended.persona });
             }
             Heard::Turn(event) => {
-                let turn = TurnKey::Request(event.value.fact.request);
+                let turn = event.value.fact.request;
                 store.said(Record::Finished { at: event.value.said_ms, turn, measured: event.value.fact.served.clone() });
             }
             Heard::Diverged(event) => store.said(Record::Diverged { at: event.value.said_ms, diverged: event.value.fact }),
@@ -544,7 +538,7 @@ mod tests {
     #[test]
     fn a_turn_open_past_the_horizon_still_shows_its_work() {
         let mut store = Store::new_for_test();
-        let sahar = TurnKey::Request(continuum_engine::ai::RequestId::mint());
+        let sahar = continuum_engine::ai::RequestId::mint();
         store.keep(Record::Began { at: 0, turn: sahar, persona: uuid::Uuid::from_u128(0x5a4a) });
         store.keep(Record::Memory { at: 3 * HOUR, free: 1, ours: None });
         assert!(!store.records.iter().any(|record| matches!(record, Record::Began { .. })), "her admission is past the horizon");

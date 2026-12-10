@@ -441,10 +441,11 @@ impl ToolExecutor for CommandToolExecutor {
         Some(Arc::new(Self::for_persona_bound(core, persona, context)))
     }
 
-    fn issued_by(&self, generation: String) -> Option<Arc<dyn ToolExecutor>> {
+    fn issued_by(&self, generation: crate::ai::RequestId) -> Option<Arc<dyn ToolExecutor>> {
         let core = self.core.clone()?;
-        // Exactly this executor's identity (persona and hands), plus the generation.
-        let identity = self.identity.clone()?.issued_by(generation);
+        // Exactly this executor's identity (persona and hands), plus the generation: its text, as the kernel's
+        // identity (below the engine that owns `RequestId`) carries it.
+        let identity = self.identity.clone()?.issued_by(generation.to_string());
         // Borrows the hands for one batch: the executor that owns them keeps the release.
         Some(Arc::new(Self {
             conn: Connection::new(InProcessTransport::new(core.clone(), Some(identity.clone()))),

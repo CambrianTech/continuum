@@ -173,7 +173,7 @@ impl Driver<'_, '_> {
             Prompt::After { generation, tail } => match self.strand(id, generation, tail) {
                 Ok((followed, seam)) => (followed, Some(seam), Some(seam)),
                 Err(lost) => {
-                    continuum_base::probe!(class = "persona.engine.follow_refused", persona = %id.0, request = ?req.request, why = %lost, "an act following a generation of hers was refused at the door: her caller sends her whole prompt");
+                    continuum_base::probe!(class = "persona.engine.follow_refused", persona = %id.0, request = %req.request, why = %lost, "an act following a generation of hers was refused at the door: her caller sends her whole prompt");
                     tell(&req.response_tx, TokenEvent::ContinuationLost(lost));
                     return;
                 }

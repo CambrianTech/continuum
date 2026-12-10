@@ -30,7 +30,6 @@ pub enum CallStatus {
     Failed,
     Cancelled,
     Incomplete,
-    Legacy,
 }
 
 /// Input-only diagnostic provenance; hashes precede normal replay identity overrides.
@@ -66,7 +65,7 @@ pub struct ReplaySource {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct CallKey {
     pub session_id: Uuid,
-    pub request_id: String,
+    pub request_id: continuum_engine::ai::RequestId,
 }
 
 /// A submission's typed fields.
@@ -217,7 +216,7 @@ mod tests {
     fn a_submission_names_its_thread_and_an_older_frame_reads_as_having_none() {
         let thread = ThreadRef { room: airc_core::RoomId::new(), revision: 7, events: vec![airc_core::EventId::new(), airc_core::EventId::new()] };
         let head = SubmittedHead {
-            key: CallKey { session_id: Uuid::new_v4(), request_id: "r-t".into() },
+            key: CallKey { session_id: Uuid::new_v4(), request_id: continuum_engine::ai::RequestId::mint() },
             build_sha: "abc".into(),
             room_id: Uuid::new_v4(),
             cycle_id: Some(1),
@@ -245,7 +244,7 @@ mod tests {
     // a response or raw stream lost from its end, or an absent part read as present.
     #[test]
     fn a_call_reads_back_as_it_was_captured() {
-        let key = CallKey { session_id: Uuid::new_v4(), request_id: "r-1".into() };
+        let key = CallKey { session_id: Uuid::new_v4(), request_id: continuum_engine::ai::RequestId::mint() };
         let request = TextGenerationRequest {
             messages: vec![
                 ChatMessage::text("system", "you are Aris"),
@@ -289,7 +288,7 @@ mod tests {
             provider: "local".into(),
             usage: Default::default(),
             response_time_ms: 40,
-            request_id: "r-1".into(),
+            request_id: continuum_engine::ai::RequestId::mint(),
             content: None,
             tool_calls: None,
             reasoning: Some("the board first".into()),
@@ -298,7 +297,7 @@ mod tests {
             timing: None,
             generated: None,
         };
-        let done = TerminalHead { key: CallKey { session_id: Uuid::nil(), request_id: "r-1".into() }, status: CallStatus::Completed, elapsed_ms: 40, error: None };
+        let done = TerminalHead { key: CallKey { session_id: Uuid::nil(), request_id: continuum_engine::ai::RequestId::mint() }, status: CallStatus::Completed, elapsed_ms: 40, error: None };
         let record = Ending { head: done, response: Some(&served), wire: None }.record(Uuid::nil(), 9).expect("test: record");
         let CallFrame::Terminal { response, wire, .. } = decoded(record) else { panic!("test: an end") };
         assert!(wire.is_none(), "an unwatched stream reads as absent");

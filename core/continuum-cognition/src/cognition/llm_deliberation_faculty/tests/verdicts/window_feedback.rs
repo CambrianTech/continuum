@@ -319,7 +319,7 @@ async fn provider_context_feedback_refits_and_captures_each_attempt() {
             for (receipt, request) in outcome.receipts.iter().zip(seen.iter()) {
                 assert_eq!(
                     receipt.submitted_request_id,
-                    request.request_id.to_string()
+                    request.request_id
                 );
             }
             assert!(matches!(

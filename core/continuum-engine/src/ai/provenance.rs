@@ -16,21 +16,19 @@
 //! would then claim cleaner provenance than the turn actually had. Every dispatched
 //! call leaves a receipt; the receipt says which way it went.
 //!
-//! ## Two ids, and only one of them is the key
+//! ## One id, the key
 //!
 //! [`GenerationReceipt::submitted_request_id`] is `TextGenerationRequest::request_id`
-//! as SUBMITTED — assigned once at dispatch and shared with the Mind capture's
-//! `CycleId`, which is what makes playback and credit join on the same value. Some
-//! adapters mint their own id and return it; that one lives in
-//! [`Served::provider_request_id`] and **never replaces the submitted key**. Swapping
-//! them hands playback an id the capture never saw, and it breaks precisely on a lane
-//! substitution — the case the whole card exists for.
+//! as SUBMITTED, a typed `RequestId` assigned once at dispatch and shared with the Mind
+//! capture's `CycleId`, which is what makes playback and credit join on the same value.
+//! Every adapter echoes it on its response; a provider's own id for the call is the
+//! adapter's concern and never reaches the receipt.
 
 // `FinishReason` is deliberately NOT imported here: classification goes through
 // `TextGenerationResponse::generation_error()` (#3917), the single shared
 // definition of "did this call fail". Matching on the enum directly would grow a
 // second, divergent rule.
-use crate::ai::types::TextGenerationResponse;
+use crate::ai::types::{RequestId, TextGenerationResponse};
 
 /// ONE dispatched generation, and what became of it. `PartialEq` only: the gene scales are f64.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -39,7 +37,7 @@ pub struct GenerationReceipt {
     /// **THE JOIN KEY.** `TextGenerationRequest::request_id` as submitted, assigned
     /// once at `LlmDeliberationFaculty` dispatch. Never overwritten by anything an
     /// adapter returns.
-    pub submitted_request_id: String,
+    pub submitted_request_id: RequestId,
     /// Which way this call went.
     pub outcome: GenerationOutcome,
     /// The prompt capture's cursor for this call, when a capture sink recorded it:
@@ -141,9 +139,6 @@ pub enum GenerationOutcome {
         model: String,
         /// Which adapter served it.
         provider: String,
-        /// The provider's own id, when it returned one that differs from the
-        /// submitted key. Recorded SEPARATELY and never in place of it.
-        provider_request_id: Option<String>,
     },
     /// The call FAULTED. First-class, so a failure is distinguishable from a call
     /// that was never made.
@@ -163,8 +158,7 @@ impl GenerationReceipt {
     /// `FinishReason::Error` means the adapter is telling us the call failed even
     /// though it handed back an `Ok`. Taking it at its word here is what stops
     /// partial failed text being recorded as a served generation.
-    pub fn from_response(submitted_request_id: impl Into<String>, response: &TextGenerationResponse) -> Self {
-        let submitted_request_id = submitted_request_id.into();
+    pub fn from_response(submitted_request_id: RequestId, response: &TextGenerationResponse) -> Self {
         // THE SHARED CLASSIFIER, not a local rule (#3917, canary 261b25fc). It covers
         // BOTH signals — `error` populated, or a bare `finish_reason=Error` — and it
         // is deliberately the ONLY definition of "did this call fail" in the tree.
@@ -181,10 +175,6 @@ impl GenerationReceipt {
             GenerationOutcome::Served {
                 model: response.model.clone(),
                 provider: response.provider.clone(),
-                // Only worth recording when it actually differs; equal ids would be
-                // the same fact stored twice.
-                provider_request_id: (response.request_id != submitted_request_id)
-                    .then(|| response.request_id.clone()),
             }
         };
         Self {
@@ -217,9 +207,9 @@ impl GenerationReceipt {
 
     /// Build a receipt for a call that failed before any response existed — a
     /// transport error, a refusal, a timeout.
-    pub fn faulted(submitted_request_id: impl Into<String>, detail: impl Into<String>) -> Self {
+    pub fn faulted(submitted_request_id: RequestId, detail: impl Into<String>) -> Self {
         Self {
-            submitted_request_id: submitted_request_id.into(),
+            submitted_request_id,
             outcome: GenerationOutcome::Faulted {
                 detail: detail.into(),
                 model: None,
@@ -246,7 +236,7 @@ mod tests {
     use super::*;
     use crate::ai::types::{FinishReason, TextGenerationResponse, UsageMetrics};
 
-    fn response(finish: FinishReason, request_id: &str) -> TextGenerationResponse {
+    fn response(finish: FinishReason, request_id: RequestId) -> TextGenerationResponse {
         TextGenerationResponse {
             text: "partial output before the adapter gave up".to_string(),
             finish_reason: finish,
@@ -254,7 +244,7 @@ mod tests {
             provider: "local".to_string(),
             usage: UsageMetrics::default(),
             response_time_ms: 12,
-            request_id: request_id.to_string(),
+            request_id,
             content: None,
             tool_calls: None,
             reasoning: None,
@@ -265,7 +255,7 @@ mod tests {
         }
     }
 
-    fn errored_via_field(request_id: &str, message: &str) -> TextGenerationResponse {
+    fn errored_via_field(request_id: RequestId, message: &str) -> TextGenerationResponse {
         let mut r = response(FinishReason::Stop, request_id);
         r.error = Some(message.to_string());
         r
@@ -280,7 +270,8 @@ mod tests {
     // happened become the same value.
     #[test]
     fn a_finish_reason_error_is_a_fault_receipt_not_a_served_generation() {
-        let errored = GenerationReceipt::from_response("req-submitted", &response(FinishReason::Error, "req-submitted"));
+        let submitted = RequestId::mint();
+        let errored = GenerationReceipt::from_response(submitted, &response(FinishReason::Error, submitted));
         // Matched on `outcome` directly. This used to assert through `served()` /
         // `served_model()`, which had no production readers — the `Served` arm below
         // IS the "must not be recorded as served" assertion, and it fails just as
@@ -300,8 +291,8 @@ mod tests {
         // `error` while finish_reason still reads Stop. Astra named both conditions;
         // implementing only finish_reason would leave this one recorded as served.
         let via_field = GenerationReceipt::from_response(
-            "req-submitted",
-            &errored_via_field("req-submitted", "upstream refused: context length exceeded"),
+            submitted,
+            &errored_via_field(submitted, "upstream refused: context length exceeded"),
         );
         match &via_field.outcome {
             GenerationOutcome::Faulted { detail, .. } => assert_eq!(
@@ -315,7 +306,7 @@ mod tests {
 
         // POSITIVE CONTROL: an ordinary Stop MUST be served. Without this the assertions
         // above would pass identically if `from_response` faulted everything.
-        let ok = GenerationReceipt::from_response("req-submitted", &response(FinishReason::Stop, "req-submitted"));
+        let ok = GenerationReceipt::from_response(submitted, &response(FinishReason::Stop, submitted));
         match &ok.outcome {
             GenerationOutcome::Served { model, .. } => assert_eq!(
                 model, "qwen3.8-27b",
@@ -324,37 +315,6 @@ mod tests {
             GenerationOutcome::Faulted { .. } => {
                 panic!("an ordinary completion must be a served generation")
             }
-        }
-    }
-
-    // what this catches: the provider's id replacing the submitted one. The submitted id
-    // is the join key shared with the Mind capture's CycleId; if an adapter that mints its
-    // own id overwrote it, playback would be handed a key the capture never saw — and it
-    // would break precisely on a lane substitution, the case this card exists for.
-    #[test]
-    fn a_provider_id_is_recorded_beside_the_submitted_key_never_in_place_of_it() {
-        let differing = GenerationReceipt::from_response("req-submitted", &response(FinishReason::Stop, "provider-minted-99"));
-        assert_eq!(
-            differing.submitted_request_id, "req-submitted",
-            "the submitted key survives an adapter that minted its own id"
-        );
-        match &differing.outcome {
-            GenerationOutcome::Served { provider_request_id, .. } => assert_eq!(
-                provider_request_id.as_deref(),
-                Some("provider-minted-99"),
-                "a differing provider id is kept, separately"
-            ),
-            GenerationOutcome::Faulted { .. } => panic!("Stop should be served"),
-        }
-
-        // And when they agree, the same fact is not stored twice.
-        let same = GenerationReceipt::from_response("req-submitted", &response(FinishReason::Stop, "req-submitted"));
-        match &same.outcome {
-            GenerationOutcome::Served { provider_request_id, .. } => assert!(
-                provider_request_id.is_none(),
-                "an identical provider id is not worth recording twice"
-            ),
-            GenerationOutcome::Faulted { .. } => panic!("Stop should be served"),
         }
     }
 
@@ -375,11 +335,11 @@ mod tests {
         assert_eq!(genes_of(Some(&asked)), vec![("/genes/kimi-1.gguf".to_string(), 1.0), ("named".to_string(), 0.5)]);
         assert!(genes_of(None).is_empty(), "no genome = the base model");
         let old: GenerationReceipt = serde_json::from_value(serde_json::json!({
-            "submittedRequestId": "r", "outcome": {"kind": "faulted", "detail": "x"}
+            "submittedRequestId": RequestId::mint().to_string(), "outcome": {"kind": "faulted", "detail": "x"}
         }))
         .unwrap();
         assert!(old.genes.is_empty());
-        let now = GenerationReceipt::faulted("r", "x").with_genes(vec![("/genes/kimi-1.gguf".into(), 0.4)]);
+        let now = GenerationReceipt::faulted(RequestId::mint(), "x").with_genes(vec![("/genes/kimi-1.gguf".into(), 0.4)]);
         let round: GenerationReceipt = serde_json::from_value(serde_json::to_value(&now).unwrap()).unwrap();
         assert_eq!(round.genes, vec!["/genes/kimi-1.gguf".to_string()]);
         assert_eq!(round.gene_scales, vec![0.4], "the receipt carries the phenotype, scales included");

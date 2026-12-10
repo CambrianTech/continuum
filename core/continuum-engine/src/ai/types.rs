@@ -221,7 +221,7 @@ fn default_adapter_scale() -> f64 {
 /// is no request without it to guess one for.
 /// A uuid v7, so ids sort by when they were minted. A binary record holds its 16 bytes; JSON and the wire hold its
 /// hyphenated text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[serde(transparent)]
 #[ts(export, export_to = "../../../protocol/typescript/ai/RequestId.ts", type = "string")]
 pub struct RequestId(uuid::Uuid);
@@ -239,21 +239,6 @@ impl RequestId {
 
     pub fn as_uuid(&self) -> uuid::Uuid {
         self.0
-    }
-
-    /// The id a stored record names by its text (a capture written before every request carried one): its uuid, or
-    /// for text that is not one (an external driver's `chatcmpl_…`) the uuid derived from it, the same on every read.
-    pub fn named(text: &str) -> Self {
-        match text.parse() {
-            Ok(uuid) => Self(uuid),
-            Err(_) => Self(uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, text.as_bytes())),
-        }
-    }
-
-    /// Its hyphenated text written into `buf`, no allocation: the bytes a block's identity is hashed from, the same
-    /// bytes the id had as a string, so blocks kept before the id was typed are found again.
-    pub fn encode<'b>(&self, buf: &'b mut [u8; uuid::fmt::Hyphenated::LENGTH]) -> &'b str {
-        self.0.hyphenated().encode_lower(buf)
     }
 }
 
@@ -535,7 +520,9 @@ pub struct TextGenerationResponse {
     pub usage: UsageMetrics,
     #[ts(type = "number")]
     pub response_time_ms: u64,
-    pub request_id: String,
+    /// The request this answers: its own id, echoed by every adapter (a provider's id for the call is its own
+    /// concern, never this).
+    pub request_id: RequestId,
 
     /// Full content blocks (text + tool_use blocks)
     #[serde(skip_serializing_if = "Option::is_none")]

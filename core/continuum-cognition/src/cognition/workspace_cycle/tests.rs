@@ -19,10 +19,11 @@ use crate::ai::types::ToolCall;
     async fn a_losing_faculty_keeps_its_receipt_even_though_attention_dropped_its_bid() {
         use crate::ai::provenance::GenerationReceipt;
 
+        let (req_loud, req_quiet) = (crate::ai::RequestId::mint(), crate::ai::RequestId::mint());
         let mut loud = Contribution::context(FacultyId::Recall, "loud", 0.9, "wins attention");
-        loud.receipts = vec![GenerationReceipt::faulted("req-loud", "served after retry")];
+        loud.receipts = vec![GenerationReceipt::faulted(req_loud, "served after retry")];
         let mut quiet = Contribution::context(FacultyId::WorldModel, "quiet", 0.1, "loses attention");
-        quiet.receipts = vec![GenerationReceipt::faulted("req-quiet", "lane refused the model")];
+        quiet.receipts = vec![GenerationReceipt::faulted(req_quiet, "lane refused the model")];
 
         let faculties: Vec<Arc<dyn Faculty>> = vec![
             Arc::new(FixedFaculty(loud)),
@@ -31,17 +32,17 @@ use crate::ai::types::ToolCall;
         let ws = cycle(faculties).run("burst").await;
         assert_eq!(ws.broadcast.len(), 2, "attention forwards every bid");
 
-        let ids: Vec<&str> = ws
+        let ids: Vec<crate::ai::RequestId> = ws
             .generation_receipts()
-            .map(|r| r.submitted_request_id.as_str())
+            .map(|r| r.submitted_request_id)
             .collect();
         assert!(
-            ids.contains(&"req-quiet"),
+            ids.contains(&req_quiet),
             "the quieter faculty's receipt survives — provenance is not subject to \
              attention; got {ids:?}"
         );
         assert!(
-            ids.contains(&"req-loud"),
+            ids.contains(&req_loud),
             "the surviving faculty's receipt is kept too; got {ids:?}"
         );
     }
@@ -631,28 +632,29 @@ use crate::ai::types::ToolCall;
     #[tokio::test]
     async fn the_decision_generation_is_the_winning_verdicts_served_receipt() {
         use crate::ai::provenance::{GenerationOutcome, GenerationReceipt};
-        let receipt = |id: &str, outcome: GenerationOutcome| GenerationReceipt {
-            submitted_request_id: id.into(),
+        let receipt = |id: crate::ai::RequestId, outcome: GenerationOutcome| GenerationReceipt {
+            submitted_request_id: id,
             outcome,
             capture: None,
             genes: Vec::new(),
             gene_scales: Vec::new(),
             allocation: None,
         };
-        let served = || GenerationOutcome::Served { model: "m".into(), provider: "p".into(), provider_request_id: None };
+        let served = || GenerationOutcome::Served { model: "m".into(), provider: "p".into() };
         let faulted = || GenerationOutcome::Faulted { detail: "lane refused".into(), model: None, provider: None };
         let mut verdict = Contribution::verdict(Decision::Speak { text: "done".into() }, 0.8, "decided");
-        verdict.receipts = vec![receipt("decided", served()), receipt("retry-fault", faulted())];
+        let decided = crate::ai::RequestId::mint();
+        verdict.receipts = vec![receipt(decided, served()), receipt(crate::ai::RequestId::mint(), faulted())];
         verdict.receipts.swap(0, 1); // the fault came first, the retry served
         let mut context = Contribution::context(FacultyId::Recall, "context", 0.4, "recalled");
-        context.receipts = vec![receipt("other-faculty", served())];
+        context.receipts = vec![receipt(crate::ai::RequestId::mint(), served())];
         let faculties: Vec<Arc<dyn Faculty>> =
             vec![Arc::new(FixedFaculty(verdict)), Arc::new(FixedFaculty(context))];
         let ws = cycle(faculties).run("decide").await;
-        assert_eq!(ws.decision_generation().as_deref(), Some("decided"));
+        assert_eq!(ws.decision_generation(), Some(decided));
 
         let mut all_faulted = Contribution::verdict(Decision::Speak { text: "x".into() }, 0.8, "faulted");
-        all_faulted.receipts = vec![receipt("only-fault", faulted())];
+        all_faulted.receipts = vec![receipt(crate::ai::RequestId::mint(), faulted())];
         let ws = cycle(vec![Arc::new(FixedFaculty(all_faulted))]).run("decide").await;
         assert_eq!(ws.decision_generation(), None, "a decision with no served generation carries none");
     }

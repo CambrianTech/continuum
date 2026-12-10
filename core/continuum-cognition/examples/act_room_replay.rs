@@ -55,14 +55,14 @@ struct Generation {
 fn generations(dir: &Path, persona: Uuid) -> Result<Vec<Generation>, String> {
     let class = continuum_kernel::system_resources::disk_reporters::TrackedDir::new("fixtures", dir.to_path_buf()).writer();
     let playback = Playback::of(&class, persona);
-    let mut headers: HashMap<String, CallHeader> = HashMap::new();
+    let mut headers: HashMap<continuum_engine::ai::RequestId, CallHeader> = HashMap::new();
     let mut position: Option<String> = None;
     loop {
         let page = playback.page(position.as_deref(), false, NonZeroUsize::MAX).map_err(|e| format!("{persona}: {e}"))?;
         for header in page.entries {
             let newer = headers.get(&header.request_id).is_some_and(|seen| seen.captured_at_ms >= header.captured_at_ms);
             if !newer {
-                headers.insert(header.request_id.clone(), header);
+                headers.insert(header.request_id, header);
             }
         }
         match page.older {

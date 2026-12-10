@@ -125,10 +125,6 @@ impl CaptureWriter {
         continuum_base::probe!(class = "capture.writer.sized", window = sizing.window.get() as u64, mean_frame = ?sizing.mean_frame, bytes = ?bytes,
             "the capture writer's window, measured from the frames it wrote before");
         let logs = OpenLogs::shared();
-        // Earlier builds' JSONL captures move into frames through these same open logs, off the
-        // workers, while the writer serves (card 699578cb, slice 5).
-        let (moving, into) = (class.clone(), Arc::clone(&logs));
-        tokio::task::spawn_blocking(move || crate::jsonl_migration::migrate(&moving, &into));
         Self { classes, bus, logs, sizing, last: 0, _claim, _alive: alive }
     }
 

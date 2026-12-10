@@ -19,18 +19,15 @@ use continuum_saved_state::{OwnedFile, Positional, Rebuildable, Retention, Saved
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct ServingRates {
     /// Server-total prefill tok/s over busy windows.
-    #[serde(default)]
     pub prefill: PrefillPoint,
     /// Clean per-stream decode tok/s by streams in flight.
-    #[serde(default)]
     pub decode: DecodeCurve,
     /// The last prefill knee a busy window measured for this model: the lanes its prefill
     /// serves inside the turn budget (`prefill_knee`). Kept so a restarted core plans with the
     /// measurement instead of the looser decode knee until its first window: on the M5
     /// (2026-10-25) every core restart planned 6-8 lanes from the decode knee, seated 7-8 minds
     /// at once, then measured 3-4 and relaunched the engine to clamp (17:11, 17:26, 17:43,
-    /// 17:47, 18:12, 19:04, 19:40, 19:56Z). Absent in a record from before this field.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// 17:47, 18:12, 19:04, 19:40, 19:56Z). `None` until a busy window measures one.
     pub prefill_knee: Option<u32>,
 }
 
@@ -114,16 +111,13 @@ pub fn rates_for(model: &str) -> ModelRates {
 struct Rates;
 impl SavedState for Rates {
     const KIND: &'static str = "serving-rates";
-    const FORMAT: u32 = 1;
+    /// 2: every field is written, the knee included when absent (format 1 left an absent knee out).
+    const FORMAT: u32 = 2;
     const RETENTION: Retention = Retention::PerKey { bound: "one file per node, one record per model it has served" };
     type Key = Singleton;
     type Contract = ();
     type Value = Positional<BTreeMap<String, ServingRates>>;
     type Medium = OwnedFile;
-    /// The file before the envelope was this value: adopted once, rewritten by the next save.
-    fn upgrade(found: u32, old: serde_json::Value) -> Option<Self::Value> {
-        continuum_saved_state::adopt_bare(found, old)
-    }
 }
 impl Rebuildable for Rates {}
 
@@ -136,17 +130,12 @@ mod tests {
     // what this catches: a restarted core forgetting the prefill knee it measured and planning
     // from the looser decode knee (the M5, 2026-10-25: 6-8 lanes after every restart, then a
     // relaunch to 3-4), and any other file read as measured: every outcome of the saved-state
-    // contract, for this kind. A record written before the knee field reads as unmeasured.
+    // contract, for this kind.
     #[test]
-    fn the_prefill_knee_survives_a_reboot_and_an_older_record_reads_unmeasured() -> Result<(), serde_json::Error> {
-        let dir = tempfile::tempdir().map_err(serde_json::Error::io)?;
+    fn the_prefill_knee_survives_a_reboot() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
         let rates = BTreeMap::from([("m".to_string(), ServingRates { prefill_knee: Some(4), ..ServingRates::default() })]);
         continuum_saved_state::round_trip::every_outcome::<Rates>(dir.path(), Singleton, (), None, Positional(rates));
-        // The M5's own record before this field (state/serving-rates.json, 2026-10-25, before the binary envelope).
-        let older: BTreeMap<String, ServingRates> = serde_json::from_str(
-            r#"{"m":{"prefill":{"samples":90,"tps_ema":373.1,"last_ms":1792958628941},"decode":{"points":{}}}}"#,
-        )?;
-        assert_eq!(older.get("m").and_then(|r| r.prefill_knee), None);
         Ok(())
     }
 

@@ -80,30 +80,9 @@ impl SavedState for LearnedLane {
     type Contract = LaneContract;
     type Value = Vec<u8>;
     type Medium = OwnedFile;
-
-    fn upgrade(found: u32, old: serde_json::Value) -> Option<Vec<u8>> { // cold: the saved-state contract's upgrade hook hands an old file's value, once per load
-        match found {
-            1 => serde_json::from_value::<Vec<u8>>(old).ok().map(Self::from_algorithm), // cold: disk boundary, a format-1 value read once at resume
-            _ => None,
-        }
-    }
 }
 
 impl Rebuildable for LearnedLane {}
-
-impl LearnedLane {
-    /// A format-1 state (the algorithm's bytes alone) as the format-2 parts: the algorithm's part, the chunk race's and
-    /// the history's empty (each starts fresh). A node's learned policy (the 5090's linear-ucb gen 34, 2026-12-03)
-    /// survives the change; its stream count was not recorded, so it is adopted at the count the node runs now.
-    fn from_algorithm(algorithm: Vec<u8>) -> Vec<u8> {
-        let mut parts = Vec::with_capacity(algorithm.len() + 32); // cold: once, at an upgrade
-        for part in [algorithm.as_slice(), &[], &[], &[]] {
-            parts.extend_from_slice(&(part.len() as u64).to_le_bytes()); // usize to u64: lossless on every target we build
-            parts.extend_from_slice(part);
-        }
-        parts
-    }
-}
 
 /// The lane's state, owned by the driver: the lane's decision path (`LaneCore`, the one owner the replays drive too),
 /// and the map from what it decided to this driver's turns.
@@ -355,19 +334,5 @@ mod tests {
         let mut written = Vec::new();
         lanes.core.save(&mut written);
         assert_eq!(state, written, "what it wrote loads back");
-    }
-
-    // what this catches: the format change discarding a node's learned policy (the 5090's linear-ucb gen 34). A
-    // format-1 value (the algorithm's bytes) becomes the algorithm's part, the other parts empty.
-    #[test]
-    fn a_format_one_state_keeps_the_algorithm() {
-        let upgraded = LearnedLane::upgrade(1, serde_json::json!([7, 8, 9])).expect("test: format 1 upgrades"); // expect: the test's own assertion
-        let mut want = 3u64.to_le_bytes().to_vec();
-        want.extend_from_slice(&[7, 8, 9]);
-        for _ in 0..3 {
-            want.extend_from_slice(&0u64.to_le_bytes());
-        }
-        assert_eq!(upgraded, want);
-        assert_eq!(LearnedLane::upgrade(0, serde_json::json!([7])), None, "a file from before the envelope is not guessed at");
     }
 }

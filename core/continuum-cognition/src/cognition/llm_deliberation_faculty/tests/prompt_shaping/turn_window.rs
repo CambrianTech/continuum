@@ -387,7 +387,7 @@ async fn playback_captures_actual_dispatch_before_completion_and_cancellation() 
         let actual = calls.lock().expect("fixture request recorder");
         assert_eq!(actual.len(), 1, "playback reads never invoke inference");
         assert_eq!(
-            actual[0].request_id.to_string(),
+            actual[0].request_id,
             first.request_id
         );
         assert_eq!(

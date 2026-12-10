@@ -479,7 +479,7 @@ impl AIProviderAdapter for HeuristicInferenceAdapter {
         let input_tokens = estimate_prompt_tokens(&input_text);
         let output_tokens = estimate_prompt_tokens(&text);
 
-        let request_id = request.request_id.to_string();
+        let request_id = request.request_id;
 
         Ok(TextGenerationResponse {
             text,

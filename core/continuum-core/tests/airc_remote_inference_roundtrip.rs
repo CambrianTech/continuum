@@ -166,7 +166,7 @@ async fn round_trip() {
             estimated_cost: None,
         },
         response_time_ms: 123,
-        request_id: "test-req-1".to_string(),
+        request_id: continuum_engine::ai::RequestId::mint(),
         content: None,
         tool_calls: None,
         routing: None,

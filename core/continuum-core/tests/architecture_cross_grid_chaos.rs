@@ -327,7 +327,7 @@ async fn transport_remains_callable_after_peer_timeout() {
             estimated_cost: None,
         },
         response_time_ms: 1,
-        request_id: "chaos-recovery-req".to_string(),
+        request_id: continuum_engine::ai::RequestId::mint(),
         content: None,
         tool_calls: None,
         routing: None,

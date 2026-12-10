@@ -114,7 +114,7 @@ pub async fn apply_act(
     room_id: Uuid,
     chain: &ActChain,
     hands: Option<crate::identity::hands_context::HandsContext>,
-    issuing_generation: Option<String>,
+    issuing_generation: Option<crate::ai::RequestId>,
 ) -> ActOutcome {
     // no hands → cannot act (and tools were never offered)
     let Some(body) = cycle.acting() else {

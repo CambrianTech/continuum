@@ -69,7 +69,7 @@ async fn measured_reply_transport_retry_uses_each_quote() {
         serde_json::to_vec(&original).expect("fixture JSON"), None,
         FillReceipt {
             model: "fixture", prompt_tokens: 4,
-            prompt_quote: Some(PromptQuote { client: &adapter.client, dedicated_lane: true, caller: "fixture", reply: 120000, request_id: "reply-retry" }),
+            prompt_quote: Some(PromptQuote { client: &adapter.client, dedicated_lane: true, caller: "fixture", reply: 120000, request_id: crate::ai::RequestId::mint() }),
             admission: Some(DispatchAdmission { persona: uuid::Uuid::new_v4(), engine: None,
                 admission: RequestAdmission { window: 181826, lease: None, priced: PromptAdmission::EngineCounted } }),
         }, &mut None, || dispatched += 1,
@@ -354,7 +354,7 @@ async fn structured_overflow_survives_adapter_and_prepared_transport_retry() {
                     dedicated_lane: true,
                     caller: "fixture",
                     reply: 0,
-                    request_id: "fixture",
+                    request_id: crate::ai::RequestId::mint(),
                 }),
                 admission: None,
             },
@@ -790,7 +790,7 @@ async fn a_relaunch_refusal_resends_on_the_live_publish_and_never_on_a_timer() {
         let count = Arc::clone(&counter);
         async move {
             let n = count.fetch_add(1, Ordering::SeqCst) + 1;
-            drop(posted_tx.send(n));
+            posted_tx.send(n).expect("test: the test holds the receiver"); // expect: the test's own precondition
             if n == 1 { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK }
         }
     }));

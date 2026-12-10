@@ -19,7 +19,7 @@ impl OpenAICompatibleAdapter {
 
         let start = Instant::now();
         let endpoints = self.endpoints();
-        let request_id = request.request_id.to_string();
+        let request_id = request.request_id;
         let raw_model = request
             .model
             .as_deref()
@@ -513,7 +513,7 @@ impl OpenAICompatibleAdapter {
                         dedicated_lane: self.dedicated_lane,
                         caller: request.persona_id.as_deref().unwrap_or("non-persona"), // no persona: label the non-persona caller in a refusal; not a budget default
                         reply: request.max_tokens.unwrap_or(0), // absent max_tokens reserves no explicit output allowance
-                        request_id: &request_id,
+                        request_id,
                     }),
                 admission: dispatch_admission,
             },

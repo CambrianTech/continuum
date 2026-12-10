@@ -690,7 +690,7 @@ pub mod test_support {
             provider: "scripted".to_string(),
             usage: UsageMetrics::default(),
             response_time_ms: 0,
-            request_id: "scripted".to_string(),
+            request_id: crate::ai::RequestId::mint(),
             content: None,
             tool_calls,
             reasoning: None,

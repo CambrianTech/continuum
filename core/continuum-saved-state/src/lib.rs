@@ -14,16 +14,15 @@
 //! - provenance is recorded, never compared: the build that wrote a value is in its envelope;
 //!   whether a value still holds is the kind's declared format and contract, and how far to trust
 //!   a measurement is its observer's business, never the medium's;
-//! - one typed verdict per load ([`Loaded`]): `Absent | Matched | Upgraded | Diverged | Stale | Newer |
-//!   Older | Corrupt | Unrooted`, and one probe class per verdict (`state.load.<outcome>`, the kind a field),
+//! - one typed verdict per load ([`Loaded`]): `Absent | Matched | Diverged | Stale | Newer | Older |
+//!   Corrupt | Unrooted`, and one probe class per verdict (`state.load.<outcome>`, the kind a field),
 //!   probed when a key's verdict changes, never on every load;
 //! - the disk is read once per key in a process's life: the store is the only writer of its
 //!   files, so later loads answer from the process's copy and a save replaces it (`memory`);
 //! - a failed save never latches the owner dead: the store is asked again on the next save and
 //!   reports consecutive failures (`state.save.failed`, then `state.save.recovered`);
-//! - one migration seam ([`SavedState::upgrade`]): an older file read into the current value loads
-//!   as `Upgraded` and is rewritten by the next save, so moving a store onto the contract keeps
-//!   what a node already measured or was told (a serving pin, a knee);
+//! - no migration: a change to a kind's value, key or contract bumps its `FORMAT`, and a file of an
+//!   older one loads as `Older`, never read as the current shape;
 //! - the contract is compared field by field, so a mismatch names the field that changed;
 //! - a kind whose state can be re-measured says so in its type ([`Rebuildable`]) and only such a
 //!   kind may turn a non-match into an empty value; every other kind matches the verdict;
@@ -61,7 +60,7 @@ mod store;
 // Gated `cfg(any(test, feature = "test-fixtures"))` by its own inner attribute.
 pub mod round_trip;
 
-pub use kind::{adopt_bare, positional, Contract, Positional, Encoded, Key, Medium, OwnedFile, Rebuildable, Retention, SavedState, Seal, SealError, Sealed, Singleton, Undecodable, Unencodable};
+pub use kind::{positional, Contract, Positional, Encoded, Key, Medium, OwnedFile, Rebuildable, Retention, SavedState, Seal, SealError, Sealed, Singleton, Undecodable, Unencodable};
 pub use loaded::{CorruptCause, Loaded};
 pub use provenance::record_build;
 pub use store::{SaveError, Saved, Store};

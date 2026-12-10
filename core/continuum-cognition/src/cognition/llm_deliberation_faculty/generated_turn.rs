@@ -69,7 +69,7 @@ impl LlmDeliberationFaculty {
             let Some(view) = held.as_mut() else { return "no_view" };
             let outcome = match block {
                 Ok(block) => {
-                    let id = SourceId::new("generated", &response.request_id);
+                    let id = SourceId::new("generated", &response.request_id.to_string());
                     let element = element(self.persona_id, Producer::Tail, id.to_string().as_bytes());
                     view.generated(id, element, block, continuum_context::perceived::Visibility::default(), written_under);
                     "kept"

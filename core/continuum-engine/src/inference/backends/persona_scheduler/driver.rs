@@ -212,12 +212,12 @@ struct Driver<'c, 'm> {
 /// here, her owner, epoch and memory layout in the fork). A mind that does not verify is named and
 /// left on disk; she starts cold.
 fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, model: &str, log: &runtime::ModuleLogger) -> HashMap<PersonaId, Mind> {
-    // The saved-state contract's verdict: anything but a matched (or upgraded) value resumes nobody,
+    // The saved-state contract's verdict: anything but a matched value resumes nobody,
     // and the store probes which verdict it was (`state.load.<outcome>`). Every outcome is also
     // logged: at boot the probe sink may not be up yet (none of these probes reached the probe file
     // on the M5's first restore, 2026-11-19 04:03Z), and a restore that fails silently is the defect.
     let minds = match preserved.store.load(&continuum_saved_state::Singleton, &preserve::ServedModel { model: model.to_owned() }) {
-        continuum_saved_state::Loaded::Matched(minds) | continuum_saved_state::Loaded::Upgraded { value: minds, .. } => std::sync::Arc::unwrap_or_clone(minds).0,
+        continuum_saved_state::Loaded::Matched(minds) => std::sync::Arc::unwrap_or_clone(minds).0,
         continuum_saved_state::Loaded::Absent => return HashMap::new(),
         other => {
             log.warn(&format!("no preserved mind resumes: the saved minds load as {}", other.describe()));

@@ -887,7 +887,7 @@ mod tests {
                 estimated_cost: None,
             },
             response_time_ms: 250,
-            request_id: "stub-rid".to_string(),
+            request_id: crate::ai::RequestId::mint(),
             content: Some(vec![ContentPart::Text {
                 text: "stub adapter completion".to_string(),
             }]),

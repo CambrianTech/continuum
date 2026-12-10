@@ -3,7 +3,7 @@
 //! or sealed under her key). Its one in-memory copy holds the envelope's own bytes.
 
 use crate::envelope::{Read, Stamp};
-use crate::kind::{legacy_file_name, Encoded, Key, Medium, OwnedFile, Rebuildable, SavedState, Sealed, Unencodable};
+use crate::kind::{Encoded, Key, Medium, OwnedFile, Rebuildable, SavedState, Sealed, Unencodable};
 use crate::kind::Retention;
 use crate::loaded::{CorruptCause, Loaded};
 use crate::memory::{File, Judged, Slot};
@@ -108,12 +108,6 @@ impl<K: SavedState> Store<K> {
         self.dir.as_ref().map(|dir| dir.join(key.file_name(K::KIND)))
     }
 
-    /// MIGRATION, ONE RELEASE (card bf0574a4): the JSON file `key` lived in before the binary
-    /// envelope, read when its binary file is absent and removed once the binary file is placed.
-    fn legacy_path(&self, key: &K::Key) -> Option<PathBuf> {
-        self.dir.as_ref().map(|dir| dir.join(legacy_file_name(key, K::KIND)))
-    }
-
     /// The verdict on what is saved under `key`, judged against the `live` contract.
     pub fn load(&self, key: &K::Key, live: &K::Contract) -> Loaded<Arc<K::Value>> {
         self.load_at_generation(key, live).0
@@ -127,26 +121,11 @@ impl<K: SavedState> Store<K> {
         let path = self.path(key);
         let slot = crate::memory::slot(K::KIND, path.clone());
         let mut held = slot.lock();
-        let (loaded, mut generation) = match path.as_deref() {
+        let (loaded, generation) = match path.as_deref() {
             None => (Loaded::Unrooted, 0),
-            Some(path) => judge::<K>(&mut held, &Judging { path, legacy: self.legacy_path(key), key, live, medium: &self.medium }),
+            Some(path) => judge::<K>(&mut held, &Judging { path, key, live, medium: &self.medium }),
         };
         held.report(K::KIND, path.as_deref(), &loaded, generation);
-        // An upgraded value is written in the current format at once, so a kind that saves rarely (a
-        // pin, written only when an operator pins) finishes its migration on its first load, not at
-        // a save that may never come. A failed write is probed and the next load upgrades again.
-        if let Loaded::Upgraded { value, .. } = &loaded {
-            match self.place(key, live, value, Some(0)) {
-                Ok((saved, bytes)) => {
-                    held.placed(File::Bytes(bytes));
-                    generation = saved.generation;
-                }
-                Err(error) => {
-                    held.forget();
-                    continuum_base::probe!(class = "state.save.failed", kind = K::KIND, path = ?path, %error, "an upgraded value was not rewritten; the next load upgrades it again");
-                }
-            }
-        }
         (loaded, generation)
     }
 
@@ -219,24 +198,9 @@ impl<K: SavedState> Store<K> {
         let bytes = crate::envelope::encode::<K>(key, contract, value, &stamp).map_err(SaveError::Encode)?;
         let placed = self.medium.to_disk(&bytes).map_err(SaveError::Medium)?;
         continuum_host::durable::write_replace(&path, &placed).map_err(SaveError::Io)?;
-        self.remove_legacy(key)?;
         // the receipt names exactly the bytes placed on disk
         let digest = Sha256::digest(&placed).iter().map(|b| format!("{b:02x}")).collect();
         Ok((Saved { generation, digest }, bytes))
-    }
-
-    /// MIGRATION, ONE RELEASE (card bf0574a4): the JSON file is gone once the binary one is placed
-    /// or the key removed, so a later life never reads it again.
-    fn remove_legacy(&self, key: &K::Key) -> Result<(), SaveError> {
-        let Some(legacy) = self.legacy_path(key) else { return Ok(()) };
-        match std::fs::remove_file(&legacy) {
-            Ok(()) => {
-                continuum_base::probe!(class = "state.migrated", kind = K::KIND, path = %legacy.display(), "the JSON file from before the binary envelope is replaced");
-                Ok(())
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(SaveError::Io(e)),
-        }
     }
 
     /// Remove what is saved under `key` (an unpin). Nothing saved is not an error.
@@ -244,10 +208,6 @@ impl<K: SavedState> Store<K> {
         let Some(path) = self.path(key) else { return Err(SaveError::Unrooted) };
         let slot = crate::memory::slot(K::KIND, Some(path.clone()));
         let mut held = slot.lock();
-        if let Err(error) = self.remove_legacy(key) {
-            held.forget();
-            return Err(error);
-        }
         match std::fs::remove_file(&path) {
             Ok(()) => {
                 held.placed(File::Missing);
@@ -279,11 +239,9 @@ impl<K: SavedState> Store<K> {
     }
 }
 
-/// What a verdict is judged on: `key`'s file at `path` (or, absent, its JSON file from before the
-/// binary envelope at `legacy`), under the `live` contract, opened by `medium`.
+/// What a verdict is judged on: `key`'s file at `path`, under the `live` contract, opened by `medium`.
 struct Judging<'a, K: SavedState> {
     path: &'a Path,
-    legacy: Option<PathBuf>,
     key: &'a K::Key,
     live: &'a K::Contract,
     medium: &'a K::Medium,
@@ -303,7 +261,7 @@ fn read_file<M: Medium>(path: &Path, medium: &M) -> Result<Option<Vec<u8>>, Corr
 /// as one `Arc`) is reused while the live contract's bytes are the same (an aged kind's age moves,
 /// so it is judged on each load).
 fn judge<K: SavedState>(slot: &mut Slot, judging: &Judging<'_, K>) -> (Loaded<Arc<K::Value>>, u64) {
-    let Judging { path, legacy, key, live, medium } = judging;
+    let Judging { path, key, live, medium } = judging;
     let mut live_bytes = Vec::new();
     if live.encode(&mut live_bytes).is_err() {
         return (Loaded::Corrupt { cause: CorruptCause::Undecodable }, 0);
@@ -323,14 +281,7 @@ fn judge<K: SavedState>(slot: &mut Slot, judging: &Judging<'_, K>) -> (Loaded<Ar
         Some(_) => slot.hit(),
         None => {
             slot.disk_reads = slot.disk_reads.saturating_add(1);
-            let found = match read_file(path, *medium) {
-                Ok(None) => match legacy.as_deref() {
-                    Some(legacy) => read_file(legacy, *medium),
-                    None => Ok(None),
-                },
-                other => other,
-            };
-            slot.file = match found {
+            slot.file = match read_file(path, *medium) {
                 Ok(Some(bytes)) => Some(File::Bytes(bytes)),
                 Ok(None) => Some(File::Missing),
                 // not copied: a file that cannot be read or opened is read again by the next load
@@ -341,14 +292,14 @@ fn judge<K: SavedState>(slot: &mut Slot, judging: &Judging<'_, K>) -> (Loaded<Ar
     let verdict = match &slot.file {
         Some(File::Bytes(bytes)) => match crate::envelope::read(bytes) {
             Read::Binary(header) => (crate::envelope::verdict::<K>(&header, key, live, EpochMs::now().millis()), header.generation),
-            Read::Foreign => (crate::envelope::legacy::verdict::<K>(bytes, key, live), 0),
+            Read::Foreign => (Loaded::Corrupt { cause: CorruptCause::NotAnEnvelope }, 0),
             Read::Torn => (Loaded::Corrupt { cause: CorruptCause::Torn }, 0),
         },
         Some(File::Missing) | None => (Loaded::Absent, 0),
     };
     let (loaded, generation) = verdict;
     let generation = match loaded {
-        Loaded::Corrupt { cause: CorruptCause::OtherKind } | Loaded::Older { .. } | Loaded::Upgraded { .. } => 0,
+        Loaded::Corrupt { cause: CorruptCause::OtherKind } | Loaded::Older { .. } => 0,
         _ => generation,
     };
     let verdict = (loaded.map(Arc::new), generation);

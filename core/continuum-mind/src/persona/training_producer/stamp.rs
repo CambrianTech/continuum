@@ -70,8 +70,8 @@ pub struct ServedProvenance {
     pub model: String,
     /// `TextGenerationResponse::provider` — which adapter served it.
     pub provider: String,
-    /// `TextGenerationResponse::request_id` — the join back to the generation.
-    pub request_id: String,
+    /// The generation's request id: the join back to it.
+    pub request_id: crate::ai::RequestId,
 }
 
 /// Credit CAPTURED AT SELECTION, before any verdict exists (card 0d51573a).

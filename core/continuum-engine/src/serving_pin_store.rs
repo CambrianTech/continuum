@@ -41,10 +41,6 @@ impl SavedState for Pin {
     type Contract = ();
     type Value = StoredServingPin;
     type Medium = OwnedFile;
-    /// The file before the envelope was this value: adopted once, rewritten by the next save.
-    fn upgrade(found: u32, old: serde_json::Value) -> Option<Self::Value> {
-        continuum_saved_state::adopt_bare(found, old)
-    }
 }
 
 /// The pin file as a VALUE the daemon and the `serving/pin` · `serving/unpin`

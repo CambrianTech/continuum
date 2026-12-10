@@ -7,7 +7,6 @@
 #![cfg(any(test, feature = "test-fixtures"))]
 
 use crate::{CorruptCause, Loaded, OwnedFile, SaveError, SavedState, Store};
-use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fmt::Debug;
 use std::path::Path;
@@ -30,8 +29,7 @@ const KIND_LEN_AT: usize = FORMAT_AT + 4 + 8 + 8;
 pub fn every_outcome<K>(dir: &Path, key: K::Key, live: K::Contract, other: Option<K::Contract>, value: K::Value)
 where
     K: SavedState<Medium = OwnedFile>,
-    K::Key: Serialize,
-    K::Value: PartialEq + Debug + Serialize,
+    K::Value: PartialEq + Debug,
 {
     let kind = K::KIND;
     let value = Arc::new(value);
@@ -99,29 +97,14 @@ where
     assert!(behind(&path, b"{ not this envelope"));
     assert_eq!(store.load(&key, &live), Loaded::Corrupt { cause: CorruptCause::NotAnEnvelope }, "{kind}: a foreign file is Corrupt");
 
-    // the one-release migration: with no binary file, the JSON file a key lived in before it is
-    // read once, loads as Upgraded, and is gone once the next save places the binary file
-    let legacy = dir.join("kind").join(crate::kind::legacy_file_name(&key, K::KIND));
-    assert!(std::fs::remove_file(&path).is_ok());
-    let envelope = serde_json::json!({ "kind": K::KIND, "format": K::FORMAT, "generation": 9, "key": key, "contract": live, "value": *value });
-    assert!(behind(&legacy, envelope.to_string().as_bytes()));
-    assert_eq!(store.load(&key, &live), Loaded::Upgraded { value: Arc::clone(&value), from: K::FORMAT }, "{kind}: a JSON envelope from before the binary one is adopted, said so");
-    assert!(!legacy.exists(), "{kind}: the load itself writes the binary file and removes the JSON one");
-    assert_eq!(store.load(&key, &live), Loaded::Matched(Arc::clone(&value)), "{kind}: the next load reads the binary file");
-    restart(dir);
-    assert_eq!(store.load(&key, &live), Loaded::Matched(Arc::clone(&value)), "{kind}: and so does the next life");
-    assert!(std::fs::remove_file(&path).is_ok());
-    let bare = serde_json::to_value(&*value).unwrap_or_default(); // unwrap_or_default: a value that is not JSON upgrades from nothing, which the assert below names
-    assert!(behind(&legacy, bare.to_string().as_bytes()));
-    match K::upgrade(0, bare) {
-        Some(_) => assert_eq!(store.load(&key, &live), Loaded::Upgraded { value: Arc::clone(&value), from: 0 }, "{kind}: a file from before the envelope is adopted, said so"),
-        None => assert_eq!(store.load(&key, &live), Loaded::Older { found: 0, known: K::FORMAT }, "{kind}: a file from before the envelope is never read as matched"),
+    // no migration: a file of an older format is never read as the current shape
+    if let Some(older_format) = K::FORMAT.checked_sub(1) {
+        let mut older = saved.clone();
+        older[FORMAT_AT..FORMAT_AT + 4].copy_from_slice(&older_format.to_le_bytes());
+        assert!(behind(&path, &older));
+        assert_eq!(store.load(&key, &live), Loaded::Older { found: older_format, known: K::FORMAT }, "{kind}: an older format is refused, never upgraded");
     }
-    for left in [&legacy, &path] {
-        if left.exists() {
-            assert!(std::fs::remove_file(left).is_ok());
-        }
-    }
+    assert!(std::fs::remove_file(&path).is_ok());
     restart(dir);
 
     if let Some(other) = other {

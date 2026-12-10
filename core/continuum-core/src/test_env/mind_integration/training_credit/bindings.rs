@@ -61,7 +61,7 @@ use super::*;
             Err(CreditBindingError::MissingRevision(_))
         ));
         assert!(matches!(
-            reviewed::bind_submission_generation(&data, name, persona, room, &submitted, "missing")
+            reviewed::bind_submission_generation(&data, name, persona, room, &submitted, crate::persona::training_producer::test_support::id("missing"))
                 .await,
             Err(CreditBindingError::AmbiguousGeneration(_))
         ));
@@ -74,7 +74,7 @@ use super::*;
                 json!({
                     "collection": StagedCreditGeneration::COLLECTION,
                     "dbPath": format!("@persona:{name}"),
-                    "filter": {"submittedRequestId": "correction"}
+                    "filter": {"submittedRequestId": crate::persona::training_producer::test_support::id("correction")}
                 }),
             )
             .await
@@ -97,7 +97,7 @@ use super::*;
                 persona,
                 room,
                 &submitted,
-                "correction"
+                crate::persona::training_producer::test_support::id("correction")
             )
             .await,
             Err(CreditBindingError::AmbiguousGeneration(_))
@@ -113,7 +113,7 @@ use super::*;
             persona,
             room,
             &submitted,
-            "correction",
+            crate::persona::training_producer::test_support::id("correction"),
         )
         .await
         .unwrap();
@@ -131,14 +131,14 @@ use super::*;
             persona,
             room,
             &submitted,
-            "correction",
+            crate::persona::training_producer::test_support::id("correction"),
         )
         .await
         .unwrap();
         assert_eq!(retry.selection, bound.selection);
         assert!(matches!(
             reviewed::bind_submission_generation(
-                &reopened, name, persona, room, &submitted, "later"
+                &reopened, name, persona, room, &submitted, crate::persona::training_producer::test_support::id("later")
             )
             .await,
             Err(CreditBindingError::WrongSelection)
@@ -152,7 +152,7 @@ use super::*;
                 persona,
                 room,
                 &changed,
-                "correction"
+                crate::persona::training_producer::test_support::id("correction")
             )
             .await,
             Err(CreditBindingError::ConflictingSubmission(_))
@@ -165,7 +165,7 @@ use super::*;
             persona,
             room,
             &changed,
-            "correction"
+            crate::persona::training_producer::test_support::id("correction")
         )
         .await
         .is_err());
@@ -198,7 +198,7 @@ use super::*;
                 provider: "p".into(),
                 usage: crate::ai::UsageMetrics::default(),
                 response_time_ms: 0,
-                request_id: "r".into(),
+                request_id: crate::ai::RequestId::mint(),
                 content: None,
                 tool_calls: None,
                 reasoning: None,
@@ -514,7 +514,7 @@ use super::*;
         };
         let pending = |s: &airc_work::WorkSubmission, generation: &str| PendingSelection {
             publication: reviewed::Publication::of(room, s),
-            issuing_generation: generation.into(),
+            issuing_generation: crate::persona::training_producer::test_support::id(generation),
         };
 
 
@@ -582,7 +582,7 @@ use super::*;
         let (s3, m3) = (submission('3')?, submission('4')?);
         let mut explicit = turn("Explicit S, automatic M.");
         assert!(explicit.record(&settlement_acts(4), &[served_receipt("s3-gen", "model-a")], None, true).await);
-        reviewed::bind_submission_generation(&data, name, persona, room, &s3, "s3-gen").await?;
+        reviewed::bind_submission_generation(&data, name, persona, room, &s3, crate::persona::training_producer::test_support::id("s3-gen")).await?;
         let grown = [served_receipt("s3-gen", "model-a"), served_receipt("m3-gen", "model-a")];
         assert!(explicit.record(&settlement_acts(8), &grown, None, true).await);
         reviewed::record_pending(&data, name, persona, pending(&m3, "m3-gen")).await?;
@@ -619,7 +619,7 @@ use super::*;
             reviewed::read_one(&data, name, &retried.submission_id.as_uuid().to_string())
                 .await?
                 .ok_or("the pending row is retained")?;
-        assert_eq!(kept.selection.issuing_generation, "work-a");
+        assert_eq!(kept.selection.issuing_generation, crate::persona::training_producer::test_support::id("work-a"));
         let mut other = pending(&retried, "work-a");
         other.publication.instance = "another-instance".into();
         assert!(matches!(

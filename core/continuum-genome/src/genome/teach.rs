@@ -154,7 +154,7 @@ pub async fn teacher_generate(
         .generate_under(request, terms)
         .await
         .map_err(|e| CommandError::Internal(e.to_string()))?;
-    let receipt = GenerationReceipt::from_response(request_id.to_string(), &response);
+    let receipt = GenerationReceipt::from_response(request_id, &response);
     if let GenerationOutcome::Faulted { detail, .. } = &receipt.outcome {
         // An Ok transport response can still report failed generation. Its partial
         // text must not reach grading or become an apparently valid example.

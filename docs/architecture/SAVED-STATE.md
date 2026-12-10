@@ -189,7 +189,7 @@ pub enum Loaded<T, C> {
 3. **Save with a receipt**: `save()` returns `Saved{generation}` or a typed error, and **a failed save never latches the owner dead**. The trunk re-opens on the next save and counts consecutive failures in a probe, which fixes the capture latch by construction.
 4. **Retention by policy, with the eviction decision derived.** `Retention` plus `StateClass` produce the `TrackedDir` row and the `eviction_decisions` entry, so `standard_tracked_dirs` stops being a hand list and the `state/`, `run/` and `sentinel/` gaps close. `WhileReferenced` lets a **fork page** (key lifetime = fork lifetime) be dropped when its fork ends and swept at boot (no live owner). That fixes the fork leak without a budget constant. Forgetting is never a retention policy: a half-life is a constant. A derived fit persists its observer state, its Contract names what it depends on (the engine config), so a change loads `Diverged{what}` and its observer widens its variance (the controller pattern, card 8a983e31).
 5. **Stop custody**: every `SavedState` with in-flight saves registers as a `SettleBeforeStop` participant (generalizing `page_io`), so no save that has started is cut silently by an exit.
-6. **One migration seam**: `fn upgrade(from: u32, bytes) -> Result<Self, CorruptCause>`, recorded with a probe and deleted when the ratchet sees no file older than N. This replaces serde-default accretion, untagged Legacy enums and one-off folds.
+6. **No migration** (Joel, 2026-12-10: "There is no legacy"): a change to a kind's value, key or contract bumps its `FORMAT`, and a file of an older format loads as `Older`, refused, never read as the current shape. A kind whose state can be re-measured (`Rebuildable`) starts it again; a preserved mind starts cold once. This replaces serde-default accretion, untagged Legacy enums, one-off folds and the `upgrade` seam that was here (deleted with `adopt_bare` and the JSON-envelope reader).
 7. **A replay and validator hook** (goal 11): the trunk can round-trip every kind in a seconds-scale test (save, load, `Matched`; perturb each contract field, `Diverged{what}`), from one generic test instead of one test per owner.
 
 ### Where it lives (placement map vs crate graph)
@@ -258,9 +258,8 @@ implement `encode(&self, &mut Vec<u8>)` and `decode(&[u8])`; a contract also imp
 Option<&'static str>`. Nothing has a default. A byte value (`Vec<u8>`) is copied in place; a structured value may encode
 positionally (`positional::encode`, MessagePack arrays: no field names written) and says so in its own impl.
 
-**Migration, once:** a file that does not start with the magic is a JSON file from before this format. It is read once through the
-kind's `upgrade`, loads as `Upgraded`, and the next save writes it in binary. The JSON reader is deleted when no node reports
-`state.load.upgraded` over a deploy cycle (the same card as `adopt_bare`, bf0574a4).
+**No migration:** a file that does not start with the magic is not this envelope and loads as `Corrupt { NotAnEnvelope }`; an
+envelope of an older format loads as `Older`. Neither is read as the current shape.
 
 **Next, C1 on the trunk:** her checkpoint becomes sections (working memory, actions, thoughts, views by activity, act times, held
 tools, her continuation and checkpoint ladder, her sealed private part), each a block with the same kind of header. A save

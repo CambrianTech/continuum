@@ -73,10 +73,6 @@ impl SavedState for Demand {
     type Contract = ();
     type Value = Recorded;
     type Medium = OwnedFile;
-    /// The file before the envelope was this value: adopted once, rewritten by the next save.
-    fn upgrade(found: u32, old: serde_json::Value) -> Option<Self::Value> {
-        continuum_saved_state::adopt_bare(found, old)
-    }
 }
 /// Rebuildable for the lenient readers: the next partition re-records a demand it finds missing.
 /// The strict readers ([`TrainingDemand::clear`], [`TrainingDemand::records_all`]) match the verdict.
@@ -123,6 +119,13 @@ impl TrainingDemand {
     /// `persona`'s demand in `dir` (a tuner's own store, a test's temp dir); `None`: nothing persists.
     pub fn in_dir(dir: Option<&Path>, persona: Uuid) -> Self {
         Self { store: Store::new(dir.map(Path::to_path_buf)), persona }
+    }
+
+    /// The file this persona's demand is saved in (`None` unrooted): a test damages it to prove a
+    /// store that cannot answer is refused, never read as empty.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn file(&self) -> Option<PathBuf> {
+        self.store.path(&self.persona)
     }
 
     /// The stable key of one example: its content, so the same lived turn keys the same after a

@@ -205,7 +205,7 @@ mod tests {
             owner: Some(Uuid::new_v4()),
             staged_at_ms: at,
             generation_count: 1,
-            generation_request_ids: vec![Uuid::new_v4().to_string()],
+            generation_request_ids: vec![crate::ai::RequestId::mint()],
             matches_submission_claim: matches,
             predates_submission: true,
         }

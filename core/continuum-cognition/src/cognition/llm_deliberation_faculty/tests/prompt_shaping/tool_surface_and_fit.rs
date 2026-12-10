@@ -704,7 +704,7 @@ fn a_restart_follows_her_generated_turn_with_its_span() {
         provider: "local".into(),
         usage: crate::ai::UsageMetrics::default(),
         response_time_ms: 0,
-        request_id: act.to_string(),
+        request_id: act,
         content: Some(vec![call]),
         tool_calls: Some(vec![crate::ai::ToolCall { id: "toolu_1".into(), name: "work/list".into(), input: serde_json::json!({}) }]),
         reasoning: None,

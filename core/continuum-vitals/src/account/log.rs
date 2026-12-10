@@ -12,7 +12,9 @@ use continuum_engine::inference::engine_turn::{EncodeCounts, EngineDiverged, Mis
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 use uuid::Uuid;
 
-use super::{Loss, Ms, Record, Segment, TurnKey};
+use continuum_engine::ai::RequestId;
+
+use super::{Loss, Ms, Record, Segment};
 
 /// The node's account log's owner: one fixed id, so its log is found across restarts ("run-account" + 1).
 pub const ACCOUNT_OWNER: Uuid = Uuid::from_u128(0x7275_6e2d_6163_636f_756e_7400_0000_0001);
@@ -21,33 +23,20 @@ pub const ACCOUNT_OWNER: Uuid = Uuid::from_u128(0x7275_6e2d_6163_636f_756e_7400_
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Malformed;
 
-const FINISHED: u8 = 1;
-const SWAPPED: u8 = 2;
-const DIVERGED: u8 = 3;
-const SEGMENT: u8 = 4;
-const MEMORY: u8 = 5;
-const BEGAN: u8 = 6;
-const UNANSWERED: u8 = 7;
-const LOST: u8 = 8;
-/// A swap with what it copied. A `SWAPPED` record is one written before moves carried their bytes: it reads as a swap
-/// whose copies were not counted, so a window recorded before this layout keeps its swaps and their time.
-const SWAPPED_COPIED: u8 = 9;
-const MOVE_TIMED: u8 = 10;
+// One tag per record kind. The layout of 2026-12-10 (a turn keyed by its request id's 16 bytes, every record of a kind
+// one shape) starts its tags at 20: a record of an earlier layout reads as `Malformed`, never as this one.
+const FINISHED: u8 = 20;
+const SWAPPED: u8 = 21;
+const DIVERGED: u8 = 22;
+const SEGMENT: u8 = 23;
+const MEMORY: u8 = 24;
+const BEGAN: u8 = 25;
+const UNANSWERED: u8 = 26;
+const LOST: u8 = 27;
+const MOVE_TIMED: u8 = 28;
 /// Where the Core's time went over a span: its from and to, then each kind's time (decode, prefill, switch, resume,
 /// learn) as seconds and nanoseconds.
-const CORE_TIME: u8 = 11;
-/// A finished turn followed by how the device encoded its decoded tokens (replayed, unrecorded, another graph's,
-/// buffers freed, frees). A `FINISHED` record is one whose device kept no such counts, or written before it did.
-const FINISHED_ENCODED: u8 = 12;
-
-/// A turn key in the log: a request's id, or an arrival (a turn logged before every turn carried one), whose number is
-/// the process's own and is given afresh when read back.
-/// A request id's text, as logs before it was typed wrote it; read as `RequestId::named`, so the same text keys the same
-/// turn.
-const KEY_REQUEST_TEXT: u8 = 1;
-const KEY_ARRIVAL: u8 = 2;
-/// A request id's 16 bytes.
-const KEY_REQUEST: u8 = 3;
+const CORE_TIME: u8 = 29;
 
 struct Out(Vec<u8>);
 
@@ -73,13 +62,14 @@ impl Out {
             }
         }
     }
-    fn turn(&mut self, key: &TurnKey) {
-        match key {
-            TurnKey::Request(id) => {
-                self.u8(KEY_REQUEST);
-                self.uuid(id.as_uuid());
-            }
-            TurnKey::Arrival(_) => self.u8(KEY_ARRIVAL),
+    fn turn(&mut self, request: &RequestId) {
+        self.uuid(request.as_uuid());
+    }
+    /// Counts a device may not keep: a flag, then each when it is present.
+    fn counts<const N: usize>(&mut self, counts: Option<[u64; N]>) {
+        self.u8(u8::from(counts.is_some()));
+        for v in counts.into_iter().flatten() {
+            self.u64(v);
         }
     }
     fn loss(&mut self, loss: Loss) {
@@ -137,14 +127,18 @@ impl In<'_> {
         let len = usize::try_from(self.u64()?).map_err(|_| Malformed)?;
         String::from_utf8(self.take(len)?.to_vec()).map_err(|_| Malformed)
     }
-    /// A turn key: a request's id as written, or `arrival` (the reading process's own number) for one with none.
-    fn turn(&mut self, arrival: TurnKey) -> Result<TurnKey, Malformed> {
-        match self.u8()? {
-            KEY_REQUEST => Ok(TurnKey::Request(continuum_engine::ai::RequestId::of(self.uuid()?))),
-            KEY_REQUEST_TEXT => Ok(TurnKey::Request(continuum_engine::ai::RequestId::named(&self.text()?))),
-            KEY_ARRIVAL => Ok(arrival),
-            _ => Err(Malformed),
+    fn turn(&mut self) -> Result<RequestId, Malformed> {
+        Ok(RequestId::of(self.uuid()?))
+    }
+    fn counts<const N: usize>(&mut self) -> Result<Option<[u64; N]>, Malformed> {
+        if !self.flag()? {
+            return Ok(None);
         }
+        let mut counts = [0u64; N];
+        for v in &mut counts {
+            *v = self.u64()?;
+        }
+        Ok(Some(counts))
     }
     fn loss(&mut self) -> Result<Loss, Malformed> {
         let (code, n) = (self.u8()?, self.u64()?);
@@ -184,12 +178,12 @@ fn start_of(code: u8) -> Result<Option<Start>, Malformed> {
     })
 }
 
-/// One record's bytes. A finished turn's request id is not kept: the account joins turns by their interval, not by id.
-pub(super) fn encode(record: &Record<TurnKey>) -> Vec<u8> {
+/// One record's bytes.
+pub(super) fn encode(record: &Record<RequestId>) -> Vec<u8> {
     let mut out = Out(Vec::with_capacity(256));
     match record {
         Record::Finished { at, turn, measured: t } => {
-            out.u8(if t.encodes.is_some() { FINISHED_ENCODED } else { FINISHED });
+            out.u8(FINISHED);
             out.u64(*at);
             out.turn(turn);
             out.uuid(t.persona);
@@ -198,32 +192,21 @@ pub(super) fn encode(record: &Record<TurnKey>) -> Vec<u8> {
             out.maybe(t.boundary);
             out.maybe(t.learned_boundary);
             out.maybe(t.wait_ms);
-            // The three zeros hold the place of the batch counts a turn carried while steps could decode several minds:
-            // the record's layout is unchanged, so the windows already on disk still read.
             for v in [
                 t.prompt_tokens, t.reused_tokens, t.shared_prefix_tokens, t.checkpoint_ms, t.longest_service_gap_ms, t.switches, t.switch_ms,
-                t.prefill_ms, t.decode_ms, t.forward_ms, t.graphs_reused, 0, 0, 0, t.gpu_ms, t.sample_ms,
-                t.generated, t.total_ms,
+                t.prefill_ms, t.decode_ms, t.forward_ms, t.graphs_reused, t.gpu_ms, t.sample_ms, t.generated, t.total_ms,
             ] {
                 out.u64(v);
             }
-            if let Some(e) = t.encodes {
-                for v in [e.replayed, e.unrecorded, e.other_graph, e.buffers_freed, e.frees] {
-                    out.u64(v);
-                }
-            }
+            out.counts(t.encodes.map(|e| [e.replayed, e.unrecorded, e.other_graph, e.buffers_freed, e.frees]));
         }
         Record::Swapped { at, persona, took, copied } => {
-            out.u8(if copied.is_some() { SWAPPED_COPIED } else { SWAPPED });
+            out.u8(SWAPPED);
             out.u64(*at);
             out.uuid(*persona);
             out.u64(took.as_secs());
             out.u64(u64::from(took.subsec_nanos()));
-            if let Some(c) = copied {
-                for v in [c.kv_bytes, c.rs_bytes, c.kept_rows, c.waited, c.move_id] {
-                    out.u64(v);
-                }
-            }
+            out.counts(copied.map(|c| [c.kv_bytes, c.rs_bytes, c.kept_rows, c.waited, c.move_id]));
         }
         Record::CoreTime { at, time } => {
             out.u8(CORE_TIME);
@@ -286,33 +269,24 @@ pub(super) fn encode(record: &Record<TurnKey>) -> Vec<u8> {
     out.0
 }
 
-/// A record read back, keyed by `key` when it is a finished turn.
-pub(super) fn decode(bytes: &[u8], key: TurnKey) -> Result<Record<TurnKey>, Malformed> {
+/// A record read back.
+pub(super) fn decode(bytes: &[u8]) -> Result<Record<RequestId>, Malformed> {
     let mut b = In(bytes);
     let tag = b.u8()?;
     let at: Ms = b.u64()?;
     Ok(match tag {
-        FINISHED | FINISHED_ENCODED => {
-            let key = b.turn(key)?;
+        FINISHED => {
+            let key = b.turn()?;
             let persona = b.uuid()?;
             let one_off = b.flag()?;
             let start = start_of(b.u8()?)?;
             let (boundary, learned_boundary, wait_ms) = (b.maybe()?, b.maybe()?, b.maybe()?);
-            let mut v = [0u64; 18];
+            let mut v = [0u64; 15];
             for slot in &mut v {
                 *slot = b.u64()?;
             }
-            let [prompt_tokens, reused_tokens, shared_prefix_tokens, checkpoint_ms, longest_service_gap_ms, switches, switch_ms, prefill_ms, decode_ms, forward_ms, graphs_reused, _, _, _, gpu_ms, sample_ms, generated, total_ms] = v;
-            let encodes = match tag {
-                FINISHED_ENCODED => Some(EncodeCounts {
-                    replayed: b.u64()?,
-                    unrecorded: b.u64()?,
-                    other_graph: b.u64()?,
-                    buffers_freed: b.u64()?,
-                    frees: b.u64()?,
-                }),
-                _ => None,
-            };
+            let [prompt_tokens, reused_tokens, shared_prefix_tokens, checkpoint_ms, longest_service_gap_ms, switches, switch_ms, prefill_ms, decode_ms, forward_ms, graphs_reused, gpu_ms, sample_ms, generated, total_ms] = v;
+            let encodes = b.counts()?.map(|[replayed, unrecorded, other_graph, buffers_freed, frees]| EncodeCounts { replayed, unrecorded, other_graph, buffers_freed, frees });
             let measured = Served {
                 persona,
                 one_off,
@@ -339,14 +313,11 @@ pub(super) fn decode(bytes: &[u8], key: TurnKey) -> Result<Record<TurnKey>, Malf
             };
             Record::Finished { at, turn: key, measured }
         }
-        SWAPPED | SWAPPED_COPIED => {
+        SWAPPED => {
             let persona = b.uuid()?;
             let (secs, nanos) = (b.u64()?, b.u64()?);
             let took = std::time::Duration::new(secs, u32::try_from(nanos).map_err(|_| Malformed)?);
-            let copied = match tag {
-                SWAPPED_COPIED => Some(continuum_engine::inference::engine_swap::Traffic { kv_bytes: b.u64()?, rs_bytes: b.u64()?, kept_rows: b.u64()?, waited: b.u64()?, move_id: b.u64()? }),
-                _ => None,
-            };
+            let copied = b.counts()?.map(|[kv_bytes, rs_bytes, kept_rows, waited, move_id]| continuum_engine::inference::engine_swap::Traffic { kv_bytes, rs_bytes, kept_rows, waited, move_id });
             Record::Swapped { at, persona, took, copied }
         }
         CORE_TIME => {
@@ -379,8 +350,8 @@ pub(super) fn decode(bytes: &[u8], key: TurnKey) -> Result<Record<TurnKey>, Malf
             Record::Segment { at, segment: Segment { build: b.text()?, pid } }
         }
         MEMORY => Record::Memory { at, free: b.u64()?, ours: b.maybe()? },
-        BEGAN => Record::Began { at, turn: b.turn(key)?, persona: b.uuid()? },
-        UNANSWERED => Record::Unanswered { at, turn: b.turn(key)?, persona: b.uuid()? },
+        BEGAN => Record::Began { at, turn: b.turn()?, persona: b.uuid()? },
+        UNANSWERED => Record::Unanswered { at, turn: b.turn()?, persona: b.uuid()? },
         LOST => Record::Lost { at, since: b.u64()?, loss: b.loss()? },
         _ => return Err(Malformed),
     })
@@ -392,7 +363,7 @@ pub(super) struct Unrecorded;
 
 /// Say `record` to the node's capture writer: it never waits on the disk. A record kind the log does not keep is said
 /// as nothing.
-pub(super) fn say(record: &Record<TurnKey>) -> Result<(), Unrecorded> {
+pub(super) fn say(record: &Record<RequestId>) -> Result<(), Unrecorded> {
     let bytes = encode(record);
     if bytes.is_empty() {
         return Ok(());
@@ -472,8 +443,9 @@ mod tests {
     fn every_record_reads_back_as_it_was_written() {
         let her = Uuid::from_u128(0x8044);
         let (first, second) = (RequestId::mint(), RequestId::mint());
-        let records: Vec<Record<TurnKey>> = vec![
-            Record::Finished { at: 1, turn: TurnKey::Arrival(0), measured: turn(her) },
+        let records: Vec<Record<RequestId>> = vec![
+            Record::Finished { at: 1, turn: RequestId::mint(), measured: turn(her) },
+            Record::Finished { at: 1, turn: RequestId::mint(), measured: Served { encodes: None, ..turn(her) } },
             Record::Swapped { at: 2, persona: her, took: Duration::new(3, 24_000), copied: None },
             Record::Swapped { at: 2, persona: her, took: Duration::new(0, 105_000_000), copied: Some(continuum_engine::inference::engine_swap::Traffic { kv_bytes: 12_288, rs_bytes: 20_201_472, kept_rows: 24, waited: 1, move_id: 7 }) },
             Record::CoreTime { at: 2, time: continuum_engine::inference::engine_time::EngineTime { from_ms: 1, to_ms: 2, decode: Duration::from_micros(310), prefill: Duration::new(0, 7), switch: Duration::from_millis(1), resume: Duration::ZERO, learn: Duration::from_secs(3) } },
@@ -483,26 +455,22 @@ mod tests {
             Record::Segment { at: 4, segment: crate::account::Segment { build: "eda68d6943".into(), pid: 52_885 } },
             Record::Memory { at: 5, free: 44_530_230_886, ours: Some(22_533 * 1_048_576) },
             Record::Memory { at: 6, free: 1, ours: None },
-            Record::Began { at: 7, turn: TurnKey::Request(first), persona: her },
-            Record::Unanswered { at: 8, turn: TurnKey::Request(first), persona: her },
-            Record::Finished { at: 9, turn: TurnKey::Request(second), measured: turn(her) },
+            Record::Began { at: 7, turn: first, persona: her },
+            Record::Unanswered { at: 8, turn: first, persona: her },
+            Record::Finished { at: 9, turn: second, measured: turn(her) },
             Record::Lost { since: 10, at: 10, loss: crate::account::Loss::Unrecorded },
             Record::Lost { since: 0, at: 11, loss: crate::account::Loss::Unread(2) },
             Record::Lost { since: 6, at: 12, loss: crate::account::Loss::Dropped(3) },
         ];
         for record in &records {
             let bytes = encode(record);
-            assert_eq!(decode(&bytes, TurnKey::Arrival(0)).as_ref(), Ok(record), "{record:?}");
-            assert_eq!(decode(&bytes[..bytes.len() - 1], TurnKey::Arrival(0)), Err(Malformed), "a truncated record is refused");
+            assert_eq!(decode(&bytes).as_ref(), Ok(record), "{record:?}");
+            assert_eq!(decode(&bytes[..bytes.len() - 1]), Err(Malformed), "a truncated record is refused");
         }
-        // what this catches: a log written before the id was typed keyed a turn by its id's text; it reads as the id that
-        // text names, so a turn begun and ended under the old writer still joins
-        let mut old = encode(&Record::Began { at: 7, turn: TurnKey::Arrival(0), persona: her });
-        let text = first.to_string();
-        let key = 1 + 8; // after the record's tag and its time
-        assert_eq!(old[key], KEY_ARRIVAL);
-        old.splice(key..=key, [vec![KEY_REQUEST_TEXT], (text.len() as u64).to_le_bytes().to_vec(), text.into_bytes()].concat());
-        assert_eq!(decode(&old, TurnKey::Arrival(0)), Ok(Record::Began { at: 7, turn: TurnKey::Request(first), persona: her }));
+        // what this catches: a record of an earlier layout (its tag below 20) read as this one, its bytes taken for an id
+        let mut earlier = encode(&records[0]);
+        earlier[0] = 1;
+        assert_eq!(decode(&earlier), Err(Malformed));
     }
 
     // what this catches (the M5's before/after windows straddle a deploy): a store that starts empty in every process, so
@@ -514,11 +482,11 @@ mod tests {
         let class = fixture_class(dir.path());
         let delivery = Delivery::inline(fixture_class(dir.path()));
         let her = Uuid::from_u128(0x75ec);
-        let said: Vec<Record<TurnKey>> = vec![
+        let said: Vec<Record<RequestId>> = vec![
             Record::Segment { at: 1_000, segment: crate::account::Segment { build: "d28726b1c3".into(), pid: 1 } },
-            Record::Finished { at: 61_000, turn: TurnKey::Arrival(0), measured: turn(her) },
+            Record::Finished { at: 61_000, turn: RequestId::mint(), measured: turn(her) },
             // her next turn stalls through the restart, and the account had missed facts before it: both outlive the process
-            Record::Began { at: 90_000, turn: TurnKey::Request(RequestId::mint()), persona: her },
+            Record::Began { at: 90_000, turn: RequestId::mint(), persona: her },
             Record::Lost { since: 61_000, at: 100_000, loss: crate::account::Loss::Dropped(2) },
         ];
         for record in &said {

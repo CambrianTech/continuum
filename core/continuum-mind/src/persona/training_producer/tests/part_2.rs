@@ -275,11 +275,10 @@ use super::*;
         let mut receipts = vec![receipt("failed-before-serving")];
         assert!(served_provenance(&receipts).is_none());
         receipts.push(GenerationReceipt {
-            submitted_request_id: "submitted-a".into(),
+            submitted_request_id: crate::persona::training_producer::test_support::id("submitted-a"),
             outcome: GenerationOutcome::Served {
                 model: "actual-a".into(),
                 provider: "provider-a".into(),
-                provider_request_id: Some("provider-request-a".into()),
             },
             capture: None,
             genes: Vec::new(),
@@ -289,13 +288,12 @@ use super::*;
         receipts.push(receipt("failed-after-serving"));
         let homogeneous = served_provenance(&receipts).unwrap();
         assert_eq!(homogeneous.model, "actual-a");
-        assert_eq!(homogeneous.request_id, "provider-request-a");
+        assert_eq!(homogeneous.request_id, crate::persona::training_producer::test_support::id("submitted-a"));
         receipts.push(GenerationReceipt {
-            submitted_request_id: "submitted-b".into(),
+            submitted_request_id: crate::persona::training_producer::test_support::id("submitted-b"),
             outcome: GenerationOutcome::Served {
                 model: "actual-b".into(),
                 provider: "provider-a".into(),
-                provider_request_id: None,
             },
             capture: None,
             genes: Vec::new(),
@@ -307,12 +305,11 @@ use super::*;
         last.outcome = GenerationOutcome::Served {
             model: "actual-a".into(),
             provider: "provider-b".into(),
-            provider_request_id: None,
         };
         assert!(served_provenance(&receipts).is_none());
         assert_eq!(
             served_provenance(&receipts[3..]).unwrap().request_id,
-            "submitted-b"
+            crate::persona::training_producer::test_support::id("submitted-b")
         );
     }
 
@@ -373,7 +370,7 @@ use super::*;
                 provider: "p".into(),
                 usage: crate::ai::UsageMetrics::default(),
                 response_time_ms: 0,
-                request_id: "r".into(),
+                request_id: crate::ai::RequestId::mint(),
                 content: None,
                 tool_calls: tool.map(|(name, input)| vec![crate::ai::ToolCall { id: uuid::Uuid::new_v4().to_string(), name: name.into(), input }]),
                 reasoning: None,
@@ -433,7 +430,7 @@ use super::*;
                 provider: "p".into(),
                 usage: crate::ai::UsageMetrics::default(),
                 response_time_ms: 0,
-                request_id: "r".into(),
+                request_id: crate::ai::RequestId::mint(),
                 content: None,
                 tool_calls: tool.map(|(name, input)| vec![crate::ai::ToolCall { id: uuid::Uuid::new_v4().to_string(), name: name.into(), input }]),
                 reasoning: Some("let me organize the situation".into()),

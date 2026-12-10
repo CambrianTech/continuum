@@ -261,18 +261,15 @@ pub(super) const DEFERRED: &[(&str, &str)] = &[
         (
             "state",
             "8a983e31: the decode knee, prefill rate and lane footprint files still written here \
-             by hand move onto the saved-state contract with their observers (controller card); \
-             bf0574a4: each kind's pre-envelope upgrade (adopt_bare) is removed once no node \
-             reports state.load.upgraded over a deploy cycle. Bounded meanwhile by one file per key",
+             by hand move onto the saved-state contract with their observers (controller card). \
+             Bounded meanwhile by one file per key",
         ),
         (
             "training-demand",
-            "bf0574a4: the pre-envelope upgrade leaves once no node reports state.load.upgraded \
-             over a deploy cycle; bounded by one file per persona with parked examples",
+            "bounded by one file per persona with parked examples",
         ),
         (
             "training-rate",
-            "bf0574a4: one file per node, one row per (base, chunk) ever trained; nothing to \
-             evict, only the upgrade seam to retire",
+            "one file per node, one row per (base, chunk) ever trained; nothing to evict",
         ),
 ];

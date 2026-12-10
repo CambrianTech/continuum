@@ -633,7 +633,7 @@ impl LlamaCppBackend {
         let frames = scheduler.snapshot();
         continuum_base::probe!(
             class = "persona.engine.enqueued",
-            request = ?turn.request,
+            request = %turn.request,
             persona = ?persona_id,
             stream = ?stream,
             prompt_tokens = prompt_tokens,

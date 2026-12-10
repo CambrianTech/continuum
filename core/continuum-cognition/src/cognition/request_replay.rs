@@ -652,7 +652,7 @@ mod tests {
             provider: "explicit-provider".into(),
             usage: crate::ai::UsageMetrics::default(),
             response_time_ms: 0,
-            request_id: "provider-response".into(),
+            request_id: crate::ai::RequestId::mint(),
             content: None,
             tool_calls: Some(vec![crate::ai::ToolCall {
                 id: "proposed-write".into(),

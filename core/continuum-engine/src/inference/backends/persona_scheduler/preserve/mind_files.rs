@@ -128,10 +128,7 @@ impl Preserved {
     /// Her blocks and token history back from the files `mind` names, under her custody.
     pub(in crate::inference::backends::persona_scheduler) fn restore(&mut self, tier: &mut UnifiedTier<'_, '_>, mind: &PreservedMind) -> Result<Restored, RestoreRefusal> {
         self.take_custody(mind.persona).map_err(RestoreRefusal::Custody)?;
-        let held = match &mind.tokens {
-            Tokens::File { name, count } => self.read_tokens(name, *count)?,
-            Tokens::Migrating(held) => held.clone(),
-        };
+        let held = self.read_tokens(&mind.tokens.name, mind.tokens.count)?;
         let id = MindId { persona: PersonaId(mind.persona), epoch: Epoch(mind.epoch) };
         let kv = mind.kv.as_deref().map(|name| self.path(name));
         let mut blocks = tier.restore(id, &self.path(&mind.record), kv.as_deref(), mind.generation)?;
@@ -203,7 +200,7 @@ impl Preserved {
             generation: generation.number(),
             record,
             kv: in_kv.then_some(kv),
-            tokens: Tokens::File { name: tokens, count: held.len() as u64 },
+            tokens: Tokens { name: tokens, count: held.len() as u64 },
             checkpoints,
             shadow,
             answered: answered.map(|(request, end)| super::PreservedAnswer { request, end: end as u64 }),

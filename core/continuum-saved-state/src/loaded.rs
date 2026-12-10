@@ -10,16 +10,13 @@ pub enum Loaded<T> {
     Absent,
     /// The saved value, valid under the live contract.
     Matched(T),
-    /// A file of an older format the kind's [`crate::SavedState::upgrade`] read into the current
-    /// value; the next save writes it at the current format.
-    Upgraded { value: T, from: u32 },
     /// Saved under another contract: `what` is the first contract field that differs.
     Diverged { what: String },
     /// Older than the kind's measured retention age.
     Stale { age: Duration, max_age: Duration },
     /// Written by a newer format than this build knows.
     Newer { found: u32, known: u32 },
-    /// Written by an older format; `found` 0 is a file from before the envelope.
+    /// Written by an older format.
     Older { found: u32, known: u32 },
     /// The bytes are there and cannot be trusted.
     Corrupt { cause: CorruptCause },
@@ -32,7 +29,7 @@ pub enum Loaded<T> {
 pub enum CorruptCause {
     /// It exists and could not be read.
     Unreadable(std::io::ErrorKind),
-    /// It is neither this envelope nor a JSON file from before it (a foreign write).
+    /// It is not this envelope (a foreign write).
     NotAnEnvelope,
     /// It starts as this envelope and does not hold a whole one (a torn write).
     Torn,
@@ -51,7 +48,6 @@ impl<T> Loaded<T> {
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Loaded<U> {
         match self {
             Loaded::Matched(value) => Loaded::Matched(f(value)),
-            Loaded::Upgraded { value, from } => Loaded::Upgraded { value: f(value), from },
             Loaded::Absent => Loaded::Absent,
             Loaded::Diverged { what } => Loaded::Diverged { what },
             Loaded::Stale { age, max_age } => Loaded::Stale { age, max_age },
@@ -66,7 +62,7 @@ impl<T> Loaded<T> {
     /// caller that must refuse rather than start empty (it matches the variants it can act on).
     pub fn matched(self) -> Result<T, Loaded<std::convert::Infallible>> {
         match self {
-            Loaded::Matched(value) | Loaded::Upgraded { value, .. } => Ok(value),
+            Loaded::Matched(value) => Ok(value),
             Loaded::Absent => Err(Loaded::Absent),
             Loaded::Diverged { what } => Err(Loaded::Diverged { what }),
             Loaded::Stale { age, max_age } => Err(Loaded::Stale { age, max_age }),
@@ -82,7 +78,6 @@ impl<T> Loaded<T> {
         match self {
             Loaded::Absent => "state.load.absent",
             Loaded::Matched(_) => "state.load.matched",
-            Loaded::Upgraded { .. } => "state.load.upgraded",
             Loaded::Diverged { .. } => "state.load.diverged",
             Loaded::Stale { .. } => "state.load.stale",
             Loaded::Newer { .. } => "state.load.newer",
@@ -97,7 +92,6 @@ impl<T> Loaded<T> {
         match self {
             Loaded::Absent => "nothing saved".into(),
             Loaded::Matched(_) => "matched".into(),
-            Loaded::Upgraded { from, .. } => format!("upgraded from format {from}"),
             Loaded::Diverged { what } => format!("saved under another {what}"),
             Loaded::Stale { age, max_age } => format!("{}s old, valid for {}s", age.as_secs(), max_age.as_secs()),
             Loaded::Newer { found, known } => format!("format {found}, newer than this build's {known}"),

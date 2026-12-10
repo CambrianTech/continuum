@@ -296,10 +296,10 @@ impl LlmDeliberationFaculty {
         );
         let receipt = match &gen_result {
             Ok(response) => {
-                crate::ai::provenance::GenerationReceipt::from_response(request_id.to_string(), response)
+                crate::ai::provenance::GenerationReceipt::from_response(request_id, response)
             }
             Err(error) => {
-                crate::ai::provenance::GenerationReceipt::faulted(request_id.to_string(), error.to_string())
+                crate::ai::provenance::GenerationReceipt::faulted(request_id, error.to_string())
             }
         };
         // Counted where the served receipt is made, the one producer of the facts her service

@@ -53,13 +53,6 @@ pub enum Record<K> {
     Lost { since: Ms, at: Ms, loss: Loss },
 }
 
-/// What joins a turn's admission to its end: the request it served, or for a record logged before every turn carried one,
-/// the order it was read back in (such a turn's interval is its measured length back from its end).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TurnKey {
-    Request(continuum_engine::ai::RequestId),
-    Arrival(u64),
-}
 
 /// One process's run: the build it runs and its process id.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]

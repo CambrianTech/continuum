@@ -632,7 +632,7 @@ fn fake_response(
             estimated_cost: None,
         },
         response_time_ms: 0,
-        request_id: "test".to_string(),
+        request_id: crate::ai::RequestId::mint(),
         content: None,
         tool_calls: None,
         reasoning: None,

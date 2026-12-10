@@ -562,13 +562,13 @@ impl Workspace {
     /// selection as the decision, never from the turn-wide receipts, whose order is
     /// phase-then-faculty. Its tool calls carry it, so a command can bind what she submits to
     /// the turn that made it (card fe8554d2).
-    pub fn decision_generation(&self) -> Option<String> {
+    pub fn decision_generation(&self) -> Option<crate::ai::RequestId> {
         self.winning_verdict().and_then(|c| {
             c.receipts
                 .iter()
                 .rev()
                 .find(|r| matches!(r.outcome, crate::ai::provenance::GenerationOutcome::Served { .. }))
-                .map(|r| r.submitted_request_id.clone())
+                .map(|r| r.submitted_request_id)
         })
     }
 

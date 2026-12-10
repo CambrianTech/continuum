@@ -106,7 +106,7 @@
             provider: "fixture".into(),
             usage: Default::default(),
             response_time_ms: 1,
-            request_id: "r".into(),
+            request_id: continuum_engine::ai::RequestId::mint(),
             content: None,
             tool_calls: None,
             reasoning: None,

@@ -134,7 +134,7 @@ impl<'a> Cursor<'a> {
 /// What the bytes on disk are.
 pub(crate) enum Read<'a> {
     Binary(Header<'a>),
-    /// Not this envelope: a JSON file from before it (`legacy`), or debris.
+    /// Not this envelope: debris.
     Foreign,
     /// The magic and then bytes that do not hold a whole envelope: a torn write.
     Torn,
@@ -168,8 +168,8 @@ pub(crate) fn read(bytes: &[u8]) -> Read<'_> {
     }
 }
 
-/// The generation of the envelope in `bytes`; 0 for anything that is not one (absent, torn, a file
-/// from before the binary envelope), which the next write supersedes.
+/// The generation of the envelope in `bytes`; 0 for anything that is not one (absent, torn, debris),
+/// which the next write supersedes.
 pub(crate) fn generation_of(bytes: &[u8]) -> u64 {
     match read(bytes) {
         Read::Binary(header) => header.generation,
@@ -206,65 +206,10 @@ pub(crate) fn verdict<K: SavedState>(header: &Header<'_>, key: &K::Key, live: &K
         }
     }
     if header.format < K::FORMAT {
-        return match K::upgrade_body(header.format, header.body) {
-            Some(value) => Loaded::Upgraded { value, from: header.format },
-            None => Loaded::Older { found: header.format, known: K::FORMAT },
-        };
+        return Loaded::Older { found: header.format, known: K::FORMAT };
     }
     match K::Value::decode(header.body) {
         Ok(value) => Loaded::Matched(value),
         Err(_) => Loaded::Corrupt { cause: CorruptCause::Undecodable },
-    }
-}
-
-/// MIGRATION, ONE RELEASE (card bf0574a4): the JSON envelope every kind wrote before the binary one,
-/// read once, loaded as `Upgraded`, and replaced by the next save. Deleted with `adopt_bare`.
-pub(crate) mod legacy {
-    use crate::kind::SavedState;
-    use crate::loaded::{CorruptCause, Loaded};
-    use serde_json::Value;
-
-    /// The verdict on a JSON file for `key` under `live`: its value when it was this kind's envelope
-    /// at this format for this key under this contract (or the kind's own upgrade of an older one).
-    pub(crate) fn verdict<K: SavedState>(bytes: &[u8], key: &K::Key, live: &K::Contract) -> Loaded<K::Value> {
-        let mut doc = match serde_json::from_slice::<Value>(bytes) { // disk boundary: a file from before the binary envelope, read once
-            Ok(Value::Object(doc)) => doc,
-            Ok(bare) => return older::<K>(0, bare),
-            Err(_) => return Loaded::Corrupt { cause: CorruptCause::NotAnEnvelope },
-        };
-        let (Some(Value::String(kind)), Some(format)) = (doc.get("kind"), doc.get("format").and_then(Value::as_u64)) else {
-            return older::<K>(0, Value::Object(doc));
-        };
-        if kind != K::KIND {
-            return Loaded::Corrupt { cause: CorruptCause::OtherKind };
-        }
-        let found = u32::try_from(format).unwrap_or(u32::MAX); // unwrap_or: a format past u32 is newer than any build
-        if found > K::FORMAT {
-            return Loaded::Newer { found, known: K::FORMAT };
-        }
-        let value = doc.remove("value").unwrap_or(Value::Null); // unwrap_or: an envelope with no value upgrades from nothing, which the kind refuses
-        if found < K::FORMAT {
-            return older::<K>(found, value);
-        }
-        match doc.remove("key").map(serde_json::from_value::<K::Key>) { // disk boundary: the legacy envelope's key
-            Some(Ok(stored)) if stored == *key => {}
-            Some(Ok(_)) => return Loaded::Corrupt { cause: CorruptCause::OtherKey },
-            Some(Err(_)) | None => return Loaded::Corrupt { cause: CorruptCause::Undecodable },
-        }
-        let Ok(live_doc) = serde_json::to_value(live) else { return Loaded::Corrupt { cause: CorruptCause::Undecodable } }; // disk boundary: the live contract in the legacy envelope's shape
-        if doc.get("contract") != Some(&live_doc) {
-            return Loaded::Diverged { what: "contract".into() };
-        }
-        match serde_json::from_value::<K::Value>(value) { // disk boundary: the legacy envelope's value
-            Ok(value) => Loaded::Upgraded { value, from: found },
-            Err(_) => Loaded::Corrupt { cause: CorruptCause::Undecodable },
-        }
-    }
-
-    fn older<K: SavedState>(found: u32, old: Value) -> Loaded<K::Value> {
-        match K::upgrade(found, old) {
-            Some(value) => Loaded::Upgraded { value, from: found },
-            None => Loaded::Older { found, known: K::FORMAT },
-        }
     }
 }

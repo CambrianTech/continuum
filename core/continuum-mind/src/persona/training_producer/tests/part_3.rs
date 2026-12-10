@@ -28,7 +28,7 @@ use super::*;
             provider: "fixture-provider".into(),
             usage: crate::ai::UsageMetrics::default(),
             response_time_ms: 0,
-            request_id: "req-lived".into(),
+            request_id: crate::ai::RequestId::mint(),
             content: None,
             tool_calls: Some(vec![crate::ai::ToolCall {
                 id: "t1".into(),

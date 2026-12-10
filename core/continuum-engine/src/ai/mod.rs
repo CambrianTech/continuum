@@ -17,7 +17,7 @@
 //! deepseek.initialize().await?;
 //! registry.register(Arc::new(deepseek), 0);
 //!
-//! let mut anthropic = AnthropicAdapter::new();
+//! let mut anthropic = AnthropicAdapter::new()?;
 //! anthropic.initialize().await?;
 //! registry.register(Arc::new(anthropic), 1);
 //!

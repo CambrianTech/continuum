@@ -190,7 +190,7 @@ impl FramePromptCaptureSink {
 
 impl PromptCaptureSink for FramePromptCaptureSink {
     fn submitted(&self, call: &PromptCall, request: &TextGenerationRequest) -> Option<CaptureToken> {
-        let key = CallKey { session_id: self.session_id, request_id: call.request_id.to_string() };
+        let key = CallKey { session_id: self.session_id, request_id: call.request_id };
         let head = SubmittedHead {
             key: key.clone(),
             build_sha: env!("CONTINUUM_BUILD_GIT_SHA").to_owned(),
@@ -343,13 +343,12 @@ mod tests {
         let playback = Playback::at(dir.path(), persona);
         let page = playback.page(None, false, NonZeroUsize::new(10).expect("ten")).expect("interleaved lifecycle");
         assert!(page.issues.is_empty(), "{:?}", page.issues);
-        let listed: Vec<(&str, CallStatus)> = page.entries.iter().map(|e| (e.request_id.as_str(), e.status)).collect();
-        let [first_id, second_id, third_id] = ids.map(|id| id.to_string());
-        assert_eq!(listed, [(first_id.as_str(), CallStatus::Cancelled), (second_id.as_str(), CallStatus::Failed), (third_id.as_str(), CallStatus::Submitted)], "one entry per call, history kept across the restart");
+        let listed: Vec<_> = page.entries.iter().map(|e| (e.request_id, e.status)).collect();
+        assert_eq!(listed, [(ids[0], CallStatus::Cancelled), (ids[1], CallStatus::Failed), (ids[2], CallStatus::Submitted)], "one entry per call, history kept across the restart");
         for entry in &page.entries {
             let detail = playback.detail(&entry.cursor).expect("matching request");
             let submitted = detail.submitted.expect("its request");
-            assert_eq!((submitted.head.key.request_id.as_str(), submitted.head.key.session_id), (entry.request_id.as_str(), entry.session_id));
+            assert_eq!((submitted.head.key.request_id, submitted.head.key.session_id), (entry.request_id, entry.session_id));
             assert_eq!(detail.terminal.as_ref().map(|end| &end.head.key), (entry.status != CallStatus::Submitted).then_some(&submitted.head.key), "an end joined to its own call only");
         }
         assert_eq!(page.entries[2].cursor, third.cursor, "the cursor a lease hands out is the one playback lists");

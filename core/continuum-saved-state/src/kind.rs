@@ -81,10 +81,8 @@ impl Encoded for uuid::Uuid {
 
 /// A container the kind cannot implement [`Encoded`] on (a `BTreeMap`, a `Vec` of its records),
 /// written by position. The kind names it in its own `type Value`, so the choice of encoding is
-/// in its declaration. `transparent` keeps the JSON files from before the binary envelope readable
-/// by the one-release migration.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, serde::Deserialize)]
-#[serde(transparent)]
+/// in its declaration.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Positional<T>(pub T);
 
 impl<T: Serialize + DeserializeOwned> Encoded for Positional<T> {
@@ -127,40 +125,13 @@ pub trait SavedState {
     type Key: Key;
     /// The facts the value is valid under (model revision, engine incarnation, a cursor). Saved
     /// with the value and compared at load: a mismatch names the field. `()` for a kind whose value
-    /// holds under any world the node can be in. `Serialize` only to read a JSON file from before
-    /// the binary envelope (`crate::envelope::legacy`, removed with card bf0574a4).
-    type Contract: Contract + Serialize;
+    /// holds under any world the node can be in.
+    type Contract: Contract;
     /// The state itself. The process decodes it once per key and hands every load the same
-    /// `Arc` (`crate::memory`). `DeserializeOwned` only for the JSON migration, as above.
-    type Value: Encoded + DeserializeOwned + Send + Sync + 'static;
+    /// `Arc` (`crate::memory`).
+    type Value: Encoded + Send + Sync + 'static;
     /// Who places the bytes. Only [`OwnedFile`] exists in this slice.
     type Medium: Medium;
-
-    /// The one migration seam: a file of format `found` (0 is a file from before the envelope,
-    /// `old` the whole file; otherwise `old` is its value) read into the current value, or `None`
-    /// to leave it `Older`. Loaded as `Upgraded`, probed, and rewritten at the current format by
-    /// the next save; deleted once no node holds a file that old.
-    fn upgrade(_found: u32, _old: serde_json::Value) -> Option<Self::Value> {
-        None
-    }
-
-    /// The binary envelope's migration seam: the body of an envelope of format `found` (older than
-    /// [`Self::FORMAT`], its key and contract already matched) read into the current value, or `None` to
-    /// leave it `Older`. Loaded as `Upgraded` and rewritten at the current format by the next save. A
-    /// kind that adds a field upgrades here instead of starting every saved value over.
-    fn upgrade_body(_found: u32, _body: &[u8]) -> Option<Self::Value> {
-        None
-    }
-}
-
-/// An upgrade for a kind whose file before the envelope was exactly its value: adopts format 0,
-/// refuses every other. One line in each kind that moved onto the contract without changing shape.
-/// Removed by card bf0574a4 once no node reports `state.load.upgraded` over a deploy cycle.
-pub fn adopt_bare<V: DeserializeOwned>(found: u32, old: serde_json::Value) -> Option<V> {
-    if found != 0 {
-        return None;
-    }
-    serde_json::from_value(old).ok() // disk boundary: a pre-envelope file is the value itself; undecodable stays Older
 }
 
 /// A kind whose value can be measured again from nothing: a curve, a rate, a demand the next
@@ -199,16 +170,6 @@ impl Key for Singleton {
 impl Key for uuid::Uuid {
     fn file_name(&self, _kind: &'static str) -> String {
         format!("{self}.state")
-    }
-}
-
-/// The JSON file a key's state lived in before the binary envelope: read once by the migration,
-/// removed when the binary file is placed (card bf0574a4).
-pub(crate) fn legacy_file_name<K: Key>(key: &K, kind: &'static str) -> String {
-    let name = key.file_name(kind);
-    match name.strip_suffix(".state") {
-        Some(stem) => format!("{stem}.json"),
-        None => name,
     }
 }
 

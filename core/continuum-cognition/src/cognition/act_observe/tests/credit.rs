@@ -90,7 +90,7 @@ async fn live_room_input_reaches_next_action_without_replacing_task_or_room() {
                 provider: "scripted".into(),
                 usage: UsageMetrics::default(),
                 response_time_ms: 0,
-                request_id: format!("step-{step}"),
+                request_id: crate::ai::RequestId::mint(),
                 content: None,
                 tool_calls: (step < 2).then(|| {
                     vec![ToolCall {

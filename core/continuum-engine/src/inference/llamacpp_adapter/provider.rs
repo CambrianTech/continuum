@@ -491,7 +491,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
                     // blocking pool delays this line, a gene load delays the next.
                     continuum_base::probe!(
                         class = "inference.generate.worker_started",
-                        request = ?request_for_blocking,
+                        request = %request_for_blocking,
                         since_enter = ?entered.elapsed(),
                         "the blocking worker began this generation"
                     );
@@ -505,7 +505,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
                     }
                     continuum_base::probe!(
                         class = "inference.generate.genes_ready",
-                        request = ?request_for_blocking,
+                        request = %request_for_blocking,
                         genes = genes_for_closure.len(),
                         since_enter = ?entered.elapsed(),
                         "her genes are loaded for this generation"
@@ -664,7 +664,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             usage: facts.usage(),
             response_time_ms: elapsed.as_millis() as u64,
             // the request it answers: the engine kept her stream under it, and her next act follows it by it
-            request_id: request.request_id.to_string(),
+            request_id: request.request_id,
             content,
             tool_calls,
             // Split by the model's own reasoning format (the render's parser), never a tag regex.
