@@ -257,6 +257,28 @@ mod pool {
         }
     }
 
+    /// A pager over a pool of `cells` bytes of rows, with the pool's own count of what is in it.
+    struct Tightly {
+        pager: Running<Readiness<Pager<char, Tight>>>,
+        table: Reader<Paged>,
+        lane: Publisher<Horizon<char>>,
+        starts: tokio::sync::mpsc::UnboundedReceiver<char>,
+        fences: Fences,
+        used: Arc<AtomicU64>,
+    }
+
+    fn tight(bus: &'static Bus, cells: u64) -> Tightly {
+        let fences: Fences = Arc::new(Mutex::new(Vec::new()));
+        let (said, starts) = tokio::sync::mpsc::unbounded_channel();
+        let used = Arc::new(AtomicU64::new(0));
+        let pool = Pool { dma: Dma { starts: said, fences: Arc::clone(&fences) }, cells, used: Arc::clone(&used) };
+        let Ok(part) = Readiness::new(Pager::new(Tight(pool), VRAM), bus) else { panic!("test: the topic is free") };
+        let pager = start(part, bus, OwnerId(uuid::Uuid::from_u128(9)), 1);
+        let table = bus.reader::<Paged>(PAGED, Key::ONE);
+        let Ok(lane) = bus.publisher::<Horizon<char>>(HORIZON, Key::ONE) else { panic!("test: the horizon is free") };
+        Tightly { pager, table, lane, starts, fences, used }
+    }
+
     // what this catches (Joel 12-07 "consumers never manage memory"; Fable's objection to slice b1): a full pool
     // answered by the consumer, a mind bound by a synchronous handoff, or a step that waits on a move while another
     // mind is ready. With three minds over a pool of two minds' rows: the third is Refused(Unclaimed) and the two
@@ -266,14 +288,7 @@ mod pool {
     #[tokio::test]
     async fn a_full_pool_refuses_the_next_mind_and_the_ready_minds_stay_ready() {
         let bus: &'static Bus = Box::leak(Box::new(Bus::new()));
-        let fences: Fences = Arc::new(Mutex::new(Vec::new()));
-        let (said, mut starts) = tokio::sync::mpsc::unbounded_channel();
-        let used = Arc::new(AtomicU64::new(0));
-        let pool = Pool { dma: Dma { starts: said, fences: Arc::clone(&fences) }, cells: 2 * 4096, used: Arc::clone(&used) };
-        let Ok(part) = Readiness::new(Pager::new(Tight(pool), VRAM), bus) else { panic!("test: the topic is free") };
-        let pager = start(part, bus, OwnerId(uuid::Uuid::from_u128(9)), 1);
-        let mut table = bus.reader::<Paged>(PAGED, Key::ONE);
-        let Ok(mut lane) = bus.publisher::<Horizon<char>>(HORIZON, Key::ONE) else { panic!("test: the horizon is free") };
+        let Tightly { pager, mut table, mut lane, mut starts, fences, used } = tight(bus, 2 * 4096);
         let a = parked_slab('a', 0xa);
         assert!(pager.tell(ReadinessIn::Act(PagerAct::Hold(Arc::new(One(Arc::clone(&a)))))).await);
         assert!(pager.tell(ReadinessIn::Act(PagerAct::Hold(parked('b', 0xb)))).await);
@@ -298,5 +313,33 @@ mod pool {
         assert!(ready(&after, 'b'), "a mind that never left stays ready throughout");
         assert_eq!(after.of(&'a'), Some(&Ready::Refused(PageRefusal::Unclaimed(VRAM))), "the mind that left waits for room in her turn");
         assert_eq!(started(&fences), ['a', 'b', 'c'], "three moves in, none out, none repeated");
+    }
+
+    // what this catches (Codex, 2026-12-10: "retry on relief readiness even with no Ready"): a mind refused for want
+    // of room left waiting for the lane's next horizon after room was given. The pool holds one mind's rows, taken by
+    // a mind no longer on the horizon; the only mind on it is refused, so nobody is ready and the horizon does not
+    // change. Relief puts out the mind stepping latest (the one off the horizon) and its Room act alone brings her in.
+    #[tokio::test]
+    async fn room_given_brings_a_refused_mind_in_with_no_horizon_change() {
+        let bus: &'static Bus = Box::leak(Box::new(Bus::new()));
+        let Tightly { pager, mut table, mut lane, mut starts, fences, used } = tight(bus, 4096);
+        let earlier = parked_slab('z', 0xe);
+        assert!(pager.tell(ReadinessIn::Act(PagerAct::Hold(Arc::new(One(Arc::clone(&earlier)))))).await);
+        assert!(pager.tell(ReadinessIn::Act(PagerAct::Hold(parked('c', 0xc)))).await);
+        lane.publish(horizon(&[('z', 100)]), by());
+        assert_eq!(starts.recv().await, Some('z'));
+        fire(&fences, 0);
+        assert!(pager.tell(ReadinessIn::Act(PagerAct::Landed('z'))).await);
+        until(&mut table, |t| ready(t, 'z')).await;
+        lane.publish(horizon(&[('c', 100)]), by());
+        until(&mut table, |t| t.of(&'c') == Some(&Ready::Refused(PageRefusal::Unclaimed(VRAM)))).await;
+        earlier.block_mut(|block| block.set_placement(PINNED));
+        used.fetch_sub(4096, Ordering::AcqRel);
+        assert!(pager.tell(ReadinessIn::Act(PagerAct::Room)).await);
+        assert_eq!(starts.recv().await, Some('c'), "room given: her move starts with no new horizon");
+        fire(&fences, 1);
+        assert!(pager.tell(ReadinessIn::Act(PagerAct::Landed('c'))).await);
+        until(&mut table, |t| ready(t, 'c')).await;
+        assert_eq!(started(&fences), ['z', 'c'], "the mind off the horizon is never brought back over her");
     }
 }
