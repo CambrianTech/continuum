@@ -35,13 +35,22 @@ impl Driver<'_, '_> {
         // without the cells for her rows refuses the bind (the fork's no_free_cell, nothing changed); until the block
         // layer owns that (slice b2, card "The block layer owns who is in the KV pool"), she then comes in by the
         // handoff below, exactly as when every stream was taken: the active mind out, her in.
+        if self.engine.active().is_some() && self.bound() >= self.minds {
+            continuum_base::probe!(class = "persona.engine.beside_full", persona = %id.0, bound = self.bound() as u64, minds = self.minds as u64,
+                "every sequence of the pool is bound: the active mind goes out and she comes in");
+        }
         if self.engine.active().is_some() && self.bound() < self.minds {
             match self.engine.bind_beside(mind) {
                 Ok(()) => {
                     self.engine.swap_active(id)?;
                     return Ok(());
                 }
-                Err(refused) if refused.reason.no_room() => mind = refused.returned,
+                Err(refused) if refused.reason.no_room() => {
+                    // loud: a mind who could not come in beside costs two copies on every switch from here on
+                    continuum_base::probe!(class = "persona.engine.beside_refused", persona = %id.0, reason = %refused.reason,
+                        bound = self.bound() as u64, minds = self.minds as u64, "the pool had no room to bind her beside: the active mind goes out and she comes in");
+                    mind = refused.returned;
+                }
                 Err(refused) => {
                     self.parked.insert(refused.returned.id(), refused.returned);
                     return Err(refused.reason.into());
