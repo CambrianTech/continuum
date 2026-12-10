@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::ai::types::{ToolCall, ToolResult};
 use crate::cognition::workspace_cycle::WorkspaceCycle;
+use airc_protocol::NODE_TELEMETRY_BODY_HINT;
 
 use super::observation::{extract_paths, ActOutcome, ActStatus, Observation, ToolOutput, ToolVerb};
 
@@ -581,7 +582,7 @@ pub async fn apply_act(
                         body.persona_id,
                         receipt_room,
                         act_text,
-                        Some(airc_protocol::NODE_TELEMETRY_BODY_HINT),
+                        Some(NODE_TELEMETRY_BODY_HINT),
                     ).await
                 {
                     match published {
