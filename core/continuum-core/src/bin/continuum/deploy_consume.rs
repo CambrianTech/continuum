@@ -13,7 +13,7 @@ pub(super) static DEPLOY_LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock
 /// fine with it. Only a CHILD needs `open_log_for_child` (Fable, #4233).
 pub(super) fn deploy_log_file() -> Option<std::fs::File> {
     let path = DEPLOY_LOG.get()?;
-    std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+    continuum_host::file_ops::open_append(path)
 }
 
 /// A log handle a CHILD can be handed as its stdout/stderr. NOT `.append(true)`:
@@ -24,10 +24,7 @@ pub(super) fn deploy_log_file() -> Option<std::fs::File> {
 /// Full write access, positioned at the end: the same append, in a handle every
 /// child accepts.
 pub(super) fn open_log_for_child(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::io::Seek;
-    let mut file = std::fs::OpenOptions::new().create(true).write(true).open(path)?;
-    file.seek(std::io::SeekFrom::End(0))?;
-    Ok(file)
+    continuum_host::file_ops::open_write_seek_end(path)
 }
 
 /// Say it on stdout AND in the log, stamped.
