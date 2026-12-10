@@ -488,7 +488,7 @@ impl ServiceModule for DeployTrackerModule {
         ModuleConfig {
             name: "deploy_tracker",
             priority: ModulePriority::Background,
-            command_prefixes: &["deploy/consumer-capability"],
+            command_prefixes: &["deploy/consumer-capability", "node/"],
             event_subscriptions: &[],
             needs_dedicated_thread: false,
             max_concurrency: 1,
@@ -691,14 +691,64 @@ impl ServiceModule for DeployTrackerModule {
         Ok(())
     }
 
-    async fn handle_command(&self, command: &str, _params: Value) -> Result<CommandResult, String> {
+    async fn handle_command(&self, command: &str, params: Value) -> Result<CommandResult, String> {
         if command == "deploy/consumer-capability" {
             return Ok(CommandResult::Json(serde_json::json!({
                 "deployConsumerProtocol": continuum_cli_lifecycle::prebuilt_artifact::CONSUMER_LEASE_PROTOCOL,
                 "deployConsumerCli": self.actuator.consumer_cli(),
             })));
         }
-        Err(format!("deploy-tracker command '{command}' is unknown"))
+        if command == "node/deploy" {
+            let tip = params.get("tip").and_then(|v| v.as_str()).ok_or(
+                "invalid node/deploy parameters: missing or non-string 'tip' field. Expected { \"tip\": \"<40-char hex SHA>\" }.",
+            )?;
+
+            // Validate tip looks like a 40-char hex SHA.
+            if tip.len() != 40 || !tip.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Ok(CommandResult::Json(serde_json::json!({
+                    "success": false,
+                    "error": "invalid tip: expected 40-character hex SHA",
+                    "tip_sha": tip,
+                    "next_step": "Provide a full git commit SHA from the canary branch.",
+                })));
+            }
+
+            // Check if a deploy claim is held — same guard as the actuator.
+            let now = continuum_base::time::EpochMs::now().millis();
+            let gate = continuum_cli_lifecycle::deploy_claim::in_flight(&self.root, now);
+            if matches!(gate, continuum_cli_lifecycle::deploy_claim::DeployGate::InProgress { .. }) {
+                return Ok(CommandResult::Json(serde_json::json!({
+                    "success": false,
+                    "error": "a deploy is already in flight",
+                    "tip_sha": tip,
+                    "next_step": "Wait for the current deploy to complete.",
+                })));
+            }
+
+            // Check if tree is dirty.
+            if self.tree_dirty() {
+                return Ok(CommandResult::Json(serde_json::json!({
+                    "success": false,
+                    "error": "the deploy checkout has uncommitted changes",
+                    "tip_sha": tip,
+                    "next_step": "Run `git -C ~/.continuum/deploy-checkout clean -fd` or stage the changes.",
+                })));
+            }
+
+            // Record the request — the actuator will validate green status on its next tick.
+            let req = continuum_cli_lifecycle::deploy_tracker::DeployRequest::new(
+                tip, now
+            );
+            write_deploy_request(&req);
+
+            Ok(CommandResult::Json(serde_json::json!({
+                "success": true,
+                "tip_sha": tip,
+                "next_step": "The actuator will build and deploy this tip when its checks are green.",
+            })))
+        } else {
+            Err(format!("deploy-tracker command '{}' is unknown", command))
+        }
     }
 
     fn as_any(&self) -> &dyn Any {
