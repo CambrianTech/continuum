@@ -1,9 +1,10 @@
-//! Whether the current process is running as root/elevated.
+//! Platform-specific installer adapters for continuum-host.
 //!
-//! Used by install.rs to refuse sudo installs before any supervisor work begins —
-//! stopping cores or registering jobs — because a root-owned launchd job will fail
-//! anyway (no gui domain for root), and Windows Task Scheduler requires admin but
-//! should not be invoked from an already-elevated context without explicit consent.
+//! This module provides a unified interface that install.rs calls without any #[cfg].
+//! Each platform's implementation lives in its own file; mod.rs dispatches via cfg
+//! to the correct one. The ratchet rule: "An OS difference belongs in its capability's
+//! adapter in continuum-host (mod.rs holds the logic once, unix.rs/windows.rs only the
+//! calls that differ), never interleaved here."
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -13,7 +14,7 @@ mod windows;
 mod unix_generic;
 
 // ---------------------------------------------------------------------------
-// Public API
+// Public API — is_elevated, path_finder, registrar (existing)
 // ---------------------------------------------------------------------------
 
 /// Is the current process running as root (UID 0) or equivalent elevated context?
