@@ -65,6 +65,14 @@ pub fn backend_init() {
             #[cfg(all(feature = "vulkan", target_os = "linux"))]
             ensure_backend_registered("Vulkan", || sys::ggml_backend_vk_reg());
 
+            // macOS MoltenVK: register Vulkan only when the dylib loads and exposes
+            // Vulkan entry points. This is the registration gate — one-line hook in our
+            // own files, at ggml's registry init point (never an inline edit to ggml).
+            #[cfg(all(feature = "vulkan", target_os = "macos"))]
+            if moltenvk::available() {
+                ensure_backend_registered("Vulkan(MoltenVK)", || sys::ggml_backend_vk_reg());
+            }
+
             // Fail-hard guard. If we're on a platform that should have a GPU
             // backend but the registry only contains CPU after registration,
             // we're about to silently run inference on CPU at ~5x slower than

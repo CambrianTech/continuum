@@ -484,6 +484,14 @@ fn main() {
         let vk_header = submodule.join("ggml").join("include").join("ggml-vulkan.h");
         builder = builder.header(vk_header.to_str().unwrap());
     }
+    // macOS MoltenVK: the vulkan feature is also used on Intel Macs (see
+    // continuum-core Cargo.toml target cfg). Include headers so bindgen
+    // generates ggml_backend_vk_reg() FFI — registration is gated at
+    // runtime by moltenvk::available().
+    if cfg!(feature = "vulkan") && target_os == "macos" {
+        let vk_header = submodule.join("ggml").join("include").join("ggml-vulkan.h");
+        builder = builder.header(vk_header.to_str().unwrap());
+    }
 
     let out_path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("bindings.rs");
     let bindings = builder.generate().expect("Failed to generate bindings");

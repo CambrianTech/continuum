@@ -26,15 +26,7 @@
 // cross-compile), delete this guard deliberately with a commit message
 // justifying it. Don't silently pass a flag that removes it.
 //
-// `mac-cpu-only` feature is the declared opt-in: required on Intel Mac
-// + AMD Radeon Pro 560X (MacBookPro15,1) where the ggml-metal device
-// init hangs in uninterruptible kernel wait (observed 2026-06-01 in
-// #129 chat-flawless slice; substrate gets real cognition on this
-// hardware via CPU-only path while the Metal-driver problem is
-// pursued upstream). Production Apple Silicon builds still hit the
-// error if `metal` is omitted; this feature is the escape hatch for
-// hardware where Metal genuinely cannot initialize.
-#[cfg(all(target_os = "macos", not(feature = "metal"), not(feature = "mac-cpu-only")))]
+#[cfg(all(target_os = "macos", not(feature = "metal")))]
 compile_error!(
     "\n\n\
      ===================================================================\n\
@@ -49,8 +41,6 @@ compile_error!(
       FIX: pass `--features metal` on the crate you are checking, when\n\
       that crate depends on llama (its Cargo.toml lists a `metal` feature).\n\
       Example:  cargo check -p continuum-engine --features metal\n\
-      On an Intel Mac (x86_64), where Metal hangs at device init, use\n\
-      the published CPU profile instead:  --features llama/mac-cpu-only\n\
      \n\
       A crate that does NOT depend on llama (e.g. continuum-tool-protocol,\n\
       continuum-base) has no `metal` feature and never reaches this error:\n\

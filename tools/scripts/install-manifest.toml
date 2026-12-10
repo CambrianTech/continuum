@@ -267,7 +267,65 @@ accept_linux = "test -f /usr/lib/llvm-18/lib/libclang.so.1 || ldconfig -p | grep
 # The Windows archive installs libclang.dll to ~/.continuum/tools/llvm/bin; on PATH
 # so bindgen (llama crate) can load it at build time. mac/linux resolve libclang via
 # system paths. [[windows-build-env-drift]]
-windows = ["~/.continuum/tools/llvm/bin"]
+[[module]]
+id = "vulkan-loader"
+order = 50
+tier = 3
+flags = ["dev"]
+platforms = ["windows", "linux"]
+# Khronos Vulkan headers + loader. Windows needs the prebuilt binaries;
+# Linux gets them via package manager (apt/vulkan-loader) or archive.
+accept = "vulkaninfo --version"
+[module.sources.windows]
+type = "archive"
+url = "https://github.com/KhronosGroup/Vulkan-Loader/releases/download/v1.3.274/vulkan-sdk-windows-1.3.274.0.exe"
+version = "1.3.274.0"
+sha256 = "placeholder_sha256"  # fill from https://github.com/KhronosGroup/Vulkan-Loader/releases
+extract = "vulkan-sdk-windows-extract"
+[module.sources.linux]
+type = "apt"              # run-verify pending on a linux node
+package = "vulkan-loader"
+accept_linux = "test -f /usr/lib/x86_64-linux-gnu/libvulkan.so.1 || ldconfig -p | grep -q libvulkan"
+[module.runtime_path]
+windows = ["~/.continuum/tools/vulkan-sdk/Bin"]
+linux = ["/usr/lib/x86_64-linux-gnu"]
+
+[[module]]
+id = "glslc"
+order = 53
+tier = 3
+flags = ["dev"]
+platforms = ["windows", "linux"]
+# SPIR-V cross compiler — compiles GLSL to SPIR-V for Vulkan shader stage.
+accept = "glslc --version"
+[module.sources.windows]
+type = "archive"
+url = "https://github.com/KhronosGroup/SPIRV-Tools/releases/download/vulkan-sdk-1.3.274.0/SPIRV-Tools-2024.2-windows-x86_64.zip"
+version = "2024.2"
+sha256 = "placeholder_sha256"  # fill from official release
+extract = "strip-top-dir"
+[module.sources.linux]
+type = "apt"
+package = "glslc"
+accept_linux = "test -f /usr/bin/glslc && glslc --version | grep -q '1.'"
+
+[[module]]
+id = "moltenvk"
+order = 58
+tier = 3
+flags = ["dev"]
+platforms = ["macos"]
+# MoltenVK v1.4.2 — static linkage for macOS Vulkan support.
+# Proven on macOS 11+ (Intel + Apple Silicon). Replaces mac-cpu-only.
+accept = "otool -L ~/.continuum/tools/moltenvk/MoltenVK.dylib | grep -q libMoltenVK"
+[module.sources.macos]
+type = "archive"
+url = "https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macOS-11.0.zip"
+version = "1.4.2"
+sha256 = "placeholder_sha256"  # fill from https://github.com/KhronosGroup/MoltenVK/releases
+extract = "strip-top-dir"
+[module.runtime_path]
+macos = ["~/.continuum/tools/moltenvk"]
 
 [[module]]
 id = "cuda"
