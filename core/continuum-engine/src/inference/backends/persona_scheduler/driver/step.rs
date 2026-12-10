@@ -114,7 +114,9 @@ impl Driver<'_, '_> {
     pub(super) fn keep_checkpoint(&mut self, turn: &mut Turn, keep: Keep, end: usize) -> Result<(), TurnError> {
         let taking = Instant::now();
         let history = &mut self.engine.active_mut().ok_or(TurnError::NoneActive)?.parts_mut().tokens;
-        let advances = matches!(keep, Keep::At(Boundary::View)) && history.view_end().is_none_or(|current| current < end);
+        // a view end this turn prefilled past is its own, withdrawn if it goes unanswered; one where it started (a follow's
+        // seam) she had already answered, and stays hers
+        let advances = matches!(keep, Keep::At(Boundary::View)) && end > turn.spent.reused && history.view_end().is_none_or(|current| current < end);
         let buffer = match keep {
             Keep::At(kind) => history.capture_buffer(kind, end),
             Keep::Rung => llama::PersonaCheckpoint::new(),

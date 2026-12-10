@@ -54,6 +54,14 @@ impl Driver<'_, '_> {
         her.parts_mut().genome = basis.applied(if turn.one_off { basis::Holder::OneOff } else { basis::Holder::Resident(turn.id.0) });
         turn.spent.reused = from;
         turn.spent.start = Some(start);
+        // a boundary where her prefill starts (a follow appends at its seam) is kept now: no chunk ends there, so it
+        // would never be, and an unanswered act past it could not be rewound to her answer (the M5 00:35Z: 2f50b223 held
+        // 943 tokens past her seam at 112,591, rewound to 111,345 and prefilled 6,825 fresh)
+        if let Some(kind) = turn.boundaries.at(from) {
+            if !self.engine.active_mut().ok_or(TurnError::NoneActive)?.parts().tokens.keeps_at(from) {
+                self.keep_checkpoint(turn, super::history::Keep::At(kind), from)?;
+            }
+        }
         Ok(from)
     }
 }

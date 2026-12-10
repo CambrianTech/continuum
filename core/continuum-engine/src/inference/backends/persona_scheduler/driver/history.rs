@@ -251,6 +251,10 @@ impl History {
     pub(super) fn deepest_at_or_below(&self, end: usize) -> Option<usize> {
         self.checkpoints().map(|kept| kept.end).filter(|&at| at <= end).max()
     }
+    /// Whether she keeps a checkpoint at `end`, any kind.
+    pub(super) fn keeps_at(&self, end: usize) -> bool {
+        self.checkpoints().any(|kept| kept.end == end)
+    }
     /// Her view end now, when she keeps one.
     pub(super) fn view_end(&self) -> Option<usize> {
         let [view, ..] = &self.kept;
