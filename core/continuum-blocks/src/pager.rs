@@ -56,6 +56,10 @@ pub enum PagerAct<K> {
     Hold(Arc<dyn Subtree<K>>),
     /// A move's fence fired: its device's completion says so, never a poll on the engine thread.
     Landed(K),
+    /// The residency owner gave room at the consumer's tier (relief moved a region off it). Nothing of the pager's
+    /// changes; as after every act, each mind refused for want of room is asked again, so she comes in at once, never
+    /// only at the lane's next horizon.
+    Room,
 }
 
 /// Why the pager cannot bring a mind's block to its consumer's tier. The block stays where it was.
@@ -246,6 +250,7 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Readies f
                 None
             }
             PagerAct::Landed(key) => self.land(key, Instant::now()),
+            PagerAct::Room => None,
         }
     }
 
