@@ -449,7 +449,7 @@ fn summarize(scan: &Scan, limit: u32) -> String {
             "Showing the {shown} most recent of {} matching event(s), from {} line(s) across {} \
              ledger file(s). This is a PAGE, not the whole set — raise limit (max {}) or \
              narrow the filters before drawing a conclusion from it.",
-            scan.matched, scan.scanned, files, MAX_LIMIT
+            scan.matched, scan.scanned, files, 2_000
         );
     }
     format!(
