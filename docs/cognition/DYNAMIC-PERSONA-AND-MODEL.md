@@ -55,8 +55,11 @@ read "what the node can load"; file paths are as of 2026-10.
 | 4 | Acquisition is a SAGE component, not a command a person runs. A node whose target tier is not held acquires it, resumable and verified by hash, with progress on the bus for every client, and serves the best model it already holds meanwhile. `models/pull` becomes a request to that owner. | a fresh install on an empty disk reaches a serving resident with no command typed |
 | 5 | The catalog moves from Rust rows to the ORM entity, seeded from a data file in the repository; measurements move out of comments into their records. | adding a model is a data change and `catalog/models/*.rs` is deleted |
 
-Open, to settle with Astra before slice 2: whether the 29.9 GB budget on a 64 GB node charges the loaded model
-against its own replacement.
+Settled with Astra (2026-12-10 16:55Z): the 29.9 GB is already after credit. `budget.rs` `pin_fit_decision` adds
+the incumbent's weight bytes to the live usable budget, so the loaded model is not charged against its replacement
+(the M5's board at 16:54Z: 12.46 GB available, 25.14 GB ceiling, 28.72 GB attributed to the core). Her conditions
+for slice 2: a measured resident size is keyed by tier, artifact digest and backend/offload; KV, scratch, training
+and lazily touched pages stay separately priced under load; never a second credit.
 
 ## 1. The hardcoding today (what we're replacing — with file refs)
 
