@@ -2,6 +2,8 @@ use super::*;
 
 pub(crate) use crate::persona::operator_peer::{persona_airc, persona_runtime};
 
+use crate::persona::work_board::horizon::{bounded_board_horizon_for_card, BoardReadTimedOut, DEFAULT_BOARD_HORIZON_TIMEOUT_MS};
+
 pub(super) fn priority_str(p: Priority) -> &'static str {
     match p {
         Priority::P0 => "p0",
@@ -27,15 +29,22 @@ pub(super) async fn resolve_card_id(
     airc: &std::sync::Arc<airc_lib::Airc>,
     s: &str,
 ) -> Result<WorkCardId, CommandError> {
-    // Fast path: a full id needs no board read.
-    let shown = shown::<WorkCardId>(s)?;
-    if let Some(id) = shown.full() {
-        return Ok(id);
+    let shown = Shown::<WorkCardId>::try_from(s).map_err(|e| CommandError::Invalid(e.to_string()))?;
+    if let Some(id) = shown.full() { return Ok(id); }
+    match bounded_board_horizon_for_card(airc, None, DEFAULT_BOARD_HORIZON_TIMEOUT_MS).await {
+        Ok(horizon) => {
+            // `shown` is still in scope — contains the short form from prefix
+            shown.resolve_in(&horizon)
+                .map_err(|e| CommandError::Invalid(e.to_string()))
+        }
+        Err(BoardReadTimedOut { waited_ms }) => {
+            tracing::error!(waited_ms = waited_ms, "card resolution timed out — board horizon did not return within {} ms", waited_ms);
+            Err(CommandError::Internal(format!(
+                "board read for card resolution timed out after {} ms — a subscribed room's board did not respond; retry the operation",
+                waited_ms
+            )))
+        }
     }
-    let horizon = board_horizon(airc)
-        .await
-        .map_err(|e| CommandError::Internal(format!("board read for id resolution: {e}")))?;
-    resolve_card_id_in_boards(&horizon, s)
 }
 
 /// Resolve against an already-read view, so reading a card need not fold the
@@ -68,17 +77,34 @@ pub(super) async fn resolve_claim_id(
     airc: &std::sync::Arc<airc_lib::Airc>,
     s: &str,
 ) -> Result<ClaimId, CommandError> {
-    let shown = shown::<ClaimId>(s)?;
-    if let Some(id) = shown.full() {
-        return Ok(id);
+    resolve_claim_id_inner(airc, s).await
+}
+
+
+/// Generic bounded claim resolution with enhanced error hint.
+async fn resolve_claim_id_inner(
+    airc: &std::sync::Arc<airc_lib::Airc>,
+    s: &str,
+) -> Result<ClaimId, CommandError> {
+    let shown = Shown::<ClaimId>::try_from(s).map_err(|e| CommandError::Invalid(e.to_string()))?;
+    if let Some(id) = shown.full() { return Ok(id); }
+    match bounded_board_horizon_for_card(airc, None, DEFAULT_BOARD_HORIZON_TIMEOUT_MS).await {
+        Ok(horizon) => {
+            // `shown` is still in scope here — it contains the short form from prefix
+            shown.resolve_in(&horizon)
+                .map_err(|e| match refused::<ClaimId>(&horizon, s, e) {
+                    CommandError::Invalid(why) => CommandError::Invalid(claim_gone_hint(why)),
+                    other => other,
+                })
+        }
+        Err(BoardReadTimedOut { waited_ms }) => {
+            tracing::error!(waited_ms = waited_ms, "claim resolution timed out — board horizon did not return within {} ms", waited_ms);
+            Err(CommandError::Internal(format!(
+                "board read for claim resolution timed out after {} ms — a subscribed room's board did not respond; if this was your claim it may have expired (re-claim the card to retry)",
+                waited_ms
+            )))
+        }
     }
-    let horizon = board_horizon(airc)
-        .await
-        .map_err(|e| CommandError::Internal(format!("board read for claim resolution: {e}")))?;
-    shown.resolve_in(&horizon).map_err(|e| match refused::<ClaimId>(&horizon, s, e) {
-        CommandError::Invalid(why) => CommandError::Invalid(claim_gone_hint(why)),
-        other => other,
-    })
 }
 
 /// A claim id that resolves to nothing on a readable board has one dominant cause the
