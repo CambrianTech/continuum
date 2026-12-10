@@ -582,7 +582,7 @@ pub async fn apply_act(
                         body.persona_id,
                         receipt_room,
                         act_text,
-                        Some(NODE_TELEMETRY_BODY_HINT),
+                        Some(NODE_TELEMETRY_BODY_HINT.to_owned()),
                     ).await
                 {
                     match published {
