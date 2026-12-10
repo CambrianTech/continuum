@@ -172,6 +172,22 @@ impl ConsumeLedger {
     pub(super) fn observe_running(&mut self, running: &str) -> bool {
         if self.refusal.as_ref().is_some_and(|r| r.resolved_by(running)) {
             self.refusal = None;
+            // Clear orphaned failure/deferral records from prior builds.
+            // Only retain entries keyed by the currently running sha.
+            let kept: Vec<String> = self
+                .failures
+                .keys()
+                .filter(|k| *k == running)
+                .cloned()
+                .collect();
+            self.failures.retain(|k, _| kept.contains(k));
+            let kept: Vec<String> = self
+                .resource_deferrals
+                .keys()
+                .filter(|k| *k == running)
+                .cloned()
+                .collect();
+            self.resource_deferrals.retain(|k, _| kept.contains(k));
             true
         } else {
             false
