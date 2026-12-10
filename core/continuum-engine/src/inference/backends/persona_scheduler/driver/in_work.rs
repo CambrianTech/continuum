@@ -31,21 +31,24 @@ pub(crate) struct InWork {
 impl InWork {
     /// A mind resumed from her preserved entry: her shadow grows from `kept` when she has one.
     pub(super) fn resumed(kept: Option<PreservedShadow>) -> Self {
-        Self { kept, now: Growth::Ungrown }
+        Self { kept, now: Growth::default() }
     }
 }
 
 /// Her shadow this run.
-#[derive(Default)]
 enum Growth {
-    /// Not grown yet: grown at her first prefill on the Core when the engine has a policy.
-    #[default]
-    Ungrown,
+    /// Not grown yet: grown at her next prefill on the Core when the engine has a policy, at the policy's rank halved
+    /// `shrink` times (never below 1). A growth that fails is said and tried again at her next prefill one step smaller:
+    /// her learning fits what the engine can hold, and is never switched off.
+    Ungrown { shrink: u32 },
     /// Her shadow, her pace within its row bound, and the optimizer steps last said.
     Learning { shadow: Arc<Shadow>, pace: pace::LearnPace, said: u64 },
-    /// Her shadow could not be grown (a write, load or layout defect, never memory): said once, and not tried again
-    /// while this engine runs.
-    Refused,
+}
+
+impl Default for Growth {
+    fn default() -> Self {
+        Self::Ungrown { shrink: 0 }
+    }
 }
 
 /// Why her shadow was not grown.
@@ -57,10 +60,17 @@ enum Ungrowable {
     Unaddressable,
     /// The context already holds a shadow under her adapter's key.
     Retained,
-    /// Her kept pair could not be read or copied: its files are left as they are.
-    Kept(std::io::Error),
-    /// Her entry names a kept pair, and this engine has no preserved home to read it from.
+}
+
+/// Why her kept pair could not be resumed: she grows a fresh shadow instead.
+#[derive(Debug, thiserror::Error)]
+enum Unresumable {
+    #[error("this engine has no preserved home to read her kept pair from")]
     Unhoused,
+    #[error("her kept moments could not be copied into her block: {0}")]
+    Moments(std::io::Error),
+    #[error("her kept weights could not be loaded: {0}")]
+    Weights(llama::LearnRefusal),
 }
 
 impl std::fmt::Display for Ungrowable {
@@ -70,8 +80,6 @@ impl std::fmt::Display for Ungrowable {
             Self::Load(why) => write!(f, "her fresh shadow could not be loaded: {why}"),
             Self::Unaddressable => f.write_str("the engine's batch is empty or holds more positions than a lesson's rows count"),
             Self::Retained => f.write_str("the context already holds a shadow under her adapter's key"),
-            Self::Kept(why) => write!(f, "her kept shadow could not be read: {why}"),
-            Self::Unhoused => f.write_str("her entry names a kept shadow, and this engine has no preserved home"),
         }
     }
 }
@@ -85,8 +93,9 @@ impl Driver<'_, '_> {
         let her = self.engine.active_mut().filter(|her| her.id() == persona)?;
         let mind = MindId { persona, epoch: her.epoch() };
         let kept = her.parts().learning.kept.clone();
-        if matches!(her.parts().learning.now, Growth::Ungrown) {
-            let grown = self.grow(&policy, mind, kept).and_then(|shadow| Ok((shadow, self.ceiling()?)));
+        if let Growth::Ungrown { shrink } = her.parts().learning.now {
+            let rank = (policy.rank >> shrink.min(31)).max(1);
+            let grown = self.grow(&policy, rank, mind, kept).and_then(|shadow| Ok((shadow, self.ceiling()?)));
             let her = self.engine.active_mut()?;
             her.parts_mut().learning.now = match grown {
                 Ok((shadow, ceiling)) => {
@@ -95,15 +104,16 @@ impl Driver<'_, '_> {
                     Growth::Learning { shadow, pace: pace::LearnPace::within(ceiling), said: 0 }
                 }
                 Err(why) => {
-                    continuum_base::probe!(class = "learning.in_work.refused", persona = %persona.0, reason = %why,
-                        "her shadow was not grown: she serves without learning while this engine runs");
-                    Growth::Refused
+                    let next = if rank > 1 { shrink + 1 } else { shrink };
+                    continuum_base::probe!(class = "learning.in_work.ungrown", persona = %persona.0, reason = %why, rank, next_rank = (policy.rank >> next.min(31)).max(1),
+                        "DEFECT: her shadow was not grown: tried again at her next prefill, smaller while it can be");
+                    Growth::Ungrown { shrink: next }
                 }
             };
         }
         match &mut self.engine.active_mut()?.parts_mut().learning.now {
             Growth::Learning { shadow, pace, .. } => pace.this_step(allowed).map(|newest| continuum_persona_llama::Learns { shadow: Arc::clone(shadow), weight: 1.0, newest }),
-            Growth::Ungrown | Growth::Refused => None,
+            Growth::Ungrown { .. } => None,
         }
     }
 
@@ -141,25 +151,27 @@ impl Driver<'_, '_> {
     }
 
     /// Her shadow, retained on the context: grown from `kept`, the pair her preserved entry names, when she has one (her
-    /// weights read from it, her block copied from it and restored), fresh otherwise.
-    fn grow(&mut self, policy: &InWorkPolicy, mind: MindId, kept: Option<PreservedShadow>) -> Result<Arc<Shadow>, Ungrowable> {
+    /// weights read from it, her block copied from it and restored), fresh otherwise. A kept pair that cannot be read
+    /// (unreadable files, or no preserved home to read them from) is said and she grows a fresh one: what she learned
+    /// before is lost, her learning is not.
+    fn grow(&mut self, policy: &InWorkPolicy, rank: u32, mind: MindId, kept: Option<PreservedShadow>) -> Result<Arc<Shadow>, Ungrowable> {
         let persona = mind.persona;
         let block = self.block_path(persona);
-        let pair = match (kept, self.store.as_ref()) {
-            (Some(pair), Some(store)) => Some((store.dir().join(pair.adapter), store.dir().join(pair.optimizer))),
-            (Some(_), None) => return Err(Ungrowable::Unhoused),
-            (None, _) => None,
+        let resumed = match kept {
+            Some(pair) => match self.resume_kept(persona, &block, pair) {
+                Ok(resumed) => Some(resumed),
+                Err(why) => {
+                    continuum_base::probe!(class = "learning.in_work.kept_unreadable", persona = %persona.0, why = %why,
+                        "her kept shadow could not be read: she grows a fresh one and learns from here");
+                    None
+                }
+            },
+            None => None,
         };
-        let (adapter, gene) = match pair {
-            Some((weights, moments)) => {
-                std::fs::copy(&moments, &block).map_err(Ungrowable::Kept)?;
-                let adapter = self.model.load_shadow(&weights).map_err(Ungrowable::Load)?;
-                continuum_base::probe!(class = "learning.in_work.restored", persona = %persona.0, adapter = %weights.display(),
-                    "her shadow resumes from the pair her last stop kept: her weights and her moments of one generation");
-                (adapter, continuum_persona_llama::GeneBlock::restore(&block))
-            }
+        let (adapter, gene) = match resumed {
+            Some(resumed) => resumed,
             None => {
-                let geometry = FreshGeometry { rank: policy.rank, alpha: policy.alpha, targets: &policy.targets, seed: persona.0.as_u128() as u32, top_layers: policy.top_layers }; // as u32: 32 bits of her id seed her shadow
+                let geometry = FreshGeometry { rank, alpha: policy.alpha, targets: &policy.targets, seed: persona.0.as_u128() as u32, top_layers: policy.top_layers }; // as u32: 32 bits of her id seed her shadow
                 // written where only this core reads it, loaded, and removed: her shadow lives in memory and her gene block
                 let path = self.live.join(format!("{}.in-work.gguf", persona.0));
                 self.model.write_fresh_shadow(&path, &geometry).map_err(Ungrowable::Write)?;
@@ -177,6 +189,17 @@ impl Driver<'_, '_> {
         Ok(shadow)
     }
 
+    /// Her shadow from the pair her last stop kept: her weights loaded, her moments copied into her block and restored.
+    fn resume_kept(&self, persona: PersonaId, block: &std::path::Path, pair: PreservedShadow) -> Result<(llama::LoraAdapter, continuum_persona_llama::GeneBlock), Unresumable> {
+        let store = self.store.as_ref().ok_or(Unresumable::Unhoused)?;
+        let (weights, moments) = (store.dir().join(pair.adapter), store.dir().join(pair.optimizer));
+        std::fs::copy(&moments, block).map_err(Unresumable::Moments)?;
+        let adapter = self.model.load_shadow(&weights).map_err(Unresumable::Weights)?;
+        continuum_base::probe!(class = "learning.in_work.restored", persona = %persona.0, adapter = %weights.display(),
+            "her shadow resumes from the pair her last stop kept: her weights and her moments of one generation");
+        Ok((adapter, continuum_persona_llama::GeneBlock::restore(block)))
+    }
+
     /// The pair her entry names at a stop of `generation`: a shadow that committed a step this run is written as a new
     /// pair in `home`; any other keeps the pair she had. A pair that could not be written is said, and she keeps the pair
     /// she had: her weights and her moments are never of two generations, and her blocks are preserved either way.
@@ -185,7 +208,7 @@ impl Driver<'_, '_> {
         // yet, so her block was never mapped) has nothing newer than the pair she had
         let shadow = match learning.now {
             Growth::Learning { shadow, said, .. } if said > 0 => shadow,
-            Growth::Learning { .. } | Growth::Ungrown | Growth::Refused => return learning.kept,
+            Growth::Learning { .. } | Growth::Ungrown { .. } => return learning.kept,
         };
         let flush = || match &shadow.storage {
             Some(storage) => storage.lock().map_err(|_| std::io::Error::other("her optimizer's storage lock was poisoned"))?.flush(),
