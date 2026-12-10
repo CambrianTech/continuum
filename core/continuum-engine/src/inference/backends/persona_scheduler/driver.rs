@@ -91,6 +91,8 @@ enum StartError {
     ZeroBatch,
     #[error("{streams} streams of a {window}-token window overflow a context")]
     WindowTimesStreams { window: u32, streams: u32 },
+    #[error("the pool refused a mind's window as her storage: {0}")]
+    MindRows(llama::PoolRowsRefused),
     #[error("no home for minds' KV and preserved state: {0}")]
     Home(#[from] preserve::StoreError),
     #[error("the lane has no algorithm named {name}", name = .0.name)]
@@ -510,7 +512,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
 fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Context<'m>, StartError> {
     let streams = config.streams.get();
     let n_ctx = config.n_ctx.checked_mul(streams).ok_or(StartError::WindowTimesStreams { window: config.n_ctx, streams })?;
-    model
+    let mut context = model
         .new_context(ContextParams {
             n_ctx,
             n_batch: config.n_batch,
@@ -535,7 +537,12 @@ fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Cont
             pooling_type: llama::PoolingType::None,
             expert_observer: None,
         })
-        .map_err(StartError::Context)
+        .map_err(StartError::Context)?;
+    // A mind's storage holds her window, never the pool's width (the M5, 2026-12-10: at the pool's width each
+    // mind's file mapped 3,091 MiB where her stream's mapped 787). The node's one memory budget sets this per
+    // mind from her measured need once it owns it (speed path S4); until then every mind's is her window.
+    llama::PersonaBlocks::set_pool_rows(&mut context, config.n_ctx).map_err(StartError::MindRows)?;
+    Ok(context)
 }
 
 /// A gene set's identity: sorted `id:scale`, comma-joined; empty is the base model.
