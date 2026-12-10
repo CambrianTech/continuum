@@ -438,7 +438,12 @@ fn a_switch_is_paid_for_only_once_the_running_mind_was_served_as_long() {
     assert!(matches!(envelope::<Lane<u8>>(&at(dream)).0, Gate::Forced(lane::Action::Switch(0) | lane::Action::Batch(_))), "a dream yields to an act whatever she cost");
     let unseen = lane::Mind { on_core: initial(Duration::ZERO), ..kimi(0) };
     assert_eq!(envelope::<Lane<u8>>(&at(unseen)).0, Gate::Forced(lane::Action::Switch(0)), "no switch-in seen yet: nothing to weigh, the bound decides");
-    // what this catches (the 5090, 2026-12-08 02:28-02:43Z: linear-UCB chose 2,032 one-token switches): a policy is
+    // what this catches (the M5 on 27e7375b71, 2026-12-10 14:44:45Z): a hold that restarts at every bind never pays for
+    // a mind priced in seconds, so two residents trading the Core starved her; her own wait pays for her switch
+    let cold = lane::Mind { switch_in: hers(Duration::from_secs(14)), on_core: on_core(0), ..mind(2, 13_000) };
+    let trading = |waited| lane::Situation { running: Some(kimi(40)), ready: vec![lane::Mind { waited: Duration::from_millis(waited), ..cold }], batch_width: 1, background_owed: false };
+    assert_eq!(envelope::<Lane<u8>>(&trading(13_000)).0, Gate::Forced(lane::Action::Continue), "13 s of service against a 14 s switch: not yet");
+    assert_eq!(envelope::<Lane<u8>>(&trading(14_000)).0, Gate::Forced(lane::Action::Switch(0)), "the Core served as long as her switch costs while she waited: she comes in, however short the running mind's own hold");
     // never offered a switch the running mind's service has not yet paid for, only a forced one was held to it
     let calm = |running| lane::Situation { running: Some(running), ready: vec![lane::Mind { waited: Duration::ZERO, ..sahar }], batch_width: 1, background_owed: false };
     let (gate, offered) = envelope::<Lane<u8>>(&calm(kimi(100)));
