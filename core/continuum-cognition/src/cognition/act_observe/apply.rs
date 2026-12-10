@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::ai::types::{ToolCall, ToolResult};
 use crate::cognition::workspace_cycle::WorkspaceCycle;
-use airc_protocol::NODE_TELEMETRY_BODY_HINT;
+use continuum_airc_protocol::NODE_TELEMETRY_BODY_HINT;
 
 use super::observation::{extract_paths, ActOutcome, ActStatus, Observation, ToolOutput, ToolVerb};
 
