@@ -82,7 +82,7 @@ futures = { workspace = true }
 llama = { workspace = true, features = ["metal"] }
 
 [target.'cfg(all(target_os = "macos", target_arch = "x86_64"))'.dependencies]
-llama = { workspace = true, features = ["mac-cpu-only"] }
+llama = { workspace = true, features = ["vulkan", "metal"] }
 
 [features]
 default = []

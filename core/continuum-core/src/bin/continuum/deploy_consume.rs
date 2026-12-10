@@ -265,6 +265,14 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
         .as_deref()
         .map(|t| ledger.failures(tip_build_key.as_deref().unwrap_or(t))) // unwrap_or: no build key means the tip names its own core
         .unwrap_or(0); // unwrap_or: no request = nothing to have failed
+    // Read an active deploy hold — the same typed reader the tracker uses. An operator's
+    // or measurer's hold pauses consumption just like it pauses the tracker (Codex, 2026-12-02).
+    let root = continuum_root()?;
+    let state_dir = root.join("state");
+    let active_hold_reason = continuum_cli_lifecycle::deploy_hold_file::read(&state_dir)
+        .honored()
+        .filter(|h| h.is_active(continuum_base::time::EpochMs::now().millis()))
+        .map(|h| h.reason);
     let verdict = consume_verdict(
         tip.as_deref(),
         tip_build_key.as_deref(),
@@ -272,6 +280,7 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
         dirty,
         build_in_flight,
         prior_failures,
+        active_hold_reason,
     );
     if let Some(request) = tip.as_deref() {
         let refusal = match &verdict {
@@ -294,6 +303,10 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
     ));
     match verdict {
         ConsumeVerdict::NothingOwed | ConsumeVerdict::AlreadyRunning | ConsumeVerdict::BuildInFlight => Ok(PassEnd::Done),
+        ConsumeVerdict::Held(reason) => {
+            deploy_note(&format!("deploy-consume: request preserved on disk; hold active ({reason}); will reevaluate at release"));
+            Ok(PassEnd::Done)
+        }
         ConsumeVerdict::GaveUp => Err(format!(
             "deploy-consume: tip {} failed {prior_failures} times on this box — not retrying; \
              the tracker's deploy.stranded is the receipt, and a NEW tip resets this",

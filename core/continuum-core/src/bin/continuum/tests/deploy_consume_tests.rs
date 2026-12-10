@@ -88,7 +88,7 @@ fn consumer_save_preserves_selection_and_refusal_for_health() -> Result<(), Box<
 #[test]
 fn the_deploy_consumer_deploys_only_a_clean_checkout_toward_a_tip_not_running() {
     use super::{consume_verdict, ConsumeVerdict, DeployConsumeOptions};
-    let v = |tip: Option<&str>, running: Option<&str>, dirty: bool| consume_verdict(tip, None, running, dirty, false, 0);
+    let v = |tip: Option<&str>, running: Option<&str>, dirty: bool| consume_verdict(tip, None, running, dirty, false, 0, None);
     assert_eq!(v(None, Some("6d8fc04de"), false), ConsumeVerdict::NothingOwed);
     assert_eq!(v(Some("6d8fc04de"), Some("6d8fc04de1234567"), false), ConsumeVerdict::AlreadyRunning);
     assert_eq!(v(Some("6d8fc04de1234567"), Some("6d8fc04de"), false), ConsumeVerdict::AlreadyRunning, "either spelling as the prefix");
@@ -103,12 +103,12 @@ fn the_deploy_consumer_deploys_only_a_clean_checkout_toward_a_tip_not_running() 
     // A live deploy claim = a build in flight from an earlier tick: NEVER a second
     // reboot into it (the 10-min task vs a 50-min build). It outranks dirty and the
     // ledger because nothing about this tick should act at all.
-    assert_eq!(consume_verdict(Some("abc1234"), None, None, false, true, 0), ConsumeVerdict::BuildInFlight);
-    assert_eq!(consume_verdict(Some("abc1234"), None, None, true, true, 9), ConsumeVerdict::BuildInFlight);
+    assert_eq!(consume_verdict(Some("abc1234"), None, None, false, true, 0, None), ConsumeVerdict::BuildInFlight);
+    assert_eq!(consume_verdict(Some("abc1234"), None, None, true, true, 9, None), ConsumeVerdict::BuildInFlight);
     // A tip that would not land here is tried CONSUME_MAX_ATTEMPTS times, then left to
     // deploy.stranded — never a rebuild loop every tick until the claim ages out.
-    assert_eq!(consume_verdict(Some("abc1234"), None, None, false, false, 2), ConsumeVerdict::Deploy);
-    assert_eq!(consume_verdict(Some("abc1234"), None, None, false, false, 3), ConsumeVerdict::GaveUp);
+    assert_eq!(consume_verdict(Some("abc1234"), None, None, false, false, 2, None), ConsumeVerdict::Deploy);
+    assert_eq!(consume_verdict(Some("abc1234"), None, None, false, false, 3, None), ConsumeVerdict::GaveUp);
     // The ledger is per BUILD tried (card f7826d97, the 5090 on 2026-10-13): an older
     // published core that failed here three times is skipped while the tip's is
     // awaited, and is never charged to the tip; the tip's own build still gives up
@@ -266,4 +266,25 @@ fn a_held_handoff_charges_no_attempt_and_keeps_no_deferral() {
         super::handoff_refusal(PublishedCoreError::OperationalBlocked("installer".into()), core),
         super::HandoffRefusal::Deferred(d) if d.condition == ResourceCondition::OperationalUncertainty && d.reason == "installer"
     ));
+}
+
+// what this catches (Codex, 2026-12-02): an active deploy hold prevents consumption while present,
+// the request stays on disk during hold, and is freshly evaluated once it releases.
+#[test]
+fn preexisting_request_is_held_until_release() {
+    use super::consume_verdict;
+    // A clean checkout with a tip not running would normally Deploy —
+    // but an active hold returns Held instead.
+    assert_eq!(
+        consume_verdict(
+            Some("abc1234"), None, None, false, false, 0,
+            Some("the engine is held for live work (genome-train:8b46862c)".to_string())
+        ),
+        ConsumeVerdict::Held("the engine is held for live work (genome-train:8b46862c)".to_string())
+    );
+    // Without a hold, the same scenario correctly returns Deploy.
+    assert_eq!(
+        consume_verdict(Some("abc1234"), None, None, false, false, 0, None),
+        ConsumeVerdict::Deploy
+    );
 }

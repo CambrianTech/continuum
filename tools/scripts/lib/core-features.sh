@@ -130,10 +130,9 @@ select_core_features() {
   # core (cargo-features.sh, CARGO_GPU_HARDWARE_FEATURES).
   case "$platform" in
     "Darwin x86_64")
-      # Not `avatar-3d` in the published set (the Bevy 3D renderer): a CPU-only Intel Mac
-      # doesn't render 3D avatars, and bevy was ~16% of the core binary (card 0bff1a0a).
-      # Requests for a 3D face fail loudly naming the feature.
-      gpu="llama/mac-cpu-only"
+      # Intel Mac: build with both Vulkan (MoltenVK) and Metal backends available.
+      # Runtime device selection chooses per-device based on measured prefill/decode tok/s.
+      gpu="vulkan,metal"
       hardware_gpu="$gpu"
       ;;
     "Darwin arm64")
