@@ -81,6 +81,21 @@ export type {
   PersonaWritingVM,
 } from './personaContent';
 
+// ── Universe definitions — neutral look/lore contracts (see universe.ts) ───────
+export {
+  KNOWN_UNIVERSES,
+  UNIVERSE_DEFS,
+} from './universe';
+export type {
+  UniverseKey,
+  BorderTreatment,
+  TypographyStyle,
+  SpacingDensity,
+  ShapeGrammar,
+  UniverseDefinition,
+} from './universe';
+
+// ── Listing ────────────────────────────────────────────────────────────────
 // ── Listing ────────────────────────────────────────────────────────────────
 
 /** Presence/liveness of a listing cell, when it has one (a member is active/idle;
