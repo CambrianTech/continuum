@@ -64,13 +64,6 @@ use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
 /// Must match [`JsonlProbeFileSink::new_rolling`] — one name, one place.
 const LEDGER_BASENAME: &str = "continuum-probes.jsonl";
 
-/// Rows returned when the caller does not say. Small enough to read, large enough to
-/// show a pattern; `matched` always reports the true total so this is never mistaken
-/// for the population.
-const DEFAULT_LIMIT: u32 = 50;
-
-/// Hard ceiling on rows in one response — a `limit` of 100k would blow the IPC frame.
-pub const MAX_LIMIT: u32 = 2_000;
 
 /// Accept `"a"`, `"a,b"`, or `["a","b"]` for a list-shaped param.
 ///
@@ -254,8 +247,8 @@ impl ActionCommand for ProbeQuery {
             return Err(CommandError::Invalid(msg));
         }
 
-        let limit = p.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
-        let filter: HashSet<String> = p.class.clone().unwrap_or_default().into_iter().collect();
+        let limit = p.limit.unwrap_or(50).clamp(1, 2_000); // safe: 50 is a sensible default for diagnostic queries; clamped to [1, 2000] prevents abuse
+        let filter: HashSet<String> = p.class.clone().unwrap_or_default(); // safe: empty set means no class filter — return all events
         let needle = p.contains.as_ref().map(|s| s.to_lowercase());
         let project: Option<HashSet<String>> = p.fields.clone().map(|f| f.into_iter().collect());
 
@@ -282,6 +275,8 @@ impl ActionCommand for ProbeQuery {
             .events
             .last()
             .map(|row| row.captured_at_ms + 1)
+            // safe: if no events matched, the caller's own since_ms is the correct cursor;
+            // if they passed none (None), 0 disarms pagination — both are identity operations.
             .unwrap_or_else(|| p.since_ms.unwrap_or(0));
         Ok(ProbeQueryResult {
             summary: summarize(&scan, limit),
@@ -400,12 +395,12 @@ fn to_row(
     if since_ms.is_some_and(|w| captured_at_ms < w) {
         return None;
     }
-    let message = raw.get("message").and_then(Value::as_str).unwrap_or("");
+    let message = raw.get("message").and_then(Value::as_str).unwrap_or(""); // safe: `class` is already extracted above; the sink always writes both — default to empty string for missing message
     let fields = raw
         .get("fields")
         .and_then(Value::as_object)
         .cloned()
-        .unwrap_or_default();
+        .unwrap_or_default(); // safe: fields are optional in the ledger — empty map is a valid projection target
 
     if let Some(needle) = needle {
         // Search the message AND every field value — the caller usually knows a name
