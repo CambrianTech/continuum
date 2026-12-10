@@ -25,6 +25,14 @@ pub struct PoolRowsRefused {
     pub rows: u32,
 }
 
+/// The fork refused the minds a step carries: no rows said yet, none or more minds than the context has sequences,
+/// or the worst-case reserve for them did not fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("this context cannot step {minds} minds together: no rows said, no such number of sequences, or its reserve did not fit")]
+pub struct PoolMindsRefused {
+    pub minds: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("persona move refused: {name}{}", io.map(|io| format!(" at {:?}, OS error {}", io.step, io.os_error)).unwrap_or_default())]
 pub struct PersonaRefusal {
@@ -264,6 +272,18 @@ impl PersonaBlocks {
             Ok(())
         } else {
             Err(PoolRowsRefused { rows })
+        }
+    }
+
+    /// Say how many minds one step carries in a unified pool, after [`Self::set_pool_rows`]. The engine reserves
+    /// its worst-case graph for that many minds, each at her rows, and refuses a batch carrying more before it
+    /// computes anything. The owner of that number says it again whenever it changes.
+    pub fn set_pool_minds(ctx: &mut Context<'_>, minds: u32) -> Result<(), PoolMindsRefused> {
+        // SAFETY: `ctx` is a live context; the fork checks the number against its sequences and its rows.
+        if unsafe { sys::llama_persona_pool_set_minds(ctx.as_ptr(), minds) } {
+            Ok(())
+        } else {
+            Err(PoolMindsRefused { minds })
         }
     }
 
