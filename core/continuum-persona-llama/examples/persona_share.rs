@@ -82,11 +82,17 @@ fn run() -> Result<(), String> {
     let her_tail = text("Aiko opens the failing test and reads its output. ", tail_tokens)?;
 
     let cells = u32::try_from(2 * (head.len() + tail_tokens + 2 * steps + 64)).map_err(|e| e.to_string())?;
-    let params = || ContextParams { n_ctx: cells, n_batch: 2048, n_ubatch: 2048, n_seq_max: 2, kv: KvLayout::Pool, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };
+    // one pool of two minds, each mind's storage holding half its cells (her window)
+    let pool = || -> Result<llama::Context<'_>, String> {
+        let params = ContextParams { n_ctx: cells, n_batch: 2048, n_ubatch: 2048, n_seq_max: 2, kv: KvLayout::Pool, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };
+        let mut ctx = model.new_context(params)?;
+        llama::PersonaBlocks::set_pool_rows(&mut ctx, cells / 2).map_err(|e| e.to_string())?;
+        Ok(ctx)
+    };
 
     // the control: she prefills head and tail herself
     let (alone, alone_took): (Vec<Vec<f32>>, Duration) = {
-        let mut ctx = model.new_context(params())?;
+        let mut ctx = pool()?;
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let (home, _) = continuum_blocks::Instance::join(dir.path(), "persona-share").map_err(|e| e.to_string())?;
         let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance: home });
@@ -103,7 +109,7 @@ fn run() -> Result<(), String> {
     };
 
     // shared: the donor passes the head, checkpoints, and decodes on; she arrives and takes the head from the checkpoint
-    let mut ctx = model.new_context(params())?;
+    let mut ctx = pool()?;
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let (home, _) = continuum_blocks::Instance::join(dir.path(), "persona-share").map_err(|e| e.to_string())?;
     let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance: home });

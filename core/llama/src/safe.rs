@@ -24,7 +24,7 @@ mod optimizer_slots;
 pub use optimizer_slots::{OptimizerLease, Role, Slot};
 pub use learn::{BufferType, Demoted, Finished, FreshGeometry, Label, ShadowMeasure, LearnRefusal, LearnRun, Learner, MemoryRole, MemoryRow, Flushed, Optimizer, OptimizerBlock, OptimizerStorage, OptimizerStore, Progress, Recovered, Refused, Reply, ReplyAdmission, Shadow, Walk, WalkUnit, Walked, Walking};
 mod persona;
-pub use persona::{BindRefusal, IoFailure, IoStep, MoveDirection, MoveReceipt, MoveTime, PersonaBlocks, PersonaCheckpoint, PersonaOwner, PersonaRefusal};
+pub use persona::{BindRefusal, IoFailure, IoStep, MoveDirection, MoveReceipt, MoveTime, PersonaBlocks, PersonaCheckpoint, PersonaOwner, PersonaRefusal, PoolRowsRefused};
 mod decode_refusal;
 pub use decode_refusal::DecodeRefusal;
 mod position;

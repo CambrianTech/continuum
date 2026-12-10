@@ -47,9 +47,15 @@ fn arm(model: &Model, prompts: &[Vec<i32>], forced: &[i32], wears: &[Genes], bat
     let minds = prompts.len();
     let window = prompts.iter().map(Vec::len).max().unwrap_or(0) + forced.len() + 64; // unwrap_or: no minds, no window
     let streams = u32::try_from(minds).map_err(|e| e.to_string())?;
-    let n_ctx = u32::try_from(window).map_err(|e| e.to_string())?.checked_mul(streams).ok_or("the windows exceed a context")?;
+    let window = u32::try_from(window).map_err(|e| e.to_string())?;
+    let n_ctx = window.checked_mul(streams).ok_or("the windows exceed a context")?;
+    let pooled = matches!(kv, KvLayout::Pool);
     let params = ContextParams { n_ctx, n_batch: 2048, n_ubatch: 2048, n_seq_max: streams, kv, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };
     let mut ctx = model.new_context(params)?;
+    if pooled {
+        // a pool is told the rows one mind's storage holds: her window, as on her own stream
+        llama::PersonaBlocks::set_pool_rows(&mut ctx, window).map_err(|e| e.to_string())?;
+    }
     let kv_dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let (kv_home, _) = continuum_blocks::Instance::join(kv_dir.path(), "persona-batch").map_err(|e| e.to_string())?;
     let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped { instance: kv_home });
