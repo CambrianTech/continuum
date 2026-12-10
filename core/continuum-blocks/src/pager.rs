@@ -37,6 +37,13 @@ pub trait Links<K>: Send + 'static {
     fn between(&self, from: Placement, to: Placement) -> Option<&dyn Link<K>>;
 }
 
+/// What a tier has free now, as its owner counts it (the pool's free cells in bytes; the board's free bytes): read
+/// at each move, never remembered, since a tier is given less or more at any time. The pager reads it before it
+/// issues a move in, so a move into a full tier is never issued.
+pub trait Room: Send + Sync {
+    fn free(&self, at: Placement) -> u64;
+}
+
 /// What the pager and relief move for a mind: a subtree of blocks (UNIFIED-PAGING.md, "Blocks of blocks: a tree"),
 /// as the regions its forms are packed in. Her KV is a subtree of one region; an activity is the regions of every
 /// block under it. The subtree says what keeping each region fast is worth, so the pager brings the most worth first,
@@ -141,14 +148,15 @@ pub struct Pager<K, L> {
     use_at: Placement,
     /// Where a region put out of `use_at` goes (the pool's rows: her mapped file).
     rest_at: Placement,
+    room: Arc<dyn Room>,
     /// Every mind's subtree, by key: the newest held for its key.
     held: HashMap<K, Arc<dyn Subtree<K>>>,
     plans: HashMap<K, Plan<K>>,
 }
 
 impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Pager<K, L> {
-    pub fn new(links: L, use_at: Placement, rest_at: Placement) -> Self {
-        Self { moving: None, links, use_at, rest_at, held: HashMap::new(), plans: HashMap::new() }
+    pub fn new(links: L, use_at: Placement, rest_at: Placement, room: Arc<dyn Room>) -> Self {
+        Self { moving: None, links, use_at, rest_at, room, held: HashMap::new(), plans: HashMap::new() }
     }
 
     /// Her plan, ranked again only if a placement changed since it was made (relief, another link) or she was held
@@ -266,6 +274,9 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Readies f
         let use_at = self.use_at;
         let Some(slab) = self.plan(mind).and_then(|plan| plan.away.front().cloned()) else { return Advanced::Done }; // let go or landed meanwhile
         let from = slab.placement();
+        if self.room.free(use_at) < slab.capacity() as u64 {
+            return self.make_room(mind, &slab, work); // known before anything moves: the least worth leaves first
+        }
         let Some(link) = self.links.between(from, use_at) else { return Advanced::Refused(PageRefusal::NoLink { from, to: use_at }) };
         let before = crate::block::placements();
         match slab.start(link, use_at) {
@@ -282,7 +293,12 @@ impl<K: Copy + Eq + Hash + Debug + Send + Sync + 'static, L: Links<K>> Readies f
                 self.moving = Some(InFlight { transfer, key: mind, slab });
                 Advanced::Started
             }
-            Err(LinkRefusal::Unclaimed(at)) if at == use_at => self.make_room(mind, &slab, work),
+            Err(LinkRefusal::Unclaimed(at)) if at == use_at => {
+                // the tier's owner said free, its link said full: a defect in the occupancy picture, said loudly; she
+                // is still accommodated
+                continuum_base::probe!(class = "blocks.page.occupancy_defect", key = ?mind, link = link.name(), bytes = slab.capacity(), free = self.room.free(use_at), "a move in was issued into a full tier");
+                self.make_room(mind, &slab, work)
+            }
             Err(refusal) => Advanced::Refused(refusal.into()),
         }
     }
