@@ -409,12 +409,14 @@ pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, 
     // Check if a valid worktree already exists for this tip.
     if worktree.is_dir() {
         // Verify it's actually a git worktree and points at the right commit.
-        let head = std::process::Command::new("git")
-            .current_dir(&worktree)
-            .args(continuum_git::submodules::NO_RECURSION)
-            .args(["rev-parse", "--short", "HEAD"])
-            .output()
-            .ok();
+        let head = crate::system_resources::bounded_command::probe(
+            "git",
+            &["-C", worktree.to_string_lossy().as_ref(), "-c", "submodule.recurse=false", "rev-parse", "--short", "HEAD"]
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            std::time::Duration::from_secs(30),
+        );
         if let Some(out) = head.and_then(|o| o.status.success().then_some(o)) {
             let current_head = String::from_utf8_lossy(&out.stdout).trim().to_string();
             // Compare short SHA (7+ chars is enough for equality check).
@@ -424,36 +426,44 @@ pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, 
             }
         }
         // Existing worktree points at a different commit — remove it to recreate.
-        let _ = std::process::Command::new("git")
-            .current_dir(repo)
-            .args(["worktree", "remove", "--force"])
-            .arg(&worktree)
-            .output();
+        let _ = crate::system_resources::bounded_command::capture(
+            "git",
+            &["-C", repo.to_string_lossy().as_ref(), "worktree", "remove", "--force", worktree.to_string_lossy().as_ref()]
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            std::time::Duration::from_secs(30),
+        );
     }
 
     // Create the detached worktree.
-    let status = std::process::Command::new("git")
-        .current_dir(repo)
-        .args(["worktree", "add", "--detach", "-b", &format!("deploy-{tip}"), "-q"])
-        .arg(&worktree)
-        .arg(tip)
-        .status()
-        .map_err(|e| format!("git worktree add failed: {e}"))?;
-    if !status.success() {
-        return Err("deploy-consume: cannot create the deploy worktree at {}; check git logs"
-            .to_string(),
-        );
+    let result = crate::system_resources::bounded_command::capture(
+        "git",
+        &["-C", repo.to_string_lossy().as_ref(), "worktree", "add", "--detach", "-b", &format!("deploy-{tip}"), "-q"]
+            .iter()
+            .chain(std::iter::once(worktree.to_string_lossy().as_ref()))
+            .chain(std::iter::once(tip))
+            .collect::<Vec<_>>(),
+        std::time::Duration::from_secs(60),
+    );
+    match result {
+        crate::system_resources::bounded_command::Captured::Exited { success, .. } if success => {}
+        _ => return Err("deploy-consume: cannot create the deploy worktree at {}; check git logs"
+            .to_string()),
     }
 
     // Align submodules in the new worktree (they share `.git/modules` with the main repo,
     // but the working trees need to be initialized).
     continuum_git::submodules::align(&worktree, &|args: &[&str]| {
-        std::process::Command::new("git")
-            .current_dir(&worktree)
-            .args(continuum_git::submodules::NO_RECURSION)
-            .args(args)
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        let out = crate::system_resources::bounded_command::probe(
+            "git",
+            &["-C", worktree.to_string_lossy().as_ref(), "-c", "submodule.recurse=false"]
+                .iter()
+                .chain(args.iter().copied())
+                .collect::<Vec<_>>(),
+            std::time::Duration::from_secs(60),
+        );
+        out.stdout_if_ok().map(|s| s.trim().to_string())
     })?;
 
     Ok(worktree)
