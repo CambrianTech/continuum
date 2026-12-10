@@ -376,6 +376,40 @@ pub fn scan_ledger(
         })?;
         sources.push(path.display().to_string());
 
+        // Seek-based optimization: if since_ms is set and the file's last line
+        // predates it, skip this entire file. The sink writes chronologically,
+        // so the tail of each file carries its newest timestamp.
+        let file_size = path.metadata().map(|m| m.len()).unwrap_or(0);
+        if since_ms.is_some() && file_size > 128 {
+            use std::io::{Read, Seek, SeekFrom};
+            let peek_file = File::open(path).map_err(|e| {
+                CommandError::Internal(format!(
+                    "probe ledger unreadable at {}: {e}",
+                    path.display()
+                ))
+            })?;
+            let mut s = std::io::BufReader::new(peek_file);
+            if let Ok(end) = s.seek(std::io::SeekFrom::End(-128)) {
+                // Read from the seek point to end.
+                let remaining: String = s.bytes()
+                    .filter_map(|b| b.ok())
+                    .map(char::from)
+                    .collect();
+                if !remaining.is_empty() {
+                    // Find the last JSON line (may be partial on a live file).
+                    let last_line = remaining.lines().next_back().unwrap_or(&remaining);
+                    if let Ok(val) = serde_json::from_str::<Value>(last_line) {
+                        if let Some(newest_ts) = val.get("captured_at_ms").and_then(Value::as_u64) {
+                            // If the file's newest row is before the watermark,
+                            // everything in this file is too old — skip it.
+                            if newest_ts < since_ms.unwrap() {
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Read all lines into memory so we can process them in order.
         let reader = BufReader::new(file);
         let mut lines: Vec<String> = Vec::with_capacity(1 << 14); // 16k reserve per file
