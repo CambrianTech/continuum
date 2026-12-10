@@ -352,10 +352,10 @@ impl StorageAdapter for SqliteAdapter {
             let now = continuum_base::time::EpochMs::now(); // labels when a generation was recorded; it decides nothing
             if plan.standing() != super::Standing::Additive {
                 // nothing to add: the record is kept (or written for a current store), and the open is as before
-                if let Err(why) = super::migrate::open(&conn, &schema, &plan, now) {
-                    return StorageResult::err(why.to_string());
-                }
-                return do_ensure_schema(&conn, &schema);
+                return match super::migrate::open(&conn, &schema, &plan, now) {
+                    Ok(_) => StorageResult::ok(true),
+                    Err(why) => StorageResult::err(why.to_string()),
+                };
             }
             match super::migrate::open(&conn, &schema, &plan, now) {
                 Ok(opened) => {
