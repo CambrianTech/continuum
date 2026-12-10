@@ -19,7 +19,7 @@ use super::*;
                 ChatMessage::text("user", "room: the build is red on lib"),
                 ChatMessage::text("user", "card: fix the failing test"),
             ],
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         let response = TextGenerationResponse {
             text: "reading the failing test first".into(),
@@ -28,7 +28,7 @@ use super::*;
             provider: "fixture-provider".into(),
             usage: crate::ai::UsageMetrics::default(),
             response_time_ms: 0,
-            request_id: "req-lived".into(),
+            request_id: crate::ai::RequestId::mint(),
             content: None,
             tool_calls: Some(vec![crate::ai::ToolCall {
                 id: "t1".into(),
@@ -39,11 +39,12 @@ use super::*;
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         };
         let sink = FramePromptCaptureSink::at(dir.path(), persona);
         let class = fixture_class(dir.path());
         let call = PromptCall {
-            request_id: "req-lived".into(),
+            request_id: crate::ai::RequestId::mint(),
             persona_id: persona,
             room_id: Uuid::new_v4(),
             cycle_id: Some(1),

@@ -168,6 +168,8 @@ fn claims(act: &Act, reply_need: u32, price: ContextPrice) -> ActClaims {
         last_move,
         history: Span { floor: 0, min: 0, want: tok(history) },
         reply: FlexClaim { source_id: id::REPLY.into(), priority: if acting { 10 } else { 4 }, floor_tokens: reply_need, min_tokens: reply_need, max_tokens: want.max(reply_need), required: true },
+        // a captured act's view starts at each source's floor: what its epoch holds in the engine
+        view_held: view.iter().map(|v| v.claim.floor_tokens).fold(0u32, u32::saturating_add),
         view,
         price,
         // A capture does not carry the model row: the dyno bounds her need by her grant.

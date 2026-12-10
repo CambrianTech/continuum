@@ -45,7 +45,7 @@ impl Wire for Anthropic {
             tools: decode::tools(&body, tool)?,
             tool_choice: tool_choice(&body)?,
             purpose: Some(continuum_engine::inference::slots::DRIVER_PURPOSE.into()),
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         decode::sampling(&body, &mut request)?;
         (request.system_prompt, request.messages) = place_system(request.system_prompt.take(), std::mem::take(&mut request.messages));
@@ -184,7 +184,7 @@ fn message(value: &Value) -> Result<ChatMessage, BadRequest> {
         Some(Value::Array(blocks)) => MessageContent::Parts(blocks.iter().filter_map(part).collect()),
         _ => return Err(BadRequest("a message has no `content`".into())),
     };
-    Ok(ChatMessage { role: role.to_owned(), content, name: None })
+    Ok(ChatMessage { role: role.to_owned(), content, name: None, generated: None  })
 }
 
 /// One content block. A prior thinking block is not sent back to the engine.

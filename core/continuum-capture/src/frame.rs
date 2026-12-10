@@ -24,6 +24,19 @@ pub enum FrameKind {
     Terminal = 2,
     /// A record that could not be written whole, said in a small receipt.
     Incomplete = 3,
+    /// A decision as its decider wrote it (decision_frames).
+    DecisionIssued = 4,
+    /// A decision's outcome.
+    DecisionTerminal = 5,
+    /// A recorded window of decisions sealed: its bounds and what it dropped.
+    DecisionWindow = 6,
+    /// A decision in its use case's fixed layout (decide::packed): the header names the layout's version.
+    PackedIssued = 7,
+    /// A decision's outcome in its use case's fixed layout.
+    PackedTerminal = 8,
+    /// One record of a run's account (continuum-vitals account): a turn, a swap, a divergence or a segment's start, in
+    /// its fixed little-endian layout in the frame's one run.
+    AccountRecord = 9,
 }
 
 impl FrameKind {
@@ -32,6 +45,12 @@ impl FrameKind {
             1 => Ok(Self::Submitted),
             2 => Ok(Self::Terminal),
             3 => Ok(Self::Incomplete),
+            4 => Ok(Self::DecisionIssued),
+            5 => Ok(Self::DecisionTerminal),
+            6 => Ok(Self::DecisionWindow),
+            7 => Ok(Self::PackedIssued),
+            8 => Ok(Self::PackedTerminal),
+            9 => Ok(Self::AccountRecord),
             other => Err(FrameError::UnknownKind(other)),
         }
     }
@@ -52,6 +71,10 @@ pub enum FrameError {
     TooManyRuns(usize),
     #[error("the header did not encode: {0}")]
     Encode(#[from] rmp_serde::encode::Error),
+    #[error("a packed record is a layout of version {found}, not the {expected} this reader knows")]
+    Layout { found: u16, expected: u16 },
+    #[error("a packed record did not read back: {0:?}")]
+    Unpack(continuum_sage::decide::packed::Unpackable),
     #[error("the header did not decode: {0}")]
     Decode(#[from] rmp_serde::decode::Error),
 }
@@ -68,6 +91,11 @@ impl FrameRef<'_> {
     /// The header as its typed record.
     pub fn header<T: DeserializeOwned>(&self) -> Result<T, FrameError> {
         Ok(rmp_serde::from_slice(self.header)?)
+    }
+
+    /// The header's bytes as written (a packed frame's fixed fields).
+    pub fn header_bytes(&self) -> &[u8] {
+        self.header
     }
 }
 
@@ -208,8 +236,8 @@ mod tests {
 
         assert!(matches!(decode(&out[..used - 1]), Err(FrameError::Short { .. })), "a cut-off frame is a truncated tail");
         let mut unknown = out[..used].to_vec();
-        unknown[4] = 9;
-        assert!(matches!(decode(&unknown), Err(FrameError::UnknownKind(9))));
+        unknown[4] = 200; // a kind byte no layout writes
+        assert!(matches!(decode(&unknown), Err(FrameError::UnknownKind(200))));
         let mut padded = out[..used].to_vec();
         let longer = (u32::from_le_bytes([padded[0], padded[1], padded[2], padded[3]]) + 1).to_le_bytes();
         padded[..4].copy_from_slice(&longer);

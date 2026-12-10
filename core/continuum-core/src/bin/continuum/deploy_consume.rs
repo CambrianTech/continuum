@@ -4,7 +4,7 @@ use super::*;
 use continuum_cli_lifecycle::deploy_health::RefusalKind;
 
 /// The consumer's log — the only place its output can land, since the scheduled task
-/// has no stdout. Set once by `deploy-consume`; read by the dark build to redirect
+/// has no stdout. Set once by `deploy-consume`; read by the deploy build to redirect
 /// the build's own output there too.
 pub(super) static DEPLOY_LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
@@ -13,21 +13,13 @@ pub(super) static DEPLOY_LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock
 /// fine with it. Only a CHILD needs `open_log_for_child` (Fable, #4233).
 pub(super) fn deploy_log_file() -> Option<std::fs::File> {
     let path = DEPLOY_LOG.get()?;
-    std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+    continuum_host::durable::open_append(path).ok()
 }
 
-/// A log handle a CHILD can be handed as its stdout/stderr. NOT `.append(true)`:
-/// on Windows that opens the handle with FILE_APPEND_DATA and no FILE_WRITE_DATA,
-/// and an MSYS bash handed such a handle as its stdout exits 1 before running a
-/// line — every unattended deploy on the 5090 died in one second with an EMPTY
-/// log, "warm build exited exit code: 1" and nothing else, for a day (2026-09-19).
-/// Full write access, positioned at the end: the same append, in a handle every
-/// child accepts.
+/// A log handle a CHILD can be handed as its stdout/stderr (why it is not an append handle:
+/// `continuum_host::durable::open_for_child`).
 pub(super) fn open_log_for_child(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::io::Seek;
-    let mut file = std::fs::OpenOptions::new().create(true).write(true).open(path)?;
-    file.seek(std::io::SeekFrom::End(0))?;
-    Ok(file)
+    continuum_host::durable::open_for_child(path)
 }
 
 /// Say it on stdout AND in the log, stamped.
@@ -336,7 +328,7 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
                 // checkout follows the tip's pin, registered or not, and none is cloned
                 // (2026-09-27 #4437; card a1e1af51, enrico's unregistered engine checkout).
                 continuum_git::submodules::align(&repo, &|args| git_in(&repo, args))?;
-                // The dark build locates tools/scripts/start-server.sh by walking UP FROM
+                // The deploy build locates tools/scripts/start-server.sh by walking UP FROM
                 // THE CWD, and a scheduled task starts in System32 — the same wall the
                 // Macs' launchd tracker hit ("under launchd the cwd is /; continuum reboot
                 // then finds no source"). The consumer knows the repo; it stands in it.
@@ -392,7 +384,7 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
                     if service { " --service" } else { "" }
                 ));
                 // A downloaded core lives in the artifact cache; launchd execs only its slot,
-                // so it is STAGED into the slot after the stop, like a dark build's artifact.
+                // so it is STAGED into the slot after the stop, like a deploy build's artifact.
                 let stage_prebuilt = true;
                 // install_ci_companions above already put this core's CLI on PATH.
                 let cli_installed = true;

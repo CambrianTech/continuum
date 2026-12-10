@@ -99,18 +99,4 @@ impl UseCase for Placement {
     fn constraint(outcome: &Outcome) -> Option<Violation> {
         (outcome.took > outcome.deadline).then_some(Violation { constraint: "the work's deadline (s)", measured: outcome.took.as_secs_f64(), limit: outcome.deadline.as_secs_f64() })
     }
-
-    fn retain(slot: &mut Situation, from: &Situation) {
-        slot.now = from.now;
-        slot.work = from.work;
-        slot.moves = from.moves;
-        slot.warm_here = from.warm_here;
-        slot.here = from.here;
-        slot.holders.clone_from(&from.holders);
-    }
-
-    fn empty() -> Situation {
-        let unmeasured = Capacity::Observed { rate: Measured::Unmeasured, as_of: Instant::now() };
-        Situation { now: Instant::now(), work: Work { units: 0.0, predicted: Measured::Unmeasured, budget: 0.0 }, moves: 0, warm_here: false, here: unmeasured, holders: Vec::new() }
-    }
 }

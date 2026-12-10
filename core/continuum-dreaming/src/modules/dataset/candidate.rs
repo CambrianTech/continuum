@@ -11,9 +11,10 @@
 //! recovery is supported, but namespace survival across power loss is weaker.
 //! This API does not claim equivalent power-loss durability on Windows.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::PathBuf;
+
+use continuum_host::durable;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -74,7 +75,7 @@ impl DatasetService {
         let root = fs::canonicalize(root).map_err(|e| format!("candidate root: {e}"))?;
         let directory = root.join(id.to_string());
         fs::create_dir(&directory).map_err(|e| format!("reserve candidate {id}: {e}"))?;
-        sync_directory_chain(&directory)?;
+        durable::fence_directory_chain(&directory).map_err(|e| format!("persist candidate {id} directory: {e}"))?;
         Ok(CandidateReservation { id, directory })
     }
 
@@ -123,7 +124,7 @@ impl DatasetService {
                 return Err(format!("candidate {id} cannot persist nonfinite {field}"));
             }
         }
-        let text = serde_json::to_string(&submission)
+        let text = serde_json::to_string(&submission) // boundary: the candidate's submission file on disk
             .map_err(|e| format!("serialize candidate {id}: {e}"))?;
         let content = CorpusRef {
             name: id.to_string(),
@@ -131,25 +132,20 @@ impl DatasetService {
             size_bytes: text.len() as u64,
             source_url: None,
         };
-        write_new(&directory.join(SUBMISSION_FILE), text.as_bytes())?;
-        // Persist the payload before publishing its ready marker. A partial or
+        // The payload is fenced before its ready marker is published. A partial or
         // absent marker is refused on load; it is never treated as an empty batch.
-        sync_directory(&directory)?;
+        durable::write_new(&directory.join(SUBMISSION_FILE), text.as_bytes())
+            .map_err(|e| format!("persist candidate {id}: {e}"))?;
         let manifest = ReadyManifest {
             schema_version: SCHEMA_VERSION,
             id,
             content,
         };
-        let ready = serde_json::to_vec(&manifest)
+        let ready = serde_json::to_vec(&manifest) // boundary: the candidate's ready marker on disk
             .map_err(|e| format!("serialize candidate manifest {id}: {e}"))?;
-        let pending = directory.join("ready.pending");
-        write_new(&pending, &ready)?;
-        // The checkpoint evidence owner uses this same complete-inode,
-        // no-clobber publication pattern. Unsupported hard links fail loudly.
-        fs::hard_link(&pending, directory.join(READY_FILE))
+        // Staged, fenced and published no-clobber: the marker is whole or absent.
+        durable::write_new(&directory.join(READY_FILE), &ready)
             .map_err(|e| format!("publish candidate {id}: {e}"))?;
-        fs::remove_file(&pending).map_err(|e| format!("finish candidate {id}: {e}"))?;
-        sync_directory(&directory)?;
         self.load_candidate(id)
     }
 
@@ -165,10 +161,10 @@ impl DatasetService {
         if manifest.schema_version != SCHEMA_VERSION || manifest.id != id {
             return Err(format!("candidate {id} manifest identity/version mismatch"));
         }
-        // A prior writer may have linked the ready marker before its final
+        // A prior writer may have published the ready marker before its final
         // directory flush failed. Complete the whole chain before reuse, even
         // if the first writer created previously missing dataset ancestors.
-        sync_directory_chain(&directory)?;
+        durable::fence_directory_chain(&directory).map_err(|e| format!("persist candidate {id} directory: {e}"))?;
         let text = fs::read_to_string(directory.join(SUBMISSION_FILE))
             .map_err(|e| format!("read candidate {id}: {e}"))?;
         if text.len() as u64 != manifest.content.size_bytes
@@ -194,39 +190,6 @@ impl DatasetService {
     }
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|e| format!("create {}: {e}", path.display()))?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|e| format!("persist {}: {e}", path.display()))
-}
-
-fn sync_directory(path: &Path) -> Result<(), String> {
-    // Unix needs a directory fsync for newly created names. Windows does not
-    // expose directory sync through std; each file is flushed with sync_all.
-    #[cfg(unix)]
-    fs::File::open(path)
-        .and_then(|file| file.sync_all())
-        .map_err(|e| format!("persist directory {}: {e}", path.display()))?;
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
-}
-
-fn sync_directory_chain(path: &Path) -> Result<(), String> {
-    // A child's fsync does not persist its entry in the parent. Walking all
-    // canonical ancestors covers first use and interrupted create_dir_all,
-    // without guessing which directories a previous process created.
-    for directory in path.ancestors() {
-        sync_directory(directory)?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,11 +200,10 @@ mod tests {
 
     fn submission(id: Uuid) -> SubmitParams {
         let receipt = GenerationReceipt {
-            submitted_request_id: "fixture-request".into(),
+            submitted_request_id: continuum_engine::ai::RequestId::mint(),
             outcome: GenerationOutcome::Served {
                 model: "actual-teacher".into(),
                 provider: "fixture-provider".into(),
-                provider_request_id: Some("served-request".into()),
             },
             capture: None,
             genes: Vec::new(),
@@ -308,7 +270,7 @@ mod tests {
         let service = DatasetService::new(temp.path().into());
         let incomplete_id = Uuid::new_v4();
         let incomplete = service.reserve_candidate(incomplete_id).unwrap();
-        write_new(
+        durable::write_new(
             &incomplete.directory.join(SUBMISSION_FILE),
             &serde_json::to_vec(&submission(incomplete_id)).unwrap(),
         )

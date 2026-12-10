@@ -19,6 +19,8 @@ mod os;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fault_injection;
 
+mod append;
+pub use append::{open_append, open_for_child};
 mod staging;
 pub use staging::{fence_existing, is_staging_name, lock, lock_existing, lock_path, Lock, Staging};
 
@@ -111,6 +113,16 @@ pub fn write_replace_keeping(path: &Path, bytes: &[u8]) -> io::Result<()> {
         Err(e) => return Err(e),
     }
     staged.replace(Path::new(name))
+}
+
+/// Makes a directory's name durable, with every ancestor's: a child's sync does not persist its own
+/// entry in its parent, so each directory from `path` up has its entries synced. Covers the first
+/// use of a tree and a `create_dir_all` a crash interrupted, without guessing which levels it made.
+pub fn fence_directory_chain(path: &Path) -> io::Result<()> {
+    for directory in path.ancestors().filter(|d| !d.as_os_str().is_empty()) {
+        os::sync_entries(directory)?;
+    }
+    Ok(())
 }
 
 /// Completes the durability fence of the existing file at `path`: reopened writable (Windows

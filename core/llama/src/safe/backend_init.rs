@@ -351,16 +351,23 @@ pub fn render_chat(
 pub struct ModelParams {
     /// Number of layers to offload to GPU (-1 = all)
     pub n_gpu_layers: i32,
-    /// mmap the file (faster load, usually safe)
-    pub use_mmap: bool,
+    /// How the weights reach the device.
+    pub load: WeightLoad,
+}
+
+/// How a model's weights reach the device. The fork decides `ByDevice` once from the device
+/// (llama-weights-view.h): a device that views host memory reads the file's mapping in place; a
+/// discrete device gets its own copy and the mapping is not kept beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeightLoad {
+    ByDevice,
+    /// Read the file once, never mapped: for a load that allocates no weights.
+    Read,
 }
 
 impl Default for ModelParams {
     fn default() -> Self {
-        Self {
-            n_gpu_layers: -1,
-            use_mmap: true,
-        }
+        Self { n_gpu_layers: -1, load: WeightLoad::ByDevice }
     }
 }
 
@@ -420,24 +427,22 @@ enum Weights {
     Allocated,
     /// The graph without weight buffers: a planner that only quotes sizes.
     Unallocated,
-    /// The vocabulary alone (a test reads a vocab file; nothing runs).
-    #[cfg(test)]
-    None,
+    /// The vocabulary and metadata alone: tokenizing and the chat template, nothing runs.
+    Vocabulary,
 }
 
 impl Weights {
     fn vocab_only(self) -> bool {
         match self {
             Self::Allocated | Self::Unallocated => false,
-            #[cfg(test)]
-            Self::None => true,
+            Self::Vocabulary => true,
         }
     }
 }
 
 impl PooledContextPlanner {
     pub fn open(path: &Path, n_gpu_layers: i32) -> Result<Self, ModelLoadError> {
-        let params = ModelParams { n_gpu_layers, use_mmap: false };
+        let params = ModelParams { n_gpu_layers, load: WeightLoad::Read };
         Model::load_impl(path, params, Weights::Unallocated).map(Self)
     }
 
@@ -466,11 +471,10 @@ impl Model {
     }
 
     /// Load only a GGUF's vocabulary (a vocab file such as the fork's `ggml-vocab-*.gguf`, or any
-    /// model with its weights left on disk): tokenizing and rendering pieces, nothing to run.
-    #[cfg(test)]
-    pub(super) fn load_vocab(path: impl AsRef<Path>) -> Result<Self, ModelLoadError> {
-        let params = ModelParams { n_gpu_layers: 0, use_mmap: true };
-        Self::load_impl(path.as_ref(), params, Weights::None)
+    /// model with its weights left on disk): tokenizing, rendering pieces and its chat template, nothing to run.
+    pub fn load_vocab(path: impl AsRef<Path>) -> Result<Self, ModelLoadError> {
+        let params = ModelParams { n_gpu_layers: 0, load: WeightLoad::ByDevice };
+        Self::load_impl(path.as_ref(), params, Weights::Vocabulary)
     }
 
     fn load_impl(path: &Path, params: ModelParams, weights: Weights) -> Result<Self, ModelLoadError> {
@@ -482,12 +486,9 @@ impl Model {
         ffi_params.n_gpu_layers = params.n_gpu_layers;
         ffi_params.no_alloc = weights == Weights::Unallocated;
         ffi_params.vocab_only = weights.vocab_only();
-        // Upstream 2026-07 replaced `use_mmap: bool` with the load_mode enum
-        // (NONE/MMAP/MLOCK/DIRECT_IO — DIRECT_IO is the future NVMe cold-expert read path).
-        ffi_params.load_mode = if params.use_mmap {
-            sys::llama_load_mode_LLAMA_LOAD_MODE_MMAP
-        } else {
-            sys::llama_load_mode_LLAMA_LOAD_MODE_NONE
+        ffi_params.load_mode = match params.load {
+            WeightLoad::ByDevice => sys::llama_load_mode_LLAMA_LOAD_MODE_AUTO,
+            WeightLoad::Read => sys::llama_load_mode_LLAMA_LOAD_MODE_NONE,
         };
 
         let raw = unsafe { sys::llama_model_load_from_file(c_path.as_ptr(), ffi_params) };
@@ -592,6 +593,7 @@ impl Model {
         ffi.n_batch = params.n_batch;
         ffi.n_ubatch = params.n_ubatch;
         ffi.n_seq_max = params.n_seq_max;
+        ffi.kv_unified = matches!(params.kv, KvLayout::Pool);
         ffi.flash_attn_type = match params.flash_attn {
             FlashAttn::Auto => sys::llama_flash_attn_type_LLAMA_FLASH_ATTN_TYPE_AUTO,
             FlashAttn::Enabled => sys::llama_flash_attn_type_LLAMA_FLASH_ATTN_TYPE_ENABLED,
@@ -737,9 +739,19 @@ impl Model {
     /// only to the longest piece seen, so a caller rendering every token allocates only then. A
     /// control token's piece is empty (rendered without special text).
     pub fn piece_into<'b>(&self, token: i32, buf: &'b mut Vec<u8>) -> Result<&'b [u8], RenderRefused> {
+        self.piece_rendered(token, buf, false)
+    }
+
+    /// [`Self::piece_into`] with a control token's own text (`<|im_end|>`): the bytes `tokenize` with special
+    /// tokens parsed reads back as the same id, so a block decodes to the bytes it was born from.
+    pub fn special_piece_into<'b>(&self, token: i32, buf: &'b mut Vec<u8>) -> Result<&'b [u8], RenderRefused> {
+        self.piece_rendered(token, buf, true)
+    }
+
+    fn piece_rendered<'b>(&self, token: i32, buf: &'b mut Vec<u8>, special: bool) -> Result<&'b [u8], RenderRefused> {
         let vocab = unsafe { sys::llama_model_get_vocab(self.ptr.as_ptr()) };
         let render = |buf: &mut Vec<u8>| unsafe {
-            sys::llama_token_to_piece(vocab, token, buf.as_mut_ptr() as *mut c_char, buf.len().min(i32::MAX as usize) as i32, 0, false)
+            sys::llama_token_to_piece(vocab, token, buf.as_mut_ptr() as *mut c_char, buf.len().min(i32::MAX as usize) as i32, 0, special)
         };
         let written = rendered(render(buf), buf, render)?;
         Ok(&buf[..written])

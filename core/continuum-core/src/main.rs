@@ -481,6 +481,15 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
     // SAME TrackedDir instances to build eviction pools over (one
     // measurement per cache class, shared by reporter + pool).
     let tracked_dirs = continuum_core::system_resources::install_tracked_dirs(tracked_dirs).await?;
+    // A class whose root moved has its files moved once, before any writer of it starts (the engine, the
+    // trainer and the engine-train cleaner all start below): engine-train left cache/ on 2026-12-08.
+    for (class, relocated) in continuum_core::system_resources::disk_reporters::relocate_classes(&home) {
+        match relocated {
+            Ok(relocated) => continuum_base::probe!(class = "disk.class.relocated", class_name = class, ?relocated, "a moved class's files are in its root"),
+            Err(refused) => continuum_base::probe!(class = "disk.class.relocate_refused", class_name = class, %refused,
+                "a moved class's files stay partly at its old root: nothing is overwritten, the next boot tries again"),
+        }
+    }
     let configured_root = std::env::current_dir().map_err(|error| error.to_string())
         .and_then(|cwd| continuum_core::paths::cargo::target_dir(&cwd))
         ;
@@ -520,6 +529,10 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
     // (SAGE.md: a component's lifetime is owned by its node, never started by its first caller).
     let mut node_parts = continuum_sage::component::Owner::of_node(continuum_flow::dataflow::OwnerId(uuid::Uuid::nil()), 0);
     continuum_core::system_resources::disk_relief::start_on(&mut node_parts);
+    // what this process holds of the files it maps, walked at a cadence its own cost sets (ONE-FRAME step 1a)
+    continuum_core::resources::mapped::start_on(&mut node_parts);
+    // the run's account: it hears the engine's typed topics from boot, so every window of this process is covered
+    node_parts.start(continuum_core::cognition::account::Account::start(env!("CONTINUUM_BUILD_GIT_SHA")));
 
     // Start IPC server in background thread FIRST (creates socket immediately).
     // The thread publishes `ipc::subscribe_ready()`'s watch once the Unix

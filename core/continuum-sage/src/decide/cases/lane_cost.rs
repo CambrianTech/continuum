@@ -22,18 +22,28 @@
 use std::fmt::Debug;
 use std::time::Duration;
 
+use super::super::open::Open;
 use super::super::policy::{Choice, Param, Policy, PolicyId, Refused};
 use super::super::record::Record;
 use super::lane::{Action, Lane, Situation, Slot, SLOTS};
 
 /// The cost model: unseeded until its first contended decision with a measured step, or its saved
 /// state, gives it a margin.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug)]
 pub struct CostModel {
     /// Advanced by every change to what it has learned (seeded, a reading, set, loaded): what a record
     /// names as the parameters that made its choice.
     revision: u64,
     learned: Option<Learned>,
+    /// The open decisions that were the margin's to make (a mind running, another waiting), marked at issue.
+    contended: Open<()>,
+}
+
+impl CostModel {
+    /// Unseeded: its first contended decision with a measured step, or its saved state, seeds it.
+    pub fn unseeded() -> Self {
+        Self { revision: 0, learned: None, contended: Open::new() }
+    }
 }
 
 /// What the model has learned.
@@ -104,7 +114,7 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for CostModel
     fn choose(&mut self, situation: &Situation<K>, admissible: &[Action]) -> Choice {
         let ready = &situation.ready[..situation.ready.len().min(SLOTS)];
         // the tightest bounded waiter (background work has no bound to fit)
-        let tightest = ready.iter().enumerate().filter_map(|(slot, mind)| mind.slack().map(|room| (slot, room))).min_by_key(|&(_, room)| room);
+        let tightest = ready.iter().enumerate().filter_map(|(slot, mind)| mind.slack().bounded().map(|room| (slot, room))).min_by_key(|&(_, room)| room);
         // a more urgent waiter than the running mind (with none running, the most urgent of all)
         let urgent = ready.iter().enumerate().filter(|(_, mind)| situation.running.is_none_or(|running| mind.urgency > running.urgency)).max_by_key(|(_, mind)| mind.urgency);
         let wanted = match (&situation.running, urgent, tightest) {
@@ -112,14 +122,14 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for CostModel
             (None, None, _) => Action::Idle,
             (Some(_), None, None) => Action::Continue,
             (Some(running), None, Some((slot, room))) => {
-                let next_step = running.step.value();
+                let next_step = running.step.measured();
                 if self.learned.is_none() {
                     self.learned = next_step.and_then(|step| Learned::seeded(room, step));
                     self.revision += u64::from(self.learned.is_some());
                 }
                 let fits = self.learned.is_some_and(|learned| {
                     let budget = room.mul_f64(learned.margin);
-                    let remainder = running.remaining.value().zip(next_step).map(|(left, step)| step.mul_f64(left as f64));
+                    let remainder = running.remaining.measured().zip(next_step).map(|(left, step)| step.mul_f64(left as f64));
                     remainder.is_some_and(|rest| rest <= budget) || next_step.is_some_and(|step| step <= budget)
                 });
                 if fits { Action::Continue } else { Action::Switch(slot as Slot) }
@@ -130,9 +140,21 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Policy<Lane<K>> for CostModel
 
     /// A reading only when the decision was the margin's to make: a mind running and another waiting,
     /// with a margin to move. A wait past its bound reads down; every waiter inside hers reads up.
+    fn issued(&mut self, record: &Record<Lane<K>>, situation: &Situation<K>) {
+        if situation.running.is_some() && !situation.ready.is_empty() {
+            self.contended.hold(record.id, ());
+        }
+    }
+
     fn learn(&mut self, record: &Record<Lane<K>>) {
-        let (Some(learned), Some(_), false, Some(outcome)) = (&mut self.learned, &record.situation.running, record.situation.ready.is_empty(), &record.outcome) else { return };
-        learned.adjust(if outcome.worst_wait > outcome.worst_deadline { Direction::Down } else { Direction::Up });
+        if self.contended.take(record.id).is_none() {
+            return;
+        }
+        let (Some(learned), Some(outcome)) = (&mut self.learned, &record.outcome) else { return };
+        learned.adjust(match outcome.waited.overrun() {
+            Some(_) => Direction::Down,
+            None => Direction::Up,
+        });
         self.revision += 1;
     }
 

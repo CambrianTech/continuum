@@ -33,19 +33,16 @@ impl LearningMemory {
             let mut guards = leases.iter().filter(|(class, _, _)| *class == kind);
             let needed = rows
                 .iter()
-                .filter(|row| row.host == host)
+                .filter(|row| row.host == host && row.role.leases())
                 .try_fold(0u64, |sum, row| sum.checked_add(row.bytes))
                 .ok_or("learning memory size overflow")?;
             match (needed, guards.next()) {
                 (0, None) => {}
                 (bytes, Some((_, reserved, guard))) if *reserved == bytes => {
                     let view = guard.view().ok_or("learning grant retired")?;
-                    if view.kind() != resource
-                        || view.bytes_at(continuum_base::time::EpochMs::now().millis()) < bytes
-                    {
-                        return Err(
-                            "learning grant has insufficient coverage for this memory class",
-                        );
+                    // an elastic lease may hold less than measured: the tile was sized to what it holds
+                    if view.kind() != resource {
+                        return Err("learning grant covers another memory class");
                     }
                     views.push((kind, bytes, view));
                 }
@@ -71,39 +68,22 @@ impl LearningMemory {
                 && row.device == device
         })
     }
-
-    fn covered(&self, host: bool) -> bool {
-        let kind = if host {
-            LeaseKind::Ram
-        } else {
-            LeaseKind::Vram
-        };
-        self.leases.iter().any(|(class, bytes, guard)| {
-            *class == kind
-                && guard.bytes_at(continuum_base::time::EpochMs::now().millis()) >= *bytes
-        })
-    }
 }
 
 impl ReplyAdmission for LearningMemory {
-    /// `held` is what the shared buffer already holds and `required` what the reply's graph needs in it
-    /// (ggml_backend_sched_alloc_graph_admitted: only `required - held` is allocated, and nothing when the
-    /// graph fits in what is held). Only growth spends memory, so only growth is checked against her seat:
-    /// a graph within the buffer is admitted whatever the buffer's size. Admitting by `required.max(held)`
-    /// refused every lesson smaller than what serving had grown the buffer to (the M5 06:33Z: MTL0
-    /// required 1,795,324,768 within held 4,617,194,784, refused against her measured 3,911,758,624).
+    /// `held` is what the shared buffer already holds and `required` what the reply's graph needs in it. Learning is
+    /// never walled here: the device's allocator is the physical bound (ggml_backend_sched_alloc_graph_admitted). Growth
+    /// past what the seat leased is said, so the governor sees it and rebalances by priority (Joel 12-08: "Memory is
+    /// dynamic as is readjustment by priority. Rigid is failure"; the lease wall refused a 7-row correction's 138 MB on
+    /// the M5 at 14:46Z).
     fn workspace(&self, buffer: BufferType, required: u64, held: u64) -> bool {
-        let row = self.row(buffer, MemoryRole::SharedComputeRequired);
-        let measured = row.map(|(row, _)| row.bytes);
-        let covered = row.is_some_and(|(row, _)| self.covered(row.host));
-        let admitted = admits(required, held, measured, covered);
-        if !admitted {
-            // a refusal names which bound refused: no measured row for this buffer, a graph past the row
-            // measured for it, or a lease no longer covering it
-            continuum_base::probe!(class = "learning.workspace.refused", buffer = ?buffer.name(), required, held,
-                measured = ?measured, covered, "a reply's workspace was refused before it grew"); // measured: None when no row was measured for this buffer
+        let leased = self.row(buffer, MemoryRole::SharedComputeGrowth).map(|(growth, _)| growth.bytes);
+        let growth = required.saturating_sub(held);
+        if leased.is_none_or(|leased| growth > leased) {
+            continuum_base::probe!(class = "learning.workspace.grew", buffer = ?buffer.name(), required, held, leased = ?leased,
+                "a reply's workspace grew past what its seat leased: the governor rebalances");
         }
-        admitted
+        true
     }
 }
 
@@ -115,17 +95,18 @@ fn optimizer_row(role: Role) -> MemoryRole {
 }
 
 impl OptimizerLease for LearningMemory {
+    /// Charged, never refused: the device's allocator is the physical bound. What her optimizer takes past what its seat
+    /// measured (or of a buffer it measured none of) is said, so the governor sees it and rebalances by priority.
     fn admit(&self, slot: Slot, bytes: u64) -> bool {
-        let Some((row, charged)) = self.row(slot.device, optimizer_row(slot.role)) else {
-            return false;
-        };
-        let Some(next) = charged.get().checked_add(bytes) else {
-            return false;
-        };
-        if next > row.bytes || !self.covered(row.host) {
-            return false;
+        let measured = self.row(slot.device, optimizer_row(slot.role)).map(|(row, charged)| {
+            let next = charged.get().saturating_add(bytes);
+            charged.set(next);
+            (next, row.bytes)
+        });
+        if measured.is_none_or(|(next, row)| next > row) {
+            continuum_base::probe!(class = "learning.optimizer.grew", buffer = ?slot.device.name(), bytes, measured = ?measured,
+                "her optimizer took memory past what its seat measured: the governor rebalances");
         }
-        charged.set(next);
         true
     }
 
@@ -135,30 +116,5 @@ impl OptimizerLease for LearningMemory {
                 charged.set(left);
             }
         }
-    }
-}
-
-/// Whether a reply's graph may take `required` bytes of a shared buffer already holding `held`, against
-/// the row `measured` for her seat (none: no row for this buffer) and whether her lease still covers it.
-/// Only growth past `held` spends memory, so a graph within the buffer is admitted whatever its size.
-fn admits(required: u64, held: u64, measured: Option<u64>, covered: bool) -> bool {
-    required <= held || (measured.is_some_and(|measured| required <= measured) && covered)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::admits;
-
-    // what this catches: a seat refused because serving had grown the shared buffer past her measured row
-    // although her graph fit in it (the M5 06:33Z: required 1,795,324,768 within held 4,617,194,784,
-    // measured 3,911,758,624), and growth past her row or past a lapsed lease admitted.
-    #[test]
-    fn only_growth_past_what_the_buffer_holds_is_checked_against_her_seat() {
-        assert!(admits(1_795_324_768, 4_617_194_784, Some(3_911_758_624), true), "a graph within the buffer");
-        assert!(admits(1_795_324_768, 4_617_194_784, None, false), "within the buffer, no row or lease is spent");
-        assert!(admits(3_000, 1_000, Some(3_000), true), "growth within her row, covered");
-        assert!(!admits(3_001, 1_000, Some(3_000), true), "growth past her row");
-        assert!(!admits(3_000, 1_000, Some(3_000), false), "growth past a lapsed lease");
-        assert!(!admits(3_000, 1_000, None, true), "growth on a buffer she has no row for");
     }
 }

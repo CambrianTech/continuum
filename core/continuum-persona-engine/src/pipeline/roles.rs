@@ -72,6 +72,22 @@ pub enum RetireRefusal {
     WrongFence { got: FenceTag },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BesideRefusal {
+    #[error("{persona:?} is already in this Core")]
+    AlreadyPresent { persona: PersonaId },
+    #[error("{persona:?}'s copy-in has not landed")]
+    NotLanded { persona: PersonaId },
+    #[error("the fence moves {got:?}, not this unit's copy-in")]
+    WrongFence { got: FenceTag },
+    #[error("{persona:?} is not bound beside the active mind")]
+    NotBeside { persona: PersonaId },
+    #[error("nobody is active to bind beside")]
+    NoneActive,
+    #[error("{retiring:?} is still retiring; her copy-out must land first")]
+    RetireInFlight { retiring: PersonaId },
+}
+
 struct InFlight<U, F> {
     unit: U,
     fence: F,
@@ -92,16 +108,34 @@ impl<U, F> Retiring<U, F> {
     }
 }
 
-/// One Core's three places.
+/// One Core's places: the active mind, the next staged under her copy-in, the one retiring, and the minds bound beside
+/// the active one in their own streams, who decode only inside a batch step with her (THE-LANE-ON-SAGE.md, open
+/// question 1).
 pub struct Roles<U, F> {
-    active: Option<U>,
+    active: Option<Holding<U>>,
     next: Option<InFlight<U, F>>,
     retiring: Option<Retiring<U, F>>,
+    beside: Vec<U>,
+}
+
+/// The active mind and her service since her bind: the one record of who holds the Core and for how long. The lane
+/// reads her tenure from it at every decision; a second copy kept by the lane disagreed with it whenever a path bound
+/// her without telling it (the M5, 2026-12-10 10:14:23Z: a learning job's bind, 14 s of forced continues). Service,
+/// not time since the bind: a bind that took most of the bound must not pay for the switch after it.
+struct Holding<U> {
+    unit: U,
+    served: std::time::Duration,
+}
+
+impl<U> Holding<U> {
+    fn now(unit: U) -> Self {
+        Self { unit, served: std::time::Duration::ZERO }
+    }
 }
 
 impl<U, F> Default for Roles<U, F> {
     fn default() -> Self {
-        Self { active: None, next: None, retiring: None }
+        Self { active: None, next: None, retiring: None, beside: Vec::new() }
     }
 }
 
@@ -112,19 +146,32 @@ fn expects<U: Identified>(unit: &U, direction: Direction) -> FenceTag {
 impl<U: Identified, F: Fence> Roles<U, F> {
     /// The mind decoding now.
     pub fn active(&self) -> Option<&U> {
-        self.active.as_ref()
+        self.active.as_ref().map(|holding| &holding.unit)
+    }
+
+    /// Who holds the Core and her service on it since her bind.
+    pub fn holding(&self) -> Option<(PersonaId, std::time::Duration)> {
+        self.active.as_ref().map(|holding| (holding.unit.persona(), holding.served))
+    }
+
+    /// A step of the active mind's ran for `took`: her service. Nobody active, no one served.
+    pub fn serve(&mut self, took: std::time::Duration) {
+        if let Some(holding) = self.active.as_mut() {
+            holding.served += took;
+        }
     }
 
     /// All units this Core owns, including those in flight.
     pub fn units(&self) -> impl Iterator<Item = &U> {
-        self.active.iter()
+        self.active.iter().map(|holding| &holding.unit)
             .chain(self.next.iter().map(|next| &next.unit))
             .chain(self.retiring.iter().map(Retiring::unit))
+            .chain(self.beside.iter())
     }
 
     /// Mutable access to the active mind only: decoding touches nobody else.
     pub fn active_mut(&mut self) -> Option<&mut U> {
-        self.active.as_mut()
+        self.active.as_mut().map(|holding| &mut holding.unit)
     }
 
     pub fn staged(&self) -> Option<PersonaId> {
@@ -155,9 +202,10 @@ impl<U: Identified, F: Fence> Roles<U, F> {
     }
 
     fn present(&self, persona: PersonaId) -> bool {
-        self.active.as_ref().is_some_and(|a| a.persona() == persona)
+        self.active.as_ref().is_some_and(|holding| holding.unit.persona() == persona)
             || self.staged() == Some(persona)
             || self.retiring() == Some(persona)
+            || self.beside.iter().any(|unit| unit.persona() == persona)
     }
 
     /// Whether `persona` may be staged now: next is free and she is not already here. The one check,
@@ -209,7 +257,7 @@ impl<U: Identified, F: Fence> Roles<U, F> {
         let Some(next) = self.next.take() else {
             return Err(HandoffRefusal::NothingStaged);
         };
-        let previous = self.active.replace(next.unit);
+        let previous = self.active.replace(Holding::now(next.unit)).map(|holding| holding.unit);
         let retired = previous.as_ref().map(Identified::persona);
         self.retiring = previous.map(Retiring::AwaitingCopyOut);
         Ok(retired)
@@ -222,7 +270,7 @@ impl<U: Identified, F: Fence> Roles<U, F> {
         if let Some(retiring) = self.retiring() {
             return Err(HandoffRefusal::RetireInFlight { retiring });
         }
-        let previous = self.active.take();
+        let previous = self.active.take().map(|holding| holding.unit);
         let retired = previous.as_ref().map(Identified::persona);
         self.retiring = previous.map(Retiring::AwaitingCopyOut);
         Ok(retired)
@@ -267,5 +315,64 @@ impl<U: Identified, F: Fence> Roles<U, F> {
             Some(Retiring::Moving(done)) => Ok(done.unit),
             _ => Err(RetireRefusal::NothingRetiring),
         }
+    }
+
+    /// The minds bound beside the active one, each in her own stream.
+    pub fn beside(&self) -> impl Iterator<Item = &U> {
+        self.beside.iter()
+    }
+
+    /// A bound mind's own state: the active one or one beside her (a batch step records each of theirs).
+    pub fn bound_mut(&mut self, persona: PersonaId) -> Option<&mut U> {
+        match self.active.as_mut() {
+            Some(holding) if holding.unit.persona() == persona => Some(&mut holding.unit),
+            _ => self.beside.iter_mut().find(|unit| unit.persona() == persona),
+        }
+    }
+
+    /// Bind `unit` beside the active mind under `fence`, her copy-in, once it has landed: she decodes only inside a
+    /// batch step with the active mind. A refusal returns both.
+    pub fn bind_beside(&mut self, unit: U, fence: F) -> Result<(), Refused<BesideRefusal, (U, F)>> {
+        let reason = if self.active.is_none() {
+            Some(BesideRefusal::NoneActive)
+        } else if self.present(unit.persona()) {
+            Some(BesideRefusal::AlreadyPresent { persona: unit.persona() })
+        } else if fence.tag() != expects(&unit, Direction::In) {
+            Some(BesideRefusal::WrongFence { got: fence.tag() })
+        } else if !fence.complete() {
+            Some(BesideRefusal::NotLanded { persona: unit.persona() })
+        } else {
+            None
+        };
+        match reason {
+            Some(reason) => Err(Refused { reason, returned: (unit, fence) }),
+            None => {
+                self.beside.push(unit);
+                Ok(())
+            }
+        }
+    }
+
+    /// Make `persona`, bound beside, the active mind; the active one moves beside her. No transfer: both stay bound.
+    /// With nobody active (a stop retired her), she is the active mind now.
+    pub fn swap_active(&mut self, persona: PersonaId) -> Result<(), BesideRefusal> {
+        let at = self.beside.iter().position(|unit| unit.persona() == persona).ok_or(BesideRefusal::NotBeside { persona })?;
+        let next = match self.active.take() {
+            Some(holding) => std::mem::replace(&mut self.beside[at], holding.unit),
+            None => self.beside.swap_remove(at),
+        };
+        self.active = Some(Holding::now(next));
+        Ok(())
+    }
+
+    /// Unbind `persona` from beside the active mind: she awaits her copy-out as a retired mind does, through the one
+    /// copy-out path. Refused while another retirement is in flight.
+    pub fn unbind_beside(&mut self, persona: PersonaId) -> Result<(), BesideRefusal> {
+        if let Some(retiring) = self.retiring() {
+            return Err(BesideRefusal::RetireInFlight { retiring });
+        }
+        let at = self.beside.iter().position(|unit| unit.persona() == persona).ok_or(BesideRefusal::NotBeside { persona })?;
+        self.retiring = Some(Retiring::AwaitingCopyOut(self.beside.swap_remove(at)));
+        Ok(())
     }
 }

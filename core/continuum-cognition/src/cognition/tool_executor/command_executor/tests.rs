@@ -32,6 +32,49 @@
     }
 
     /// Minimal module that echoes its params back under `test/echo`.
+    /// A command that PARKS at a barrier before returning. A barrier of width
+    /// W releases only when W calls are simultaneously in-flight — so the
+    /// batch completes IFF dispatch is concurrent. If anything serializes the
+    /// calls (a shared lock, a FIFO queue), the W-th call never arrives, the
+    /// barrier never trips, and the surrounding timeout fails the test. A
+    /// deterministic concurrency proof, not a flaky wall-clock threshold.
+    struct BarrierModule {
+        gate: Arc<tokio::sync::Barrier>,
+        /// How many calls reached the barrier.
+        reached: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl ServiceModule for BarrierModule {
+        fn config(&self) -> ModuleConfig {
+            ModuleConfig {
+                name: "barrier",
+                priority: ModulePriority::Normal,
+                command_prefixes: &["load/"],
+                event_subscriptions: &[],
+                needs_dedicated_thread: false,
+                max_concurrency: 0,
+                tick_interval: None,
+            }
+        }
+        async fn initialize(&self, _ctx: &ModuleContext) -> Result<(), String> {
+            Ok(())
+        }
+        async fn handle_command(
+            &self,
+            _command: &str,
+            params: Value,
+        ) -> Result<CommandResult, String> {
+            // Every concurrent caller must reach here before any proceeds.
+            self.reached.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.gate.wait().await;
+            Ok(CommandResult::Json(params))
+        }
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
     struct EchoModule;
 
     #[async_trait]
@@ -304,6 +347,56 @@
         assert!(out.results[0].content.contains("NOT run for you"), "her teacher text, whole: {}", out.results[0].content);
     }
 
+    /// Her calls on her hands (MIND-PARTS §8b): a resident's batch asks her SAGE `Hands`, never runs inline.
+    mod hands {
+        use super::*;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::Barrier;
+
+        // what this catches (Delia, 2026-12-04; Joel: "sage event and handle driven all her tools so they can't
+        // loop"): a resident's call run inline outside her hands, so nothing on her bus says it; or the same act asked
+        // again while it runs, run twice. Her hands are linked as her Resident links them; the batch holds one act
+        // twice and a different act once. The repeated act reaches the command once, its second ask is told which
+        // call holds it, and the different act runs.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_same_act_while_it_runs_joins_it_and_runs_once() {
+            let gate = Arc::new(Barrier::new(3));
+            let reached = Arc::new(AtomicUsize::new(0));
+            let registry = Arc::new(ModuleRegistry::new());
+            registry.register(Arc::new(BarrierModule { gate: Arc::clone(&gate), reached: Arc::clone(&reached) }));
+            let context = ctx();
+            let exec = exec_over(registry, context.persona_id);
+            let bus = Arc::new(continuum_sage::component::Bus::new());
+            let hands = match continuum_sage::call::Hands::<crate::cognition::mind_parts::CommandCall>::new(&bus) {
+                Ok(hands) => hands,
+                Err(taken) => return assert_eq!(Some(taken), None, "her task topic is unclaimed"),
+            };
+            let owner = continuum_flow::dataflow::OwnerId(context.persona_id);
+            let running = continuum_sage::component::start(hands, &bus, owner, 1);
+            let _linked = crate::cognition::mind_parts::link_hands(context.persona_id, running.teller(), Arc::clone(&bus));
+
+            let call = |id: &str, i: u32| NativeToolCall { id: id.to_string(), name: "load/work".to_string(), input: json!({ "i": i }) };
+            let calls = vec![call("a", 1), call("again", 1), call("b", 2)];
+            let batch = crate::ai::types::CallBatch::classify(calls, crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished));
+            let ran = tokio::spawn(async move { exec.execute_native_batch(&batch, &context).await });
+            gate.wait().await; // both distinct acts are at the gate: a second run of "a" would be a fourth arrival
+            let out = match ran.await {
+                Ok(Ok(out)) => out,
+                Ok(Err(error)) => return assert_eq!(Some(error.to_string()), None, "the batch runs"),
+                Err(joined) => return assert_eq!(Some(joined.to_string()), None, "the batch task ends"),
+            };
+            assert_eq!(reached.load(Ordering::SeqCst), 2, "each distinct act reached its command once");
+            let by_id = |id: &str| out.results.iter().find(|result| result.tool_use_id == id);
+            assert!(by_id("a").is_some_and(|result| result.is_error.is_none()), "the first ask ran and landed");
+            assert!(by_id("b").is_some_and(|result| result.is_error.is_none()), "a different act runs");
+            assert!(
+                by_id("again").is_some_and(|result| result.is_error == Some(true) && result.content.contains("already running as call")),
+                "the repeated ask is told the call that holds its act: {:?}",
+                by_id("again").map(|result| &result.content)
+            );
+        }
+    }
+
     /// Concurrency + load proofs. Gated behind `stress-tests` per the test
     /// doctrine (timing/multi-thread tests are compile-time gated, not `#[ignore]`).
     /// Run them: `cargo test -p continuum-core --features stress-tests \
@@ -315,46 +408,6 @@
         use std::sync::Arc;
         use std::time::{Duration, Instant};
         use tokio::sync::Barrier;
-
-        /// A command that PARKS at a barrier before returning. A barrier of width
-        /// W releases only when W calls are simultaneously in-flight — so the
-        /// batch completes IFF dispatch is concurrent. If anything serializes the
-        /// calls (a shared lock, a FIFO queue), the W-th call never arrives, the
-        /// barrier never trips, and the surrounding timeout fails the test. A
-        /// deterministic concurrency proof, not a flaky wall-clock threshold.
-        struct BarrierModule {
-            gate: Arc<Barrier>,
-        }
-
-        #[async_trait]
-        impl ServiceModule for BarrierModule {
-            fn config(&self) -> ModuleConfig {
-                ModuleConfig {
-                    name: "barrier",
-                    priority: ModulePriority::Normal,
-                    command_prefixes: &["load/"],
-                    event_subscriptions: &[],
-                    needs_dedicated_thread: false,
-                    max_concurrency: 0,
-                    tick_interval: None,
-                }
-            }
-            async fn initialize(&self, _ctx: &ModuleContext) -> Result<(), String> {
-                Ok(())
-            }
-            async fn handle_command(
-                &self,
-                _command: &str,
-                params: Value,
-            ) -> Result<CommandResult, String> {
-                // Every concurrent caller must reach here before any proceeds.
-                self.gate.wait().await;
-                Ok(CommandResult::Json(params))
-            }
-            fn as_any(&self) -> &dyn Any {
-                self
-            }
-        }
 
         fn load_calls(n: usize) -> Vec<NativeToolCall> {
             (0..n)
@@ -396,6 +449,7 @@
             let registry = Arc::new(ModuleRegistry::new());
             registry.register(Arc::new(BarrierModule {
                 gate: Arc::new(Barrier::new(N)),
+                reached: Arc::default(),
             }));
             let exec = exec_over(registry, Uuid::new_v4());
 
@@ -424,6 +478,7 @@
             let registry = Arc::new(ModuleRegistry::new());
             registry.register(Arc::new(BarrierModule {
                 gate: Arc::new(Barrier::new(PERSONAS)),
+                reached: Arc::default(),
             }));
             let executor = Arc::new(CommandExecutor::new(registry));
 

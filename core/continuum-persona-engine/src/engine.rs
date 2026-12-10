@@ -36,6 +36,10 @@
 
 #[cfg(test)]
 mod tests;
+mod batch;
+mod moves;
+pub use moves::Swapped;
+pub use batch::BatchError;
 
 use crate::persona::{MindId, PersonaId};
 use crate::pipeline::{HandoffRefusal, Identified, Refused, RetireRefusal, Roles, StageRefusal};
@@ -48,7 +52,16 @@ pub enum StageError {
     #[error(transparent)]
     Pipeline(#[from] StageRefusal),
     #[error(transparent)]
+    Beside(#[from] crate::pipeline::BesideRefusal),
+    #[error(transparent)]
     Tier(#[from] TierRefusal),
+}
+
+impl StageError {
+    /// The tier had no room for her blocks: nothing changed and she is returned.
+    pub fn no_room(&self) -> bool {
+        matches!(self, Self::Tier(TierRefusal { native: crate::residency::Native::NoRoom, .. }))
+    }
 }
 
 /// Why a decode step was not submitted. Nothing was submitted.
@@ -59,6 +72,9 @@ pub enum DecodeError {
     /// One decode is in flight at a time: the previous step has not landed.
     #[error("{active:?}'s previous decode has not landed")]
     InFlight { active: PersonaId },
+    /// A batch named a mind not bound here.
+    #[error("{persona:?} is not bound here")]
+    NotBound { persona: PersonaId },
     #[error(transparent)]
     Tier(#[from] TierRefusal),
 }
@@ -95,6 +111,10 @@ pub struct PersonaEngine<U, T: Execute> {
     tier: T,
     /// The active mind's last submitted step, until a handoff after it landed.
     decoding: Option<T::Done>,
+    /// When the step on the device was submitted: settled, its time is the active mind's service.
+    submitted: Option<std::time::Instant>,
+    /// Every transfer since its owner last took them (`Self::take_swaps`).
+    moves: moves::Moves,
 }
 
 impl<U, T> PersonaEngine<U, T>
@@ -103,13 +123,19 @@ where
     T: Execute,
 {
     pub fn new(tier: T) -> Self {
-        Self { roles: Roles::default(), tier, decoding: None }
+        Self { roles: Roles::default(), tier, decoding: None, submitted: None, moves: moves::Moves::default() }
+    }
+
+    /// The transfers since the last call, oldest first: each move's direction, how it moved and how long it took.
+    pub fn take_swaps(&mut self) -> impl Iterator<Item = Swapped> + '_ {
+        self.moves.take()
     }
 
     /// The mind decoding now.
     pub fn active(&self) -> Option<PersonaId> {
         self.roles.active().map(Identified::persona)
     }
+
 
     /// The units held across the active, staged and retiring roles.
     pub fn units(&self) -> impl Iterator<Item = &U> {
@@ -149,7 +175,21 @@ where
     /// Wait until the active mind's submitted steps have finished on the device (the tier's own
     /// attestation, never an assumption that a returned submit has landed).
     pub fn settle(&mut self) -> Result<(), TierRefusal> {
-        self.tier.settle()
+        self.tier.settle()?;
+        self.served();
+        Ok(())
+    }
+
+    /// The submitted step has finished: its time is the active mind's service (`Roles::holding`).
+    fn served(&mut self) {
+        if let Some(at) = self.submitted.take() {
+            self.roles.serve(at.elapsed());
+        }
+    }
+
+    /// Who holds the Core and her service on it since her bind: the one record every bind writes.
+    pub fn holding(&self) -> Option<(PersonaId, std::time::Duration)> {
+        self.roles.holding()
     }
 
     /// Submit one step of the active mind's decode. Refused while her previous step is still on the
@@ -159,7 +199,11 @@ where
         if !self.decode_landed() {
             return Err(DecodeError::InFlight { active: mind.persona });
         }
+        // her step's time starts before the tier is asked: a tier whose submit runs part of the step itself (the graph
+        // built and encoded on the CPU) is serving her while it does
+        let began = std::time::Instant::now();
         self.decoding = Some(self.tier.submit(mind, work)?);
+        self.submitted = Some(began);
         Ok(())
     }
 
@@ -168,6 +212,7 @@ where
     pub fn checkpoint_active(&mut self, into: &mut T::Checkpoint) -> Result<u32, DecodeError> {
         let mind = self.active_mind()?;
         self.tier.settle()?;
+        self.served();
         self.decoding = None;
         Ok(self.tier.checkpoint(mind, into)?)
     }
@@ -177,6 +222,7 @@ where
     pub fn rewind_active(&mut self, from: &T::Checkpoint) -> Result<(), DecodeError> {
         let mind = self.active_mind()?;
         self.tier.settle()?;
+        self.served();
         self.decoding = None;
         Ok(self.tier.rewind(mind, from)?)
     }
@@ -186,6 +232,7 @@ where
     pub fn clear_active(&mut self) -> Result<(), DecodeError> {
         let mind = self.active_mind()?;
         self.tier.settle()?;
+        self.served();
         self.decoding = None;
         Ok(self.tier.clear(mind)?)
     }
@@ -202,7 +249,7 @@ where
             return Err(Refused { reason: reason.into(), returned: unit });
         }
         let mind = unit.mind();
-        let fence = match self.tier.begin(mind, unit.blocks_mut(), Direction::In) {
+        let fence = match self.moves.begin(&mut self.tier, mind, unit.blocks_mut(), Direction::In) {
             Ok(fence) => fence,
             Err(refusal) => return Err(Refused { reason: refusal.into(), returned: unit }),
         };
@@ -252,8 +299,8 @@ where
         let tier_name = self.tier.name();
         let Some((tag, unit)) = self.roles.awaiting_copy_out_mut() else { return Ok(()) };
         let fence = self
-            .tier
-            .begin(tag.mind, unit.blocks_mut(), Direction::Out)
+            .moves
+            .begin(&mut self.tier, tag.mind, unit.blocks_mut(), Direction::Out)
             .map_err(|refusal| HandoffError::CopyOut { previous: tag.mind.persona, refusal })?;
         // The tag came from the pipeline itself, so the fence it carries is the one it expects.
         self.roles.begin_retire(fence).map_err(|refused| HandoffError::CopyOut {
@@ -306,10 +353,28 @@ where
         self.tier.measure(mind, shadow, rows)
     }
 
+    /// What one in-place step of an attached `shadow` would hold, for `mind`: `(optimizer, workspace)`. Waits for a
+    /// submitted step to land first.
+    pub fn measure_in_place(&mut self, mind: MindId, shadow: &T::Shadow, rows: crate::residency::LessonRows) -> Result<(Vec<T::Row>, Vec<T::Row>), TierRefusal> {
+        self.decoding = None;
+        self.tier.measure_in_place(mind, shadow, rows)
+    }
+
     /// Save `shadow` as a generation in `into`, bound to `binding`: the optimizer steps it holds.
     pub fn save_shadow(&mut self, mind: MindId, shadow: &T::Shadow, into: &std::path::Path, binding: &str) -> Result<u64, TierRefusal> {
         self.decoding = None;
         self.tier.save(mind, shadow, into, binding)
+    }
+
+    /// The optimizer steps `shadow` has committed, her serving steps' lessons included.
+    pub fn shadow_committed(&mut self, mind: MindId, shadow: &T::Shadow) -> Result<u64, TierRefusal> {
+        self.tier.committed(mind, shadow)
+    }
+
+    /// Page a retained `shadow`'s optimizer out between lessons; it stays retained.
+    pub fn demote_shadow(&mut self, mind: MindId, shadow: &T::Shadow) -> Result<T::Demoted, TierRefusal> {
+        self.decoding = None;
+        self.tier.demote(mind, shadow)
     }
 
     /// Retain a shadow on the tier with the lease that pays for its optimizer.
@@ -332,8 +397,13 @@ where
         if let Err(refused) = self.tier.settle() {
             return Err((refused.into(), admission));
         }
+        self.served();
         self.decoding = None;
-        self.tier.learn(shadow, reply, admission, go_on).map_err(|(refused, admission)| (refused.into(), admission))
+        // a reply learned on the Core is her service as a decode is: without it a learning mind never paid her tenure
+        let began = std::time::Instant::now();
+        let learned = self.tier.learn(shadow, reply, admission, go_on);
+        self.roles.serve(began.elapsed());
+        learned.map_err(|(refused, admission)| (refused.into(), admission))
     }
 }
 

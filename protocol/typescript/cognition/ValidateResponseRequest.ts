@@ -4,4 +4,8 @@
  * IPC request: ask cognition whether a draft response actually answers
  * the original question.
  */
-export type ValidateResponseRequest = { generatedResponse: string, originalQuestion: string, questionSender: string, model?: string, };
+export type ValidateResponseRequest = { generatedResponse: string, originalQuestion: string, questionSender: string, 
+/**
+ * The validator model: REQUIRED, the host's choice (no default model stands in).
+ */
+model: string, };

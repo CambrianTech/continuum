@@ -68,6 +68,35 @@ Delete: `continuum_sage::slice::{Slicer, Lane, Control, Tuner}`. The engine does
 `decide` use case above, and two lanes is the defect. Its stride-share and deadline ideas live in the lane's
 envelope; `slice::sim`, `slice::trace` and `slice::room` stay as the simulator.
 
+Delete: the llama-server serving planner's slots (Joel, 2026-12-05: "When they run literally concurrently in llama
+parallel > 1 is forbidden and slow"). The Core is one stream with the whole window, and a mind is swapped in, never
+given a share. The planner still models parallel slots: `planning/serving_plan` (`plan_serving`, `max_lanes`) and
+`window_allocator` count "lanes", `warm_slots`, `per_slot_floor` and `lane_cap`, divide the window per lane, and the
+in-process engine launches at that divided window (`in_process_engine::launch_for`); `lane_args` still builds
+`-c = window x lanes` and `--parallel lanes`. Live on the M5 (2026-12-05, 11:10-12:10Z, build 40fcabc50c): the plan
+flipped between 2 and 3 lanes nine times and served 245,864 and 236,867 tokens of a 262,144 window. Each fact keeps
+one owner:
+
+| Fact | Owner | Rule |
+|---|---|---|
+| The window | the model, at load | its own window, set once, on every node: a mind's window is her address space, as a process's is on a CPU core; memory never sizes it and no count divides it |
+| Where her K/V lives | the block layer (UNIFIED-PAGING) on the memory authority's continuous reading | her pages, allocated on touch, placed in VRAM, RAM or flash by the live reading; a mind at 40k holds 40k of K/V, never her whole window reserved |
+| Who is on the Core | the lane (`decide` case `lane`) | one mind at a time; every other mind's state stays in her own storage, a switch is a pointer |
+| How many minds stay resident | MindMemory and the block layer (UNIFIED-PAGING.md) | what their saved state fits across the tiers; never a planner lane count |
+| How long a step runs | the lane's chunk sizing (`decide` case `chunk`) | measured, within the act bound; an unmeasured mind's first step measures her, never the whole batch (IntelMac's Radeon, 2026-12-05: one 2048-token step was `Caused GPU Timeout Error`, 256 ran clean) |
+| An external driver's server | the driver gateway into the Core (DRIVER-GATEWAY.md) | `--parallel 1` until it routes into the Core; never a second engine with slots |
+| A run's measurement | the node's account (`vitals/window`, `vitals/compare`) | every before and after is this call, never a script over probe text |
+
+What goes: the planner's lanes, slots and window division (it keeps which model, and whether it fits), `lane_args`'
+`parallel_lanes` and `served_total_ctx`, and the driver's `StepCeiling` (its rule moves into the lane's chunk
+sizing). The same defect at the mind: `capacity/window_grant` grants each mind a share of a shared pool of
+concurrent sequences, `planning/window_allocator` plans lanes x window, and `served_window_store` remembers a
+per-slot window, all for minds that once sat side by side in one K/V pool. Swapped in, a mind's window is the Core's
+window; how much of it her prompt fills is her view's own need (CONTINUUM-ENGINE §6), never a grant.
+`capacity/mind_window` stays the one determiner and answers the Core's window; the grant, the allocator and the
+per-slot store go. Done when every launch reads `n_ctx_seq` equal to the model's window, the plan never flips, and
+`vitals/compare` on a 15-minute window before and after shows the change.
+
 ## The decision
 
 At every step boundary the lane chooses one action from an extensible set: `Continue`, `Switch(mind)`,
@@ -76,6 +105,13 @@ At every step boundary the lane chooses one action from an extensible set: `Cont
 - **The envelope** (never learned, never overridden): no ready mind past her deadline, earliest deadline first, an
   addressed mind's shortest; nobody starves; a mind whose predicted remainder is under one switch finishes first. A
   policy chooses only inside it, so a policy that explores or is wrong costs throughput, never a mind's wait.
+- **A switch is paid for by service (rent or buy).** The running mind keeps the Core until she has been served as
+  long as the forced switch would cost (`lane::tenure`), so transitions never take more of the Core than service,
+  whatever a switch costs. Where a switch is a pointer this is one step and the deadline decides as above; where her
+  KV crosses PCIe and a switch costs most of the bound, the bound cannot be kept by switching, and forcing it at every
+  step only moved KV (the 5090 on 78c8cdc26a, 2026-12-08 00:17-00:32Z: 1000 of 1000 decisions a forced one-token
+  switch, switch-ins of 241 and 820 ms, 845 s of 900 switching, no turn finished). A dream holds no tenure against an
+  act. Meeting the bound there is the block layer's job (her hot pages stay in VRAM, minds batch), never the envelope's.
 - **What a policy estimates**, over the next window: continuing (her progress per engine-second in her phase, and
   what is left of her turn from her own history); switching to another (her progress plus the waiting it relieves,
   steepening near each deadline, less the switch's measured cost); batching (the measured aggregate rate at that
@@ -139,6 +175,79 @@ The engine thread only submits steps, reads results and switches.
 
 Gate: `busy_permille >= 950` while any turn waits (`persona.engine.occupancy`; it read 558 on the M5, 2026-11-25).
 
+## Readiness: the parts that get the next mind ready
+
+A swap is a pointer now: 310 swaps at 0.113 ms each in four live turns on the M5 (2026-11-28 03:27Z), against ~20 ms
+a token, with 900 of 908 tokens reusing their kept graph (fork #170). Choosing when to switch and for how long is then
+no longer about the swap. It is about whether the next mind is ready: her KV hot, her genes attached, her new tail
+rendered and tokenized, her graph built. Each of those is its own preparation, and each runs in parallel with the
+step on the Core, the way her parts run in parallel in her mind ([THE-WHOLE-MIND.md](THE-WHOLE-MIND.md) §3): a part
+declares what it hears and says, and coordinates only by published state.
+
+**One parent, `Readiness`, and leaves that declare only their difference** (`continuum-sage/src/component/readiness`).
+The parent is a SAGE `Component`, and it does the work every preparation shares, once:
+
+- it hears the lane's **horizon**: the minds that may step soon, each with her slack against her bound;
+- it keeps each mind's state, `Cold → Preparing → Ready`, and `Stale` when what it prepared changed;
+- it works the most pressed mind first (earliest slack), one unit at a time, so no long preparation holds its worker;
+- it measures each unit's cost, so it can publish, per mind, *ready now* or *ready in about this long*;
+- it gives back what it holds for a mind who left the horizon, or when its owner rests or its memory is wanted;
+- it publishes one readiness table on its topic, which the lane reads like any other state.
+
+A leaf says what it readies and nothing else: what a mind needs from it now (`Nothing`, or work with a size), how to
+advance that work one unit, and how to release what it holds for her. The pager (her KV up a tier: bytes and
+bandwidth), the genes stager (her adapters attached), the renderer (her new tail through the context codec) and the
+graph warmer (her slot's graph built) are four leaves. The warmer must run on the Core's own thread (ggml), which is
+idle 95% of the time waiting on the GPU (a 10 s sample, 2026-11-28 03:30Z); its units run in that wait, so its leaf
+declares where it runs and the parent hands its units to the Core's wait instead of its own worker.
+
+**The lane reads readiness, never guesses it.** A mind's switch-in cost is what her preparation still needs (the
+slowest part's *ready in*), not a mean measured after earlier swaps. The envelope never switches to a mind that is not
+ready while a ready one waits. Preparation is started early enough to land within her slack. With swaps near free,
+the lane's choice per step is continue, switch to a ready mind, or batch the ready ones (`Batch`).
+
+**A resident is always on the horizon; her turn is prepared, never requested** (Joel, 2026-12-01: "The residents
+aren't to sleep"; "the rtos sage based is deciding priority that's all and high throughput"). Measured why they
+sleep today: a mind reaches the lane only as an admitted generation with a finished prompt (`driver/intake.rs`,
+`driver/lane.rs` `pick`, Codex 14:07Z), so between turns she is parked on a select in her serve loop
+(`service_loop/wake_select.rs` `await_wake`) until a message or a call pokes her. Every patch that day (a timed rest,
+an own-time wake, an ambient-line gate) was on that park. The seam that replaces it:
+
+- **Her need enters admission, not a request.** Each resident hosted here is a lane candidate at all times, carrying
+  her folded need (her parts' `Need`, MIND-PARTS §4) and her first-eligible time (aging is real only from it). Need
+  changes are coalesced while one is outstanding; one arbiter, the lane, the only readiness path (Codex).
+- **The lane publishes its horizon** (`readiness::HORIZON`): the minds that may step soon, with their slack.
+- **The renderer leaf composes her turn as she nears it**: her view through the codec from whatever her perception
+  holds then (law 10: events folded as state, never a turn per event), tokenized, beside the pager, genes stager and
+  graph warmer. A mind whose state has not moved since her last composed turn has `Nothing` new to render; whether
+  she steps on it anyway is the lane's choice by need, never a rest the substrate times.
+- **The lane steps a ready mind, or batches ready ones.** Events change her need (the amygdala, learned); they never
+  start or stop her.
+
+What it deletes: `await_wake` and its `Wake` kinds, the own-time wake, the ambient-line gate, the self-tick path's
+separate entry. Gate: no resident with a non-`Content` need waits past her bound; no resident is ever absent from
+the horizon while hosted; acts per resident-hour and turn p50 against the 14:07-14:22Z baseline (Aiko: 483 s turn,
+674 switches, 33 tok/s prefill at 246k).
+
+Codex's review (14:27Z): one intake-owned resident entry with a typed preparation state preceding the executable
+`Turn`, Turn's invariants kept; the horizon and the executable view are derived from that entry, never a second
+candidate queue. A pending render ages and gets preparation priority but cannot win an engine step until executable.
+The renderer stays in mind and publishes a typed prepared result through the existing intake with resident and
+generation identity; changes coalesce; a completion is stale after a replacement or unhost and is rejected; her
+eligibility age survives preparation; the lane advances another prepared resident while one renders; each prepared
+generation is consumed once. Measured from eligibility to useful completion, rendering and switches included.
+
+Codex on the concrete shape (14:37Z): need changes reach intake as ONE coalesced `Submission::NeedsChanged` wake on
+the existing channel (a separate wake in the park select misses the `requests.is_empty()` check between learning
+chunks), the keyed latest state authoritative; never one queued event per change (the queue is unbounded): dirty keys
+are drained and the pending wake disarmed atomically under one lock, so a racing writer schedules another. The engine
+incarnation registers before its first snapshot and releases its sender at shutdown. A preparation token is separate
+from the need revision (an urgency change alone never voids useful work). A prepared result is admitted only against
+the current host and preparation identity; a stale one is completed explicitly; admitted acts end by the normal
+cancellation and completion. Turns carry a stable identity, never a `Vec` index kept across removals. Tests: a
+publish while parked, during learning, and an unhost and rehost mid-compose; the whole `switch_to` timed, not the
+pointer alone.
+
 ## How a change is judged
 
 By how long each resident waits between her own acts at the live roster, prefill included, and her turn time: never
@@ -152,13 +261,49 @@ p50 (the rotating learner above) is worse. Each change carries the 15-minute liv
 | `persona-lane-bench`: the real Core with N minds at 2k, 30k and 130k, mixed turns | reproduces the live shape; switch time by depth |
 | Delete `slice::{Slicer, Lane, Control, Tuner}`; the lane's envelope is the only one | the lane's tests and the simulator unchanged |
 | Steps and units sized to the slack; `Roles` overlap in the driver | worst wait within the bound at four minds; turns at least the baseline's |
+| `Readiness`, the parent, with two leaves of opposite shape (the genes stager on its own worker, the graph warmer in the Core's wait); the lane's switch-in from readiness | no switch to an unready mind while a ready one waits; switch time unchanged or lower at four minds |
 | `Batch` executed where the cost model chooses it | aggregate need-weighted tok/s above switching on the same trace |
 | The discrete GPU: pinned memory and DMA overlapped with decode | the 5090: step time unchanged with a switch in flight |
 | Her new tail prefilled while she is in a tool | submit to first token under 1 s after a tool result |
 
 ## Open questions
 
-1. **Batching on one stream.** A batch needs several minds' state bound at once; the Core is one stream with one
-   bound occupant. Bind several minds' storage into a multi-sequence graph, or keep one stream and batch only minds
-   whose state fits beside the occupant's?
+1. **Batching on one stream: answered, a stream per bound mind.** Measured on the M5 (Qwen3.6-35B-A3B Q4_K_M, Q4_0
+   K/V, FA, each mind at 8k, core stopped, 2026-11-28 04:37Z, `llama-batched-bench`): one mind decodes 66.6 tok/s,
+   two in one step 97.0 (1.46x), four 139.0 (2.09x), so four residents each step at 34.7 tok/s batched against 16.6
+   time-sharing one stream, MoE routing included. The Core holds a stream per bound mind (her storage attached, so a
+   bind is a pointer), each at her full window (a window never shrinks to seat more): four streams' own K/V at 262k
+   is ~6 GiB beside 21 GiB of weights on 64. How many are bound is admission's measured answer, never a constant.
+   A batch holds minds that wear the same genes (adapters are per context) until the fork applies a LoRA per row.
+   The same streams let the next mind be bound while the current one decodes (Readiness, the output ring).
+
+   **Across genes (built: fork #172 `0d2e3d981`, Codex approved the design 07:53Z; card "Batched decode across minds
+   wearing different genes").** Live on the M5 (2026-11-28 07:23Z, a7d08e30ff) a resident's turn chose a batch 85
+   times and batched nothing: every resident wears her own genes and a step applied one set. Now:
+   - *Genes belong to a sequence, not the context.* `llama_set_seq_adapters_lora(ctx, seq, adapters, scales, n)`
+     names the genes a stream wears; none is the base. The tier names them when the mind bound there first steps
+     under a set her stream does not wear (once per bind in practice) and clears them at her `move_out`
+     (`unified_tier/genes.rs`). A stream that names none wears the context's set, which is the training shadow's
+     place: a lesson's `attach` returns her stream to it, so her lesson runs on the base and the shadow as before,
+     while minds served beside it keep their own genes (before, a serving step during a lesson replaced the shadow).
+   - *Rows grouped by gene set at graph build.* Each adapter's delta is added to its own group's rows only: a group
+     of consecutive rows is a view, an interleaved one is gathered and written back by index (counted:
+     `llama_seq_adapters_gathered`). Rows never move; base rows are in no group. The groups (sets with their scales,
+     rows, the model's adapter frees) are part of the graph's identity, so a step with the same minds under the same
+     genes reuses its graph and a rebind at another scale rebuilds it. A token shared by sequences under different
+     genes is refused. `build_lora_mm`, `build_lora_mm_id` (experts) and the token embedding take the same groups.
+   - *Stream order, not gene order.* With a stream per mind (`kv_unified` off) the engine takes a ubatch's sequences
+     only as consecutive increasing ids (`split_equal`, sequential): a step out of that order, or over streams with
+     a gap, is split into several ubatches that each build a graph (measured, fork #172: such phases reused 0
+     graphs, upstream's path too). So the tier pushes a step's rows in stream order and maps the caller's token
+     indices (`RowOrder`, `logits_ith`, `sample`); gene groups are then consecutive when gene-mates are bound into
+     adjacent streams, and otherwise gathered.
+   - *Measured (the M5, 2026-11-28).* `test-seq-adapters` against upstream stepping one mind at a time: bit-exact on
+     the CPU in every phase (rows swapped, rebind at another scale on a warm graph, the base after an adapted owner,
+     interleaved), within 1.0-1.6x the kernels' own difference on Metal, both KV layouts, dense and every expert
+     adapted. `persona_batch` on the 35B, four minds at 2k each under four residents' own genes (Aris, Atlas, Aiko,
+     Benchy), the live core sharing the GPU: time-shared 32.8 tok/s, batched 64.0 (1.95x), 0 argmax disagreements of
+     64; the same with no genes 36.9 -> 69.3 (1.88x).
+   - *Open:* binding gene-mates into adjacent streams (the gather path's count says when it matters), and lifting
+     the consecutive-ids requirement in the fork (per-stream attention views, fork option B), Codex's to weigh.
 2. **Chunked prefill under the bound** (Codex): does any caller rely on a turn's prefill landing in one piece?

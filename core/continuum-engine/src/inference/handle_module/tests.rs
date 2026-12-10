@@ -9,6 +9,7 @@ fn user_msg(text: &str) -> ChatMessage {
         role: "user".to_string(),
         content: MessageContent::Text(text.to_string()),
         name: None,
+        generated: None,
     }
 }
 
@@ -29,17 +30,18 @@ fn empty_request() -> TextGenerationRequest {
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         response_format: None,
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: None,
         purpose: None,
         persona_id: None,
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     }
-}
+    }
 
 fn module_with_heuristic() -> InferenceHandleModule {
     let store = Arc::new(InferenceHandleStore::new());

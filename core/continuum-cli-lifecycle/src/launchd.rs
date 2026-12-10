@@ -236,11 +236,11 @@ pub fn after_staged_start(started: Result<(), String>, core_answering: bool) -> 
     }
 }
 
-/// Put the build a stage moved aside (`<slot>.prev`) back into `slot`. The refused
-/// build is kept for inspection under a name of its own (`<slot>.failed-<now_ms>`):
-/// an earlier `.failed` someone is still looking at is never overwritten or deleted.
-/// Returns where the refused build was kept.
-pub fn restore_previous_in(slot: &Path, now_ms: u64) -> Result<PathBuf, String> {
+/// Put the build a stage moved aside (`<slot>.prev`) back into `slot`. The refused build
+/// is kept for inspection as `<slot>.failed`, replacing the one refused before it: its
+/// receipts name the build, and one per refusal grew the bin to 35 binaries (7 GB, the M5
+/// at 97% on 2026-12-07). Returns where the refused build was kept.
+pub fn restore_previous_in(slot: &Path) -> Result<PathBuf, String> {
     let prev = slot.with_extension("prev");
     if !prev.exists() {
         return Err(format!(
@@ -248,14 +248,8 @@ pub fn restore_previous_in(slot: &Path, now_ms: u64) -> Result<PathBuf, String> 
             prev.display()
         ));
     }
-    let kept = slot.with_extension(format!("failed-{now_ms}"));
+    let kept = slot.with_extension("failed");
     if slot.exists() {
-        if kept.exists() {
-            return Err(format!(
-                "{} already exists; not overwriting a kept build",
-                kept.display()
-            ));
-        }
         std::fs::rename(slot, &kept)
             .map_err(|e| format!("cannot move {} aside: {e}", slot.display()))?;
     }
@@ -595,11 +589,7 @@ pub mod live {
 
     /// Put the build `stage` moved aside back into the slot; see [`super::restore_previous_in`].
     pub fn restore_previous(job: &Job) -> Result<PathBuf, String> {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0); // unwrap_or: a clock before 1970 only names the kept file 0
-        super::restore_previous_in(&job.slot, now_ms)
+        super::restore_previous_in(&job.slot)
     }
 
     /// `launchctl kickstart -k`: launchd stops the running instance (SIGTERM — the core's
@@ -754,10 +744,15 @@ pub mod live {
         socket: &str,
         env: &[(String, String)],
     ) -> Result<Job, String> {
+        // The job runs as the person installing it, and only its registration is privileged: run whole under sudo,
+        // `USER` read `root` and the core was registered to run as root over a root home (the M5, 2026-12-05 19:0xZ:
+        // three launches exited 1 writing under /var/root/.continuum). The account is the process's own, never the
+        // environment's.
+        continuum_host::installing_account::refuse_superuser().map_err(|refused| refused.to_string())?;
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .ok_or("HOME is not set")?;
-        let user = std::env::var("USER").map_err(|_| "USER is not set".to_string())?;
+        let user = continuum_host::installing_account::login_name().map_err(|missing| missing.to_string())?;
         let job = Job {
             domain,
             slot: slot.to_path_buf(),

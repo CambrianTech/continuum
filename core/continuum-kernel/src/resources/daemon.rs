@@ -184,8 +184,9 @@ pub struct ResourceDaemon {
     /// what it decides. Grows after startup (no restart), like `consumers`; each observer is
     /// panic-isolated so one broken consumer can't abort the reconcile tick.
     tick_observers: RwLock<Vec<Arc<dyn Fn(&LeaseBoard) + Send + Sync>>>,
-    /// The holders of elastic leases, by their lease's core entry: who the law's shrink asks are delivered to.
-    holders: Mutex<std::collections::HashMap<continuum_sage::place::AskId, Arc<dyn shrink::ShrinkHolder>>>,
+    /// The holders of elastic leases, by their lease's core entry, with what each declared: who the law's shrinks
+    /// and offers of room are delivered to.
+    holders: Mutex<std::collections::HashMap<continuum_sage::place::AskId, (Arc<dyn shrink::Holder>, super::ledger::Elastic)>>,
     /// What is free, said on the node bus once boot gives it one ([`Self::say_on`]).
     said: Mutex<Option<said::Said>>,
 }
@@ -588,6 +589,9 @@ impl ResourceDaemon {
                 g.set_physical_sample(*kind, *sample);
                 g.set_backing(*kind, *backing);
             }
+            if let Some(walk) = super::mapped::latest() {
+                g.set_mapped(walk);
+            }
             // Feed the self-declared attribution axis: each consumer's freshly-polled
             // residency. Surfaces per-consumer on the board (the WHO); the physical
             // total above is what drives `available`.
@@ -636,6 +640,7 @@ impl ResourceDaemon {
                     place = account.place.label(),
                     physical = ?account.physical,
                     ours = ?account.ours,
+                    mapped = ?account.mapped,
                     placed = account.placed,
                     external = ?account.external,
                     unowned = ?account.unowned,
@@ -846,7 +851,7 @@ impl Daemon for ResourceDaemon {
 
     async fn tick(&self) {
         self.reconcile().await;
-        self.deliver_shrinks();
+        self.deliver_resizes();
     }
 }
 

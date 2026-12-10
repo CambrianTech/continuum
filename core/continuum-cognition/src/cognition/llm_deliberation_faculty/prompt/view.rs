@@ -215,14 +215,12 @@ impl LlmDeliberationFaculty {
         // tool schemas ride the served window ahead of every message (the gateway injects them via
         // the chat template), the framing is the system message, the grounding the assembled
         // context. Nothing about them is sized beside the allocation.
-        let holds_live_work = Self::holds_live_work(ws);
-
-        // The contracts in force (own time, presence) are fixed text: each enters her view
+        // The contract in force (her presence) is fixed text: it enters her view
         // as a standing block, once per epoch, and stays cached. Only the clock and the line
         // naming what is in force ride the fresh tail, so the ask stays last (the parrot fix)
         // without re-sending the bodies every act (context validator, 2026-10-25: 8.7% of an
         // act's prefill on the M5's captures).
-        let contracts = deliberation_prompt::contracts_in_force(ws.self_initiated, ws.directed_at_self(), holds_live_work);
+        let contracts = deliberation_prompt::contracts_in_force();
         let trailing_framing = deliberation_prompt::compose_live_framing(ws.now_ms, &contracts);
         let mut all_messages = self.messages_with_visual_feedback(
             ws,
@@ -252,7 +250,11 @@ impl LlmDeliberationFaculty {
         // is what she holds at full detail, never a render her last grant collapsed (Aris on the M5,
         // 2026-11-13, 2b17c41df: each grant was 1.25 x a demand measured from her collapsed view, so
         // it fell 109,745 -> 43,807 alone on a 247,040-token pool).
-        let collapsed_growth = self.view_collapsed_growth(&all_messages.streams, super::epoch::AllocationEstimate(calibration));
+        let collapsed_growth = match self.view_collapsed_growth(&all_messages.streams, super::epoch::AllocationEstimate(calibration)) {
+            Some(growth) => growth,
+            // no live view yet: nothing was collapsed, so no growth is owed
+            None => 0,
+        };
 
         // THE ACT'S ONE ALLOCATION (ONE-ACT stage 2, `continuum_context::allocation`). Owner's rule:
         // "Flexbox is the right way. It's like the governor: if you don't use it for literally
@@ -283,7 +285,7 @@ impl LlmDeliberationFaculty {
         // whose levels come from its items' shapes and whose hard limit is derived from them.
         let tools_offer = self.tools_offer(ws, &claim);
         let held_menu = self.tools_epoch.lock().as_ref().map(|held| held.menu().clone());
-        let framing_offer = self.framing_offer(ws, holds_live_work, tools_offer.names(), held_menu.as_ref(), &claim);
+        let framing_offer = self.framing_offer(ws, tools_offer.names(), held_menu.as_ref(), &claim);
         let grounding_offer = super::grounding::GroundingOffer::of(ws, &claim);
         // Her own last move and its result are a REQUIRED claim of their own (`last_move`, goal 7:
         // the newest complete interaction is whole): clipping them costs a WHOLE EXTRA TURN when
@@ -334,6 +336,7 @@ impl LlmDeliberationFaculty {
                 history: continuum_context::allocation::Span { floor: 0, min: 0, want: claim(optional_history.saturating_sub(history_floor)) },
                 reply,
                 view: view_claims,
+                view_held: self.view_held(all_messages.streams.activity, super::epoch::AllocationEstimate(calibration)),
                 // What holding context costs her act on this binding, measured from her own acts:
                 // the allocation holds the window where her value per second peaks.
                 price: self.act_time_on(&binding).price(),
@@ -423,7 +426,7 @@ impl LlmDeliberationFaculty {
         let tools_choice = self.granted_tools(ws, tools_offer, &framing_offer, &act, &claim);
         // Her framing at the menu levels the allocation chose: what the budget below charges.
         let framing_tokens = Self::framing_cost(
-            &self.compose_system_split(&tools_choice.menu, ws.directed_at_self(), ws.self_initiated, ws.now_ms, holds_live_work).stable,
+            &self.compose_system_split(&tools_choice.menu, ws.now_ms).stable,
         );
         // Her reply's grant is her measured need from the one allocation, the reserve her view is
         // sized beside (a pass's `max_tokens`; an act's cap is its room, `request_allowance`).
@@ -498,12 +501,13 @@ impl LlmDeliberationFaculty {
         self.judge_tail(&mut all_messages, false);
         // The surface this act sends: her head's held set and levels, or, when this act started an
         // epoch of her view that funded it, the next head (`tools_epoch.rs`).
-        let (selected, menu) = self.retain_tools(tools_choice, start_refusal.is_some(), head_funded);
+        let (selected, menu, pending_tools) = self.prepare_tools(tools_choice, start_refusal.is_some(), head_funded);
         // The system message at the menu levels her head holds, composed once.
-        let system = self.compose_system_split(&menu, ws.directed_at_self(), ws.self_initiated, ws.now_ms, holds_live_work).stable;
+        let system = self.compose_system_split(&menu, ws.now_ms).stable;
         let framing_tokens = Self::framing_cost(&system);
         // Her view as the allocation sized it: the fit below never cuts it.
         let view_len = all_messages.grounding_at;
+        let settled_len = self.view_settled(all_messages.streams.activity).min(view_len);
 
         // WHAT THIS TURN WOULD HAVE COST WITH NO BUDGET — recorded before either
         // fitting step throws the evidence away, and deliberately free to exceed
@@ -557,7 +561,6 @@ impl LlmDeliberationFaculty {
             "turn demand vs served window"
         );
 
-        let protocol_error = all_messages.active_protocol_error();
         // HER VIEW IS NOT THE FIT'S TO CUT. The allocation sized it once (`fit_view`); the fit
         // sees only the fresh tail and the required input, within their own grants. Handed
         // the view too, it evicted from the front, where the view leads, to make room for a
@@ -568,7 +571,15 @@ impl LlmDeliberationFaculty {
         let (view_pointers, tail_pointers): (Vec<_>, Vec<_>) =
             std::mem::take(&mut all_messages.result_pointers).into_iter().partition(|(index, _)| *index < view_len);
         all_messages.result_pointers = tail_pointers.into_iter().map(|(index, pointer)| (index - view_len, pointer)).collect();
-        let tail_budget = msg_budget.saturating_sub(calibration.estimate_all(&view_messages));
+        // Her required input is funded from the SERVED window when the act's grants leave it short: the
+        // plan judged her tail against the view she held, and a turnover above re-judged it whole
+        // (`required_tail.rs`). Only required input the served window cannot hold beside her view refuses.
+        // The served window funds only REQUIRED input, measured after her newest result is cut to its
+        // page: the excess never reaches optional history (Codex on af3ff89300).
+        let view_estimate = calibration.estimate_all(&view_messages);
+        let tail = super::required_tail::RequiredTail::beside(view_estimate, super::required_tail::TailBudgets { granted: msg_budget, served: window_msg_budget });
+        // What her page may take: the required input as it stands, funded the same way.
+        let paging_budget = tail.funding(all_messages.required_tokens());
         // The page is cut to the space actually available: its grant, and never more than the
         // tail's budget leaves beside the rest of the required input, her last move and her
         // granted history (what her view holds is fitted already and may sit above its grant
@@ -583,10 +594,24 @@ impl LlmDeliberationFaculty {
                     .saturating_sub(newest_now)
                     .saturating_add(calibration.prompt_budget(act.granted(claim_id::LAST_MOVE) as usize))
                     .saturating_add(calibration.prompt_budget(act.granted(claim_id::HISTORY) as usize));
-                self.fit_newest_result(&mut all_messages, granted.min(tail_budget.saturating_sub(beside)))
+                self.fit_newest_result(&mut all_messages, granted.min(paging_budget.saturating_sub(beside)))
             }
             None => false,
         };
+        let required_now = all_messages.required_tokens();
+        let tail_budget = tail.funding(required_now);
+        if tail_budget > tail.granted {
+            continuum_base::probe!(
+                class = "delib.tail.required_short",
+                persona = %self.persona_name,
+                view_tokens = view_estimate,
+                view_granted_room = calibration.prompt_budget(view_granted.saturating_add(view_room) as usize),
+                granted_tail = tail.granted,
+                served_tail = tail.served,
+                required_tokens = required_now,
+                "the act's grants left her required input short (a turnover re-judged her tail whole); the served window funds it"
+            );
+        }
         // Her tail as this prompt sends it: what joins her view once it is served.
         let mut judged_tail = std::mem::take(&mut all_messages.streams.tail.judged);
         let (mut fitted, capacity_error) = match self.fit_messages(all_messages, tail_budget) {
@@ -596,6 +621,7 @@ impl LlmDeliberationFaculty {
                 fitted.refit.grounding_at += view_len;
                 fitted.refit.history_len += view_len;
                 fitted.refit.view_len = view_len;
+                fitted.refit.settled_len = settled_len;
                 for (index, _) in &mut fitted.refit.result_pointers {
                     *index += view_len;
                 }
@@ -744,7 +770,7 @@ impl LlmDeliberationFaculty {
         // refit keeps frozen; grounding sources themselves are her view's blocks. It is the first
         // item of her act's tail, named by what it says: a block she already holds is not sent again.
         if let Some(block) = deliberation_prompt::working_context_message(&context) {
-            let judged = self.judge_context(block);
+            let judged = self.judge_context(crate::cognition::context_streams::activity::of_step(ws), &block);
             for item in &judged {
                 messages.insert(grounding_at + refit.grounding_len, item.text.to_chat());
                 refit.grounding_len += 1;
@@ -806,7 +832,9 @@ impl LlmDeliberationFaculty {
         };
         let segments = segment_map(&system, &messages);
         DeliberationPromptView {
+            pending_tools,
             refit,
+            activity: crate::cognition::context_streams::activity::of_step(ws),
             system,
             input_identity,
             estimated_prompt_tokens,
@@ -814,7 +842,6 @@ impl LlmDeliberationFaculty {
             completion_reserve: completion_reserve as u32,
             capacity_error,
             budget_fault,
-            protocol_error,
             messages,
             segments,
             newest_result_reduced,

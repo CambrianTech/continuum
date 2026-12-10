@@ -1,59 +1,38 @@
-//! Boot phase 19: the periodic memory reporter and OOM guard.
+//! Boot phase 19: the OOM guard, a subscriber to the memory authority.
+//!
+//! It measures nothing: every snapshot the `MemoryPressureMonitor` publishes carries the process's RSS and
+//! the host's total, and the guard reads them as they come. Before this it ran its own 10 s timer over
+//! private `sysinfo` reads, and the IPC path refreshed the process table twice per command to attribute RSS
+//! to commands, a number its own comments called noise; each wrote stderr, which launchd sends to
+//! service.err.log and nothing rotates (the M5, 2026-12-02: 2.0 GB).
+//!
+//! It exits when the authority says the host is at `Critical` and the core holds most of the memory in use:
+//! then the core is the cause and its exit is the relief, before the OS kills it ungracefully. No threshold
+//! of its own (it had 80% of RAM): the authority owns the levels, and "most" is the majority of what is used.
 
 use super::*;
+use crate::system_resources::PressureLevel;
 
-pub(super) fn spawn_memory_guard(state: &Arc<ServerState>) {
-    // (see detect_system_ram_mb below for how the guard's limit is derived)
-    // Periodic memory leak reporter — logs RSS + top leakers every 10s
-    // Also acts as OOM guard: exits gracefully before OOM kills us ungracefully.
-    // Limit is 80% of system RAM (not a fixed 4GB) — scales from an 8GB MacBook
-    // Air to a 192GB workstation without false kills. The old 4GB limit was killing
-    // the process on 48GB machines where 5.6GB RSS is perfectly normal (whisper
-    // 1.6GB + ORT embedding runtime 1.8GB one-time alloc + working set).
-    let mem_rt = state.rt_handle.clone();
-    mem_rt.spawn(async {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
-        // Total RAM via sysinfo — already a direct dependency of this crate, described in
-        // Cargo.toml as "Cross-platform CPU, memory, system resource monitoring", and previously
-        // unused here.
-        //
-        // What it replaces: a `sysctl` shell-out for macOS, a /proc/meminfo parse for Linux, and
-        // — for every OTHER target, meaning Windows — the literal `8192`. Not a detection failure:
-        // there was no Windows arm at all. So on Windows this guard believed the machine had 8 GB
-        // and armed a FATAL self-exit at 6553 MB RSS, on hosts doing MoE serving where the host-side
-        // expert cache alone dwarfs that. The action here is `process::exit(1)`, so a wrong number
-        // does not degrade anything gracefully, it terminates the core.
-        //
-        // And when detection fails there is now NO invented number. A guessed-low limit is strictly
-        // worse than no limit, because the failure mode of guessing is killing a healthy process.
-        let Some(system_ram_mb) = crate::ipc::diagnostics::detect_system_ram_mb() else {
-            eprintln!(
-                "[MEMGUARD] could not determine system RAM — guard DISABLED. Running with no OOM \
-                 guard is safe; arming one against a guessed size is not (it self-exits)."
-            );
-            return;
-        };
-        // 80% of system RAM — aggressive enough to catch real leaks,
-        // generous enough not to false-kill on big machines.
-        let max_rss_mb: u64 = (system_ram_mb * 80) / 100;
-        eprintln!(
-            "[MEMGUARD] Memory guard: system={}MB, limit={}MB (80%)", system_ram_mb, max_rss_mb
-        );
-        loop {
-            interval.tick().await;
-            // ONE reading per tick, handed to both consumers (card 948c30c2, row 18).
-            let rss = current_rss_mb();
-            dump_memory_report(rss);
-            if rss > max_rss_mb {
-                eprintln!(
-                    "[MEMLEAK] FATAL: RSS {}MB exceeds {}MB limit (80% of {}MB system RAM) — \
-                     exiting gracefully to avoid OOM. Restart with: npm start. Fix tracked in #603.",
-                    rss, max_rss_mb, system_ram_mb
-                );
-                // Give time for the message to flush
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                std::process::exit(1);
+pub(super) fn spawn_memory_guard(state: &Arc<ServerState>, monitor: &crate::system_resources::MemoryPressureMonitor) {
+    let mut snapshots = monitor.subscribe();
+    state.rt_handle.spawn(async move {
+        let mut peak = 0u64;
+        while snapshots.changed().await.is_ok() {
+            let (level, rss, total, used) = {
+                let snapshot = snapshots.borrow_and_update();
+                (snapshot.level, snapshot.rss_bytes, snapshot.total_bytes, snapshot.total_bytes.saturating_sub(snapshot.available_bytes))
+            };
+            // A new peak is said (a leak climbs past every peak; a working set oscillates under one).
+            if rss > peak {
+                peak = rss;
+                continuum_base::probe!(class = "core.rss.peak", rss_mb = rss >> 20, total_mb = total >> 20, "the core's RSS reached a new peak");
             }
+            if level != PressureLevel::Critical || rss <= used / 2 {
+                continue;
+            }
+            tracing::error!(rss_mb = rss >> 20, used_mb = used >> 20, total_mb = total >> 20,
+                "the host is at critical memory pressure and the core holds most of it: exiting before the OS kills it");
+            std::process::exit(1);
         }
     });
 }

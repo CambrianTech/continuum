@@ -119,6 +119,28 @@ tried live with a before/after receipt.
 - **Coarse-to-exact cutoffs:** how many coarse candidates the exact pass reranks, learned
   from the recall it costs.
 
+**Clustering policies for the controller (Joel, 2026-12-07: "Reminds me a little of clustering algorithms from
+computer vision").** Several of the controller's decisions over the block tree (UNIFIED-PAGING.md) are online
+clustering, and every one already has its input recorded in the blocks' lives and the lane's history. Each is a
+candidate policy for the one controller, never a consumer's rule, iterated on replay first:
+- **Batch members by routing** (first: CONTINUUM-ENGINE §10 measured that minds whose tokens route to the same experts
+  batch cheaper; four tokens touch ~3.6x one token's experts). Cluster resident minds by their recent expert-routing
+  histograms (online k-means over routing vectors); the lane's `Batch` draws from one cluster. Reward: aggregate tok/s
+  per expert byte read, against the lane's current batch choice on the same trace.
+- **Slabs by co-access, as superpixels** (SLIC groups pixels by appearance and position): group small forms into
+  slabs by measured co-access (read in the same step or act), not only by the parent they were born under, so a slab
+  that moves is one that is read together. Reward: bytes moved against bytes read after the move (UNIFIED-PAGING's
+  "a hot child pulling a mostly cold parent" ratio).
+- **The hot set as a stable clustering.** RAGE's water marks are a tracker's hysteresis: a mind or block does not flip
+  hot/cold each step. Online centroids with a reassignment cost equal to the measured return price in the block's
+  history (the 5090: 3.5-5.5 GB per switch-in, 23.58 GB/s pinned). Reward: switch seconds per delivered token.
+- **Shared prefixes as agglomerative clustering.** The content-addressed tree already merges minds at a shared prefix
+  and splits where they diverge (the radix idea, speed path S5); the policy is which merged nodes stay resident.
+- **Stream placement** (variable-extent streams, UNIFIED-PAGING "A mind's memory"): bin packing with a locality and
+  fragmentation term, re-placed incrementally when a parked extent is dropped, never re-solved from scratch.
+Online and incremental throughout, updated per step like a tracker, so each machine finds its own fit from its own
+receipts.
+
 ## Borrow from: open-source engines (10-26; Joel: "we can borrow their open source ideas just fine")
 
 License first, read their code (not the blog), port into our seams with credit, replay-measure
@@ -329,3 +351,27 @@ pager shows whole lines only: a result whose second line is 65k chars got a 392-
 ## Ideas from anyone (append below)
 
 - 
+
+### Qwen4-35B-A3B: what its shape lets our engine do (Joel, 2026-12-08: "far more ways to optimize this one")
+
+Its GGUF header (ggml-org/Qwen4-35B-A3B-GGUF, arch `qwen4exp`, read 2026-12-08 03:00Z): 40 layers, one attention
+layer in four (2 KV heads x 256) with a sparse indexer (top_k 2048, compress ratios per layer), 30 recurrent layers
+(ssm inner 4096, state 128), 256 routed experts (8 used) plus one shared, hyper-connections (4, low rank 256), a 20B
+PLE n-gram table at IQ4_NL read lazily from disk, an MTP head, 1M context. Each lever below is an idea until its
+validator posts numbers:
+- **Residency by touch for real.** The indexer picks 2,048 rows per step, so most of a long window is not read on a
+  given step. Her KV pages to host or flash by measured touch (UNIFIED-PAGING), and the window is her address
+  space, not her residency: a 1M window costs only the rows she reads.
+- **Switches nearly free.** About 10 KB of KV per token plus fixed recurrent state means a mind's switch-in is a
+  fraction of the 27B's 2.2-8.6 GB. The lane's tenure shrinks with it, and batching more minds per step becomes the
+  common case.
+- **Experts placed by use (S8).** 8 of 256 experts are used per token. Route histograms per mind decide which
+  experts stay in VRAM, so a small card holds the hot experts and streams the rest.
+- **The PLE table as a block.** The 20B n-gram table is lazily mapped. Its pages belong to the block layer
+  (residency measured by the OS, prefetched by the next tokens' n-grams), never a private mmap left to chance.
+- **Learning is cheaper.** LoRA on about 3B active parameters (attention, shared expert, hyper-connections), not
+  27B dense, gives smaller optimizer state and lesson workspace, so more learning fits beside serving.
+- **MTP draft from the shipped head**, sized from the slot (plan line 11). Measure acceptance on our residents'
+  acts, not a chat benchmark.
+- **One model on every node.** Q2_K keeps about 17 GB resident, so the M5, the 5090 and smaller nodes run one
+  family; a lesson learned on one node's genome applies on another without conversion.

@@ -19,20 +19,32 @@
 
 mod algorithms;
 mod capacity;
+mod chunk_curve;
+pub mod calibration;
+pub mod capture;
+pub mod packed;
 pub mod cases;
 mod linear_ucb;
+mod selection;
 mod measured;
+mod open;
 mod policy;
 mod record;
 mod replay;
 mod ridge;
+mod surprise;
 mod use_case;
 
+pub use calibration::{Amount, Calibration, CalibrationParams, Fits, Linear, Margin, Rising, Unusable};
 pub use capacity::{Capacity, Lease, Price, Rate};
-pub use measured::{Ewma, Fraction, LineFit, Measured, Window};
+pub use chunk_curve::{ChunkAsk, ChunkCurve};
+pub use open::Open;
+pub use measured::{Basis, Chunk, ChunkCost, ChunkFit, Ewma, Fraction, Known, Measured, Window};
 pub use algorithms::{Algorithms, Factory, Unknown};
-pub use linear_ucb::{Featured, LinearUcb};
+pub use linear_ucb::{Estimate, Exploration, Featured, LinearUcb, EXPLORING as LINEAR_UCB_EXPLORING, NAME as LINEAR_UCB};
+pub use selection::{Alias, Selected, Selection, NAME as SELECTION};
 pub use ridge::{Predicted, Ridge};
+pub use surprise::Surprise;
 pub use policy::{Baseline, Choice, Param, Policy, PolicyId, Refused};
 pub use record::{DecisionId, Decided, Decider, Record, Verdict};
 pub use replay::{replay, Replayed};

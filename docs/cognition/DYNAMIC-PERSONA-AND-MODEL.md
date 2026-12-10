@@ -12,6 +12,55 @@ Companions: [[ask-anything-assemble-best-self-or-train]], [[shop-genome-market]]
 
 ---
 
+## 0. Where this stands (2026-12-10) and what is built next
+
+Joel, 2026-12-10: "we need the system to download these models, for other users. You are not building a system for
+us alone, it is the community, so it must be automated"; "we will need a real catalog". The target model is
+Qwen4-35B-A3B. This chapter owns the model catalog, how a node acquires a model, which quant tier it takes and which
+model it serves. It is indexed from [docs/README.md](../README.md#runtime-architecture).
+
+**Read on the M5 that day** (64 GB; the commands and lines are the receipts):
+
+| Fact | Receipt |
+|---|---|
+| The node serves Qwen3.6-35B-A3B. Qwen4-35B-A3B is `ready` on disk and never considered, because a saved pin names 3.6 and a pin leaves the planner one candidate. | `serving/status`, `serving/plan`, `~/.continuum/state/serving-pin.state` |
+| Moving the pin to Qwen4 is refused: "needs ~49.0GB of weights but this host's serving budget is only ~29.9GB". | `serving/pin`, 16:53:52Z |
+| A model's quant tier is decided by file modification time: the newest main GGUF in its directory is the model. Q8_0 arrived after Q4_K_M, so Qwen4 is the 49 GB Q8_0 on this node. | `model_registry/artifacts.rs:576` `pick_best_candidate` |
+| The fit prices the file's bytes as resident weights. Qwen4 Q4_K_M is 32.9 GB on disk and was measured at 24.6 GB RSS loaded at 262k (its n-gram table is read lazily), so a model measured to run is refused. | `serving_plan/footprint.rs:24`, the Qwen4 row's comment in `catalog/models/llama_server_frontier.rs` |
+| A node with no weights serves nothing and prints "pull one with `continuum models/pull`". Nothing acquires a model unless a person runs that command. | `serving_daemon/catalog.rs:220`, `continuum-models/src/commands/pull.rs` |
+| The catalog is 1,234 lines of hand-written Rust rows; its measurements live in comments. | `model_registry/catalog/models/*.rs` |
+
+Sections 1 and 6 below predate the in-process engine and the crate cuts: where they say llama-server's `/v1/models`,
+read "what the node can load"; file paths are as of 2026-10.
+
+**Three kinds of fact, three owners** (Astra's condition, 2026-12-10). Today one Rust row and one mtime mix them:
+
+1. **Declared**: what a model is. Its source repository, architecture, trained window, capabilities, chat
+   template, and the tiers its publisher ships. Data, the same on every node, hydrated from the artifact where the
+   artifact states it (`hydrate.rs` already does this for GGUF headers). This is the catalog, and it becomes an ORM
+   entity that a node can extend without a rebuild.
+2. **Measured**: what a model does on a class of hardware at one tier. Resident weight bytes, KV bytes a token,
+   tokens a second at depth, and capability scores. Each is a receipt with its subject, build and time. A measurement
+   is never typed into the declared row, and a model nobody measured on this class is measured at first load, not
+   guessed from its file size.
+3. **Held**: which verified artifacts are on this node's disk, by content hash. A fact about the node.
+
+**What is built, in order.** Each slice ends with the M5 doing the thing with no hand step, then the 5090.
+
+| # | Slice | Done when |
+|---|---|---|
+| 1 | The tier is chosen, never found: among the tiers a model's publisher ships, the node takes the best one whose measured resident bytes fit its budget, and names it. `pick_best_candidate` is deleted. | the M5 selects Qwen4-35B-A3B Q4_K_M with Q8_0 also on disk |
+| 2 | Resident weight bytes are a measured fact per (model, tier, host class), read from the engine at load and saved. The fit reads it. A model not yet measured here is loaded once to measure. | the M5 serves Qwen4-35B-A3B with no pin |
+| 3 | The node's target is stated once: the residents' model is a declared fact the planner reads. A pin stays an operator override and is reported as one wherever the model is shown. | a node with both models on disk serves Qwen4 with no pin |
+| 4 | Acquisition is a SAGE component, not a command a person runs. A node whose target tier is not held acquires it, resumable and verified by hash, with progress on the bus for every client, and serves the best model it already holds meanwhile. `models/pull` becomes a request to that owner. | a fresh install on an empty disk reaches a serving resident with no command typed |
+| 5 | The catalog moves from Rust rows to the ORM entity, seeded from a data file in the repository; measurements move out of comments into their records. | adding a model is a data change and `catalog/models/*.rs` is deleted |
+
+Settled with Astra (2026-12-10 16:55Z): the 29.9 GB is already after credit. `budget.rs` `pin_fit_decision` adds
+the incumbent's weight bytes to the live usable budget, so the loaded model is not charged against its replacement
+(the M5's board at 16:54Z: 12.46 GB available, 25.14 GB ceiling, 28.72 GB attributed to the core). Her conditions
+for slice 2: a measured resident size is keyed by tier, artifact digest and backend/offload; KV, scratch, training
+and lazily touched pages stay separately priced under load; never a second credit.
+
 ## 1. The hardcoding today (what we're replacing — with file refs)
 
 | What | Where | Shape |

@@ -113,7 +113,8 @@ impl Finish {
     pub(crate) fn reported(response: &TextGenerationResponse) -> Result<Self, String> {
         match response.finish_reason {
             FinishReason::Stop => Ok(Self::Stop),
-            FinishReason::Length => Ok(Self::Length),
+            // A halted runaway repeat is a truncated answer; the drivers' protocols name no other.
+            FinishReason::Length | FinishReason::Repeated => Ok(Self::Length),
             FinishReason::ToolUse => Ok(Self::ToolUse),
             FinishReason::Error => Err("the engine reported an error finishing this answer".into()),
             FinishReason::Unreported => {
@@ -158,7 +159,7 @@ pub(crate) fn place_system(system_prompt: Option<String>, messages: Vec<ChatMess
                 None => text,
             });
         } else {
-            out.push(ChatMessage { role: "user".into(), content: MessageContent::Text(format!("[system] {text}")), name: None });
+            out.push(ChatMessage { role: "user".into(), content: MessageContent::Text(format!("[system] {text}")), name: None, generated: None  });
         }
     }
     (system, out)

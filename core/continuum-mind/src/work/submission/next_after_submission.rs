@@ -212,7 +212,7 @@ impl ActionCommand for WorkSubmit {
             .map_err(|e| CommandError::Invalid(format!("submission refused: {e}")))?;
         // At most one credit selection, bound once: the binding below matches this value,
         // so there is no third "neither" case for it to meet.
-        let selection = match (p.generation_request_id.as_deref(), p.staged_revision_id) {
+        let selection = match (p.generation_request_id, p.staged_revision_id) {
             (Some(_), Some(_)) => {
                 return Err(CommandError::Invalid(
                     "select staged_revision_id or generation_request_id, not both".into(),
@@ -270,10 +270,15 @@ impl ActionCommand for WorkSubmit {
             .caller
             .as_ref()
             .filter(|c| c.peer_id.as_uuid() == runtime.persona_id())
-            .and_then(|c| c.issuing_generation.clone())
+            .and_then(|c| c.issuing_generation.as_deref())
             // A retry of a submission the board already holds records nothing new.
             .filter(|_| !card.submissions.iter().any(|s| s.submission_id.as_uuid() == submission_id))
         {
+            // the kernel's caller identity carries the id as its text (the kernel is below the engine that owns the
+            // type); only her act seam stamps it, from a typed id, so text that names no id is a defect, refused
+            let generation: crate::ai::RequestId = generation
+                .parse()
+                .map_err(|_| CommandError::Internal(format!("the issuing generation {generation} names no request id")))?;
             // She named no selection: the generation whose tool call this is, bound by her act
             // seam and never by her arguments, is recorded before publication and binds when a
             // review arrives (card fe8554d2). Only her own act's caller carries it. A record that
@@ -687,8 +692,8 @@ crate::register_command!(WorkReview);
 
 /// The one credit a submission explicitly selects: the generation that produced it, or a
 /// staged revision. Parsed from the two optional params, which may not both be set.
-enum CreditSelection<'p> {
-    Generation(&'p str),
+enum CreditSelection {
+    Generation(crate::ai::RequestId),
     Revision(Uuid),
 }
 

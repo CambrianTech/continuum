@@ -10,6 +10,7 @@ continuum-base = { workspace = true }
 continuum-kernel = { workspace = true }
 airc-core.workspace = true
 airc-lib.workspace = true
+continuum-airc-protocol.workspace = true
 async-trait.workspace = true
 futures = { workspace = true }
 serde.workspace = true

@@ -192,7 +192,7 @@ pub(super) async fn captured(
         Arc::new(FramePromptCaptureSink::new(persona, continuum_capture::capture_writer::Delivery::inline(class)));
     let call = lived_call(&receipt);
     let prompt = PromptCall {
-        request_id: receipt.submitted_request_id.clone(),
+        request_id: receipt.submitted_request_id,
         persona_id: persona,
         room_id: Uuid::new_v4(),
         cycle_id: Some(1),
@@ -455,7 +455,7 @@ pub(super) async fn exact_review_staged(
                     base_sha: selection.base_sha.clone(),
                     artifact: selection.artifact.clone(),
                 },
-                issuing_generation: generation.into(),
+                issuing_generation: crate::persona::training_producer::test_support::id(generation),
             };
             if let Err(e) = reviewed::record_pending(&data, name, persona, pending).await {
                 panic!("the fixture records its pending binding: {e}");

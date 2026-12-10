@@ -9,18 +9,14 @@ async fn substrate_notices_survive_attention_and_history_pressure_once() {
     use crate::cognition::working_memory::WorkingMemory;
     use crate::cognition::workspace::{Arbiter, FocusContext, SalienceArbiter, Situation};
     let wm = Arc::new(WorkingMemory::new(8));
-    wm.record("weighing the next step");
+    wm.record("weighing the next step", uuid::Uuid::nil());
     wm.record_fact("[no-deliverable] No workspace change yet.");
     wm.pin_fact("hands", "[hands] The workspace remains bound.");
     // Arbitrary ledger author text uses the source-owned expansion route.
-    use crate::experience::ledger::{CardLedger, render_for_turn, render_reference_for_turn};
-    let ledger = CardLedger {
-        card_id: Uuid::new_v4(), by: Uuid::new_v4(),
-        decided_fix: Some("large-ledger-detail ".repeat(4_000)),
-        ..Default::default()
-    };
-    let reference = render_reference_for_turn(&ledger, ledger.by);
-    wm.pin_expandable_fact("ledger", &reference, Some(render_for_turn(&ledger, ledger.by)));
+    let card_id = Uuid::new_v4();
+    let reference = format!("[ledger] Full saved note is expandable with work/get(card_id=\"{card_id}\")");
+    let detail = || format!("[ledger] Decided fix: {}", "large-ledger-detail ".repeat(4_000));
+    wm.pin_expandable_fact("ledger", &reference, Some(detail()));
 
     let faculty = LlmDeliberationFaculty::new(
         Uuid::new_v4(), "T", "You are T.", Arc::new(HeuristicInferenceAdapter::new()),
@@ -50,7 +46,7 @@ async fn substrate_notices_survive_attention_and_history_pressure_once() {
             assert_eq!(text.matches("[no-deliverable]").count(), 1, "window {window}");
             assert_eq!(text.matches("[hands]").count(), 1, "window {window}");
             assert_eq!(text.matches(crate::cognition::framing_echo::NOTICES_HEADER).count(), 1, "window {window}");
-            assert!(text.contains(&format!("work/get(card_id=\"{}\")", ledger.card_id)), "window {window}");
+            assert!(text.contains(&format!("work/get(card_id=\"{card_id}\")")), "window {window}");
         }
         assert!(sent > 0, "some window holds her notices");
         // Cormac on #5376: both sides, so a refusal path that never runs cannot pass.
@@ -62,8 +58,8 @@ async fn substrate_notices_survive_attention_and_history_pressure_once() {
     assert!(fitted.messages.iter().any(|message| message.content_text().contains("large-ledger-detail")));
     wm.pin_fact("ledger", "[ledger] No saved note remains.");
     assert!(wm.notice_details().is_empty(), "replacement retires old expandable detail");
-    wm.pin_expandable_fact("ledger", &reference, Some(render_for_turn(&ledger, ledger.by)));
-    wm.end_of_work_turn();
+    wm.pin_expandable_fact("ledger", &reference, Some(detail()));
+    wm.end_of_turn();
     assert!(wm.notice_details().is_empty(), "detail and reference share expiry");
     assert!(!wm.notices().iter().any(|notice| notice.contains("work/get")));
     // A notice-only memory still fits: its notices are her view's required source.
@@ -391,8 +387,8 @@ async fn playback_captures_actual_dispatch_before_completion_and_cancellation() 
         let actual = calls.lock().expect("fixture request recorder");
         assert_eq!(actual.len(), 1, "playback reads never invoke inference");
         assert_eq!(
-            actual[0].request_id.as_deref(),
-            Some(first.request_id.as_str())
+            actual[0].request_id,
+            first.request_id
         );
         assert_eq!(
             serde_json::to_value(&actual[0]).expect("the request sent"),
@@ -464,7 +460,7 @@ async fn playback_excludes_typed_error_responses_from_completed_training_rows() 
     let mut response = HeuristicInferenceAdapter::new()
         .generate_text(TextGenerationRequest {
             messages: vec![ChatMessage::text("user", "fixture input")],
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         }, crate::ai::adapter::Dispatched::fixture())
         .await
         .expect("shared fixture response");
@@ -626,8 +622,9 @@ fn the_reply_claims_her_measured_need_and_no_cap() {
     assert_eq!(shape(reply_claim(TurnKind::Pass, Some(benchy), 0, false, false, Some(832))).1, 832, "up to the time term");
     assert_eq!(shape(reply_claim(TurnKind::Pass, Some(benchy), 0, false, false, Some(2_000))).1, 917, "to the lower bound under a roomy term");
     assert_eq!(shape(reply_claim(TurnKind::Pass, Some(benchy), 0, false, false, None)).1, 737, "no rate, no upward test");
-    // An act floors at the bound (917) and tests upward at its double, under the same term.
-    assert_eq!(shape(reply_claim(TurnKind::Act, Some(benchy), 0, false, false, Some(2_000))), (917, 1_617, 8), "an act's floor holds the bound, its want doubles it");
+    // An act floors at what landed (737) and wants the bound doubled, under the same term: a bound
+    // is never a refusal floor (`OutputNeed::landed`).
+    assert_eq!(shape(reply_claim(TurnKind::Act, Some(benchy), 0, false, false, Some(2_000))), (737, 1_617, 8), "an act's floor is what landed, its want doubles the bound");
     let uncut = OutputNeed { reasoning_at_least: None, ..benchy };
     assert_eq!(shape(reply_claim(TurnKind::Pass, Some(uncut), 0, false, false, Some(832))).1, 737, "an uncut need is unchanged");
     // A pending cut's measured peak is retained as demand, not doubled again (cf9e's 3,587).

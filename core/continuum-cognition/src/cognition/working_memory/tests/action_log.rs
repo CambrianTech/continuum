@@ -69,12 +69,12 @@ fn a_restart_keeps_every_act_as_she_read_it() {
     wm.set_scope(Some("/work/foo".into()));
     let room = Uuid::new_v4();
     let cap = 2 * BODY;
-    wm.record("the parser drops the index");
+    wm.record("the parser drops the index", uuid::Uuid::nil());
     wm.record_receipt_typed(&[], &format!("first\n{}", "a".repeat(cap / 2)), Some(room), saved("f1a5ed0000000001"));
     for act in 2..=12 {
         wm.record_receipt_typed(&[], &format!("act {act}\n{}", "s".repeat(cap / 2)), Some(room), saved("a1b2c3d4e5f60718"));
     }
-    wm.record("so the fix is at checks.py:118");
+    wm.record("so the fix is at checks.py:118", uuid::Uuid::nil());
     wm.record_settlement("done", None);
     shed(&wm, cap / 2);
     // The pointer index and the ledger. (Which act counts as in flight after a restore is
@@ -92,7 +92,7 @@ fn a_restart_keeps_every_act_as_she_read_it() {
     assert_eq!(pointers(&restored), index);
     assert_eq!(ledger(&restored), lines);
     assert_eq!(restored.thoughts(), thoughts, "every thought, under its occurrence");
-    restored.record("next thought");
+    restored.record("next thought", uuid::Uuid::nil());
     assert!(restored.thoughts().windows(2).all(|pair| pair[0].occurrence < pair[1].occurrence), "the sequence resumes past them");
 }
 
@@ -164,7 +164,7 @@ fn the_write_less_stretch_counts_this_rooms_acts_since_the_hold_and_resets_on_a_
         body: None,
         received_ms: Some(at),
         verbs: Vec::new(),
-        act: Some(continuum_context::cause::Act { fingerprint: continuum_context::cause::Fingerprint::of([("x", seq.to_be_bytes().as_slice())]), effect }),
+        act: Some(continuum_context::cause::Act { fingerprint: continuum_context::cause::Fingerprint::of([("x", seq.to_be_bytes().as_slice())]), effect, refused: None }),
     };
     let log = super::super::action_log::ActionLog::from_records(vec![
         act(1, room, 10, ToolEffect::Observes), // before the hold: a restored act, never counted
@@ -236,13 +236,23 @@ fn a_run_survives_her_view_folding_the_earlier_repeats_out_of_ram() {
         act: Some(continuum_context::cause::Act {
             fingerprint: continuum_context::cause::Fingerprint::of([("outputId", b"59db1a33".as_slice())]),
             effect: ToolEffect::Reopens,
+            refused: None,
         }),
     };
     let mut log = super::super::action_log::ActionLog::default();
     log.push(read(1, room, "the same output"));
     log.push(read(2, room, "the same output"));
     assert_eq!(log.repeat_run(2).map(|r| r.times), Some(2));
-    assert_eq!(log.drain_through(2).len(), 2, "her view folded both earlier reads out of RAM");
+    assert_eq!(log.drain_through(2, |_| true).len(), 2, "her view folded both earlier reads out of RAM");
+    // A fold releases only the acts of the activity whose view folded them (THE-WHOLE-MIND §7,
+    // "Focus"): another activity's acts stay until its own view folds them.
+    let other = uuid::Uuid::from_u128(0xB);
+    let mut two = super::super::action_log::ActionLog::default();
+    two.push(read(1, room, "in A"));
+    two.push(read(2, other, "in B"));
+    let a = crate::cognition::context_streams::activity::of_room(room);
+    assert_eq!(two.drain_through(u64::MAX, |record| crate::cognition::context_streams::activity::holds(a, record.room)).len(), 1);
+    assert_eq!(two.resident(), 1, "B's act stays: only B's view may release it");
     log.push(read(3, room, "the same output"));
     assert_eq!(log.repeat_run(3).map(|r| r.times), Some(3), "the run spans the fold");
     let restored = super::super::action_log::ActionLog::from_records(log.records().cloned().collect());
@@ -260,7 +270,7 @@ fn a_run_survives_her_view_folding_the_earlier_repeats_out_of_ram() {
 #[test]
 fn an_unreadable_checkpointed_thought_is_dropped_and_the_rest_restore() {
     let wm = WorkingMemory::new(8);
-    wm.record("a resident thought");
+    wm.record("a resident thought", uuid::Uuid::nil());
     let mut wire = serde_json::to_value(wm.snapshot()).expect("test: a snapshot encodes"); // expect: a snapshot is plain data
     assert_eq!(wire["thoughts"][0]["text"], "a resident thought", "the wire shape every build reads");
     if let Some(thoughts) = wire["thoughts"].as_array_mut() {
@@ -270,4 +280,23 @@ fn an_unreadable_checkpointed_thought_is_dropped_and_the_rest_restore() {
     let restored = WorkingMemory::new(8);
     restored.restore(snapshot);
     assert_eq!(restored.thoughts(), wm.thoughts(), "the readable thought restores; the unreadable one is gone");
+}
+
+// what this catches: a checkpoint from before the action log (results only as `(seq, room, result)`)
+// failing to decode, which left nine M5 residents unrestorable and their outputs unevictable
+// (2026-12-05). It decodes, and her restore holds that result as an `unrecorded` receipt.
+#[test]
+fn a_checkpoint_from_before_the_action_log_restores_its_results() {
+    let room = uuid::Uuid::from_u128(7);
+    let wire = serde_json::json!({
+        "entries": [], "last_action": null, "action_fps": [], "next_action_seq": 99, "saved_at_ms": 1,
+        "recent_results": [[98, room, "the board: 3 claimable"]],
+    });
+    let snapshot: VolatileSnapshot = serde_json::from_value(wire).expect("test: the old checkpoint decodes"); // expect: the migration reads it
+    let restored = WorkingMemory::new(8);
+    restored.restore(snapshot);
+    let records: Vec<_> = restored.actions.lock().records().cloned().collect();
+    assert_eq!(records.len(), 1, "her one result restores");
+    assert_eq!((records[0].seq, records[0].room, records[0].operation.as_str()), (98, Some(room), "unrecorded"));
+    assert_eq!(records[0].result.as_deref(), Some("the board: 3 claimable"));
 }

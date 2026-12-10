@@ -469,6 +469,7 @@ impl WorkingMemory {
             acts: Vec::new(),
             native_calls: Vec::new(),
             occurrence: 0,
+            room,
         });
         drop(e);
         // Settling closes over the current act→observe loop: the most recent action's

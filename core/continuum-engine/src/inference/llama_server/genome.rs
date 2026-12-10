@@ -64,14 +64,13 @@ pub(super) fn engine_help_lists_train_dir(help: &str) -> bool {
 }
 
 
-/// Where every lane's `POST /train` writes its adapters (`--train-dir`). One directory
-/// for all lanes: a job names its output `<job-uuid>.gguf`, and the engine trainer moves
-/// the finished adapter into the job's own directory, so this holds only runs in flight
-/// and the leftovers of a crashed one (tracked as `engine-train`, with its eviction
-/// decision in `disk_eviction`). `None` without a home directory: training is then off,
-/// never pointed at a temp dir nothing governs.
+/// Where in-place learning keeps its files (`--train-dir`): shadows in flight and her learned
+/// generations. The directory the disk class `engine-train` names, its one owner, so what the
+/// reporter weighs and keeps is where they are (hand-built as `cache/engine-train` until 2026-12-08,
+/// a cache backups skipped). `None` when boot has not registered the class: training is then off,
+/// never pointed at a directory nothing governs.
 pub fn engine_train_dir() -> Option<PathBuf> {
-    crate::paths::continuum_home().ok().map(|h| h.join("cache").join("engine-train"))
+    continuum_kernel::system_resources::disk_reporters::tracked_dir("engine-train").map(|class| class.path().to_path_buf())
 }
 
 

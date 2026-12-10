@@ -38,74 +38,18 @@ pub(super) fn whole_ms(span: Duration) -> u64 {
 
 /// What the engine reports.
 pub(super) enum Fact {
-    /// The engine worked from `started` to `ended`.
-    Busy { started: Instant, ended: Instant },
+    /// The engine worked on `work` from `started` to `ended`.
+    /// `frame` is the engine's frame when it ended (`LaneCore::frame`, the one count of steps).
+    Busy { started: Instant, ended: Instant, work: crate::inference::engine_time::Work, frame: u64 },
     /// A turn reached a transition (admitted, frame started, first progress, refused).
     Transition(super::transition::Transition),
+    /// A mind's blocks moved (a swap), as the engine timed it.
+    Swap(continuum_persona_engine::engine::Swapped),
     /// A turn ended with an answer.
-    Turn(TurnRow),
+    Turn(crate::inference::engine_turn::EngineTurn),
     /// Answered once every fact sent before it has been written: the stage is FIFO, so a stop
     /// acknowledges only after its last turns' records are written.
     Barrier(tokio::sync::oneshot::Sender<()>),
-}
-
-/// One finished turn: where her seconds went. Built by the engine from its own counters (no work),
-/// written here.
-pub(super) struct TurnRow {
-    /// The submitted request this turn served, so its completion joins its transitions by identity.
-    pub request: Option<super::RequestId>,
-    pub persona: uuid::Uuid,
-    pub one_off: bool,
-    pub prompt_tokens: u64,
-    pub reused_tokens: u64,
-    pub shared_prefix_tokens: u64,
-    pub start: &'static str,
-    pub boundary: Option<u64>,
-    pub learned_boundary: Option<u64>,
-    pub checkpoint_ms: u64,
-    pub wait_ms: Option<u64>,
-    pub longest_service_gap_ms: u64,
-    pub switches: u64,
-    pub switch_ms: u64,
-    pub prefill_ms: u64,
-    pub decode_ms: u64,
-    pub forward_ms: u64,
-    pub graphs_reused: u64,
-    pub gpu_ms: u64,
-    pub sample_ms: u64,
-    pub generated: u64,
-    pub total_ms: u64,
-}
-
-impl TurnRow {
-    fn write(self) {
-        continuum_base::probe!(
-            class = "persona.engine.turn",
-            request = ?self.request.as_ref().map(super::RequestId::as_str),
-            persona = %self.persona,
-            one_off = self.one_off,
-            prompt_tokens = self.prompt_tokens,
-            reused_tokens = self.reused_tokens,
-            shared_prefix_tokens = self.shared_prefix_tokens,
-            start = self.start,
-            boundary = ?self.boundary,
-            learned_boundary = ?self.learned_boundary,
-            checkpoint_ms = self.checkpoint_ms,
-            wait_ms = ?self.wait_ms,
-            longest_service_gap_ms = self.longest_service_gap_ms,
-            switches = self.switches,
-            switch_ms = self.switch_ms,
-            prefill_ms = self.prefill_ms,
-            decode_ms = self.decode_ms,
-            forward_ms = self.forward_ms,
-            graphs_reused = self.graphs_reused,
-            gpu_ms = self.gpu_ms,
-            sample_ms = self.sample_ms,
-            generated = self.generated,
-            total_ms = self.total_ms,
-            "persona engine turn"
-        );
-    }
 }
 
 pub(super) struct Record {
@@ -115,13 +59,17 @@ pub(super) struct Record {
     busy: Duration,
     last_end: Instant,
     longest_idle: Duration,
+    /// The busy time by kind of work since `time_from`: said at every swap and every turn's end, so a window where no
+    /// turn finishes (the 5090's #2507: 900 s, none) still says where its time went.
+    time: crate::inference::engine_time::EngineTime,
+    time_from: Instant,
     published: watch::Sender<EngineSnapshot>,
 }
 
 impl Record {
     pub(super) fn new(incarnation: u64, published: watch::Sender<EngineSnapshot>) -> Self {
         let now = Instant::now();
-        Self { incarnation, steps: 0, window_start: now, busy: Duration::ZERO, last_end: now, longest_idle: Duration::ZERO, published }
+        Self { incarnation, steps: 0, window_start: now, busy: Duration::ZERO, last_end: now, longest_idle: Duration::ZERO, time: Default::default(), time_from: now, published }
     }
 
     /// The snapshot before any window closes.
@@ -154,25 +102,44 @@ impl Record {
     }
 }
 
+impl Record {
+    /// Say the split since the last one, through `at`, on the epoch clock (its end is now's epoch less how long ago
+    /// `at` was).
+    fn say_time(&mut self, at: Instant) {
+        let span = at.saturating_duration_since(self.time_from);
+        let to_ms = continuum_base::time::EpochMs::now().millis().saturating_sub(whole_ms(Instant::now().saturating_duration_since(at)));
+        let time = crate::inference::engine_time::EngineTime { from_ms: to_ms.saturating_sub(whole_ms(span)), to_ms, ..std::mem::take(&mut self.time) };
+        crate::inference::engine_time::say(time);
+        self.time_from = at;
+    }
+}
+
 impl Stage for Record {
     type Input = Fact;
     const QOS: Qos = Qos::Utility;
 
     async fn handle(&mut self, fact: Fact) {
         match fact {
-            Fact::Busy { started, ended } => {
-                self.steps += 1;
-                let started = started.max(self.last_end); // steps arrive in order; overlap counts once
+            Fact::Swap(swapped) => {
+                crate::inference::engine_swap::say(swapped.into());
+                self.say_time(self.last_end.max(self.time_from));
+            }
+            Fact::Busy { started, ended, work, frame } => {
+                self.steps = frame;
+                let started = started.max(self.last_end); // spans arrive in order; an overlap counts once
                 self.longest_idle = self.longest_idle.max(started.saturating_duration_since(self.last_end));
-                self.busy += ended.saturating_duration_since(started);
+                let took = ended.saturating_duration_since(started);
+                self.busy += took;
+                self.time.add(work, took);
                 self.last_end = self.last_end.max(ended);
             }
             // A window is one turn: from the last turn's end through this one's last step, so the
             // idle gap before her turn counts against the share as much as the work in it.
             Fact::Transition(transition) => transition.write(self.incarnation),
-            Fact::Turn(row) => {
-                row.write();
+            Fact::Turn(turn) => {
+                crate::inference::engine_turn::say_turn(turn);
                 self.close_window(self.last_end);
+                self.say_time(self.last_end.max(self.time_from));
             }
             Fact::Barrier(written) => {
                 if written.send(()).is_err() {

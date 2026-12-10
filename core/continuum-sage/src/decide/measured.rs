@@ -3,14 +3,81 @@
 
 use std::collections::VecDeque;
 
-/// A measurement or its explicit absence. Never a default standing in for a number nobody measured:
-/// a policy that reads `Unmeasured` treats it as a cost it has not seen (CLAUDE.md: no constant where
-/// a measurement exists, and no measurement invented where none does).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+/// A measurement or its explicit absence, as one series knows it. Never a default standing in for a number nobody
+/// measured (CLAUDE.md: no constant where a measurement exists, and no measurement invented where none does). A
+/// decision reads a cost as [`Known`], resolved by its owner; `Measured` is what the owner resolves from.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Measured<T> {
-    #[default]
     Unmeasured,
     Value(T),
+}
+
+/// Seconds as a measured series holds them, as a time: `None` for what is not a time (negative, NaN, past `Duration`).
+pub trait Seconds {
+    type Time;
+    fn seconds(self) -> Self::Time;
+}
+
+impl Seconds for f64 {
+    type Time = Option<std::time::Duration>;
+    fn seconds(self) -> Self::Time {
+        std::time::Duration::try_from_secs_f64(self).ok()
+    }
+}
+
+impl Seconds for Measured<f64> {
+    type Time = Measured<std::time::Duration>;
+    fn seconds(self) -> Self::Time {
+        match self.value().and_then(Seconds::seconds) {
+            Some(time) => Measured::Value(time),
+            None => Measured::Unmeasured,
+        }
+    }
+}
+
+/// A cost as its owner answered it: always a value, and what that value rests on. The owner resolves her own
+/// measurement, else this Core's (saved, so resumed across a restart), else the stated initial of a Core that has
+/// measured nothing. No reader fills a gap, so no reader can guess (Joel, 2026-12-09: "never guesses except for
+/// occasionally initial or resumes from state of something measured before"). Built only inside this crate, by the
+/// owner and the record reader.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Known<T> {
+    value: T,
+    basis: Basis,
+}
+
+/// What a [`Known`] value rests on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Basis {
+    /// Her own measurement.
+    Hers,
+    /// This Core's measurement (every mind's on it), hers not yet seen.
+    Core,
+    /// The stated initial of a Core that has measured nothing yet.
+    Initial,
+}
+
+impl<T: Copy> Known<T> {
+    pub(crate) fn new(value: T, basis: Basis) -> Self {
+        Self { value, basis }
+    }
+
+    pub fn value(self) -> T {
+        self.value
+    }
+
+    pub fn basis(self) -> Basis {
+        self.basis
+    }
+
+    /// The value when anything was measured for it (hers or this Core's): for a decision that must not act on the
+    /// initial of a Core that has measured nothing.
+    pub fn measured(self) -> Option<T> {
+        match self.basis {
+            Basis::Hers | Basis::Core => Some(self.value),
+            Basis::Initial => None,
+        }
+    }
 }
 
 impl<T: Copy> Measured<T> {
@@ -32,6 +99,8 @@ impl Fraction {
     pub const HALF: Self = Self(0.5);
     /// One quarter: an EWMA weight that remembers about the last four samples.
     pub const QUARTER: Self = Self(0.25);
+    /// Nineteen in twenty: a quantile that covers all but the rarest outcome.
+    pub const P95: Self = Self(0.95);
 
     /// One over `n`: an EWMA weight that remembers about the last `n` samples.
     pub fn reciprocal(n: std::num::NonZeroUsize) -> Self {
@@ -77,6 +146,28 @@ impl Ewma {
     pub fn mean(&self) -> Measured<f64> {
         self.mean
     }
+
+    /// Its mean as learned state: a flag byte, then the value (9 bytes).
+    pub fn save(&self, into: &mut Vec<u8>) {
+        let (flag, mean) = match self.mean {
+            Measured::Value(mean) => (1, mean),
+            Measured::Unmeasured => (0, f64::NAN),
+        };
+        into.push(flag);
+        into.extend_from_slice(&mean.to_le_bytes());
+    }
+
+    /// What `save` wrote, from the front of `from`; returns the rest. `None` (it unchanged) for bytes it did not write.
+    pub fn load<'a>(&mut self, from: &'a [u8]) -> Option<&'a [u8]> {
+        let (head, rest) = from.split_at_checked(9)?;
+        let mean = f64::from_le_bytes(head[1..].try_into().ok()?);
+        self.mean = match head[0] {
+            0 => Measured::Unmeasured,
+            1 if mean.is_finite() => Measured::Value(mean),
+            _ => return None,
+        };
+        Some(rest)
+    }
 }
 
 /// The last `capacity` samples of a series, for a policy that needs the distribution (a quantile, a
@@ -94,6 +185,32 @@ pub struct Window {
 impl Window {
     pub fn new(capacity: std::num::NonZeroUsize) -> Self {
         Self { capacity, samples: VecDeque::with_capacity(capacity.get()), sorted: Vec::with_capacity(capacity.get()) } // cold: a view is built once; observing reuses its buffers
+    }
+
+    /// Its samples in arrival order as learned state: a count (u64), then each sample.
+    pub fn save(&self, into: &mut Vec<u8>) {
+        into.extend_from_slice(&(self.samples.len() as u64).to_le_bytes()); // usize to u64: lossless on every target we build
+        for sample in &self.samples {
+            into.extend_from_slice(&sample.to_le_bytes());
+        }
+    }
+
+    /// What `save` wrote, from the front of `from`, replayed in arrival order (a window smaller than the saved one
+    /// keeps the newest); returns the rest. `None` (it unchanged) for bytes it did not write.
+    pub fn load<'a>(&mut self, from: &'a [u8]) -> Option<&'a [u8]> {
+        let (count, rest) = from.split_first_chunk::<8>()?;
+        let count = usize::try_from(u64::from_le_bytes(*count)).ok()?;
+        let (samples, rest) = rest.split_at_checked(count.checked_mul(8)?)?;
+        let mut loaded = Self::new(self.capacity); // cold: once, at start
+        for bytes in samples.chunks_exact(8) {
+            let sample = f64::from_le_bytes(bytes.try_into().ok()?);
+            if !sample.is_finite() {
+                return None;
+            }
+            loaded.observe(sample);
+        }
+        *self = loaded;
+        Some(rest)
     }
 
     pub fn observe(&mut self, sample: f64) {
@@ -116,55 +233,143 @@ impl Window {
 
     /// The `q` quantile of what it holds, by nearest rank; `Unmeasured` before any sample.
     pub fn quantile(&self, q: Fraction) -> Measured<f64> {
-        let last = self.sorted.len().saturating_sub(1);
+        Self::rank(&self.sorted, q)
+    }
+
+    /// The `q` quantile of the samples above `past`: what a sample already past `past` is expected to reach (a turn
+    /// already longer than half her turns is predicted from her longer ones, never from the median it outran);
+    /// `Unmeasured` when none is above it.
+    pub fn beyond(&self, past: f64, q: Fraction) -> Measured<f64> {
+        Self::rank(&self.sorted[self.sorted.partition_point(|kept| *kept <= past)..], q)
+    }
+
+    /// Whether it holds no sample yet.
+    pub fn is_empty(&self) -> bool {
+        self.sorted.is_empty()
+    }
+
+    fn rank(sorted: &[f64], q: Fraction) -> Measured<f64> {
+        let last = sorted.len().saturating_sub(1);
         let rank = (q.get() * last as f64).round() as usize;
-        self.sorted.get(rank).map_or(Measured::Unmeasured, |&value| Measured::Value(value))
+        sorted.get(rank).map_or(Measured::Unmeasured, |&value| Measured::Value(value))
     }
 }
 
-/// A line `y = intercept + slope · x` fitted to a series by least squares, each sample's weight decaying
-/// by its smoothing as newer ones arrive (an EWMA of the sufficient statistics): what a step's time is
-/// as a fixed part and a per-token part, when its steps vary in size. It retains five numbers.
+/// A prefill chunk's time as `fixed + n·(per_token + depth·(p + n/2))`, for `n` tokens starting at position `p`:
+/// attention reads every token before it, so a token costs more the deeper it lands (the M5, 2026-11-28: 1.08 ms
+/// a fresh token under 40k, 3.62 at 100k and past; a line through shallow chunks sized a 158k chunk past every
+/// other mind's bound). Fitted by least squares over `(n, n·(p + n/2))`, each sample's weight decaying by its
+/// smoothing as newer ones arrive (an EWMA of the sufficient statistics); it retains ten numbers.
 #[derive(Debug, Clone, Copy)]
-pub struct LineFit {
+pub struct ChunkFit {
     smoothing: Fraction,
     weight: f64,
-    x: f64,
+    u: f64,
+    v: f64,
     y: f64,
-    xx: f64,
-    xy: f64,
+    uu: f64,
+    uv: f64,
+    vv: f64,
+    uy: f64,
+    vy: f64,
 }
 
-impl LineFit {
+/// A prefill chunk as it ran: its tokens, the position its first token landed at, and how long it took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chunk {
+    pub tokens: u64,
+    pub at: u64,
+    pub took: std::time::Duration,
+}
+
+/// What a chunk costs, in seconds: its fixed part, a token's part at position 0, and what each position of depth
+/// adds to a token's part.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChunkCost {
+    pub fixed: f64,
+    pub per_token: f64,
+    pub depth: f64,
+}
+
+impl ChunkCost {
+    /// A token's part at position `at`.
+    pub fn per_token_at(&self, at: u64) -> f64 {
+        self.per_token + self.depth * at as f64
+    }
+}
+
+impl ChunkFit {
     pub fn new(smoothing: Fraction) -> Self {
-        Self { smoothing, weight: 0.0, x: 0.0, y: 0.0, xx: 0.0, xy: 0.0 }
+        Self { smoothing, weight: 0.0, u: 0.0, v: 0.0, y: 0.0, uu: 0.0, uv: 0.0, vv: 0.0, uy: 0.0, vy: 0.0 }
     }
 
-    pub fn observe(&mut self, x: f64, y: f64) {
-        if !(x.is_finite() && y.is_finite()) {
+    /// Its sums as learned state (72 bytes).
+    pub fn save(&self, into: &mut Vec<u8>) {
+        for value in [self.weight, self.u, self.v, self.y, self.uu, self.uv, self.vv, self.uy, self.vy] {
+            into.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+
+    /// What `save` wrote, from the front of `from`; returns the rest. `None` (it unchanged) for bytes it did not write.
+    pub fn load<'a>(&mut self, from: &'a [u8]) -> Option<&'a [u8]> {
+        let (head, rest) = from.split_at_checked(72)?;
+        let mut values = [0.0; 9];
+        for (value, bytes) in values.iter_mut().zip(head.chunks_exact(8)) {
+            *value = f64::from_le_bytes(bytes.try_into().ok()?);
+        }
+        if !values.iter().all(|value| value.is_finite()) || values[0] < 0.0 {
+            return None;
+        }
+        let [weight, u, v, y, uu, uv, vv, uy, vy] = values;
+        (self.weight, self.u, self.v, self.y, self.uu, self.uv, self.vv, self.uy, self.vy) = (weight, u, v, y, uu, uv, vv, uy, vy);
+        Some(rest)
+    }
+
+    /// One chunk as it ran.
+    pub fn observe(&mut self, chunk: Chunk) {
+        let (tokens, at) = (chunk.tokens as f64, chunk.at as f64);
+        let (u, v, y) = (tokens, tokens * (at + tokens / 2.0), chunk.took.as_secs_f64());
+        if !(u.is_finite() && v.is_finite() && y.is_finite()) {
             return;
         }
         let keep = 1.0 - self.smoothing.get();
         self.weight = keep * self.weight + 1.0;
-        self.x = keep * self.x + x;
+        self.u = keep * self.u + u;
+        self.v = keep * self.v + v;
         self.y = keep * self.y + y;
-        self.xx = keep * self.xx + x * x;
-        self.xy = keep * self.xy + x * y;
+        self.uu = keep * self.uu + u * u;
+        self.uv = keep * self.uv + u * v;
+        self.vv = keep * self.vv + v * v;
+        self.uy = keep * self.uy + u * y;
+        self.vy = keep * self.vy + v * y;
     }
 
-    /// `(intercept, slope)` once the samples it holds vary in `x` and give a line with a positive slope
-    /// and a part that is not negative; `Unmeasured` before, never a guess.
-    pub fn fit(&self) -> Measured<(f64, f64)> {
+    /// The cost once its samples vary in size, with every part positive (the fixed part not negative). The depth
+    /// part is fitted once they also vary in depth independently of size; until then it is a cost not yet seen
+    /// (zero) and the rest is the line through size alone. `Unmeasured` before either, never a guess.
+    pub fn fit(&self) -> Measured<ChunkCost> {
         if self.weight <= 1.0 {
             return Measured::Unmeasured;
         }
-        let (mean_x, mean_y) = (self.x / self.weight, self.y / self.weight);
-        let spread = self.xx / self.weight - mean_x * mean_x;
-        if !(spread > f64::EPSILON * mean_x.abs().max(1.0)) {
+        let w = self.weight;
+        let (mu, mv, my) = (self.u / w, self.v / w, self.y / w);
+        let (cuu, cuv, cvv) = (self.uu / w - mu * mu, self.uv / w - mu * mv, self.vv / w - mv * mv);
+        let (cuy, cvy) = (self.uy / w - mu * my, self.vy / w - mv * my);
+        if !(cuu > f64::EPSILON * mu.abs().max(1.0)) {
             return Measured::Unmeasured;
         }
-        let slope = (self.xy / self.weight - mean_x * mean_y) / spread;
-        let intercept = mean_y - slope * mean_x;
-        if slope > 0.0 && intercept >= 0.0 { Measured::Value((intercept, slope)) } else { Measured::Unmeasured }
+        // size and depth vary independently: the plane (its determinant clear of round-off against its terms)
+        let det = cuu * cvv - cuv * cuv;
+        if det > 1e-9 * cuu * cvv {
+            let per_token = (cuy * cvv - cvy * cuv) / det;
+            let depth = (cvy * cuu - cuy * cuv) / det;
+            let fixed = my - per_token * mu - depth * mv;
+            if per_token > 0.0 && depth >= 0.0 && fixed >= 0.0 {
+                return Measured::Value(ChunkCost { fixed, per_token, depth });
+            }
+        }
+        let per_token = cuy / cuu;
+        let fixed = my - per_token * mu;
+        if per_token > 0.0 && fixed >= 0.0 { Measured::Value(ChunkCost { fixed, per_token, depth: 0.0 }) } else { Measured::Unmeasured }
     }
 }

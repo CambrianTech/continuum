@@ -51,6 +51,8 @@ pub(crate) struct OpenAITimings {
 /// stuck, crashed, or the socket wedged — trips it, and then we fail loud naming
 /// the cause ([[fallbacks-are-illegal-fail-loud]]). Replaces the old wall-clock
 /// total-request timeout that killed legitimately-long generations.
+// derived-or-floor: a floor under the request's own measured turn bound (max of the two, `turn_bound::effective_bound`);
+// a stream silent longer than her whole expected turn once its slot works is dead.
 pub(crate) const STREAM_IDLE_TIMEOUT_SECS: u64 = 90;
 
 // Lane-send constants live in `crate::inference::lane_send` (S3b decompose).
@@ -217,8 +219,8 @@ pub(crate) struct OpenAIStreamDelta {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct OpenAIStreamToolCall {
-    #[serde(default)]
-    pub(crate) index: Option<usize>,
+    /// Which tool call this fragment continues: required by the protocol on every streamed fragment.
+    pub(crate) index: usize,
     #[serde(default)]
     pub(crate) id: Option<String>,
     #[serde(default)]
@@ -245,7 +247,7 @@ pub(crate) struct StreamToolAccum {
 
 /// Fold one streamed tool-call fragment into the per-index accumulator.
 pub(crate) fn accumulate_stream_tool_call(acc: &mut Vec<StreamToolAccum>, tc: OpenAIStreamToolCall) {
-    let idx = tc.index.unwrap_or(0);
+    let idx = tc.index;
     if acc.len() <= idx {
         acc.resize_with(idx + 1, StreamToolAccum::default);
     }
@@ -346,7 +348,7 @@ pub(crate) async fn consume_sse_stream(
         std::time::Duration::from_secs(PRE_STREAM_HEADER_TIMEOUT_SECS),
         request.turn_bound,
     );
-    let live_budget = std::time::Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS);
+    let live_budget = crate::inference::turn_bound::effective_bound(std::time::Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS), request.turn_bound);
     // #363: real-delivery accounting for the LOCAL lane only. A terminal stream
     // death on the local lane is wedge evidence the smoke probe cannot see (an
     // undersized slot passes a tiny probe while rejecting real prompts); a
@@ -355,7 +357,7 @@ pub(crate) async fn consume_sse_stream(
 
     let mut sse_buf: Vec<u8> = Vec::new();
     // Each raw event, kept only when a capture armed this request (card fb6d7912).
-    let mut wire = crate::inference::wire_tap::WireTap::open(request.request_id.as_deref());
+    let mut wire = crate::inference::wire_tap::WireTap::open(request.request_id);
     let mut acc_content = String::new();
     let mut acc_reasoning = String::new();
     let mut acc_tools: Vec<StreamToolAccum> = Vec::new();
@@ -660,9 +662,11 @@ pub(crate) async fn consume_sse_stream(
                 if data.is_empty() || data == "[DONE]" {
                     continue;
                 }
-                let parsed: OpenAIStreamChunk = match serde_json::from_str(data) {
+                // A keepalive is an SSE comment line, never a `data:` line: a data frame that is not a chunk is a protocol
+                // defect, and skipping it would drop what it carried (a tool call's fragment) without a word.
+                let parsed: OpenAIStreamChunk = match serde_json::from_str(data) { // wire boundary: the provider's SSE chunk
                     Ok(p) => p,
-                    Err(_) => continue, // keepalive / comment / non-JSON line
+                    Err(error) => return Err(format!("the stream sent a data frame that is not a chunk ({error}): {data}")),
                 };
                 // A failure frame ends the act as a failure, with the server's words. It
                 // counts toward the lane's relaunch the same way a broken stream does.
@@ -895,17 +899,17 @@ mod tests {
                 serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":function}]}}]})
             )
         };
-        let id = format!("replay-{}", uuid::Uuid::new_v4());
-        crate::inference::wire_tap::arm(&id);
-        let mut interrupted = crate::inference::wire_tap::WireTap::open(Some(&id));
+        let id = crate::ai::RequestId::mint();
+        crate::inference::wire_tap::arm(id);
+        let mut interrupted = crate::inference::wire_tap::WireTap::open(id);
         interrupted.push(&fragment(Some("work/note"), "{\"note\":\"clo"));
         drop(interrupted);
-        let mut retry = crate::inference::wire_tap::WireTap::open(Some(&id));
+        let mut retry = crate::inference::wire_tap::WireTap::open(id);
         retry.push(&fragment(Some("work/note"), "{\"note\":"));
         retry.push(&fragment(None, "\"closed\"}"));
         retry.push("data: [DONE]");
         drop(retry);
-        let wire = crate::inference::wire_tap::take(&id).expect("captured");
+        let wire = crate::inference::wire_tap::take(id).expect("captured");
         let last = replay(wire.attempts.last().expect("the response's attempt"));
         assert_eq!((last[0].name.as_str(), last[0].arguments.as_str()), ("work/note", "{\"note\":\"closed\"}"));
         let merged = replay(&wire.attempts.concat());

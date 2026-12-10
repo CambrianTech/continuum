@@ -3,6 +3,7 @@
 use super::*;
 use crate::inference::planning::window_allocator::Measure;
 use crate::inference::planning::MIN_SERVE_CTX;
+use crate::inference::llama_server::StreamLayout;
 
 /// Owned inputs that passed the reconcile decision guards. The operation remains held
 /// through launch and is moved into the same asynchronous lifecycle task.
@@ -23,6 +24,8 @@ pub(super) struct ReconcileLaunch {
 pub(super) struct EnginePool {
     pub(super) per_sequence: u32,
     pub(super) sequences: u32,
+    /// The minds the launch sized for (seated, one arriving, the leased-in peak): each is a sequence of the Core's pool.
+    pub(super) roster: u32,
     pub(super) fit: host_fit::PoolFit,
 }
 
@@ -50,7 +53,6 @@ impl ServingDaemonModule {
         let leased_in = LAST_LEASED_IN_PEAK.load(Ordering::Relaxed);
         let roster = self.seated().saturating_add(1).saturating_add(leased_in).max(lanes).max(1);
         let layout = self.server.stream_layout();
-        let sequences = layout.sequences(roster);
         // Each lock is taken and released in its own statement: a guard made inside a call's
         // argument list lives to the end of the statement, so reading the budget there while
         // `seated_for` locks it again deadlocked the reconcile and wedged the core's boot (the M5,
@@ -59,23 +61,33 @@ impl ServingDaemonModule {
         let usable = planned.map_or(0, |b| b.usable_bytes); // map_or: no plan computed yet is no sampled budget, which launch_pool reads as 0 exactly as before
         let seated = self.seated_for(model);
         let footprint = footprint_for(model);
-        // The size is the seated minds' need with the grants' growth margin; the plan's pool only
-        // when no mind is remembered (`host_fit::need_with_growth`).
-        let demand = match host_fit::need_with_growth(&self.seated_claims(model), roster, model.context_window) {
-            Some(need) => need,
-            None => launch_pool(footprint.as_ref(), usable, served_ctx, lanes, sequences, model.context_window, seated),
-        };
         let released = planned.map_or(0, |b| b.credit.own_bytes()); // map_or: no plan yet credits no running engine
         let device = match planned.map(|b| b.credit) {
             Some(OwnCredit::Included { .. }) => governed_vram_ceiling(&self.resource_daemon),
             Some(OwnCredit::ToApply) | None => boot_device_room(&self.resource_daemon),
         };
         let rooms = host_fit::Rooms { host: self.host_room(released), device };
-        let fit = host_fit::pool_fit(demand, footprint.as_ref(), rooms, host_cache_bytes, sequences, model.context_window);
+        // The Core holds a whole window per mind it binds at once, as many as fit (`WholeWindows::that_fit`);
+        // a roster's other layouts hold a sequence per mind.
+        let whole = match layout {
+            StreamLayout::PersonaScheduler => host_fit::WholeWindows::that_fit(footprint.as_ref(), model.context_window, rooms, host_cache_bytes, roster),
+            StreamLayout::Roster => host_fit::WholeWindows { streams: layout.sequences(roster), window: model.context_window },
+        };
+        let sequences = whole.streams;
+        // The size is the seated minds' need with the grants' growth margin; the plan's pool only
+        // when no mind is remembered (`host_fit::need_with_growth`). Each of the Core's streams is a whole window.
+        let demand = match (layout, sequences) {
+            (StreamLayout::PersonaScheduler, _) => u64::from(whole.streams) * u64::from(whole.window),
+            _ => match host_fit::need_with_growth(&self.seated_claims(model), roster, model.context_window) {
+                Some(need) => need,
+                None => launch_pool(footprint.as_ref(), usable, served_ctx, lanes, sequences, model.context_window, seated),
+            },
+        };
+        let fit = host_fit::pool_fit(demand, footprint.as_ref(), rooms, host_cache_bytes, sequences, whole.window);
         let pool = fit.pool(sequences, layout.minimum_window(MIN_SERVE_CTX));
         // `-c` is the CLI's `slots x per-slot`: the pool carried in that shape, not anyone's window.
-        let per_sequence = layout.window(pool, roster, model.context_window);
-        EnginePool { per_sequence, sequences, fit }
+        let per_sequence = layout.window(pool, sequences, whole.window);
+        EnginePool { per_sequence, sequences, roster, fit }
     }
 
     /// The host's room from the last reading `observe_host_settle` folded in, beside the swap the
@@ -188,7 +200,7 @@ impl ServingDaemonModule {
         let one_conversation_mib = prompt_cache.one_conversation_mib;
         let host_prompt_cache_mib = prompt_cache.mib;
         let engine_pool = self.engine_pool(&model, served_ctx, lanes, u64::from(host_prompt_cache_mib) << 20);
-        let EnginePool { per_sequence, sequences, fit } = engine_pool;
+        let EnginePool { per_sequence, sequences, roster, fit } = engine_pool;
         if let host_fit::PoolFit::Bounded { by, .. } = fit {
             let (demand, fitted) = fit.demand_and_fit();
             continuum_base::probe!(
@@ -210,7 +222,8 @@ impl ServingDaemonModule {
             let pool = engine_pool.tokens();
             let need: u64 = self.seated_needs(&model).iter().sum();
             let host = *self.host_settle.lock(); // its own statement: the guard is released before the gate and its probe
-            if let settle::LaunchGate::AwaitSettle { pool, need, settle: host } = settle::launch_gate(host, pool, need) {
+            let growth = settle::PoolGrowth::of(self.server.stream_layout(), &fit);
+            if let settle::LaunchGate::AwaitSettle { pool, need, settle: host } = settle::launch_gate(host, pool, need, growth) {
                 continuum_base::probe!(
                     target: "continuum_core::modules::serving_daemon", class = "serving.launch.await_settle",
                     model = desired.as_str(),
@@ -227,6 +240,18 @@ impl ServingDaemonModule {
             model,
             context_window: per_sequence,
             lanes: sequences,
+            // a llama-server lane seats a mind per slot; the Core's pool holds the whole roster as sequences
+            resident_minds: match self.server.stream_layout() {
+                // The Core's pool holds every mind as a sequence, and a sequence takes no cells, so its sequences are a
+                // capacity and never a head count read at launch. Two head counts failed on the M5, 2026-12-10: the live
+                // roster (4 of 6 residents up at 18:36Z) and the demand's requirements (still 4 at 18:55Z) each built 5
+                // sequences, and the sixth mind copied the active one out on every switch (312 `persona.engine.beside_full`
+                // in four minutes). TRIAL (fable/pool-trial only, card 854f9202 owns the rule): four sequences a whole
+                // window the roster asks for, until the planner prices a sequence (19.3 MiB each measured on qwen35-0.8b,
+                // 8,192 x 4 Q4_0 Metal; compute flat from 5 to 64) and sizes the capacity from the fit.
+                StreamLayout::PersonaScheduler => roster.max(sequences).saturating_mul(4),
+                StreamLayout::Roster => sequences,
+            },
             adapters: desired_adapters,
             // The living persona lane: GPU-resident for throughput (every
             // offloadable layer). [[LanePlacement]].

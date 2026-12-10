@@ -29,7 +29,7 @@
 //! throw away. When the future is torn down the adapter's own future (holding the sender)
 //! drops first; this witness drops next, drains what the model had already produced, and
 //! says it: answer chars, reasoning chars, prefill progress, and the tool calls ALREADY
-//! PARSEABLE in the partial text ([`crate::ai::json_in_prompt_tools::parse_tool_calls`]).
+//! PARSEABLE in the partial text ([`crate::ai::json_in_prompt_tools::spelled_names`]).
 //!
 //! THE COST, STATED: the chunks now sit in the unbounded channel for the life of the
 //! generation instead of being discarded on send (the receiver used to be dropped
@@ -85,10 +85,7 @@ pub(crate) fn partial_from_chunks(
     out.answer_chars = answer.chars().count();
     // Only COMPLETE calls parse — a half-emitted envelope yields nothing, which is the
     // honest answer ("she was still writing it"), not a fabricated partial call.
-    out.tool_calls = crate::ai::json_in_prompt_tools::parse_tool_calls(&answer)
-        .into_iter()
-        .map(|call| call.name)
-        .collect();
+    out.tool_calls = crate::ai::json_in_prompt_tools::spelled_names(&answer);
     out
 }
 
@@ -101,7 +98,7 @@ pub(crate) fn partial_from_chunks(
 pub(crate) struct InFlight {
     persona: String,
     /// The adapter request this generation was submitted as: the id the engine's transitions carry.
-    request: Option<String>,
+    request: crate::ai::RequestId,
     /// The bound this turn STATED for itself on the wire — her measured expectation with
     /// headroom ([`crate::inference::turn_bound::from_expectation`]). A generation dropped
     /// while still inside it was healthy work, and the bound that reaped it (an outer act
@@ -119,7 +116,7 @@ impl InFlight {
     /// adapter, when this caller owns it.
     pub fn arm(
         persona: &str,
-        request: Option<&str>,
+        request: crate::ai::RequestId,
         turn_bound: Option<Duration>,
         chunks: Option<UnboundedReceiver<GenerationChunk>>,
     ) -> Self {
@@ -128,7 +125,7 @@ impl InFlight {
         crate::cognition::admission_clock::note_dispatched(request);
         Self {
             persona: persona.to_string(),
-            request: request.map(str::to_owned),
+            request,
             turn_bound,
             started: Instant::now(),
             chunks,
@@ -174,7 +171,7 @@ impl Drop for InFlight {
         let act = crate::cognition::admission_clock::current_act();
         continuum_base::probe!(
             class = "persona.generation.dropped",
-            request = ?self.request,
+            request = %self.request,
             persona = %self.persona,
             turn = ?act.map(|a| a.turn),
             step = ?act.map(|a| a.step),

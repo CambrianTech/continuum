@@ -149,7 +149,7 @@ fn standing_grounding_renders_in_one_canonical_order_and_the_clock_rides_last() 
 // what this catches: a section that grows every act rendered ahead of what is stable, so each
 // act rewrote the head of her prompt and re-prefilled everything behind it (Delia on the
 // IntelMac, 2026-10-24 00:14Z: `[actions]` at `delib.prompt.common_prefix` index 2, 41%
-// reused). Two consecutive acts, each adding a result, a room turn and new recall: the second
+// reused). Two consecutive acts, each adding a result and a room turn: the second
 // prompt's system message and its whole leading view are the first's, byte for byte, and
 // the act appended to that view rather than rewriting it.
 #[test]
@@ -162,7 +162,7 @@ fn the_next_act_holds_the_whole_previous_view_as_its_head() {
         .with_context_window(32_768)
         .with_working_memory(Arc::clone(&wm));
     let room = crate::identity::ActivityRoom::from_uuid(Uuid::new_v4()).expect("test: a room id");
-    let act = |count: usize, recall: &str| {
+    let act = |count: usize| {
         let lines = ["we shipped the fix yesterday", "I saw it land.", "what's next on the board?", "the parser first"];
         let turns: Vec<BurstTurn> = lines[..count]
             .iter()
@@ -174,20 +174,19 @@ fn the_next_act_holds_the_whole_previous_view_as_its_head() {
         for (faculty, body) in [("workspace-map", "MAP: src/ tests/ docs/"), ("room-kanban", "BOARD: you hold 1 card here; 3 claimable")] {
             ws.broadcast.push(Contribution::context(FacultyId::Custom(faculty.to_string()), body, 0.9, "framing").standing_grounding().trailing());
         }
-        ws.broadcast.push(Contribution::context(FacultyId::Recall, recall, 0.6, "recall").trailing());
         faculty.prompt_view(&ws)
     };
 
     wm.record_receipt("I ran code/list({\"path\":\".\"}) Result: 4 files");
     wm.record_settlement("listed", None);
-    let first = act(3, "RECALL: the repro lives in tests/");
+    let first = act(3);
     wm.record_receipt("I ran code/read({\"path\":\"main.rs\"}) Result: 120 lines");
     wm.record_settlement("read it", None);
-    let second = act(4, "RECALL: main.rs calls the parser");
+    let second = act(4);
 
     let head = first.refit.grounding_at;
     assert!(head > 0, "precondition: her view leads the messages:\n{:#?}", bodies(&first));
-    assert!(bodies(&first)[0].starts_with("[recall]"), "her grounding leads a first start, by name:\n{:#?}", bodies(&first));
+    assert!(bodies(&first)[0].starts_with("[room-kanban]"), "her grounding leads a first start, by name:\n{:#?}", bodies(&first));
     assert_eq!(first.system, second.system, "the system message is the same bytes");
     assert_eq!(
         bodies(&first)[..head],
@@ -256,7 +255,7 @@ fn a_served_prompt_is_the_whole_head_of_her_next_act() {
     for seq in 1..=3u64 {
         let workspace = ws(seq);
         acted(&wm, workspace.activity_room_id, seq);
-        let now = faculty.prompt_view(&workspace);
+        let mut now = faculty.prompt_view(&workspace);
         assert!(now.capacity_error.is_none() && now.budget_fault.is_none(), "{:?} {:?}", now.capacity_error, now.budget_fault);
         if let Some(before) = &previous {
             let (sent, next) = (wire_of(&before.messages), wire_of(&now.messages));
@@ -278,7 +277,7 @@ fn a_served_prompt_is_the_whole_head_of_her_next_act() {
             MessageContent::Text(text) => panic!("her call is native protocol, not text: {text}"),
         }
         assert_eq!(now.resumes_at(), Some(now.messages.len() as u32), "the engine checkpoints her prompt's end");
-        faculty.view_served(&now);
+        faculty.view_served(crate::cognition::context_streams::activity::of_room(ws(seq).activity_room_id), &mut now);
         previous = Some(now);
     }
 }

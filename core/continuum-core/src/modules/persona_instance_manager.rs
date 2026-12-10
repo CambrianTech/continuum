@@ -173,12 +173,6 @@ impl ServiceModule for PersonaInstanceManagerService {
     }
 }
 
-/// The authored bio for a role — the role_template `bio_template` verbatim
-/// (`{name}` substituted by the caller). One source: the same templates the
-/// spawner plans from, so the published airc bio and the role's self-concept
-/// never drift. `Custom` has no authored template → a neutral one-liner (the
-/// persona edits her own card from there; profile facets override upstream).
-
 #[cfg(test)]
 mod tests {
     use super::*;

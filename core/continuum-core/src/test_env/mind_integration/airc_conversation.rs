@@ -49,7 +49,11 @@ async fn membership_commands_refresh_the_callers_runtime_without_moving_focus() 
     // The live conversation takes this receiver before subscribing. A raw
     // Airc mutation below would pass the durable assertions but fail this one.
     let mut epoch = runtime.membership_epoch();
-    let mut conversation = AircPersonaConversation::new(runtime.clone());
+    // Her parts, started the way her host starts them (`spawn_persona_service`): a conversation no
+    // host gave her parts hears nothing of her rooms (MIND-PARTS §8d slice 0a).
+    let reader: Arc<dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader> = runtime.clone();
+    let mind = crate::persona::senses::boot(airc.peer_id().as_uuid(), "membership-test", reader).expect("her parts start in the test home");
+    let mut conversation = AircPersonaConversation::new(runtime.clone()).with_mind(mind);
     conversation
         .prime()
         .await

@@ -69,7 +69,7 @@ async fn measured_reply_transport_retry_uses_each_quote() {
         serde_json::to_vec(&original).expect("fixture JSON"), None,
         FillReceipt {
             model: "fixture", prompt_tokens: 4,
-            prompt_quote: Some(PromptQuote { client: &adapter.client, dedicated_lane: true, caller: "fixture", reply: 120000, request_id: "reply-retry" }),
+            prompt_quote: Some(PromptQuote { client: &adapter.client, dedicated_lane: true, caller: "fixture", reply: 120000, request_id: crate::ai::RequestId::mint() }),
             admission: Some(DispatchAdmission { persona: uuid::Uuid::new_v4(), engine: None,
                 admission: RequestAdmission { window: 181826, lease: None, priced: PromptAdmission::EngineCounted } }),
         }, &mut None, || dispatched += 1,
@@ -100,6 +100,7 @@ fn only_the_output_limit_reads_as_a_cut() {
     let runaway = format!("{{\"content\":\"x\",\"file_path\":\"/a{}", "e072".repeat(50));
     for (finish, end) in [
         (FinishReason::Length, GenerationEnd::OutputLimit),
+        (FinishReason::Repeated, GenerationEnd::Repeated),
         (FinishReason::Stop, GenerationEnd::Finished),
         (FinishReason::ToolUse, GenerationEnd::Finished),
         (FinishReason::Error, GenerationEnd::Failed),
@@ -109,6 +110,7 @@ fn only_the_output_limit_reads_as_a_cut() {
         let unparsed = UnparsedArguments::parse(runaway.clone(), end).expect_err("the fixture is not JSON"); // JUSTIFIED: the fixture is invalid by construction
         let expected = match end {
             GenerationEnd::OutputLimit => matches!(unparsed, UnparsedArguments::Cut { .. }),
+            GenerationEnd::Repeated => matches!(unparsed, UnparsedArguments::Repeated { .. }),
             GenerationEnd::Finished => matches!(unparsed, UnparsedArguments::Malformed { .. }),
             GenerationEnd::Failed => matches!(unparsed, UnparsedArguments::Errored { .. }),
             GenerationEnd::Unreported => matches!(unparsed, UnparsedArguments::Unexplained { .. }),
@@ -165,7 +167,7 @@ async fn slot_discovery_failure_refuses_generation_before_http_dispatch() {
         let request = TextGenerationRequest {
             messages: vec![ChatMessage::text("user", "act")],
             purpose: Some("turn".into()),
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         let (sink, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let error = tokio::time::timeout(
@@ -236,7 +238,7 @@ async fn a_server_error_frame_fails_the_act_never_an_empty_completion() {
     adapter.config.base_url = format!("http://{address}");
     let request = TextGenerationRequest {
         messages: vec![ChatMessage::text("user", "act")],
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     };
     let (sink, receiver) = tokio::sync::mpsc::unbounded_channel();
     drop(receiver);
@@ -310,7 +312,7 @@ async fn structured_overflow_survives_adapter_and_prepared_transport_retry() {
             "user",
             "Inspect the selected artifact — λ",
         )],
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     };
     let (sink, receiver) = tokio::sync::mpsc::unbounded_channel();
     drop(receiver);
@@ -352,7 +354,7 @@ async fn structured_overflow_survives_adapter_and_prepared_transport_retry() {
                     dedicated_lane: true,
                     caller: "fixture",
                     reply: 0,
-                    request_id: "fixture",
+                    request_id: crate::ai::RequestId::mint(),
                 }),
                 admission: None,
             },
@@ -575,12 +577,12 @@ async fn single_slot_background_use_preserves_only_successfully_saved_activity_p
         persona_id: Some(activity.persona().to_string()),
         room_id: Some(uuid::Uuid::new_v4().to_string()),
         purpose: Some("cognition/deliberation".into()),
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     };
     let background = TextGenerationRequest {
         messages: vec![ChatMessage::text("user", "background")],
         purpose: Some("dream-belief-review".into()),
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     };
     for (request, fails) in [
         (turn.clone(), false),
@@ -747,7 +749,7 @@ async fn single_slot_background_use_preserves_only_successfully_saved_activity_p
         ["save", "generate", "restore", "generate", "generate"]
     );
     generation_mode.store(5, Ordering::SeqCst);
-    tokio::time::timeout(std::time::Duration::from_secs(5), adapter.generate_text(TextGenerationRequest::default(), crate::ai::adapter::Dispatched::fixture()))
+    tokio::time::timeout(std::time::Duration::from_secs(5), adapter.generate_text(TextGenerationRequest::mint(Vec::new()), crate::ai::adapter::Dispatched::fixture()))
         .await.expect("bounded foreign alias response").expect("response compatibility");
     assert!(!crate::inference::resource_admission::leased_in_sent_samples().iter()
         .any(|sample| sample.served(&root, Some("foreign-alias")).is_some()),
@@ -788,7 +790,7 @@ async fn a_relaunch_refusal_resends_on_the_live_publish_and_never_on_a_timer() {
         let count = Arc::clone(&counter);
         async move {
             let n = count.fetch_add(1, Ordering::SeqCst) + 1;
-            drop(posted_tx.send(n));
+            posted_tx.send(n).expect("test: the test holds the receiver"); // expect: the test's own precondition
             if n == 1 { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK }
         }
     }));

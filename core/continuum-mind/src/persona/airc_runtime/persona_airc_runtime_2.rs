@@ -367,56 +367,12 @@ impl crate::persona::airc_citizen::AircCitizen for PersonaAircRuntime {
     }
 
     async fn say_in(&self, room_id: Uuid, text: &str) -> Result<EventId, AircError> {
-        crate::persona::airc_citizen::publish_text_in_room(&self.airc, room_id, text).await
+        crate::persona::airc_citizen::publish_line_in_room(&self.airc, room_id, continuum_airc_protocol::LineKind::Spoken, text).await
     }
 
     /// #170: delegate to airc-lib's ephemeral stream-chunk publish.
     async fn publish_stream_chunk(&self, chunk: &airc_lib::StreamChunk) -> Result<(), AircError> {
         self.airc.publish_stream_chunk(chunk).await.map(|_| ())
-    }
-
-    /// Route the WRITE through the ONE shared card-lifecycle path
-    /// (`work::advance_card_state`) so the change + the in-process
-    /// grade/lifecycle emit fire exactly as the `work/state` verb's do — the
-    /// held-work settle edge and the verb are one transition, not two.
-    async fn advance_card_to(
-        &self,
-        card_id: airc_lib::WorkCardId,
-        state: airc_lib::CardState,
-    ) -> Result<(), String> {
-        crate::persona::work_board::advance::advance_card_state(
-            &self.airc,
-            card_id,
-            state,
-            "held-work-settle",
-            Some(self.persona_id),
-        )
-        .await
-    }
-
-    async fn release_card(
-        &self,
-        card_id: airc_lib::WorkCardId,
-        claim_id: airc_lib::ClaimId,
-        reason: &str,
-    ) -> Result<(), String> {
-        // ONE release path, same as the claim: `work/release` as this citizen.
-        let Some(executor) = self.executor.as_ref() else {
-            return Err("no command executor installed on this runtime yet".to_string());
-        };
-        let caller = crate::routing::CallerIdentity::airc(crate::identity::PeerId::from_uuid(
-            self.persona_id,
-        ));
-        let params = serde_json::json!({
-            "card_id": card_id.as_uuid().to_string(),
-            "claim_id": claim_id.to_string(),
-            "reason": reason,
-        });
-        executor
-            .execute_with_caller("work/release", params, Some(caller))
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
     }
 
     async fn subscribed_rooms(&self) -> Result<Vec<Uuid>, AircError> {
@@ -425,6 +381,10 @@ impl crate::persona::airc_citizen::AircCitizen for PersonaAircRuntime {
             .all()
             .map(|sub| sub.as_room().channel.as_uuid())
             .collect())
+    }
+
+    async fn standing(&self) -> Result<crate::persona::work_board::board_index::Standing, AircError> {
+        crate::persona::work_board::board_index::standing(self.airc.as_ref()).await
     }
 
     async fn held_cards(&self) -> Result<Vec<(Uuid, airc_lib::WorkCard)>, AircError> {

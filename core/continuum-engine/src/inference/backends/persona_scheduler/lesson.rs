@@ -36,10 +36,6 @@ pub enum LessonRefusal {
     NoReply,
     #[error("her chat template refused the lesson: {0}")]
     Chat(#[from] llama::ChatRefusal),
-    #[error("her template described its render unreadably: {0}")]
-    Described(serde_json::Error),
-    #[error("her template rendered no prompt")]
-    NoPrompt,
     #[error("the lesson could not be rendered or tokenized: {0}")]
     Template(String),
     #[error("the rendered reply adds no tokens past her context")]

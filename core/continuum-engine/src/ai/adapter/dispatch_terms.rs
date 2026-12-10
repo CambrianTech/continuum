@@ -90,7 +90,18 @@ pub async fn generate_without_thinking<A: super::AIProviderAdapter + ?Sized>(
     sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
 ) -> Result<TextGenerationResponse, InferenceError> {
     refuse_unenforceable_admission(&request, &terms)?;
+    refuse_continuation(&terms)?;
     adapter.generate_stream_checked(request, sink, Dispatched::under(&terms)).await
+}
+
+/// The refusal of a request that follows a generation of hers (`after_generation`) by an adapter that holds no
+/// stream of hers: its messages are only her turn's tail, so sending them would answer a prompt she was never
+/// shown. Her caller sends her whole prompt.
+pub fn refuse_continuation(terms: &DispatchTerms) -> Result<(), InferenceError> {
+    match terms.after {
+        Some(_) => Err(InferenceError::ContinuationLost(crate::inference::backends::persona_scheduler::ContinuationLost::NothingHeld)),
+        None => Ok(()),
+    }
 }
 
 /// The refusal of a JSON schema an adapter cannot enforce, when the request asks for one.
@@ -165,7 +176,7 @@ mod tests {
     use crate::ai::types::{RequestAdmission, ThinkBudget};
 
     fn request() -> TextGenerationRequest {
-        TextGenerationRequest { model: Some("m".into()), ..Default::default() }
+        TextGenerationRequest { model: Some("m".into()), ..TextGenerationRequest::mint(Vec::new()) }
     }
 
     // what this catches: the generic contract once. An adapter that never thinks keeps any think

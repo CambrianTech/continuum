@@ -114,7 +114,7 @@ pub async fn apply_act(
     room_id: Uuid,
     chain: &ActChain,
     hands: Option<crate::identity::hands_context::HandsContext>,
-    issuing_generation: Option<String>,
+    issuing_generation: Option<crate::ai::RequestId>,
 ) -> ActOutcome {
     // no hands → cannot act (and tools were never offered)
     let Some(body) = cycle.acting() else {
@@ -514,34 +514,13 @@ pub async fn apply_act(
         // 6; Joel: "Why would thinking be broadcast?"). Her reasoning reaches her own next
         // turn through working memory and the human through the act receipt above. A batch
         // she said nothing about leads with its acts.
-        let mut lines: Vec<String> = Vec::with_capacity(acts.len() + 1);
-        // Her words without any call she wrote in them: the call is its own act line below, and in
-        // her words it would reach every roommate as a call to copy (the IntelMac, 2026-11-22).
-        let said = body.working_memory.action_statement(room_id).map(|said| crate::ai::json_in_prompt_tools::without_calls(&said));
-        if let Some(said) = said.filter(|said| !said.is_empty()) {
-            lines.push(crate::cognition::presence_glyph::said_line(&said));
-        }
-        lines.extend(acts.iter().map(|obs| {
-                let object = act_object(obs);
-                crate::cognition::presence_glyph::act_line(
-                    &obs.call.name,
-                    &object,
-                    // The command's own word where it gave one; the transport bool
-                    // only where it did not (an unprojected command is unchanged).
-                    if obs.output.verdict == crate::sdk_codegen::ActVerdict::Unprojected
-                        && obs.output.result.is_error == Some(true)
-                    {
-                        crate::sdk_codegen::ActVerdict::Declared(
-                            crate::sdk_codegen::ToolVerdict::Failed,
-                        )
-                    } else {
-                        obs.output.verdict
-                    },
-                )
-            }));
+        let said = body.working_memory.action_statement(room_id);
+        let lines = super::receipt_lines::receipt_lines(said.as_deref(), &acts);
         // The vitals ACT PULSE: executed acts are the thinking-right-now
         // signal during a held-work turn (the cycle-delta is blind inside one).
         crate::cognition::vitals_pulse::record_acts(body.persona_id, acts.len() as u64);
+        // How each call went, for her parts (Curiosity): private acts included, they are hers.
+        super::observed::say(body.persona_id, &acts);
         // Receipts radiate into the CARD's activity room when a held card
         // rooted her hands — the room her reviewer and teammates watch — not
         // the room whose line triggered the turn (`acting_card_of`).
@@ -816,7 +795,7 @@ mod tests {
 /// The human object of an act, for the clients' act line and presence glyph: its first extracted
 /// path (a read, a write, an edit), else its shell command, else empty, never raw JSON arguments.
 /// Whole: how much of it a client shows is that client's rendering, not a cut made here.
-fn act_object(obs: &Observation) -> String {
+pub(super) fn act_object(obs: &Observation) -> String {
     obs.output
         .paths
         .first()

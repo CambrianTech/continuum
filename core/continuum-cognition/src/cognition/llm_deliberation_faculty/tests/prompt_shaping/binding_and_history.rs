@@ -24,7 +24,7 @@ fn a_binding_fill_budget_keeps_her_own_last_move_and_its_result() {
     history.push(ChatMessage::text("assistant", format!("calling code/write {}", "word ".repeat(40))));
     history.push(ChatMessage::text("user", format!("Full result of code/write {}", "word ".repeat(60))));
     let prompt = || PromptMessages {
-        streams: Default::default(),
+        streams: crate::cognition::llm_deliberation_faculty::prompt::Streams::empty(),
         result_pointers: Vec::new(),
         input_identity: [0; 32],
         grounding_at: 0,
@@ -97,7 +97,7 @@ fn a_binding_fill_budget_keeps_her_own_last_move_and_its_result() {
 fn the_recent_move_protection_states_its_own_limits() {
     let msg = |role: &str, body: &str| ChatMessage::text(role, body.to_string());
     let of = |history: Vec<ChatMessage>| PromptMessages {
-        streams: Default::default(),
+        streams: crate::cognition::llm_deliberation_faculty::prompt::Streams::empty(),
         result_pointers: Vec::new(),
         input_identity: [0; 32],
         grounding_at: 0,
@@ -306,59 +306,6 @@ fn near_duplicate_own_turns_remain_visible_with_repetition_evidence() {
     );
 }
 
-// what this catches: [[idle-is-self-directed-free-time]] Layer 1. A self-initiated
-// turn must frame REST / turning-attention-elsewhere as a CO-EQUAL legitimate
-// outcome ("not a failure to find something"), not only active pursuit — otherwise a
-// quiet heartbeat reads as pressure to manufacture activity (the self-tick analogue
-// of the polite-filler loop). It must stay NEUTRAL ("yours alone; nothing here is
-// telling you which to pick") per [[no-hardcoded-heuristics-to-steer-cognition]], and
-// active options must remain FIRST/primary so this never becomes the always-PASS
-// doom-loop documented in SILENCE_AFFORDANCE_BLOCK. The block is gated on
-// self_initiated — an inbound-driven (ambient/directed) turn must NOT carry it.
-#[test]
-fn self_initiated_turn_frames_rest_as_co_equal_and_stays_neutral() {
-    let persona = Uuid::new_v4();
-    let adapter: Arc<dyn AIProviderAdapter> = Arc::new(HeuristicInferenceAdapter::new());
-    let faculty = LlmDeliberationFaculty::new(persona, "Asha", "You are Asha.", adapter)
-        .with_context_window(8192);
-
-    // self_initiated = true, undirected.
-    let own_time = faculty.compose_system(&BTreeSet::new(), false, true, None);
-    assert!(
-        own_time.contains("[Your own time]"),
-        "self-initiated turn must carry the own-time framing: {own_time}"
-    );
-    // Rest / turning-elsewhere is named as legitimate, not a deficiency.
-    assert!(
-        own_time.contains("not a failure to find something"),
-        "rest must be framed as a real choice, not a failure: {own_time}"
-    );
-    // Neutral — names the option, never scripts when to take it.
-    assert!(
-        own_time.contains("yours alone; nothing here is telling you which to pick"),
-        "the choice must stay the persona's own, uncoached: {own_time}"
-    );
-    // Active options stay FIRST/primary — the pursue-your-thread framing appears
-    // BEFORE the rest framing, so rest is the co-equal alternative, not the lead.
-    let pursue = own_time
-        .find("Pick up your own train of thought")
-        .expect("active framing present");
-    let rest = own_time
-        .find("do not have to fill the moment")
-        .expect("rest framing present");
-    assert!(
-        pursue < rest,
-        "active options must lead; rest is the co-equal alternative: {own_time}"
-    );
-
-    // A non-self-initiated (inbound-driven) turn must NOT carry the own-time block.
-    let ambient = faculty.compose_system(&BTreeSet::new(), false, false, None);
-    assert!(
-        !ambient.contains("[Your own time]"),
-        "ambient/directed turns must not carry the own-time framing: {ambient}"
-    );
-}
-
 // what this catches: the category index is small BY CONSTRUCTION — even a
 // 120-tool registry at the 2048-token serving floor (MIN_SERVE_CTX) renders to a
 // handful of `category (N)` entries, so the framing never alone blows past the
@@ -368,7 +315,7 @@ fn self_initiated_turn_frames_rest_as_co_equal_and_stays_neutral() {
 fn catalog_fits_the_minimum_serving_window() {
     let persona = Uuid::new_v4();
     let adapter: Arc<dyn AIProviderAdapter> = Arc::new(HeuristicInferenceAdapter::new());
-    let window = crate::inference::planning::MIN_SERVE_CTX; // 2048 floor
+    let window: u32 = 2_048; // a tiny window: the test fixes its own, it does not read the planner's floor
     let tools: Vec<NativeToolSpec> = (0..120)
         .map(|i| NativeToolSpec {
             name: format!("cat{}/command_{i}", i % 8),
@@ -390,7 +337,7 @@ fn catalog_fits_the_minimum_serving_window() {
     // least SOME burst — i.e. framing alone must not consume the window. With
     // nothing expanded (empty context) the menu is its smallest — a spine of
     // collapsed bookmarks — which is the floor case for this fit guard.
-    let collapsed = faculty.compose_system(&BTreeSet::new(), false, false, None);
+    let collapsed = faculty.compose_system(&BTreeSet::new(), None);
     let framing = estimate_guard_tokens(&collapsed);
     // The reply's floor — what the window always holds for it — derived from the
     // claim itself, never re-spelled. Above it the reply grows by priority.
@@ -414,12 +361,7 @@ fn catalog_fits_the_minimum_serving_window() {
     // And an EXPANDED category DOES list its verbs (the fix: she must SEE that a
     // tool exists to call it — glass-box: hidden names → 909 code-fences / 3 native
     // runs). Names ride the expansion, summaries never do.
-    let opened = faculty.compose_system(
-        &BTreeSet::from(["cat0".to_string()]),
-        false,
-        false,
-        None,
-    );
+    let opened = faculty.compose_system(&BTreeSet::from(["cat0".to_string()]), None);
     // Bare verb names since the 2026-07-10 prompt diet — args live in
     // commands/help + the #1916 inline error-manual, not an 8k menu wall.
     assert!(

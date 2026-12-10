@@ -71,6 +71,9 @@ pub enum Learning {
     Checkpoint { seat: SeatId, into: PathBuf, binding: Arc<str> },
     /// Let the seat go: its optimizer and its lease are released once native code frees them.
     Release { seat: SeatId },
+    /// Page a seated shadow's optimizer out between lessons: it stays seated, its next lesson faults it back
+    /// (a yield that is a page move, never a checkpoint and a seating). Says [`SeatState::Demoted`].
+    Demote { seat: SeatId },
 }
 
 /// A seat to measure: whose, which shadow, how it learns, and the lesson it is sized for.
@@ -83,6 +86,20 @@ pub struct Measure {
     /// and sizes the workspace at the whole rendered lesson, the most a reply on it can be. A later,
     /// longer lesson is [`StepOutcome::TooLong`].
     pub sized_for: Lesson,
+}
+
+/// What every mind grows to learn as she works (MIND-PARTS §8c, "Her shadow is a part of her unit"): her shadow's
+/// shape and its step's rate, given the engine at start by her genome's policy owner (`learn_policy`), never chosen
+/// here. Each mind's shadow is seeded by her own id.
+#[derive(Debug, Clone)]
+pub struct InWorkPolicy {
+    pub rank: u32,
+    pub alpha: f32,
+    /// GGUF tensor names (`attn_q`, `attn_v`, ...).
+    pub targets: Vec<String>,
+    /// The blocks adapted, counted from the top; 0 adapts every block.
+    pub top_layers: u32,
+    pub optimizer: Optimizer,
 }
 
 /// The most a seat's optimizer and workspace may lease of each kind: what the resource authority
@@ -112,8 +129,9 @@ impl Fit {
     }
 }
 
-/// The bytes of `kind` that `rows` lease: device rows are VRAM and host rows RAM; already-held
-/// shared compute is evidence of what is held, never a lease, and no seat row leases disk. The one
+/// The bytes of `kind` that `rows` lease: device rows are VRAM and host rows RAM, counted only for a role that
+/// leases ([`MemoryRole::leases`]: a shared buffer's growth, never its whole requirement or what it holds), and no
+/// seat row leases disk. The one
 /// counting rule (Codex, 2026-11-26: two counters would disagree): the trainer's lease and hold and
 /// the engine's fit count by it. `None` when the rows overflow a byte count.
 pub fn leased<'a>(rows: impl IntoIterator<Item = &'a MemoryRow>, kind: ResourceKind) -> Option<u64> {
@@ -123,7 +141,7 @@ pub fn leased<'a>(rows: impl IntoIterator<Item = &'a MemoryRow>, kind: ResourceK
         ResourceKind::Disk => return Some(0),
     };
     rows.into_iter()
-        .filter(|row| row.host == host && row.role != MemoryRole::SharedComputeHeld)
+        .filter(|row| row.host == host && row.role.leases())
         .try_fold(0u64, |sum, row| sum.checked_add(row.bytes))
 }
 
@@ -164,6 +182,9 @@ pub struct Learn {
     /// The lesson rows the seat was loaded within ([`SeatState::Loaded`]'s `lesson_rows`): the port
     /// renders the lesson within them, so it learns exactly what the seat was measured for.
     pub within: std::num::NonZeroU32,
+    /// The reply rows one tile learns at once: sized by the trainer from the bytes her elastic workspace lease holds
+    /// now, so it grows when the governor offers room and shrinks when it asks some back.
+    pub tile: std::num::NonZeroU32,
     /// A non-owning view of this step's workspace lease: native code asks it before the workspace grows.
     pub admission: Box<dyn ReplyAdmission>,
 }
@@ -199,9 +220,20 @@ pub enum SeatState {
     /// `workspace` is sized for a reply of up to `reply_rows` tokens in a lesson of `lesson_rows`
     /// (within the Load's fit); a longer reply is [`StepOutcome::TooLong`], and every Learn carries
     /// `lesson_rows` as its `within`.
-    Loaded { optimizer: Vec<MemoryRow>, workspace: Vec<MemoryRow>, reply_rows: std::num::NonZeroU32, lesson_rows: std::num::NonZeroU32 },
+    Loaded {
+        optimizer: Vec<MemoryRow>,
+        workspace: Vec<MemoryRow>,
+        /// The tile measured within the fit: the reply rows one tile learns at once.
+        reply_rows: std::num::NonZeroU32,
+        lesson_rows: std::num::NonZeroU32,
+        /// Her whole reply: the most rows a tile can usefully learn at once, what an elastic workspace wants at most.
+        reply: std::num::NonZeroU32,
+    },
     /// Retained: lessons may be learned into it.
     Seated { optimizer: OptimizerStart },
+    /// Still seated, its optimizer paged out: `resident` bytes of it remain in memory, as the OS measured after the
+    /// demote. What its optimizer lease may shrink to; its next lesson faults the rest back.
+    Demoted { resident: u64 },
     /// Ended with nothing held: the trainer may release every guard for the seat. Said only once
     /// the engine dropped its last native reference to the shadow.
     Refused { why: Arc<str> },

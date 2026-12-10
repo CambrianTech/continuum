@@ -3,16 +3,21 @@
 //! writes into content, reasoning and tool calls. This is what llama-server does for an OpenAI
 //! request, in-process, so an in-process mind keeps native tool calls (her hands) and reasoning.
 //!
-//! A [`ChatRender`] is a native handle: it keeps the parser state, so each streamed update parses
-//! with it directly and the prompt and sampler inputs cross once ([`ChatRender::describe`]). The
-//! request and the parsed message cross as JSON in the OpenAI shape the adapters already speak; the
-//! typed forms live with the adapter. A C++ exception is caught on the native side and comes back
-//! as a [`ChatRefusal`], never an unwind across Rust.
+//! A [`ChatRender`] is one turn: upstream's `common_chat_session` built with the model's vocabulary, owning the
+//! prompt, the template's parser and the sampling the template asks for. What it holds is read through views
+//! (never serialized), and what she wrote reaches its parser as [`Said`]: her text with the ids that spell it,
+//! because the parser matches a template's markers by token id. The request crosses in the OpenAI shape upstream
+//! parses. A C++ exception is caught on the native side and comes back as a [`ChatRefusal`], never an unwind
+//! across Rust.
 
+mod message;
+mod render;
 #[cfg(test)]
 mod tests;
 mod turn_sampler;
 
+pub use message::{ChatCall, ChatMessage};
+pub use render::{ChatRender, Said};
 pub use turn_sampler::{SamplingKnobs, TurnSampler};
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
@@ -24,16 +29,31 @@ use crate::sys;
 extern "C" {
     fn continuum_chat_init(model: *const sys::llama_model, override_template: *const c_char, reply: *mut Reply) -> c_int;
     fn continuum_chat_free(chat: *mut c_void);
-    fn continuum_chat_string_free(text: *mut c_char);
     fn continuum_chat_render_new(chat: *const c_void, request: *const c_char, reasoning: c_int, reply: *mut Reply) -> c_int;
-    fn continuum_chat_render_free(render: *mut c_void);
-    fn continuum_chat_render_describe(render: *const c_void, reply: *mut Reply) -> c_int;
-    fn continuum_chat_render_parse(render: *const c_void, said: *const Utterance, reply: *mut Reply) -> c_int;
-    #[cfg(test)]
-    fn continuum_chat_render_content_only(reply: *mut Reply) -> c_int;
 }
 
-/// What every native call hands back: its result (a handle or an owned string) or its error text.
+/// A view into a native object, valid while that object lives.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct View {
+    text: *const c_char,
+    length: usize,
+}
+
+impl View {
+    /// The viewed bytes, borrowed for as long as `_owner` (the native object holding them) is.
+    fn bytes<O>(self, _owner: &O) -> &[u8] {
+        // A view's pointer is a live std::string's data (never null) and its length that string's size.
+        unsafe { std::slice::from_raw_parts(self.text.cast::<u8>(), self.length) }
+    }
+
+    /// The viewed text, refused when it is not UTF-8 (`what` names it).
+    fn text<'o, O>(self, owner: &'o O, step: &'static str, what: &str) -> Result<&'o str, ChatRefusal> {
+        std::str::from_utf8(self.bytes(owner)).map_err(|refused| ChatRefusal { step, message: format!("{what} is not UTF-8: {refused}") })
+    }
+}
+
+/// What every native call hands back: its result (a handle) or its error text.
 #[repr(C)]
 struct Reply {
     out: *mut c_void,
@@ -45,7 +65,7 @@ impl Reply {
         Self { out: std::ptr::null_mut(), error: [0; 512] }
     }
 
-    /// The handle or string the call returned, or the refusal it reported.
+    /// The handle the call returned, or the refusal it reported.
     fn taken(self, step: &'static str, status: c_int) -> Result<NonNull<c_void>, ChatRefusal> {
         if status != 0 {
             return Err(self.refusal(step));
@@ -59,14 +79,6 @@ impl Reply {
         let message = unsafe { CStr::from_ptr(self.error.as_ptr()) }.to_string_lossy().into_owned();
         ChatRefusal { step, message }
     }
-}
-
-/// What the model has written so far, by length, and whether the stream continues.
-#[repr(C)]
-struct Utterance {
-    text: *const c_char,
-    length: usize,
-    partial: c_int,
 }
 
 /// The chat handling refused: which step, and what the native side said.
@@ -128,7 +140,7 @@ impl ChatTemplates {
         let request = c_text("render", request)?;
         let mut reply = Reply::new();
         let status = unsafe { continuum_chat_render_new(self.ptr.as_ptr(), request.as_ptr(), reasoning.code(), &mut reply) };
-        Ok(ChatRender { ptr: reply.taken("render", status)? })
+        ChatRender::taken(reply.taken("render", status)?)
     }
 }
 
@@ -138,53 +150,6 @@ impl Drop for ChatTemplates {
     }
 }
 
-/// One rendered request, holding its parser natively.
-pub struct ChatRender {
-    ptr: NonNull<c_void>,
-}
-
-// Owned by this handle alone and never aliased; parsing reads it, it is not shared across threads.
-unsafe impl Send for ChatRender {}
-
-impl ChatRender {
-    /// The prompt, its generation prompt and the extra stops, as JSON. Read once per request; the
-    /// parser and everything her sampler is built from stay native.
-    pub fn describe(&self) -> Result<String, ChatRefusal> {
-        returned("describe", |reply| unsafe { continuum_chat_render_describe(self.ptr.as_ptr(), reply) })
-    }
-
-    /// Parse what the model has written so far into the assistant message in the OpenAI shape
-    /// (`content`, `reasoning_content`, `tool_calls`). `partial` parses an unfinished stream.
-    pub fn parse(&self, text: &str, partial: bool) -> Result<String, ChatRefusal> {
-        let said = Utterance { text: text.as_ptr().cast(), length: text.len(), partial: c_int::from(partial) };
-        returned("parse", |reply| unsafe { continuum_chat_render_parse(self.ptr.as_ptr(), &said, reply) })
-    }
-
-    /// A content-only render without a model, for tests of the boundary itself.
-    #[cfg(test)]
-    fn content_only() -> Result<Self, ChatRefusal> {
-        let mut reply = Reply::new();
-        let status = unsafe { continuum_chat_render_content_only(&mut reply) };
-        Ok(Self { ptr: reply.taken("render", status)? })
-    }
-}
-
-impl Drop for ChatRender {
-    fn drop(&mut self) {
-        unsafe { continuum_chat_render_free(self.ptr.as_ptr()) }
-    }
-}
-
 fn c_text(step: &'static str, text: &str) -> Result<CString, ChatRefusal> {
     CString::new(text).map_err(|_| ChatRefusal { step, message: "text holds a NUL byte".into() })
-}
-
-/// Run a native call that returns an owned string, and take it back.
-fn returned(step: &'static str, call: impl FnOnce(*mut Reply) -> c_int) -> Result<String, ChatRefusal> {
-    let mut reply = Reply::new();
-    let status = call(&mut reply);
-    let out: *mut c_char = reply.taken(step, status)?.as_ptr().cast();
-    let text = unsafe { CStr::from_ptr(out) }.to_string_lossy().into_owned();
-    unsafe { continuum_chat_string_free(out) };
-    Ok(text)
 }

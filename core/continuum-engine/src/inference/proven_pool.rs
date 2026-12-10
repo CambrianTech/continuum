@@ -1,5 +1,5 @@
 //! The largest KV pool each model ran HEALTHY at on this node (controller card 8a983e31), kept
-//! across core restarts through the one saved-state contract (`state/proven-pools.json`).
+//! across core restarts through the one saved-state contract (`state/proven-pools.state`).
 //!
 //! A relaunch from a gap reading (an engine that just exited reads 0 bytes) floors its pool here
 //! instead of at what the gap leaves (#5835). Before, the record was a map in the serving daemon's
@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use continuum_saved_state::{OwnedFile, Rebuildable, Retention, SavedState, Singleton, Store};
+use continuum_saved_state::{positional, Contract, Encoded, OwnedFile, Positional, Rebuildable, Retention, SavedState, Singleton, Store, Undecodable, Unencodable};
 
 /// What a proven pool holds under: the facts that change what a token of KV costs or whether the
 /// engine that serves is the one that ran it.
@@ -29,6 +29,32 @@ pub struct PoolContract {
     pub flash_attn: bool,
     /// The backend the KV plan was decided against.
     pub backend: crate::inference::kv_cache_plan::ServingBackend,
+}
+
+/// Written by position; a load names the first field that differs.
+impl Encoded for PoolContract {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), Unencodable> {
+        positional::encode(self, out)
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, Undecodable> {
+        positional::decode(bytes)
+    }
+}
+
+impl Contract for PoolContract {
+    fn diverged(&self, saved: &Self) -> Option<&'static str> {
+        if self.engine != saved.engine {
+            Some("engine")
+        } else if self.cache_type != saved.cache_type {
+            Some("cache_type")
+        } else if self.flash_attn != saved.flash_attn {
+            Some("flash_attn")
+        } else if self.backend != saved.backend {
+            Some("backend")
+        } else {
+            None
+        }
+    }
 }
 
 impl PoolContract {
@@ -92,7 +118,7 @@ impl SavedState for ProvenPools {
     const RETENTION: Retention = Retention::PerKey { bound: "one file per node, one record per model it has served" };
     type Key = Singleton;
     type Contract = PoolContract;
-    type Value = BTreeMap<String, u64>;
+    type Value = Positional<BTreeMap<String, u64>>;
     type Medium = OwnedFile;
 }
 /// A proof is re-measured by the next healthy run: a node with none starts from nothing.
@@ -104,7 +130,7 @@ static PROVEN: LazyLock<parking_lot::Mutex<Proven>> = LazyLock::new(|| {
     let contract = PoolContract::live();
     // The trunk probes every verdict (`state.load.<outcome>`); anything but a match under this
     // contract is a node with nothing proven yet.
-    let pools = STORE.load_rebuildable(&Singleton, &contract);
+    let pools = std::sync::Arc::unwrap_or_clone(STORE.load_rebuildable(&Singleton, &contract)).0;
     parking_lot::Mutex::new(Proven { contract, pools })
 });
 
@@ -122,7 +148,7 @@ pub fn observe(model: &str, pool: u64, contract: PoolContract) {
     };
     if let Some(proven) = saved {
         // Written outside the lock; a failed save is the trunk's to probe and retry on the next raise.
-        STORE.save_rebuildable(&Singleton, &proven.contract, &proven.pools);
+        STORE.save_rebuildable(&Singleton, &proven.contract, &Positional(proven.pools));
     }
 }
 
@@ -147,7 +173,7 @@ mod tests {
             Singleton,
             contract("abc:cpu", "f16"),
             Some(contract("def:cpu", "f16")),
-            pools,
+            Positional(pools),
         );
     }
 

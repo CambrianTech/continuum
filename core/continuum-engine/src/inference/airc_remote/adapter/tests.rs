@@ -13,6 +13,7 @@ fn user_msg(text: &str) -> ChatMessage {
         role: "user".to_string(),
         content: MessageContent::Text(text.to_string()),
         name: None,
+        generated: None,
     }
 }
 
@@ -33,17 +34,18 @@ fn req(text: &str) -> TextGenerationRequest {
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         response_format: None,
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: None,
         purpose: None,
         persona_id: None,
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     }
-}
+    }
 
 // ── basic adapter surface ──────────────────────────────────
 
@@ -301,13 +303,14 @@ async fn the_adapter_stamps_its_model_on_a_request_that_names_none() {
                 provider: HEURISTIC_PROVIDER_ID.to_string(),
                 usage: Default::default(),
                 response_time_ms: 0,
-                request_id: "stub".to_string(),
+                request_id: crate::ai::RequestId::mint(),
                 content: None,
                 tool_calls: None,
                 reasoning: None,
                 routing: None,
                 error: None,
                 timing: None,
+                generated: None,
             },
         })
     });
@@ -349,13 +352,14 @@ async fn with_target_peer_threads_through_to_transport_envelope() {
                 provider: HEURISTIC_PROVIDER_ID.to_string(),
                 usage: Default::default(),
                 response_time_ms: 0,
-                request_id: "stub".to_string(),
+                request_id: crate::ai::RequestId::mint(),
                 content: None,
                 tool_calls: None,
                 reasoning: None,
                 routing: None,
                 error: None,
                 timing: None,
+                generated: None,
             },
         })
     });
@@ -388,13 +392,14 @@ async fn without_target_peer_sends_envelope_with_none() {
                 provider: "stub".to_string(),
                 usage: Default::default(),
                 response_time_ms: 0,
-                request_id: "stub".to_string(),
+                request_id: crate::ai::RequestId::mint(),
                 content: None,
                 tool_calls: None,
                 reasoning: None,
                 routing: None,
                 error: None,
                 timing: None,
+                generated: None,
             },
         })
     });
@@ -471,7 +476,7 @@ async fn the_served_window_on_an_answer_reaches_the_sink() {
                 provider: HEURISTIC_PROVIDER_ID.to_string(),
                 usage: Default::default(),
                 response_time_ms: 0,
-                request_id: "stub".to_string(),
+                request_id: crate::ai::RequestId::mint(),
                 content: None,
                 tool_calls: None,
                 reasoning: None,
@@ -492,6 +497,7 @@ async fn the_served_window_on_an_answer_reaches_the_sink() {
                 }),
                 error: None,
                 timing: None,
+                generated: None,
             },
         })
     });

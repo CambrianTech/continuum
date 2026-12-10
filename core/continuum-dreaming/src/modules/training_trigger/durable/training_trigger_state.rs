@@ -95,7 +95,19 @@ impl TrainingTriggerState {
         operations.len()
     }
 
+    /// Stop: the operations are joined (drain, before the save checkpoints the seats, so what an in-flight step
+    /// learned is in the checkpoint), then every seat is let go. Idempotent: a second call joins an empty set.
     pub(crate) async fn drain_operations(&self) -> Result<(), String> {
+        let failure = self.join_operations().await.err();
+        // nothing learns now: leave no seat held
+        let released = super::super::shutdown_step("shutdown.let_go_seats", async { self.let_go_seats() }).await;
+        continuum_base::probe!(class = "training.on_engine.stopped", released = released as u64, "the trigger stopped: every seat on the node engine was let go");
+        failure.map_or(Ok(()), Err)
+    }
+
+    /// Admit nothing new, abort what would run again, and wait for every operation still running. The count left
+    /// after it is zero by construction; a failed operation is the error (its work stays in the journal).
+    pub(crate) async fn join_operations(&self) -> Result<(), String> {
         self.stopping.store(true, Ordering::Release);
         self.ready.store(false, Ordering::Release);
         // Keep the set in the owner if the runtime's shutdown deadline expires.
@@ -121,39 +133,34 @@ impl TrainingTriggerState {
             failure
         })
         .await;
-        // nothing learns now: leave no seat held
-        let released = super::super::shutdown_step("shutdown.let_go_seats", async { self.let_go_seats() }).await;
-        continuum_base::probe!(class = "training.on_engine.stopped", released = released as u64, "the trigger stopped: every seat on the node engine was let go");
         failure.map_or(Ok(()), Err)
     }
 
-    /// Every bucket holding examples not yet learned, read from the journal's pending rows.
+    /// Every bucket holding examples not yet learned, counted from the journal's pending rows' columns;
+    /// her name is read from each bucket's oldest row alone. On the 5090 (Codex, 2026-12-07) this read
+    /// whole rows, and one 256-row page was 3.82 GB of batches.
     pub(crate) async fn pending_views(&self) -> Result<Vec<crate::commands::training_trigger::status::PendingBucketView>, String> {
         use crate::commands::training_trigger::status::PendingBucketView;
         let store = self.durable.require()?;
         let mut views: Vec<PendingBucketView> = Vec::new();
-        let mut after = 0u64;
-        loop {
-            let page = store.arrivals(after, 256).await?;
-            let full = page.len() == 256;
-            for row in &page {
-                let unlearned = (row.examples.len() as u32).saturating_sub(row.learned);
-                match views.iter_mut().find(|v| v.persona_id == row.key.persona_id && v.trait_kind == row.key.trait_kind && v.base_model == row.key.base_model) {
-                    Some(view) => view.examples_pending += unlearned,
-                    None => views.push(PendingBucketView {
+        for row in store.pending_counts_all().await.map_err(|why| why.to_string())? {
+            let unlearned = u32::try_from(row.examples.saturating_sub(u64::from(row.learned)))
+                .map_err(|_| format!("submission {} holds more unlearned examples than a status count names", row.id))?;
+            match views.iter_mut().find(|v| v.persona_id == row.key.persona_id && v.trait_kind == row.key.trait_kind && v.base_model == row.key.base_model) {
+                Some(view) => view.examples_pending = view.examples_pending.saturating_add(unlearned),
+                None => {
+                    let persona_name = store.arrival_of(row.id).await.map_err(|why| why.to_string())?.persona_name;
+                    views.push(PendingBucketView {
                         persona_id: row.key.persona_id,
-                        persona_name: row.persona_name.clone(),
-                        trait_kind: row.key.trait_kind.clone(),
-                        base_model: row.key.base_model.clone(),
+                        persona_name,
+                        trait_kind: row.key.trait_kind,
+                        base_model: row.key.base_model,
                         examples_pending: unlearned,
-                    }),
+                    });
                 }
-                after = after.max(row.sequence);
-            }
-            if !full {
-                return Ok(views);
             }
         }
+        Ok(views)
     }
 
     pub(crate) fn require_ready(&self) -> Result<(), String> {
@@ -277,6 +284,7 @@ impl TrainingTriggerState {
                     "training submission sequence exhausted".to_string(),
                 )
             })?;
+        let example_count = batch.examples.len() as u64; // as: a usize fits a u64 on every target this builds for
         let row = Submission {
             base,
             sequence,
@@ -288,6 +296,7 @@ impl TrainingTriggerState {
             dispatch_id: None,
             retirement_id: None,
             learned: 0,
+            example_count: Some(example_count),
             carried_to: None,
             carried_from: None,
             carried_offset: 0,
@@ -325,9 +334,10 @@ impl TrainingTriggerState {
         self.say(|out| out.arrived(sequence));
     }
 
-    /// How many examples bucket `key` holds pending and not yet learned.
-    pub(crate) async fn unlearned_in(&self, key: &BucketKey) -> Result<u32, String> {
-        self.durable.require()?.unlearned_in(key).await
+    /// How many examples bucket `key` holds pending and not yet learned, counted from its rows' columns.
+    pub(crate) async fn unlearned_in(&self, key: &BucketKey) -> Result<u64, super::JournalRead> {
+        let store = self.durable.get().ok_or(super::JournalRead::NotInstalled)?;
+        Ok(store.pending_counts(key).await?.iter().map(|row| row.examples.saturating_sub(u64::from(row.learned))).sum())
     }
 
     /// What holds this bucket's learning: a gene of hers on trial for it, or her surprise too low

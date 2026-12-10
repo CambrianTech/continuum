@@ -19,9 +19,10 @@ pub mod capture_writer;
 /// The room a call reserves in the node writer's window before its records exist, so none is displaced.
 pub mod capture_room;
 /// The one-time move of earlier builds' JSONL prompt captures into frames, verified before removal.
-pub mod jsonl_migration;
 /// A prompt call as frames: its submission, its end and an unwritable record, and their one decode.
 pub mod call_frames;
+/// A decider's decisions as frames: the sink that writes them, and the recorded windows read back.
+pub mod decision_frames;
 /// Where each captured call is in its owner's log, by key: read from frame headers, extended from each index tail.
 pub mod call_index;
 /// A persona's captured calls read back: pages, one call whole, and the completed calls.

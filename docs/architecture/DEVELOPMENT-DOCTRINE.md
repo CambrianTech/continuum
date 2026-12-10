@@ -109,6 +109,29 @@ resource accounting across implementations instead of creating private budgets.
 Measure latency distributions, throughput, memory, queue behavior and useful completed
 work on the actual consumers. More activity is not more progress.
 
+## Defaults that carry the burden of proof
+
+Joel, 2026-12-02. Each of these is wrong by default. A change that uses one states, in its account and beside the
+code, why it must, what measurement shows it is not the bottleneck, and why no existing owner avoids it. A reviewer
+refuses one that does not.
+
+| Wrong by default | The default instead | Acceptable only when |
+|---|---|---|
+| serial code: one step after another on one thread | independent work runs at once, on the owner's workers and the device's own queues; completions are events | the steps contend for one resource, named and measured, or one truly depends on the other's output |
+| serialization: JSON, text, a string carrying a fact | typed values in-process; versioned binary at our own boundaries; handles to bytes that never move | a third-party edge mandates the format, at that edge only |
+| tokenizing or detokenizing again | an item is encoded once where it enters and held as tokens and blocks by content; text is produced only for a reader that needs text | new bytes entered that were never encoded |
+| leaving embedding space: decoding vectors or activations to text or scalars to reason about them | compare, cluster, rank and route in the vector space (unit vectors, squared distances, one matrix); keep a mind's state as KV and recurrent blocks | a person or a third party must read the result |
+| encoding then decoding the same thing | pass the handle | never |
+| a copy | a pointer, a view, a swap, a DMA with a fence | the destination is another device that cannot see the source |
+| a wait, a poll, a sleep, a timer | an event from the owner of the thing waited on | a deadline the owner chose, as an alarm on the one clock |
+| writing logic again | reuse, in this order: the Rust SAGE owner (`continuum-sage`: component, state, stream, place, readiness, frame, decide), the fork's C++ mirror (`llama-sage`), the domain's owner; extend that owner when it lacks the case | the concern is shown distinct from every owner, and becomes the owner |
+
+**Where code lives.** Every piece has a named home in an organized structure, the way an engine is organized
+(Unreal's `Runtime/Renderer`, `Runtime/Engine/Streaming`; a Java service's domain packages): a subsystem crate, a
+module per concept, a file per object, a parent with leaves for differences. Never a `utils`, `helpers`, `common` or
+`misc` drawer, never a function appended to whatever file was open, never a crate that exists to hold leftovers. Many
+small crates, modules and files are the expected shape; a file holds one thought.
+
 ## Completion includes deletion and proof
 
 Before implementation, name the invariant, owning crate, public contract, callers,
@@ -136,6 +159,8 @@ trained artifact is not proof of retained learning. State the remaining proof ho
 - Are invalid states rejected at the boundary, and have all callers been updated?
 - What obsolete implementation was deleted? What remains, and why is it still necessary?
 - Are concurrency and resource costs explicit and measured where this change affects them?
+- Which default from "Defaults that carry the burden of proof" does this change use, and where is its justification?
+- What existing SAGE or `llama-sage` owner does it reuse or extend, and where does each new object live?
 - Which test fails if the claimed guarantee is broken, and what was verified live?
 
 Reject violations rather than creating a follow-up that makes them permanent.

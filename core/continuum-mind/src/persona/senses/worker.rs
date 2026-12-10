@@ -14,7 +14,7 @@ use crate::cognition::room::feed::{Arrival, Fed};
 use crate::cognition::room::thread::{Threaded, THREADED};
 use crate::cognition::attention::{AttentionDial, Continuation};
 use crate::cognition::conversation::persona_identity::PersonaIdentity;
-use crate::cognition::conversation::salience::{BoardChange, SpeechLine};
+use crate::cognition::conversation::salience::SpeechLine;
 use super::Calling;
 use crate::cognition::conversation::Wake;
 use crate::persona::mind_state::{ActivityCursor, MindStateError};
@@ -28,7 +28,12 @@ pub enum Sensed {
     Joined(Vec<(Uuid, String)>),
     /// Where room events go on to her conversation's admission (replaced on every membership
     /// change, with the pump that reads it).
-    Admit(mpsc::Sender<Arc<TranscriptEvent>>),
+    Admit(mpsc::UnboundedSender<Arc<TranscriptEvent>>),
+    /// Read her standing board through `citizen` beside her join, off this worker (`Ctx::run`):
+    /// a board read must not hold her stream back (Joel 2026-12-01: "routing is to be done quickly").
+    ReadStanding(Arc<dyn crate::persona::airc_citizen::AircCitizen>),
+    /// What that read ended with.
+    StandingRead(Result<Result<crate::persona::work_board::board_index::Standing, airc_lib::AircError>, continuum_sage::component::Panicked>),
     /// Her turn took in `room` through `cursor`.
     Perceived { room: Uuid, cursor: ActivityCursor },
     /// Her act: what she works on next. Saved to her mind state in `dir`; the outcome is answered.
@@ -37,6 +42,10 @@ pub enum Sensed {
     Dial(AttentionDial),
     /// She started a turn for this wake: it stops calling.
     Took(Wake),
+    /// A turn of hers began, whatever woke her: what her world did until now is in it.
+    Turned,
+    /// Her turn ended, as she ended it: runnable again at once unless she slept.
+    TurnEnded(crate::persona::perception_region::TurnEnd),
     /// Her continuation's time came.
     Due,
 }
@@ -54,7 +63,7 @@ pub(super) struct Senses {
     pub(super) peer: PeerId,
     pub(super) identity: PersonaIdentity,
     pub(super) region: PerceptionRegion,
-    pub(super) admission: Option<mpsc::Sender<Arc<TranscriptEvent>>>,
+    pub(super) admission: Option<mpsc::UnboundedSender<Arc<TranscriptEvent>>>,
     /// What calls her, on her mind's bus.
     pub(super) calling: Publisher<Calling>,
     pub(super) published: Calling,
@@ -68,6 +77,12 @@ pub(super) struct Senses {
     /// The due time of the continuation she already took a wake for: it stops calling until
     /// she sets a new one.
     pub(super) served_due: Option<u64>,
+    /// Each speaker she has heard and whether the one directory said human, at the directory's
+    /// revision when asked: asked again only when that set has changed, so a live room's flood is one
+    /// lookup per speaker per change, never a process-wide lock per line (THE-WHOLE-MIND law 10).
+    pub(super) speakers: std::collections::HashMap<Uuid, (bool, u64)>,
+    /// How many of her threads' events she keeps unheard while busy, grown by each overrun it measures.
+    pub(super) slack: continuum_sage::component::Slack,
 }
 
 impl Component for Senses {
@@ -76,13 +91,21 @@ impl Component for Senses {
     const QOS: Qos = Qos::Interactive;
 
     fn wire(&self, wiring: &mut Wiring<'_, Self>) {
-        wiring.hear::<Threaded>(THREADED, super::UNHEARD);
+        wiring.hear::<Threaded>(THREADED, self.slack.holds());
     }
 
     async fn handle(&mut self, input: Sensed, ctx: &mut Ctx<Self>) {
         let now = EpochMs::now().millis();
         match input {
-            Sensed::Heard(event) => self.hear(&event.value.0, now),
+            Sensed::Heard(event) => {
+                if let Some(overrun) = self.slack.heard(event.revision.through) {
+                    // lines she never heard are missing from her counts until she reads the room; her window grows by them
+                    ctx.resize(THREADED, overrun.holds);
+                    continuum_base::probe!(class = "mind.senses.gap", persona = %self.identity.id, missed = overrun.missed, holds = overrun.holds.get() as u64,
+                        "her senses fell behind her threads: their window grows by what they missed");
+                }
+                self.hear(&event.value.0, now)
+            }
             Sensed::Joined(rooms) => {
                 for (room, name) in rooms {
                     self.region.join(room, name);
@@ -90,22 +113,38 @@ impl Component for Senses {
                 crate::cognition::room::feed::attach_rooms(&self.region.activities());
             }
             Sensed::Admit(admission) => self.admission = Some(admission),
-            Sensed::Perceived { room, cursor } => self.region.perceived(room, &cursor, now),
+            Sensed::ReadStanding(citizen) => ctx.run(async move { citizen.standing().await }, Sensed::StandingRead),
+            Sensed::StandingRead(Ok(Ok(standing))) => self.take_standing(standing, now),
+            Sensed::StandingRead(Ok(Err(error))) => continuum_base::probe!(
+                class = "mind.feed.her_cards_unread",
+                persona = %self.identity.id,
+                error = %error,
+                "her board did not read at join: her senses learn her cards from what she hears from now"
+            ),
+            Sensed::StandingRead(Err(continuum_sage::component::Panicked)) => continuum_base::probe!(
+                class = "mind.feed.her_cards_unread",
+                persona = %self.identity.id,
+                "her board read panicked at join: her senses learn her cards from what she hears from now"
+            ),
+            Sensed::Perceived { room, cursor } => self.region.perceived(room, &cursor),
             Sensed::Continuation { continuation, dir, saved } => {
-                self.region.set_continuation(continuation, now);
+                self.region.set_continuation(continuation);
                 self.served_due = None;
                 let outcome = self.region.save(&dir, now);
                 if saved.send(outcome).is_err() {
                     continuum_base::probe!(class = "mind.senses.unanswered", persona = %self.persona, "her continuation was set; the act that asked is gone");
                 }
             }
-            Sensed::Dial(dial) => self.region.set_dial(dial, now),
+            Sensed::Dial(dial) => self.region.set_dial(dial),
             Sensed::Took(wake) => match wake {
                 Wake::Resume => self.resume_pending = false,
                 Wake::Continuation => self.served_due = self.region.continuation_due_ms(),
-                // A Perceive stops calling when her turn perceives the activity.
-                Wake::Perceive { .. } => {}
+                // A Perceive stops calling when her turn perceives the activity; her own time when
+                // the turn begins (`Turned`).
+                Wake::Perceive { .. } | Wake::Own => {}
             },
+            Sensed::Turned => self.region.turned(),
+            Sensed::TurnEnded(end) => self.region.turn_ended(end),
             Sensed::Due => {}
         }
         self.schedule_due(now, ctx);
@@ -116,6 +155,37 @@ impl Component for Senses {
 }
 
 impl Senses {
+    /// Her standing board, taken in: her cards seed, and what opened while she was away is perceived
+    /// now through the one path a live opening takes, so salience judges it the same way. One fold
+    /// per room, never per review: a room's openings arrive as one delta.
+    fn take_standing(&mut self, standing: crate::persona::work_board::board_index::Standing, now: u64) {
+        self.region.seed_her_cards(standing.her_cards);
+        self.region.link_reviews(standing.review_links);
+        let mut by_room: std::collections::BTreeMap<Uuid, Vec<_>> = std::collections::BTreeMap::new();
+        for (room, opened) in standing.open_reviews {
+            by_room.entry(room).or_default().push(opened);
+        }
+        for (room, openings) in by_room {
+            if self.region.is_in(room) {
+                self.region.observe_board(room, openings, now);
+            }
+        }
+    }
+
+    /// Whether `speaker` is human, from her own memo of the one directory's answer; asked again once
+    /// the directory's human set has changed (`room_directory::humans_revision`).
+    fn is_human(&mut self, speaker: Uuid) -> bool {
+        let revision = crate::cognition::room_directory::humans_revision();
+        match self.speakers.get(&speaker) {
+            Some(&(human, asked)) if asked == revision => human,
+            _ => {
+                let human = crate::cognition::room_directory::is_human_peer(speaker);
+                self.speakers.insert(speaker, (human, revision));
+                human
+            }
+        }
+    }
+
     /// One room event: her region learns it if she is in that room, and her conversation's
     /// admission gets it.
     fn hear(&mut self, arrival: &Arrival, now: u64) {
@@ -126,16 +196,19 @@ impl Senses {
         }
         match &arrival.fed {
             Fed::Speech => {
-                self.region.observe_speech(room, SpeechLine::from_event_for(event, &self.identity), now);
+                let line = SpeechLine::from_event_for(event, &self.identity);
+                // Who is human is the one directory's fact, asked of a speaker once per its change.
+                if self.is_human(line.sender) {
+                    self.region.note_human(line.sender);
+                }
+                self.region.observe_speech(room, line, now);
             }
             Fed::Board(change) => {
+                // Which cards are hers moves with the same facts she hears: hers when she claimed,
+                // submitted or moved it, not hers once it settled or she released it.
+                self.region.track_her_card(change, self.peer.as_uuid());
                 // Her own act's echo is hers, not news (the same rule as her words).
-                let actor = match change {
-                    BoardChange::Reviewed { reviewer, .. } => *reviewer,
-                    BoardChange::Moved { by, .. } => *by,
-                    BoardChange::Blocked { .. } | BoardChange::WaitingOnMe { .. } => Uuid::nil(),
-                };
-                if actor != self.peer.as_uuid() {
+                if change.actor() != Some(self.peer.as_uuid()) {
                     self.region.observe_board(room, vec![change.clone()], now);
                 }
             }
@@ -144,13 +217,11 @@ impl Senses {
         if matches!(arrival.fed, Fed::NotPerception(_)) {
             return;
         }
+        // a handle to the feed's own event, held until her loop takes it (it drains every turn); a closed admission
+        // is a conversation that ended, which nothing here repairs
         if let Some(admission) = &self.admission {
-            if let Err(mpsc::error::TrySendError::Full(_)) = admission.try_send(Arc::clone(event)) {
-                continuum_base::probe!(
-                    class = "mind.feed.event_dropped",
-                    persona = %self.persona,
-                    "her admission channel is full; the one truth still holds the event for her next page"
-                );
+            if admission.send(Arc::clone(event)).is_err() {
+                self.admission = None;
             }
         }
     }
@@ -189,6 +260,11 @@ impl Senses {
 
     /// Publish her awareness strip, when what she perceives moved (its clock alone is not a move).
     fn publish_strip(&mut self, now: u64, ctx: &Ctx<Self>) {
+        // Built only when something she perceives moved: a flood of inputs that moved nothing she is
+        // shown builds no strip (THE-WHOLE-MIND law 10).
+        if !self.region.take_moved() {
+            return;
+        }
         let mut strip = self.region.snapshot(now);
         let at_ms = strip.at_ms;
         strip.at_ms = 0;
@@ -197,6 +273,14 @@ impl Senses {
         }
         self.strip_published = Some(strip.clone());
         strip.at_ms = at_ms;
+        continuum_base::probe!(
+            class = "mind.load",
+            persona = %self.persona,
+            live = strip.load.live_activities,
+            unread = strip.load.unread_total,
+            context_share = strip.load.context_share,
+            "shown to her, never a cap"
+        );
         ctx.publish(&mut self.strip, strip);
     }
 
@@ -209,4 +293,11 @@ impl Senses {
         self.published = calling.clone();
         ctx.publish(&mut self.calling, calling);
     }
+}
+
+/// Her senses are a Sense: what calls her to act and the strip of what she perceives stay hers.
+impl continuum_sage::mind::MindPart for Senses {
+    const FAMILY: continuum_sage::mind::Family = continuum_sage::mind::Family::Sense;
+    const SAYS: &'static [continuum_sage::mind::Says] =
+        &[continuum_sage::mind::Says::her(super::CALLING), continuum_sage::mind::Says::her(super::AWARENESS)];
 }

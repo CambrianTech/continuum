@@ -19,15 +19,18 @@ pub struct PlaceAccount {
     pub observed: Option<Observed>,
     /// Everything resident on the place, every process.
     pub physical: Reading,
-    /// What THIS process holds of it, in the same probe tick.
+    /// What THIS process holds of it, in the same probe tick: its footprint, mapped files excluded.
     pub ours: Reading,
+    /// What this process holds of the files it maps, from its own walk (`resources/mapped`, its own instant).
+    /// Host memory's only: `None` on a place no file is mapped into (a discrete device, a disk).
+    pub mapped: Option<Reading>,
     /// What the core places on it, across every kind it backs.
     pub placed: u64,
-    /// What other processes hold: `physical - ours`, or the contradiction named when this process reads
+    /// What other processes hold: `physical - held`, or the contradiction named when this process reads
     /// more than the whole place in one tick (Fable on the design: never a subtraction that hides it).
     pub external: External,
-    /// `ours - placed`: what this process holds that no placed claim covers (negative: placed bytes not yet
-    /// landed). `None` when `ours` was not measured.
+    /// `held - placed`: what this process holds that no placed claim covers (negative: placed bytes not yet
+    /// landed). `None` when `held` was not measured.
     pub unowned: Option<i64>,
     /// Per holder, what it declares against what the core places for it.
     pub holders: Vec<HolderAccount>,
@@ -36,11 +39,11 @@ pub struct PlaceAccount {
 /// What other processes hold of a place, from one probe tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum External {
-    /// `physical - ours`.
+    /// `physical - held`.
     Measured(u64),
     /// This process read more than the whole place in the same tick: the two probes disagree, by this much.
     OursExceedsPhysical { by: u64 },
-    /// `physical` or `ours` was not measured.
+    /// `physical` or `held` was not measured.
     Unavailable,
 }
 
@@ -79,17 +82,20 @@ impl ResourceLeaseLedger {
             None => Reading::Unavailable,
         };
         let ours = self.ours(place);
+        // files are mapped into host memory: its account carries them, measured or not yet
+        let mapped = (place == ResourceKind::Ram).then(|| self.mapped().map_or(Reading::Unavailable, |walk| Reading::Measured(walk.resident)));
+        let held = held(ours, mapped);
         let placed = kinds.iter().map(|kind| self.granted(*kind)).fold(0u64, u64::saturating_add);
-        let external = match (physical, ours) {
-            (Reading::Measured(physical), Reading::Measured(ours)) if ours > physical => External::OursExceedsPhysical { by: ours - physical },
-            (Reading::Measured(physical), Reading::Measured(ours)) => External::Measured(physical - ours),
+        let external = match (physical, held) {
+            (Reading::Measured(physical), Reading::Measured(held)) if held > physical => External::OursExceedsPhysical { by: held - physical },
+            (Reading::Measured(physical), Reading::Measured(held)) => External::Measured(physical - held),
             _ => External::Unavailable,
         };
-        let unowned = match ours {
-            Reading::Measured(ours) => Some(signed(ours) - signed(placed)),
+        let unowned = match held {
+            Reading::Measured(held) => Some(signed(held) - signed(placed)),
             Reading::Unavailable => None,
         };
-        PlaceAccount { place, observed, physical, ours, placed, external, unowned, holders: self.holders_on(&kinds) }
+        PlaceAccount { place, observed, physical, ours, mapped, placed, external, unowned, holders: self.holders_on(&kinds) }
     }
 
     /// The physical place `kind` draws on: its backing, or itself.
@@ -176,7 +182,7 @@ impl PlaceAccount {
     /// This account's shape (see [`AccountShape`]).
     pub fn shape(&self) -> AccountShape {
         let unowned = self.unowned.unwrap_or(0); // unwrap_or: an unmeasured unowned is carried by `measured`, not by a value
-        let measured = match (self.physical, self.ours, self.external) {
+        let measured = match (self.physical, held(self.ours, self.mapped), self.external) {
             (_, _, External::OursExceedsPhysical { .. }) => Measured::Contradicted,
             (Reading::Measured(_), Reading::Measured(_), _) => Measured::Both,
             (Reading::Measured(_), Reading::Unavailable, _) => Measured::PhysicalOnly,
@@ -190,6 +196,16 @@ impl PlaceAccount {
             unowned_sign: unowned.signum() as i8,
             unowned_abs: unowned.unsigned_abs(),
         }
+    }
+}
+
+/// Everything this process holds of a place: its footprint plus its mapped files' resident pages where files
+/// map into it. Unmeasured when either term is: a partial sum would read as a smaller holding, not an unknown one.
+fn held(ours: Reading, mapped: Option<Reading>) -> Reading {
+    match (ours, mapped) {
+        (Reading::Measured(ours), None) => Reading::Measured(ours),
+        (Reading::Measured(ours), Some(Reading::Measured(mapped))) => Reading::Measured(ours.saturating_add(mapped)),
+        _ => Reading::Unavailable,
     }
 }
 

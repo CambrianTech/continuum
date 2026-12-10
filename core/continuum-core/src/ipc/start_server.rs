@@ -304,7 +304,7 @@ pub fn start_server(
         &persona_bootstrap_room_name,
     )
     .map_err(std::io::Error::other)?;
-    memory_guard::spawn_memory_guard(&state);
+    memory_guard::spawn_memory_guard(&state, &pressure_monitor);
 
     accept_loop::serve_connections(state, listener)
 }

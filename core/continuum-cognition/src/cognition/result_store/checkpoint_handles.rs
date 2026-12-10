@@ -10,8 +10,10 @@
 //!
 //! The list never names fewer handles than the checkpoint on disk: before a checkpoint is replaced the
 //! list holds the old checkpoint's handles and the new one's, and after it lands, the new one's alone.
-//! A checkpoint with no list beside it (written before this, or mid-adoption) protects everything of
-//! that persona's: the store fails closed, exactly as an unreadable checkpoint did.
+//! A checkpoint with no list beside it (written before lists existed) gets its list from the checkpoint's own
+//! owner, once ([`list_with`]: the workspace decodes it under its lock and writes the list), so it neither fails
+//! closed forever nor says so on every sweep (the M5, 2026-12-05: 19 dormant personas, 2,192 refusals an hour, none
+//! of their results ever evicted). One the owner cannot read still fails closed.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -25,6 +27,16 @@ use uuid::Uuid;
 const CHECKPOINT: &str = "volatile.json";
 /// The list of handles beside it.
 const HANDLES: &str = "volatile.handles";
+
+/// Writes the list beside a checkpoint that has none, from the checkpoint itself; installed once by its owner.
+pub type Lister = fn(&Path) -> io::Result<()>;
+
+static LISTER: OnceLock<Lister> = OnceLock::new();
+
+/// The checkpoint's owner says how a missing list is made (`persona_workspace::list_unlisted_checkpoint`).
+pub fn list_with(lister: Lister) {
+    let _first = LISTER.set(lister); // one owner installs it at boot; a second install is the same function
+}
 
 /// Where a persona's checkpoint lives: the one owner of that path.
 pub(crate) fn checkpoint_path(persona_id: Uuid) -> io::Result<PathBuf> {
@@ -84,7 +96,13 @@ pub(crate) fn protected_at(checkpoint: &Path) -> io::Result<Arc<HashSet<String>>
         Ok(meta) => meta.modified()?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return match std::fs::metadata(checkpoint) {
-                Ok(_) => Err(io::Error::new(io::ErrorKind::NotFound, format!("{} has no handle list beside it", checkpoint.display()))),
+                Ok(_) => match LISTER.get() {
+                    Some(lister) => {
+                        lister(checkpoint)?;
+                        protected_at(checkpoint)
+                    }
+                    None => Err(io::Error::new(io::ErrorKind::NotFound, format!("{} has no handle list beside it, and no owner was installed to make one", checkpoint.display()))),
+                },
                 Err(missing) if missing.kind() == io::ErrorKind::NotFound => Ok(Arc::default()),
                 Err(other) => Err(other),
             };

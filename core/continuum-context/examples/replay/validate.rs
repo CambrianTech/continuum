@@ -42,7 +42,7 @@ impl Act {
     /// does not carry the commands' declarations). `None` for an act with no calls.
     pub fn identity(&self) -> Option<continuum_context::cause::Act> {
         let effect = if self.observes { continuum_context::cause::ToolEffect::Observes } else { continuum_context::cause::ToolEffect::Undeclared };
-        self.fingerprint.map(|fingerprint| continuum_context::cause::Act { fingerprint, effect })
+        self.fingerprint.map(|fingerprint| continuum_context::cause::Act { fingerprint, effect, refused: None })
     }
 }
 

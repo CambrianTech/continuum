@@ -11,6 +11,7 @@
 //! it switches no base while residents hold minds on it (S2 suspends them first), it has no host
 //! prompt cache to resize, and its native paging and learning arrive with S2/S3.
 
+use crate::inference::backends::persona_scheduler::lane_capture::LaneCapture;
 use std::num::NonZeroU32;
 use std::sync::{Arc, OnceLock};
 
@@ -29,6 +30,8 @@ use crate::inference::weight_residency::ContextGeometry;
 pub enum InProcessRefusal {
     #[error("the in-process engine for {model}: serving planned a zero window")]
     ZeroWindow { model: String },
+    #[error("the in-process engine for {model}: serving planned no stream for any mind")]
+    NoStreams { model: String },
     #[error("the in-process engine for {model}: the model's catalog ceiling allows no micro-batch")]
     NoMicroBatch { model: String },
     #[error("the in-process engine for {model}: serving's KV plan names `{cache_type}`, which this engine cannot hold")]
@@ -58,6 +61,14 @@ struct Loaded {
     state: tokio::sync::watch::Receiver<EngineState>,
 }
 
+impl Loaded {
+    /// Whether this engine is or will be serving. One whose context was refused, whose driver exited
+    /// or whose device failed is held by nothing but this slot: serving replaces it.
+    fn lives(&self) -> bool {
+        self.state.borrow().lives()
+    }
+}
+
 /// The in-process engine serving controls. `None` inside = nothing loaded (idle).
 #[derive(Default)]
 pub struct InProcessEngine {
@@ -67,6 +78,10 @@ pub struct InProcessEngine {
     /// The trainer's port into the engine serving now (IN-PROCESS-LEARNING.md, L2), published with
     /// the adapter.
     learning: parking_lot::RwLock<Option<Arc<dyn crate::inference::learning::LearnPort>>>,
+    /// Where the lane's decisions are captured, carried into every launch.
+    lane_capture: LaneCapture,
+    /// What every mind's shadow grows with, carried into every launch (MIND-PARTS §8c).
+    in_work: Option<crate::inference::learning::InWorkPolicy>,
 }
 
 static NODE_ENGINE: OnceLock<Arc<InProcessEngine>> = OnceLock::new();
@@ -99,8 +114,10 @@ pub fn node_engine() -> Option<Arc<InProcessEngine>> {
 }
 
 impl InProcessEngine {
-    pub fn new() -> Self {
-        Self::default()
+    /// The engine, its lanes capturing their decisions through `lane_capture`, every mind's prefill learning into a
+    /// shadow grown with `in_work` (`None`: minds serve without learning).
+    pub fn new(lane_capture: LaneCapture, in_work: Option<crate::inference::learning::InWorkPolicy>) -> Self {
+        Self { lane_capture, in_work, ..Self::default() }
     }
 
     /// The adapter every resident shares, once the engine is ready. `None` before serving served.
@@ -120,13 +137,14 @@ impl InProcessEngine {
             EngineState::Starting(_) => Err(LlamaServerError::Unreachable("the in-process engine is still starting".into())),
             EngineState::Refused { reason, .. } => Err(InProcessRefusal::Refused(reason).into()),
             EngineState::Stopped(_) => Err(LlamaServerError::Unreachable("the in-process engine stopped".into())),
+            EngineState::Faulted { reason, .. } => Err(LlamaServerError::Unreachable(format!("the in-process engine's device failed: {reason}"))),
         }
     }
 
     /// The launch serving's own owners decide: the window and placement from the target, the
     /// micro-batch from the measured prefill batch and the model's ceiling, the KV types from the KV
     /// plan. Anything serving cannot name is refused here, never filled with a default.
-    fn launch_for(target: &ServingTarget) -> Result<EngineLaunch, LlamaServerError> {
+    fn launch_for(target: &ServingTarget, lane_capture: &LaneCapture, in_work: Option<&crate::inference::learning::InWorkPolicy>) -> Result<EngineLaunch, LlamaServerError> {
         let model = || target.model.id.clone();
         let gguf_path = target
             .model
@@ -135,11 +153,17 @@ impl InProcessEngine {
             .ok_or_else(|| LlamaServerError::ModelNotFound(model()))?;
         // Said to the hot tier, which copies a model on a slower drive up for the next launch; never waits.
         crate::model_registry::artifacts::hot_tier::serve(&gguf_path);
-        let context = NonZeroU32::new(target.context_window).ok_or_else(|| InProcessRefusal::ZeroWindow { model: model() })?;
+        // The Core's window is the model's own, always, on every node: a mind's window is her address space, as a
+        // process's is on a CPU core, and memory never sizes it (Joel, 2026-12-05: "Why did we name it Core?"). What
+        // memory decides is residency: which of her K/V pages sit in which tier, paged on touch through the block
+        // layer (UNIFIED-PAGING, "A mind's memory"). A device that cannot back the stream is the engine's typed refusal.
+        let context = NonZeroU32::new(target.model.context_window).ok_or_else(|| InProcessRefusal::ZeroWindow { model: model() })?;
         // The micro-batch the launched server's `--ubatch-size` applies, lowered (never raised) by the
         // model's own catalog ceiling; a ceiling of zero allows no batch, and is refused.
         let ceiling = target.model.serving.max_ubatch.map_or(crate::inference::lane_args::UBATCH_TOKENS, |cap| cap.min(crate::inference::lane_args::UBATCH_TOKENS));
         let n_ubatch = NonZeroU32::new(ceiling).ok_or_else(|| InProcessRefusal::NoMicroBatch { model: model() })?;
+        let streams = NonZeroU32::new(target.lanes).ok_or_else(|| InProcessRefusal::NoStreams { model: model() })?;
+        let minds = NonZeroU32::new(target.resident_minds).ok_or_else(|| InProcessRefusal::NoStreams { model: model() })?;
         let kv_plan = crate::inference::kv_cache_plan::resolve();
         let kv = kv_plan
             .engine_cache_type()
@@ -152,18 +176,24 @@ impl InProcessEngine {
             model_id: target.model.id.clone(),
             gguf_path,
             context,
+            // How many minds bind at once is serving's fit (`WholeWindows::that_fit`): a whole window each,
+            // weights once, against every room read.
+            streams,
+            minds,
             // One decode call per micro-batch: always a whole number of them, as the learner needs.
             n_batch: n_ubatch,
             n_ubatch,
             offload,
             kv: EngineKv { k: kv, v: kv },
+            lane_capture: lane_capture.clone(),
+            in_work: in_work.cloned(),
         }
         .validated()
         .map_err(|refusal| InProcessRefusal::Launch { model: model(), refusal }.into())
     }
 
-    async fn load(target: &ServingTarget) -> Result<Loaded, LlamaServerError> {
-        let launch = Self::launch_for(target)?;
+    async fn load(target: &ServingTarget, lane_capture: &LaneCapture, in_work: Option<&crate::inference::learning::InWorkPolicy>) -> Result<Loaded, LlamaServerError> {
+        let launch = Self::launch_for(target, lane_capture, in_work)?;
         let model_id = launch.model_id.clone();
         let gguf = launch.gguf_path.clone();
         let adapter = Arc::new(LlamaCppAdapter::for_engine(launch));
@@ -194,7 +224,8 @@ impl LlamaServerControl for InProcessEngine {
     }
 
     async fn active_model(&self) -> Result<Option<String>, LlamaServerError> {
-        Ok(self.loaded.lock().await.as_ref().map(|loaded| &loaded.model_id).cloned())
+        // An engine that no longer lives serves nothing: reconcile sees no model and serves the target.
+        Ok(self.loaded.lock().await.as_ref().filter(|loaded| loaded.lives()).map(|loaded| &loaded.model_id).cloned())
     }
 
     /// Genes are paged per turn by the scheduler (a request names its genes and their scales), never
@@ -205,13 +236,25 @@ impl LlamaServerControl for InProcessEngine {
 
     async fn serve(&self, target: &ServingTarget) -> Result<(), LlamaServerError> {
         let mut guard = self.loaded.lock().await;
-        if let Some(loaded) = guard.as_ref() {
-            if loaded.model_id == target.model.id {
-                return Ok(());
+        match guard.as_ref() {
+            Some(loaded) if loaded.lives() && loaded.model_id == target.model.id => return Ok(()),
+            Some(loaded) if loaded.lives() => {
+                return Err(InProcessRefusal::HoldsAnotherBase { held: loaded.model_id.clone(), asked: target.model.id.clone() }.into());
             }
-            return Err(InProcessRefusal::HoldsAnotherBase { held: loaded.model_id.clone(), asked: target.model.id.clone() }.into());
+            Some(dead) => {
+                // Its driver ended (a device failure, a refused context, an exit): its context is gone with
+                // it. Unpublish it before loading, so its weights are freed before the new engine claims memory,
+                // then serve a new incarnation; every mind resumes from what her checkpoints kept.
+                let ended = dead.state.borrow().clone();
+                continuum_base::probe!(class = "serving.in_process.relaunch", model = %dead.model_id, ended = ?ended,
+                    "the in-process engine ended: serving recreates it");
+                *self.published.write() = None;
+                *self.learning.write() = None;
+                *guard = None;
+            }
+            None => {}
         }
-        let loaded = Self::load(target).await?;
+        let loaded = Self::load(target, &self.lane_capture, self.in_work.as_ref()).await?;
         let state = loaded.state.borrow().clone();
         if state.ready().is_none() {
             return Err(InProcessRefusal::NotReady { model: loaded.model_id, state }.into());

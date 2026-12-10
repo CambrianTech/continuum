@@ -30,13 +30,6 @@ pub trait UseCase: 'static {
         let _ = outcome;
         None
     }
-
-    /// Copy `from` into a record's slot, reusing the slot's buffers (a `Vec`'s `clone_from`), so a
-    /// decision allocates nothing once the slot has held a situation this large.
-    fn retain(slot: &mut Self::Situation, from: &Self::Situation);
-
-    /// An empty situation for a record slot not yet used.
-    fn empty() -> Self::Situation;
 }
 
 /// What the envelope decided before any policy is asked.
@@ -51,7 +44,7 @@ pub enum Gate<A> {
 }
 
 /// Why a decision was deferred: which condition, measured against what it needs.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct Deferred {
     pub condition: &'static str,
     pub have: f64,

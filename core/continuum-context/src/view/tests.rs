@@ -3,6 +3,8 @@ use crate::cause::{Cause, Content, ElementId};
 use crate::fixtures::{item, Fake};
 use crate::source::Item;
 
+mod reproduction_7;
+
 fn all_full(claims: &[Claim]) -> Vec<usize> {
     claims.iter().map(|claim| claim.full).collect()
 }
@@ -279,7 +281,7 @@ impl Source<String> for Leveled {
     fn items(&self) -> Vec<Item<String>> {
         self.0
             .iter()
-            .map(|(key, full, summary)| item(*key, full.clone(), summary.clone(), Some(format!("[{key}]"))))
+            .map(|(key, full, summary)| item(*key, full.to_owned(), summary.to_owned(), Some(format!("[{key}]"))))
             .collect()
     }
 
@@ -460,11 +462,13 @@ fn an_evicted_body_is_priced_whole_and_rendered_whole_when_granted() -> Result<(
 /// items, each with a ~190-char pointer, folding its oldest run into one line.
 struct Folding {
     items: Vec<(u64, String, Option<String>)>,
+    /// The acts she took in her mind room.
+    private: Vec<u64>,
 }
 
 impl Folding {
     fn new(count: u64, size: usize) -> Self {
-        Self { items: (1..=count).map(|seq| (seq, "r".repeat(size), None)).collect() }
+        Self { items: (1..=count).map(|seq| (seq, "r".repeat(size), None)).collect(), private: Vec::new() }
     }
     fn push(&mut self, size: usize) {
         let seq = self.items.len() as u64 + 1;
@@ -485,7 +489,7 @@ impl Source<String> for Folding {
     fn items(&self) -> Vec<Item<String>> {
         self.items
             .iter()
-            .map(|(seq, full, summary)| item(seq.to_string(), full.clone(), summary.clone(), Some(format!("[result #{seq}; room r; operation code/read; output handle: tool/output {seq:0>16} — collapsed; {}]", "p".repeat(80)))))
+            .map(|(seq, full, summary)| item(seq.to_string(), full.to_owned(), summary.to_owned(), Some(format!("[result #{seq}; room r; operation code/read; output handle: tool/output {seq:0>16} — collapsed; {}]", "p".repeat(80)))).with_visibility(if self.private.contains(seq) { crate::perceived::Visibility::Private } else { crate::perceived::Visibility::Shared }))
             .collect()
     }
     fn fold(&self, folded: &[Item<String>]) -> Option<String> {
@@ -766,17 +770,46 @@ fn a_start_leads_with_every_unchanged_block_the_epoch_before_it_led_with() -> Re
     Ok(())
 }
 
+// what this catches: a hybrid mind with no checkpoint where her next start resumes (Sahar on the 5090, #2507,
+// 2026-12-03: 7,420 tokens shared, none reused). Her settled front ends after the sources that held still and before
+// the one that changes at every start, and the next start renders that front again, message for message.
+#[test]
+fn the_settled_front_is_what_the_next_start_renders_again() -> Result<(), GrantMismatch> {
+    let mut rules = Fake::new("rules", 6);
+    let mut board = Fake::new("board", 6);
+    rules.push("doctrine", &"a rule she keeps\n".repeat(40));
+    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&rules, &board], all_full)?;
+    assert_eq!(view.settled_front(), 1, "before any start is measured, only her head is settled");
+    let messages = |view: &View<String>| view.render().cloned().collect::<Vec<_>>();
+    for start in 1..=4 {
+        board.push("wall", &format!("the wall at start {start}"));
+        view.advance(&[&rules, &board]);
+        view.turn_over(&crate::cost::Chars, vec!["identity".into()], &[&rules, &board], all_full)?;
+    }
+    let front = view.settled_front();
+    assert_eq!(front, 2, "her head and the rules, never the wall that changes at every start");
+    let before = messages(&view);
+    board.push("wall", "the wall at the last start");
+    view.turn_over(&crate::cost::Chars, vec!["identity".into()], &[&rules, &board], all_full)?;
+    assert_eq!(messages(&view)[..front], before[..front], "the next start renders her settled front again");
+    Ok(())
+}
+
 // what this catches: the start's lay-down rule itself, whatever the measured order. The previous
 // epoch's unchanged blocks lead in its order even when the start ranks their sources the other
 // way; the first changed block ends the reuse; and an item never passes an earlier item of its
 // own source to be reused (her conversation and her acts stay in their order).
 #[test]
 fn lead_with_what_held_reuses_the_previous_order_until_the_first_change() {
-    let block = |source: usize, id: &str, text: &str| Planned { source, id: SourceId(id.into()), element: None, level: Level::Full, text: text.to_owned() };
-    let ids = |laid: &[Planned<String>]| laid.iter().map(|b| b.id.0.clone()).collect::<Vec<_>>();
+    let sid = |id: &str| match SourceId::try_from(id.to_owned()) {
+        Ok(id) => id,
+        Err(refused) => panic!("a fixture id names its source: {refused:?}"),
+    };
+    let block = |source: usize, id: &str, text: &str| Planned { source, id: sid(id), element: None, level: Level::Full, text: text.to_owned(), visibility: crate::perceived::Visibility::Shared };
+    let ids = |laid: &[Planned<String>]| laid.iter().map(|b| b.id.to_string()).collect::<Vec<_>>();
     let mut previous = Epoch::new(1, Vec::new());
     for (id, text) in [("wall/b", "W"), ("kanban/b", "K"), ("log/1", "one")] {
-        previous.observe(SourceId(id.into()), None, Level::Full, text.to_owned());
+        previous.observe(crate::epoch::Sighting { source: sid(id), element: None, level: Level::Full, text: text.to_owned(), visibility: crate::perceived::Visibility::Shared });
     }
     let ranked_otherwise = vec![block(0, "log/1", "one"), block(1, "kanban/b", "K"), block(2, "wall/b", "W")];
     assert_eq!(ids(&lead_with_what_held(ranked_otherwise, Some(&previous))), ["wall/b", "kanban/b", "log/1"], "the old order leads");
@@ -891,4 +924,75 @@ fn a_source_she_re_reads_from_weighs_more_and_an_unmeasured_one_keeps_its_priori
     // each of four items asked for again (1 + 1) / (3 + 1) = 0.5 of acts: two re-reads per act
     let measured = claim(Hazard::Measured { tally: Tally { exposure: 3.0, events: 1.0 }, prior: 1.0 });
     assert_eq!(measured.weight(), 15, "priority x (1 + 2 re-reads per act)");
+}
+
+// what this catches: a thought she had in her mind room reaching a capture of what she was sent,
+// because her view lost which of its blocks were hers alone once one memory holds both her private
+// thinking and her acting (CONTINUUM-ENGINE 5.1, PRIVACY-OF-THOUGHT §4); or a shared block, or her
+// head, marked private so a capture of a public turn records nothing.
+#[test]
+fn a_private_item_renders_private_at_a_start_and_appended_and_every_other_block_shared() -> Result<(), GrantMismatch> {
+    use crate::perceived::Visibility;
+    let mut actions = Fake::new("actions", 5);
+    actions.push("a1", "read the card");
+    actions.push_private("p1", "worried the review missed the base");
+    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&actions], all_full)?;
+    actions.push_private("p2", "check the head before merging");
+    actions.push("a2", "merged");
+    view.advance(&[&actions]);
+    let seen: Vec<(String, Visibility)> = view.render_visible().map(|(text, visibility)| (text.clone(), visibility)).collect();
+    // A block is found by its text or its pointer (`[key: …]`): the start may render either level, and both
+    // are hers alone when the item is.
+    let of = |text: &str, key: &str| seen.iter().find(|(shown, _)| shown == text || shown.starts_with(&format!("[{key}:"))).map(|(_, visibility)| *visibility);
+    assert_eq!(of("identity", "-"), Some(Visibility::Shared), "her head is shared");
+    assert_eq!(of("read the card", "a1"), Some(Visibility::Shared));
+    assert_eq!(of("merged", "a2"), Some(Visibility::Shared), "appended mid-epoch, shared");
+    assert_eq!(of("worried the review missed the base", "p1"), Some(Visibility::Private), "private at a start, at whatever level");
+    assert_eq!(of("check the head before merging", "p2"), Some(Visibility::Private), "private appended mid-epoch");
+    Ok(())
+}
+
+// what this catches: a fold block that summarizes a run holding one private act read as shared, so
+// a capture keeps the line that stands for her private thinking.
+#[test]
+fn a_fold_that_covers_a_private_act_is_private() -> Result<(), GrantMismatch> {
+    use crate::perceived::Visibility;
+    let mut actions = Folding::new(100, 1_000);
+    actions.private.push(5);
+    let grant = claims(&crate::cost::Chars, &[&actions])[0].floor + 3 * 1_000;
+    let (view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![grant])?;
+    let blocks: Vec<(String, Visibility)> = view.render_visible().map(|(text, visibility)| (text.clone(), visibility)).collect();
+    let fold = blocks.iter().find(|(text, _)| text.starts_with("[actions #")).ok_or(GrantMismatch { claims: 1, grants: 0 })?;
+    assert_eq!(fold.1, Visibility::Private, "the fold covers act #5");
+    assert!(blocks.iter().filter(|(text, _)| !text.starts_with("[actions #")).all(|(_, visibility)| *visibility == Visibility::Shared), "the whole newest acts are shared");
+    Ok(())
+}
+
+// what this catches (the M5, 2026-12-02, 303ef29327: her previous generation re-encoded every act, about 290 tokens
+// an act, 2 of 95 acts keeping it): her turn re-rendered after what arrived since, or shown again by the source that makes a thought of
+// it. Her generated turn joins her view where she wrote it, the next act appends after it, the thought her sources
+// make of it never arrives, and it stands until a start (a new epoch) re-renders everything.
+#[test]
+fn her_generated_turn_joins_where_she_wrote_it_and_covers_what_her_sources_make_of_it() -> Result<(), GrantMismatch> {
+    let mut thoughts = Fake::new("thoughts", 5);
+    let mut board = Fake::new("board", 3);
+    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&thoughts, &board], all_full)?;
+    let turn = SourceId::new("generated", "act-1");
+    view.generated(turn, ElementId::of(&[b"act-1"]), "<think>so</think> I'll read it".into(), crate::perceived::Visibility::default(), 7);
+    let before = rendered(&view);
+    let at = view.her_turn().map(|turn| (turn.message_at, turn.generation.to_owned(), turn.written_under));
+    assert_eq!(at, Some((1 + view.epoch.events().len() - 1, "act-1".to_owned(), 7)), "after the head, the newest block, the generation it is");
+    view.cover(SourceId::new("thoughts", "1"));
+    thoughts.push("1", "so");
+    board.push("card", "card 1b232595 moved");
+    view.advance(&[&thoughts, &board]);
+    let after = rendered(&view);
+    assert!(after.starts_with(&before), "the next act appends after her turn");
+    assert!(after.contains("card 1b232595 moved") && !after[before.len()..].contains("so"), "what arrived appends; her thought, covered by her turn, does not");
+    assert!(view.her_turn().is_some(), "her turn stands while her view only appends");
+    let saved: View<String> = serde_json::from_slice(&serde_json::to_vec(&view).expect("encode view")).expect("decode view"); // JUSTIFIED: test assertion
+    assert_eq!(saved.her_turn().map(|turn| turn.message_at), view.her_turn().map(|turn| turn.message_at), "a restart resumes where her turn stands");
+    view.no_turn();
+    assert!(view.her_turn().is_none(), "a newest generation her view does not hold leaves no turn to follow");
+    Ok(())
 }

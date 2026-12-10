@@ -47,7 +47,7 @@ struct Cursor {
 fn prefill(tier: &mut UnifiedTier<'_, '_>, mind: MindId, tokens: &[i32], at: Cursor) -> Result<Cursor, String> {
     let Cursor { mut pos, mut last } = at;
     for chunk in tokens.chunks(BATCH) {
-        tier.submit(mind, Step { tokens: Tokens::copied(chunk), from: pos, logits_at_end: true, genes: base_genes() }).map_err(|e| e.to_string())?;
+        tier.submit(mind, Step { tokens: Tokens::copied(chunk), from: pos, logits_at_end: true, genes: base_genes(), learns: None }).map_err(|e| e.to_string())?;
         tier.settle().map_err(|e| e.to_string())?;
         pos = pos.advanced(chunk.len()).map_err(|e| e.to_string())?;
         last = argmax(tier.logits_ith(chunk.len() as i32 - 1));
@@ -60,7 +60,7 @@ fn decode(tier: &mut UnifiedTier<'_, '_>, mind: MindId, n: usize, at: Cursor) ->
     let Cursor { mut pos, mut last } = at;
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
-        tier.submit(mind, Step { tokens: Tokens::One(last), from: pos, logits_at_end: true, genes: base_genes() }).map_err(|e| e.to_string())?;
+        tier.submit(mind, Step { tokens: Tokens::One(last), from: pos, logits_at_end: true, genes: base_genes(), learns: None }).map_err(|e| e.to_string())?;
         tier.settle().map_err(|e| e.to_string())?;
         pos = pos.advanced(1).map_err(|e| e.to_string())?;
         last = argmax(tier.logits_ith(0));

@@ -8,3 +8,7 @@ pub(super) fn cpu_time(_pid: u32) -> Option<std::time::Duration> {
 pub(super) fn footprint(_pid: u32) -> Option<u64> {
     None
 }
+
+pub(super) fn mapped(_pid: u32) -> Option<Vec<(super::FileIdentity, u64)>> {
+    None
+}

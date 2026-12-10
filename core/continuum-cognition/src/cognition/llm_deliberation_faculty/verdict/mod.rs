@@ -1,21 +1,10 @@
 use super::*;
 
 mod contribute;
+mod held_act;
 mod newest_refit;
 
-/// The working-memory record of a cut act: that it did not land, how long it ran, and what
-/// she was composing, so the next generation starts from it rather than re-deriving it. The
-/// payload's level of detail is the one codec's (`continuum_context::levels`, its head and tail
-/// with the count between when that is at most a quarter of it), never a cut chosen here: the
-/// record and her view decide together what of it she reads. Pure.
-pub(super) fn cut_act_fact(text: &str) -> String {
-    let chars = text.chars().count();
-    let composing = continuum_context::levels::summarize(text, continuum_context::levels::Shape::Output);
-    format!(
-        "my last act was CUT at the output limit after {chars} chars before a tool call was committed — it did not land, nothing ran. I was composing: {}",
-        composing.as_deref().unwrap_or(text) // unwrap_or: no summary of its shape is smaller, so the payload is its own level
-    )
-}
+pub(crate) use held_act::{Held, HeldAct};
 
 impl LlmDeliberationFaculty {
     /// Turn an emitted tool-call into an [`Decision::Act`] verdict — the persona

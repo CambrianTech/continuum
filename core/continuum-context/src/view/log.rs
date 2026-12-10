@@ -41,6 +41,9 @@ pub(super) struct Logged<T> {
     /// A fold block's items: they never arrive on their own while the block stands.
     #[serde(default)]
     pub covers: Vec<SourceId>,
+    /// Who may read it: a fold block is private when any item it covers is.
+    #[serde(default)]
+    pub visibility: crate::perceived::Visibility,
 }
 
 /// Every item her log already renders (its own entries and what its fold blocks cover).

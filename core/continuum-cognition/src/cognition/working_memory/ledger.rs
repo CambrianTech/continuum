@@ -25,6 +25,7 @@ impl WorkingMemory {
             native_calls: calls.to_vec(),
             scope,
             occurrence: 0,
+            room: Some(room),
         });
     }
 
@@ -86,11 +87,12 @@ impl WorkingMemory {
             action_fps: Mutex::new(VecDeque::new()),
             actions: Mutex::new(Default::default()),
             thoughts: Mutex::new(Default::default()),
-            view: Mutex::new(None),
+            views: Mutex::new(ActivityViews::new()),
             receipt_children: Mutex::new(BTreeMap::new()),
             active_from_seq: AtomicU64::new(0),
             open_views: Mutex::new(Default::default()),
             act_times: Mutex::new(Default::default()),
+            held_tools: Mutex::new(None),
             tool_head: Default::default(),
             generation: AtomicU64::new(0),
             archive: Mutex::new(Default::default()),
@@ -189,15 +191,16 @@ impl WorkingMemory {
 
     /// Record the reasoning the persona just produced in her thought log ([`thought_log`]): one
     /// record, never aged out by the `entries` ring. Blank/empty is ignored (suppressed-thinking
-    /// turns record nothing).
-    pub fn record(&self, reasoning: &str) {
+    /// turns record nothing). Returns the thought's occurrence.
+    pub fn record(&self, reasoning: &str, room: uuid::Uuid) -> Option<u64> {
         let r = reasoning.trim();
         if r.is_empty() {
-            return;
+            return None;
         }
         let occurrence = self.next_entry_seq.fetch_add(1, Ordering::Relaxed);
         self.touch();
-        self.thoughts.lock().push(thought_log::ThoughtRecord::new(occurrence, r.to_string(), continuum_base::time::EpochMs::now().millis()));
+        self.thoughts.lock().push(thought_log::ThoughtRecord::new(occurrence, r, continuum_base::time::EpochMs::now().millis(), Some(room)));
+        Some(occurrence)
     }
 
     /// Her thoughts, oldest first.
@@ -215,6 +218,13 @@ impl WorkingMemory {
     /// capacity, same rolling scratchpad as reasoning.
     pub fn record_receipt(&self, result: &str) {
         self.record_receipt_inner(result, Vec::new(), None, None, Default::default());
+    }
+
+    /// A fixture's receipt made in `room`, so a view scoped to its activity shows it
+    /// (`context_streams::activity`): every live receipt carries its room.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn record_receipt_in(&self, result: &str, room: Uuid) {
+        self.record_receipt_inner(result, Vec::new(), Some(room), None, Default::default());
     }
 
     /// TYPED sibling of [`record_receipt`](Self::record_receipt): store the same
@@ -368,6 +378,7 @@ impl WorkingMemory {
             native_calls,
             scope,
             occurrence: 0,
+            room,
         });
         drop(e);
         // After BOTH the ring and the entry carrying this batch's acts: the set published
@@ -477,6 +488,6 @@ fn act_identity(acts: &[crate::cognition::act_observe::Observation]) -> Option<c
     let effect = continuum_base::tool_effect::ToolEffect::of_calls(
         calls.iter().map(|(command, _)| crate::sdk_codegen::ext::effect_of(command)),
     )?;
-    let fingerprint = continuum_context::cause::Fingerprint::of(calls.iter().map(|(command, input)| (command.as_str(), input.as_slice())));
-    Some(continuum_context::cause::Act { fingerprint, effect })
+    let fingerprint = crate::cognition::act_observe::act_fingerprint(acts.iter().map(|act| &act.call));
+    Some(continuum_context::cause::Act { fingerprint, effect, refused: None })
 }

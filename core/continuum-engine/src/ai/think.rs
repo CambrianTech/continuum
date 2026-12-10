@@ -33,12 +33,19 @@ pub struct DispatchTerms {
     /// What its think may be: a mind's turn carries the bound sized from her MEASURED output need
     /// (her grant past her measured answer), so the answer keeps its room.
     pub think: Think,
+    /// The generation of hers it follows: its request's messages are only what comes after her turn, and the
+    /// engine appends them to her stream as it holds that generation (her own words are never rendered and
+    /// encoded again; the M5, 2026-12-02: about 290 tokens an act were her previous generation, and 2 of 95 acts
+    /// kept it). An
+    /// adapter that holds no stream of hers refuses it (`InferenceError::ContinuationLost`); so does the engine
+    /// when her stream no longer ends with it. `None`: the request is her whole prompt.
+    pub after: Option<crate::ai::RequestId>,
 }
 
 impl DispatchTerms {
-    /// Terms that state only a think: no admission beyond the lane's own window.
+    /// Terms that state only a think: no admission beyond the lane's own window, her whole prompt.
     pub fn thinking(think: Think) -> Self {
-        Self { admission: None, think }
+        Self { admission: None, think, after: None }
     }
 }
 

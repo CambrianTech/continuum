@@ -2,8 +2,8 @@
 //! reads and writes, and the OS pager moves them between memory and the drive (UNIFIED-PAGING.md, the
 //! `Mapping` link). Demoting a region writes its dirty pages back and lets the OS drop them; promoting
 //! asks the OS to read it ahead. Nothing is copied by the caller and nothing is encoded: the file's
-//! bytes are the region's bytes. What differs by OS is the five calls (extend, map, flush, release,
-//! prefetch); the contract is here once.
+//! bytes are the region's bytes. What differs by OS is the six calls (extend, map, flush, release,
+//! prefetch, resident); the contract is here once.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -85,13 +85,19 @@ impl MappedRegion {
     /// mapped: its next touch reads back from the drive, so demoting never loses a byte.
     pub fn demote(&self) -> io::Result<()> {
         os::flush(&self.map, &self.file, self.base, self.len)?;
-        os::release(self.base, self.len)
+        os::release(&self.file, self.base, self.len)
     }
 
     /// Ask the OS to read the whole region ahead of use. Returns once the request is made; the pages
     /// arrive on the OS's own IO.
     pub fn promote(&self) -> io::Result<()> {
         os::prefetch(self.base, self.len)
+    }
+
+    /// The bytes of the region in memory now, measured by the OS page by page (whole pages). The governor
+    /// charges this, never a holder's own account of what it uses.
+    pub fn resident(&self) -> io::Result<usize> {
+        os::resident(self.base, self.len)
     }
 
     /// Write every dirty page to the drive, keeping the pages in memory.
@@ -152,6 +158,25 @@ mod tests {
             assert!(after > before && after < len as u64 / 64, "one touched page: {after} bytes allocated of {len}");
             assert_eq!(region.as_slice()[len - 1], 0xA5, "the touched byte reads back");
         }
+    }
+
+    // what this catches: a residency reading that trusts the region's length or a holder's account rather
+    // than the OS (the 5090, 2026-12-07: Kimi's 9.28 GB file had 8.1 GB in memory, measured only by the OS).
+    // A fresh region holds nothing in memory, a touched page is counted, and a demote gives its pages back.
+    #[test]
+    fn resident_bytes_are_the_pages_in_memory() {
+        let dir = tempfile::tempdir().expect("test: a temp dir");
+        let len = 16 * 1024 * 1024;
+        let mut region = MappedRegion::create(&dir.path().join("mind.kv"), len).expect("test: a region");
+        assert_eq!(region.resident().expect("test: resident"), 0, "untouched");
+        let touched = len / 2;
+        region.as_mut_slice()[..touched].fill(3);
+        let held = region.resident().expect("test: resident after touch");
+        // the OS may map pages beside a fault (Linux fault-around, readahead: +131,072 B on CI, Codex 2026-12-08), so
+        // the reading follows what is in memory, never the region's length: the untouched half is not counted
+        assert!(held >= touched && held < touched + (len - touched) / 2, "half touched: {held} of {len}");
+        region.demote().expect("test: demote");
+        assert!(region.resident().expect("test: resident after demote") < touched / 4, "a demote gives the pages back");
     }
 
     // what this catches (Codex, 2026-11-25, Windows: a rename with another mapping holder outstanding):

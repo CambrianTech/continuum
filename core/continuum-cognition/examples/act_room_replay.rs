@@ -26,11 +26,13 @@
 //! would-be cut (her room, its answer share, what the turn wrote) to stderr.
 
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use continuum_capture::prompt_capture::{detail, page, CallHeader};
+use continuum_capture::call_frames::CallStatus;
+use continuum_capture::call_playback::{decode, CallHeader, Playback};
 use continuum_cognition::ai::types::TextGenerationResponse;
-use continuum_cognition::cognition::working_set::{ActRoom, EmissionStop, ResponseEmission, WorkingSetRegistry};
+use continuum_cognition::cognition::working_set::{ActRoom, EmissionStop, MeasuredEmission, ResponseEmission, WorkingSetRegistry};
 use uuid::Uuid;
 
 /// Which room a turn is sent with.
@@ -51,14 +53,16 @@ struct Generation {
 
 /// Every completed generation of `persona`, oldest first (newest header per request).
 fn generations(dir: &Path, persona: Uuid) -> Result<Vec<Generation>, String> {
-    let mut headers: HashMap<String, CallHeader> = HashMap::new();
+    let class = continuum_kernel::system_resources::disk_reporters::TrackedDir::new("fixtures", dir.to_path_buf()).writer();
+    let playback = Playback::of(&class, persona);
+    let mut headers: HashMap<continuum_engine::ai::RequestId, CallHeader> = HashMap::new();
     let mut position: Option<String> = None;
     loop {
-        let page = page(dir, persona, position.as_deref(), false, usize::MAX).map_err(|e| format!("{persona}: {e}"))?;
+        let page = playback.page(position.as_deref(), false, NonZeroUsize::MAX).map_err(|e| format!("{persona}: {e}"))?;
         for header in page.entries {
             let newer = headers.get(&header.request_id).is_some_and(|seen| seen.captured_at_ms >= header.captured_at_ms);
             if !newer {
-                headers.insert(header.request_id.clone(), header);
+                headers.insert(header.request_id, header);
             }
         }
         match page.older {
@@ -67,12 +71,12 @@ fn generations(dir: &Path, persona: Uuid) -> Result<Vec<Generation>, String> {
         }
     }
     let mut out = Vec::new();
-    for header in headers.into_values().filter(|h| h.terminal.is_some()) {
-        let call = detail(dir, persona, &header.cursor).map_err(|e| format!("{persona} {}: {e}", header.request_id))?;
-        let (Some(submitted), Some(terminal)) = (call.submitted, call.terminal) else { continue };
-        let request = &submitted["request"];
-        let Ok(response) = serde_json::from_value::<TextGenerationResponse>(terminal["response"].clone()) else { continue }; // BOUNDARY: a captured terminal row; one without a response (a failure) measured nothing
-        let kind = match request["purpose"].as_str() {
+    for header in headers.into_values().filter(|h| h.status == CallStatus::Completed) {
+        let detail = playback.detail(&header.cursor).map_err(|e| format!("{persona} {}: {e}", header.request_id))?;
+        // A call that does not decode whole, or ended without a response (a failure), measured nothing.
+        let Ok(call) = decode(detail) else { continue };
+        let Some(response) = call.response else { continue };
+        let kind = match call.request.purpose.as_deref() {
             Some("cognition/act") => Some(Kind::Act),
             Some("cognition/deliberation") => Some(Kind::Pass),
             _ => None,
@@ -80,7 +84,7 @@ fn generations(dir: &Path, persona: Uuid) -> Result<Vec<Generation>, String> {
         out.push(Generation {
             started_at_ms: header.started_at_ms,
             kind,
-            max_tokens: request["maxTokens"].as_u64().map_or(0, |m| m as u32), // map_or: a request with no cap reads 0 on the report
+            max_tokens: call.request.max_tokens.unwrap_or(0), // unwrap_or: a request with no cap reads 0 on the report
             response,
         });
     }
@@ -156,7 +160,7 @@ fn replay(persona: Uuid, gens: &[Generation], window: usize) -> HashMap<Kind, Ro
             _ => (out, think, live.stop),
         };
         if record_out > 0 {
-            reg.record_emission_in_memory(persona, record_out, record_think, stop, g.started_at_ms);
+            reg.record_emission_in_memory(persona, MeasuredEmission::new(record_out, record_think, stop), g.started_at_ms);
         }
     }
     rows

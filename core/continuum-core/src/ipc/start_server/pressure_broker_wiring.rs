@@ -37,13 +37,22 @@ pub(super) fn register_pressure_broker(
     // Capture generations have a writer on the node bus and an owner under disk pressure: closed ones go oldest first, never the one
     // a live capture log appends to (card 699578cb). A class that cannot be resolved is said, never
     // silently left without retention.
-    match continuum_capture::capture::prompt_class() {
-        Ok(class) => {
-            pressure_broker.broker().register(Arc::new(continuum_capture::capture_pool::CapturesPool::new(&class)));
-            continuum_capture::capture_writer::start_node(class);
+    // ... and the decision logs are their own class, weighed and relieved as their own resource (Joel, 2026-11-29), so
+    // relief (largest pool first) reaches them only after the bulkier prompt captures on the same volume.
+    match (continuum_capture::capture::prompt_class(), continuum_capture::capture::decision_class()) {
+        (Ok(prompts), Ok(decisions)) => {
+            pressure_broker.broker().register(Arc::new(continuum_capture::capture_pool::CapturesPool::new(&prompts)));
+            // each decider's log keeps the history it is judged over, whatever the pressure (its horizon): only what is past
+            // it is relieved, so a volume that cannot reach its warning line never takes the evidence for nothing
+            let horizons = [
+                continuum_capture::decision_frames::horizon(continuum_capture::decision_frames::LANE_OWNER, continuum_sage::decide::cases::lane::DECISIONS),
+                continuum_capture::decision_frames::horizon(continuum_capture::decision_frames::CHUNK_OWNER, continuum_sage::decide::cases::chunk::DECISIONS),
+            ];
+            pressure_broker.broker().register(Arc::new(continuum_capture::capture_pool::CapturesPool::keeping(&decisions, &horizons)));
+            continuum_capture::capture_writer::start_node(continuum_capture::capture_writer::Classes { prompts, decisions });
         }
-        Err(error) => continuum_base::probe!(class = "boot.captures_pool_unregistered", error = %error,
-            "the captures disk class did not resolve: capture generations have no retention owner this run"),
+        (Err(error), _) | (_, Err(error)) => continuum_base::probe!(class = "boot.captures_pool_unregistered", error = %error,
+            "a captures disk class did not resolve: captures have no writer or retention owner this run"),
     }
     runtime.register(pressure_broker);
     // InferenceCoordinatorModule — stands up the multi-persona-one-model
@@ -253,6 +262,8 @@ pub(super) fn register_pressure_broker(
         // but bounded so a runaway tool can't fill the disk before the broker acts.
         // Path comes from `spill::spill_root()` — single source, no re-typed string.
         const SPILL_POOL_SOFT_CAP_BYTES: u64 = 1024 * 1024 * 1024;
+        // eviction meets checkpoints from before handle lists; their owner lists each once
+        crate::cognition::persona_workspace::install_checkpoint_lister();
         match crate::cognition::result_store::spill_root() {
             Ok(spill_dir) => {
                 broker.register(Arc::new(

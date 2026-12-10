@@ -69,45 +69,79 @@ One shape for every place and every quantity:
   current unit and resizes it when its unit size changes (Cormac: asks through the authority's lock on every step
   cost more than they save). Per-run claims are for rare work (a checkpoint save).
 
-## Room by priority: holders are Residents
+## Room by priority: concerns in, decisions out
 
-Almost everything that holds memory is variable: a stream's KV sized for a window no occupant uses, a compute
-workspace sized for the largest prefill, an embedder's window between recalls, a lesson's rows. Only weights under
-live minds are fixed. So a holder is an object that reports and answers, control down and feedback up, in the shape
-of RAGE streaming the world around the player's view: the work someone waits on is in front of the camera.
+Joel, 2026-12-07: the nodes provide their concerns and what the governor needs to know; the governor, which sees
+every concern and the whole machine, makes the decisions and ranks priority. If learning or dreaming matters more
+now, or has simply waited a while, it fits them in. Neither side carries the other's knowledge.
+
+**A consumer states a concern, and is handed a handle.** It says what it is trying to do, never where bytes live:
 
 ```rust
-pub trait Resident<P, Q> {
-    fn report(&self, into: &mut Report<P, Q>);           // every place it holds on, one row each
-    fn shrink(&mut self, ask: ShrinkAsk<P, Q>) -> Given<Q>;   // give back the cheapest way it has; answers at once
-    fn grow(&mut self, grant: GrowGrant<P, Q>) -> Given<Q>;   // take room granted: expand a level, page back in
-}
-// a row: { place, held, want, varies: Fixed { why } | Elastic { floor, ways } | Whole { dependents, ways }, qos, waited }
-// Ways: resize (run on less where it is), cache out (its bytes down a tier), collapse (a cheaper level), each with its measured cost
-// Given: Released { way, freed, took } | Pending (until its fence) | Refused(why)
+let h = governor.concern(Concern {
+    key,                 // what: her KV, a lesson's rows, an embedder's window, a build
+    need: Need { floor, want },   // least to make progress, most it could use well
+    class,               // Interactive | Work | Learning | Background
+});
+h.estimate(work)         // facility: what would this much more work take? (N tokens, a lesson, a prefill)
+h.granted()              // read at its next yield point; fit the work to it (a smaller batch, fewer rows)
 ```
 
-- **The controller knows what truly varies.** Each row states it from the holder's own knowledge: `Fixed` (a base
-  model's weights under live minds, a turn's KV in flight) is never asked; `Elastic { floor, ways }` runs from its
-  floor up; `Whole` moves or caches out entire, asked only by a wait that outranks every dependent. A holder that has
-  not reported is `Fixed`: unknown is never room.
-- **The law shares a place by the flexbox.** When a wait is short, the passes run over every elastic holding and the
-  wait: floors first, then mins, then grow. A holder whose grant falls below what it holds is sent a shrink: a
-  request, never a reclamation. The wait is granted only from bytes released after a fence.
-- **Never evict, never abort: resize or cache out.** A holder answers a shrink by resizing, caching out (VRAM to
-  pinned to flash, paged back on its next touch with no recompute) or collapsing, the cheapest way by its measured
-  costs; what it chose and what it cost is the receipt the law learns from.
-- **Priority is QoS, then age.** A row's class (Interactive, Work, Utility, Background), aged by its wait within the
-  class, capped so an Interactive floor is never shrunk for anything below it. The same classes order the lane's
-  steps, so memory and compute agree.
-- **Fit is the share, not the ceiling.** A lesson is sized within what the passes grant its seat at its own priority,
-  so learning never takes a mind's window to train.
-- **It composes.** A part (her KV, her genes) is a Resident; a mind over her parts; the Core over its minds and
-  workspace; a node over its engines, embedder and builds; the grid over nodes. A parent folds its children's reports
-  and shares a shrink among them by the same flexbox; a child never writes that code.
-- **Everything feeds back.** No floor, want or priority is a constant: each is the last measurement (held from the
-  allocator, want from use), and every grant, shrink, wait and release is a record in the `decide` replay log that
-  the placement policy trains on.
+- **Floor and want are mostly facts, not guesses.** For a block the layer derives them (her KV's want is rows written
+  times the layout's bytes per row, its floor what a transfer still in flight holds) and updates them on the event
+  that changes them. Where a consumer must guess (a lesson's size, a build's peak), `estimate` gives it the layer's
+  best number, learned from the last measurements of the same key, so no consumer keeps a model of memory.
+- **The consumer's only duty is to fit its work to its grant** at its own yield points. It never answers a shrink,
+  picks a tier, or computes a cost. Moving bytes (cache out, page back, resize a view) is the block layer's work
+  under the handle.
+
+**The governor holds every concern and decides by four things it alone knows:**
+- **Fit.** Floors first in priority order, then wants, by the flexbox; a holding above its grant is shrunk by the
+  block layer, a holding below its want is grown when no wait needs the room (control both ways).
+- **Transfer.** Where a byte sits is decided by what it costs to bring back: the measured link (pointer on unified
+  memory, pinned DMA on a discrete GPU, flash), and how soon the run queue says it is needed. The block layer reports
+  the cost; the governor uses it.
+- **Priority with aging.** A class sets the base; an unserved concern accumulates cost while it waits and spends it
+  when served, like an RTOS run queue (stride or vruntime), so Learning and Background are never starved and win a
+  slice in due course. That is learning as PWM: a duty cycle, never a refusal.
+- **What is actually held.** Measured from the allocator and the OS (resident pages, VRAM), never a holder's word;
+  a concern that has not stated a need is fixed: unknown is never room.
+
+**Simple parts, composed (Joel, 2026-12-07: "a persona's implementation of these methods calling down their mind
+parts... it lets each part stay simple").** Complexity is compressed by recycling one contract at every level, never
+by one object that knows everything:
+
+| Level | Owns | Code it writes | Where |
+|---|---|---|---|
+| Governor | fit, transfer, priority with aging, measured held | the law, once | `continuum-sage` `place/` (`flex`, `ledger`, `core`) |
+| Composite | folding its parts' needs; sharing a grant among them by the same flexbox | none: it is `Composite` | `place/composite.rs` |
+| Level | a row's facts, checks against floor and want, the contract's answers | none per leaf | `place/levels.rs` (`Fixed`, `Resizing`) |
+| Leaf | its domain's one difference: what its minimum executable unit is, how it fits work to a grant | one method | the domain's crate |
+| Block layer | moving bytes: tiers, views, staging, fences, link costs per device | its adapters (Unified, Dedicated) | `continuum-blocks` |
+
+- A persona is a `Composite` of her parts (her KV, her context, her genes, a lesson in flight); the Core a composite
+  of its minds and workspace; a node of its engines, embedder and builds; the grid of nodes. Each parent folds and
+  shares; no part writes sharing code, and no part sees another's.
+- A leaf names its **minimum executable unit** as its floor (Codex): her KV's rows a step needs; ONE lesson at its own
+  rows, which cannot be cut, priced from that lesson's own measured rows at her actual extent, never from a
+  capacity quote (the 5090, 12-07: every lesson was priced at the whole 262,144-token capacity, 4,461,276,544 B
+  against 3,275,841,792 B held, so none could ever fit); a build's peak. The floor moves with the work (a lesson's is set on each pick, via `estimate`), not
+  once at seating.
+- A leaf's yield point is its natural boundary (between lessons, between steps); a grant reduced mid-step stays
+  usable until that step's fence.
+- **Placement is a typed descriptor behind the key** (Codex): device identity and domain, acceptable memory kinds;
+  on unified memory the aliases resolve to one physical budget. A scalar of fungible host+VRAM bytes cannot express
+  a discrete lease. The consumer still names no tier: its key resolves the descriptor.
+- **A move is granted whole or not started:** dependent host staging and destination VRAM fit together first; nothing
+  waits holding a partial grant. Reclaimed capacity is credited only after the allocator's release.
+- **Everything feeds back.** No floor, want or priority is a constant; every grant, shrink, wait and release is a
+  record in the `decide` replay log the placement policy trains on.
+- **What changes from today.** The contract and its levels stay; what moves is who knows what. A leaf no longer
+  reports ways of giving back and their costs: moving bytes is the block layer's, so a leaf's `Ways` shrink to the one
+  thing only its domain can do (run a smaller batch, fewer rows). The kernel's `hold_elastic` taking a fixed floor
+  and want at registration goes stale as she writes; its limits come from the leaf on each change. On the trainer
+  this deletes `on_engine`'s `HeldOff::{Defect, Asked}` and the reserve/ask path (Cormac), which become the concern's
+  wait with Learning aging into a slice.
 
 ## One authority, one ledger
 
@@ -160,6 +194,24 @@ release, how to tell a holder is dead) in an adapter; nothing above knows how a 
 | Processes | a share of CPU, a scheduling class, a lifetime |
 | Network endpoints | ports, bandwidth, an external API's quota |
 | Seats | an account, or an app session one holder drives at a time |
+
+**Files and directories: in use is published by change, never re-walked** (Joel, 2026-12-06: "Half those can just run
+their own state/lifecycle/cache"). Measured on the M5 at 010958b1bc, 19:20Z: `disk_reporters::walk_tree` held 31.6k
+of 42.4k on-CPU samples in one minute; the scanner's `walk_ms` probes sum to 226 s of one thread an hour, in bursts
+of about half a core every five minutes. One walk of `airc-worktrees` visited 6,232,260 entries in 131.7 s, to learn
+that almost nothing had changed.
+
+- A class's size is a tree of measured nodes (`disk_reporters::size_tree`): each node holds the bytes below it
+  except its child nodes. A subdirectory becomes its own node when its last walk held more than 1/256 of the class's
+  entries (ballpark: at most a few hundred nodes per class; the split is by share, never a byte constant).
+- The OS change feed (FSEvents, inotify, ReadDirectoryChangesW, through `notify`) marks the deepest node holding a
+  changed path dirty. A pass re-walks only dirty nodes; an unchanged class costs nothing. The feed's overflow or a
+  failed watch marks the whole class dirty: the fallback to measuring is a walk, never a guessed number.
+- A pool that writes and evicts its own class (spill, captures, cargo targets) also publishes the bytes it freed at
+  once (`record_freed`), so its number is right between passes.
+- Derived classes (cargo targets, citizen builds, repo clones, caches, probes, logs) are excluded from backup and
+  indexing at install (`continuum install`, a `continuum-host` adapter per OS); her durable data (`personas/`,
+  `state/`, uncommitted work) never is.
 
 A domain base holds once what a kind of work shares (Code: a worktree, declared caches, a build as a background
 process; Web: a dev server, its port, a browser session; Documents; Media; CAD; Calls), and each tool adapter holds

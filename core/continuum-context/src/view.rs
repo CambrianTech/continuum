@@ -19,15 +19,20 @@ use crate::cost::Estimate;
 use crate::motion::{fingerprint, Motion};
 use crate::source::{Item, Source};
 
+mod advance;
 mod allot;
+mod generated;
 mod held;
 mod log;
 mod repeat;
+mod settled;
 mod tail;
+pub use generated::HerTurn;
 pub use tail::Judged;
 
 use allot::{allot, rank};
 pub use crate::level::Level;
+pub use advance::{start_grants, turnover_due, StartDepth, StartGrants, Turnover};
 pub use allot::floor;
 
 /// The item key a source's fold block is observed under: no source keys an item with it.
@@ -209,6 +214,14 @@ pub struct View<T: Block> {
     /// 57.9M chars on one advance after a restart). Never saved: it describes one act.
     #[serde(skip)]
     last_by_source: Vec<SourceAdvance>,
+    /// How many of this epoch's events lead her prompt as its settled front: the boundary a checkpoint is worth
+    /// most at, because the next start is most likely to render everything before it again ([`View::settled_front`]).
+    /// 0 in a view saved before it: the head alone until its next start.
+    #[serde(default)]
+    settled: usize,
+    /// Where her newest generated turn stands (`view/generated.rs`): saved with the view, so a restart follows it.
+    #[serde(default)]
+    generated: Option<generated::Placed>,
 }
 
 /// One source's share of an append.
@@ -220,7 +233,7 @@ pub struct SourceAdvance {
 }
 
 fn key(source: &str, item: &str) -> SourceId {
-    SourceId(format!("{source}/{item}"))
+    SourceId::new(source, item)
 }
 
 fn claim<T: Block>(cost: &dyn Estimate<T>, source: &dyn Source<T>, items: &[Item<T>], rereads: &crate::rereads::Rereads) -> Claim {
@@ -269,27 +282,6 @@ pub fn claims<T: Block>(cost: &dyn Estimate<T>, sources: &[&dyn Source<T>]) -> V
 }
 
 impl<T: Block> View<T> {
-    /// What each source would claim at a start, priced by `cost`, with HER measured re-read rate
-    /// on each collapsible item (`Claim::collapsible`); [`claims`] has no view and so no measured
-    /// re-read.
-    pub fn claims(&self, cost: &dyn Estimate<T>, sources: &[&dyn Source<T>]) -> Vec<Claim> {
-        sources
-            .iter()
-            .map(|source| Claim { held: self.held(cost, source.name()), ..claim(cost, *source, &source.items(), self.motion.rereads()) })
-            .collect()
-    }
-
-    /// What the engine holds of `source` from this epoch: its events the last sent prompt carried,
-    /// every superseded version included, priced by `cost`. An unsent epoch holds nothing.
-    fn held(&self, cost: &dyn Estimate<T>, source: &str) -> usize {
-        let prefix = format!("{source}/");
-        self.epoch.events()[..self.sent_events.min(self.epoch.events().len())]
-            .iter()
-            .filter(|event| event.source.0.starts_with(&prefix))
-            .map(|event| cost.block(&event.text))
-            .sum()
-    }
-
     /// The first epoch. `allocate` answers each claim with a grant in `cost`, the caller's price
     /// of a block (the one it charges the final prompt with): the start keeps within each grant
     /// as `cost` prices what it renders, never through a converted unit.
@@ -438,6 +430,8 @@ impl<T: Block> View<T> {
             submitted: None,
             sent_events: 0,
             last_by_source: Vec::new(),
+            settled: 0,
+            generated: None,
         };
         for entry in &log {
             match entry.level {
@@ -459,10 +453,12 @@ impl<T: Block> View<T> {
             let grant = granted.get(name).copied().unwrap_or(0).saturating_sub(arranged.logged[index]); // unwrap_or: every arranged source was granted (the allocator answered for each)
             let allot::Allotment { levels, mut fold } = allot(&**source, &items, grant, cost);
             let fold_run: Vec<String> = items.iter().zip(&levels).filter(|(_, level)| **level == Level::Folded).map(|(item, _)| item.key.clone()).collect();
+            // A fold block stands for its run: private when any item it covers is.
+            let fold_visibility = items.iter().zip(&levels).filter(|(_, level)| **level == Level::Folded).fold(crate::perceived::Visibility::Shared, |seen, (item, _)| seen.with(item.visibility));
             if let Some(newest) = fold_run.last() {
                 view.fold_edges.insert(name.to_owned(), newest.clone());
             }
-            let mut rendered: Vec<(u64, usize)> = log.iter().filter(|entry| entry.source == name).map(|entry| (fingerprint(&entry.id.0, &entry.text), entry.text.chars())).collect();
+            let mut rendered: Vec<(u64, usize)> = log.iter().filter(|entry| entry.source == name).map(|entry| (fingerprint(entry.id.key(), &entry.text), entry.text.chars())).collect();
             let mut planned = Vec::new();
             // Her oldest collapsed run is logged, up to the first item this start keeps whole.
             let mut oldest = true;
@@ -471,6 +467,7 @@ impl<T: Block> View<T> {
                 let id = key(name, &item.key);
                 let element = item.id();
                 let item_key = item.key.clone(); // its fingerprint after the level consumed it; once per item per start
+                let visibility = item.visibility;
                 if let Some(held) = logged_level.get(&id) {
                     // Logged: it stands in her log; only a rise past what it holds there renders it
                     // again, at that level, its log entry kept.
@@ -494,7 +491,7 @@ impl<T: Block> View<T> {
                             // Written to the log once, as rendered now.
                             Some(text) if oldest && !logged_level.contains_key(&id) => {
                                 rendered.push((fingerprint(&item_key, &text), text.chars()));
-                                fresh_log.push(log::Logged { source: name.to_owned(), id: id.clone(), element: Some(element), level, text, covers: Vec::new() });
+                                fresh_log.push(log::Logged { source: name.to_owned(), id: id.clone(), element: Some(element), level, text, covers: Vec::new(), visibility });
                                 None
                             }
                             text => text,
@@ -514,10 +511,10 @@ impl<T: Block> View<T> {
                                     let block_id = log::fold_id(name, fold_run.first().map_or("", String::as_str), fold_run.last().map_or("", String::as_str)); // map_or: a fold block always has a run
                                     if oldest {
                                         fold_at = Some((true, fresh_log.len()));
-                                        fresh_log.push(log::Logged { source: name.to_owned(), id: block_id, element: None, level, text: block, covers: vec![id] });
+                                        fresh_log.push(log::Logged { source: name.to_owned(), id: block_id, element: None, level, text: block, covers: vec![id], visibility: fold_visibility });
                                     } else {
                                         fold_at = Some((false, 0));
-                                        planned.push(Planned { source: index, id: block_id, element: None, level, text: block });
+                                        planned.push(Planned { source: index, id: block_id, element: None, level, text: block, visibility: fold_visibility });
                                     }
                                 }
                             }
@@ -527,7 +524,7 @@ impl<T: Block> View<T> {
                 };
                 if let Some(text) = text {
                     rendered.push((fingerprint(&item_key, &text), text.chars()));
-                    planned.push(Planned { source: index, id, element: Some(element), level, text });
+                    planned.push(Planned { source: index, id, element: Some(element), level, text, visibility });
                 }
             }
             motion.record(name, rendered);
@@ -540,7 +537,7 @@ impl<T: Block> View<T> {
         // they collapsed.
         let log_blocks: Vec<Planned<T>> = all_log
             .iter()
-            .map(|entry| Planned { source: sources_n, id: entry.id.clone(), element: entry.element, level: entry.level, text: entry.text.clone() })
+            .map(|entry| Planned { source: sources_n, id: entry.id.clone(), element: entry.element, level: entry.level, text: entry.text.clone(), visibility: entry.visibility })
             .collect();
         let mut planned: Vec<Planned<T>> = Vec::new();
         let mut log_blocks = Some(log_blocks);
@@ -553,13 +550,17 @@ impl<T: Block> View<T> {
         planned.extend(log_blocks.take().unwrap_or_default()); // unwrap_or_default: the log stands last when no source follows it
         let laid = lead_with_what_held(planned, previous);
         let mut order: Vec<String> = Vec::with_capacity(sources_n + 1);
+        let mut front = settled::Front::new(view.epoch.chars());
         for block in laid {
             let name = arranged.sources.get(block.source).map_or(log::LOG, |source| source.name()); // map_or: the index past the sources is her log
             if !order.iter().any(|seen| seen == name) {
                 order.push(name.to_owned());
             }
-            view.epoch.observe(block.id, block.element, block.level, block.text);
+            let chars = block.text.chars();
+            view.epoch.observe(crate::epoch::Sighting { source: block.id, element: block.element, level: block.level, text: block.text, visibility: block.visibility });
+            front.laid(name, chars, view.epoch.events().len(), &motion);
         }
+        view.settled = front.events();
         // Sources that rendered nothing keep their place after the ones that did.
         for name in arranged.sources.iter().map(|source| source.name()).chain([log::LOG]) {
             if !order.iter().any(|seen| seen == name) {
@@ -737,6 +738,7 @@ impl<T: Block> View<T> {
                     (Level::Full, Some(of)) => Level::Repeat { of },
                     (level, _) => level,
                 };
+                let visibility = item.visibility;
                 let element = item.id();
                 let text = match level {
                     Level::Full | Level::Repeat { .. } => Some(crate::source::whole(&**source, item)),
@@ -745,7 +747,7 @@ impl<T: Block> View<T> {
                 };
                 if let Some(text) = text {
                     let chars = text.chars();
-                    if let Observed::Appended { .. } = self.epoch.observe(id, Some(element), level, text) {
+                    if let Observed::Appended { .. } = self.epoch.observe(crate::epoch::Sighting { source: id, element: Some(element), level, text, visibility }) {
                         advance.items += 1;
                         advance.chars += chars;
                         advance.repeats += usize::from(repeat);
@@ -786,25 +788,35 @@ impl<T: Block> View<T> {
     /// longer offers, each with the notice that ends it, for a source of states ([`Source::ended`]).
     /// Its fold block and anything her tail covers are not its items to end.
     fn ended(&self, source: &dyn Source<T>) -> Vec<(SourceId, T)> {
-        let prefix = format!("{}/", source.name());
         let offered: HashSet<String> = source.items().into_iter().map(|item| item.key).collect();
         let mut latest: std::collections::BTreeMap<&SourceId, bool> = std::collections::BTreeMap::new();
-        for event in self.epoch.events().iter().filter(|event| event.source.0.starts_with(&prefix)) {
+        for event in self.epoch.events().iter().filter(|event| event.source.is_of(source.name())) {
             latest.insert(&event.source, event.retired);
         }
         latest
             .into_iter()
             .filter(|(id, retired)| !retired && !self.covered.contains(*id))
             .filter_map(|(id, _)| {
-                let item = &id.0[prefix.len()..];
+                let item = id.key();
                 (!item.starts_with(FOLD_KEY) && !offered.contains(item)).then(|| source.ended(item).map(|notice| (id.clone(), notice)))?
             })
             .collect()
     }
 
+    /// How many of her prompt's leading messages (the head, then this epoch's first events) are its settled front:
+    /// where the next start's prompt is expected to keep the most, so where her checkpoint is worth most.
+    pub fn settled_front(&self) -> usize {
+        self.epoch.head_len() + self.settled
+    }
+
     /// The view in order: the head, then every item as it arrived.
     pub fn render(&self) -> impl Iterator<Item = &T> {
         self.epoch.render()
+    }
+
+    /// [`Self::render`] with who may read each block: what a capture projects her prompt by.
+    pub fn render_visible(&self) -> impl Iterator<Item = (&T, crate::perceived::Visibility)> {
+        self.epoch.render_visible()
     }
 
     /// What she is shown, in prompt order: each block after the head with its occurrence, the
@@ -848,8 +860,7 @@ impl<T: Block> View<T> {
     /// the prefix does not move; only the ids go, or the view would hold one id per item she ever
     /// had. O(folded + covered), paid by the start whose fold edge released them.
     pub fn release(&mut self, source: &str, left: impl Fn(&str) -> bool) {
-        let prefix = format!("{source}/");
-        let gone = |id: &SourceId| id.0.strip_prefix(&prefix).is_some_and(&left);
+        let gone = |id: &SourceId| id.is_of(source) && left(id.key());
         self.folded.retain(|id| !gone(id));
         for entry in &mut self.log {
             entry.covers.retain(|id| !gone(id));
@@ -909,6 +920,7 @@ struct Planned<T> {
     element: Option<crate::cause::ElementId>,
     level: Level,
     text: T,
+    visibility: crate::perceived::Visibility,
 }
 
 /// A start's blocks in the order that shares the most with the epoch it replaces: the previous

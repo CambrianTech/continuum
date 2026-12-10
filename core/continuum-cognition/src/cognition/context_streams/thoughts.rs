@@ -13,18 +13,29 @@ use crate::cognition::result_store::reopen::Reopen;
 /// One entry of her interior chain.
 enum Entry {
     Thought(ThoughtRecord),
-    Settled(String),
+    /// A settled answer, and the room she settled it in.
+    Settled(String, Option<uuid::Uuid>),
 }
 
 pub(crate) struct Thoughts<'a> {
     pub memory: &'a WorkingMemory,
     /// Whose occurrences these are (`super::element`).
     pub persona: uuid::Uuid,
+    /// The activity whose view these feed: only its thoughts are here (`super::activity`).
+    pub activity: continuum_persona_engine::protocol::ActivityId,
 }
 
 /// The source's name: her view's fold edge for it is what bounds her thought log
 /// (`WorkingMemory::release_folded`).
 pub(crate) const NAME: &str = "thoughts";
+
+/// What each of her thoughts and settled answers says it is, on its own line: her view only appends, so a
+/// thought lands far below the source banner, and a bare "- text" in the user role read as someone
+/// instructing her ("The user wants me to take a turn", Aiko on the M5, 2026-12-01 20:30Z: 175 of 182
+/// messages user-role, her own reasoning among them, quoted back as her orders).
+/// The labels the speech gate refuses as openers (`framing_echo::OWN_THOUGHT_LABEL`); a test keeps them together.
+const THOUGHT: &str = "- (my own thought) ";
+const SETTLED: &str = "- (I settled) ";
 
 impl Thoughts<'_> {
     /// The key her view holds thought `occurrence` under: its id.
@@ -44,18 +55,23 @@ impl Thoughts<'_> {
         // M5, 2026-10-24: a share-of-window cut re-appended every thought on every act).
         let id = element(persona, Producer::Thought, &occurrence.to_be_bytes());
         let cause = previous.replace(id).map_or(Cause::Root(Origin::ActivityStart), Cause::Of);
-        match entry {
-            Entry::Settled(text) => {
-                let summary = continuum_context::levels::summarize(&text, continuum_context::levels::Shape::Output).map(|summary| ContextMessage::user(format!("- {summary}")));
-                Item::occurrence(id, cause, ContextMessage::user(format!("- {text}"))).with_summary(summary)
+        // What she thought or settled in her mind room is hers alone (CONTINUUM-ENGINE 5.1).
+        let visibility = super::visibility_in(persona, match &entry {
+            Entry::Thought(record) => record.room,
+            Entry::Settled(_, room) => *room,
+        });
+        let item = match entry {
+            Entry::Settled(text, _) => {
+                let summary = continuum_context::levels::summarize(&text, continuum_context::levels::Shape::Output).map(|summary| ContextMessage::user(format!("{SETTLED}{summary}")));
+                Item::occurrence(id, cause, ContextMessage::user(format!("{SETTLED}{text}"))).with_summary(summary)
             }
             Entry::Thought(record) => {
-                let summary = record.summary.map(|summary| ContextMessage::user(format!("- {summary}")));
-                let pointer = |handle: &str| ContextMessage::user(format!("- (thought #{occurrence}, saved: {})", Reopen::Output(handle)));
+                let summary = record.summary.map(|summary| ContextMessage::user(format!("{THOUGHT}{summary}")));
+                let pointer = |handle: &str| ContextMessage::user(format!("{THOUGHT}(#{occurrence}, saved: {})", Reopen::Output(handle)));
                 match record.body {
                     // Resident: her whole thought, collapsing to its saved whole once there is one.
                     ThoughtBody::Resident { text, saved } => {
-                        Item::occurrence(id, cause, ContextMessage::user(format!("- {text}"))).with_summary(summary).with_pointer(saved.as_deref().map(pointer))
+                        Item::occurrence(id, cause, ContextMessage::user(format!("{THOUGHT}{text}"))).with_summary(summary).with_pointer(saved.as_deref().map(pointer))
                     }
                     // Shed to its handle: what is resident is its summary, else its pointer; the whole
                     // is priced from its measured length and loaded when the allocation grants it.
@@ -68,11 +84,12 @@ impl Thoughts<'_> {
                         Item::occurrence(id, cause, resident)
                             .with_summary(summary)
                             .with_pointer(pointer)
-                            .with_stored(Some(StoredWhole { chars: chars.get() + "- ".len(), handle, content: Content::Absent }))
+                            .with_stored(Some(StoredWhole { chars: chars.get() + THOUGHT.len(), handle, content: Content::Absent }))
                     }
                 }
             }
-        }
+        };
+        item.with_visibility(visibility)
     }
 }
 
@@ -88,13 +105,16 @@ impl Source<ContextMessage> for Thoughts<'_> {
     fn items(&self) -> Vec<Item<ContextMessage>> {
         // Her thought log (`working_memory::thought_log`: every thought, across a turn of many acts
         // and a restart) and the answers she settled, in the one sequence of her memory.
-        let mut entries: Vec<(u64, Entry)> = self.memory.thoughts().into_iter().map(|record| (record.occurrence, Entry::Thought(record))).collect();
+        // Only this activity's: another activity's thoughts are its own view's, never piled here.
+        let mine = |room: Option<uuid::Uuid>| super::activity::holds(self.activity, room);
+        let mut entries: Vec<(u64, Entry)> =
+            self.memory.thoughts().into_iter().filter(|record| mine(record.room)).map(|record| (record.occurrence, Entry::Thought(record))).collect();
         entries.extend(
             self.memory
                 .recent_entries()
                 .into_iter()
-                .filter(|entry| entry.kind == WmKind::Settlement)
-                .map(|entry| (entry.occurrence, Entry::Settled(entry.text))),
+                .filter(|entry| entry.kind == WmKind::Settlement && mine(entry.room))
+                .map(|entry| (entry.occurrence, Entry::Settled(entry.text, entry.room))),
         );
         entries.sort_by_key(|(occurrence, _)| *occurrence);
         if entries.is_empty() {
@@ -127,7 +147,7 @@ impl Source<ContextMessage> for Thoughts<'_> {
     fn fold(&self, folded: &[Item<ContextMessage>]) -> Option<ContextMessage> {
         let saved = folded.iter().rev().find_map(|item| item.stored())?;
         Some(ContextMessage::user(format!(
-            "- [{} earlier thoughts folded; the newest of them reopens with {}]",
+            "- [{} of my earlier thoughts folded; the newest of them reopens with {}]",
             folded.len(),
             Reopen::Output(&saved.handle)
         )))
@@ -139,12 +159,20 @@ impl Source<ContextMessage> for Thoughts<'_> {
     fn load(&self, item: &Item<ContextMessage>) -> Option<ContextMessage> {
         let stored = item.stored()?;
         let body = crate::cognition::result_store::saved_whole(self.persona, &stored.handle).ok()?;
-        Some(ContextMessage::user(format!("- {body}")))
+        Some(ContextMessage::user(format!("{THOUGHT}{body}")))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    // what this catches: the view relabelled while the speech gate still refuses the old words, so her
+    // interior opened with the new label is spoken in a room
+    #[test]
+    fn her_view_labels_are_the_ones_the_speech_gate_refuses() {
+        use crate::cognition::framing_echo::{OWN_SETTLED_LABEL, OWN_THOUGHT_LABEL};
+        assert_eq!((super::THOUGHT.to_owned(), super::SETTLED.to_owned()), (format!("- ({OWN_THOUGHT_LABEL}) "), format!("- ({OWN_SETTLED_LABEL}) ")));
+    }
+
     use super::*;
     use continuum_context::cost::{Chars, Estimate};
     use continuum_context::epoch::Block;
@@ -153,7 +181,7 @@ mod tests {
     fn shed(persona: uuid::Uuid, occurrence: u64) -> Item<ContextMessage> {
         let id = element(persona, Producer::Thought, &occurrence.to_be_bytes());
         let handle = format!("thought-{occurrence:08}");
-        let pointer = ContextMessage::user(format!("- (thought #{occurrence}, saved: {})", Reopen::Output(&handle)));
+        let pointer = ContextMessage::user(format!("{THOUGHT}(#{occurrence}, saved: {})", Reopen::Output(&handle)));
         Item::occurrence(id, Cause::Root(Origin::ActivityStart), pointer.clone())
             .with_pointer(Some(pointer))
             .with_stored(Some(StoredWhole { chars: 2_000, handle, content: Content::Absent }))
@@ -167,7 +195,7 @@ mod tests {
     fn her_thoughts_floor_at_one_fold_line_however_many_she_has() {
         let memory = WorkingMemory::new(8);
         let persona = uuid::Uuid::from_u128(7);
-        let source = Thoughts { memory: &memory, persona };
+        let source = Thoughts { memory: &memory, persona, activity: crate::cognition::context_streams::activity::of_room(uuid::Uuid::nil()) };
         let run = |n: u64| (1..=n).map(|occurrence| shed(persona, occurrence)).collect::<Vec<_>>();
         let few = continuum_context::view::floor(&Chars, &source, &run(100));
         let many = continuum_context::view::floor(&Chars, &source, &run(1_000));
@@ -175,6 +203,6 @@ mod tests {
         assert!(few < 2 * one_pointer, "100 thoughts floor at {few} chars, more than one line");
         assert!(many <= few + 8, "1,000 thoughts floor at {many} chars against {few} for 100: the floor grows with her log");
         let folded = source.fold(&run(1_000)).map(|m| m.text().to_owned()).unwrap_or_default(); // unwrap_or_default: an empty line fails below
-        assert!(folded.contains("1000 earlier thoughts") && folded.contains("thought-00001000"), "{folded}");
+        assert!(folded.contains("1000 of my earlier thoughts") && folded.contains("thought-00001000"), "{folded}");
     }
 }

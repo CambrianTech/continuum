@@ -1,3 +1,4 @@
+use crate::inference::backends::persona_scheduler::lane_capture::LaneCapture;
 use super::*;
 
 /// Explicit prebuilt validation, with no scheduler, persona, network or persistence.
@@ -10,7 +11,7 @@ pub fn validate_embedding_model(
         path,
         ModelParams {
             n_gpu_layers: 0,
-            use_mmap: true,
+            load: llama::WeightLoad::ByDevice,
         },
     )?;
     let load_ms = started.elapsed().as_millis() as u64;
@@ -42,14 +43,33 @@ pub(super) fn embed_model(model: &Model, texts: &[String]) -> Result<Vec<Vec<f32
 
 /// A caller-issued nonzero generation window; model metadata cannot create one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GenerationAllocation(std::num::NonZeroU32);
+pub struct GenerationAllocation {
+    tokens: std::num::NonZeroU32,
+    streams: std::num::NonZeroU32,
+    minds: std::num::NonZeroU32,
+}
 
 impl GenerationAllocation {
-    pub fn new(tokens: std::num::NonZeroU32) -> Self {
-        Self(tokens)
+    /// Each mind's whole window of `tokens`, with `streams` whole windows of cells and as many minds resident: the
+    /// allocation of a caller that names no roster (a test, a single-purpose lane).
+    pub fn new(tokens: std::num::NonZeroU32, streams: std::num::NonZeroU32) -> Self {
+        Self { tokens, streams, minds: streams }
     }
+    /// The Core's pool: `streams` whole windows of cells, and `minds` resident at once, each a sequence of it.
+    pub fn pool(tokens: std::num::NonZeroU32, streams: std::num::NonZeroU32, minds: std::num::NonZeroU32) -> Self {
+        Self { tokens, streams, minds }
+    }
+    /// How many minds are resident at once.
+    pub fn minds(self) -> std::num::NonZeroU32 {
+        self.minds
+    }
+    /// One mind's window.
     pub fn tokens(self) -> u32 {
-        self.0.get()
+        self.tokens.get()
+    }
+    /// How many minds the Core binds at once.
+    pub fn streams(self) -> std::num::NonZeroU32 {
+        self.streams
     }
 }
 
@@ -87,6 +107,10 @@ pub struct LlamaCppConfig {
     /// Which lane algorithm decides the Core's next step, by its registered name
     /// (`continuum_sage::decide::cases::lane::algorithms`): configuration, never a type in code.
     pub lane_algorithm: &'static str,
+    /// Where the scheduler's lane captures its decisions.
+    pub lane_capture: LaneCapture,
+    /// What every mind's shadow grows with (MIND-PARTS §8c); `None`: minds serve without learning.
+    pub in_work: Option<crate::inference::learning::InWorkPolicy>,
 }
 
 impl Default for LlamaCppConfig {
@@ -107,6 +131,8 @@ impl Default for LlamaCppConfig {
             type_v: KvCacheType::F16,
             mmproj_path: None,
             lane_algorithm: continuum_sage::decide::cases::lane::SERVING,
+            lane_capture: LaneCapture::none(),
+            in_work: None,
         }
     }
 }
@@ -246,7 +272,9 @@ pub struct LlamaCppBackend {
     pub(super) model: Arc<Model>,
     pub(super) config: LlamaCppConfig,
     /// Each persona's view tokens from her last act: her next act tokenizes only past them.
-    pub(super) held_views: super::super::persona_scheduler::HeldViews,
+    pub(super) held_views: Arc<super::super::persona_scheduler::HeldViews>,
+    /// Her generated spans as blocks under this model (`TurnBlocks`), made at her first answered act.
+    pub(super) turn_blocks: OnceLock<Result<Arc<super::TurnBlocks>, super::TurnBlockRefused>>,
     pub(super) model_id: String,
     /// Native weight buffer allocations reported by the loaded model.
     pub(super) weights: llama::WeightAllocation,

@@ -430,6 +430,7 @@ async fn run_inference_probe(
             role: "user".to_string(),
             content: MessageContent::Text(item.content.clone()),
             name: None,
+            generated: None,
         })
         .collect();
 
@@ -457,6 +458,7 @@ async fn run_inference_probe(
         tools: None,
         tail_tools: None,
         view_messages: None,
+        settled_messages: None,
         tool_choice: None,
         // The substrate's cognition contract: JSON-grammar-constrained
         // output. LlamaCpp wires this to GBNF grammar so the sampler
@@ -465,12 +467,12 @@ async fn run_inference_probe(
         // this in `inference/llamacpp_adapter.rs`).
         response_format: Some(ResponseFormat::JsonObject),
         active_adapters: None,
-        request_id: None,
         user_id: None,
         room_id: None,
         purpose: Some("persona_decide_and_respond".to_string()),
         persona_id: None,
         turn_bound: None,
+        ..TextGenerationRequest::mint(Vec::new())
     };
 
     let items_count = items.len();

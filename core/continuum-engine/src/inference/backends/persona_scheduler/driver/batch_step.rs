@@ -1,0 +1,143 @@
+//! One engine step for every bound mind mid-generation (THE-LANE-ON-SAGE.md, open question 1; the engine's
+//! `submit_batch`, e411ea9c48): each her own token at her own position on her own stream under her own genes, decoded
+//! together so the model's weights are read once for all of them, then each sampled from her own row with her own
+//! sampler. Measured on the M5 (Qwen3.6-35B-A3B, 8k each, 2026-11-28): one mind 66.6 tok/s, four in one step 139.0.
+//! A prefilling mind's chunk leads the same step (`prefill_beside`), so her prefill never stalls the minds decoding.
+
+use super::step::{Before, Chunk, Kind, Moved};
+use super::*;
+
+/// One member's outcome: the turn at `index` advanced, ended, or was refused.
+pub(super) type Stepped = (usize, Result<Advanced, TurnError>);
+
+impl Driver<'_, '_> {
+    /// The oldest turn of each bound mind that is mid-generation, in turn order, at most one engine batch of them: the
+    /// members of a batch step.
+    pub(super) fn bound_decoding(&self, turns: &[Turn]) -> Vec<usize> {
+        let mut seen = HashSet::new();
+        turns
+            .iter()
+            .enumerate()
+            .filter(|(_, turn)| seen.insert(turn.id))
+            .filter(|(_, turn)| matches!(turn.phase, Phase::Decoding { .. }) && self.is_bound(turn.id))
+            .map(|(index, _)| index)
+            .take(self.batch.get())
+            .collect()
+    }
+
+    /// Decode one token for each of `members` in one engine step. Every member's outcome is returned: a turn that ends
+    /// at its token (end of generation, a stop, her cap) ends without decoding, and a refused step refuses each member
+    /// it carried.
+    pub(super) fn decode_batch(&mut self, turns: &mut [Turn], members: &[usize]) -> Vec<Stepped> {
+        self.batch_step(turns, None, members)
+    }
+
+    /// The prefilling turn at `lead`, the active mind, takes her next chunk, and every bound mind mid-generation rides
+    /// the same step with her one token (Sarathi's piggyback): the weights are read once for her chunk and their rows,
+    /// so a prefill no longer stalls every decoding mind behind it. A chunk that samples (her prompt's last) or learns
+    /// goes alone: its row and its lesson are hers only. The lead's outcome is among those returned.
+    pub(super) fn prefill_beside(&mut self, turns: &mut [Turn], lead: usize, pos: usize) -> Vec<Stepped> {
+        let riders: Vec<usize> = self.bound_decoding(turns).into_iter().filter(|&index| index != lead).collect();
+        let chunk = match self.plan_chunk(&turns[lead], pos, riders.len()) {
+            Ok(chunk) => chunk,
+            Err(refused) => return vec![(lead, Err(refused))],
+        };
+        if chunk.last || chunk.learns.is_some() || riders.is_empty() {
+            return vec![(lead, self.step_chunk(&mut turns[lead], chunk))];
+        }
+        self.batch_step(turns, Some((lead, chunk)), &riders)
+    }
+
+    /// One engine step: the lead's chunk first, when there is one, then one token for each of `members`.
+    fn batch_step(&mut self, turns: &mut [Turn], lead: Option<(usize, Chunk)>, members: &[usize]) -> Vec<Stepped> {
+        let stepping = Instant::now();
+        let mut outcomes: Vec<Stepped> = Vec::with_capacity(members.len() + 1);
+        // (index, position, generated, token) of each member whose token is decoded, in the engine's caller order
+        let mut going: Vec<(usize, Pos, usize, i32)> = Vec::with_capacity(members.len());
+        let mut steps: Vec<(PersonaId, Step)> = Vec::with_capacity(members.len() + 1);
+        // the lead's chunk is the caller's first tokens; a member's one token is read back after them
+        let lead = lead.and_then(|(index, chunk)| {
+            let turn = &mut turns[index];
+            if turn.req.response_tx.is_closed() {
+                outcomes.push((index, Err(TurnError::CallerReleased)));
+                return None;
+            }
+            turn.spent.longest_gap = turn.spent.longest_gap.max(turn.ready_since.elapsed());
+            steps.push((turn.id, Step { tokens: Tokens::Span { of: Arc::clone(&turn.prompt), from: chunk.pos, to: chunk.end }, from: chunk.from, logits_at_end: false, genes: Arc::clone(&turn.genes), learns: None }));
+            Some((index, chunk))
+        });
+        let lead_rows = match lead.as_ref() {
+            Some((_, chunk)) => chunk.end - chunk.pos,
+            None => 0, // no prefilling mind leads this step
+        };
+        for &index in members {
+            let turn = &mut turns[index];
+            if turn.req.response_tx.is_closed() {
+                outcomes.push((index, Err(TurnError::CallerReleased)));
+                continue;
+            }
+            let (token, pos, generated) = match turn.phase {
+                Phase::Decoding { token, pos, generated } => (token, pos, generated),
+                Phase::Waiting | Phase::Prefilling { .. } => {
+                    outcomes.push((index, Err(TurnError::NothingDecoded)));
+                    continue;
+                }
+            };
+            match self.before_decode(turn, token, pos, generated) {
+                Before::Ends(advanced) => outcomes.push((index, Ok(advanced))),
+                Before::Goes(generated) => {
+                    steps.push((turn.id, Step { tokens: Tokens::One(token), from: pos, logits_at_end: true, genes: Arc::clone(&turn.genes), learns: None }));
+                    going.push((index, pos, generated, token));
+                }
+            }
+        }
+        if !steps.is_empty() {
+            let work: Vec<(PersonaId, &Step)> = steps.iter().map(|(id, step)| (*id, step)).collect();
+            let carried = lead.iter().map(|(index, _)| *index).chain(going.iter().map(|&(index, ..)| index));
+            match self.engine.submit_batch(&work) {
+                Err(refused) => outcomes.extend(carried.map(|index| (index, Err(TurnError::Decode(refused.clone()))))),
+                Ok(()) => match self.engine.settle() {
+                    Err(refused) => outcomes.extend(carried.map(|index| (index, Err(TurnError::Tier(refused.clone()))))),
+                    Ok(()) => {
+                        let took = stepping.elapsed();
+                        if let Some((index, chunk)) = &lead {
+                            let landed = self.chunk_landed(&mut turns[*index], chunk.pos, chunk.end, chunk.labelled, took);
+                            outcomes.push((*index, landed.map(|()| Advanced::Continues)));
+                        }
+                        for (k, &(index, pos, generated, token)) in going.iter().enumerate() {
+                            outcomes.push((index, self.finish_member(&mut turns[index], lead_rows + k, pos, generated, token)));
+                        }
+                    }
+                },
+            }
+        }
+        let took = stepping.elapsed();
+        for (index, outcome) in &outcomes {
+            let turn = &mut turns[*index];
+            let kind = match &lead {
+                Some((at, chunk)) if at == index => Kind { moved: Moved::Prefill { from: chunk.pos }, at: chunk.pos, switched: false },
+                _ => {
+                    turn.spent.gpu += took;
+                    let at = match turn.phase {
+                        Phase::Decoding { pos, .. } => usize::from(pos),
+                        Phase::Waiting | Phase::Prefilling { .. } => 0,
+                    };
+                    Kind { moved: Moved::Decode, at, switched: false }
+                }
+            };
+            self.account(turn, outcome, kind, stepping);
+        }
+        outcomes
+    }
+
+    /// Once the batch landed: her token is hers, and her next is sampled from her own row of the step's output.
+    fn finish_member(&mut self, turn: &mut Turn, row: usize, pos: Pos, generated: usize, token: i32) -> Result<Advanced, TurnError> {
+        self.engine.bound_mut(turn.id).ok_or(TurnError::NoneActive)?.parts_mut().tokens.push(token);
+        let row = i32::try_from(row).map_err(|_| TurnError::TooLong)?;
+        let sampling = Instant::now();
+        let next = self.engine.tier().sample(&mut turn.req.sampler, row)?;
+        turn.spent.sample += sampling.elapsed();
+        turn.phase = Phase::Decoding { token: next, pos: pos.advanced(1).map_err(|_| TurnError::TooLong)?, generated };
+        Ok(Advanced::Continues)
+    }
+}
