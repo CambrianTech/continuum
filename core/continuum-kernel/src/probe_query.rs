@@ -317,11 +317,15 @@ pub fn scan_ledger(
 ) -> Result<Scan, CommandError> {
     // Oldest generation first so a straight append yields chronological order: the
     // sink rotates live → `.1` → `.2`, so higher suffix = older.
-    let mut paths: Vec<PathBuf> = (1..DEFAULT_MAX_LOG_FILES)
+    // KEEP generations (`.1` through `.8`) must all be included — an exclusive range
+    // would drop the oldest generation entirely, making recent rows invisible once the
+    // ring fills past ~25k lines per file. `keep + 1` total files: .N → .1 + live.
+    let mut paths: Vec<PathBuf> = (1..=DEFAULT_MAX_LOG_FILES)
         .rev()
         .map(|n| dir.join(format!("{LEDGER_BASENAME}.{n}")))
         .filter(|p| p.is_file())
         .collect();
+    let live = dir.join(LEDGER_BASENAME);
     let live = dir.join(LEDGER_BASENAME);
     if live.is_file() {
         paths.push(live);
@@ -640,5 +644,42 @@ mod tests {
         .unwrap();
         assert_eq!(s.matched, 1);
         assert_eq!(s.events[0].captured_at_ms, 1);
+    }
+    /// what this catches (#924d603c): an exclusive range `(1..DEFAULT_MAX_LOG_FILES)`
+    /// drops the oldest generation `.8` entirely — after 9+ rotations all KEEP
+    /// generations exist on disk but the scan silently skips one, making recent rows
+    /// invisible once the ring fills past ~25k lines per file.
+    #[test]
+    fn all_keep_generations_are_scanned_including_the_oldest() {
+        let dir = tempfile::tempdir().unwrap();
+        // Create every generation the appender keeps: `.8` down to `.1`, plus live.
+        // Each holds one row with a distinct timestamp so we can verify inclusion.
+        for gen in 1..=DEFAULT_MAX_LOG_FILES {
+            let path = dir.path().join(format!("{LEDGER_BASENAME}.{gen}"));
+            let mut f = File::create(&path).unwrap();
+            writeln!(f, "{}", row("persona.act.observed", (gen as u64) * 100, &format!("gen_{gen}"), ("v", gen))).unwrap();
+        }
+        // Live file gets the newest timestamp.
+        let live = dir.path().join(LEDGER_BASENAME);
+        let mut f = File::create(&live).unwrap();
+        writeln!(f, "{}", row("persona.act.observed", (DEFAULT_MAX_LOG_FILES as u64 + 1) * 100, "live", ("v", "live"))).unwrap();
+
+        let set: HashSet<String> = HashSet::new();
+        let s = scan_ledger(
+            &dir.path().to_path_buf(),
+            &set,
+            None,
+            None,
+            None,
+            20, // plenty of room for all rows
+        )
+        .unwrap();
+        // All 9 files (8 generations + live) should be scanned.
+        assert_eq!(s.matched, 9, "every generation plus live must be found and matched");
+        assert_eq!(s.scanned, 9);
+        assert_eq!(s.sources.len(), 9);
+        // The oldest row (generation `.8`, timestamp 800) should be present.
+        let timestamps: Vec<u64> = s.events.iter().map(|e| e.captured_at_ms).collect();
+        assert!(timestamps.contains(&800), "generation .8 rows must not be silently dropped");
     }
 }
