@@ -14,6 +14,8 @@ use airc_ipc::{codec::read_frame, AttachRequest, AttachStart, DaemonClient, IpcC
 use airc_lib::decode_wire_event;
 use tracing::warn;
 
+use uuid::Uuid;
+
 use crate::routing::airc_realtime::AircRealtimeEnvelope;
 use crate::cognition::conversation::room_event::chat_transcript_message;
 use crate::routing::airc_realtime_wire::{bus_event_from_envelope, envelope_from_event};
@@ -23,6 +25,9 @@ use continuum_mind::chat::import_watermark::ImportWatermark;
 use continuum_mind::chat::line_store::{LineImporter, PostedLine};
 use crate::ipc::positron_wall_source::WALL_CHANGED;
 use crate::runtime::MessageBus;
+use std::collections::HashSet;
+
+
 
 /// One attach stream per ROOM, spawned at most once — the registry the room
 /// ADOPTION path (positron_presence's refresher, #2606) calls so every room
@@ -378,8 +383,8 @@ pub async fn publish_transcript_event(
     // someone other than its transport author reaches perception, the store and the projection only
     // when this core's publication obligation proves it; otherwise it is refused here, said, and
     // dropped, never relabeled.
-    let delegated = match attribution_gate(event, lines).await? {
-        Gate::Pass { delegated } => delegated,
+    let (delegated, validated_message_id) = match attribution_gate(event, lines).await? {
+        Gate::Pass { delegated, validated_message_id } => (delegated, validated_message_id),
         Gate::Refused => return Ok(()),
     };
     // THE STORE FIRST, ONCE (Slice P; Codex on #5696): a room line is imported, awaited, before
@@ -389,7 +394,7 @@ pub async fn publish_transcript_event(
     // a line imported but not yet fed when the core died is not re-fed on replay.
     let decoded = envelope_from_event(event);
     let chat_line = match &decoded {
-        Ok(None) => posted_from_message(event),
+                Ok(None) => posted_from_message(event, validated_message_id),
         Ok(Some(envelope)) => posted_from_envelope(envelope, event).map(|mut line| {
             line.retires_publication = delegated;
             line
@@ -550,7 +555,7 @@ fn posted_from_envelope(
 
 /// Whether a line may be consumed, decided by attribution.
 enum Gate {
-    Pass { delegated: bool },
+    Pass { delegated: bool, validated_message_id: Option<Uuid> },
     Refused,
 }
 
@@ -563,11 +568,21 @@ async fn attribution_gate(event: &airc_core::TranscriptEvent, lines: &dyn LineIm
     use crate::routing::airc_realtime_wire::SenderClaim;
     let claim = claimed_sender(event);
     if claim == SenderClaim::Absent || claim == SenderClaim::Named(event.peer_id) {
-        return Ok(Gate::Pass { delegated: false });
+        // No delegation claim. Only trust HEADER_CONTINUUM_EVENT_ID for known senders
+        // (operator/agent runtime), whose publish_as_sender sets it; reject unvalidated
+        // headers from foreign peers to keep row identity anchored to verified ownership.
+        let validated_message_id =
+            if is_self_peer(&event.peer_id) { claimed_message(event) } else { None };
+        return Ok(Gate::Pass { delegated: false, validated_message_id });
     }
-    let obligation = match claimed_message(event) {
-        Some(id) => lines.publication(id).await?,
-        None => None,
+    // Validate HEADER_CONTINUUM_EVENT_ID against publication record; the validated
+    // id is passed downstream to posted_from_message so it can safely override message_id.
+    let (obligation, validated_message_id) = match claimed_message(event) {
+        Some(id) => {
+            let pub_record = lines.publication(id).await?;
+            if pub_record.is_some() { (pub_record, Some(id)) } else { (None, None) }
+        }
+        None => (None, None),
     };
     // The line as received, from the one chat_transcript decoder (its claimed sender, its text and
     // media); a line that does not decode matches no publication.
@@ -579,8 +594,8 @@ async fn attribution_gate(event: &airc_core::TranscriptEvent, lines: &dyn LineIm
         _ => None,
     };
     match attribute(event.peer_id, claim, event.room_id, obligation.as_ref(), received) {
-        Attribution::Author(_) => Ok(Gate::Pass { delegated: false }),
-        Attribution::Delegated { .. } => Ok(Gate::Pass { delegated: true }),
+        Attribution::Author(_) => Ok(Gate::Pass { delegated: false, validated_message_id }),
+        Attribution::Delegated { .. } => Ok(Gate::Pass { delegated: true, validated_message_id }),
         Attribution::Refused { claimed, reason } => {
             continuum_base::probe!(
                 class = "airc.inbound.delegation_refused",
@@ -593,6 +608,18 @@ async fn attribution_gate(event: &airc_core::TranscriptEvent, lines: &dyn LineIm
             Ok(Gate::Refused)
         }
     }
+}
+
+/// Check whether a peer id belongs to one of this process's own runtimes
+/// (operator or agent). Read fresh at call time — no snapshot, no threading.
+fn is_self_peer(peer_id: &airc_core::PeerId) -> bool {
+    let op = crate::persona::operator_peer::operator_runtime()
+        .map(|rt| rt.airc().peer_id())
+        .is_some_and(|id| id == *peer_id);
+    if op { return true; }
+    crate::persona::operator_peer::agent_runtime()
+        .map(|rt| rt.airc().peer_id())
+        .is_some_and(|id| id == *peer_id)
 }
 
 /// The typed line of a room event, from its header (kind, ids, addressee) and its decoded text;
@@ -650,14 +677,27 @@ fn capacity_offer_from_envelope(
 /// authoritative `peer_id`, and the projection resolves name / kind /
 /// integrations downstream from the roster (presence cards). Identity
 /// is a presence fact, never a message fact — see
-/// `airc-to-positron-chat-projection`. airc's `event_id` IS the stable
-/// `message_id` (same event → same id across replay + peers).
-fn posted_from_message(event: &airc_core::TranscriptEvent) -> Option<PostedLine> {
+/// `airc-to-positron-chat-projection`. When no custom event-id header is
+/// present, airc's own `event_id` IS the stable `message_id` (same event
+/// → same id across replay + peers). When one is present (the operator
+/// self-peer path), it overrides so loopback dedupes against the row
+/// `persist()` already created.
+fn posted_from_message(
+    event: &airc_core::TranscriptEvent,
+    validated_message_id: Option<Uuid>,
+) -> Option<PostedLine> {
     if event.kind != TranscriptKind::Message {
         return None;
     }
     let content = event.body.as_ref()?.as_text()?;
-    posted_line(event, content.to_string())
+    let mut line = posted_line(event, content.to_string())?;
+    // Only override message_id when attribution_gate validated HEADER_CONTINUUM_EVENT_ID —
+    // either via publication lookup (delegation path) or by matching a known runtime
+    // (self-peer publish_as_sender). Keeps row identity anchored to verified ownership.
+    if let Some(id) = validated_message_id {
+        line.message_id = id;
+    }
+    Some(line)
 }
 
 /// Project a `WallPostPublished` transcript event into the `wall:changed`
