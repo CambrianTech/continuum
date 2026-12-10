@@ -9,7 +9,7 @@
 use std::sync::{Arc, Weak};
 
 use continuum_blocks::link::{Link, Mapping};
-use continuum_blocks::pager::{PageRefusal, Ranked, Subtree};
+use continuum_blocks::pager::{leaving, PageRefusal, Ranked, Subtree};
 use continuum_blocks::slab::{Slab, Started};
 use continuum_blocks::{Placement, TierKind};
 use continuum_flow::dataflow::{Publisher, Snapshot, TopicName};
@@ -79,17 +79,15 @@ pub fn plan<K>(memory: &KindLedger, ranked: &[Ranked<K>], memory_tier: TierKind)
     // the plan outlives the ranking (it goes to relief's worker): each step holds the region by its handle
     let step = |region: &Ranked<K>, to: Placement| (Ranked { slab: Arc::clone(&region.slab), worth: region.worth }, to);
     if over > 0 {
-        let mut candidates: Vec<&Ranked<K>> = ranked.iter().filter(|region| region.slab.placement() == in_memory).collect();
-        candidates.sort_by(|a, b| a.worth.total_cmp(&b.worth));
         let mut freed = 0u64;
-        return candidates
+        return leaving(ranked.iter().map(|region| Ranked { slab: Arc::clone(&region.slab), worth: region.worth }), in_memory)
             .into_iter()
             .take_while(|region| {
                 let more = freed < over;
                 freed += region.slab.capacity() as u64;
                 more
             })
-            .map(|region| step(region, Placement::Paged))
+            .map(|region| step(&region, Placement::Paged))
             .collect();
     }
     let back = ranked
