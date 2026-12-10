@@ -90,11 +90,13 @@ impl ServingDaemonModule {
 
     /// A policy may keep the previous geometry. A new intent may authorize that
     /// same model, but cannot authorize a model absent from its candidate snapshot.
+    /// Returns true if it re-published the previous plan (caller should return Decided).
     pub(super) fn retain_plan_for_intent(
         &self,
         intent_revision: u64,
         candidates: &[ModelFootprint],
-    ) {
+        usable_bytes: u64,
+    ) -> bool {
         let previous = self.plan_tx.borrow().clone();
         if previous.intent_revision != intent_revision
             && previous.plan.as_ref().is_some_and(|p| {
@@ -103,8 +105,25 @@ impl ServingDaemonModule {
                     .any(|c| c.model_id == p.base_model.model_id)
             })
         {
-            self.publish_plan_snapshot(intent_revision, previous.plan);
+            // Check whether the retained plan still fits on live capacity.
+            // If it does, keep standing; if not, clear it so a new plan can be planned
+            // from scratch (card 47deeddb: never report retained intent as live capacity).
+            let Some(retained) = previous.plan.as_ref() else {
+                self.publish_plan_snapshot(intent_revision, None);
+                return false;
+            };
+            let fits = candidates.iter().find_map(|c| {
+                (c.model_id == retained.base_model.model_id)
+                    .then(|| c.window_within(retained.lanes, usable_bytes))
+            });
+            if fits.is_some_and(|w| w >= retained.served_context_window) {
+                self.publish_plan_snapshot(intent_revision, previous.plan.clone());
+                return true;
+            }
+            // Does not fit — clear so the next tick plans fresh
+            self.publish_plan_snapshot(intent_revision, None);
         }
+        false
     }
 
     /// The test seam's budget: `budget` as the host figure, with the credit fact the live

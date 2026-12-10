@@ -688,6 +688,8 @@ fn shadow_params(shadow: &Shadow, data: *mut c_void) -> sys::llama_opt_params {
         static_admission_data: data,
         workspace_admission: Some(workspace_admitted),
         workspace_admission_data: data,
+        static_storage: None,
+        static_storage_data: std::ptr::null_mut(),
     }
 }
 
