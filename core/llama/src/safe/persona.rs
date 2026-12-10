@@ -17,6 +17,14 @@ pub struct PersonaOwner {
 
 /// A refusal from the fork, by its status name (`llama_persona_status_name`). Every refusal
 /// leaves both sides as they were.
+/// The fork refused a mind's row allowance: the context is not a unified pool, or the rows are none or more than
+/// the pool's cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a mind's storage cannot hold {rows} rows of this context: it is not a pool, or the pool has fewer cells")]
+pub struct PoolRowsRefused {
+    pub rows: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("persona move refused: {name}{}", io.map(|io| format!(" at {:?}, OS error {}", io.step, io.os_error)).unwrap_or_default())]
 pub struct PersonaRefusal {
@@ -244,6 +252,19 @@ impl PersonaBlocks {
     pub fn storage_bytes(ctx: &mut Context<'_>) -> usize {
         // SAFETY: `ctx` is a live context; the fork only reads its layout.
         unsafe { sys::llama_persona_storage_bytes(ctx.as_ptr()) }
+    }
+
+    /// Say the rows one mind's storage holds in a unified pool. A pool's stream is every mind's cells together,
+    /// so its width is no mind's: the owner of the node's memory sets this from what each mind needs and sets it
+    /// again when that changes. [`Self::storage_bytes`] and [`Self::attach_storage`] read it, and storage already
+    /// attached keeps the rows it was built with. Until it is set a pool has no storage.
+    pub fn set_pool_rows(ctx: &mut Context<'_>, rows: u32) -> Result<(), PoolRowsRefused> {
+        // SAFETY: `ctx` is a live context; the fork checks its layout and the rows against the pool's cells.
+        if unsafe { sys::llama_persona_pool_set_rows(ctx.as_ptr(), rows) } {
+            Ok(())
+        } else {
+            Err(PoolRowsRefused { rows })
+        }
     }
 
     /// Build her KV storage over `memory..memory+len`, once, before her first bind: from then on binding

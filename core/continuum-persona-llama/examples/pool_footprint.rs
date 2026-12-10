@@ -5,7 +5,7 @@
 //!
 //! cargo run --release --features metal,test-fixtures --example pool_footprint -- <model.gguf> <window> <windows> <minds> <ubatch>
 
-use llama::{ContextParams, FlashAttn, Held, KvLayout, Model, ModelParams, PersonaBlocks, WeightLoad};
+use llama::{Batch, ContextParams, FlashAttn, Held, KvLayout, Model, ModelParams, PersonaBlocks, WeightLoad};
 
 fn arg(args: &[String], i: usize, what: &str) -> Result<u32, String> {
     args.get(i).ok_or(format!("missing {what}"))?.parse().map_err(|e| format!("{what}: {e}"))
@@ -15,9 +15,16 @@ fn mib(bytes: u64) -> f64 {
     bytes as f64 / (1u64 << 20) as f64
 }
 
-fn read(model: &Model, name: &str, n_ctx: u32, sequences: u32, ubatch: u32, kv: KvLayout) -> Result<(), String> {
+/// `rows`: the rows one mind's storage holds, which a pool is told and a stream already is.
+fn read(model: &Model, name: &str, n_ctx: u32, sequences: u32, ubatch: u32, kv: KvLayout, rows: Option<u32>) -> Result<(), String> {
     let params = ContextParams { n_ctx, n_batch: ubatch, n_ubatch: ubatch, n_seq_max: sequences, kv, flash_attn: FlashAttn::Enabled, ..ContextParams::default() };
     let mut ctx = model.new_context(params)?;
+    if let Some(rows) = rows {
+        PersonaBlocks::set_pool_rows(&mut ctx, rows).map_err(|e| e.to_string())?;
+    }
+    // One token first: a pool takes its worst-case reserve at a mind's rows at the first decode after they are said
+    // (fork 68aedb817), so what a context holds before any decode is not what a serving one holds.
+    ctx.decode(&Batch::for_tokens(vec![1])).map_err(|e| e.to_string())?;
     let mut held = Held::default();
     ctx.held(&mut held).map_err(|e| e.to_string())?;
     println!("{name}: n_ctx {} n_ctx_seq {} sequences {}", ctx.n_ctx(), ctx.n_ctx_seq(), ctx.n_seq_max());
@@ -35,6 +42,6 @@ fn main() -> Result<(), String> {
     let (window, windows, minds, ubatch) = (arg(&args, 2, "window")?, arg(&args, 3, "windows")?, arg(&args, 4, "minds")?, arg(&args, 5, "ubatch")?);
     let cells = window.checked_mul(windows).ok_or("the windows exceed a context")?;
     let model = Model::load(path, ModelParams { n_gpu_layers: 99, load: WeightLoad::ByDevice }).map_err(|e| e.to_string())?;
-    read(&model, "streams", cells, windows, ubatch, KvLayout::Streams)?;
-    read(&model, "pool", cells, minds, ubatch, KvLayout::Pool)
+    read(&model, "streams", cells, windows, ubatch, KvLayout::Streams, None)?;
+    read(&model, "pool", cells, minds, ubatch, KvLayout::Pool, Some(window))
 }
