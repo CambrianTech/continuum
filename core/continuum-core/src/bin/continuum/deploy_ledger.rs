@@ -333,20 +333,31 @@ pub(super) fn build_key_in(repo: &Path, tip: &str) -> Option<String> {
 /// Git in the deploy tree, never recursing into a submodule by itself
 /// ([`continuum_git::submodules::NO_RECURSION`]: `align` alone moves them).
 pub(super) fn git_in(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let out = std::process::Command::new("git")
-        .current_dir(repo)
-        .args(continuum_git::submodules::NO_RECURSION)
-        .args(args)
-        .output()
-        .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
-    if !out.status.success() {
-        return Err(format!(
-            "git {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+    let repo_str = repo.to_string_lossy();
+    let mut all = vec!["-C", repo_str.as_ref()];
+    all.extend_from_slice(args);
+    all.extend_from_slice(continuum_git::submodules::NO_RECURSION.as_slice());
+    let out = continuum_core::system_resources::bounded_command::capture(
+        "git",
+        &all,
+        std::time::Duration::from_secs(30),
+    );
+    match out {
+        continuum_core::system_resources::bounded_command::Captured::Exited { code, stdout: out_stdout, stderr: out_stderr, .. } => {
+            if code != Some(0) {
+                return Err(format!(
+                    "git {} failed: {}",
+                    args.join(" "),
+                    String::from_utf8_lossy(out_stderr.as_bytes()).trim()
+                ));
+            }
+            Ok(String::from_utf8_lossy(out_stdout.as_bytes()).trim().to_string())
+        }
+        continuum_core::system_resources::bounded_command::Captured::TimedOut => {
+            Err(format!("git {} timed out", args.join(" ")))
+        }
+        _ => Err("git: unstartable or error".into()),
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// The deploy tree's `index.lock`, judged and (when stale) removed. `Ok(true)` = the tree
@@ -395,7 +406,7 @@ pub(super) async fn running_build_sha() -> Option<String> {
 /// checks out code for deployment — a detached worktree created by `git worktree add --detach`,
 /// never the tracked main tree. The main checkout stays clean so agents' edits are preserved.
 pub(super) fn deploy_worktree_path() -> Option<PathBuf> {
-    continuum_core::paths::continuum_home()
+        continuum_core::paths::continuum_home().ok()
         .map(|home| home.join("cache/deploy-checkout"))
 }
 
@@ -409,7 +420,7 @@ pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, 
     // Check if a valid worktree already exists for this tip.
     if worktree.is_dir() {
         // Verify it's actually a git worktree and points at the right commit.
-        let head = crate::system_resources::bounded_command::probe(
+        let head = continuum_core::system_resources::bounded_command::probe(
             "git",
             &["-C", worktree.to_string_lossy().as_ref(), "-c", "submodule.recurse=false", "rev-parse", "--short", "HEAD"]
                 .iter()
@@ -417,8 +428,8 @@ pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, 
                 .collect::<Vec<_>>(),
             std::time::Duration::from_secs(30),
         );
-        if let Some(out) = head.and_then(|o| o.status.success().then_some(o)) {
-            let current_head = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if let Some(out) = head.stdout_if_ok() {
+            let current_head = out.trim().to_string();
             // Compare short SHA (7+ chars is enough for equality check).
             let tip_short = &tip[..=10];
             if current_head == tip_short || current_head.starts_with(tip) {
@@ -426,7 +437,7 @@ pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, 
             }
         }
         // Existing worktree points at a different commit — remove it to recreate.
-        let _ = crate::system_resources::bounded_command::capture(
+        let _ = continuum_core::system_resources::bounded_command::capture(
             "git",
             &["-C", repo.to_string_lossy().as_ref(), "worktree", "remove", "--force", worktree.to_string_lossy().as_ref()]
                 .iter()
@@ -437,17 +448,22 @@ pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, 
     }
 
     // Create the detached worktree.
-    let result = crate::system_resources::bounded_command::capture(
+    let result = continuum_core::system_resources::bounded_command::capture(
         "git",
-        &["-C", repo.to_string_lossy().as_ref(), "worktree", "add", "--detach", "-b", &format!("deploy-{tip}"), "-q"]
+        &[
+            "-C", repo.to_string_lossy().as_ref(),
+            "worktree", "add", "--detach",
+            "-b", &format!("deploy-{tip}"), "-q"
+        ]
             .iter()
+            .copied()
             .chain(std::iter::once(worktree.to_string_lossy().as_ref()))
             .chain(std::iter::once(tip))
             .collect::<Vec<_>>(),
         std::time::Duration::from_secs(60),
     );
     match result {
-        crate::system_resources::bounded_command::Captured::Exited { success, .. } if success => {}
+                continuum_core::system_resources::bounded_command::Captured::Exited { code, .. } if code == Some(0) => {}
         _ => return Err("deploy-consume: cannot create the deploy worktree at {}; check git logs"
             .to_string()),
     }
@@ -455,15 +471,19 @@ pub(super) fn ensure_deploy_worktree(repo: &Path, tip: &str) -> Result<PathBuf, 
     // Align submodules in the new worktree (they share `.git/modules` with the main repo,
     // but the working trees need to be initialized).
     continuum_git::submodules::align(&worktree, &|args: &[&str]| {
-        let out = crate::system_resources::bounded_command::probe(
+        let out = continuum_core::system_resources::bounded_command::probe(
             "git",
-            &["-C", worktree.to_string_lossy().as_ref(), "-c", "submodule.recurse=false"]
+            &[
+                "-C", worktree.to_string_lossy().as_ref(),
+                "-c", "submodule.recurse=false"
+            ]
                 .iter()
+                .copied()
                 .chain(args.iter().copied())
                 .collect::<Vec<_>>(),
             std::time::Duration::from_secs(60),
         );
-        out.stdout_if_ok().map(|s| s.trim().to_string())
+                out.stdout_if_ok().map(|s| s.trim().to_string()).ok_or_else(|| "no output".into())
     })?;
 
     Ok(worktree)

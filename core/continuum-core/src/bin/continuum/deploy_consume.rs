@@ -136,7 +136,7 @@ pub(super) async fn deploy_consume(options: DeployConsumeOptions) -> Result<(), 
         // this lease cannot exclude arbitrary manually launched noncooperating binaries.
         let cli = retry_launcher(&running_core_provenance("deploy/consumer-capability", "resource retry rollout").await?)?;
         verify_consumer_protocol(&cli).await?;
-        let _ = continuum_cli_lifecycle::supervisor_ops::verify_registered_consumer(&root).await.ok();
+        continuum_cli_lifecycle::supervisor_ops::verify_registered_consumer(&root).await?;
         let claim_path = continuum_cli_lifecycle::deploy_claim::claim_path(&root);
         if claim_path.exists() && continuum_cli_lifecycle::deploy_claim::read(&root).is_none() {
             return Err("deploy claim is unreadable; preserve it and resolve ownership before resource retry".into());
@@ -297,15 +297,16 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
                 // checkout follows the tip's pin, registered or not, and none is cloned
                 // (2026-09-27 #4437; card a1e1af51, enrico's unregistered engine checkout).
                 continuum_git::submodules::align(&worktree, &|args: &[&str]| {
-                    let out = crate::system_resources::bounded_command::probe(
+                    let out = continuum_core::system_resources::bounded_command::probe(
                         "git",
                         &["-C", worktree.to_string_lossy().as_ref(), "-c", "submodule.recurse=false"]
                             .iter()
+                            .copied()
                             .chain(args.iter().copied())
                             .collect::<Vec<_>>(),
                         std::time::Duration::from_secs(60),
                     );
-                    out.stdout_if_ok().map(|s| s.trim().to_string())
+                                        out.stdout_if_ok().map(|s| s.trim().to_string()).ok_or_else(|| "no output".into())
                 })?;
                 // The dark build locates tools/scripts/start-server.sh by walking UP FROM
                 // THE CWD, and a scheduled task starts in System32 — the same wall the
@@ -343,15 +344,16 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
                             // like. The next pass moves on toward the tip.
                             git_in(&worktree, &["checkout", "--quiet", "--detach", &key])?;
                             continuum_git::submodules::align(&worktree, &|args: &[&str]| {
-                                let out = crate::system_resources::bounded_command::probe(
+                                                                let out = continuum_core::system_resources::bounded_command::probe(
                                     "git",
                                     &["-C", worktree.to_string_lossy().as_ref(), "-c", "submodule.recurse=false"]
                                         .iter()
+                                        .copied()
                                         .chain(args.iter().copied())
                                         .collect::<Vec<_>>(),
                                     std::time::Duration::from_secs(60),
                                 );
-                                out.stdout_if_ok().map(|s| s.trim().to_string())
+                                                                out.stdout_if_ok().map(|s| s.trim().to_string()).ok_or_else(|| "no output".into())
                             })?;
                             deploy_note(&format!(
                                 "deploy-consume: {key} is the newest core CI has published (the request is {tip}); deploying it now"
